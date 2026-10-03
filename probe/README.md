@@ -90,7 +90,7 @@ probe [options] info | config | power
   --tx-antenna-delay=TICKS, --rx-antenna-delay=TICKS
 
   one role (refused by the others):
-  --ss              twr_*: two-frame single-sided estimate only
+  --ss              twr_*: single-sided exchange, three frames
   --warmup=N        twr_init: uncounted exchanges first (default 5)
   --gap=MS          tx: between frames, on an absolute schedule
                     (default 10)
@@ -161,7 +161,7 @@ the millimetre, which is the useful part:
 | :-------- | :------------------------------------------------- |
 | `sym_mm`  | symmetric double-sided; assumes reply delays match |
 | `asym_mm` | asymmetric double-sided; does not, and is tightest |
-| `ss_mm`   | single-sided, from two frames; drift-sensitive     |
+| `ss_mm`   | single-sided, from four instants; drift-sensitive  |
 
 Every role's first line is `SETUP`, the radio the run had, read back
 off the chip, so that runs at different settings stay apart in a

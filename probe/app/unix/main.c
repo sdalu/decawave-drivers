@@ -376,7 +376,7 @@ usage(FILE *out, const char *prog)
         "  --dblbuff         double-buffered receive (default)\n"
         "  --no-dblbuff      single-buffered, to compare against\n"
         "options, one role:\n"
-        "  --ss              twr_*: two-frame single-sided estimate only\n"
+        "  --ss              twr_*: single-sided exchange, three frames\n"
         "  --warmup=N        twr_init: uncounted exchanges first (default 5)\n"
         "  --gap=MS          tx: between frames (default 10)\n"
         "  --settle          rx: until settled, rather than for <seconds>\n"

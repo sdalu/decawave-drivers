@@ -67,8 +67,8 @@ struct dw1000_probe_twr_resp_result {
 /*===========================================================================*/
 
 /*
- * THE EXCHANGE, and which end records it. Four frames (two-frame,
- * `ss`, skips FINAL):
+ * THE EXCHANGE, and which end records it. Four frames (single-sided,
+ * `ss`, is three: it skips FINAL):
  *
  *     POLL      initiator -> responder    t_sp / t_rp
  *     RESPONSE  responder -> initiator    t_sr / t_rr
@@ -109,7 +109,7 @@ struct dw1000_probe_twr_resp_result {
  *
  * @param dw         the driver instance
  * @param count      the most exchanges to answer
- * @param ss         true for the two-frame single-sided exchange; the
+ * @param ss         true for the single-sided exchange; the
  *                   initiator must agree
  * @param own_addr   this node's address
  * @param peer_addr  unused: RESPONSE answers whoever sent the POLL; kept

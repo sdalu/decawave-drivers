@@ -83,12 +83,13 @@ const char *dw1000_probe_status_name(dw1000_probe_status_t status);
 /**
  * @brief Which exchange produced a record.
  *
- * Two frames or four. They are not interchangeable and the record says
- * which, because the estimates it carries differ: a two-frame exchange
+ * Single-sided or double-sided: three frames or four. They are not
+ * interchangeable and the record says which, because the estimates it
+ * carries differ: a single-sided exchange has four instants, and they
  * can only be estimated one way.
  */
 typedef enum {
-    DW1000_PROBE_EXCHANGE_SS = 0,   /**< POLL, RESPONSE                    */
+    DW1000_PROBE_EXCHANGE_SS = 0,   /**< POLL, RESPONSE, REPORT            */
     DW1000_PROBE_EXCHANGE_DS,       /**< POLL, RESPONSE, FINAL, REPORT     */
     DW1000_PROBE_EXCHANGE__COUNT
 } dw1000_probe_exchange_t;
@@ -148,7 +149,8 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
 #define DW1000_PROBE_F_INIT_FP     (1u << 15)
 #define DW1000_PROBE_F_SS          (1u << 16)
 
-/** @brief The four instants a two-frame exchange yields. */
+/** @brief The four instants a single-sided exchange yields: t_sp, t_rp,
+ *         t_sr, t_rr. */
 #define DW1000_PROBE_F_INSTANTS_SS 0x000fu
 /** @brief All six a four-frame exchange yields. */
 #define DW1000_PROBE_F_INSTANTS    0x003fu
@@ -205,7 +207,7 @@ struct dw1000_probe_record {
     uint64_t t_sf;              /**< initiator sent FINAL      (local)     */
     uint64_t t_rf;              /**< responder received FINAL  (in REPORT) */
 
-    dw1000_probe_exchange_t exchange; /**< two frames or four            */
+    dw1000_probe_exchange_t exchange; /**< single- or double-sided        */
 
     int32_t  ss_dmm;            /**< single-sided, tenths of a mm        */
     int32_t  sym_dmm;           /**< symmetric / classic, tenths of a mm */
@@ -249,9 +251,10 @@ struct dw1000_probe_record {
  * legitimately come out the other way round.
  *
  * @return false only when not even the single-sided estimate could be
- *         computed, which means one of the four two-frame instants was
- *         missing. A four-interval sum of zero is NOT that case: it costs
- *         `sym` and `asym` alone (their bits stay clear and the record
+ *         computed, which means one of its four instants (t_sp, t_rp,
+ *         t_sr, t_rr) was missing. A four-interval sum of zero is NOT
+ *         that case: it costs `sym` and `asym` alone (their bits stay
+ *         clear and the record
  *         is DW1000_PROBE_STATUS_BAD_DISTANCE), while the single-sided
  *         estimate still stands, so the answer is still true. (The
  *         earlier wording of this line said otherwise and contradicted

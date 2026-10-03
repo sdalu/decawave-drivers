@@ -23,8 +23,8 @@
  * And the initiator, the end that records, against a stub that answers as
  * a responder would: a four-frame exchange resolves and its record
  * carries the responder's instants and readings as REPORT brought them, a
- * sub-zero temperature and an absent power included; a two-frame
- * exchange resolves with the instants it has; a lost REPORT is a
+ * sub-zero temperature and an absent power included; a single-sided
+ * exchange (three frames) resolves with the instants it has; a lost REPORT is a
  * `no-report` record with no distance; and an unanswered POLL is a
  * `no-response` one.
  *
