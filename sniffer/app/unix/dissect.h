@@ -54,6 +54,10 @@
  *  that a plugin needs no driver header to test for it. */
 #define DISSECT_POWER_NONE	INT32_MIN
 
+/** No carrier drift, for the same reason as capture.h's
+ *  CAPTURE_DRIFT_NONE, restated for the same reason as the above. */
+#define DISSECT_DRIFT_NONE	INT32_MIN
+
 /**
  * One captured frame, as a dissector sees it.
  *
@@ -87,6 +91,11 @@ struct dissect_frame {
     uint16_t        first_path;
     uint16_t        std_noise;
     uint16_t        max_noise;
+    /* Appended, so a plugin built before them reads every field above
+     * where it always was; it reaches these only if @p struct_size says
+     * they are there. Signs and units as capture.h's capture_meta. */
+    int32_t         carrier_integrator;
+    int32_t         carrier_drift;	/* or DISSECT_DRIFT_NONE */
 };
 
 /**

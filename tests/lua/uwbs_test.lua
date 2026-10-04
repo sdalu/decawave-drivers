@@ -264,6 +264,10 @@ local function case_metadata()
     if e then return e end
     e = want(tree, "uwbs.max_noise", num(t, "max_noise"), "meta")
     if e then return e end
+    e = want(tree, "uwbs.carrier_integrator", num(t, "carrier_integrator"), "meta")
+    if e then return e end
+    e = want(tree, "uwbs.carrier_drift", num(t, "carrier_drift"), "meta")
+    if e then return e end
 
     -- A negative clock offset has to survive its unsigned encoding, and
     -- emit.c deliberately uses one.
@@ -272,11 +276,12 @@ local function case_metadata()
     end
 
     -- The drift the dissector computes from the pair.
-    local drift = tree.by_abbr["uwbs.clock_drift"]
+    -- The transmitter's, in ppm: the chip's offset negated.
+    local drift = tree.by_abbr["uwbs.drift_ttck"]
     if drift == nil then
-        return "no uwbs.clock_drift with a non-zero interval"
+        return "no uwbs.drift_ttck with a non-zero interval"
     end
-    local want_drift = num(t, "clock_offset") / num(t, "clock_interval")
+    local want_drift = -1e6 * num(t, "clock_offset") / num(t, "clock_interval")
     if math.abs(drift.value - want_drift) > 1e-12 then
         return string.format("drift %s, want %s",
                              tostring(drift.value), tostring(want_drift))

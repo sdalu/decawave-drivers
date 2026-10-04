@@ -611,6 +611,8 @@ case_wire_header_metadata(void)
     f.meta.first_path	   = 4321;
     f.meta.std_noise	   = 111;
     f.meta.max_noise	   = 222;
+    f.meta.carrier_integrator = -1745;
+    f.meta.carrier_drift      = 1000098;
 
     memset(buf, 0xAA, sizeof(buf));
     n = wire_encode(buf, sizeof(buf), &f, 0, 0);
@@ -654,6 +656,12 @@ case_wire_header_metadata(void)
 		      rd16(buf + 60), f.meta.max_noise);
     if (rd16(buf + 62) != 0)
 	return REASON("reserved = %u, want 0", rd16(buf + 62));
+    if ((int32_t)rd32(buf + 64) != f.meta.carrier_integrator)
+	return REASON("carrier_integrator = %d, want %d",
+		      (int32_t)rd32(buf + 64), f.meta.carrier_integrator);
+    if ((int32_t)rd32(buf + 68) != f.meta.carrier_drift)
+	return REASON("carrier_drift = %d, want %d",
+		      (int32_t)rd32(buf + 68), f.meta.carrier_drift);
 
     return NULL;
 }

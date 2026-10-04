@@ -235,8 +235,10 @@ write_idb(uint32_t snaplen)
 
 /* One human-readable line for the packet comment, filled in only when
  * CAPTURE_F_METADATA says frame->meta was read: rx_time and the two
- * powers are the chip's own account of the frame, drift is the
- * transmitter's clock offset against this receiver's own, and fp/noise
+ * powers are the chip's own account of the frame, drift_ppm and
+ * carrier_ppm are the transmitter's clock offset against this receiver's
+ * own (positive: the transmitter runs fast) from the time tracking and
+ * from the carrier integrator, and fp/noise
  * are the driver's quality figures (dw1000_rxinfo_t::first_path,
  * std_noise, max_noise; see capture.h).
  *
@@ -245,7 +247,9 @@ write_idb(uint32_t snaplen)
  * accumulation count) prints "n/a" instead of a number, for signal and
  * for firstpath alike, since capture.h documents the very same sentinel
  * for both fields; and a clock_interval of zero (RX_TTCKI not
- * available) prints "drift=n/a" rather than divide by it.
+ * available) prints "drift_ppm=n/a" rather than divide by it. The
+ * time tracking's offset is negated on the way: RXTOFS is positive when
+ * this receiver's clock runs fast (capture.h).
  *
  * Returns the length actually written, excluding the terminating NUL:
  * what wr_option() below needs, and never more than bufsz - 1, so a
@@ -257,7 +261,8 @@ format_meta_comment(char *buf, size_t bufsz, const struct capture_meta *meta)
 {
     char signal[24];
     char firstpath[24];
-    char drift[32];
+    char drift[48];
+    char carrier[32];
 
     if (meta->power_signal == CAPTURE_POWER_NONE)
 	snprintf(signal, sizeof(signal), "n/a");
@@ -274,13 +279,20 @@ format_meta_comment(char *buf, size_t bufsz, const struct capture_meta *meta)
     if (meta->clock_interval == 0)
 	snprintf(drift, sizeof(drift), "n/a");
     else
-	snprintf(drift, sizeof(drift), "%.6f",
-		 (double)meta->clock_offset / (double)meta->clock_interval);
+	snprintf(drift, sizeof(drift), "%.3f",
+		 -1e6 * (double)meta->clock_offset
+		      / (double)meta->clock_interval);
+
+    if (meta->carrier_drift == CAPTURE_DRIFT_NONE)
+	snprintf(carrier, sizeof(carrier), "n/a");
+    else
+	snprintf(carrier, sizeof(carrier), "%.3f",
+		 meta->carrier_drift / 1e6);
 
     snprintf(buf, bufsz,
-	     "rx_time=%" PRIu64 " signal=%s firstpath=%s drift=%s"
-	     " fp=%u noise=%u/%u",
-	     meta->rx_time, signal, firstpath, drift,
+	     "rx_time=%" PRIu64 " signal=%s firstpath=%s drift_ppm=%s"
+	     " carrier_ppm=%s fp=%u noise=%u/%u",
+	     meta->rx_time, signal, firstpath, drift, carrier,
 	     (unsigned)meta->first_path,
 	     (unsigned)meta->std_noise, (unsigned)meta->max_noise);
 
@@ -288,9 +300,9 @@ format_meta_comment(char *buf, size_t bufsz, const struct capture_meta *meta)
 }
 
 /* Large enough for format_meta_comment() at its widest (a 20-digit
- * rx_time, both powers and the drift at their most negative, and the
+ * rx_time, both powers and both drifts at their most negative, and the
  * widest fp/noise pair), with room to spare. */
-#define PCAPNG_COMMENT_MAX 192
+#define PCAPNG_COMMENT_MAX 224
 
 static int
 write_epb(const struct capture_frame *frame, const char *note)

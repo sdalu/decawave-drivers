@@ -231,6 +231,8 @@ capture_to_dissect(struct dissect_frame *out, const struct capture_frame *in)
 	out->first_path      = in->meta.first_path;
 	out->std_noise       = in->meta.std_noise;
 	out->max_noise       = in->meta.max_noise;
+	out->carrier_integrator = in->meta.carrier_integrator;
+	out->carrier_drift      = in->meta.carrier_drift;
     } else {
 	out->rx_time         = 0;
 	out->clock_offset    = 0;
@@ -240,6 +242,8 @@ capture_to_dissect(struct dissect_frame *out, const struct capture_frame *in)
 	out->first_path      = 0;
 	out->std_noise       = 0;
 	out->max_noise       = 0;
+	out->carrier_integrator = 0;
+	out->carrier_drift      = DISSECT_DRIFT_NONE;
     }
 }
 

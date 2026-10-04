@@ -28,7 +28,7 @@
  *    and a frame without the flag carries no option list at all;
  *  - the two comment sentinels: a power of CAPTURE_POWER_NONE prints
  *    "n/a" in place of a number (signal and firstpath alike), and a
- *    clock_interval of 0 prints "drift=n/a" rather than dividing by
+ *    clock_interval of 0 prints "drift_ppm=n/a" rather than dividing by
  *    zero;
  *  - the EPB timestamp: bytes 4..7 and 8..11 of the body hold the high
  *    and low 32 bits of ONE 64-bit nanosecond count, not two 32-bit
@@ -479,7 +479,7 @@ case_epb_truncated(void)
 static size_t
 expected_comment(char *buf, size_t bufsz, const struct capture_meta *m)
 {
-    char signal[24], firstpath[24], drift[32];
+    char signal[24], firstpath[24], drift[48], carrier[32];
 
     if (m->power_signal == CAPTURE_POWER_NONE)
 	snprintf(signal, sizeof(signal), "n/a");
@@ -492,16 +492,22 @@ expected_comment(char *buf, size_t bufsz, const struct capture_meta *m)
 	snprintf(firstpath, sizeof(firstpath), "%.3fdBm",
 		 m->power_firstpath / 1000.0);
 
+    /* The transmitter's offset, so the chip's RXTOFS negated. */
     if (m->clock_interval == 0)
 	snprintf(drift, sizeof(drift), "n/a");
     else
-	snprintf(drift, sizeof(drift), "%.6f",
-		 (double)m->clock_offset / (double)m->clock_interval);
+	snprintf(drift, sizeof(drift), "%.3f",
+		 -1e6 * (double)m->clock_offset / (double)m->clock_interval);
+
+    if (m->carrier_drift == CAPTURE_DRIFT_NONE)
+	snprintf(carrier, sizeof(carrier), "n/a");
+    else
+	snprintf(carrier, sizeof(carrier), "%.3f", m->carrier_drift / 1e6);
 
     snprintf(buf, bufsz,
-	     "rx_time=%" PRIu64 " signal=%s firstpath=%s drift=%s"
-	     " fp=%u noise=%u/%u",
-	     m->rx_time, signal, firstpath, drift,
+	     "rx_time=%" PRIu64 " signal=%s firstpath=%s drift_ppm=%s"
+	     " carrier_ppm=%s fp=%u noise=%u/%u",
+	     m->rx_time, signal, firstpath, drift, carrier,
 	     (unsigned)m->first_path,
 	     (unsigned)m->std_noise, (unsigned)m->max_noise);
     return strlen(buf);
@@ -578,6 +584,8 @@ case_epb_with_metadata(void)
     fr.flags = CAPTURE_F_METADATA;
     fr.meta.rx_time         = UINT64_C(123456789012);
     fr.meta.clock_offset    = -1500;
+    fr.meta.carrier_integrator = -1745;
+    fr.meta.carrier_drift      = 1000098;	/* 1.000 ppm */
     fr.meta.clock_interval  = 3000000;
     fr.meta.power_signal    = -88250;
     fr.meta.power_firstpath = -90100;
@@ -641,7 +649,8 @@ case_comment_sentinels(void)
     fr.flags = CAPTURE_F_METADATA;
     fr.meta.rx_time         = 1;
     fr.meta.clock_offset    = 5;
-    fr.meta.clock_interval  = 0;			/* -> drift=n/a */
+    fr.meta.clock_interval  = 0;			/* -> drift_ppm=n/a */
+    fr.meta.carrier_drift   = CAPTURE_DRIFT_NONE;	/* -> carrier_ppm=n/a */
     fr.meta.power_signal    = CAPTURE_POWER_NONE;	/* -> signal=n/a */
     fr.meta.power_firstpath = CAPTURE_POWER_NONE;	/* -> firstpath=n/a */
     fr.meta.first_path      = 1;
@@ -667,8 +676,10 @@ case_comment_sentinels(void)
 	return "sentinel fixture: signal=n/a not in the expected string";
     if (strstr(expected, "firstpath=n/a") == NULL)
 	return "sentinel fixture: firstpath=n/a not in the expected string";
-    if (strstr(expected, "drift=n/a") == NULL)
-	return "sentinel fixture: drift=n/a not in the expected string";
+    if (strstr(expected, "drift_ppm=n/a") == NULL)
+	return "sentinel fixture: drift_ppm=n/a not in the expected string";
+    if (strstr(expected, "carrier_ppm=n/a") == NULL)
+	return "sentinel fixture: carrier_ppm=n/a not in the expected string";
 
     return NULL;
 }

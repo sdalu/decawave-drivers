@@ -112,7 +112,8 @@ static dw1000_config_t DW0_config = {
     .leds             = DW1000_LED_ALL,
     .leds_blink_time  = 3,
     .lde_loading      = 1,     // Loading of LDE microcode
-    .rxauto           = 1,     // Automatically re-enable receiver
+    .rxauto           = 1,     // Automatically re-enable receiver;
+                               // uwb_init() may clear it
     /* Double receive buffer (UM 4.3.3): the driver re-enables the
      * receiver in the good-frame path *before* calling rx_ok, so the next
      * frame lands in the other buffer while this one is read out, and it
@@ -120,9 +121,8 @@ static dw1000_config_t DW0_config = {
      * obligations follow, both met by _rx_ok() below and by capture.c:
      * the callback must not re-enable the receiver itself, and it must
      * read the frame out before returning: RX_BUFFER swings with the
-     * pointer. rxauto stays on beside it, as probe and rpi-redskin both
-     * have it. See hw/drivers/dw1000/README.md, "Double buffered
-     * receive".
+     * pointer. rxauto is on beside it unless --no-rxauto clears it. See
+     * hw/drivers/dw1000/README.md, "Double buffered receive".
      */
     .dblbuff          = 1,	   // uwb_init() may clear it
     .tx_antenna_delay = DW1000_METER_TO_CLOCK(154.6)/2,
@@ -268,6 +268,17 @@ _read_meta(struct capture_meta *meta)
     meta->clock_offset   = offset;
     meta->clock_interval = interval;
 
+    /* The carrier integrator, raw and converted: the conversion needs
+     * the channel and the bitrate, which a reader of the capture does
+     * not have. Read here for the same reason as the rest, and more so:
+     * it is not even in the swinging set, and double buffered only the
+     * driver's sample of it is this frame's (dw1000.h).
+     */
+    double carrier = dw1000_rx_get_carrier_drift(drv);
+    meta->carrier_integrator = dw1000_rx_get_carrier_integrator(drv);
+    meta->carrier_drift      = isnan(carrier) ? CAPTURE_DRIFT_NONE
+	                     : (int32_t)llround(1e12 * carrier);
+
     dw1000_rx_get_info(drv, &rxinfo);
     meta->first_path = rxinfo.first_path;
     meta->std_noise  = rxinfo.std_noise;
@@ -349,11 +360,22 @@ uwb_init(struct uwb_config *uwb_cfg)
 	/* rx_error stays registered either way: without double buffering
 	 * dw1000_initialise() no longer requires it, but every receive
 	 * error still leaves the receiver off and needs re-arming, and it
-	 * is still the only place the error counts come from. rxauto stays
-	 * set either way too, and in the single buffered case it is what
-	 * re-enables the receiver after a good frame.
+	 * is still the only place the error counts come from.
 	 */
 	cfg->dblbuff = uwb_cfg->dblbuff ? 1 : 0;
+
+	/* RXAUTR re-enables after a good frame only double buffered:
+	 * single buffered it does so after a failure alone (UM §7.2.6),
+	 * and a single buffered capture relying on it took one frame and
+	 * went deaf (2026-10-03, rpi-b). So the driver's receiver policy
+	 * (rx_keep_on) re-arms at the end of every pass whenever the chip
+	 * will not: single buffered, or without RXAUTR. Double buffered
+	 * without RXAUTR the driver's own early enable, once it has
+	 * sampled the frame's readings, does it first. The chip's
+	 * re-enable comes earlier still, and its earliness is what clears
+	 * the carrier integrator. */
+	cfg->rxauto     = uwb_cfg->rxauto ? 1 : 0;
+	cfg->rx_keep_on = (uwb_cfg->rxauto && uwb_cfg->dblbuff) ? 0 : 1;
     }
 
     dw1000_init(drv, cfg);                             // DW creation

@@ -38,6 +38,8 @@ Usage: uwb-sniffer [OPTIONS]* [<dst_macaddr>]
       --no-metadata          do not read timestamp/power per frame
       --dblbuff              double buffered receive (default)
       --no-dblbuff           single buffered receive
+      --rxauto               chip re-enables the receiver (default)
+      --no-rxauto            driver re-enables it; carrier drift readable
       --count=LONG           stop after N frames (default: no limit)
       --stats=INT            report counters every N seconds (default: off)
       --dissector=STRING     load a dissector from FILE[:args] (repeatable)
@@ -110,11 +112,28 @@ given: a run that only writes pcapng opens no ethernet socket at all.
 
 Every frame also carries what the chip knew about it beyond its bytes:
 the arrival timestamp, the two power estimates, the transmitter's clock
-offset and interval, the first-path index and the two noise figures.
-This costs about ten register reads a frame, on by default; --no-metadata
-turns it off for a run that wants the highest frame rate instead. On
-the wire it is the header's optional second 32 bytes; in a pcapng file
-it is the packet's comment, which wireshark shows alongside the frame.
+offset two ways (the time tracking's offset and interval, and the
+carrier integrator, raw and converted), the first-path index and the
+two noise figures. This costs about a dozen register reads a frame, on
+by default; --no-metadata turns it off for a run that wants the highest
+frame rate instead. On the wire it is the header's optional 40 bytes
+after the first 32; in a pcapng file it is the packet's comment, which
+wireshark shows alongside the frame, for example:
+
+```text
+rx_time=317732323353 signal=-79.399dBm firstpath=-84.551dBm drift_ppm=2.763 carrier_ppm=2.009 fp=47684 noise=40/934
+```
+
+`drift_ppm` and `carrier_ppm` are both the transmitter's clock against
+this receiver's, positive when the transmitter runs fast; the raw
+`RXTOFS` on the wire is the other way round, as the chip reports it
+(`wire.h`). The carrier figure needs --no-rxauto or --no-dblbuff:
+double buffered with the chip re-enabling the receiver itself, the
+default, the integrator is cleared before it can be read, and the field
+says `n/a` rather than a 0 that would read as no offset. --no-rxauto leaves the re-enable to the
+driver, once it has taken the frame's readings, so the receiver is
+down for the host's reaction time after every frame instead of not at
+all, and a frame that starts in that window is missed.
 
 --count N stops the run after N frames have been forwarded; --stats N
 prints the reception account below every N seconds without stopping.

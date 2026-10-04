@@ -52,15 +52,26 @@
  */
 #define CAPTURE_POWER_NONE	INT32_MIN
 
+/** No carrier drift: the chip cleared the integrator (RXAUTR), so
+ *  carrier_drift carries this rather than a 0 that reads as no offset. */
+#define CAPTURE_DRIFT_NONE	INT32_MIN
+
 struct capture_meta {
     uint64_t rx_time;		/**< RMARKER, 40-bit chip clock          */
-    int32_t  clock_offset;	/**< RX_TTCKO, transmitter clock offset  */
+    int32_t  clock_offset;	/**< RX_TTCKO's RXTOFS: positive when THIS
+				     receiver's clock runs fast          */
     uint32_t clock_interval;	/**< RX_TTCKI, 0 when unavailable        */
     int32_t  power_signal;	/**< milli-dBm, or CAPTURE_POWER_NONE    */
     int32_t  power_firstpath;	/**< milli-dBm, or CAPTURE_POWER_NONE    */
     uint16_t first_path;	/**< dw1000_rxinfo_t::first_path         */
     uint16_t std_noise;		/**< dw1000_rxinfo_t::std_noise          */
     uint16_t max_noise;		/**< dw1000_rxinfo_t::max_noise          */
+    int32_t  carrier_integrator;/**< DRX_CAR_INT, raw: positive when THIS
+				     receiver's clock runs fast          */
+    int32_t  carrier_drift;	/**< dw1000_rx_get_carrier_drift(), in
+				     parts per 10^12: positive when the
+				     TRANSMITTER's clock runs fast;
+				     CAPTURE_DRIFT_NONE under --rxauto  */
 };
 
 /**

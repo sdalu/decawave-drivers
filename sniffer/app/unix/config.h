@@ -110,6 +110,7 @@ struct config {
     int     raw;		/* --raw: no sniffer header on the wire */
     int     no_metadata;	/* --no-metadata                        */
     int     no_dblbuff;		/* --no-dblbuff, cleared by --dblbuff   */
+    int     no_rxauto;		/* --no-rxauto, cleared by --rxauto     */
     char   *dissector[SNIFFER_DISSECT_MAX];	/* --dissector=PATH[:args]  */
     int     dissectors;		/* how many of the above are set        */
     char   *dissector_arg;	/* where popt lands one, before it is kept */

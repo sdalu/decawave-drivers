@@ -51,10 +51,12 @@
 --
 
 local WIRE_MAGIC        = "UWBS"
-local WIRE_VERSION      = 1
+local WIRE_VERSION      = 2
 local WIRE_HDR_SIZE     = 32
-local WIRE_META_SIZE    = 32
+local WIRE_META_SIZE    = 40
+local WIRE_META_SIZE_V1 = 32            -- version 1: no carrier words
 local WIRE_POWER_NONE   = -2147483648   -- INT32_MIN
+local WIRE_DRIFT_NONE   = -2147483648   -- INT32_MIN, integrator cleared
 
 local DEFAULT_ETHERTYPE = 9999          -- 0x270f, the sniffer's default
 
@@ -95,7 +97,18 @@ local f = {
                                    "Clock offset (RX_TTCKO)", base.DEC),
     ck_interval= ProtoField.uint32("uwbs.clock_interval",
                                    "Clock interval (RX_TTCKI)", base.DEC),
-    drift      = ProtoField.double("uwbs.clock_drift", "Clock drift"),
+    -- The transmitter's clock offset from the time tracking, in ppm:
+    -- -offset/interval, RXTOFS being positive when the RECEIVER's clock
+    -- runs fast (wire.h). Named for its source so that it cannot be
+    -- mistaken for the carrier's, or for the uwbs.clock_drift of
+    -- version 1 of this script, which had the sign the other way.
+    drift      = ProtoField.double("uwbs.drift_ttck",
+                                   "Transmitter clock drift, time tracking (ppm)"),
+    car_int    = ProtoField.int32 ("uwbs.carrier_integrator",
+                                   "Carrier integrator (DRX_CAR_INT)", base.DEC),
+    car_drift  = ProtoField.int32 ("uwbs.carrier_drift",
+                                   "Transmitter clock drift, carrier (1e-12)",
+                                   base.DEC),
     p_signal   = ProtoField.int32 ("uwbs.power_signal",
                                    "Signal power (milli-dBm)", base.DEC),
     p_first    = ProtoField.int32 ("uwbs.power_firstpath",
@@ -114,7 +127,7 @@ p_uwbs.fields = {
     f.ranging, f.seq, f.reported, f.captured, f.lost_ring, f.lost_chip,
     f.wall, f.wall_ns,
     f.rx_time, f.ck_offset, f.ck_interval, f.drift, f.p_signal, f.p_first,
-    f.first_path, f.std_noise, f.max_noise,
+    f.first_path, f.std_noise, f.max_noise, f.car_int, f.car_drift,
 }
 
 -- Expert info, so that the two things worth noticing about a capture are
@@ -181,7 +194,7 @@ function p_uwbs.dissector(tvb, pinfo, tree)
     t:add(f.version, tvb(4, 1))
     t:add(f.hdr_len, tvb(5, 1))
 
-    if version ~= WIRE_VERSION then
+    if version ~= WIRE_VERSION and version ~= 1 then
         t:add_proto_expert_info(e_version,
             string.format("header says version %d, this dissector"
                           .. " reads version %d", version, WIRE_VERSION))
@@ -213,8 +226,10 @@ function p_uwbs.dissector(tvb, pinfo, tree)
                           captured, reported))
     end
 
-    if has_meta and hdr_len >= (WIRE_HDR_SIZE + WIRE_META_SIZE) then
-        local m = t:add(tvb(WIRE_HDR_SIZE, WIRE_META_SIZE), "Radio metadata")
+    if has_meta and hdr_len >= (WIRE_HDR_SIZE + WIRE_META_SIZE_V1) then
+        local mlen = (hdr_len >= WIRE_HDR_SIZE + WIRE_META_SIZE)
+                     and WIRE_META_SIZE or WIRE_META_SIZE_V1
+        local m = t:add(tvb(WIRE_HDR_SIZE, mlen), "Radio metadata")
         local o = WIRE_HDR_SIZE
 
         m:add_le(f.rx_time, tvb(o, 8))
@@ -227,7 +242,7 @@ function p_uwbs.dissector(tvb, pinfo, tree)
         -- no drift to compute rather than a drift of zero. Said, not
         -- divided by.
         if interval ~= 0 then
-            m:add(f.drift, tvb(o + 8, 8), offset / interval)
+            m:add(f.drift, tvb(o + 8, 8), -1e6 * offset / interval)
         else
             m:add(tvb(o + 12, 4), "Clock drift: n/a (interval is 0)")
         end
@@ -242,6 +257,16 @@ function p_uwbs.dissector(tvb, pinfo, tree)
         m:add_le(f.first_path, tvb(o + 24, 2))
         m:add_le(f.std_noise,  tvb(o + 26, 2))
         m:add_le(f.max_noise,  tvb(o + 28, 2))
+
+        -- Version 2's two words; a version 1 block stops short of them.
+        if mlen >= WIRE_META_SIZE then
+            m:add_le(f.car_int, tvb(o + 32, 4))
+            local cd = tvb(o + 36, 4):le_int()
+            m:add_le(f.car_drift, tvb(o + 36, 4))
+                :append_text((cd == WIRE_DRIFT_NONE)
+                    and " (n/a: captured with RXAUTR, which clears it)"
+                    or string.format(" (%.3f ppm)", cd / 1e6))
+        end
 
         t:append_text(string.format(", signal %s", power_text(psig)))
     end

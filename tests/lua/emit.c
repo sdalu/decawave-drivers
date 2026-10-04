@@ -94,6 +94,8 @@ main(int argc, char **argv)
 	f.meta.first_path      = 0xBEEF;
 	f.meta.std_noise       = 0x1234;
 	f.meta.max_noise       = 0x5678;
+	f.meta.carrier_integrator = -1745;
+	f.meta.carrier_drift      = 1000098;
     }
 
     n = wire_encode(buf, sizeof(buf), &f, lost_ring, lost_chip);
@@ -134,6 +136,8 @@ main(int argc, char **argv)
 	printf("first_path=%u\n", (unsigned)f.meta.first_path);
 	printf("std_noise=%u\n",  (unsigned)f.meta.std_noise);
 	printf("max_noise=%u\n",  (unsigned)f.meta.max_noise);
+	printf("carrier_integrator=%" PRId32 "\n", f.meta.carrier_integrator);
+	printf("carrier_drift=%" PRId32 "\n",      f.meta.carrier_drift);
     }
 
     return 0;

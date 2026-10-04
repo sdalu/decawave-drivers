@@ -122,6 +122,8 @@ wire_encode(uint8_t *buf, size_t bufsz,
 	_put16(buf + 58, m->std_noise);
 	_put16(buf + 60, m->max_noise);
 	_put16(buf + 62, 0);
+	_put32(buf + 64, (uint32_t)m->carrier_integrator);
+	_put32(buf + 68, (uint32_t)m->carrier_drift);
     }
 
     return len;

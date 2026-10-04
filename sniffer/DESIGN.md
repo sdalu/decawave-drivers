@@ -121,7 +121,8 @@ an overrun left.
 
 So captured frames now carry a fixed 32-byte header ahead of them,
 little endian, with the magic `UWBS`, a version byte, and an optional
-32-byte metadata block after it (`wire.h` gives the byte-for-byte
+40-byte metadata block after it (32 bytes in version 1, before the
+carrier integrator's two words) (`wire.h` gives the byte-for-byte
 layout: `wire_encode()` in `wire.c` is the encoder, one field at a time). Two
 choices in it are deliberate rather than obvious.
 
@@ -148,8 +149,9 @@ having to change.
 ## Where the metadata is read, and why
 
 Per-frame metadata (the RMARKER arrival timestamp, the two power
-estimates, the transmitter's clock offset and interval, the first-path
-index and the two noise figures) is read inside the `rx_ok` callback,
+estimates, the transmitter's clock offset and interval, the carrier
+integrator raw and converted, the first-path index and the two noise
+figures) is read inside the `rx_ok` callback,
 through `capture_ops::read_meta`, and carried alongside the frame in
 `struct capture_meta`.
 
@@ -170,6 +172,15 @@ Two things this program could report and deliberately does not.
 the raw estimate onto UM §4.7 fig 22's curve, and applying it here
 would leave a consumer with no way back to what the chip actually said.
 Reporting is this program's job; the curve is the consumer's to apply.
+The carrier integrator is not even in the swinging set: double
+buffered, only the driver's sample of it is this frame's, and with
+`RXAUTR` set the chip clears it before anything can read it
+(`DW1000.md`). So `--no-rxauto` exists, trading the chip's immediate
+re-enable for a readable integrator, and without it the converted
+figure goes out as `CAPTURE_DRIFT_NONE` rather than as a 0. It is sent
+converted as well as raw because the conversion needs the channel and
+the bitrate, which a reader of the capture does not have.
+
 And the clock drift is not reported as the ratio
 `dw1000_rx_get_clock_drift()` returns: that is a double whose zero
 means both "no drift" and "no reading yet" (`RX_TTCKI` reads 0 before

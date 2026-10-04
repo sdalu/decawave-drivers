@@ -30,16 +30,27 @@ struct uwb_config {
      * (hw/drivers/dw1000/README.md says so, and adds that rxauto does
      * not cover that window).
      *
-     * Nothing else in this program changes with it. The receiver still
-     * re-arms without the loop's help, because rxauto stays set either
-     * way and RXAUTR is what re-enables after a good frame when the
-     * driver does not; the read-out still happens inside the callback,
+     * Nothing else in this program changes with it but who re-arms the
+     * receiver after a good frame: single buffered RXAUTR does not
+     * (UM §7.2.6, and the bench), so the driver's receiver policy does,
+     * without the loop's help either way; the read-out still happens
+     * inside the callback,
      * because there is no reason to move it out; and rx_error is still
      * registered, because every receive error leaves the receiver off
      * whatever the buffering, and it is the only place the error counts
      * come from.
      */
     bool dblbuff;
+
+    /**
+     * The chip's own receiver re-enable (RXAUTR), on unless told
+     * otherwise. It is what keeps the receiver up with the least dead
+     * time, and it costs the carrier integrator, which the chip clears
+     * on that re-enable before it can be read (DW1000.md). `--no-rxauto`
+     * trades the one for the other: the driver's receiver policy
+     * (rx_keep_on) re-arms instead, once the frame has been read out.
+     */
+    bool rxauto;
 };
 
 /**

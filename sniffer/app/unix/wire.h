@@ -27,7 +27,7 @@
  * otherwise be dropped on the floor. And a receiver cannot see the gap
  * an overrun left, because nothing numbers the frames.
  *
- * So: a fixed 32-byte header, little endian, with an optional 32-byte
+ * So: a fixed 32-byte header, little endian, with an optional 40-byte
  * metadata block after it, and the frame after that. Every field is
  * naturally aligned at its offset, but the encoder writes byte by byte
  * rather than casting a struct over the buffer, because the sender is an
@@ -41,7 +41,7 @@
  *   off  size  field
  *     0     4  magic, "UWBS"
  *     4     1  version, WIRE_VERSION
- *     5     1  hdr_len, 32 or 32+32
+ *     5     1  hdr_len, 32 or 32+40
  *     6     2  flags, WIRE_F_*
  *     8     4  seq, the capture's own frame number, 0-based
  *    12     2  reported_len, what the driver said the frame was
@@ -61,6 +61,15 @@
  *    58     2  std_noise
  *    60     2  max_noise
  *    62     2  reserved, written as zero, ignored on read
+ *    64     4  carrier_integrator, DRX_CAR_INT, signed, raw    (version 2)
+ *    68     4  carrier_drift, parts per 10^12, signed,         (version 2)
+ *              WIRE_DRIFT_NONE when the integrator was cleared
+ *
+ * Two signs, and they are opposite. clock_offset and carrier_integrator
+ * are the chip's: positive when this receiver's clock runs fast.
+ * carrier_drift is the transmitter's offset, positive when the
+ * transmitter's runs fast; the transmitter's from the time tracking is
+ * -clock_offset / clock_interval.
  *
  * and then captured_len bytes of frame, CRC included.
  *
@@ -77,10 +86,10 @@
 #define WIRE_MAGIC2		'B'
 #define WIRE_MAGIC3		'S'
 
-#define WIRE_VERSION		1
+#define WIRE_VERSION		2
 
 #define WIRE_HDR_SIZE		32u
-#define WIRE_META_SIZE		32u
+#define WIRE_META_SIZE		40u
 #define WIRE_MAX_SIZE		(WIRE_HDR_SIZE + WIRE_META_SIZE)
 
 /** @name Header flags, mirroring capture.h's CAPTURE_F_* @{ */
@@ -91,6 +100,10 @@
 
 /** No usable power estimate; same sentinel capture.h uses. */
 #define WIRE_POWER_NONE		INT32_MIN
+
+/** No carrier drift (captured with RXAUTR, which clears the integrator);
+ *  same sentinel capture.h uses. */
+#define WIRE_DRIFT_NONE		INT32_MIN
 
 /**
  * Encode the header for one captured frame.
