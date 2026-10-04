@@ -437,7 +437,7 @@ and frame `:clock_tracking`.
 
 **Owed:**
 
-- ruby-dw1000: its working tree, uncommitted, carries the integrator
+- ruby-dw1000: done. It carries the integrator
   (`#rx_carrier_integrator`, frame `:carrier_integrator`), the
   corrected sign in its documentation (`ext/dw1000.c`,
   `lib/dw1000/io.rb`, `measurements/delayed-send/receiver.rb`), its
@@ -445,8 +445,8 @@ and frame `:clock_tracking`.
   prints it (`lib/dw1000/sniffer/capture.rb`), and
   `measurements/delayed-send/README.md` calling the timing tracking
   what it is rather than "carrier" (its `analyse.rb` fits the sign
-  empirically, so its numbers stand). Owed: committing it, and moving
-  its decawave-drivers pin once this tree's change is committed.
+  empirically, so its numbers stand); `d2d147d` and `d3d50e0`, and its
+  decawave-drivers pin is v1.4.0 (`252411c`).
 - ruby-ftmbc: not exposed. It reads `meta.ts` alone
   (`lib/ftmbc.rb:542`), never the drift.
 - spank: not checked for any consumer of the clock tracking past the
@@ -460,11 +460,12 @@ and frame `:clock_tracking`.
   through positioning-bench on 2026-10-03 and ranged 30 of 30 every
   direction. Its probe runs with `rxauto` set, double buffered, so it
   reads no integrator (`init_carint_ppm=-`); clearing it there is owed
-  if the boards are to record one.
-- positioning-bench: its `pair-baseline` read the records from the
-  responder, which has not written them since `7776285`, and gave the
-  responder the bare count, five POLLs short of the initiator's
-  warm-up; both fixed in its working tree on 2026-10-03, uncommitted.
+  if the boards are to record one. Its probe shell help says the
+  responder's count includes the initiator's warm-up (`1190dda`).
+- positioning-bench: done. Its `pair-baseline` read the records from
+  the responder, which has not written them since `7776285`, and gave
+  the responder the bare count, five POLLs short of the initiator's
+  warm-up; both fixed in `96f9287`.
   `~/Thesis/dev/hardware` is the older copy and still calls the
   removed `tribe-control`.
 
