@@ -529,9 +529,24 @@ Absences worth knowing before you design around them:
   `AON_WCFG`, `AON_CFG1` is cleared but never uploaded with `UPL_CFG`,
   and `TX_ANTD` is not preserved across a sleep (UM §7.2.26). Adding an
   entry point means finishing all three.
-- **No carrier-integrator clock offset** (`DRX_CAR_INT`, which is not
-  even mapped), no frame-duration helpers, and no event counters
-  (register 0x2F). Decawave's driver has all three.
+- **No frame-duration helpers.** Decawave's driver has them.
+- **Two clock drifts, not one.** `dw1000_rx_get_clock_drift()` comes
+  from the receiver's timing tracking (`RXTOFS` over `RXTTCKI`), and
+  `dw1000_rx_get_carrier_drift()` from its carrier recovery integrator
+  (`DRX_CAR_INT`), a finer estimate of the same offset; `DESIGN.md`
+  compares the two. Both give positive for a transmitter that runs
+  fast; the raw `RXTOFS` of `dw1000_rx_get_time_tracking()` is the
+  other way round, positive for a fast receiver, whatever UM §7.2.22's
+  example says. Like the frame, read them in `rx_ok`: double buffered,
+  the integrator is the driver's sample for this frame only until the
+  callback returns. With `rxauto` set, double buffered, the chip clears
+  the integrator before it can be read, and
+  `dw1000_rx_get_carrier_drift()` returns NAN.
+- **The event counters, the accumulator read and the temperature
+  corrections are compile-time options, off by default**
+  (`DW1000_WITH_EVENT_COUNTERS`, `DW1000_WITH_ACCUMULATOR`,
+  `DW1000_WITH_TEMP_COMPENSATION`). Their entry points do not exist
+  until the option is set.
 - **`SYS_STATE` (0x19) is read in one place**, the dropped-send
   diagnosis, and only when a send is pending with no transmit flag. The
   IDLE preconditions this file states in prose could be checked against

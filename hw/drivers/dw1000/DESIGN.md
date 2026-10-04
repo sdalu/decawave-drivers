@@ -245,15 +245,27 @@ and report the next frame normally with its own stamp.
 
 ### The registers that do not swing
 
-UM table 7 lists what the double buffer duplicates. `DRX_RXPACC_NOSAT`
-and `LDE_THRESH` are absent from it, so there is one live instance of
-each and the next frame's LDE run overwrites them. The driver therefore
-samples both for the frame it is about to report, and the accessors that
-need them read the sample when `dblbuff` is set and the register when it
-is not. `_dw1000_rx_get_pacc_count()` is the accessor for the first. It
-is `static inline` in `dw1000.c` and tagged `@internal`, like every
-`_dw1000_` helper here, so an application cannot reach it; what it
-reports arrives through `dw1000_rx_get_power_estimate()`.
+UM table 7 lists what the double buffer duplicates. `DRX_RXPACC_NOSAT`,
+`DRX_CAR_INT` and `LDE_THRESH` are absent from it, so there is one live
+instance of each and the next frame's reception overwrites them. The
+driver therefore samples all three for the frame it is about to report,
+and the accessors that need them read the sample when `dblbuff` is set
+and the register when it is not. `_dw1000_rx_get_pacc_count()` is the
+accessor for the first. It is `static inline` in `dw1000.c` and tagged
+`@internal`, like every `_dw1000_` helper here, so an application cannot
+reach it; what it reports arrives through
+`dw1000_rx_get_power_estimate()`. The second is
+`dw1000_rx_get_carrier_integrator()`, which is API.
+
+The sample is taken at the top of the good-frame branch, before the
+early `RXENAB`, so a frame that lands while `rx_ok` runs cannot reach
+it: `tests/emulation/dblbuff.c`, `step_carrier_integrator_is_the_frames`,
+has the model overwrite the register from inside `rx_ok` and asks that
+the callback still be handed the first frame's integrator. What the
+sample cannot exclude is a frame already arriving when the pass begins,
+which `RXAUTR` allows: whether the chip's carrier loop updates the
+register during a preamble, or only at the end of a reception, is not
+documented, and the same holds for the other two.
 
 ### What the error and timeout branches drop
 
@@ -471,7 +483,7 @@ as a bound rather than a timestamp.
 
 ## The formulas, and where their constants come from
 
-Four computations in the core are not register shuffling, and each cites
+Five computations in the core are not register shuffling, and each cites
 the manual section it implements:
 
 - **Receive power** (`dw1000_rx_get_power_estimate()`, UM §4.7.1/§4.7.2)
@@ -482,19 +494,46 @@ the manual section it implements:
 - **The power correction curve** (`dw1000_rx_power_correction()`)
   applies the published correction to that estimate.
 - **Clock drift** (`dw1000_rx_get_clock_drift()`) is `RXTOFS` over the
-  interval, with the sign of the §7.2.22 worked example. The vendor's
-  has the opposite sign.
+  interval, negated: `RXTOFS` is positive when the receiver's clock
+  runs fast, whatever the §7.2.22 worked example says (`DW1000.md`
+  measured it both ways round).
+- **Carrier drift** (`dw1000_rx_get_carrier_drift()`) is the same
+  quantity from the carrier integrator, by the §7.2.40.11 conversion,
+  with the clock drift's sign: positive when the transmitter runs fast.
+  NAN with `rxauto` set double buffered, the chip clearing the
+  integrator first; single buffered, `RXAUTR` re-enables after a
+  failure only (UM §7.2.6), and the integrator stands.
 - **The antenna calibration table** (`dw1000_get_calibration()`) is a
   setup helper rather than part of the operating path: given a channel
   and a PRF it hands back the reference receiver input power and the
   antenna separation an antenna-delay calibration is run at. Nothing
   inside the driver calls it.
 
-The last three are ours alone; the vendor has none of them. That is
-worth knowing when comparing numbers with anything built on the vendor
-driver, and it is the reason an instrument sharing this driver cannot
-independently check them; see
+The power correction curve and the antenna calibration table are ours
+alone. Both drifts the vendor has too, with the same sign: uwb-dw1000
+negates `RXTOFS`, and its integrator read against a positive
+Hz-to-ppm constant comes out the same way. That is worth knowing when comparing numbers with anything built on the
+vendor driver, and it is the reason an instrument sharing this driver
+cannot independently check them; see
 [`../../../probe/DESIGN.md`](../../../probe/DESIGN.md).
+
+The two drifts are two loops' estimates of one offset, both chips
+deriving carrier and timing from their 38.4 MHz reference:
+
+| | `RXTOFS` / `RXTTCKI` | `DRX_CAR_INT` |
+| :-- | :-- | :-- |
+| Where | 0x14 over 0x13 (§7.2.21, §7.2.22) | 0x27:28 (§7.2.40.11) |
+| Loop | timing tracking: how far the symbol timing slid | carrier recovery: the integrator of the carrier's frequency error |
+| Format | 19-bit signed, over a fixed interval (0x01F00000 at PRF 16 MHz, 0x01FC0000 at 64) | 21-bit signed, 4 integer and 17 fractional bits |
+| To a ratio | the ratio itself | × the channel and rate constant of Table 35, which the driver computes from the formula above it |
+| One step | about 3e-8 | 5.7e-10 on channel 5 and 9.3e-10 on channel 2, at 850 kbps or 6.8 Mbps; eight times finer at 110 kbps |
+| Sign as read | positive: the local clock runs fast (measured; §7.2.22's example says the opposite) | positive: the local clock runs fast (deca_device.c, and measured); the manual's conversion negates it |
+| With RXAUTR | reads as usual | reads 0: the chip's re-enable clears it (measured) |
+| Double buffer | swings (Table 7) | does not swing: sampled in the pass (above) |
+
+Which of the two is right for correcting a distance is a bench
+question, and the probe records both on every RESPONSE so that it can
+be answered: [`../../../probe/README.md`](../../../probe/README.md).
 
 ## Where this driver departs from Decawave's
 
@@ -503,7 +542,7 @@ sides, is in AUDIT.md under "Comparison with the Decawave driver". The
 register map, every field, bit and mask, and every tuning table are
 byte-identical; the divergences fall into three groups.
 
-**Vendor defects, not to be adopted.** Ten of them, from `AGC_TUNE3`
+**Vendor defects, not to be adopted.** Nine of them, from `AGC_TUNE3`
 never being written to the crystal trim never taking its OTP value.
 AUDIT.md tabulates each against the manual section that settles it.
 
@@ -520,18 +559,18 @@ than changes:
 | Read-out order            | driver reads first | callback reads     |
 | Radio validation          | debug only         | every build        |
 
-**What only one side has.** The vendor has the carrier-integrator clock
-offset (`DRX_CAR_INT`, not even mapped here), frame-duration helpers,
-sleep and wake, and the event counters at 0x2F. This driver has the
-delayed-send retry, `SFCST`, the `RXPACC` SFD adjustment, the antenna
-calibration table, the receive power correction curve, and the
-configuration validation in every build.
+**What only one side has.** The vendor has frame-duration helpers, and
+sleep and wake. This driver has the delayed-send retry, `SFCST`, the
+`RXPACC` SFD adjustment, the antenna calibration table, the receive
+power correction curve, and the configuration validation in every
+build. The carrier-integrator clock offset is on both sides. So are the
+event counters at 0x2F, the accumulator read and the two temperature
+corrections, here as compile-time options that are off by default.
 
 ## Adding what is missing
 
-Three absences are worth naming with what completing them costs, because
-each has pieces already in the tree that look like support and are
-inert.
+One absence is worth naming with what completing it costs, because it
+has pieces already in the tree that look like support and are inert.
 
 **Sleep and deep sleep.** `dw->sleep_mode` is accumulated and never
 written to `AON_WCFG`; `AON_CFG1` is cleared and never uploaded with
@@ -539,19 +578,10 @@ written to `AON_WCFG`; `AON_CFG1` is cleared and never uploaded with
 An entry point means finishing all three, and Errata PMSC-1 (a wake-up
 event longer than 500 µs) becomes applicable the moment one exists.
 
-**The carrier-integrator clock offset.** `DRX_CAR_INT` is not in
-`dw1000_reg.h`, so this starts with the register map. The driver already
-reports a clock drift from `RXTOFS`, which answers a related question by
-a different route; whether both are wanted is a design question, not an
-implementation one.
-
-**The event counters.** Register 0x2F is unmapped and the `EVC_*` fields
-are undefined. They are cheap to add and would give a host a drop count
-the driver currently cannot provide.
-
-`SYS_STATE` (0x19) is a fourth, smaller case: mapped, and read in one
+`SYS_STATE` (0x19) is a second, smaller case: mapped, and read in one
 place only, the dropped-send diagnosis, when a send is pending with no
-transmit flag to show for it. The manual (2.12) leaves that register
-file reserved and documents none of its fields; what the driver reads
-into it is the bench's measurement: 1 idle, 2 while a delayed send
-waits, 4 while a frame goes out, 5 with the receiver enabled.
+transmit flag to show for it. The manual 2.12 leaves that register file
+reserved; 2.18 documents its fields and APS022 §4.3 to §4.6 tabulates
+them. The bench reads in `PMSC_STATE` what 2.18 gives: 1 idle, 2 while
+a delayed send waits, 4 while a frame goes out, 5 with the receiver
+enabled.

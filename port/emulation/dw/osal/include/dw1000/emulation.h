@@ -87,6 +87,27 @@ void dw1000_emulation_drop_next_start(struct dw1000_emulation *e);
 void dw1000_emulation_fail_next_frame(struct dw1000_emulation *e);
 
 /**
+ * Set the carrier recovery integrator the model reports for the frames
+ * it receives from now on (`DRX_CAR_INT`, UM 7.2.40.11), as the raw
+ * register: 21 bits signed, positive for a local clock faster than the
+ * sender's. The model has no clocks to derive it from, so it is a given.
+ *
+ * Written with each frame as it is demodulated, and once only: like the
+ * chip's, the register is not in the double buffered swinging set, so
+ * the next frame overwrites it whichever buffer the host is on. For a
+ * test of a host reading the frame's integrator rather than the next
+ * one's.
+ *
+ * Like the LDE knob below it stands until changed or the model is reset,
+ * which sets it back to 0.
+ *
+ * @param e		the emulation
+ * @param value		the integrator, sign-extended to 32 bits
+ */
+void dw1000_emulation_carrier_integrator(struct dw1000_emulation *e,
+					 int32_t value);
+
+/**
  * Give the LDE a run of its own, @p ticks device clock ticks long.
  *
  * Zero, the default and the value a reset restores, keeps a reception

@@ -401,6 +401,13 @@ explicitly does send one, even if the receiver was already on.
 - **Sleep and wake**: the `WAKEUP` IO line still aborts the process,
   and `AON` is storage only.
 - `RX_TTCKI` and `RX_TTCKO` are still the constants `0x1000` and `0`.
+- `DRX_CAR_INT` is whatever `dw1000_emulation_carrier_integrator()`
+  was last given (0 after a reset), written with each frame as it is
+  demodulated: there are no clocks behind it, and `RXAUTR` does not
+  clear it as the chip's re-enable does (`DW1000.md`). Like the chip's, it is a
+  single register outside the swinging set, which is what the knob is
+  for: `tests/emulation/dblbuff.c` has a frame overwrite it while the
+  previous one is being read out.
 - `RX_FINFO`'s `RXPACC`, `RXPSR`, `RXBR` and `RXNSPL`, and all of
   `RX_FQUAL`: there is no signal model behind them, so a receive power
   estimate computed from this port is meaningless rather than merely
@@ -423,7 +430,7 @@ explicitly does send one, even if the receiver was already on.
   (except `RXPRF`, which sizes a preamble symbol), `USR_SFD`,
   `AGC_CTRL`, `EXT_SYNC`, `RF_CONF`, `FS_CTRL`, `AON`, `PMSC`,
   `TX_POWER`, `OTP_IF`, and `DRX_CONF` except `DRX_PRETOC`,
-  `DRX_TUNE2` and `RXPACC_NOSAT`.
+  `DRX_TUNE2`, `RXPACC_NOSAT` and `DRX_CAR_INT`.
 - Errata 1.4 is not modelled at all: neither the TX-1 silent window,
   nor the RX-1 corruption of the second buffer's 129th octet, nor the
   IRQ-1 glitch.

@@ -27,6 +27,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <math.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -552,6 +553,28 @@ static struct {
     uint64_t rmarker_later;
 } lde_probe;
 
+/* What step_carrier_integrator_is_the_frames() records: what the driver
+ * reported for the frame in rx_ok, before and after a second frame landed
+ * in the other buffer, and what the live register held by then.
+ */
+static struct {
+    bool     active;
+    int32_t  next;              /* the knob, for the frame asked in rx_ok */
+    unsigned rx_ok;
+    int32_t  cint_entry;        /* reported, entering rx_ok              */
+    int32_t  cint_after;        /* ... once the next frame was in        */
+    int32_t  cint_live;         /* the register itself, by then          */
+    double   drift;             /* dw1000_rx_get_carrier_drift(), likewise */
+    bool     next_taken;        /* the model completed the next frame    */
+    int32_t  cint_second;       /* reported for that frame, next pass    */
+} car_probe;
+
+/* The model itself, for the steps that reach past the registers to ask
+ * it for what it would never produce on its own: a failed frame, a
+ * carrier integrator. Set by main().
+ */
+static struct dw1000_emulation *g_emulation;
+
 /* The medium, reachable from inside a callback: the third frame is asked
  * for there rather than by the step, which is the whole point.
  */
@@ -761,6 +784,28 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	return;
     }
 
+    if (car_probe.active) {
+	if (car_probe.rx_ok++ > 0) {
+	    car_probe.cint_second = dw1000_rx_get_carrier_integrator(dw);
+	    return;
+	}
+	int host, ic;
+	car_probe.cint_entry = dw1000_rx_get_carrier_integrator(dw);
+	buffer_pointers(dw, &host, &ic);
+	dw1000_emulation_carrier_integrator(g_emulation, car_probe.next);
+	deliver_from_callback(dw, g_stub, 1);
+	car_probe.next_taken = wait_for_ic_move(dw, ic);
+	car_probe.cint_after = dw1000_rx_get_carrier_integrator(dw);
+	car_probe.drift      = dw1000_rx_get_carrier_drift(dw);
+	uint8_t b[DW1000_LEN_DRX_CAR_INT];
+	_dw1000_reg_read(dw, DW1000_REG_DRX_CONF, DW1000_OFF_DRX_CAR_INT,
+			 b, sizeof(b));
+	int32_t x = (int32_t)(((uint32_t)b[0] | ((uint32_t)b[1] << 8) |
+			       ((uint32_t)b[2] << 16)) & DW1000_MSK_DRX_CAR_INT);
+	car_probe.cint_live = (x ^ (1 << 20)) - (1 << 20);
+	return;
+    }
+
     (void)status;
 
     if (! rx_probe.active)
@@ -831,11 +876,6 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
  */
 static dw1000_config_t *g_config;
 static struct dw1000_radio    g_radio;
-
-/* The model itself, for the one step that reaches past the registers to
- * ask it for a frame it would never produce on its own.
- */
-static struct dw1000_emulation *g_emulation;
 
 static const char *
 restart(dw1000_t *dw)
@@ -2149,6 +2189,120 @@ stub_start(struct stub *s, const char *path, pthread_t *thread)
     return pthread_create(thread, NULL, stub_medium, s) == 0;
 }
 
+/* The carrier integrator is not in the swinging set (UM table 7), so a
+ * frame that lands in the other buffer while rx_ok reads this one out
+ * overwrites it. The driver samples it in the pass, as it does
+ * DRX_RXPACC_NOSAT, and what rx_ok is handed must be this frame's.
+ *
+ * Two values the model reports for two frames, the first negative so
+ * the 21-bit sign extension is exercised: rx_ok of the first asks for
+ * the second and waits for it, then reads the integrator again. The
+ * live register must by then hold the second value (else the step proves
+ * nothing), and the driver must still report the first, converted by
+ * UM 7.2.40.11 with this file's radio, channel 5 at 6.8 Mbps. The pass
+ * after it must report the second.
+ *
+ * Run with rxauto clear, the one configuration in which the chip's
+ * integrator can be read at all (RXAUTR clears it: DW1000.md); the
+ * driver re-enables early itself, double buffered, which is what lets
+ * the second frame land during rx_ok. With rxauto set again the drift
+ * must be NAN, not a 0 that reads as no offset.
+ */
+static const char *
+carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
+{
+    const int32_t first  = -1000;
+    const int32_t second =  2000;
+    uint32_t    st;
+    const char *why;
+
+    if ((why = restart(dw)) != NULL)
+	return why;
+
+    memset(&car_probe, 0, sizeof(car_probe));
+    car_probe.next = second;
+    g_stub = s;
+
+    dw1000_emulation_carrier_integrator(g_emulation, first);
+    deliver(dw, s, 1);
+    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
+	return REASON("no RXFCG for the first frame within 2 s"
+		      " (status 0x%08" PRIx32 ")", st);
+
+    car_probe.active = true;
+    dw1000_process_events(dw);
+    dw1000_process_events(dw);
+    car_probe.active = false;
+    dw1000_emulation_carrier_integrator(g_emulation, 0);
+
+    printf("    integrator: entry %" PRId32 ", after %" PRId32
+	   ", live %" PRId32 ", next pass %" PRId32 "\n",
+	   car_probe.cint_entry, car_probe.cint_after,
+	   car_probe.cint_live, car_probe.cint_second);
+
+    if (car_probe.rx_ok == 0)
+	return "the rx_ok callback never ran for the first frame";
+    if (car_probe.cint_entry != first)
+	return REASON("rx_ok was handed integrator %" PRId32 ", want %" PRId32,
+		      car_probe.cint_entry, first);
+    if (! car_probe.next_taken)
+	return "the model did not complete a second frame within 2 s of"
+	       " rx_ok asking for one";
+    if (car_probe.cint_live != second)
+	return REASON("the live register holds %" PRId32 ", want %" PRId32
+		      ": the second frame did not overwrite it, and the step"
+		      " proves nothing", car_probe.cint_live, second);
+    if (car_probe.cint_after != first)
+	return REASON("once the second frame was in, rx_ok was handed %"
+		      PRId32 ", the next frame's, want %" PRId32,
+		      car_probe.cint_after, first);
+
+    /* -Cint * 2^-17 / (2 * 1024 / 998.4e6) / 6489.6e6 */
+    double want = -(double)first / 131072.0 / (2.0 * 1024.0 / 998.4e6)
+		  / 6489.6e6;
+    /* Written so that a NAN fails it rather than passing: every
+     * comparison with a NAN is false. */
+    if (! (fabs(car_probe.drift - want) <= 1e-15))
+	return REASON("dw1000_rx_get_carrier_drift() gave %.6e, want %.6e",
+		      car_probe.drift, want);
+    if (! (car_probe.drift > 0.0))
+	return "a negative integrator (local slower) gave a non-positive"
+	       " drift: the sign is not the time tracking's";
+
+    if (car_probe.rx_ok < 2)
+	return "the pass after it never reported the second frame";
+    if (car_probe.cint_second != second)
+	return REASON("the second frame was handed %" PRId32 ", want %" PRId32,
+		      car_probe.cint_second, second);
+
+    return NULL;
+}
+
+/* The step proper runs with rxauto clear from start to finish: the
+ * driver reads the flag at call time, through the config it keeps a
+ * pointer to, so clearing it for the restart alone would leave every
+ * drift in the step NAN. Restored on every path, then the NAN itself
+ * is asked for, rxauto set and double buffered.
+ */
+static const char *
+step_carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
+{
+    const char *why;
+
+    g_config->rxauto = 0;
+    why = carrier_integrator_is_the_frames(dw, s);
+    g_config->rxauto = 1;
+    if (why != NULL)
+	return why;
+
+    if ((why = restart(dw)) != NULL)
+	return why;
+    if (! isnan(dw1000_rx_get_carrier_drift(dw)))
+	return "with rxauto set, double buffered, the carrier drift is a"
+	       " number, not NAN";
+    return NULL;
+}
+
 int
 main(void)
 {
@@ -2280,6 +2434,8 @@ main(void)
                                     step_stale_frame_told_apart(&dw, &stub));
     step("a cut LDE run is an error",
                                     step_lde_cut_frame_is_an_error(&dw, &stub));
+    step("the carrier integrator is the frame's",
+                                    step_carrier_integrator_is_the_frames(&dw, &stub));
 
     dw1000_txrx_off(&dw);
     /* The three steps, in the order dw1000/emulation.h insists on:

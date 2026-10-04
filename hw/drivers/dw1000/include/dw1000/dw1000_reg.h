@@ -526,6 +526,11 @@
 #define DW1000_OFF_DRX_SFDTOC                   0x20
 #define DW1000_OFF_DRX_PRETOC                   0x24
 #define DW1000_OFF_DRX_TUNE4H                   0x26
+/* UM §7.2.40.11: the carrier recovery integrator, 3 octets, read only,
+   21 bits signed (4 integer, 17 fractional). Not in the swinging set. */
+#define DW1000_OFF_DRX_CAR_INT                  0x28
+#define DW1000_LEN_DRX_CAR_INT                     3
+#define DW1000_MSK_DRX_CAR_INT            0x001FFFFF
 #define DW1000_OFF_DRX_RXPACC_NOSAT             0x2C
 
 /* UM §7.2.41.1 (RF_CONF): TXPOW and PGMIXBIASEN are the LDO and

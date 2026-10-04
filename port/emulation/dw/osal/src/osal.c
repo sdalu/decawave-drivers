@@ -133,6 +133,7 @@ struct e_deadline {
 struct dw1000_emulation {
     bool drop_next_start;               /* dw1000_emulation_drop_next_start() */
     bool fail_next_frame;               /* dw1000_emulation_fail_next_frame() */
+    int32_t car_int;                    /* dw1000_emulation_carrier_integrator() */
 
     /* The LDE phase, dw1000_emulation_lde_delay(). Zero (the reset
      * value) keeps a reception atomic, the way it always was. Otherwise
@@ -371,8 +372,8 @@ E_DEFINE_ACCESS(DRX_CONF,   E_ACCESS(   2, NONE ),  // 0x00 -
 		            E_ACCESS(   2, NONE ),  // 0x22 Reserved
 		            E_ACCESS(   2,  RW  ),  // 0x24 DRX_PRETOC
 		            E_ACCESS(   2,  RW  ),  // 0x26 DRX_TUNE4H
-		            E_ACCESS(   2,  RO  ),  // 0x28 DRX_CAR_INT
-		            E_ACCESS(   2, NONE ),  // 0x2A - (Undocumented)
+		            E_ACCESS(   3,  RO  ),  // 0x28 DRX_CAR_INT
+		            E_ACCESS(   1, NONE ),  // 0x2B - (Undocumented)
 		            E_ACCESS(   2,  RO  )); // 0x2C RXPACC_NOSAT
 E_DEFINE_ACCESS(RF_CONF,    E_ACCESS(   4,  RW  ),  // 0x00 RF_CONF
 		            E_ACCESS(   7, NONE ),  // 0x04 RF_RES1
@@ -1232,7 +1233,7 @@ dw1000_emulation_create(rsvc_t *rsvc,
     E_REG_ATTACH(e, AGC_CTRL,    SINGLE); // ignored
     E_REG_ATTACH(e, EXT_SYNC,    SINGLE); // ignored
     E_REG_ATTACH(e, GPIO_CTRL,   SINGLE);
-    E_REG_ATTACH(e, DRX_CONF,    SINGLE); // RXPACC_NOSAT, DRX_PRETOC, DRX_TUNE2
+    E_REG_ATTACH(e, DRX_CONF,    SINGLE); // RXPACC_NOSAT, DRX_CAR_INT, DRX_PRETOC, DRX_TUNE2
     E_REG_ATTACH(e, RF_CONF,     SINGLE); // ignored
     E_REG_ATTACH(e, TX_CAL,      SINGLE); // #define DW1000_OFF_TC_SARC : SAR_LTEMP / SAR_LVBAT
     E_REG_ATTACH(e, FS_CTRL,     SINGLE); // ignored
@@ -1317,6 +1318,13 @@ void dw1000_emulation_fail_next_frame(struct dw1000_emulation *e) {
     pthread_mutex_unlock(&e->mutex);
 }
 
+void dw1000_emulation_carrier_integrator(struct dw1000_emulation *e,
+					  int32_t value) {
+    pthread_mutex_lock(&e->mutex);
+    e->car_int = value;
+    pthread_mutex_unlock(&e->mutex);
+}
+
 void dw1000_emulation_lde_delay(struct dw1000_emulation *e, uint32_t ticks) {
     pthread_mutex_lock(&e->mutex);
     e->lde_delay = ticks;
@@ -1370,6 +1378,7 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
      * must not follow the chip through a hard reset.
      */
     e->lde_delay    = 0;
+    e->car_int      = 0;
     e->lde_rx_stamp = 0;
     e->lde_rx_rawst = 0;
     e->lde_crc_ok   = false;
@@ -2398,6 +2407,17 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	if (ranging) { DW1000_SET_FLG(rx_finfo, RX_FINFO_RNG); }
 	else         { DW1000_CLR_FLG(rx_finfo, RX_FINFO_RNG); }
 	E_REG_IC_WRITE32_KEY(e, rx_finfo, RX_FINFO);
+
+	// Update DRX_CAR_INT, the knob's value: the carrier recovery has
+	// converged once the frame is demodulated, so it is written with
+	// the frame and not with the LDE run. One live instance, not in
+	// the swinging set (UM table 7), so the next frame overwrites it.
+	uint32_t car_int = (uint32_t)e->car_int & DW1000_MSK_DRX_CAR_INT;
+	uint8_t  car_int_b[DW1000_LEN_DRX_CAR_INT] = {
+	    (uint8_t)car_int, (uint8_t)(car_int >> 8), (uint8_t)(car_int >> 16)
+	};
+	E_REG_IC_WRITE_KEY(e, car_int_b, sizeof(car_int_b),
+			   DRX_CONF, DRX_CAR_INT);
 	
 	// Update RX_BUFFER
 	memcpy(E_REG_DATA_KEY(e, RX_BUFFER), iopkt->rx.frame, framelen);

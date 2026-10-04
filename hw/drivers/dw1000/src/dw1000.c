@@ -980,6 +980,29 @@ void _dw1000_rx_reset(dw1000_t *dw) {
 
 /**
  * @internal
+ * @brief Read the carrier recovery integrator off the chip
+ *
+ * @param[in]  dw       driver context
+ *
+ * @return the 21-bit integrator, sign-extended
+ */
+static inline
+int32_t _dw1000_rx_read_car_int(dw1000_t *dw) {
+    // UM §7.2.40.11: 3 octets, 21 bits signed. Read exactly 3: the octet
+    // after it (0x27:2B) is undocumented.
+    uint8_t  b[DW1000_LEN_DRX_CAR_INT];
+    _dw1000_reg_read(dw, DW1000_REG_DRX_CONF, DW1000_OFF_DRX_CAR_INT,
+		     b, sizeof(b));
+    uint32_t x = ((uint32_t)b[0]       | ((uint32_t)b[1] <<  8) |
+		  ((uint32_t)b[2] << 16)) & DW1000_MSK_DRX_CAR_INT;
+    // Sign extending, as dw1000_rx_get_time_tracking() does for RXTOFS
+    const int32_t m = 1U << 20;
+    return ((int32_t)x ^ m) - m;
+}
+
+
+/**
+ * @internal
  * @brief Get the preamble accumulation count
  *
  * @param[in]  dw       driver context
@@ -2133,17 +2156,18 @@ bool dw1000_process_events(dw1000_t *dw) {
 	//   is toggled once the callback has consumed the frame, below.
 	//   The rx_ok callback must therefore NOT re-enable the receiver.
 	if (cfg->dblbuff) {
-	    //   Two registers the read-out needs are *not* in that set:
-	    //   DRX_RXPACC_NOSAT (0x27:2C) and LDE_THRESH (0x2E:0000) are
-	    //   both absent from UM table 7 (whose swinging set is four
-	    //   status bits and register files 0x10 to 0x15), so there is
-	    //   a single live instance of each and the next frame's LDE
-	    //   run overwrites them. Sample them here, while they still
-	    //   belong to the frame being reported, and before the
-	    //   receiver is re-enabled below.
+	    //   Three registers the read-out needs are *not* in that set:
+	    //   DRX_RXPACC_NOSAT (0x27:2C), DRX_CAR_INT (0x27:28) and
+	    //   LDE_THRESH (0x2E:0000) are absent from UM table 7 (whose
+	    //   swinging set is four status bits and register files 0x10
+	    //   to 0x15), so there is a single live instance of each and
+	    //   the next frame's reception overwrites them. Sample them
+	    //   here, while they still belong to the frame being
+	    //   reported, and before the receiver is re-enabled below.
 	    dw->rxpacc_nosat =
 		_dw1000_reg_read16(dw, DW1000_REG_DRX_CONF,
 				   DW1000_OFF_DRX_RXPACC_NOSAT);
+	    dw->car_int = _dw1000_rx_read_car_int(dw);
 	    dw->lde_thresh =
 		_dw1000_reg_read16(dw, DW1000_REG_LDE_IF,
 				   DW1000_OFF_LDE_THRESH);
@@ -3022,7 +3046,8 @@ void dw1000_rx_get_time_tracking(dw1000_t *dw,
 	    _dw1000_reg_read32(dw, DW1000_REG_RX_TTCKI, DW1000_OFF_NONE);
     }
 
-    // UM §7.2.22: Receiver Time Tracking Offset
+    // UM §7.2.22: Receiver Time Tracking Offset. Positive when the local
+    // clock runs fast, whatever the worked example there says (DW1000.md).
     if (offset) {
 	// Sign extending see:
 	//   http://graphics.stanford.edu/~seander/bithacks.html#FixedSignExtend
@@ -3041,6 +3066,57 @@ void dw1000_rx_get_time_tracking(dw1000_t *dw,
 	const int32_t m = 1U << (DW1000_LEN_RX_TTCKO_RXTOFS-1);
 	*offset = (x ^ m) - m;
     }
+}
+
+
+int32_t dw1000_rx_get_carrier_integrator(dw1000_t *dw) {
+    // Not in the swinging set (UM table 7): in double buffered mode the
+    // live register may already describe the next frame, so use the
+    // value dw1000_process_events() sampled for this one.
+    return dw->config->dblbuff ? dw->car_int : _dw1000_rx_read_car_int(dw);
+}
+
+
+double dw1000_rx_get_carrier_drift(dw1000_t *dw) {
+    // UM §7.2.40.11:
+    //   Foffset = Cint * 2^-17 / (2 * Nsamples / Fs)    in Hz
+    //   ppm     = -1e6 * Foffset / Fc
+    // with Fs = 998.4 MHz, Nsamples 8192 at 110 kbps and 1024 otherwise,
+    // and Fc the channel's centre frequency (UM §10.5, table 61).
+    // Table 35 tabulates the product for channels 2, 3 and 5: on
+    // channel 5 at 6.8 Mbps, -0.5731e-3 ppm per step.
+    //
+    // The minus sign is the manual's. With it, a positive result means
+    // the transmitter runs fast, as dw1000_rx_get_clock_drift() has it:
+    // the integrator is positive when the local clock runs faster
+    // (deca_device.c says so, and the probe's timestamps agree, both
+    // ways round: DW1000.md).
+    // With RXAUTR, double buffered, the chip clears the integrator
+    // before a host can read it: 0 on 220 frames of 220, against
+    // readings with the bit clear (DW1000.md). A 0 would read as "no
+    // offset", so say there is none. Single buffered, RXAUTR re-enables
+    // after a failure only (UM §7.2.6), so a good frame's integrator
+    // stands until the host re-enables.
+    if (dw->config->rxauto && dw->config->dblbuff)
+	return NAN;
+
+    double fc;
+    switch (dw->radio.channel) {
+    case 1:  fc = 3494.4e6; break;
+    case 2:
+    case 4:  fc = 3993.6e6; break;
+    case 3:  fc = 4492.8e6; break;
+    case 5:
+    case 7:  fc = 6489.6e6; break;
+    default: return 0.0;    // unreachable: dw1000_configure() refused it
+    }
+    const double fs       = 998.4e6;
+    const double nsamples =
+	(dw->radio.bitrate == DW1000_BITRATE_110KBPS) ? 8192.0 : 1024.0;
+    const double foffset  =
+	(double)dw1000_rx_get_carrier_integrator(dw) / 131072.0
+	/ (2.0 * nsamples / fs);
+    return -foffset / fc;
 }
 
 

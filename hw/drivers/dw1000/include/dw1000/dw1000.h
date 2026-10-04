@@ -666,7 +666,8 @@ struct dw1000 {
 
     int8_t   rxpacc_adj;    // RXPACC SFD correction (UM table 18)
     uint16_t rxpacc_nosat;  // Sampled for the frame being reported:
-    uint16_t lde_thresh;    // neither is in the swinging set, UM table 7
+    uint16_t lde_thresh;    // none of the three is in the swinging set,
+    int32_t  car_int;       //  UM table 7 (car_int sign-extended)
     uint8_t  rx_held;       // Double buffered: a reported frame is still
                             //  in the host side buffer, being read out
                             //  by the rx_ok callback. Releasing it now
@@ -2020,12 +2021,15 @@ void dw1000_rx_get_info(dw1000_t *dw, dw1000_rxinfo_t *rxinfo);
 
 
 /**
- * @brief Get (an estimation of) transmitter clock drift
+ * @brief Get the receiver's time tracking of the frame, raw
  *
- * @details The transmitter clock drift is calculated with
- *          <code>drift = offset/interval</code>.
- *          If positive the transmitter clock is running faster,
- *          if negative the transmitter clock is running slower.
+ * @details RXTOFS over RXTTCKI (UM §7.2.21, §7.2.22), as the chip
+ *          reports them. <code>offset/interval</code> is the local
+ *          clock's offset from the transmitter's: positive when the
+ *          LOCAL clock runs faster. That is the opposite of the sign
+ *          the §7.2.22 worked example states, and it is measured:
+ *          DW1000.md, "RXTOFS is positive when the receiver's clock runs
+ *          fast". dw1000_rx_get_clock_drift() negates it.
  *
  * @note    Interval value is dependant of the radio configuration (PRF value),
  *          so it is not necessary to retrieve it everytime.
@@ -2123,7 +2127,10 @@ uint64_t dw1000_rx_get_rmarker_time(dw1000_t *dw) {
 /**
  * @brief Get (an estimation of) transmitter clock drift
  *
- * @details If positive the transmitter clock is running faster,
+ * @details From the time tracking, <code>-offset/interval</code> of
+ *          dw1000_rx_get_time_tracking(): the sign is the negation of
+ *          what the chip reports (see there).
+ *          If positive the transmitter clock is running faster,
  *          if negative the transmitter clock is running slower.
  *
  * @param[in]  dw       driver context
@@ -2140,8 +2147,56 @@ double dw1000_rx_get_clock_drift(dw1000_t *dw) {
     // the analogous case.
     if (interval == 0)
 	return 0.0;
-    return (double)offset / (double)interval;
+    return -(double)offset / (double)interval;
 }
+
+
+/**
+ * @brief Get the carrier recovery integrator of the frame
+ *
+ * @details The receiver's other estimate of the transmitter's clock
+ *          offset, from its carrier recovery loop rather than its
+ *          timing tracking (UM §7.2.40.11). Positive when the local
+ *          clock runs faster than the transmitter's, as the offset of
+ *          dw1000_rx_get_time_tracking() is.
+ *          dw1000_rx_get_carrier_drift() converts it.
+ *
+ * @note    Not in the double buffered swinging set (UM table 7). In
+ *          double buffered mode the value is the one
+ *          dw1000_process_events() sampled for the frame being
+ *          reported, as for the preamble accumulation count.
+ *
+ * @note    With @p rxauto set, double buffered, it reads 0: the chip's
+ *          own re-enable clears it before a host can read it (measured,
+ *          DW1000.md, "RXAUTR clears the carrier integrator").
+ *          dw1000_rx_get_carrier_drift() reports NAN in that case.
+ *
+ * @param[in]  dw       driver context
+ *
+ * @return the 21-bit integrator, sign-extended
+ */
+int32_t dw1000_rx_get_carrier_integrator(dw1000_t *dw);
+
+
+/**
+ * @brief Get (an estimation of) transmitter clock drift, from the carrier
+ *
+ * @details The carrier integrator converted by UM §7.2.40.11 to a ratio,
+ *          with the sign and unit of dw1000_rx_get_clock_drift():
+ *          if positive the transmitter clock is running faster,
+ *          if negative the transmitter clock is running slower.
+ *          One step of the integrator is about 5.7e-10 on channel 5 and
+ *          9.3e-10 on channel 2 (eight times less at 110 kbps), against
+ *          about 3e-8 for one step of the time tracking offset.
+ *
+ * @note    Converted with the channel and bitrate of the radio as
+ *          configured. NAN when @p rxauto and @p dblbuff are both set,
+ *          the integrator then reading 0 whatever the offset (see
+ *          dw1000_rx_get_carrier_integrator()); test with isnan().
+ *
+ * @param[in]  dw       driver context
+ */
+double dw1000_rx_get_carrier_drift(dw1000_t *dw);
 
 
 /*===========================================================================*/
