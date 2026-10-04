@@ -498,6 +498,9 @@ stub_medium(void *args)
 
 static dw1000_t dw;
 
+/* The model, for the one step that gives it a carrier integrator. */
+static struct dw1000_emulation *g_emulation;
+
 static struct {
     pthread_mutex_t lock;
     pthread_cond_t  wake;
@@ -826,11 +829,16 @@ step_init_resolves(struct stub *s)
     char want[64];
     unsigned i;
 
+    /* -1745 steps of the integrator: the responder 1.000 ppm fast on
+     * channel 5 at 6.8 Mbps, the radio this file starts with (UM
+     * 7.2.40.11, table 35: -0.5731e-3 ppm a step). */
+    dw1000_emulation_carrier_integrator(g_emulation, -1745);
     peer_set(s, PEER_ANSWERS, false);
     nlines = 0;
     r = dw1000_probe_twr_init_run(&dw, 3, false, 1, OWN_ADDR, PEER_ADDR,
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
+    dw1000_emulation_carrier_integrator(g_emulation, 0);
 
     if (r.attempted != 3 || r.resolved != 3)
 	return REASON("attempted=%u resolved=%u, wanted 3 and 3",
@@ -866,6 +874,12 @@ step_init_resolves(struct stub *s)
 	    return REASON("record %u lacks the initiator's die: %s", i, l);
 	if (has(l, "sym_mm=-") || has(l, "asym_mm=-") || has(l, "ss_mm=-"))
 	    return REASON("record %u lacks an estimate: %s", i, l);
+	/* The RESPONSE's two clock offsets: the model's time tracking
+	 * reads 0 over a non-zero interval, and its integrator is the one
+	 * given above, converted and signed. */
+	if (!has(l, "init_ttck_ppm=0.000") ||
+	    !has(l, "init_carint_ppm=1.000"))
+	    return REASON("record %u, the clock offsets: %s", i, l);
     }
     if (field(lines[3], "of") != 3 || field(lines[3], "completed") != 3 ||
 	!has(lines[3], "role=twr_init"))
@@ -1372,6 +1386,7 @@ main(void)
     }
 
     emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
+    g_emulation = emulation;
     ioline_irq.emulation   = emulation;
     ioline_reset.emulation = emulation;
     spi.emulation          = emulation;

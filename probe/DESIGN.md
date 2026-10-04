@@ -436,8 +436,11 @@ compile time (`PROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US`,
 `PROBE_EXCHANGE_POLL_TIMEOUT_US`), which is how the gate proves a run
 nobody polls ends rather than hangs. A wait that runs out ends the
 run: before any POLL it means nobody came, after one that the
-initiator has finished. So the responder's count is a ceiling, and need
-not be the initiator's count plus its warm-up; and its `STATS` line,
+initiator has finished. So the responder's count is a ceiling, but one
+on every POLL it answers, the initiator's warm-up included, which it
+cannot tell from the rest: it must be at least the initiator's count
+plus its warm-up, or the initiator's last exchanges go unanswered. Its
+`STATS` line,
 with `of=` the POLLs it answered, says which it was. An unbounded wait
 would be the one failure this instrument could not report: absence,
 indistinguishable from a responder that was never started.
@@ -456,6 +459,25 @@ Units: instants in device clock ticks; distances in millimetres;
 temperature in hundredths of a degree Celsius; voltage in millivolts;
 receive and first-path power in hundredths of a dBm, negated. A missing
 value is rendered `-`.
+
+The probe appends four fields of its own after those, ahead of
+`status=` and the provenance below, so that a positional reader of the
+reference's fields still works:
+
+```text
+    exchange= ss_mm= init_ttck_ppm= init_carint_ppm=
+```
+
+`exchange` and `ss_mm` say which exchange ran and what a single-sided
+estimate makes of it. The last two are the responder's clock offset as
+the initiator's receiver tracked it on the RESPONSE, in ppm with three
+decimals (parts per billion in the record), from the chip's two
+estimators: the timing tracking and the carrier integrator. They are
+taken on the RESPONSE because it closes `round1`, whose partner
+`reply1` is the interval on the responder's clock a single-sided
+estimate has to correct. They are read inside `rx_ok`, with the frame,
+because double buffered the integrator is the driver's per-frame sample
+only until the callback returns.
 
 Two deliberate departures from the reference:
 

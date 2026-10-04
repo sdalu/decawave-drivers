@@ -116,7 +116,9 @@ and the applied transmit power. A role run prints the configuration
 and the power first, so every run's log says what the radio was.
 
 Start the responder first; it waits, so the order matters. Its count
-is a ceiling: it stops when the initiator does.
+is a ceiling: it stops when the initiator does, or after that many
+POLLs, the initiator's warm-up included (five by default), so give it
+at least the initiator's count plus the warm-up.
 
 ```sh
 # on the responder
@@ -146,6 +148,7 @@ to initiator. A `TWR` line per counted exchange, then one `STATS` line:
 ```text
 TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     sym_mm=927.9 asym_mm=949.1 … exchange=ds ss_mm=1402.3
+    init_ttck_ppm=-1.721 init_carint_ppm=-1.684
     status=ok node=rpi-c role=twr_init run=-
 STATS role=twr_init … completed=30 of=30 heard=70 drop_unwatched=0 …
 ```
@@ -163,6 +166,26 @@ the millimetre, which is the useful part:
 | `asym_mm` | asymmetric double-sided; does not, and is tightest |
 | `ss_mm`   | single-sided, from four instants; drift-sensitive  |
 
+And the responder's clock offset, as the initiator's receiver tracked
+it on the RESPONSE, in ppm, positive when the responder's clock runs
+fast, two ways:
+
+| Field             | What it is                                      |
+| :---------------- | :---------------------------------------------- |
+| `init_ttck_ppm`   | from the timing tracking, `RXTOFS` over `RXTTCKI` |
+| `init_carint_ppm` | from the carrier integrator, `DRX_CAR_INT`      |
+
+The second is the finer by a factor of thirty to fifty
+(`hw/drivers/dw1000/DESIGN.md` compares them), and it needs the
+chip's automatic receiver re-enable off when double buffered: with it
+on, the chip clears the integrator first and the field prints `-`. The
+Pi application has it off; the Zephyr application has it on. Either corrects the
+single-sided estimate the way a ranging stack would, with `e` the
+offset as a ratio: `(round1 - reply1 × (1 - e)) / 2`, where
+`round1 = t_rr - t_sp` and `reply1 = t_sr - t_rp`. On a four-frame
+exchange `asym_mm` is the reference to judge that against, being
+insensitive to the offset in the first place, and the two come from the
+same instants. The numbers in the example line above are illustrative.
 Every role's first line is `SETUP`, the radio the run had, read back
 off the chip, so that runs at different settings stay apart in a
 capture:

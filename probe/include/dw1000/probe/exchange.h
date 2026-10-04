@@ -104,11 +104,14 @@ struct dw1000_probe_twr_resp_result {
  * POLL arrives (tens of seconds, a harness's head start) and short after
  * it, and a wait that ends with nothing ends the run: before any POLL it
  * means nobody came, after one that the initiator has finished. So
- * @p count is a ceiling, and need not be the initiator's count plus its
- * warm-up.
+ * @p count is a ceiling, and the run can end before it. It is a
+ * ceiling on every POLL answered, the initiator's warm-up included,
+ * which a responder cannot tell from the rest: a count below the
+ * initiator's count plus its warm-up leaves the initiator's last
+ * exchanges unanswered.
  *
  * @param dw         the driver instance
- * @param count      the most exchanges to answer
+ * @param count      the most POLLs to answer, warm-up included
  * @param ss         true for the single-sided exchange; the
  *                   initiator must agree
  * @param own_addr   this node's address

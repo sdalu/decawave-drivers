@@ -96,6 +96,7 @@
  * footprint.
  */
 
+#include <math.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -324,6 +325,9 @@ struct rx_capture {
     uint64_t rx_time;            /* dw1000_rx_get_rmarker_time(), at capture */
     double   power_signal_dbm;   /* dw1000_rx_get_power_estimate() signal    */
     double   power_firstpath_dbm;/* ... and first-path, both at capture      */
+    int32_t  ttck_offset;        /* dw1000_rx_get_time_tracking(), RXTOFS     */
+    uint32_t ttck_interval;      /* ... and RXTTCKI, 0 when there is none     */
+    double   carrier_drift;      /* dw1000_rx_get_carrier_drift()             */
 };
 
 /* Frames are held in a ring, not in a single slot.
@@ -358,6 +362,12 @@ dw1000_probe_rx_capture(dw1000_t *dw, size_t length)
     slot->rx_time = dw1000_rx_get_rmarker_time(dw);
     dw1000_rx_get_power_estimate(dw, &slot->power_signal_dbm,
                                  &slot->power_firstpath_dbm);
+    /* Both clock offset estimates here, inside rx_ok, for the reason the
+     * driver gives: double buffered, the carrier integrator is not in
+     * the swinging set, and only the driver's sample of it is this
+     * frame's by the time a wait looks at the ring. */
+    dw1000_rx_get_time_tracking(dw, &slot->ttck_offset, &slot->ttck_interval);
+    slot->carrier_drift = dw1000_rx_get_carrier_drift(dw);
     /* Published last: a consumer reads the entry only once the count
      * that indexes it has advanced past it. */
     rx_frame_seq++;
@@ -703,9 +713,11 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
          * short one after, by which time the initiator is known to be
          * running. A wait that ends with nothing ends the run: before
          * any POLL it means nobody came, after one that the initiator
-         * has finished. The responder records nothing, so there is no
-         * attempt to account for, and @p count is a ceiling rather than
-         * a number the initiator's warm-up has to be added to. */
+         * has finished. @p count is a ceiling on the POLLs answered, and
+         * the warm-up POLLs count against it: they look like any other
+         * on the air, so a responder cannot tell them apart. A caller
+         * adds the initiator's warm-up to its count, or gives a larger
+         * one and lets the timeout end the run. */
         rx_arm(dw, 0);
         struct rx_capture poll;
         dw1000_probe_time_t poll_deadline = dw1000_probe_port_now() +
@@ -850,6 +862,24 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
                 if (dw1000_probe_pack_power(response.power_firstpath_dbm, &packed)) {
                     rec.init_fp  = packed;
                     rec.present |= DW1000_PROBE_F_INIT_FP;
+                }
+
+                /* The responder's clock as this receiver tracked it on
+                 * the RESPONSE, both ways, in parts per billion. */
+                if (response.ttck_interval != 0) {
+                    /* Negated: RXTOFS is positive when THIS clock runs
+                     * fast, and the field is the responder's offset
+                     * (dw1000_rx_get_time_tracking()). */
+                    rec.init_ttck_ppb = (int32_t)llround(
+                        -1e9 * (double)response.ttck_offset /
+                        (double)response.ttck_interval);
+                    rec.present |= DW1000_PROBE_F_INIT_TTCK;
+                }
+                /* NAN when the receiver runs with rxauto, the chip
+                 * clearing the integrator first: absent, not 0. */
+                if (!isnan(response.carrier_drift)) {
+                    rec.init_carint_ppb = (int32_t)llround(1e9 * response.carrier_drift);
+                    rec.present        |= DW1000_PROBE_F_INIT_CARINT;
                 }
 
                 /* The receiver up for REPORT. Four-frame, the chip does

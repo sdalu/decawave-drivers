@@ -227,6 +227,22 @@ fmt_tenths(char *buf, size_t len, uint32_t present, uint32_t bit, int32_t v)
     return buf;
 }
 
+/* Three decimals, thousandths taken as a signed magnitude, for the same
+ * reason as tenths above: -1234 is "-1.234" and -5 is "-0.005".
+ */
+static const char *
+fmt_thousandths(char *buf, size_t len, uint32_t present, uint32_t bit,
+		int32_t v)
+{
+    const char *absent = fmt_absent(present, bit);
+    if (absent != NULL)
+	return absent;
+    int64_t mag = v < 0 ? -(int64_t)v : (int64_t)v;
+    snprintf(buf, len, "%s%" PRId64 ".%03" PRId64,
+	     v < 0 ? "-" : "", mag / 1000, mag % 1000);
+    return buf;
+}
+
 /* tx_power_db_x10: a read-back applied value, always present. */
 static const char *
 fmt_tenths_always(char *buf, size_t len, int16_t v)
@@ -273,6 +289,7 @@ dw1000_probe_record_format(char *buf, size_t len,
     char b_resp_rx[DW1000_PROBE_FIELD_BUFSZ], b_resp_fp[DW1000_PROBE_FIELD_BUFSZ];
     char b_init_rx[DW1000_PROBE_FIELD_BUFSZ], b_init_fp[DW1000_PROBE_FIELD_BUFSZ];
     char b_ss[DW1000_PROBE_FIELD_BUFSZ];
+    char b_ttck[DW1000_PROBE_FIELD_BUFSZ], b_carint[DW1000_PROBE_FIELD_BUFSZ];
 
     return (size_t)snprintf(buf, len,
 	"TWR seq=%u"
@@ -281,6 +298,7 @@ dw1000_probe_record_format(char *buf, size_t len,
 	" resp_temp=%s resp_vbat=%s init_temp=%s init_vbat=%s"
 	" resp_rx=%s resp_fp=%s init_rx=%s init_fp=%s"
 	" exchange=%s ss_mm=%s"
+	" init_ttck_ppm=%s init_carint_ppm=%s"
 	" status=%s node=%s role=%s run=%s",
 	(unsigned)record->seq,
 	fmt_u64(b_t_sp, sizeof(b_t_sp), p, DW1000_PROBE_F_T_SP, record->t_sp),
@@ -305,6 +323,10 @@ dw1000_probe_record_format(char *buf, size_t len,
 	fmt_u16(b_init_fp, sizeof(b_init_fp), p, DW1000_PROBE_F_INIT_FP, record->init_fp),
 	dw1000_probe_exchange_name(record->exchange),
 	fmt_tenths(b_ss, sizeof(b_ss), p, DW1000_PROBE_F_SS, record->ss_dmm),
+	fmt_thousandths(b_ttck, sizeof(b_ttck),
+			p, DW1000_PROBE_F_INIT_TTCK, record->init_ttck_ppb),
+	fmt_thousandths(b_carint, sizeof(b_carint),
+			p, DW1000_PROBE_F_INIT_CARINT, record->init_carint_ppb),
 	dw1000_probe_status_name(record->status),
 	fmt_str(origin->node),
 	dw1000_probe_role_name(origin->role),

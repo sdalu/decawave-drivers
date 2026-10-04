@@ -87,6 +87,7 @@ case_complete_record(void)
 	" resp_temp=2537 resp_vbat=3300 init_temp=-150 init_vbat=3280"
 	" resp_rx=8825 resp_fp=9012 init_rx=8790 init_fp=8955"
 	" exchange=ds ss_mm=1032.2"
+	" init_ttck_ppm=-1.234 init_carint_ppm=0.005"
 	" status=ok node=D4 role=twr_resp run=r1";
     struct dw1000_probe_record r = {
 	.seq = 7, .status = DW1000_PROBE_STATUS_OK, .present = DW1000_PROBE_F_ALL,
@@ -98,6 +99,7 @@ case_complete_record(void)
 	.init_temp = -150, .init_vbat = 3280,
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
+	.init_ttck_ppb = -1234, .init_carint_ppb = 5,
     };
     struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
@@ -142,6 +144,8 @@ case_cleared_bits(void)
 	{ DW1000_PROBE_F_INIT_TEMP, " init_temp=-" },
 	{ DW1000_PROBE_F_SYM,       " sym_mm=-"    },
 	{ DW1000_PROBE_F_ASYM,      " asym_mm=-"   },
+	{ DW1000_PROBE_F_INIT_TTCK,   " init_ttck_ppm=-"   },
+	{ DW1000_PROBE_F_INIT_CARINT, " init_carint_ppm=-" },
     };
     char buf[DW1000_PROBE_RECORD_MAX];
     size_t i;
@@ -186,6 +190,44 @@ case_negative_distances(void)
 	if (strstr(buf, needle) == NULL)
 	    return REASON("sym_dmm=%d: '%s' not in '%s'",
 			  t[i].v, needle, buf);
+    }
+    return NULL;
+}
+
+
+/* The clock offsets: parts per billion printed as ppm with three
+ * decimals, the sign taken once off the whole value as for tenths.
+ */
+static const char *
+case_clock_offsets(void)
+{
+    static const struct { int32_t v; const char *want; } t[] = {
+	{ -1234,   "-1.234"  },
+	{ -5,      "-0.005"  },
+	{ 0,       "0.000"   },
+	{ 20000,   "20.000"  },
+	{ INT32_MIN, "-2147483.648" },
+    };
+    struct dw1000_probe_record r = {
+	.status = DW1000_PROBE_STATUS_OK,
+	.present = DW1000_PROBE_F_INIT_TTCK,
+    };
+    struct dw1000_probe_origin o = { .node = "N", .role = DW1000_PROBE_ROLE_TWR_INIT, .run = "r" };
+    char buf[DW1000_PROBE_RECORD_MAX];
+    char needle[64];
+    size_t i;
+
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	r.init_ttck_ppb = t[i].v;
+	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+	/* The integrator is absent throughout, so the value ends
+	 * unambiguously at " init_carint_ppm=-".
+	 */
+	snprintf(needle, sizeof(needle),
+		 " init_ttck_ppm=%s init_carint_ppm=-", t[i].want);
+	if (strstr(buf, needle) == NULL)
+	    return REASON("init_ttck_ppb=%d: '%s' not in '%s'",
+			  (int)t[i].v, needle, buf);
     }
     return NULL;
 }
@@ -874,6 +916,7 @@ main(void)
     step("complete record",            case_complete_record());
     step("cleared bit prints -",       case_cleared_bits());
     step("negative distances",         case_negative_distances());
+    step("clock offsets",              case_clock_offsets());
     step("NULL/empty node and run",    case_null_and_empty_origin());
     step("status names",               case_status_names());
     step("role names",                 case_role_names());

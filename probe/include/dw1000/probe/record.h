@@ -148,6 +148,8 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
 #define DW1000_PROBE_F_INIT_RX     (1u << 14)
 #define DW1000_PROBE_F_INIT_FP     (1u << 15)
 #define DW1000_PROBE_F_SS          (1u << 16)
+#define DW1000_PROBE_F_INIT_TTCK   (1u << 17)
+#define DW1000_PROBE_F_INIT_CARINT (1u << 18)
 
 /** @brief The four instants a single-sided exchange yields: t_sp, t_rp,
  *         t_sr, t_rr. */
@@ -157,7 +159,7 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
 /** @brief Every estimate. */
 #define DW1000_PROBE_F_DISTANCES   0x100c0u
 /** @brief Everything a complete four-frame exchange yields. */
-#define DW1000_PROBE_F_ALL         0x1ffffu
+#define DW1000_PROBE_F_ALL         0x7ffffu
 
 /*===========================================================================*/
 /* The record                                                                */
@@ -179,11 +181,30 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  *  - temperature     hundredths of a degree Celsius, signed
  *  - voltage         millivolts
  *  - receive power   hundredths of a dBm, NEGATED: 8825 is -88.25 dBm
+ *  - clock offset    parts per BILLION, signed, printed as ppm with
+ *                    three decimals as `init_ttck_ppm=-1.234`; positive
+ *                    when the responder's clock runs faster than the
+ *                    initiator's
  *
  * `init_` is the initiator, the node that emits the record; `resp_` is
  * the responder, whose readings arrived in REPORT. `resp_rx` and
  * `resp_fp` are what the responder made of the POLL, `init_rx` and
  * `init_fp` what the initiator made of the RESPONSE.
+ *
+ * `init_ttck` and `init_carint` are the initiator receiver's two
+ * estimates of the responder's clock offset, taken on the RESPONSE:
+ * the one dw1000_rx_get_clock_drift() reports, from the timing tracking
+ * (RXTOFS over RXTTCKI, UM 7.2.22), and the one
+ * dw1000_rx_get_carrier_drift() reports, from the carrier recovery
+ * integrator (DRX_CAR_INT, UM 7.2.40.11). The RESPONSE because it is the
+ * frame that closes round1, so its offset is the one a single-sided
+ * estimate would be corrected by. Neither is the reference instrument's;
+ * both are appended. `init_ttck` is absent when RXTTCKI read 0, which
+ * the chip shows before it has demodulated a frame and a failed read
+ * shows too. `init_carint` is absent when the receiver runs double
+ * buffered with rxauto set, which clears the integrator before it can
+ * be read (dw1000_rx_get_carrier_drift() is NAN then); otherwise it is
+ * present whenever the RESPONSE was.
  *
  * Two places where the wire is narrower than the field, both of them the
  * reference instrument's doing and neither worth copying:
@@ -221,6 +242,9 @@ struct dw1000_probe_record {
     uint16_t resp_fp;
     uint16_t init_rx;
     uint16_t init_fp;
+    int32_t  init_ttck_ppb;     /**< responder's clock offset, timing
+                                     tracking, parts per billion          */
+    int32_t  init_carint_ppb;   /**< ... and carrier integrator, likewise */
 };
 
 /**
