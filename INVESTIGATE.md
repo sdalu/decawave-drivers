@@ -206,11 +206,34 @@ clock gating, `RXCLKS`, `SYSCLKS` or both forced to the PLL for a
 whole run changing nothing (`CLKFORCE=`, through the debug build's new
 `reg_write8`); the RF synthesiser and the regulators being switched
 on, `RF_CONF`'s `PLLFEN` and `LDOFEN` forced for a whole run changing
-nothing either (`RFFORCE=`, 2026-10-02). The receiving chip's carrier
-tracking was read for a while as evidence about the oscillator; it
-moves with the radio settings (1.9 ppm on rpi-b by default, 0.2 at PRF
-16 MHz, and of either sign from chip to chip), so it is not evidence
-either way.
+nothing either (`RFFORCE=`, 2026-10-02). The receiving chip's timing
+tracking (`RXTOFS` over `RXTTCKI`) was read for a while as evidence
+about the oscillator; it moves with the radio settings (1.9 ppm on
+rpi-b by default, 0.2 at PRF 16 MHz, and of either sign from chip to
+chip), so it is not evidence either way. The carrier recovery
+integrator (`DRX_CAR_INT`) estimates the same offset from a different
+loop, thirty to fifty times finer. Read on 2026-10-03 through the
+probe, both ways round between rpi-c and rpi-d at the default radio and
+at PRF 16 MHz with the long preamble, it agrees with the timestamps on
+the pair's offset to 0.1 ppm at both settings, and the part of it that
+does not flip with the roles held at +0.28 and +0.31 ppm where the
+timing tracking's went from +0.63 to +0.18 (`DW1000.md`, "The two
+per-frame clock offsets"; one run per cell). So it may be the witness
+the timing tracking failed to be, but those were frames sent straight
+after a reception, not the off-state frames this entry is about.
+**Next** for it: ruby-dw1000's `measurements/delayed-send/` receiver
+reading `:carrier_integrator` on the off-state and on-state frames,
+with that receiver's `RXAUTR` clear, which the integrator needs
+(`DW1000.md`, "RXAUTR clears the carrier integrator").
+The same day's `pair-baseline` (positioning-bench, every pair of A2,
+D4, rpi-b and rpi-c both ways, twice) adds a role dependence worth
+keeping beside this entry: the timestamps' clock ratio over POLL to
+FINAL does not simply flip with the roles. A2 against D4 reads −3.35
+ppm one way and −0.18 the other, rpi-b against rpi-c −2.97 and +0.80,
+where a pure oscillator offset would give equal and opposite figures;
+the pair's responder spends its reply delay with the receiver off, so
+the clock-rate step this entry is about would produce exactly such an
+asymmetry (inferred, not tested).
 
 **Candidates.** The supply: receiving and transmitting both draw an
 order of magnitude more than idle, and a crystal or its oscillator

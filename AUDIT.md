@@ -338,9 +338,8 @@ moved ([`DW1000.md`](DW1000.md), "Errata TX-1").
   `dw->sleep_mode` is accumulated and never written to AON_WCFG,
   AON_CFG1 is cleared but never uploaded with UPL_CFG, and TX_ANTD is
   not preserved (§7.2.26). A trap for whoever adds one.
-- Vendor features we lack, as backlog: the carrier-integrator clock
-  offset (DRX_CAR_INT), frame duration helpers, sleep and wake, the
-  event counters (0x2F).
+- Vendor features we lack, as backlog: frame duration helpers, sleep
+  and wake.
 - SYS_STATE (0x19) is defined in the register map and never read. 2.18
   documents its fields and APS022 §4.3-4.6 tabulates them, so the one
   IDLE precondition the driver still only asserts in prose
@@ -359,6 +358,7 @@ interesting the defect was.
 
 | Sev | Defect | Where it was fixed |
 | :-- | :----- | :----------------- |
+| Med | `dw1000_rx_get_clock_drift()` took the sign of the §7.2.22 worked example, which the bench refutes: `RXTOFS` is positive when the receiver's clock runs fast (`DW1000.md`, 2026-10-03). uwb-dw1000's `-RXTOFS`, listed as a vendor defect until then, was right | `dw1000_rx_get_clock_drift()`, and the probe's `init_ttck_ppm` |
 | High | Errata TX-1 not worked around: a delayed transmit could silently never happen | `_dw1000_tx_clock_force()`, `dw1000_tx_start()`, `dw1000_process_events()` |
 | Med | Double-buffered frame info read LDE_THRESH, which is not in the swinging set | `dw1000_process_events()`, `dw1000_rx_get_info()` |
 | Med | Release-build frame-length clamp ignored the PHR mode | `dw1000_tx_fctrl()` |
@@ -571,7 +571,6 @@ the late delayed receive).
 | AON_CFG1 at init | `reg \|= ~SMXX` sets the bits its comment says to clear | 0x0000 |
 | LDECLK after the LDE load | left forced (PMSC_CTRL0 byte 1 stays 0x03) | 0x0200, Table 4 step L-3 |
 | RXOVRR | written as 1 to clear | never written; §7.2.17 makes it read-only, HRBPT clears it |
-| Clock drift sign | `-RXTOFS / interval` | `RXTOFS / interval`, the §7.2.22 worked example |
 | Frame filtering across reconfigure | reset to the config default | preserved |
 
 Two rows where this driver now follows the current manual and
@@ -641,16 +640,21 @@ both vendors outright.
   2026-09-19; until then it was documented only as the `@pre` on
   `dw1000_otp_read()` in `dw1000.h`, in neither this file nor DESIGN.md.
 
-**Only the vendor has**: the carrier-integrator clock offset
-(DRX_CAR_INT), frame duration helpers, sleep and wake. **Only ours
-has**: the delayed-send retry, SFCST, the RXPACC SFD adjustment, the
+**Only the vendor has**: frame duration helpers, sleep and wake.
+**Only ours has**: the delayed-send retry, SFCST, the RXPACC SFD adjustment, the
 antenna-calibration table, the RX power correction curve, the
 configuration validation in every build.
 
-The event counters (0x2F), the accumulator read and the two temperature
-corrections are on both sides. Ours are compile-time options, all three
-off by default: `DW1000_WITH_EVENT_COUNTERS`, `DW1000_WITH_ACCUMULATOR`
-and `DW1000_WITH_TEMP_COMPENSATION`.
+The carrier-integrator clock offset (DRX_CAR_INT), the event counters
+(0x2F), the accumulator read and the two temperature corrections are on
+both sides. Both drivers report both offsets positive for a fast
+transmitter: uwb-dw1000 negates RXTOFS, and negates the integrator
+against a positive Hz-to-ppm constant (`uwb_mac.h:82`), where
+deca_device.c's constants are negative. Ours reads 0 under RXAUTR
+and reports NAN for it (`DW1000.md`). The integrator is always built; the
+other three are compile-time options, all off by default:
+`DW1000_WITH_EVENT_COUNTERS`, `DW1000_WITH_ACCUMULATOR` and
+`DW1000_WITH_TEMP_COMPENSATION`.
 
 **Defects found in the vendor sources while implementing them.** None
 affects us, all three being in code or headers we did not copy, but each

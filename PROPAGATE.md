@@ -418,6 +418,56 @@ cross compiler, 21 files, and passes with no error; it links nothing and
 touches no board. A `newt build redskin`, a flash and a pair run on the
 DWM1001 are all still owed.
 
+## 8. RXTOFS has the opposite sign to the manual's example
+
+`RXTOFS` over `RXTTCKI` is positive when the RECEIVER's clock runs
+fast, measured on 2026-10-03 both ways round against the probe's
+timestamps, where UM §7.2.22's worked example says the transmitter's
+(`DW1000.md`, "RXTOFS is positive when the receiver's clock runs
+fast"). `dw1000_rx_get_clock_drift()` now negates it; the raw
+`dw1000_rx_get_time_tracking()` is unchanged. The same day added the
+carrier integrator, which reads 0 under `RXAUTR` (`DW1000.md`, "RXAUTR
+clears the carrier integrator").
+
+What reads the raw pair passes the chip's sign through and is right
+as long as nothing downstream reads it as the manual's:
+`spank_driver_rx_get_clock_tracking()` (`spank/port/hal/io/dw1000/
+include/spank/driver.h:321`), and ruby-dw1000's `rx_clock_tracking`
+and frame `:clock_tracking`.
+
+**Owed:**
+
+- ruby-dw1000: its working tree, uncommitted, carries the integrator
+  (`#rx_carrier_integrator`, frame `:carrier_integrator`), the
+  corrected sign in its documentation (`ext/dw1000.c`,
+  `lib/dw1000/io.rb`, `measurements/delayed-send/receiver.rb`), its
+  sniffer's `drift` turned to the sender's sign as this tree's sniffer
+  prints it (`lib/dw1000/sniffer/capture.rb`), and
+  `measurements/delayed-send/README.md` calling the timing tracking
+  what it is rather than "carrier" (its `analyse.rb` fits the sign
+  empirically, so its numbers stand). Owed: committing it, and moving
+  its decawave-drivers pin once this tree's change is committed.
+- ruby-ftmbc: not exposed. It reads `meta.ts` alone
+  (`lib/ftmbc.rb:542`), never the drift.
+- spank: not checked for any consumer of the clock tracking past the
+  shim.
+- The sniffer's wire format is version 2 (a 40-byte metadata block), and
+  its Wireshark field `uwbs.clock_drift` is now `uwbs.drift_ttck`, in
+  ppm with the transmitter's sign: a saved filter on the old name
+  matches nothing.
+- zephyr-redskin (`~/ZephyrProjects`): its probe builds against this
+  tree through the module symlink, and A2 and D4 were flashed with it
+  through positioning-bench on 2026-10-03 and ranged 30 of 30 every
+  direction. Its probe runs with `rxauto` set, double buffered, so it
+  reads no integrator (`init_carint_ppm=-`); clearing it there is owed
+  if the boards are to record one.
+- positioning-bench: its `pair-baseline` read the records from the
+  responder, which has not written them since `7776285`, and gave the
+  responder the bare count, five POLLs short of the initiator's
+  warm-up; both fixed in its working tree on 2026-10-03, uncommitted.
+  `~/Thesis/dev/hardware` is the older copy and still calls the
+  removed `tribe-control`.
+
 ## What was checked and found already right
 
 Worth recording, so it is not re-surveyed: the IDLE-before-send
