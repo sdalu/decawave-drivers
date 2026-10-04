@@ -168,12 +168,13 @@ One more takes a value rather than a flag:
 `DW1000_SFD_TIMEOUT_DEFAULT` (default `DW1000_SFD_TIMEOUT_MAX`).
 
 > [!IMPORTANT]
-> These are not internal to the driver. `DW1000_WITH_SFD_TIMEOUT` and
-> `DW1000_WITH_PROPRIETARY_SFD` add fields to `dw1000_config_t`, and
-> `DW1000_WITH_EXTENDED_SEND` adds entry points to
-> `<dw1000/dw1000_send.h>`, so the same set has to reach the driver and
-> every translation unit that includes `<dw1000/dw1000.h>`. Define them
-> in one place your whole build sees, not per file.
+> These are not internal to the driver. `DW1000_WITH_SFD_TIMEOUT`,
+> `DW1000_WITH_PROPRIETARY_SFD` and `DW1000_WITH_PROPRIETARY_LONG_FRAME`
+> add fields to `struct dw1000_radio`, `DW1000_WITH_DEBUG` adds one to
+> `dw1000_config_t`, and `DW1000_WITH_EXTENDED_SEND` adds entry points
+> to `<dw1000/dw1000_send.h>`, so the same set has to reach the driver
+> and every translation unit that includes `<dw1000/dw1000.h>`. Define
+> them in one place your whole build sees, not per file.
 
 Two things that look like options and are not. Transmit power is part of
 `dw1000_radio_t`, named outright by `DW1000_TX_POWER(dB)`, so a board

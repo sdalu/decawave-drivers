@@ -133,20 +133,27 @@ must be probed below 3 MHz until its PLL is up, and run fast afterwards.
 
 ## Why the options are compile-time
 
-The seven `DW1000_WITH_*` options change the public headers. Two add
-fields to `dw1000_config_t`, one adds entry points to
-`<dw1000/dw1000_send.h>`, and one changes `DW1000_FRAME_MAXSIZE` from
-127 to 1023 and with it every buffer sized from it. None of that can be
-decided after the driver is compiled, and none of it can differ between
-the driver and its caller without the two disagreeing about a struct
-layout.
+Nine of the ten `DW1000_WITH_*` options change the public headers.
+Three add fields to `struct dw1000_radio` (`SFD_TIMEOUT`,
+`PROPRIETARY_SFD`, `PROPRIETARY_LONG_FRAME`), and `DEBUG` adds one to
+`dw1000_config_t` and several to `dw1000_t`. Four add entry points:
+`EXTENDED_SEND` to `<dw1000/dw1000_send.h>`, and `EVENT_COUNTERS`,
+`ACCUMULATOR` and `TEMP_COMPENSATION` to `<dw1000/dw1000.h>`.
+`PROPRIETARY_PREAMBLE_LENGTH` adds the non-standard `DW1000_PLEN_*`
+values, and `PROPRIETARY_LONG_FRAME` also changes
+`DW1000_FRAME_MAXSIZE` from 127 to 1023 and with it every buffer sized
+from it. Only `SFD_TIMEOUT_DEFAULT` stays inside `dw1000.c`. None of
+the rest can be decided after the driver is compiled, and none of it can
+differ between the driver and its caller without the two disagreeing
+about a struct layout or a symbol.
 
 That is also why they are options at all rather than always-on. The
 proprietary modes are outside 802.15.4, the long-frame mode quadruples
-the frame buffers, and the AAT hotfix is a workaround whose cost is a
-register read per receive. An MCU with 32 KB of RAM should not pay for
-features it does not use, and a deployment that must stay standard
-should not be able to reach the ones that leave the standard.
+the frame buffers, and the event counters, the accumulator read and the
+temperature corrections are code a ranging node does not need. An MCU
+with 32 KB of RAM should not pay for features it does not use, and a
+deployment that must stay standard should not be able to reach the ones
+that leave the standard.
 
 The consequence for whoever vendors the driver is the one warning worth
 repeating: define the set in one place the whole build sees. Nothing in
@@ -239,7 +246,7 @@ nothing built.
 None of them needs hardware, which is the point: a check that needs a
 DW1000 on a bench is a check that does not run.
 
-`check-options` compiles the core over all 128 combinations of the seven
+`check-options` compiles the core over all 1024 combinations of the ten
 boolean options, against `port/null` and with `-fsyntax-only`. Nothing
 in this tree selects any of them (whoever vendors the driver does),
 so without this an option that stopped compiling would be found by the
