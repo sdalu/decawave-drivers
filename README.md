@@ -22,15 +22,19 @@ new host, and how the build fits together.
 ```text
         application
    ┌─────────────────────────────────────────────────────────────┐
-   │  dw1000_configure()   dw1000_tx_send()   dw1000_rx_start()  │
-   └──────────────────────────────┬──────────────────────────────┘
-                                  │  <dw1000/dw1000.h>
-   ┌──────────────────────────────┴──────────────────────────────┐
-   │  driver core                              hw/drivers/dw1000 │
-   │                                                             │
-   │  register map, tuning tables, TX/RX sequencing.             │
-   │  No RTOS call and no vendor header anywhere in it.          │
-   └──────────────────────────────┬──────────────────────────────┘
+   │  dw1000_configure()  dw1000_rx_start()    dw1000_tx_send()  │
+   └────────────────┬─────────────────────────────────┬──────────┘
+                    │  <dw1000/dw1000.h>              │  <dw1000/dw1000_send.h>
+   ┌────────────────┴─────────────────────────────────┴──────────┐
+   │                │                       ┌─────────┴────────┐ │
+   │                │                       │  send helpers    │ │
+   │                │                       └─────────┬────────┘ │
+   │  ┌─────────────┴─────────────────────────────────┴───────┐  │
+   │  │  core: register map, tuning tables, TX/RX sequencing. │  │
+   │  │  No RTOS call and no vendor header anywhere in it.    │  │
+   │  └───────────────────────────┬───────────────────────────┘  │
+   │  driver                      │            hw/drivers/dw1000 │
+   └──────────────────────────────┼──────────────────────────────┘
                                   │  <dw1000/osal.h>  (port contract)
    ┌──────────────────────────────┴──────────────────────────────┐
    │  OSAL port                port/{unix,zephyr,chibios,...}    │
@@ -46,6 +50,10 @@ new host, and how the build fits together.
                            │   DW1000    │
                            └─────────────┘
 ```
+
+The send helpers (`dw1000_send.c`) are part of the driver, built on the
+core's transmit primitives; nothing in the core calls them, so a
+receive-only application leaves them out (`DW1000_SOURCES_SEND`, below).
 
 Pick the OSAL port for your host and the core compiles against it
 unchanged. Moving to another host means changing `port/`, not `hw/`.
