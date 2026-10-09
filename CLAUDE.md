@@ -9,6 +9,7 @@ applications that consume it: a ranging probe and a UWB sniffer.
   compile-time options, the API
 - `DESIGN.md` — why it is shaped this way, the checks and the suite
 - `AUDIT.md` — the audit against the DW1000 User Manual and Errata
+- `VENDOR-SOURCES.md` — where the vendor drivers AUDIT.md compares with come from
 - `DW1000.md` — what the chip itself has been found to do
 - `INVESTIGATE.md` — open questions about the chip and the bench
 - `PROPAGATE.md` — what a bench finding still owes other trees

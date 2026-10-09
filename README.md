@@ -331,6 +331,9 @@ Each part of the tree is documented beside itself. This is the index:
   are portable.
 - [`AUDIT.md`](AUDIT.md): what was checked against the manual, what
   was wrong, what was measured, and what is still open.
+- [`VENDOR-SOURCES.md`](VENDOR-SOURCES.md): where the official
+  Decawave drivers AUDIT.md compares ours with come from, and why each
+  copy can be trusted.
 - [`DW1000.md`](DW1000.md): what the chip does, as established from
   the manual, the errata and the bench, each finding graded by its
   source.

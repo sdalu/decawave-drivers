@@ -14,7 +14,8 @@ another. Recorded here so the next reader does not repeat the work.
   (April 2021); application note **APS022 v1.4** (Qorvo, 2024). The PDFs
   sit in `docs/`, which git ignores. For the code-to-code comparison,
   Decawave's own uwb-dw1000 at `9503f2a` (30 September 2020, the last
-  upstream commit), checked out at `~/Repos/uwb-dw1000`.
+  upstream commit), https://github.com/Decawave/uwb-dw1000; where each
+  vendor source comes from is in [VENDOR-SOURCES.md](VENDOR-SOURCES.md).
 - **Dates**: 2026-09-14, against 2.12 and 2.15; same day, a second round
   against 2.18 and APS022 once those PDFs arrived.
 - **Not audited**, and still not: the OSAL ports (seven of them now,
