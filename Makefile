@@ -317,6 +317,9 @@ state:						## print the optional radio-state source
 validate:					## print the optional radio-value validation source
 	@$(MANIFEST) validate
 
+lead:						## print the optional lead-measurement source
+	@$(MANIFEST) lead
+
 options:					## print the compile-time options and their defaults
 	@echo 'Undefined takes the default below, which is not always off:'
 	@echo ''
@@ -369,4 +372,4 @@ distclean: clean				## clean, plus the generated documentation
 	tests-validate \
 	lib tests tests-emulation tests-probe tests-sniffer \
 	version version-full tag ports options sources doc clean distclean \
-	state validate
+	state validate lead

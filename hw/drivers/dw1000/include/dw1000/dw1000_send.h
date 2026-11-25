@@ -132,25 +132,22 @@
  *        not carry its own @p DW1000_TX_DELAYED_DELAY. There is no build
  *        time default to fall back on; the lead is a property of the
  *        host, so the host states it.
- * @note  What to pass: two terms, both the caller's to add up.
+ * @note  What to pass: the sum of three terms, all the caller's.
  *        @p dw1000_tx_get_preamble_airtime() is the airtime of the
  *        preamble and SFD, which the chip must have on the air before
  *        the programmed RMARKER (APS022 §5.4), about 138 us at a 128
  *        symbol preamble but 4.2 ms at 4096. On top of it goes the
  *        host's own latency: between the read of the system time and
  *        TXSTRT sit the DX_TIME write, the timestamp write and the
- *        SYS_CTRL write, plus the chip's transmit power-up.
- * @note  What the estimators report is the sum, not the second term.
- *        Both spank's delayed-send estimator and the gem's
- *        DW1000#estimate_delayed_send_lead_time binary-search the delay
- *        they pass, which is the whole lead, so their figures already
- *        carry the airtime of whatever preamble was configured.
- *        Measured at a 128 symbol preamble (138 us of
- *        airtime): 0.27 ms on an nRF52 at 8 or 16 MHz SPI, 0.16 ms on a
- *        Raspberry Pi 4 over spidev at 20 MHz, 0.173 ms on a
- *        Raspberry Pi 4B. Subtracting the airtime leaves roughly 132 us,
- *        22 us and 35 us of host latency. Take such a figure as a lead
- *        for that preamble, not as a term to add one to.
+ *        SYS_CTRL write. Last comes an allowance for what no trial
+ *        sees reliably: the chip's transmit power-up, and the host
+ *        being preempted between the two.
+ * @note  @p dw1000_tx_measure_lead() of <dw1000/dw1000_lead.h>
+ *        reports the first term and the distribution of the second,
+ *        measured on this host's own send path; the allowance is a
+ *        choice. Measured on an nRF52840 the
+ *        host term alone is a few hundred microseconds, one small
+ *        register access costing 33 to 52 us over SPI.
  * @note  The airtime term is only known once @p dw1000_configure() has
  *        run, and it changes with the preamble: call this after the
  *        radio is configured, and again if it is reconfigured. A lead
@@ -183,6 +180,67 @@ dw1000_tx_set_default_delay(dw1000_t *dw, uint32_t initial, uint32_t retry)
     dw->tx_retry_delay = retry;
     return 0;
 }
+
+
+/**
+ * @brief The retry lead for a given first-attempt lead
+ *
+ * @details One and a half times @p lead, saturating rather than
+ *          wrapping: the rule @p dw1000_tx_extended_sendv() applies to a
+ *          caller-supplied delay that carries no retry of its own, and
+ *          the one to use for the pair given to
+ *          @p dw1000_tx_set_default_delay().
+ *
+ * @param lead  first-attempt lead, ticks
+ *
+ * @return the retry lead, ticks
+ */
+static inline uint32_t
+dw1000_tx_retry_lead(uint32_t lead)
+{
+    return (lead > (UINT32_MAX - UINT32_MAX / 3)) ? UINT32_MAX
+						  : (lead + lead / 2);
+}
+
+
+#if DW1000_WITH_EXTENDED_SEND
+
+/**
+ * @brief Read how delayed embedded-timestamp sends have fared
+ *
+ * @details Since @p dw1000_init() or the last
+ *          @p dw1000_tx_reset_late_counters(): the first attempts
+ *          @p dw1000_tx_extended_sendv() handed to the chip, how many of
+ *          those the chip refused as too late, and how many of the
+ *          retries that followed were refused too.
+ *
+ * @note  No lock: the counters are updated by the send path, under
+ *        whatever serialises the sends. A read concurrent with a send
+ *        may see one field ahead of another.
+ *
+ * @param dw   driver context
+ * @param out  where the counters go
+ */
+static inline void
+dw1000_tx_get_late_counters(dw1000_t *dw, dw1000_tx_late_counters_t *out)
+{
+    *out = dw->tx_late;
+}
+
+/**
+ * @brief Zero the delayed-send counters
+ *
+ * @note  Under the same terms as @p dw1000_tx_get_late_counters().
+ *
+ * @param dw   driver context
+ */
+static inline void
+dw1000_tx_reset_late_counters(dw1000_t *dw)
+{
+    dw->tx_late = (dw1000_tx_late_counters_t){ 0 };
+}
+
+#endif
 
 
 /**

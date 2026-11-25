@@ -39,6 +39,12 @@ if (CONFIG_DW1000_STATE)
 zephyr_library_sources(${DW1000_SOURCES_STATE})
 endif()
 
+# The lead measurement: a client of the send functions that no send
+# needs, so a Kconfig choice as well. See dw1000/dw1000_lead.h.
+if (CONFIG_DW1000_LEAD)
+zephyr_library_sources(${DW1000_SOURCES_LEAD})
+endif()
+
 endif()
 
 # The probe is a separate library from the driver and a separate option,

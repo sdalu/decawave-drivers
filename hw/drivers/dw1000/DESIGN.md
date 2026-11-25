@@ -13,12 +13,13 @@ register value was checked and where the open questions live, is
 behaviour, graded by source, is [`../../../DW1000.md`](../../../DW1000.md).
 This file repeats neither.
 
-## The four sources
+## The five sources
 
 | Source              | Holds                                        |
 | ------------------- | -------------------------------------------- |
 | `dw1000.c`          | registers, tables, bring-up, receive, events |
 | `dw1000_send.c`     | the transmit entry points and their checks   |
+| `dw1000_lead.c`     | a delayed send's lead, measured on the host  |
 | `dw1000_validate.c` | human radio values to encoded fields         |
 | `dw1000_state.c`    | reading the radio back off the chip          |
 
@@ -26,7 +27,9 @@ This file repeats neither.
 receive-only application leave the latter out. `dw1000_state.c` is not
 part of `DW1000_SOURCES` at all: reading the configuration back is
 diagnostic, and it is the only source here that formats strings, so an
-image that does not want them does not carry them.
+image that does not want them does not carry them. `dw1000_lead.c` is
+not part of it either: it calls the send functions and nothing calls
+it, so it is named by the host that measures its lead.
 
 `dw1000_validate.c` *is* part of `DW1000_SOURCES`, and the reason it is
 a separate list anyway is that a receive-only consumer takes

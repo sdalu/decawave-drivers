@@ -43,15 +43,15 @@ configuration it had, which on a first call is none.
 The transmit failures are distinguished further, because what to do
 about them differs. All are negative, so `rc < 0` still works:
 
-| Failure                     | What to do                           |
-| --------------------------- | ------------------------------------ |
-| `DW1000_TX_ERR_TOO_LATE`    | transient; the same call may succeed |
-| `DW1000_TX_ERR_BUSY`        | transient; consume the completion    |
-| `DW1000_TX_ERR_LEAD`        | a setup to fix; raise the lead       |
-| `DW1000_TX_ERR_FRAME_SIZE`  | permanent; the frame is too long     |
-| `DW1000_TX_ERR_MODE`        | permanent; the flags disagree        |
-| `DW1000_TX_ERR_TIMESTAMP`   | permanent; no room at that offset    |
-| `DW1000_TX_ERR_BUFFER_HELD` | permanent while a frame is unread    |
+| Failure                       | What to do                           |
+| ----------------------------- | ------------------------------------ |
+| `DW1000_TX_ERR_TOO_LATE`      | transient; the same call may succeed |
+| `DW1000_TX_ERR_BUSY`          | transient; consume the completion    |
+| `DW1000_TX_ERR_LEAD`          | a setup to fix; raise the lead       |
+| `DW1000_TX_ERR_FRAME_SIZE`    | permanent; the frame is too long     |
+| `DW1000_TX_ERR_MODE`          | permanent; the flags disagree        |
+| `DW1000_TX_ERR_TIMESTAMP`     | permanent; no room at that offset    |
+| `DW1000_TX_ERR_BUFFER_HELD`   | permanent while a frame is unread    |
 
 The driver uses the distinction itself: the extended send retries only
 `DW1000_TX_ERR_TOO_LATE`, that being the one more lead time can cure.
@@ -249,12 +249,26 @@ and is refused with `DW1000_TX_ERR_LEAD`.
 A lead of `0` means "no default set", and every send that carries no
 delay of its own is then refused.
 
-Lead figures reported by the estimators in the surrounding tooling are
-**totals**, not the host term. Do not add the airtime to them a second
-time. Measured across a thirty-fold range of preamble length, the
-minimum workable lead tracks the computed airtime with a flat residual
-for the host's own register writes and the transmitter power-up: tens
-of microseconds, and a property of the host rather than of the radio.
+Measured across a thirty-fold range of preamble length, the minimum
+workable lead tracks the computed airtime with a flat residual for the
+host's own register writes and the transmitter power-up: a property of
+the host rather than of the radio.
+
+### Measuring the lead on the host
+
+`dw1000_tx_measure_lead()` (`<dw1000/dw1000_lead.h>`) makes a number of
+delayed embedded-timestamp sends (`DW1000_TX_LEAD_TRIALS_DEFAULT`, 100;
+as many as the sample array the caller hands it holds), each stopped long
+before its preamble so nothing is transmitted, and reports the preamble
+airtime and the minimum, median, 99th percentile and maximum of the host
+term. A lead is then the airtime, plus the host's 99th percentile, plus
+an allowance of the host's own for the transmitter power-up and for
+preemption. Call it after `dw1000_configure()` and before the host
+processes interrupts: every trial ends in `dw1000_txrx_off()`.
+
+`dw1000_tx_get_late_counters()` and `dw1000_tx_reset_late_counters()`
+count the delayed embedded-timestamp sends handed to the chip, the first
+attempts it refused as too late, and the retries it refused as well.
 
 ### The retry gets one and a half times the delay, unless you name it
 

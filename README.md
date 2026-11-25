@@ -216,9 +216,11 @@ Two things that look like options and are not. Transmit power is part of
 `dw1000_radio_t`, named outright by `DW1000_TX_POWER(dB)`, so a board
 whose RF path differs from the reference one is corrected where the
 radio is configured. And the lead time of a delayed send is a run-time
-argument, because half of it is the host's own latency and the other
-half changes with the preamble length; `dw1000_tx_get_preamble_airtime()`
-reports the part the driver knows. `DESIGN.md` says why for both.
+argument, because part of it is the host's own latency and part
+changes with the preamble length; `dw1000_tx_get_preamble_airtime()`
+reports the part the driver knows, and `dw1000_tx_measure_lead()`
+(`<dw1000/dw1000_lead.h>`) measures the host's on the host. `DESIGN.md`
+says why for both.
 
 ## Adding it to a build
 
@@ -272,13 +274,20 @@ The variables worth knowing:
 | `DW1000_SOURCES_SEND`     | `dw1000_send.c`; nothing in core calls it |
 | `DW1000_SOURCES_VALIDATE` | human radio values to radio fields        |
 | `DW1000_SOURCES_STATE`    | read the radio back; opt-in, see below    |
+| `DW1000_SOURCES_LEAD`     | measure a send's lead; opt-in, see below  |
 | `DW1000_LIBS`             | `m`, for `<math.h>` on a hosted link      |
 | `DW1000_OSAL_<PORT>_*`    | include dir and sources for one port      |
 
 A receive-only application can leave `DW1000_SOURCES_SEND` out;
-`sniffer/app/unix` does exactly that. `DW1000_SOURCES_STATE` is opt-in
-because reading the configuration back off the chip is diagnostic, and
-it is the only source here that formats strings.
+`sniffer/app/unix` does exactly that. Two lists are opt-in and are not
+part of `DW1000_SOURCES`:
+
+- `DW1000_SOURCES_STATE` (`CONFIG_DW1000_STATE` under Zephyr) reads the
+  configuration back off the chip. It is diagnostic, and the only
+  source here that formats strings.
+- `DW1000_SOURCES_LEAD` (`CONFIG_DW1000_LEAD` under Zephyr) measures
+  the lead of a delayed send. A host runs it at start-up or on a bench;
+  no send needs it.
 
 Zephyr and MyNewt need none of this: `zephyr/CMakeLists.txt` is a module
 that reads `dw1000.cmake` itself, and `hw/drivers/dw1000/pkg.yml` is a

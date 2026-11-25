@@ -304,6 +304,24 @@
 /** @} */
 
 /**
+ * @brief How delayed embedded-timestamp sends have fared
+ *
+ * @details Counted by @p dw1000_tx_extended_sendv(), read and zeroed
+ *          through @p dw1000_tx_get_late_counters() and
+ *          @p dw1000_tx_reset_late_counters(). Declared here, whatever
+ *          @p DW1000_WITH_EXTENDED_SEND says, because @p dw1000_t holds
+ *          one and that option is only known once
+ *          <dw1000/dw1000_send.h> is included: a struct whose layout
+ *          depended on it would differ between the files that include
+ *          that header and those that do not.
+ */
+typedef struct {
+    uint32_t sends;       /**< first attempts handed to the chip        */
+    uint32_t late_first;  /**< of those, refused as too late            */
+    uint32_t late_retry;  /**< retries refused as too late in their turn */
+} dw1000_tx_late_counters_t;
+
+/**
  * @defgroup RxError Why a reception was refused
  * @{
  */
@@ -687,6 +705,9 @@ struct dw1000 {
                             //  included, for its airtime
     uint32_t tx_airtime;    // Airtime of the send in progress, ticks
     uint8_t  tx_delayed;    // The send in progress waits for DX_TIME
+    dw1000_tx_late_counters_t tx_late; // Delayed embedded-timestamp
+                            //  sends and their too-late refusals;
+                            //  guarded by whatever guards the send
 #if DW1000_WITH_DEBUG
     uint32_t dbg_pass[3];   // Bench trace (DW1000_DUPLEX_TRACE): SYS_STATUS
                             //  as dw1000_process_events() read it on
@@ -1737,6 +1758,7 @@ void dw1000_tx_write_frame_data(dw1000_t *dw,
  *                   programmed time already past.
  */
 int dw1000_tx_start(dw1000_t *dw, int tx_mode);
+
 
 
 /**

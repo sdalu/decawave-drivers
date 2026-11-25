@@ -24,6 +24,16 @@ config DW1000_STATE
 	  operational code needs it, and it is the only part of this
 	  driver that formats strings, so it is off by default.
 
+config DW1000_LEAD
+        bool "Measure the lead a delayed send needs on this host"
+	default n
+	help
+	  Adds dw1000_tx_measure_lead() and its statistics
+	  (dw1000/dw1000_lead.h): trials of the delayed embedded-timestamp
+	  send, stopped before they transmit, timing the host's own share
+	  of the lead. A host runs it at start-up or on a bench; no send
+	  needs it, so it is off by default.
+
 config DW1000_PROPRIETARY_PREAMBLE_LENGTH
         bool "Add support for proprietary preamble length"
 	default y

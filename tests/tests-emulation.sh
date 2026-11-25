@@ -9,7 +9,9 @@
 # Three tests, each saying in its own header comment what it covers:
 #   smoke   a frame out and a frame back, the four callbacks, a bad FCS
 #   timing  the parts that need a clock (SYS_TIME, delayed send and
-#           receive, RXRFTO and RXPTO) and the create/destroy cycle
+#           receive, the lead measurement and its statistics, the
+#           too-late counters, RXRFTO and RXPTO) and the create/destroy
+#           cycle
 #   dblbuff the double receive buffer: the swinging set, HRBPT, overrun,
 #           the chip's own flags when the two pointers are aligned, and
 #           the frame whose LDE run a TRXOFF cut, reported through
@@ -32,7 +34,10 @@ cflags=${CFLAGS:--Wall -Wextra}
 m="sh $top/scripts/manifest.sh"
 inc="-I$top/`$m incdir` -I$top/`$m inc emulation`"
 src=
-for f in `$m sources` `$m src emulation`; do src="$src $top/$f"; done
+# `lead` is optional and absent from `sources`; the timing test runs it.
+for f in `$m sources` `$m lead` `$m src emulation`; do
+    src="$src $top/$f"
+done
 libs=`$m libs`
 
 # The one thing no file in the tree holds; the Makefile passes it the

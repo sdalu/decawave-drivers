@@ -376,8 +376,7 @@ dw1000_tx_extended_vsendv(
 	// clock drift the frame carries), saturating rather than wrapping,
 	// and keep a configured retry of 0 meaning "retries disabled".
 	if (dw->tx_retry_delay != 0)
-	    retry_delay = (delay > (UINT32_MAX - UINT32_MAX / 3))
-		        ? UINT32_MAX : (delay + delay / 2);
+	    retry_delay = dw1000_tx_retry_lead(delay);
     }
     // An explicit retry delay is the caller's own choice and is honoured
     // as given.
@@ -410,10 +409,27 @@ dw1000_tx_extended_vsendv(
     if (prep < 0)
 	return prep;
     rc = dw1000_tx_start(dw, tx_mode);
+
+    // Counted once a refusal can no longer come from the arguments: a
+    // send is a first attempt the chip was asked to make, and a too-late
+    // refusal is the chip's, first attempt or retry.
+    if ((rc == 0) || (rc == DW1000_TX_ERR_TOO_LATE)) {
+	if (! last_try)
+	    dw->tx_late.sends++;
+	if (rc == DW1000_TX_ERR_TOO_LATE) {
+	    if (last_try)
+		dw->tx_late.late_retry++;
+	    else
+		dw->tx_late.late_first++;
+	}
+    }
+
     // Only a refusal more lead time can cure is worth another attempt:
     // the chip having found the time already past is exactly that, and
-    // nothing else dw1000_tx_start() reports is.
-    if ((rc == DW1000_TX_ERR_TOO_LATE) && !last_try) {
+    // nothing else dw1000_tx_start() reports is. A retry of 0 is a
+    // retry disabled: the refusal is then returned as it is, where
+    // going round with a lead of 0 would report it as a lead to fix.
+    if ((rc == DW1000_TX_ERR_TOO_LATE) && !last_try && (retry_delay != 0)) {
 	delay    = retry_delay;
 	last_try = true;
 	goto retry;

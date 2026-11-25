@@ -18,6 +18,9 @@
 #   DW1000_SOURCES           the whole core
 #   DW1000_SOURCES_CORE      registers, configuration, receive, events
 #   DW1000_SOURCES_SEND      dw1000_tx_send() and the vectored variants
+#   DW1000_SOURCES_LEAD      the delayed-send lead measured on the host;
+#                            a client of _SEND, NOT part of
+#                            DW1000_SOURCES: named by who wants it
 #   DW1000_SOURCES_VALIDATE  human radio values (channel, kbps, MHz,
 #                            symbols) to dw1000_radio_t fields, with a
 #                            message; part of DW1000_SOURCES, and named
@@ -135,6 +138,15 @@ set(DW1000_SOURCES
     ${DW1000_SOURCES_CORE}
     ${DW1000_SOURCES_SEND}
     ${DW1000_SOURCES_VALIDATE})
+
+# Deliberately NOT part of DW1000_SOURCES, like _STATE: measuring the
+# lead of a delayed send on the host it runs on is something a host
+# does at start-up or on a bench, not something a send needs. It calls
+# the send functions and nothing calls it, so a consumer that wants it
+# names DW1000_SOURCES_LEAD itself, beside _SEND. See
+# dw1000/dw1000_lead.h.
+set(DW1000_SOURCES_LEAD
+    ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000_lead.c)
 
 # dw1000.c uses <math.h>. Nothing to link on a freestanding target, where
 # the compiler's own runtime supplies it.

@@ -50,6 +50,7 @@ decawave-drivers
 │   ├── include/dw1000
 │   │   ├── dw1000.h               driver API, config and radio structs
 │   │   ├── dw1000_send.h          frame transmission helpers
+│   │   ├── dw1000_lead.h          a delayed send's lead, measured
 │   │   ├── dw1000_validate.h      human radio values to radio fields
 │   │   ├── dw1000_state.h         read the radio back off the chip
 │   │   ├── dw1000_reg.h           register, field and flag definitions
@@ -57,8 +58,9 @@ decawave-drivers
 │   │   ├── dw1000_bswap.h         endian helpers
 │   │   └── dw1000_version.h       the release, and nothing else
 │   ├── src                        dw1000.c, dw1000_send.c,
-│   │                              dw1000_validate.c, and dw1000_state.c
-│   │                              which is the one optional source
+│   │                              dw1000_lead.c, dw1000_validate.c,
+│   │                              and dw1000_state.c which is the one
+│   │                              optional source
 │   ├── README.md                  the pitfalls guide, for applications
 │   └── DESIGN.md                  how the core works inside
 │
@@ -183,7 +185,11 @@ configuration, so the driver computes it at `dw1000_configure()` and
 The second part is the host's own latency between reading the system
 time and writing `TXSTRT`, which only the host knows.
 
-Both parts are the caller's to add up. A lead always means the lead to
+A third part is no measurement's: the transmitter's power-up after
+`TXSTRT`, and the host being preempted in the middle of the sequence.
+The host covers both with an allowance of its own choosing.
+
+All three are the caller's to add up. A lead always means the lead to
 the RMARKER and is programmed as given, whether it is a default set once
 through `dw1000_tx_set_default_delay()` or a `DW1000_TX_DELAYED_DELAY`
 passed with one send. Until a default is set there is none, and every
@@ -191,13 +197,83 @@ delayed send has to carry its own. A lead at or below the airtime cannot
 be met and is refused, so a default left over from a shorter preamble
 shows up at the next send rather than as a lost frame.
 
-For scale, and as a warning: the lead figures reported by the
-estimators in the surrounding tooling are **totals**, airtime included,
-not the host term. At a 128 symbol preamble (138 µs of airtime) an
-nRF52 at 8 or 16 MHz SPI needs about 0.27 ms and a Raspberry Pi 4 over
-spidev at 20 MHz about 0.16 ms, which puts the host term alone at
-roughly 130 µs and 30 µs. Read such a figure as a lead for that
-preamble, never as something to add the airtime to.
+### Measuring the host term
+
+`dw1000_tx_measure_lead()` measures the second part on the host it runs
+on, and reports the first beside it. It is a client of the driver, in a
+source of its own (`dw1000_lead.c`), and the send path has no hook for
+it: each trial is a `dw1000_tx_extended_send()` like any other, so what
+it times is a send exactly as a host makes one. Both ends of a sample
+come from what any caller has. The start is the system-time read that
+dated the send, recovered from the timestamp the send embeds in the
+caller's frame: that stamp is the dating read plus the lead plus the
+antenna delay, rounded up by less than 8 ns. The end is a system-time
+read made as soon as the send returns, which is one small register read
+past `TXSTRT` (the send's own too-late check), so a sample is longer
+than the host term by that much, on the safe side.
+
+The trial is programmed `DW1000_TX_LEAD_TRIAL_GUARD_US` (5 ms) beyond
+the airtime, so it is never late, and `dw1000_txrx_off()` stops it at
+once; a third read bounds when that happened, and a trial not stopped
+within the guard is refused as `DW1000_TX_ERR_TOO_LATE`, since its
+preamble may have started: the answer a trial held up before `TXSTRT`
+already gets from the chip, the cause and the remedy being the same.
+So a measurement costs no airtime. The trials are not sends, and the
+too-late counters are left as they were found.
+
+It reports the minimum, median, 99th percentile and maximum of the
+samples (nearest rank). The samples are kept in the caller's array, so
+the caller decides how many trials there are and where a few hundred
+words of memory come from. The figure a lead is built from is the 99th
+percentile: the median would make one send in two late, and the maximum
+lets one interrupt in a hundred trials set the lead for every send
+after it.
+
+What it reads on four hosts (channel 5, PRF 64 MHz, 6.8 Mbps,
+128-symbol preamble, so 138 us of airtime; 100 trials a boot, 3 to 5
+boots a board). The lead is the airtime, plus the host's 99th
+percentile, plus an allowance of 50 us:
+
+| Host                   | SPI               | One buffer | Host p99      | Lead          |
+| ---------------------- | ----------------- | ---------- | ------------- | ------------- |
+| nRF52840-MDK           | legacy SPI, 8 MHz | to 32      | 272 to 303 us | 460 to 492 us |
+| nRF52840-MDK           | SPIM3, 16 MHz     | to 32      | 308 us        | 496 us        |
+| nRF52840-MDK           | SPIM3, 16 MHz     | none       | 436 to 451 us | 624 to 639 us |
+| DWM1001-DEV (nRF52832) | SPI, 8 MHz        | to 32      | 270 to 308 us | 458 to 496 us |
+| DWM1001-DEV (nRF52832) | SPI, 8 MHz        | none       | 287 us        | 475 us        |
+| Raspberry Pi 4 B       | spidev, 19 MHz    | no such    | 49 to 122 us  | 237 to 310 us |
+
+With those leads and every send delayed, no first attempt was late in
+about 2400 sends a board over 210 s, on any of the three boards; the Pi
+was measured (1000 trials a call, 100 calls a run) and not run in
+service.
+
+The Pi's spread is its CPU clock, not its scheduler: with the
+`performance` governor the 99th percentile is 49 to 51 us, and with
+`ondemand`, as deployed, the clock dips every five seconds and the
+trials it catches make the whole tail. Real-time scheduling shortens
+the maximum and little else.
+
+Two things to read in it. The host term is a handful of small register
+accesses, so it follows what one access costs on the host's SPI
+controller, and with it the port's one-buffer limit
+(`CONFIG_DW1000_SPI_ONE_BUFFER_MAX`): on SPIM3 the lead is 140 us longer
+without that path. A measured lead follows by itself; a lead fixed by
+hand holds for one controller and one limit, as it holds for one
+preamble length. And with 100 trials the nearest-rank 99th percentile
+is the second-largest sample, so two trials that catch a 35 us outlier
+move it to the maximum: that is the 270 or 308 us of the DWM1001 from
+one boot to the next. More trials steady it.
+
+A measurement of the whole lead, a binary search over the delay passed
+to real sends, reports one figure that the luckiest trial at the
+boundary sets, airtime included; it transmits a frame per step, and
+cannot tell the host term from the airtime or a typical send from a
+lucky one. That is why the terms are measured apart.
+
+`dw1000_tx_get_late_counters()` is how a lead is then judged in
+service: the sends handed to the chip, the first attempts it refused as
+too late, and the retries it refused as well.
 
 Transmit power is left out of the options for a related reason: it is
 part of `dw1000_radio_t` and `DW1000_TX_POWER(dB)` names it outright, so

@@ -99,6 +99,9 @@ state)    cmvar DW1000_SOURCES_STATE ;;
 # consumer that takes `core` rather than `sources` because it does not
 # transmit. See dw1000/dw1000_validate.h.
 validate) cmvar DW1000_SOURCES_VALIDATE ;;
+# Optional and absent from `sources`, as state is: the lead
+# measurement, a client of `send`. See dw1000/dw1000_lead.h.
+lead)     cmvar DW1000_SOURCES_LEAD ;;
 # DW1000_SOURCES is composed of the two in cmake syntax the Makefile
 # cannot expand, so compose it here from the same two pieces.
 sources)  echo "`cmvar DW1000_SOURCES_CORE` `cmvar DW1000_SOURCES_SEND`" \
@@ -160,6 +163,8 @@ vars)
     # answer, which is exactly what happened to rpi-redskin's build.sh.
     state=$d/`cmvar DW1000_SOURCES_STATE`
     validate=$d/`cmvar DW1000_SOURCES_VALIDATE`
+    # Optional as state is, and emitted for the same reason.
+    lead=$d/`cmvar DW1000_SOURCES_LEAD`
     inc=$d/`cmvar DW1000_INCLUDE_DIR`
     oinc=$d/`portvar "$port" INCLUDE_DIR`
     osrc=$d/`portvar "$port" SOURCES`
@@ -170,6 +175,7 @@ vars)
     printf "DW1000_SOURCES_CORE='%s'\n" "$core"
     printf "DW1000_SOURCES_SEND='%s'\n" "$send"
     printf "DW1000_SOURCES='%s'\n"      "$core $send $validate"
+    printf "DW1000_SOURCES_LEAD='%s'\n" "$lead"
     printf "DW1000_SOURCES_STATE='%s'\n" "$state"
     printf "DW1000_SOURCES_VALIDATE='%s'\n" "$validate"
     printf "DW1000_OSAL='%s'\n"         "$port"
@@ -186,7 +192,7 @@ vars)
     echo "usage: manifest.sh version|incdir|core|send|sources|libs|ports|objs" >&2
     echo "       manifest.sh inc|src <port>" >&2
     echo "       manifest.sh vars <port> <directory>" >&2
-    echo "       manifest.sh validate" >&2
+    echo "       manifest.sh validate|lead" >&2
     echo "       manifest.sh probeincdir|probecore|probeexchange|probesrc|probeports" >&2
     echo "       manifest.sh probeportsrc <port>" >&2
     exit 1

@@ -7,7 +7,8 @@
 
 /*
  * The parts of port/emulation that need a clock: SYS_TIME, the delayed
- * send of UM 3.3, the delayed receive of UM 4.2, and the two receive
+ * send of UM 3.3 with the lead measurement and the too-late counters
+ * built on it, the delayed receive of UM 4.2, and the two receive
  * timeouts the model can raise (RXRFTO and RXPTO).
  *
  * tests/emulation/smoke.c already covers a frame going out and coming
@@ -51,6 +52,7 @@
 
 #include "dw1000/dw1000.h"
 #include "dw1000/dw1000_send.h"
+#include "dw1000/dw1000_lead.h"
 #include "dw1000/emulation.h"
 #include "dw1000/osal.h"
 #include "rsvc.h"
@@ -2726,6 +2728,323 @@ step_tx_embed_timestamp(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* The lead statistics on samples chosen so that every figure is known:
+ * 1..100 out of order, nearest-rank percentiles. Then the edges: one
+ * sample, and none, which reports no trial and zeroes.
+ */
+static const char *
+step_tx_lead_stats(dw1000_t *dw, struct stub *s)
+{
+    uint32_t         samples[256];
+    dw1000_tx_lead_t lead;
+
+    (void)dw;
+    (void)s;
+
+    /* 1..100, scattered: 37 is coprime with 100, so i * 37 mod 100
+     * visits every residue once. */
+    for (uint32_t i = 0 ; i < 100 ; i++)
+	samples[i] = ((i * 37) % 100) + 1;
+
+    memset(&lead, 0, sizeof(lead));
+    lead.airtime = 4242;
+    dw1000_tx_lead_stats(samples, 100, &lead);
+    if ((lead.trials != 100) || (lead.host_min != 1) ||
+	(lead.host_p50 != 50) || (lead.host_p99 != 99) ||
+	(lead.host_max != 100))
+	return REASON("1..100 gave n %zu min %" PRIu32 " p50 %" PRIu32
+		      " p99 %" PRIu32 " max %" PRIu32 ", want 100 1 50 99"
+		      " 100", lead.trials, lead.host_min, lead.host_p50,
+		      lead.host_p99, lead.host_max);
+    if (lead.airtime != 4242)
+	return "the summary wrote the airtime, which is not its to write";
+    for (size_t i = 1 ; i < 100 ; i++)
+	if (samples[i - 1] > samples[i])
+	    return REASON("samples not left sorted at index %zu", i);
+
+    /* At 256 the 99th percentile is rank 254, not the maximum. */
+    for (uint32_t i = 0 ; i < 256 ; i++)
+	samples[i] = 256 - i;
+    dw1000_tx_lead_stats(samples, 256, &lead);
+    if ((lead.host_p50 != 128) || (lead.host_p99 != 254) ||
+	(lead.host_max != 256))
+	return REASON("1..256 gave p50 %" PRIu32 " p99 %" PRIu32 " max %"
+		      PRIu32 ", want 128 254 256", lead.host_p50,
+		      lead.host_p99, lead.host_max);
+
+    samples[0] = 4242;
+    dw1000_tx_lead_stats(samples, 1, &lead);
+    if ((lead.trials != 1) || (lead.host_min != 4242) ||
+	(lead.host_p50 != 4242) || (lead.host_p99 != 4242) ||
+	(lead.host_max != 4242))
+	return "one sample is not every figure";
+
+    memset(&lead, 0x5a, sizeof(lead));
+    dw1000_tx_lead_stats(samples, 0, &lead);
+    if ((lead.trials != 0) || (lead.host_min != 0) ||
+	(lead.host_p50 != 0) || (lead.host_p99 != 0) ||
+	(lead.host_max != 0))
+	return "no sample is not no trial and four zeroes";
+
+    return NULL;
+}
+
+/* The lead measurement: trials of the delayed embedded-timestamp send,
+ * each stopped before its preamble. Nothing may reach the medium, not
+ * even after the time the last trial was programmed for has gone by;
+ * the chip must be back in IDLE with no send pending; the trials are
+ * not counted as sends; and the samples are left in the caller's array,
+ * sorted, each within the guard. Both timestamp encodings in turn, the
+ * start of a sample being decoded from the stamp.
+ */
+static const char *
+step_tx_lead_measure(dw1000_t *dw, struct stub *s)
+{
+    const int        mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
+			    DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN;
+    const uint32_t   guard = (uint32_t)MSEC(DW1000_TX_LEAD_TRIAL_GUARD_US
+					    / 1000);
+    uint32_t         samples[50];
+    dw1000_tx_lead_t lead;
+    dw1000_tx_late_counters_t before_late, after_late;
+    unsigned         before, after;
+    int              rc;
+
+    evt_reset();
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    before     = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_tx_get_late_counters(dw, &before_late);
+
+    /* The other encoding: 64 bits, little endian. */
+    if ((rc = dw1000_tx_measure_lead(dw, samples, 50,
+			DW1000_TX_DELAYED_EMBED_TIMESTAMP_64BIT |
+			DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN,
+			&lead)) != 0)
+	return REASON("50 trials, 64 bit little endian, failed (%d)", rc);
+    if ((lead.trials != 50) || (lead.host_min == 0) ||
+	(lead.host_max >= guard))
+	return REASON("64 bit little endian: n %zu min %" PRIu32 " max %"
+		      PRIu32 ", want 50 trials inside the guard",
+		      lead.trials, lead.host_min, lead.host_max);
+
+    if ((rc = dw1000_tx_measure_lead(dw, samples, 50, mode, &lead)) != 0)
+	return REASON("50 trials failed (%d)", rc);
+    for (size_t i = 0 ; i < 50 ; i++)
+	if ((samples[i] == 0) || (samples[i] >= guard) ||
+	    ((i > 0) && (samples[i - 1] > samples[i])))
+	    return REASON("sample %zu is %" PRIu32 ": not sorted, or not"
+			  " inside the guard", i, samples[i]);
+    if ((samples[0] != lead.host_min) || (samples[49] != lead.host_max))
+	return "the summary is not that of the samples handed back";
+
+    /* The chip right after: idle, nothing armed, nothing pending. */
+    if (sys_state_pmsc(dw) != 1)
+	return REASON("PMSC_STATE %u after the trials, not 1 (IDLE)",
+		      sys_state_pmsc(dw));
+    if (_dw1000_tx_pending(dw))
+	return "the driver still has a send pending after the trials";
+
+    /* Past where the last trial's RMARKER would have been, with room. */
+    usleep((DW1000_TX_LEAD_TRIAL_GUARD_US + 20000) +
+	   (unsigned)(DW1000_CLOCK_TO_USEC(lead.airtime)));
+    pthread_mutex_lock(&s->lock);
+    after = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+    if (after != before)
+	return REASON("%u frame(s) reached the medium during the trials",
+		      after - before);
+    if (evt.irq || evt.tx_done)
+	return "the trials raised an interrupt or a completion";
+
+    if (lead.airtime != dw1000_tx_get_preamble_airtime(dw))
+	return REASON("airtime %" PRIu32 ", the driver says %" PRIu32,
+		      lead.airtime, dw1000_tx_get_preamble_airtime(dw));
+    if (lead.trials != 50)
+	return REASON("%zu trials reported, 50 run", lead.trials);
+    if ((lead.host_min == 0) || (lead.host_min > lead.host_p50) ||
+	(lead.host_p50 > lead.host_p99) || (lead.host_p99 > lead.host_max))
+	return REASON("host term out of order: min %" PRIu32 " p50 %"
+		      PRIu32 " p99 %" PRIu32 " max %" PRIu32,
+		      lead.host_min, lead.host_p50, lead.host_p99,
+		      lead.host_max);
+    if (lead.host_max >= guard)
+	return REASON("host term max %" PRIu32 " not inside the guard",
+		      lead.host_max);
+
+    dw1000_tx_get_late_counters(dw, &after_late);
+    if (memcmp(&before_late, &after_late, sizeof(after_late)) != 0)
+	return "the trials were counted as sends";
+
+    return NULL;
+}
+
+/* A measurement asked for while a send of the host's own is pending is
+ * refused as DW1000_TX_ERR_BUSY, and the refusal leaves that send alone:
+ * it goes out and completes.
+ */
+static const char *
+step_tx_lead_measure_busy(dw1000_t *dw, struct stub *s)
+{
+    const int mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP             |
+		     DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT       |
+		     DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
+		     DW1000_TX_DELAYED_DELAY;
+    uint8_t          frame[PAYLOAD_LEN];
+    uint32_t         samples[4];
+    dw1000_tx_lead_t lead;
+    unsigned         before, after;
+    int              rc;
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    evt_reset();
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    before     = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+
+    /* Far enough ahead to be still waiting when the measurement asks. */
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
+				 (uint32_t)MSEC(20));
+    if (rc != 0)
+	return REASON("a 20 ms lead was refused (%d)", rc);
+
+    rc = dw1000_tx_measure_lead(dw, samples, 4,
+				DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
+				DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN,
+				&lead);
+    if (rc != DW1000_TX_ERR_BUSY)
+	return REASON("a measurement over a pending send answered %d, not"
+		      " DW1000_TX_ERR_BUSY", rc);
+
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
+	return "the refused measurement cancelled the pending send";
+    pthread_mutex_lock(&s->lock);
+    after = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+    if (after != before + 1)
+	return REASON("%u frame(s) reached the medium, 1 sent",
+		      after - before);
+
+    return NULL;
+}
+
+/* The too-late counters: a lead of one tick past the airtime is too late
+ * whatever the host, and so is its retry at the same lead; then a send
+ * with room to spare. Three sends handed over, one late first attempt,
+ * one late retry; and the reset zeroes them.
+ */
+static const char *
+step_tx_late_counters(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t short_lead = dw1000_tx_get_preamble_airtime(dw) + 1;
+    const int      mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP             |
+			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT       |
+			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
+			  DW1000_TX_DELAYED_DELAY;
+    uint8_t   frame[PAYLOAD_LEN];
+    dw1000_tx_late_counters_t c;
+    int       rc;
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_tx_reset_late_counters(dw);
+    dw1000_tx_get_late_counters(dw, &c);
+    if ((c.sends != 0) || (c.late_first != 0) || (c.late_retry != 0))
+	return "the reset left a counter standing";
+
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN,
+				 mode | DW1000_TX_DELAYED_RETRY_DELAY,
+				 (size_t)4, short_lead, short_lead);
+    if (rc != DW1000_TX_ERR_TOO_LATE)
+	return REASON("a lead one tick past the airtime answered %d, not"
+		      " DW1000_TX_ERR_TOO_LATE", rc);
+
+    /* Refused before the chip: not a send. */
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
+				 dw1000_tx_get_preamble_airtime(dw));
+    if (rc != DW1000_TX_ERR_LEAD)
+	return REASON("a lead equal to the airtime answered %d, not"
+		      " DW1000_TX_ERR_LEAD", rc);
+
+    evt_reset();
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
+				 (uint32_t)MSEC(5));
+    if (rc != 0)
+	return REASON("a 5 ms lead was refused (%d)", rc);
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
+	return "no completion for the 5 ms send";
+
+    dw1000_tx_get_late_counters(dw, &c);
+    if ((c.sends != 2) || (c.late_first != 1) || (c.late_retry != 1))
+	return REASON("counted sends %" PRIu32 " late first %" PRIu32
+		      " late retry %" PRIu32 ", want 2 1 1",
+		      c.sends, c.late_first, c.late_retry);
+
+    dw1000_tx_reset_late_counters(dw);
+    dw1000_tx_get_late_counters(dw, &c);
+    if ((c.sends != 0) || (c.late_first != 0) || (c.late_retry != 0))
+	return "the reset left a counter standing";
+
+    return NULL;
+}
+
+/* A retry of 0 disables the retry: a first attempt the chip found too
+ * late is then reported as that, DW1000_TX_ERR_TOO_LATE, and counted as
+ * one late first attempt with no retry behind it. DW1000_TX_ERR_LEAD
+ * would tell the host to fix a lead that is not what failed.
+ */
+static const char *
+step_tx_late_no_retry(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t short_lead = dw1000_tx_get_preamble_airtime(dw) + 1;
+    const int      mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP             |
+			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT       |
+			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
+			  DW1000_TX_DELAYED_DELAY;
+    uint8_t   frame[PAYLOAD_LEN];
+    dw1000_tx_late_counters_t c;
+    int       rc;
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+
+    if (dw1000_tx_set_default_delay(dw, 0, 0) != 0)
+	return "a default with no lead and no retry was refused";
+    dw1000_tx_reset_late_counters(dw);
+
+    /* The caller's own lead, no retry of its own: the disabled default
+     * retry stands. */
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
+				 short_lead);
+    if (rc != DW1000_TX_ERR_TOO_LATE)
+	return REASON("a late first attempt with the retry disabled"
+		      " answered %d, not DW1000_TX_ERR_TOO_LATE", rc);
+
+    /* The same with the retry disabled by the caller, explicitly. */
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN,
+				 mode | DW1000_TX_DELAYED_RETRY_DELAY,
+				 (size_t)4, short_lead, (uint32_t)0);
+    if (rc != DW1000_TX_ERR_TOO_LATE)
+	return REASON("a late first attempt with a retry delay of 0"
+		      " answered %d, not DW1000_TX_ERR_TOO_LATE", rc);
+
+    dw1000_tx_get_late_counters(dw, &c);
+    if ((c.sends != 2) || (c.late_first != 2) || (c.late_retry != 0))
+	return REASON("counted sends %" PRIu32 " late first %" PRIu32
+		      " late retry %" PRIu32 ", want 2 2 0",
+		      c.sends, c.late_first, c.late_retry);
+    dw1000_tx_reset_late_counters(dw);
+
+    return NULL;
+}
+
 /* The frame wait timeout: receiver on, nothing delivered, RXRFTO. */
 static const char *
 step_rx_frame_wait_timeout(dw1000_t *dw, struct stub *s)
@@ -3487,6 +3806,11 @@ main(void)
     step("tx delayed, late",     step_tx_delayed_late(&dw, &stub));
     step("tx delayed after late",step_tx_delayed_after_late(&dw, &stub));
     step("tx embed timestamp",   step_tx_embed_timestamp(&dw, &stub));
+    step("tx lead statistics",   step_tx_lead_stats(&dw, &stub));
+    step("tx lead measurement",  step_tx_lead_measure(&dw, &stub));
+    step("tx lead measure, busy",step_tx_lead_measure_busy(&dw, &stub));
+    step("tx too-late counters", step_tx_late_counters(&dw, &stub));
+    step("tx late, retry disabled", step_tx_late_no_retry(&dw, &stub));
     step("tx frame too long",    step_tx_frame_too_long(&dw, &stub));
     step("rx frame wait timeout",step_rx_frame_wait_timeout(&dw, &stub));
     step("rx preamble timeout",  step_rx_preamble_timeout(&dw, &stub));
