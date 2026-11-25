@@ -268,6 +268,36 @@ are the one figure the two days of October do not repeat; they went
 through the engine on another build and may have carried that day's
 temperature or supply, which the supply test would bear on.
 
+## 8. Why one SPI buffer loses at 7 and 8 octets on the nRF52840 SPIM3
+
+**Seen.** On an nRF52840-MDK, SPIM3 at 16 MHz, 2026-11-26: a register
+access sent as one SPI buffer (`CONFIG_DW1000_SPI_ONE_BUFFER_MAX`)
+gains 15 to 16 us over the two-buffer form at total lengths 2 to 6 and
+9 to 24, and loses 5 to 7 us at 7 and 8. Length 7 is a real access, a
+3-octet header and a 4-octet register. At 28 the gain drops to 2.6 to
+4.3 us. The timings on that controller move in steps of about 21 us,
+and between 33 and 80 octets the median flips between two levels 10 us
+apart from one run to the next; below 32 and above 80 they repeat to
+within 1 us. The legacy SPI of the same chip shows none of it: 2.5 us
+an octet, repeating to 0.1 us. Median of 200 accesses, limit 0 against
+32 and 256 on the same board; logs in positioning-bench,
+`runs/dd-lead-2026-11-26/c-hw-spim3-*`.
+
+**Not ruled out.** Nothing has been. A step of 21 us says the end of a
+transfer is seen at some period rather than when it happens, in the
+controller or in Zephyr's driver for it, and a length that lands just
+past a step would then lose where its neighbours gain; that is a
+reading of the figures, not something looked at.
+
+**Why it matters little.** The lead of a delayed send, which is what
+the path is for, is 140 us shorter with it on that controller whatever
+lengths 7 and 8 do (`DESIGN.md`, "Measuring the host term").
+
+**Next.** A logic analyser on SCK and CS for lengths 6 to 9 in both
+forms, to see whether the time goes on the wire or between the end of
+the clock and the driver's return. If it is off the wire, read
+`spi_nrfx_spim.c` for what waits. Cost: an hour with one board.
+
 ## Housekeeping, not investigation
 
 - The shelf in `docs/` is behind Qorvo's current revisions for seven

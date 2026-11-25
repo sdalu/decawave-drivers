@@ -127,6 +127,14 @@ must reject in a shipping build is therefore checked separately and
 reported through a return value; the asserts catch programming errors
 during development and are not a safety net.
 
+How the header and the data reach the wire is the port's own business:
+the core hands them over separately and asks only for one chip-select
+span around both. `port/unix` passes two segments to one transfer,
+`port/cf2` copies both into its bounce buffer, and `port/zephyr` copies
+a small access into one buffer when the SPI controller charges for a
+second one (`CONFIG_DW1000_SPI_ONE_BUFFER_MAX`). A cost that belongs to
+one host's controller is settled in that host's port, never in the core.
+
 The two speeds are a chip requirement, not a convenience: the DW1000
 must be probed below 3 MHz until its PLL is up, and run fast afterwards.
 `dw1000_initialise()` calls both.

@@ -175,6 +175,34 @@ the compiler command line. `make options` prints this table.
 One more takes a value rather than a flag:
 `DW1000_SFD_TIMEOUT_DEFAULT` (default `DW1000_SFD_TIMEOUT_MAX`).
 
+One option belongs to the Zephyr port only and does not change the
+headers: `CONFIG_DW1000_SPI_ONE_BUFFER_MAX`. A register access is a
+header followed by its data. Some SPI controllers send two buffers as
+two transfers, which is slow, so an access of at most this many octets
+(header included) is copied into one buffer instead. The default is 32
+on Nordic nRF SoCs and 0 (off) everywhere else.
+
+How much it gains depends on the controller (median of 200 accesses):
+
+| Controller          | Gain per access | Useful up to                |
+| ------------------- | --------------- | --------------------------- |
+| nRF52840 SPIM3      | 15 to 16 us     | 256 octets                  |
+| nRF52840 legacy SPI | 3 to 4 us       | reads 256, writes about 160 |
+| nRF52832 (DWM1001)  | 2 to 3 us       | about 12 to 15 octets       |
+
+Three things to know before changing it:
+
+- **Lead time.** A delayed send makes several small accesses, so on
+  SPIM3 its lead is 140 us shorter with the option on (`DESIGN.md`,
+  "Measuring the host term"). A lead set by hand is only valid for the
+  limit it was chosen with.
+- **Stack.** The copy sits on the stack of every thread that reads or
+  writes a register. At a limit of 32 a write takes 48 more bytes and a
+  read 72 more; at 256, 272 and 520 more (compiler figures, Cortex-M4,
+  `-Os`). Nothing measured justifies going above 32.
+- **One exception.** On SPIM3 an access of 7 or 8 octets is 5 to 7 us
+  slower with the option on. `INVESTIGATE.md` keeps that question open.
+
 > [!IMPORTANT]
 > These are not internal to the driver. `DW1000_WITH_SFD_TIMEOUT`,
 > `DW1000_WITH_PROPRIETARY_SFD` and `DW1000_WITH_PROPRIETARY_LONG_FRAME`
