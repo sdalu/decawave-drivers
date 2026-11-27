@@ -29,6 +29,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <unistd.h>
 
 #include "rsvc.h"
 
@@ -130,6 +131,20 @@ make_socket_dir(const char *name, char *dir, size_t dirlen,
 	return false;
 
     return true;
+}
+
+
+/* The test outlived its alarm: say so the way every other failure is
+ * said, on stdout, and leave with status 2. Neither printf() nor exit()
+ * may be called from a signal handler. */
+static inline void
+on_alarm(int sig)
+{
+    static const char msg[] = "FAIL: timeout\n";
+
+    (void)sig;
+    if (write(STDOUT_FILENO, msg, sizeof(msg) - 1) < 0) { /* nothing to do */ }
+    _exit(2);
 }
 
 #endif

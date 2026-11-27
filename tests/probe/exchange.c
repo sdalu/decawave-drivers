@@ -1414,16 +1414,6 @@ step_radio_line(struct stub *s)
 /* Bring-up                                                             */
 /*----------------------------------------------------------------------*/
 
-static void
-on_alarm(int sig)
-{
-    static const char msg[] = "FAIL: timeout\n";
-
-    (void)sig;
-    if (write(STDOUT_FILENO, msg, sizeof(msg) - 1) < 0) { /* nothing to do */ }
-    _exit(2);
-}
-
 static bool
 stub_start(struct stub *s, const char *path, pthread_t *thread)
 {
