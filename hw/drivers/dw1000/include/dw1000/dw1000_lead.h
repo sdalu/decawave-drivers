@@ -11,9 +11,10 @@
  *
  * A lead has three terms (see @p dw1000_tx_set_default_delay()): the
  * preamble and SFD airtime, the host's own latency from the system-time
- * read that dates a send to its TXSTRT, and an allowance of the host's
- * choosing. This measures the second on the host it runs on and
- * reports the first beside it.
+ * read that dates a send to its TXSTRT, and an allowance for what no
+ * measurement sees. This measures the second on the host it runs on and
+ * adds up the three into a @p dw1000_tx_lead_t (<dw1000/dw1000_send.h>),
+ * which the send component checks, sets and reports without it.
  *
  * It is a client of the driver and nothing more: every trial is a
  * @p dw1000_tx_extended_send() like any other, stopped by
@@ -57,23 +58,15 @@ extern "C" {
 #define DW1000_TX_LEAD_TRIAL_GUARD_US				5000
 
 /**
- * @brief The terms of a delayed-send lead, as measured
- *
- * @details All in @p DW1000_TIME_CLOCK_HZ ticks. The host fields are
- *          the distribution of the time from the system-time read that
- *          dates a send to the first read after the send returns, over
- *          @p trials trials; percentiles are nearest-rank. With
- *          @p trials at 0 they are 0 and mean nothing.
+ * @brief The allowance of a measured lead, microseconds
+ * @note  Covers the transmitter's power-up after TXSTRT and a preemption
+ *        the trials did not meet. A host that needs another defines it
+ *        before including this file, and builds the driver with the same
+ *        value.
  */
-typedef struct {
-    uint32_t airtime;   /**< preamble and SFD,
-			     @p dw1000_tx_get_preamble_airtime()  */
-    uint32_t host_min;  /**< shortest host term                   */
-    uint32_t host_p50;  /**< median host term                     */
-    uint32_t host_p99;  /**< 99th percentile of the host term     */
-    uint32_t host_max;  /**< longest host term                    */
-    size_t   trials;    /**< samples behind the four above        */
-} dw1000_tx_lead_t;
+#if !defined(DW1000_TX_LEAD_ALLOWANCE_US)
+#define DW1000_TX_LEAD_ALLOWANCE_US				50
+#endif
 
 /**
  * @brief Summarise host-term samples
@@ -103,7 +96,12 @@ void dw1000_tx_lead_stats(uint32_t *samples, size_t n,
  *          before its preamble is due: no trial transmits. One sample
  *          of the host term is the time from the read that dated the
  *          send, recovered from the timestamp the send embedded, to a
- *          system-time read made as soon as the send returns.
+ *          system-time read made as soon as the send returns. The lead
+ *          is then the airtime, plus the host term's 99th percentile,
+ *          plus @p DW1000_TX_LEAD_ALLOWANCE_US; its retry follows
+ *          @p dw1000_tx_retry_lead(). Not the median, at which half the
+ *          sends would be late, nor the maximum, one interrupt that
+ *          will not recur at every send.
  *
  * @note  That second read comes after the send's own too-late check,
  *        one small register read past TXSTRT, so a sample is longer
@@ -114,9 +112,8 @@ void dw1000_tx_lead_stats(uint32_t *samples, size_t n,
  *        pending event and leaving the receiver off.
  * @note  The trials are not sends: the counters of
  *        @p dw1000_tx_get_late_counters() are left as they were found.
- * @note  The lead to use is then @p airtime plus @p host_p99 plus an
- *        allowance of the host's choosing (see
- *        @p dw1000_tx_set_default_delay()).
+ * @note  @p dw1000_tx_lead_set_default() then makes it the default of
+ *        every delayed send.
  *
  * @param dw       driver context
  * @param samples  room for @p trials samples; holds them on return,
@@ -134,8 +131,9 @@ void dw1000_tx_lead_stats(uint32_t *samples, size_t n,
  *               encoding, @p DW1000_TX_ERR_BUSY for a transmitter not
  *               free, @p DW1000_TX_ERR_TOO_LATE for a host held up past
  *               the guard during a trial (run it again; held up after
- *               TXSTRT, the trial may have started transmitting).
- *               @p lead is then unspecified.
+ *               TXSTRT, the trial may have started transmitting);
+ *               @p DW1000_TX_ERR_LEAD for a sum that would not fit a
+ *               lead. @p lead is then unspecified.
  */
 int dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
 			   int tx_mode, dw1000_tx_lead_t *lead);

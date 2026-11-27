@@ -2877,6 +2877,21 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
 	return REASON("host term max %" PRIu32 " not inside the guard",
 		      lead.host_max);
 
+    /* And the lead they add up to. */
+    const uint32_t allowance = (uint32_t)(((uint64_t)DW1000_TX_LEAD_ALLOWANCE_US
+					   * DW1000_TIME_CLOCK_HZ) / 1000000);
+    if ((lead.source != DW1000_TX_LEAD_MEASURED) ||
+	(lead.allowance != allowance) ||
+	(lead.lead != lead.airtime + lead.host_p99 + allowance) ||
+	(lead.retry != dw1000_tx_retry_lead(lead.lead)))
+	return REASON("source %d, allowance %" PRIu32 " lead %" PRIu32
+		      " retry %" PRIu32 ": not measured, airtime plus p99"
+		      " plus %" PRIu32 ", and one and a half times that",
+		      (int)lead.source, lead.allowance, lead.lead, lead.retry,
+		      allowance);
+    if (dw1000_tx_lead_check(dw, &lead) != 0)
+	return "the measured lead is refused by the check";
+
     dw1000_tx_get_late_counters(dw, &after_late);
     if (memcmp(&before_late, &after_late, sizeof(after_late)) != 0)
 	return "the trials were counted as sends";
@@ -2887,6 +2902,181 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
 #endif
 
     return NULL;
+}
+
+/* A lead given by hand, and the two lines that report a lead, byte for
+ * byte: the bytes every stack prints. The airtime is the step's to set,
+ * 100 us, and is put back after; the ticks of a whole number of
+ * microseconds are truncated, 63 897.6 to the microsecond. A fixed
+ * lead's retry follows the driver's rule, is off, or is given, not
+ * below the lead; a lead not above the airtime is refused, and so is a
+ * value past what 32 bits of ticks hold. The check reads the radio as it
+ * is when asked, and a refused lead leaves the default as it was.
+ */
+#define LEAD_US(us)  ((uint32_t)((DW1000_TIME_CLOCK_HZ * (us)) / 1000000))
+
+static const char *
+step_tx_lead_fixed(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t   ton = dw->tx_ton;
+    const uint32_t   delay = dw->tx_delay, retry = dw->tx_retry_delay;
+    dw1000_tx_lead_t l;
+    char             line[160], small[16];
+    const char      *why = NULL;
+    int              rc;
+
+    (void)s;
+    dw->tx_ton = LEAD_US(100);
+
+    if ((rc = dw1000_tx_lead_fixed(dw, 400, DW1000_TX_LEAD_RETRY_DEFAULT,
+				   &l)) != 0 ||
+	(l.source != DW1000_TX_LEAD_FIXED) || (l.lead != LEAD_US(400)) ||
+	(l.retry != LEAD_US(600)) || (l.airtime != LEAD_US(100)) ||
+	(l.trials != 0) || (l.host_p99 != 0) || (l.allowance != 0)) {
+	why = REASON("400 us, default retry: rc %d source %d lead %" PRIu32
+		     " retry %" PRIu32 " airtime %" PRIu32, rc, (int)l.source,
+		     l.lead, l.retry, l.airtime);
+	goto out;
+    }
+    dw1000_tx_lead_format_summary(line, sizeof(line), &l);
+    if (strcmp(line, "Delayed send lead: fixed, initial 400 us"
+	       " (25559040 ticks), retry 600 us (38338560 ticks)") != 0) {
+	why = REASON("summary of a fixed lead: '%s'", line);
+	goto out;
+    }
+    if ((rc = dw1000_tx_lead_format_terms(line, sizeof(line), &l)) != 0 ||
+	(line[0] != '\0')) {
+	why = REASON("terms of a fixed lead: %d, '%s', wanted nothing",
+		     rc, line);
+	goto out;
+    }
+    if ((rc = dw1000_tx_lead_set_default(dw, &l)) != 0 ||
+	(dw->tx_delay != LEAD_US(400)) ||
+	(dw->tx_retry_delay != LEAD_US(600))) {
+	why = REASON("set_default: rc %d, default %" PRIu32 "/%" PRIu32,
+		     rc, dw->tx_delay, dw->tx_retry_delay);
+	goto out;
+    }
+
+    if ((rc = dw1000_tx_lead_fixed(dw, 400, DW1000_TX_LEAD_RETRY_OFF,
+				   &l)) != 0 || (l.retry != 0)) {
+	why = REASON("400 us, retry off: rc %d retry %" PRIu32, rc, l.retry);
+	goto out;
+    }
+    dw1000_tx_lead_format_summary(line, sizeof(line), &l);
+    if (strcmp(line, "Delayed send lead: fixed, initial 400 us"
+	       " (25559040 ticks), retry off") != 0) {
+	why = REASON("summary, retry off: '%s'", line);
+	goto out;
+    }
+
+    /* A retry equal to the lead is one, below it is not; refused by the
+     * check, the lead is still filled. */
+    if ((rc = dw1000_tx_lead_fixed(dw, 400, 500, &l)) != 0 ||
+	(l.retry != LEAD_US(500))) {
+	why = REASON("400/500: rc %d", rc);
+	goto out;
+    }
+    if ((rc = dw1000_tx_lead_fixed(dw, 400, 400, &l)) != 0) {
+	why = REASON("400/400: rc %d", rc);
+	goto out;
+    }
+    if ((rc = dw1000_tx_lead_fixed(dw, 400, 300, &l)) != DW1000_TX_ERR_LEAD ||
+	(l.lead != LEAD_US(400)) || (l.retry != LEAD_US(300))) {
+	why = REASON("400/300: rc %d, lead %" PRIu32 " retry %" PRIu32
+		     ", wanted refused and filled", rc, l.lead, l.retry);
+	goto out;
+    }
+
+    /* The airtime: a lead must be above it. */
+    if ((rc = dw1000_tx_lead_fixed(dw, 100, DW1000_TX_LEAD_RETRY_OFF,
+				   &l)) != DW1000_TX_ERR_LEAD) {
+	why = REASON("a lead equal to the airtime: rc %d", rc);
+	goto out;
+    }
+    if ((rc = dw1000_tx_lead_fixed(dw, 101, DW1000_TX_LEAD_RETRY_OFF,
+				   &l)) != 0) {
+	why = REASON("a lead just above the airtime: rc %d", rc);
+	goto out;
+    }
+
+    /* Out of range, and the largest that is not. */
+    if ((rc = dw1000_tx_lead_fixed(dw, DW1000_TX_LEAD_MAX_US + 1,
+			DW1000_TX_LEAD_RETRY_OFF, &l)) != DW1000_TX_ERR_LEAD ||
+	(rc = dw1000_tx_lead_fixed(dw, 400, -2, &l)) != DW1000_TX_ERR_LEAD ||
+	(rc = dw1000_tx_lead_fixed(dw, 400,
+			(int32_t)DW1000_TX_LEAD_MAX_US + 1, &l))
+	!= DW1000_TX_ERR_LEAD) {
+	why = REASON("a value out of range accepted: rc %d", rc);
+	goto out;
+    }
+    if ((rc = dw1000_tx_lead_fixed(dw, DW1000_TX_LEAD_MAX_US,
+				   DW1000_TX_LEAD_RETRY_DEFAULT, &l)) != 0 ||
+	(l.lead <= LEAD_US(67000)) || (l.retry != UINT32_MAX)) {
+	why = REASON("the longest lead: rc %d lead %" PRIu32 " retry %"
+		     PRIu32 ", wanted the retry saturated", rc, l.lead,
+		     l.retry);
+	goto out;
+    }
+
+    /* The radio as it is now: a longer preamble refuses the lead, and
+     * the default stays as it was. */
+    dw1000_tx_lead_fixed(dw, 400, DW1000_TX_LEAD_RETRY_DEFAULT, &l);
+    dw->tx_ton = LEAD_US(500);
+    if (dw1000_tx_lead_check(dw, &l) != DW1000_TX_ERR_LEAD) {
+	why = "a lead below a longer preamble passed the check";
+	goto out;
+    }
+    dw->tx_delay = dw->tx_retry_delay = 0;
+    if ((rc = dw1000_tx_lead_set_default(dw, &l)) != DW1000_TX_ERR_LEAD ||
+	(dw->tx_delay != 0)) {
+	why = REASON("set_default of a refused lead: rc %d, default %" PRIu32,
+		     rc, dw->tx_delay);
+	goto out;
+    }
+    dw->tx_ton = LEAD_US(100);
+
+    /* A measured lead, as dw1000_tx_measure_lead() fills one. */
+    l = (dw1000_tx_lead_t){
+	.source    = DW1000_TX_LEAD_MEASURED,
+	.airtime   = LEAD_US(100),
+	.host_min  = LEAD_US(40),
+	.host_p50  = LEAD_US(50),
+	.host_p99  = LEAD_US(120),
+	.host_max  = LEAD_US(200),
+	.allowance = LEAD_US(50),
+	.lead      = LEAD_US(100) + LEAD_US(120) + LEAD_US(50),
+	.retry     = dw1000_tx_retry_lead(LEAD_US(100) + LEAD_US(120) +
+					  LEAD_US(50)),
+	.trials    = 100,
+    };
+    if (dw1000_tx_lead_check(dw, &l) != 0) {
+	why = "a measured lead refused by the check";
+	goto out;
+    }
+    dw1000_tx_lead_format_terms(line, sizeof(line), &l);
+    if (strcmp(line, "Delayed send lead: airtime 100 us, host p50/p99/max"
+	       " 50/120/200 us, allowance 50 us, lead 270 us (N=100)") != 0) {
+	why = REASON("terms of a measured lead: '%s'", line);
+	goto out;
+    }
+    dw1000_tx_lead_format_summary(line, sizeof(line), &l);
+    if (strcmp(line, "Delayed send lead: measured, initial 270 us"
+	       " (17252352 ticks), retry 405 us (25878528 ticks)") != 0) {
+	why = REASON("summary of a measured lead: '%s'", line);
+	goto out;
+    }
+
+    /* Truncated as snprintf() truncates, and says how long it was. */
+    rc = dw1000_tx_lead_format_summary(small, sizeof(small), &l);
+    if ((rc <= (int)sizeof(small)) || (strlen(small) != sizeof(small) - 1))
+	why = REASON("truncated: rc %d, %zu characters", rc, strlen(small));
+
+out:
+    dw->tx_ton         = ton;
+    dw->tx_delay       = delay;
+    dw->tx_retry_delay = retry;
+    return why;
 }
 
 /* A measurement asked for while a send of the host's own is pending is
@@ -3828,6 +4018,7 @@ main(void)
     step("tx lead statistics",   step_tx_lead_stats(&dw, &stub));
     step("tx lead measurement",  step_tx_lead_measure(&dw, &stub));
     step("tx lead measure, busy",step_tx_lead_measure_busy(&dw, &stub));
+    step("tx lead, fixed and its lines", step_tx_lead_fixed(&dw, &stub));
     step("tx too-late counters", step_tx_late_counters(&dw, &stub));
     step("tx late, retry disabled", step_tx_late_no_retry(&dw, &stub));
 #if DW1000_WITH_PROFILING

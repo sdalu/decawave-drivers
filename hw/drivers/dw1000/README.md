@@ -261,10 +261,27 @@ delayed embedded-timestamp sends (`DW1000_TX_LEAD_TRIALS_DEFAULT`, 100;
 as many as the sample array the caller hands it holds), each stopped long
 before its preamble so nothing is transmitted, and reports the preamble
 airtime and the minimum, median, 99th percentile and maximum of the host
-term. A lead is then the airtime, plus the host's 99th percentile, plus
-an allowance of the host's own for the transmitter power-up and for
-preemption. Call it after `dw1000_configure()` and before the host
-processes interrupts: every trial ends in `dw1000_txrx_off()`.
+term, and the lead they add up to: the airtime, plus the host's 99th
+percentile, plus `DW1000_TX_LEAD_ALLOWANCE_US` (50 us unless the host
+defines it, the same for the driver and its callers) for the
+transmitter power-up and for preemption, its retry one and a half times
+that. Call it after `dw1000_configure()` and before the host processes
+interrupts: every trial ends in `dw1000_txrx_off()`.
+
+A lead given by hand is `dw1000_tx_lead_fixed()`, its retry the
+driver's rule, off, or given. Either way the result is a
+`dw1000_tx_lead_t` (`<dw1000/dw1000_send.h>`):
+`dw1000_tx_lead_check()` says whether the radio, as configured now,
+can send with it, `dw1000_tx_lead_set_default()` makes it the default,
+and two lines report it, the same bytes on every stack:
+
+```text
+Delayed send lead: airtime 100 us, host p50/p99/max 50/120/200 us, allowance 50 us, lead 270 us (N=100)
+Delayed send lead: measured, initial 270 us (17252352 ticks), retry 405 us (25878528 ticks)
+```
+
+`dw1000_tx_lead_format_terms()` gives the first, empty for a fixed
+lead; `dw1000_tx_lead_format_summary()` the second.
 
 `dw1000_tx_get_late_counters()` and `dw1000_tx_reset_late_counters()`
 count the delayed embedded-timestamp sends handed to the chip, the first

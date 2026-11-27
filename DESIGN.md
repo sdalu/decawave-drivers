@@ -228,7 +228,21 @@ the caller decides how many trials there are and where a few hundred
 words of memory come from. The figure a lead is built from is the 99th
 percentile: the median would make one send in two late, and the maximum
 lets one interrupt in a hundred trials set the lead for every send
-after it.
+after it. It adds up the lead from it: the airtime, plus that
+percentile, plus `DW1000_TX_LEAD_ALLOWANCE_US` (50 us, a host's to
+redefine) for the transmitter power-up and the preemption no trial
+met; the retry follows the driver's rule.
+
+What a stack does with a lead is the same everywhere, so it lives
+beside the send rather than in each stack: `dw1000_tx_lead_fixed()`
+for one given by hand, `dw1000_tx_lead_check()` against the radio as
+configured when asked, `dw1000_tx_lead_set_default()`, and the two
+lines that report it, `dw1000_tx_lead_format_terms()` and
+`dw1000_tx_lead_format_summary()`, whose bytes every stack prints the
+same, as it does `dw1000_tx_latency_format()`'s. These are in the send
+component, not in `dw1000_lead.c`: a host with a fixed lead compiles no
+measurement. Their microseconds are truncated ticks both ways, which is
+how those lines have always read.
 
 What it reads on four hosts (channel 5, PRF 64 MHz, 6.8 Mbps,
 128-symbol preamble, so 138 us of airtime; 100 trials a boot, 3 to 5

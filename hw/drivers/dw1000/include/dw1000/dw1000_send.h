@@ -206,6 +206,153 @@ dw1000_tx_retry_lead(uint32_t lead)
 #if DW1000_WITH_EXTENDED_SEND
 
 /**
+ * @brief Where a delayed-send lead came from
+ */
+typedef enum {
+    DW1000_TX_LEAD_FIXED,     /**< given by hand: nothing measured        */
+    DW1000_TX_LEAD_MEASURED,  /**< @p dw1000_tx_measure_lead() on this host */
+} dw1000_tx_lead_source_t;
+
+/**
+ * @brief The retry of a fixed lead: the driver's rule
+ *        (@p dw1000_tx_retry_lead())
+ */
+#define DW1000_TX_LEAD_RETRY_DEFAULT				(-1)
+
+/**
+ * @brief The retry of a fixed lead: none
+ */
+#define DW1000_TX_LEAD_RETRY_OFF				0
+
+/**
+ * @brief The longest lead, microseconds, that fits the 32-bit tick
+ *        count a lead is programmed with (about 67 ms)
+ */
+#define DW1000_TX_LEAD_MAX_US						\
+    ((uint32_t)(((uint64_t)UINT32_MAX * 1000000) / DW1000_TIME_CLOCK_HZ))
+
+/**
+ * @brief The lead of a delayed embedded-timestamp send, by term
+ *
+ * @details All in @p DW1000_TIME_CLOCK_HZ ticks. A lead has three terms
+ *          (see @p dw1000_tx_set_default_delay()): the preamble and SFD
+ *          airtime, the host's own latency from the system-time read
+ *          that dates a send to its TXSTRT, and an allowance for what no
+ *          measurement sees. @p lead and @p retry are the pair for
+ *          @p dw1000_tx_set_default_delay(), or for a host's own sends.
+ *
+ *          @p dw1000_tx_lead_fixed() fills it from a lead given by hand,
+ *          the host terms, the allowance and @p trials left 0;
+ *          @p dw1000_tx_measure_lead() (<dw1000/dw1000_lead.h>) from a
+ *          measurement on this host, @p lead being the airtime plus the
+ *          host term's 99th percentile plus the allowance. The host
+ *          fields are then the distribution of the time from the read
+ *          that dates a send to the first read after the send returns,
+ *          over @p trials trials; percentiles are nearest-rank.
+ */
+typedef struct {
+    dw1000_tx_lead_source_t source; /**< fixed or measured           */
+    uint32_t airtime;   /**< preamble and SFD,
+			     @p dw1000_tx_get_preamble_airtime()  */
+    uint32_t host_min;  /**< shortest host term                   */
+    uint32_t host_p50;  /**< median host term                     */
+    uint32_t host_p99;  /**< 99th percentile of the host term     */
+    uint32_t host_max;  /**< longest host term                    */
+    uint32_t allowance; /**< transmitter power-up and a preemption
+			     no trial met                         */
+    uint32_t lead;      /**< the whole lead, airtime included     */
+    uint32_t retry;     /**< its retry, 0 for none                */
+    size_t   trials;    /**< samples behind the host terms        */
+} dw1000_tx_lead_t;
+
+/**
+ * @brief A lead given by hand
+ *
+ * @details Fills @p lead: the source fixed, the airtime of the radio as
+ *          configured, @p lead_us and the retry in ticks, the rest 0.
+ *          Microseconds go to ticks truncated, as every stack's lead
+ *          lines have always printed them.
+ *
+ * @param dw        driver context, its radio configured
+ * @param lead_us   the lead, airtime included
+ * @param retry_us  the retry, @p DW1000_TX_LEAD_RETRY_DEFAULT,
+ *                  @p DW1000_TX_LEAD_RETRY_OFF, or microseconds
+ * @param lead      filled, even when @p dw1000_tx_lead_check() refuses
+ *                  it (so that it can be reported), unless a value was
+ *                  out of range
+ *
+ * @retval  0                    accepted
+ * @retval  DW1000_TX_ERR_LEAD   a value above @p DW1000_TX_LEAD_MAX_US,
+ *                               a @p retry_us below -1, or a lead
+ *                               @p dw1000_tx_lead_check() refuses
+ */
+int dw1000_tx_lead_fixed(dw1000_t *dw, uint32_t lead_us, int32_t retry_us,
+			 dw1000_tx_lead_t *lead);
+
+/**
+ * @brief Whether the radio can send with this lead
+ *
+ * @details Against the radio as configured now, not as it was when the
+ *          lead was made: the lead must be above the preamble airtime
+ *          (the chip refuses any send at or below it), and a retry,
+ *          unless 0, not below the lead.
+ *
+ * @retval  0                    it can
+ * @retval  DW1000_TX_ERR_LEAD   it cannot
+ */
+int dw1000_tx_lead_check(dw1000_t *dw, const dw1000_tx_lead_t *lead);
+
+/**
+ * @brief Make the lead the default of every delayed send
+ *
+ * @details @p dw1000_tx_set_default_delay() with @p lead and @p retry,
+ *          once @p dw1000_tx_lead_check() has accepted them; the default
+ *          is left as it was otherwise.
+ *
+ * @retval  0                    set
+ * @retval  DW1000_TX_ERR_LEAD   refused by the check
+ */
+int dw1000_tx_lead_set_default(dw1000_t *dw, const dw1000_tx_lead_t *lead);
+
+/**
+ * @brief Format a measured lead's terms as one line
+ *
+ * @details The line every stack prints, so that logs compare byte for
+ *          byte:
+ *
+ *          `Delayed send lead: airtime A us, host p50/p99/max x/y/z us,
+ *          allowance B us, lead L us (N=n)`
+ *
+ *          on one line, no newline, every figure truncated to the
+ *          microsecond. An empty line for a fixed lead, which has no
+ *          terms.
+ *
+ * @param buf   where the line goes
+ * @param len   size of @p buf
+ * @param lead  the lead
+ *
+ * @return what snprintf() returns; 0 for a fixed lead
+ */
+int dw1000_tx_lead_format_terms(char *buf, size_t len,
+				const dw1000_tx_lead_t *lead);
+
+/**
+ * @brief Format where a lead came from and what it is, as one line
+ *
+ * @details `Delayed send lead: <fixed|measured>, initial X us (N ticks),
+ *          retry Y us (M ticks)`, or `..., retry off`, on one line, no
+ *          newline, the microseconds truncated.
+ *
+ * @param buf   where the line goes
+ * @param len   size of @p buf
+ * @param lead  the lead
+ *
+ * @return what snprintf() returns
+ */
+int dw1000_tx_lead_format_summary(char *buf, size_t len,
+				  const dw1000_tx_lead_t *lead);
+
+/**
  * @brief Read how delayed embedded-timestamp sends have fared
  *
  * @details Since @p dw1000_init() or the last

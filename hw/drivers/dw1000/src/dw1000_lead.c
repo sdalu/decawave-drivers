@@ -140,8 +140,20 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
     if (rc < 0)
 	return rc;
 
-    lead->airtime = airtime;
     dw1000_tx_lead_stats(samples, trials, lead);
+
+    // Truncated to ticks, as dw1000_tx_lead_fixed() converts
+    const uint64_t allowance =
+	((uint64_t)DW1000_TX_LEAD_ALLOWANCE_US * DW1000_TIME_CLOCK_HZ) / 1000000;
+    const uint64_t sum = (uint64_t)airtime + lead->host_p99 + allowance;
+    if (sum > UINT32_MAX)
+	return DW1000_TX_ERR_LEAD;
+
+    lead->source    = DW1000_TX_LEAD_MEASURED;
+    lead->airtime   = airtime;
+    lead->allowance = (uint32_t)allowance;    // below sum, so it fits
+    lead->lead      = (uint32_t)sum;
+    lead->retry     = dw1000_tx_retry_lead(lead->lead);
     return 0;
 }
 

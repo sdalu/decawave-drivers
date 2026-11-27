@@ -221,8 +221,9 @@ radio is configured. And the lead time of a delayed send is a run-time
 argument, because part of it is the host's own latency and part
 changes with the preamble length; `dw1000_tx_get_preamble_airtime()`
 reports the part the driver knows, and `dw1000_tx_measure_lead()`
-(`<dw1000/dw1000_lead.h>`) measures the host's on the host. `DESIGN.md`
-says why for both.
+(`<dw1000/dw1000_lead.h>`) measures the host's on the host and adds up
+the lead; `dw1000_tx_lead_fixed()` takes one given by hand instead.
+`DESIGN.md` says why for both.
 
 ## Adding it to a build
 

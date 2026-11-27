@@ -11,8 +11,8 @@
 #include "dw1000/dw1000.h"
 #include "dw1000/dw1000_send.h"
 
-#if DW1000_WITH_PROFILING
-#include <stdio.h>                  // dw1000_tx_latency_format()
+#if DW1000_WITH_EXTENDED_SEND
+#include <stdio.h>                  // the lead and latency lines
 #endif
 
 
@@ -475,6 +475,109 @@ dw1000_tx_extended_vsendv(
 	goto retry;
     }
     return rc;
+}
+
+// Microseconds to ticks and back, both truncated: the conversions every
+// stack's lead lines have printed. Exact in integers: below 2^32 ticks
+// or microseconds, times DW1000_TIME_CLOCK_HZ or a million, stays
+// inside 64 bits.
+static uint32_t
+_dw1000_tx_lead_usec_to_ticks(uint32_t us)
+{
+    return (uint32_t)(((uint64_t)us * DW1000_TIME_CLOCK_HZ) / 1000000);
+}
+
+static unsigned long
+_dw1000_tx_lead_ticks_to_usec(uint32_t ticks)
+{
+    return (unsigned long)(((uint64_t)ticks * 1000000) / DW1000_TIME_CLOCK_HZ);
+}
+
+int
+dw1000_tx_lead_fixed(dw1000_t *dw, uint32_t lead_us, int32_t retry_us,
+		     dw1000_tx_lead_t *lead)
+{
+    // A lead that does not fit 32 bits of ticks would wrap into a short
+    // one, and a retry below -1 means nothing
+    if ((lead_us  > DW1000_TX_LEAD_MAX_US)          ||
+	(retry_us < DW1000_TX_LEAD_RETRY_DEFAULT)   ||
+	((retry_us > 0) && ((uint32_t)retry_us > DW1000_TX_LEAD_MAX_US)))
+	return DW1000_TX_ERR_LEAD;
+
+    *lead = (dw1000_tx_lead_t){
+	.source  = DW1000_TX_LEAD_FIXED,
+	.airtime = dw1000_tx_get_preamble_airtime(dw),
+	.lead    = _dw1000_tx_lead_usec_to_ticks(lead_us),
+    };
+    lead->retry = (retry_us == DW1000_TX_LEAD_RETRY_DEFAULT)
+	? dw1000_tx_retry_lead(lead->lead)
+	: _dw1000_tx_lead_usec_to_ticks((uint32_t)retry_us);
+
+    return dw1000_tx_lead_check(dw, lead);
+}
+
+int
+dw1000_tx_lead_check(dw1000_t *dw, const dw1000_tx_lead_t *lead)
+{
+    const uint32_t airtime = dw1000_tx_get_preamble_airtime(dw);
+
+    // A retry not below the lead is also above the airtime
+    if ((lead->lead <= airtime) ||
+	((lead->retry != 0) && (lead->retry < lead->lead)))
+	return DW1000_TX_ERR_LEAD;
+    return 0;
+}
+
+int
+dw1000_tx_lead_set_default(dw1000_t *dw, const dw1000_tx_lead_t *lead)
+{
+    const int rc = dw1000_tx_lead_check(dw, lead);
+    if (rc < 0)
+	return rc;
+    if (dw1000_tx_set_default_delay(dw, lead->lead, lead->retry) < 0)
+	return DW1000_TX_ERR_LEAD;
+    return 0;
+}
+
+int
+dw1000_tx_lead_format_terms(char *buf, size_t len,
+			    const dw1000_tx_lead_t *lead)
+{
+    if (lead->source != DW1000_TX_LEAD_MEASURED) {
+	if (len > 0)
+	    buf[0] = '\0';
+	return 0;
+    }
+    return snprintf(buf, len,
+	"Delayed send lead: airtime %lu us, host p50/p99/max %lu/%lu/%lu us,"
+	" allowance %lu us, lead %lu us (N=%lu)",
+	_dw1000_tx_lead_ticks_to_usec(lead->airtime),
+	_dw1000_tx_lead_ticks_to_usec(lead->host_p50),
+	_dw1000_tx_lead_ticks_to_usec(lead->host_p99),
+	_dw1000_tx_lead_ticks_to_usec(lead->host_max),
+	_dw1000_tx_lead_ticks_to_usec(lead->allowance),
+	_dw1000_tx_lead_ticks_to_usec(lead->lead),
+	(unsigned long)lead->trials);
+}
+
+int
+dw1000_tx_lead_format_summary(char *buf, size_t len,
+			      const dw1000_tx_lead_t *lead)
+{
+    const char *source = (lead->source == DW1000_TX_LEAD_MEASURED)
+	? "measured" : "fixed";
+
+    if (lead->retry == 0)
+	return snprintf(buf, len,
+	    "Delayed send lead: %s, initial %lu us (%lu ticks), retry off",
+	    source, _dw1000_tx_lead_ticks_to_usec(lead->lead),
+	    (unsigned long)lead->lead);
+    return snprintf(buf, len,
+	"Delayed send lead: %s, initial %lu us (%lu ticks), retry %lu us"
+	" (%lu ticks)", source,
+	_dw1000_tx_lead_ticks_to_usec(lead->lead), (unsigned long)lead->lead,
+	_dw1000_tx_lead_ticks_to_usec(lead->retry),
+	(unsigned long)lead->retry);
 }
 
 #if DW1000_WITH_PROFILING
