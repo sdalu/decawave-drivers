@@ -660,8 +660,11 @@ main(void)
 	.cb.rx_timeout    = cb_rx_timeout,
     };
 
-    /* No preamble length, PAC or preamble code that needs the
-     * proprietary options: channel 5 at 64 MHz PRF, 6.8 Mbps.
+    /* Any legal radio will do here: channel 5 at 64 MHz PRF, 6.8 Mbps.
+     * Its 128-symbol preamble is a proprietary length and .proprietary.sfd
+     * a proprietary field, so it builds with the driver's defaults
+     * (DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH and _SFD on), as every test
+     * here does.
      */
     struct dw1000_radio radio = {
 	.channel  = 5,
