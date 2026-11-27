@@ -298,34 +298,36 @@ forms, to see whether the time goes on the wire or between the end of
 the clock and the driver's return. If it is off the wire, read
 `spi_nrfx_spim.c` for what waits. Cost: an hour with one board.
 
-## 9. Delayed sends that never complete while the receiver is asked up
+## 9. A node that stops hearing its own chip under a flood
 
 **Seen.** On rpi-d, 2026-11-27, kernel 6.18.60, the probe's
-`tx --lead=200 --io` at a 2 ms gap, rpi-b flooding it at 1 ms: 5000
-sends started, none refused as late, 100 completions reported; with
-`--cpu=300/1000` as well, 951 of 5000. At `--lead=300` the same loads
-complete all 5000, and so does `--lead=200` without `--io`. Logs in
-positioning-bench, `runs/probe-lead-2026-11-27/`. That run predates
-the probe's `--io` keeping the receiver up through the driver's keep-on:
-the role then asked the receiver back on right after each send, which
-the driver records over a send in progress (`DW1000_RX_WANT_ONCE`).
+`tx --lead --io` at a 2 ms gap, rpi-b flooding it at 1 ms. With the
+receiver asked back on after each send: 100 and 951 of 5000 sends
+completed at a 200 us lead, all 5000 at 300 us (positioning-bench,
+`runs/probe-lead-2026-11-27/`). Rerun with the receiver kept on
+(`rx_keep_on`, `8040093`): 524 of 5000 completed and 1018 frames heard at
+300 us, where the same run under `--cpu` heard 9555 and completed all,
+and 4870 of 5000 completed at 200 us (`runs/probe-lead-rerun-2026-11-27/`).
+Every send started and none was late.
 
-**What differs at 200.** The preamble airtime is 138 us, so a frame
-dated with a 200 us lead starts transmitting about 62 us after the
-dating read: by the time the send returned (a 46 us host term) and the
-role asked the receiver back on, the frame was leaving or gone. At
-300 us it was still waiting.
+**Ruled out.** The lead: the loss came at 300 us as well as 200 us. The
+receiver being asked up over a leaving frame: the rerun no longer asked.
 
-**Not ruled out.** Nothing has been. A completion handled in the same
-pass as a received frame, or a dropped-send diagnosis
-(`_dw1000_tx_dropped()`) taking a frame on the air for one that never
-began, would both lose `tx_done`; so would a probe-side miscount.
+**What fits.** In the 524 run both the completions and the frames heard
+stop, as if the host stopped hearing the chip. The DW1000 holds its
+interrupt line high until the status that raised it is cleared, and the
+Pi application took rising edges only; its event thread woke on an edge
+alone and, despite its comment, did nothing at the timeout of its 1 s
+wait. An event arriving while a pass clears the status keeps the line
+high, no new edge comes, and the node is deaf to its chip until the run
+ends. It explains the stop; it is not yet seen to happen.
 
-**Next.** Rerun `--lead=200 --io` with the keep-on version: if the
-completions come back, the trigger was the request over a leaving
-frame; reproduce that in `port/emulation` (a receiver start issued
-while a delayed send is on the air, a frame delivered in the same
-pass) before reading the driver. Cost: one bench run, then a test.
+**Next.** The application now asks the chip after every pass and at a
+10 ms timeout (SYS_STATUS IRQS), and reports at the end how many
+interrupts it found with no edge and how many passes it repeated for a
+line still high. Rerun the same flood: completions back with those
+counts non-zero settles it; completions still lost points elsewhere.
+zephyr-redskin's probe has the same loop and would want the same.
 
 ## Housekeeping, not investigation
 
