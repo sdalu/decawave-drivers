@@ -322,12 +322,22 @@ wait. An event arriving while a pass clears the status keeps the line
 high, no new edge comes, and the node is deaf to its chip until the run
 ends. It explains the stop; it is not yet seen to happen.
 
-**Next.** The application now asks the chip after every pass and at a
-10 ms timeout (SYS_STATUS IRQS), and reports at the end how many
-interrupts it found with no edge and how many passes it repeated for a
-line still high. Rerun the same flood: completions back with those
-counts non-zero settles it; completions still lost points elsewhere.
-zephyr-redskin's probe has the same loop and would want the same.
+**Settled, the stall.** With the application asking the chip after every
+pass (`5ae6f41`), the same runs completed 5000 of 5000 every time
+(`runs/probe-event-2026-11-27/`). It found no interrupt without an edge,
+but a line still high after a pass 121 times in one flooded run, 66 in
+another, 3907 under `--cpu`: the case the edge-only loop never left. The
+application now does what the stacks do around their own pass, masking
+the interrupts during it and unmasking them after, which raises a fresh
+edge when anything is still pending; its timeout only counts what a
+missed edge would leave.
+
+**Still open.** Two of those runs heard about half the frames of the
+others under the same flood (5047 and 6387 against about 9900), and they
+were the two where eight passes in a row ended with the line still high.
+Something stayed asserted that a pass did not clear. **Next.** Rerun the
+flood with the mask toggle; if the hearing still halves, log which
+SYS_STATUS bits are set when a pass is entered again at once.
 
 ## Housekeeping, not investigation
 
