@@ -25,7 +25,7 @@ probe/
                          exchange.c  the two-node exchange
                          solo.c      tx, rx, temperature, and the
                                      read-backs (both drive the chip)
-  port/{unix,zephyr,emulation}/osal/src/osal.c
+  port/{posix,zephyr}/osal/src/osal.c
   app/unix/              the Raspberry Pi application, and build.sh
 ```
 
@@ -156,8 +156,9 @@ chosen, the same on a Pi and on a board:
   interrupts and read-outs while this node sends.
 - **+cpu**, `--cpu=BUSY/PERIOD`: a thread above the sender's priority,
   on its processor, busy BUSY us of every PERIOD us; it preempts the
-  send anywhere, its timed part included, as a busy stack does. On the
-  Pi it is `SCHED_FIFO` (root), with the sender pinned beside it.
+  send anywhere, its timed part included, as a busy stack does. On a
+  POSIX host (the Pi) it is `SCHED_FIFO`, with the sender pinned beside
+  it, which wants root: without it the run is refused before it sends.
 
 ```sh
 probe --node=rpi-d --gap=1 tx 60000                      # the flood
@@ -291,7 +292,7 @@ gaps alone and says afterwards if lines were lost.
 
 ## What `make tests` proves
 
-`make tests-probe` runs two tests, neither needing hardware:
+`make tests-probe` runs three tests, none needing hardware:
 
 - **format**: the line format, the arithmetic behind it and the settle
   rule (a still die, a die dithering a whole LSB between readings, a
@@ -315,6 +316,13 @@ gaps alone and says afterwards if lines were lost.
   overrides the POLL budgets,
   because a gate cannot prove a wait terminates by waiting out a
   sixty-second one.
+- **osal**: the probe's POSIX OSAL alone (`port/posix`, which the Pi
+  application and the tests both use): the clock, wait and wake, a
+  thread at the caller's priority, a `SCHED_FIFO` thread above it
+  (given as root, refused otherwise), and pinning, which must leave the
+  caller and its thread on one processor and give the set back. Built
+  natively, and on FreeBSD also as a Linux binary when `/compat/linux`
+  has a compiler, so both of the file's spellings run.
 
 Neither application is built by `make tests`: the Pi's needs bitters and
 Linux, the board's a Zephyr workspace.

@@ -56,8 +56,8 @@ shift $((OPTIND - 1))
 
 command -v "$CC" >/dev/null || die "no such compiler: $CC"
 command -v make  >/dev/null || die "make(1) is needed to read the manifests"
-[ -d "$DW1000/probe/port/unix" ] \
-    || die "no probe/port/unix under $DW1000; wrong DW1000= ?"
+[ -d "$DW1000/probe/port/posix" ] \
+    || die "no probe/port/posix under $DW1000; wrong DW1000= ?"
 [ -d "$BITTERS" ] \
     || die "no bitters tree at $BITTERS; set BITTERS="
 

@@ -76,7 +76,7 @@ portvar() {
     cmvar "DW1000_OSAL_${up}_$2"
 }
 
-# set(DW1000_PROBE_EMULATION_SOURCES ...) for probe OSAL emulation. Shallower
+# set(DW1000_PROBE_EMULATION_SOURCES ...) for probe port emulation. Shallower
 # than portvar(): a probe OSAL implements probe/include/dw1000/probe/osal.h
 # alone, so there is no per-port include directory to ask for.
 probeportvar() {

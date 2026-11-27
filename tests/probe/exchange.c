@@ -1087,10 +1087,10 @@ thread_nothing(void *arg)
 /* The delayed tx role under its two loads. Without io, frames waiting
  * for the node are not heard. io: they are heard between the sends,
  * which still all go out; not every one, a frame arriving while the
- * node's own is on the air being lost, as on a half-duplex radio. cpu: a
- * stress the port can start runs beside the sends and is gone after; one
- * it cannot (busy not below the period) fails the run before anything
- * is sent.
+ * node's own is on the air being lost, as on a half-duplex radio. cpu:
+ * as root, a stress runs beside the sends and is gone after; without
+ * root, it cannot be had and the run fails before anything is sent; and
+ * one no host can give (busy not below the period) fails it the same.
  */
 static const char *
 step_tx_delayed_load(struct stub *s)
@@ -1144,13 +1144,22 @@ step_tx_delayed_load(struct stub *s)
     r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &cpu,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
-    if (r.failed || r.started != 5 || r.completed != 5 || r.received != 0)
-	return REASON("cpu: failed=%d started=%u completed=%u received=%u,"
-		      " wanted 0 5 5 0", (int)r.failed, (unsigned)r.started,
-		      (unsigned)r.completed, (unsigned)r.received);
-    /* Joined with the run: the OSAL's thread is free again. */
+    /* The stress runs above the sender, a real-time priority, which a
+     * POSIX host gives root alone: run as root it runs beside the
+     * sends; otherwise the run fails before sending anything. */
+    if (geteuid() == 0) {
+	if (r.failed || r.started != 5 || r.completed != 5 || r.received != 0)
+	    return REASON("cpu, root: failed=%d started=%u completed=%u"
+			  " received=%u, wanted 0 5 5 0", (int)r.failed,
+			  (unsigned)r.started, (unsigned)r.completed,
+			  (unsigned)r.received);
+    } else if (!r.failed || r.attempted != 0) {
+	return REASON("cpu, unprivileged: failed=%d attempted=%u, wanted 1 0",
+		      (int)r.failed, (unsigned)r.attempted);
+    }
+    /* Joined or never started: the OSAL's thread is free again. */
     dw1000_thread_t *t =
-	dw1000_thread_start(thread_nothing, NULL, 1);
+	dw1000_thread_start(thread_nothing, NULL, 0);
     if (t == NULL)
 	return "cpu: the run left its stress running";
     dw1000_thread_join(t);

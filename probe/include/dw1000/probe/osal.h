@@ -102,11 +102,11 @@ void dw1000_sleep(uint32_t us);
  * called this, after it returns true; never by the OSAL, and never
  * from the context that calls dw1000_wake().
  *
- * The permanent reason is the RTOSALs: there the wake context is an
+ * The permanent reason is the RTOS ones: there the wake context is an
  * interrupt handler, and a blocking SPI transaction is not something an
  * interrupt handler may start. That holds for every such OSAL and will
  * not change. A host OSAL has its own reasons, which are not the same
- * reasons and do not move together: under the emulation OSAL the wake
+ * reasons and do not move together: under the emulation medium the wake
  * context is the socket reader thread, and a driver call from it issues
  * a request and then blocks waiting for a reply that only that same
  * thread could have delivered: a hang, not an error.
@@ -183,17 +183,17 @@ typedef struct dw1000_thread dw1000_thread_t;
  * @brief Run @p fn(@p arg) on a thread @p above priority levels above the
  *        caller's.
  *
- * The thread takes the processors the caller may run on, so that a
- * caller pinned (dw1000_pin()) has it beside it. An OSAL
- * with no notion of priority runs it at the caller's and says so.
+ * @p above 0 is the caller's own priority, which any host can give. The
+ * thread takes the processors the caller may run on, so that a caller
+ * pinned (dw1000_pin()) has it beside it.
  *
- * @return the thread, or NULL when none can be had: the OSAL's
- *         threads all taken, or no priority that far above the caller's.
- *         @p fn is not called then.
+ * @return the thread, or NULL when none can be had: the OSAL's threads
+ *         all taken, no priority that far above the caller's, or none
+ *         the caller is allowed to give (a real-time priority wants
+ *         privilege on a POSIX host). @p fn is not called then.
  */
 dw1000_thread_t *
-dw1000_thread_start(void (*fn)(void *arg), void *arg,
-			     unsigned above);
+dw1000_thread_start(void (*fn)(void *arg), void *arg, unsigned above);
 
 /**
  * @brief Wait for the thread's function to return, and free the thread.
@@ -205,10 +205,10 @@ void dw1000_thread_join(dw1000_thread_t *t);
 /**
  * @brief Keep the caller on the processor it is running on.
  *
- * Until dw1000_unpin(). An OSAL with one processor has
- * nothing to do.
+ * Until dw1000_unpin(). An OSAL with one processor has nothing to do.
  *
- * @return false when the caller cannot be pinned; nothing changed then.
+ * @return false when the caller cannot be pinned (a host with no way to
+ *         say so); nothing changed then.
  */
 bool dw1000_pin(void);
 

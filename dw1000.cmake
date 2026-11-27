@@ -222,11 +222,12 @@ set(DW1000_PROBE_SOURCES
 
 set(DW1000_PROBE_PORTS emulation unix zephyr)
 
+# unix and emulation are one POSIX OSAL: the tests run on what the Pi runs.
 set(DW1000_PROBE_EMULATION_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/probe/port/emulation/osal/src/osal.c)
+    ${CMAKE_CURRENT_LIST_DIR}/probe/port/posix/osal/src/osal.c)
 
 set(DW1000_PROBE_UNIX_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/probe/port/unix/osal/src/osal.c)
+    ${CMAKE_CURRENT_LIST_DIR}/probe/port/posix/osal/src/osal.c)
 
 set(DW1000_PROBE_ZEPHYR_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/probe/port/zephyr/osal/src/osal.c)

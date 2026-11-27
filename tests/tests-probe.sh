@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stage 0 of the probe: record and role are free of <dw1000/dw1000.h>, so
 # the format can be proved with no chip, no driver and no radio: just
-# probe/src, the emulation OSAL, and tests/probe/format.c. So this is the
+# probe/src, the probe's POSIX OSAL, and tests/probe/format.c. So this is the
 # one probe check the tree can actually *run*, the same reason
 # tests-emulation.sh exists for the driver: build the three into a
 # temporary directory and run it.
@@ -17,7 +17,7 @@
 # the check, the same way format.c already links port/emulation's clock
 # in without calling it just to prove that builds too.
 #
-# TWO TESTS, each saying in its own header comment what it covers:
+# THREE TESTS, each saying in its own header comment what it covers:
 #   format    the lines, the arithmetic behind them and the settle rule,
 #             no radio
 #   exchange  the roles against port/emulation: that a responder run
@@ -25,6 +25,12 @@
 #             line says what the receiver heard and why none of it was
 #             used; and the roles a node runs alone (tx, rx, rx under the
 #             settle rule, temperature)
+#   osal      the probe's POSIX OSAL alone: clock, latch, threads and
+#             pinning. Built natively, and on a FreeBSD host as a Linux
+#             binary too when /compat/linux has a compiler, so that both
+#             of the file's spellings run; without one the gate says
+#             the Linux variant was not run rather than skip it quietly.
+#             The real-time half wants root and is checked as root only.
 #
 # The second is why exchange.c being linked in is no longer merely a
 # link check. It overrides the two POLL budgets, because a gate cannot
@@ -99,5 +105,50 @@ for t in format exchange; do
 	status=1
     fi
 done
+
+# The OSAL test: the POSIX OSAL and nothing else.
+osalsrc=`$m probeportsrc unix`
+system=`uname -s`
+echo "probe: building the osal test, the POSIX OSAL, $system, $cc"
+if ! $cc $cflags -I"$top/`$m probeincdir`" -pthread -o "$tmp/osal" \
+	"$top/tests/probe/osal.c" "$top/$osalsrc" > "$tmp/build.log" 2>&1; then
+    sed 's/^/  /' "$tmp/build.log"
+    echo "probe: the osal test does not build"
+    status=1
+elif "$tmp/osal" > "$tmp/run.log" 2>&1; then
+    echo "probe: osal test passed ($system)"
+else
+    sed 's/^/  /' "$tmp/run.log"
+    echo "probe: osal test FAILED ($system)"
+    status=1
+fi
+
+# Its Linux variant, from FreeBSD: the Linux compiler and the binary it
+# makes both run under the Linux ABI, in a directory that shell makes
+# (its /tmp may be the compat tree's own, not this one), so the sources
+# go by absolute path. On Linux the native run above was the Linux one.
+lxgcc=/compat/linux/usr/bin/gcc
+if [ "$system" = FreeBSD ]; then
+    if [ -x "$lxgcc" ]; then
+	abstop=`cd "$top" && pwd`
+	inc_abs="$abstop/`$m probeincdir`"
+	if env -i PATH=/compat/linux/bin:/compat/linux/usr/bin \
+	       /compat/linux/bin/sh -c '
+		d=`mktemp -d` || exit 2
+		gcc -Wall -Wextra -I"$1" -pthread -o "$d/osal" "$2" "$3" &&
+		    "$d/osal"
+		rc=$?; rm -rf "$d"; exit $rc' \
+	       sh "$inc_abs" "$abstop/tests/probe/osal.c" "$abstop/$osalsrc" \
+	       > "$tmp/run.log" 2>&1; then
+	    echo "probe: osal test passed (Linux, $lxgcc)"
+	else
+	    sed 's/^/  /' "$tmp/run.log"
+	    echo "probe: osal test FAILED (Linux, $lxgcc)"
+	    status=1
+	fi
+    else
+	echo "probe: the osal test's Linux variant was not run: no $lxgcc"
+    fi
+fi
 
 exit $status

@@ -8,12 +8,19 @@
 /*
  * probe/include/dw1000/probe/osal.h under POSIX: a monotonic clock, a
  * pthread-backed latched binary semaphore for dw1000_wait() /
- * dw1000_wake(), and a line on stdout.
+ * dw1000_wake(), a line on stdout, the bus lock, threads, and pinning.
  *
- * "Interrupt context" here is a thread calling dw1000_wake() while
- * this process's radio port (or, for this stage, a test) is elsewhere,
- * not a real ISR, so an ordinary mutex is fine; a bare-metal OSAL would
- * need something that does not block.
+ * One file for every POSIX host, and for both probe ports that run on
+ * one: unix (the Raspberry Pi application) and emulation (the tests).
+ * So the OSAL the tests pass on is the OSAL the Pi runs. Only pinning is
+ * spelled per system (Linux, FreeBSD); a system with neither spelling
+ * refuses it rather than pretending.
+ *
+ * "Interrupt context" here is a thread calling dw1000_wake(): the
+ * application's own handling of the DW1000's interrupt line on the Pi
+ * (probe/app/unix/main.c runs it on an ordinary pthread, not a signal
+ * handler), the emulation medium's reader thread under the tests. So an
+ * ordinary mutex is fine here.
  *
  * The condition variable is timed against CLOCK_MONOTONIC rather than
  * the default CLOCK_REALTIME, so that a step of the wall clock (NTP, a
@@ -23,11 +30,22 @@
  * rather than a plain global.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE     /* sched_getcpu(), cpu_set_t, the _np calls */
+#endif
+
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <time.h>
+
+#if defined(__FreeBSD__)
+#include <sys/param.h>
+#include <sys/cpuset.h>
+#include <pthread_np.h>
+#endif
 
 #include <dw1000/probe/osal.h>
 
@@ -127,12 +145,18 @@ dw1000_wake(void)
 }
 
 /*===========================================================================*/
-/* Threads and processors                                                    */
+/* Threads                                                                   */
 /*===========================================================================*/
 
-/* Ordinary threads at the caller's priority, and no pinning: a simulated
- * chip has no use for either, and what the tests ask is that a run with a
- * thread beside it starts, runs and stops. */
+/* Above the caller is SCHED_FIFO, which is above every SCHED_OTHER
+ * thread, the probe's included: @p above levels from the bottom of
+ * SCHED_FIFO for such a caller, @p above levels over a caller already
+ * real-time. It needs privilege (root, on Linux and FreeBSD alike),
+ * which the probe has for its GPIO and SPI and the tests have not: there
+ * the start is refused, which is the answer the contract gives. At the
+ * caller's priority (@p above 0) the thread is an ordinary one and needs
+ * nothing. A new thread takes its creator's affinity, which is what puts
+ * it beside a pinned caller. */
 struct dw1000_thread {
     pthread_t pthread;
     void    (*fn)(void *);
@@ -140,28 +164,53 @@ struct dw1000_thread {
     bool      used;
 };
 
-static struct dw1000_thread os_thread;
+static struct dw1000_thread os_thread;  /* one is all the probe uses */
 
 static void *
-os_thread_entry(void *t)
+os_thread_entry(void *arg)
 {
-    ((struct dw1000_thread *)t)->fn(
-	((struct dw1000_thread *)t)->arg);
+    struct dw1000_thread *t = arg;
+
+    t->fn(t->arg);
     return NULL;
 }
 
 dw1000_thread_t *
-dw1000_thread_start(void (*fn)(void *arg), void *arg,
-			     unsigned above)
+dw1000_thread_start(void (*fn)(void *arg), void *arg, unsigned above)
 {
-    (void)above;
+    pthread_attr_t attr;
+    int            rc;
 
     if (os_thread.used)
 	return NULL;
+
+    pthread_attr_init(&attr);
+    if (above != 0) {
+	struct sched_param caller, param;
+	int                policy;
+
+	if (pthread_getschedparam(pthread_self(), &policy, &caller) != 0) {
+	    pthread_attr_destroy(&attr);
+	    return NULL;
+	}
+	param.sched_priority = (policy == SCHED_FIFO || policy == SCHED_RR)
+	    ? caller.sched_priority + (int)above
+	    : sched_get_priority_min(SCHED_FIFO) + (int)above - 1;
+	if (param.sched_priority > sched_get_priority_max(SCHED_FIFO)) {
+	    pthread_attr_destroy(&attr);
+	    return NULL;
+	}
+	pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+	pthread_attr_setschedpolicy(&attr, SCHED_FIFO);
+	pthread_attr_setschedparam(&attr, &param);
+    }
+
     os_thread.fn  = fn;
     os_thread.arg = arg;
-    if (pthread_create(&os_thread.pthread, NULL, os_thread_entry,
-		       &os_thread) != 0)
+    rc = pthread_create(&os_thread.pthread, &attr, os_thread_entry,
+			&os_thread);
+    pthread_attr_destroy(&attr);
+    if (rc != 0)
 	return NULL;
     os_thread.used = true;
     return &os_thread;
@@ -174,16 +223,55 @@ dw1000_thread_join(dw1000_thread_t *t)
     t->used = false;
 }
 
+/*===========================================================================*/
+/* Processors                                                                */
+/*===========================================================================*/
+
+#if defined(__linux__) || defined(__FreeBSD__)
+/* The same calls on both, over a set type each spells its own way.
+ * Neither needs privilege for the caller's own thread. */
+#if defined(__linux__)
+typedef cpu_set_t os_cpuset_t;
+#else
+typedef cpuset_t  os_cpuset_t;
+#endif
+
+static os_cpuset_t os_unpinned;
+
 bool
 dw1000_pin(void)
 {
-    return true;
+    os_cpuset_t one;
+    int         cpu;
+
+    if ((cpu = sched_getcpu()) < 0 ||
+	pthread_getaffinity_np(pthread_self(), sizeof(os_unpinned),
+			       &os_unpinned) != 0)
+	return false;
+    CPU_ZERO(&one);
+    CPU_SET(cpu, &one);
+    return pthread_setaffinity_np(pthread_self(), sizeof(one), &one) == 0;
+}
+
+void
+dw1000_unpin(void)
+{
+    pthread_setaffinity_np(pthread_self(), sizeof(os_unpinned), &os_unpinned);
+}
+
+#else
+/* Pinning has no POSIX spelling: refused rather than approximated. */
+bool
+dw1000_pin(void)
+{
+    return false;
 }
 
 void
 dw1000_unpin(void)
 {
 }
+#endif
 
 /*===========================================================================*/
 /* Output                                                                    */

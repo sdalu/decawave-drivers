@@ -81,7 +81,8 @@ dw1000_wake(void)
 /*===========================================================================*/
 
 /* Zephyr priorities count down: @p above levels over the caller is its
- * priority less @p above, down to K_HIGHEST_THREAD_PRIO. A caller that
+ * priority less @p above, down to K_HIGHEST_THREAD_PRIO; 0 is the
+ * caller's own. A caller that
  * is cooperative (a negative priority) is preempted by no thread,
  * whatever its priority: it runs until it yields. One processor, so
  * pinning has nothing to do. */
@@ -112,7 +113,7 @@ dw1000_thread_start(void (*fn)(void *arg), void *arg,
 {
     const int prio = k_thread_priority_get(k_current_get()) - (int)above;
 
-    if (os_thread.used || above == 0 || prio < K_HIGHEST_THREAD_PRIO)
+    if (os_thread.used || prio < K_HIGHEST_THREAD_PRIO)
 	return NULL;
     os_thread.fn  = fn;
     os_thread.arg = arg;
