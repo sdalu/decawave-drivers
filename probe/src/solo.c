@@ -212,6 +212,23 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline)
 
 
 /*======================================================================*/
+/* Jitter                                                               */
+/*======================================================================*/
+
+/* xorshift32: the jitter needs spread, not quality. Never 0. */
+static uint32_t
+solo_random(uint32_t *state)
+{
+    uint32_t x = *state;
+
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return *state = x;
+}
+
+
+/*======================================================================*/
 /* The preemption stress                                                */
 /*======================================================================*/
 
@@ -234,18 +251,6 @@ static atomic_bool                stress_run;
 static uint32_t                   stress_busy_us, stress_period_us;
 static dw1000_thread_t  *stress_thread;
 
-/* xorshift32: the jitter needs spread, not quality. Never 0. */
-static uint32_t
-stress_random(uint32_t *state)
-{
-    uint32_t x = *state;
-
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    return *state = x;
-}
-
 static void
 stress_entry(void *arg)
 {
@@ -262,7 +267,7 @@ stress_entry(void *arg)
 
         /* idle / 2 + [0, idle]: from half to one and a half times */
         next += stress_busy_us + idle / 2 +
-                (idle ? stress_random(&state) % (idle + 1) : 0);
+                (idle ? solo_random(&state) % (idle + 1) : 0);
         const dw1000_time_t now = dw1000_now();
         if (next > now)
             dw1000_sleep((uint32_t)(next - now));
@@ -306,9 +311,10 @@ stress_stop(void)
 
 /* One body for both tx entry points: a lead of 0 sends each frame at
  * once, anything else as a delayed send that far ahead, under the load
- * the rest of @p p asks for. */
+ * the rest of @p p asks for; @p jitter_us offsets each frame in its
+ * slot. */
 static struct dw1000_probe_tx_result
-tx_run(dw1000_t *dw, long count, uint32_t gap_us,
+tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
        const struct dw1000_probe_tx_delayed_params *p,
        uint32_t interval_ms, const char *node_name,
        void (*emit_line)(const char *line))
@@ -318,6 +324,13 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us,
     struct sampler s;
     uint32_t tx_before, rx_before;
     long     i;
+
+    /* A jitter of a whole gap or more would let a frame overtake the
+     * next one's slot, and the rate would no longer be the one asked. */
+    if (jitter_us != 0 && jitter_us >= gap_us) {
+        result.failed = true;
+        return result;
+    }
 
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TX, node_name);
 
@@ -372,15 +385,19 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us,
      * the end of each send drift into each other". The shell version of
      * this role paced relatively, and PROPAGATE.md carried it as owed. A
      * frame whose slot has already passed goes at once, and the next
-     * keeps its own slot: lateness is not carried forward. */
-    dw1000_time_t t0 = dw1000_now();
+     * keeps its own slot: lateness is not carried forward. The jitter
+     * moves a frame within its slot, never the slots. */
+    dw1000_time_t t0    = dw1000_now();
+    uint32_t      state = (uint32_t)t0 | 1u;
 
     for (i = 0; i < count; i++) {
+        const uint32_t offset =
+            jitter_us ? solo_random(&state) % jitter_us : 0;
         int rc;
 
         /* Slept through the sampler, so a gap longer than the sampling
          * interval does not suspend the sampling. */
-        sampler_wait_until(&s, t0 + (dw1000_time_t)i * gap_us);
+        sampler_wait_until(&s, t0 + (dw1000_time_t)i * gap_us + offset);
 
         result.attempted++;
 
@@ -449,13 +466,14 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us,
 
 struct dw1000_probe_tx_result
 dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
+                    uint32_t jitter_us,
                     uint32_t interval_ms, const char *node_name,
                     void (*emit_line)(const char *line))
 {
     static const struct dw1000_probe_tx_delayed_params now = { 0 };
 
-    return tx_run(dw, count, gap_us, &now, interval_ms, node_name,
-                  emit_line);
+    return tx_run(dw, count, gap_us, jitter_us, &now, interval_ms,
+                  node_name, emit_line);
 }
 
 #if DW1000_WITH_EXTENDED_SEND
@@ -465,7 +483,8 @@ dw1000_probe_tx_delayed_run(dw1000_t *dw, long count, uint32_t gap_us,
                             uint32_t interval_ms, const char *node_name,
                             void (*emit_line)(const char *line))
 {
-    return tx_run(dw, count, gap_us, p, interval_ms, node_name, emit_line);
+    return tx_run(dw, count, gap_us, 0, p, interval_ms, node_name,
+                  emit_line);
 }
 #endif
 

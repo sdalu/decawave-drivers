@@ -99,8 +99,9 @@ struct dw1000_probe_tx_result {
     uint32_t received;      /**< frames heard between the sends: with
                                  dw1000_probe_tx_delayed_params::io only    */
     bool     failed;        /**< the load asked for could not be applied
-                                 (a stress the host cannot give, or io on
-                                 a configuration without rx_keep_on);
+                                 (a stress the host cannot give, io on
+                                 a configuration without rx_keep_on, or
+                                 a jitter not below the gap);
                                  nothing was sent, and nothing else here
                                  means anything                             */
     uint32_t completed;     /**< completions reported by the end of the run;
@@ -117,9 +118,21 @@ struct dw1000_probe_tx_result {
  * that two transmitters do not drift into each other. A frame started
  * while the previous one is still on the air is refused by the driver,
  * and is counted as not started rather than retried.
+ *
+ * With @p jitter_us, frame i leaves at its slot plus an offset drawn
+ * afresh for each frame, uniformly in [0, @p jitter_us): the mean rate
+ * stays the one asked, but the frames no longer keep one phase against
+ * a receiver that has its own fixed schedule. A sender on one is deaf
+ * for the same part of each of its periods, and a strict flood then
+ * lands in that part for the whole run or never, so that what it hears
+ * depends on how the two runs started (DW1000.md, "A node sending on a
+ * schedule is deaf to the peer frames that land on its own sends"). A
+ * @p jitter_us not below @p gap_us fails the run before anything is
+ * sent.
  */
 struct dw1000_probe_tx_result
 dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
+                    uint32_t jitter_us,
                     uint32_t interval_ms, const char *node_name,
                     void (*emit_line)(const char *line));
 

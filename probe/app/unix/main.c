@@ -417,6 +417,8 @@ usage(FILE *out, const char *prog)
         "  --ss              twr_*: single-sided exchange, three frames\n"
         "  --warmup=N        twr_init: uncounted exchanges first (default 5)\n"
         "  --gap=MS          tx: between frames (default 10)\n"
+        "  --jitter=US       tx, no --lead: each frame a random 0..US-1 us\n"
+        "                    late in its slot, US below the gap\n"
         "  --lead=US         tx: send each frame this far after the read\n"
         "                    that dates it, its timestamp embedded, and\n"
         "                    report the host latency and the late sends\n"
@@ -545,6 +547,7 @@ main(int argc, char *argv[])
     bool     warmup_set  = false;
     uint32_t gap_us      = DW1000_PROBE_TX_GAP_US;
     bool     gap_set     = false;
+    uint32_t jitter_us   = 0;
     /* lead_us 0: the frames go at once; io and the cpu stress are the
      * load added to the baseline, and want a lead. */
     struct dw1000_probe_tx_delayed_params delayed = { 0 };
@@ -594,6 +597,10 @@ main(int argc, char *argv[])
                 DIE("invalid --gap value '%s'", a + 6);
             gap_us  = (uint32_t)v * 1000u;
             gap_set = true;
+        } else if (strncmp(a, "--jitter=", 9) == 0) {
+            if (!parse_ulong(a + 9, 1, UINT32_MAX, &v))
+                DIE("invalid --jitter value '%s'", a + 9);
+            jitter_us = (uint32_t)v;
         } else if (strncmp(a, "--lead=", 7) == 0) {
             if (!parse_ulong(a + 7, 1, DW1000_PROBE_TX_LEAD_MAX_US, &v))
                 DIE("invalid --lead value '%s' (1..%u)", a + 7,
@@ -698,12 +705,20 @@ main(int argc, char *argv[])
         (warmup_set && !(action == ACTION_ROLE &&
                          role == DW1000_PROBE_ROLE_TWR_INIT)) ||
         (gap_set && !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
+        (jitter_us &&
+         !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
+        (jitter_us && delayed.lead_us) ||
         (delayed.lead_us &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
         ((delayed.io || delayed.cpu_busy_us) && !delayed.lead_us) ||
         (settle && !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_RX))) {
         fprintf(stderr, "%s: an option given does not apply to '%s'\n",
                 prog, verb);
+        return EXIT_USAGE;
+    }
+    if (jitter_us >= gap_us && jitter_us != 0) {
+        fprintf(stderr, "%s: --jitter must be below the gap (%" PRIu32
+                " us)\n", prog, gap_us);
         return EXIT_USAGE;
     }
     if (settle && !dw1000_probe_settle_params_valid(&settle_params)) {
@@ -952,7 +967,7 @@ main(int argc, char *argv[])
             ? dw1000_probe_tx_delayed_run(&dw0, count, gap_us, &delayed,
                                           DW1000_PROBE_SAMPLE_INTERVAL_MS,
                                           node_name, line_buf_append)
-            : dw1000_probe_tx_run(&dw0, count, gap_us,
+            : dw1000_probe_tx_run(&dw0, count, gap_us, jitter_us,
                                   DW1000_PROBE_SAMPLE_INTERVAL_MS,
                                   node_name, line_buf_append);
         line_buf_dump();
@@ -995,8 +1010,13 @@ main(int argc, char *argv[])
             INFO("%s", text);
 #endif
         } else {
-            INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed",
-                 result.started, count, result.completed);
+            if (jitter_us)
+                INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed,"
+                     " jitter %" PRIu32 " us", result.started, count,
+                     result.completed, jitter_us);
+            else
+                INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed",
+                     result.started, count, result.completed);
         }
         break;
     }

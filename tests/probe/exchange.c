@@ -30,7 +30,8 @@
  *
  * And the roles a node runs alone (<dw1000/probe/solo.h>), against the
  * same medium: that tx sends what it was asked and is told of every
- * completion; that rx counts what arrives and, separately, what the chip
+ * completion, and that its jitter moves each frame within its slot and
+ * refuses a jitter not below the gap; that rx counts what arrives and, separately, what the chip
  * rejected; that rx under the settle rule ends on the rule's verdict; and
  * that temperature takes one reading when given no duration and a
  * reading per interval when given one. The medium's die never moves, so
@@ -128,6 +129,7 @@
 #define STUB_DELIVER_GAP_US 10000
 
 #define QUEUE_MAX  8
+#define TX_AT_MAX  16
 #define FRAME_MAX  40
 
 struct queued {
@@ -155,6 +157,11 @@ struct stub {
     bool          peer_ss;
     bool          report_pending;/* single-sided: on the next RX_CONFIG  */
     uint8_t       pending_seq;
+
+    /* When each TX request arrived, on the host's clock, in us: the
+     * schedule a tx run kept. Reset by the step that reads it. */
+    uint64_t      tx_at[TX_AT_MAX];
+    unsigned      ntx;
 };
 
 #define PEER_OFF        0
@@ -261,9 +268,14 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 
     switch (in.type) {
     case DW1000_RSVC_TX: {
-	uint64_t stamp;
+	uint64_t        stamp;
+	struct timespec ts;
 
+	clock_gettime(CLOCK_MONOTONIC, &ts);
 	pthread_mutex_lock(&s->lock);
+	if (s->ntx < TX_AT_MAX)
+	    s->tx_at[s->ntx++] = (uint64_t)ts.tv_sec * 1000000u +
+				 (uint64_t)ts.tv_nsec / 1000u;
 	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
 		& STUB_CLOCK_MASK;
 	pthread_mutex_unlock(&s->lock);
@@ -918,7 +930,7 @@ step_tx(struct stub *s)
 
     (void)s;
     nlines = 0;
-    r = dw1000_probe_tx_run(&dw, 5, 2000, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+    r = dw1000_probe_tx_run(&dw, 5, 2000, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
 			    "T1", collect);
 
     if (r.attempted != 5 || r.started != 5 || r.completed != 5)
@@ -932,6 +944,61 @@ step_tx(struct stub *s)
 	return REASON("first line is not TEMP at 0.0: %s", lines[0]);
     if (temp_elapsed_ds(lines[nlines - 1]) < 0)
 	return REASON("last line is not TEMP: %s", lines[nlines - 1]);
+    return NULL;
+}
+
+/* The tx role's jitter. Eight frames 20 ms apart, each up to 15 ms late
+ * in its slot: the spacings between them spread over several
+ * milliseconds, where a strict schedule keeps them within a fraction of
+ * one, and the run still spans its seven gaps, give or take the
+ * jitter. A jitter of a whole gap is refused before anything is sent.
+ */
+static const char *
+step_tx_jitter(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    const uint32_t gap = 20000, jitter = 15000;
+    const unsigned n   = 8;
+    uint64_t       at[TX_AT_MAX], lo = UINT64_MAX, hi = 0;
+    unsigned       got, i;
+
+    nlines = 0;
+    r = dw1000_probe_tx_run(&dw, n, gap, gap, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+			    "T1", collect);
+    if (!r.failed || r.attempted != 0)
+	return REASON("a jitter of the whole gap: failed=%d attempted=%u,"
+		      " wanted refused with nothing sent", (int)r.failed,
+		      (unsigned)r.attempted);
+
+    pthread_mutex_lock(&s->lock);
+    s->ntx = 0;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    r = dw1000_probe_tx_run(&dw, n, gap, jitter,
+			    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1", collect);
+    pthread_mutex_lock(&s->lock);
+    got = s->ntx;
+    memcpy(at, s->tx_at, sizeof(at));
+    pthread_mutex_unlock(&s->lock);
+
+    if (r.failed || r.started != n || r.completed != n || got != n)
+	return REASON("failed=%d started=%u completed=%u, %u sends seen,"
+		      " wanted %u each", (int)r.failed, (unsigned)r.started,
+		      (unsigned)r.completed, got, n);
+    for (i = 1; i < n; i++) {
+	const uint64_t d = at[i] - at[i - 1];
+	if (d < lo) lo = d;
+	if (d > hi) hi = d;
+    }
+    if (hi - lo < 3000)
+	return REASON("spacings from %" PRIu64 " to %" PRIu64 " us: a %"
+		      PRIu32 " us jitter left them within 3 ms", lo, hi,
+		      jitter);
+    const uint64_t span = at[n - 1] - at[0];
+    if (span + jitter < (n - 1) * gap || span > (n - 1) * gap + jitter + 50000)
+	return REASON("%u frames over %" PRIu64 " us, wanted %u gaps of %"
+		      PRIu32 " us give or take %" PRIu32, n, span, n - 1,
+		      gap, jitter);
     return NULL;
 }
 
@@ -1533,6 +1600,7 @@ main(void)
     step("initiator: REPORT lost",    step_init_no_report(&stub));
     step("initiator: nobody answers", step_init_nobody(&stub));
     step("tx sends and is told",      step_tx(&stub));
+    step("tx jitter, within its slot", step_tx_jitter(&stub));
     step("tx delayed, and late",      step_tx_delayed(&stub));
     step("tx delayed under load",     step_tx_delayed_load(&stub));
     step("rx counts, and rejections", step_rx(&stub));

@@ -171,8 +171,20 @@ chosen, the same on a Pi and on a board:
   POSIX host (the Pi) it is `SCHED_FIFO`, with the sender pinned beside
   it, which wants root: without it the run is refused before it sends.
 
+A sender on a schedule is deaf for the same part of each of its
+periods, and a strict flood lands there for the whole run or never: the
+count heard under `--io` then comes in one of two values, chosen by how
+the two runs happened to start (`DW1000.md`, "A node sending on a
+schedule is deaf to the peer frames that land on its own sends").
+`--jitter=US` on the flood, a plain `tx`, sends each frame a random
+0 to US-1 us late in its slot, drawn afresh for every frame: the rate
+stays the one asked, the phase no longer holds, and every run hears
+about the same share. US is below the gap, and `--jitter` does not go
+with `--lead`.
+
 ```sh
 probe --node=rpi-d --gap=1 tx 60000                      # the flood
+probe --node=rpi-d --gap=1 --jitter=900 tx 60000         # without a phase
 probe --node=rpi-c --gap=2 --lead=300 --io tx 5000        # +io
 probe --node=rpi-c --gap=2 --lead=300 --io --cpu=300/1000 tx 5000
 ```
