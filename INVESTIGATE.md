@@ -298,46 +298,25 @@ forms, to see whether the time goes on the wire or between the end of
 the clock and the driver's return. If it is off the wire, read
 `spi_nrfx_spim.c` for what waits. Cost: an hour with one board.
 
-## 9. A node that stops hearing its own chip under a flood
+## 10. timing_dblbuff fails three steps about one run in ten
 
-**Seen.** On rpi-d, 2026-11-27, kernel 6.18.60, the probe's
-`tx --lead --io` at a 2 ms gap, rpi-b flooding it at 1 ms. With the
-receiver asked back on after each send: 100 and 951 of 5000 sends
-completed at a 200 us lead, all 5000 at 300 us (positioning-bench,
-`runs/probe-lead-2026-11-27/`). Rerun with the receiver kept on
-(`rx_keep_on`, `8040093`): 524 of 5000 completed and 1018 frames heard at
-300 us, where the same run under `--cpu` heard 9555 and completed all,
-and 4870 of 5000 completed at 200 us (`runs/probe-lead-rerun-2026-11-27/`).
-Every send started and none was late.
+**Seen.** 2026-11-27, this host under a load average of about 4: the
+double-buffered build of `tests/emulation/timing.c` failed "owed reset
+before auto-rx" ("the uncrc'd frame did not complete"), "wait4resp
+survives a stale frame" ("RXFCG not in the status (0xc00000f3)") and
+"keep-on after a timeout" ("no interrupt for the frame wait timeout")
+in a gate, and the same three again in 2 of 20 bare runs, on the tree
+before that day's test refactoring as much as after it. The plain
+build of the same file passed every time.
 
-**Ruled out.** The lead: the loss came at 300 us as well as 200 us. The
-receiver being asked up over a leaving frame: the rerun no longer asked.
+**Not ruled out.** Nothing has been. All three steps wait for something
+the model reports through the medium's thread: a gate that fails one run
+in ten is a wait sized for an idle host, or a race between the stub's
+reader and the driver.
 
-**What fits.** In the 524 run both the completions and the frames heard
-stop, as if the host stopped hearing the chip. The DW1000 holds its
-interrupt line high until the status that raised it is cleared, and the
-Pi application took rising edges only; its event thread woke on an edge
-alone and, despite its comment, did nothing at the timeout of its 1 s
-wait. An event arriving while a pass clears the status keeps the line
-high, no new edge comes, and the node is deaf to its chip until the run
-ends. It explains the stop; it is not yet seen to happen.
-
-**Settled, the stall.** With the application asking the chip after every
-pass (`5ae6f41`), the same runs completed 5000 of 5000 every time
-(`runs/probe-event-2026-11-27/`). It found no interrupt without an edge,
-but a line still high after a pass 121 times in one flooded run, 66 in
-another, 3907 under `--cpu`: the case the edge-only loop never left. The
-application now does what the stacks do around their own pass, masking
-the interrupts during it and unmasking them after, which raises a fresh
-edge when anything is still pending; its timeout only counts what a
-missed edge would leave.
-
-**Still open.** Two of those runs heard about half the frames of the
-others under the same flood (5047 and 6387 against about 9900), and they
-were the two where eight passes in a row ended with the line still high.
-Something stayed asserted that a pass did not clear. **Next.** Rerun the
-flood with the mask toggle; if the hearing still halves, log which
-SYS_STATUS bits are set when a pass is entered again at once.
+**Next.** Run it 50 times at idle and 50 under load (`make check`
+beside it) to see whether load is the variable, then read the three
+steps' waits against `IRQ_TIMEOUT_MS`. Cost: an hour, no hardware.
 
 ## Housekeeping, not investigation
 
