@@ -240,12 +240,28 @@ dw1000_irq_cb(bitters_gpio_pin_t *pin, void *args)
     dw1000_wake();
 }
 
-/* Not depended upon for correctness (every real wake-up is latched by
- * dw1000_irq_cb() above), only a bound on how long a missed edge could
- * go unnoticed, same as the Zephyr application's event thread. */
-#define PROBE_EVENT_WAIT_TIMEOUT_US 1000000U
+/* The DW1000 holds its interrupt line high until the host clears the
+ * status that raised it, and bitters reports rising edges. An event that
+ * arrives while a pass is clearing the status keeps the line high, so no
+ * new edge comes, and a thread that waits for edges alone waits for the
+ * rest of the run while the chip asks for attention. So the chip is
+ * asked too: after every pass, whether it still requests an interrupt
+ * (SYS_STATUS IRQS, UM 7.2.17), and at every timeout of the wait. The
+ * timeout is what a missed edge can cost at most. */
+#define PROBE_EVENT_WAIT_TIMEOUT_US 10000U
+
+/* A pass repeated for a line still high can only be bounded, not trusted
+ * to end: a status bit the driver does not clear would keep IRQS set. */
+#define PROBE_EVENT_PASSES_MAX      8
 
 static volatile sig_atomic_t event_thread_stop;
+
+/* What the asking found, reported at the end of the run: the evidence
+ * that edges go missing, and how often. Written by the event thread,
+ * read once it has been joined. */
+static unsigned long event_unannounced; /* found at a timeout, no edge */
+static unsigned long event_repeated;    /* line still high after a pass */
+static unsigned long event_capped;      /* PROBE_EVENT_PASSES_MAX reached */
 
 static void *
 dw1000_event_thread(void *arg)
@@ -254,11 +270,24 @@ dw1000_event_thread(void *arg)
     pthread_setname_np(pthread_self(), "dw1000-event");
 
     while (!event_thread_stop) {
-        if (dw1000_wait(PROBE_EVENT_WAIT_TIMEOUT_US)) {
-            dw1000_bus_lock();
-            dw1000_process_events(&dw0);
-            dw1000_bus_unlock();
+        bool owed = dw1000_wait(PROBE_EVENT_WAIT_TIMEOUT_US);
+
+        dw1000_bus_lock();
+        if (!owed && dw1000_pending_interrupt(&dw0)) {
+            event_unannounced++;
+            owed = true;
         }
+        for (int pass = 0; owed; pass++) {
+            if (pass == PROBE_EVENT_PASSES_MAX) {
+                event_capped++;
+                break;
+            }
+            if (pass > 0)
+                event_repeated++;
+            dw1000_process_events(&dw0);
+            owed = dw1000_pending_interrupt(&dw0) != 0;
+        }
+        dw1000_bus_unlock();
     }
     return NULL;
 }
@@ -1009,6 +1038,9 @@ main(int argc, char *argv[])
     event_thread_stop = 1;
     dw1000_wake(); /* nudge the event thread out of its wait */
     pthread_join(event_tid, NULL);
+    INFO("event: %lu interrupt(s) found with no edge, %lu pass(es)"
+         " repeated for a line still high, %lu capped",
+         event_unannounced, event_repeated, event_capped);
 
  pins:
     if (bitters_spi_disable(&dw1000_spi) < 0)
