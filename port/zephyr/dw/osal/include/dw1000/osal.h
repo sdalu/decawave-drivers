@@ -76,6 +76,12 @@
 #define DW1000_WITH_TEMP_COMPENSATION			0
 #endif
 
+#if defined(CONFIG_DW1000_PROFILING)
+#define DW1000_WITH_PROFILING				1
+#else
+#define DW1000_WITH_PROFILING				0
+#endif
+
 /*----------------------------------------------------------------------*/
 /* Debug / Assert                                                       */
 /*----------------------------------------------------------------------*/

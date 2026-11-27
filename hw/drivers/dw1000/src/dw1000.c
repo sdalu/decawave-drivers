@@ -1236,6 +1236,9 @@ dw1000_get_calibration(uint8_t channel, uint8_t prf,
 void dw1000_init(dw1000_t *dw, const dw1000_config_t *cfg) {
     memset(dw, 0, sizeof(*dw));
     dw->config = cfg;
+#if DW1000_WITH_PROFILING
+    dw->tx_latency.min = UINT32_MAX;   // no sample yet
+#endif
 }
 
 void dw1000_hardreset(dw1000_t *dw) {

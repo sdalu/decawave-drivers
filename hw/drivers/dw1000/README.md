@@ -561,6 +561,12 @@ Absences worth knowing before you design around them:
   (`DW1000_WITH_EVENT_COUNTERS`, `DW1000_WITH_ACCUMULATOR`,
   `DW1000_WITH_TEMP_COMPENSATION`). Their entry points do not exist
   until the option is set.
+- **The host latency of delayed sends is `DW1000_WITH_PROFILING`,
+  off by default**: a histogram of each first attempt of
+  `dw1000_tx_extended_sendv()`, from the read that dates it to the end
+  of its TXSTRT, kept beside the too-late counters and zeroed with them
+  (`dw1000_tx_get_latency()`, `dw1000_tx_latency_format()`). Off, none
+  of it is compiled, the dating read included.
 - **`SYS_STATE` (0x19) is read in one place**, the dropped-send
   diagnosis, and only when a send is pending with no transmit flag. The
   IDLE preconditions this file states in prose could be checked against

@@ -86,6 +86,22 @@
 #endif
 
 /**
+ * @brief Keep the host latency of delayed sends
+ *
+ * @details A histogram of the time each first attempt of
+ *          @p dw1000_tx_extended_sendv() took from the read that dated
+ *          it to the end of its TXSTRT, accepted or refused as too
+ *          late (dw1000_tx_latency_t). It costs one system time read
+ *          per first attempt, made once the transmit is started, and
+ *          a 1 KiB table in @p dw1000_t. Separate from
+ *          @p DW1000_WITH_DEBUG, whose status reads would weigh on the
+ *          very latency measured.
+ */
+#if !defined(DW1000_WITH_PROFILING) || defined(__DOXYGEN__)
+#define DW1000_WITH_PROFILING 0
+#endif
+
+/**
  * @brief Build with the event counters
  *
  * @details The diagnostic bank at register 0x2F (UM §7.2.48): PHY
@@ -320,6 +336,42 @@ typedef struct {
     uint32_t late_first;  /**< of those, refused as too late            */
     uint32_t late_retry;  /**< retries refused as too late in their turn */
 } dw1000_tx_late_counters_t;
+
+#if DW1000_WITH_PROFILING || defined(__DOXYGEN__)
+/** Buckets of the delayed-send latency histogram */
+#define DW1000_TX_LATENCY_BUCKETS 256
+
+/**
+ * @brief Width of a latency bucket, as a shift of the system time
+ *
+ * @details 2^18 ticks of 15.65 ps is 4.103 us, so the 256 buckets
+ *          cover 2^26 ticks, 1.050 ms.
+ */
+#define DW1000_TX_LATENCY_SHIFT   18
+
+/**
+ * @brief Host latency of delayed embedded-timestamp sends
+ *
+ * @details One sample per first attempt @p dw1000_tx_extended_sendv()
+ *          handed to the chip, accepted or refused as too late, so
+ *          @p samples follows dw1000_tx_late_counters_t::sends; the
+ *          retries are not sampled. A sample is the system time read
+ *          once @p dw1000_tx_start() has returned, less the read that
+ *          dated the send (before DX_TIME's rounding), modulo the
+ *          40-bit clock, in ticks of 15.65 ps. It falls into
+ *          @p bucket[sample >> DW1000_TX_LATENCY_SHIFT], or into
+ *          @p overflow past the last bucket. Read and zeroed with the
+ *          late counters (@p dw1000_tx_get_latency(),
+ *          @p dw1000_tx_reset_late_counters()).
+ */
+typedef struct {
+    uint32_t samples;     /**< first attempts sampled                     */
+    uint32_t min;         /**< smallest sample, ticks; UINT32_MAX if none  */
+    uint32_t max;         /**< largest sample, ticks, saturating           */
+    uint32_t overflow;    /**< samples past the last bucket                */
+    uint32_t bucket[DW1000_TX_LATENCY_BUCKETS]; /**< samples per bucket   */
+} dw1000_tx_latency_t;
+#endif
 
 /**
  * @defgroup RxError Why a reception was refused
@@ -708,6 +760,13 @@ struct dw1000 {
     dw1000_tx_late_counters_t tx_late; // Delayed embedded-timestamp
                             //  sends and their too-late refusals;
                             //  guarded by whatever guards the send
+#if DW1000_WITH_PROFILING
+    dw1000_tx_latency_t tx_latency; // Their host latency, the same way
+    uint64_t tx_latency_dated; // The read that dated the send in
+                            //  progress, before DX_TIME's rounding
+    uint8_t  tx_latency_hold; // Set while dw1000_tx_measure_lead() runs
+                            //  its trials, which are not sends
+#endif
 #if DW1000_WITH_DEBUG
     uint32_t dbg_pass[3];   // Bench trace (DW1000_DUPLEX_TRACE): SYS_STATUS
                             //  as dw1000_process_events() read it on

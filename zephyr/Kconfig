@@ -21,8 +21,8 @@ config DW1000_STATE
 	  Adds dw1000_get_radio_state() and its formatter, for comparing
 	  what a chip actually holds against what it was asked for --
 	  between two nodes, or across a driver change. Diagnostic: no
-	  operational code needs it, and it is the only part of this
-	  driver that formats strings, so it is off by default.
+	  operational code needs it, and it formats strings, so it is off
+	  by default.
 
 config DW1000_LEAD
         bool "Measure the lead a delayed send needs on this host"
@@ -33,6 +33,18 @@ config DW1000_LEAD
 	  send, stopped before they transmit, timing the host's own share
 	  of the lead. A host runs it at start-up or on a bench; no send
 	  needs it, so it is off by default.
+
+config DW1000_PROFILING
+        bool "Keep the host latency of delayed sends"
+	default n
+	help
+	  Adds a histogram of the host latency of each delayed
+	  embedded-timestamp send, from the read that dates it to the end
+	  of its TXSTRT, and the line that prints it with the too-late
+	  counters (dw1000_tx_get_latency(), dw1000_tx_latency_format()).
+	  One system time read per send, after the transmit is started,
+	  and 1 KiB in dw1000_t. Instrumentation for a load test: off by
+	  default, and nothing of it is compiled when off.
 
 config DW1000_PROPRIETARY_PREAMBLE_LENGTH
         bool "Add support for proprietary preamble length"

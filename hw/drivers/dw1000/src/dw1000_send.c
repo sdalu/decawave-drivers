@@ -11,6 +11,10 @@
 #include "dw1000/dw1000.h"
 #include "dw1000/dw1000_send.h"
 
+#if DW1000_WITH_PROFILING
+#include <stdio.h>                  // dw1000_tx_latency_format()
+#endif
+
 
 /*===========================================================================*/
 /* Local functions                                                           */
@@ -173,6 +177,35 @@ _dw1000_iovec_write(struct iovec *iovec, int iovcnt,
     }
 }
 
+#if DW1000_WITH_PROFILING
+// One sample of dw1000_tx_latency_t: the read made here, once the
+// transmit has been started, so the frame waits for nothing, less the
+// read that dated the send. Not while dw1000_tx_measure_lead() runs its
+// trials, which are not sends.
+static void
+_dw1000_tx_latency_sample(dw1000_t *dw)
+{
+    if (dw->tx_latency_hold)
+	return;
+
+    const uint64_t mask  = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    const uint64_t ticks =
+	(dw1000_get_system_time(dw) - dw->tx_latency_dated) & mask;
+    const uint32_t s     = (ticks > UINT32_MAX) ? UINT32_MAX
+						: (uint32_t)ticks;
+    const uint64_t b     = ticks >> DW1000_TX_LATENCY_SHIFT;
+    dw1000_tx_latency_t *l = &dw->tx_latency;
+
+    l->samples++;
+    if (s < l->min) l->min = s;
+    if (s > l->max) l->max = s;
+    if (b < DW1000_TX_LATENCY_BUCKETS)
+	l->bucket[b]++;
+    else
+	l->overflow++;
+}
+#endif
+
 static inline int
 _dw1000_tx_prepare_delayed_embed_timestamp(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt,
@@ -230,6 +263,9 @@ _dw1000_tx_prepare_delayed_embed_timestamp(
 
     // Compute delayed send
     time = dw1000_get_system_time(dw);
+#if DW1000_WITH_PROFILING
+    dw->tx_latency_dated = time;
+#endif
     time = DW1000_CLOCK_ROUNDUP(time + delay);
     
     // Set delayed time
@@ -414,8 +450,12 @@ dw1000_tx_extended_vsendv(
     // send is a first attempt the chip was asked to make, and a too-late
     // refusal is the chip's, first attempt or retry.
     if ((rc == 0) || (rc == DW1000_TX_ERR_TOO_LATE)) {
-	if (! last_try)
+	if (! last_try) {
 	    dw->tx_late.sends++;
+#if DW1000_WITH_PROFILING
+	    _dw1000_tx_latency_sample(dw);
+#endif
+	}
 	if (rc == DW1000_TX_ERR_TOO_LATE) {
 	    if (last_try)
 		dw->tx_late.late_retry++;
@@ -436,5 +476,68 @@ dw1000_tx_extended_vsendv(
     }
     return rc;
 }
+
+#if DW1000_WITH_PROFILING
+// Ticks to microseconds, rounded up: 63897.6 ticks a microsecond
+static unsigned long
+_dw1000_ticks_to_usec_ceil(uint64_t ticks)
+{
+    return (unsigned long)((ticks * 10 + 638975) / 638976);
+}
+
+// The bucket holding the sample of the given rank (1 based), as its
+// upper edge, never above the exact max; the max itself when the rank
+// lies in the overflow
+static unsigned long
+_dw1000_tx_latency_rank_usec(const dw1000_tx_latency_t *lat, uint32_t rank)
+{
+    uint32_t seen = 0;
+    for (size_t b = 0 ; b < DW1000_TX_LATENCY_BUCKETS ; b++) {
+	seen += lat->bucket[b];
+	if (seen >= rank) {
+	    uint64_t edge = (uint64_t)(b + 1) << DW1000_TX_LATENCY_SHIFT;
+	    if (edge > lat->max)
+		edge = lat->max;
+	    return _dw1000_ticks_to_usec_ceil(edge);
+	}
+    }
+    return _dw1000_ticks_to_usec_ceil(lat->max);
+}
+
+int
+dw1000_tx_latency_format(char *buf, size_t len,
+			 const dw1000_tx_latency_t *lat,
+			 const dw1000_tx_late_counters_t *late)
+{
+    // The range the buckets cover, rounded to the nearest microsecond
+    const unsigned long range =
+	(unsigned long)((((uint64_t)DW1000_TX_LATENCY_BUCKETS
+			  << DW1000_TX_LATENCY_SHIFT) * 10 + 319488)
+			/ 638976);
+
+    if (lat->samples == 0)
+	return snprintf(buf, len,
+	    "Delayed send latency: host p50/p95/p99/max -/-/-/- us"
+	    " (N=0, over %lu us: %lu), sends %lu, late first %lu,"
+	    " late retry %lu",
+	    range, (unsigned long)lat->overflow,
+	    (unsigned long)late->sends, (unsigned long)late->late_first,
+	    (unsigned long)late->late_retry);
+
+    // The rank of percentile p is ceil(p * N / 100)
+    const uint64_t n = lat->samples;
+    return snprintf(buf, len,
+	"Delayed send latency: host p50/p95/p99/max %lu/%lu/%lu/%lu us"
+	" (N=%lu, over %lu us: %lu), sends %lu, late first %lu,"
+	" late retry %lu",
+	_dw1000_tx_latency_rank_usec(lat, (uint32_t)((n * 50 + 99) / 100)),
+	_dw1000_tx_latency_rank_usec(lat, (uint32_t)((n * 95 + 99) / 100)),
+	_dw1000_tx_latency_rank_usec(lat, (uint32_t)((n * 99 + 99) / 100)),
+	_dw1000_ticks_to_usec_ceil(lat->max),
+	(unsigned long)lat->samples, range, (unsigned long)lat->overflow,
+	(unsigned long)late->sends, (unsigned long)late->late_first,
+	(unsigned long)late->late_retry);
+}
+#endif
 
 #endif

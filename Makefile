@@ -333,7 +333,8 @@ options:					## print the compile-time options and their defaults
 	    DW1000_WITH_EVENT_COUNTERS               0 \
 	    DW1000_WITH_ACCUMULATOR                  0 \
 	    DW1000_WITH_TEMP_COMPENSATION            0 \
-	    DW1000_WITH_DEBUG                        0
+	    DW1000_WITH_DEBUG                        0 \
+	    DW1000_WITH_PROFILING                    0
 	@echo ''
 	@echo 'One takes a value rather than a flag:'
 	@echo ''

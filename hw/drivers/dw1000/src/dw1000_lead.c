@@ -84,8 +84,11 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
 	((mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_ENDIAN_MASK)
 	 == DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN);
     // The trials are not sends: what the send path counts for them is
-    // taken back at the end
+    // taken back at the end, and their latency is not sampled at all
     const dw1000_tx_late_counters_t counters = dw->tx_late;
+#if DW1000_WITH_PROFILING
+    dw->tx_latency_hold = 1;
+#endif
     int rc = 0;
 
     for (size_t i = 0 ; i < trials ; i++) {
@@ -131,6 +134,9 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
     }
 
     dw->tx_late = counters;
+#if DW1000_WITH_PROFILING
+    dw->tx_latency_hold = 0;
+#endif
     if (rc < 0)
 	return rc;
 

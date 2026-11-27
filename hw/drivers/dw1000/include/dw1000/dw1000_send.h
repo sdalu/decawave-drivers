@@ -230,6 +230,9 @@ dw1000_tx_get_late_counters(dw1000_t *dw, dw1000_tx_late_counters_t *out)
 /**
  * @brief Zero the delayed-send counters
  *
+ * @details With @p DW1000_WITH_PROFILING, the latency histogram too, so
+ *          that its samples keep following the sends.
+ *
  * @note  Under the same terms as @p dw1000_tx_get_late_counters().
  *
  * @param dw   driver context
@@ -238,7 +241,59 @@ static inline void
 dw1000_tx_reset_late_counters(dw1000_t *dw)
 {
     dw->tx_late = (dw1000_tx_late_counters_t){ 0 };
+#if DW1000_WITH_PROFILING
+    dw->tx_latency     = (dw1000_tx_latency_t){ 0 };
+    dw->tx_latency.min = UINT32_MAX;
+#endif
 }
+
+#if DW1000_WITH_PROFILING || defined(__DOXYGEN__)
+/**
+ * @brief Read the host latency of delayed sends
+ *
+ * @details Since @p dw1000_init() or the last
+ *          @p dw1000_tx_reset_late_counters(); dw1000_tx_latency_t says
+ *          what a sample is.
+ *
+ * @note  Under the same terms as @p dw1000_tx_get_late_counters(): a
+ *        read concurrent with a send may see the samples, a bucket and
+ *        the extremes disagree by one.
+ *
+ * @param dw   driver context
+ * @param out  where the histogram goes
+ */
+static inline void
+dw1000_tx_get_latency(dw1000_t *dw, dw1000_tx_latency_t *out)
+{
+    *out = dw->tx_latency;
+}
+
+/**
+ * @brief Format the latency and the late counters as one line
+ *
+ * @details The line every stack prints, so that logs compare byte for
+ *          byte:
+ *
+ *          `Delayed send latency: host p50/p95/p99/max a/b/c/d us
+ *          (N=n, over 1050 us: k), sends S, late first F, late retry R`
+ *
+ *          on one line, no newline. The percentiles are bucket upper
+ *          edges, so 4.1 us coarse, rounded up to the microsecond and
+ *          never above the max; one whose rank falls past the last
+ *          bucket is the max. The max is the exact one, rounded up.
+ *          With no sample the four read `-`.
+ *
+ * @param buf   where the line goes
+ * @param len   size of @p buf
+ * @param lat   the histogram, from @p dw1000_tx_get_latency()
+ * @param late  the counters, from @p dw1000_tx_get_late_counters()
+ *
+ * @return what snprintf() returns
+ */
+int dw1000_tx_latency_format(char *buf, size_t len,
+			     const dw1000_tx_latency_t *lat,
+			     const dw1000_tx_late_counters_t *late);
+#endif
 
 #endif
 

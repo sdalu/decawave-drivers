@@ -143,11 +143,12 @@ must be probed below 3 MHz until its PLL is up, and run fast afterwards.
 
 ## Why the options are compile-time
 
-Nine of the ten `DW1000_WITH_*` options change the public headers.
+Ten of the eleven `DW1000_WITH_*` options change the public headers.
 Three add fields to `struct dw1000_radio` (`SFD_TIMEOUT`,
 `PROPRIETARY_SFD`, `PROPRIETARY_LONG_FRAME`), and `DEBUG` adds one to
-`dw1000_config_t` and several to `dw1000_t`. Four add entry points:
-`EXTENDED_SEND` to `<dw1000/dw1000_send.h>`, and `EVENT_COUNTERS`,
+`dw1000_config_t` and several to `dw1000_t`. Five add entry points:
+`EXTENDED_SEND` and `PROFILING` (with fields in `dw1000_t`) to
+`<dw1000/dw1000_send.h>`, and `EVENT_COUNTERS`,
 `ACCUMULATOR` and `TEMP_COMPENSATION` to `<dw1000/dw1000.h>`.
 `PROPRIETARY_PREAMBLE_LENGTH` adds the non-standard `DW1000_PLEN_*`
 values, and `PROPRIETARY_LONG_FRAME` also changes
@@ -330,7 +331,7 @@ nothing built.
 None of them needs hardware, which is the point: a check that needs a
 DW1000 on a bench is a check that does not run.
 
-`check-options` compiles the core over all 1024 combinations of the ten
+`check-options` compiles the core over all 2048 combinations of the eleven
 boolean options, against `port/null` and with `-fsyntax-only`. Nothing
 in this tree selects any of them (whoever vendors the driver does),
 so without this an option that stopped compiling would be found by the

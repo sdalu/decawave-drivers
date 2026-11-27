@@ -2789,6 +2789,49 @@ step_tx_lead_stats(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+#if DW1000_WITH_PROFILING
+/* The latency histogram against the late counters: one sample per
+ * first attempt, the buckets and the overflow adding up to the samples,
+ * the extremes in order and each in a bucket that holds a sample; with
+ * no sample, min UINT32_MAX and max 0. NULL when all of that holds.
+ */
+static const char *
+latency_agrees(dw1000_t *dw)
+{
+    dw1000_tx_late_counters_t c;
+    dw1000_tx_latency_t       l;
+    uint64_t                  sum;
+
+    dw1000_tx_get_late_counters(dw, &c);
+    dw1000_tx_get_latency(dw, &l);
+    if (l.samples != c.sends)
+	return REASON("latency: %" PRIu32 " samples for %" PRIu32 " sends",
+		      l.samples, c.sends);
+    sum = l.overflow;
+    for (size_t i = 0 ; i < DW1000_TX_LATENCY_BUCKETS ; i++)
+	sum += l.bucket[i];
+    if (sum != l.samples)
+	return REASON("latency: buckets and overflow hold %" PRIu64
+		      ", %" PRIu32 " samples", sum, l.samples);
+    if (l.samples == 0)
+	return ((l.min == UINT32_MAX) && (l.max == 0)) ? NULL
+	    : REASON("latency: no sample, yet min %" PRIu32 " max %" PRIu32,
+		     l.min, l.max);
+    if (l.min > l.max)
+	return REASON("latency: min %" PRIu32 " above max %" PRIu32,
+		      l.min, l.max);
+    const uint32_t ends[2] = { l.min, l.max };
+    for (size_t k = 0 ; k < 2 ; k++) {
+	const uint32_t b = ends[k] >> DW1000_TX_LATENCY_SHIFT;
+	if ((b < DW1000_TX_LATENCY_BUCKETS) ? (l.bucket[b] == 0)
+					    : (l.overflow == 0))
+	    return REASON("latency: %" PRIu32 " ticks falls in an empty"
+			  " bucket", ends[k]);
+    }
+    return NULL;
+}
+#endif
+
 /* The lead measurement: trials of the delayed embedded-timestamp send,
  * each stopped before its preamble. Nothing may reach the medium, not
  * even after the time the last trial was programmed for has gone by;
@@ -2807,6 +2850,9 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
     uint32_t         samples[50];
     dw1000_tx_lead_t lead;
     dw1000_tx_late_counters_t before_late, after_late;
+#if DW1000_WITH_PROFILING
+    dw1000_tx_latency_t before_lat, after_lat;
+#endif
     unsigned         before, after;
     int              rc;
 
@@ -2816,6 +2862,9 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
     before     = s->tx_count;
     pthread_mutex_unlock(&s->lock);
     dw1000_tx_get_late_counters(dw, &before_late);
+#if DW1000_WITH_PROFILING
+    dw1000_tx_get_latency(dw, &before_lat);
+#endif
 
     /* The other encoding: 64 bits, little endian. */
     if ((rc = dw1000_tx_measure_lead(dw, samples, 50,
@@ -2876,6 +2925,11 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
     dw1000_tx_get_late_counters(dw, &after_late);
     if (memcmp(&before_late, &after_late, sizeof(after_late)) != 0)
 	return "the trials were counted as sends";
+#if DW1000_WITH_PROFILING
+    dw1000_tx_get_latency(dw, &after_lat);
+    if (memcmp(&before_lat, &after_lat, sizeof(after_lat)) != 0)
+	return "the trials were sampled for latency";
+#endif
 
     return NULL;
 }
@@ -2938,6 +2992,9 @@ step_tx_lead_measure_busy(dw1000_t *dw, struct stub *s)
 static const char *
 step_tx_late_counters(dw1000_t *dw, struct stub *s)
 {
+#if DW1000_WITH_PROFILING
+    const char *why;
+#endif
     const uint32_t short_lead = dw1000_tx_get_preamble_airtime(dw) + 1;
     const int      mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP             |
 			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT       |
@@ -2956,6 +3013,10 @@ step_tx_late_counters(dw1000_t *dw, struct stub *s)
     dw1000_tx_get_late_counters(dw, &c);
     if ((c.sends != 0) || (c.late_first != 0) || (c.late_retry != 0))
 	return "the reset left a counter standing";
+#if DW1000_WITH_PROFILING
+    if ((why = latency_agrees(dw)) != NULL)
+	return why;
+#endif
 
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN,
 				 mode | DW1000_TX_DELAYED_RETRY_DELAY,
@@ -2963,6 +3024,11 @@ step_tx_late_counters(dw1000_t *dw, struct stub *s)
     if (rc != DW1000_TX_ERR_TOO_LATE)
 	return REASON("a lead one tick past the airtime answered %d, not"
 		      " DW1000_TX_ERR_TOO_LATE", rc);
+#if DW1000_WITH_PROFILING
+    /* Sampled, and its retry not. */
+    if ((why = latency_agrees(dw)) != NULL)
+	return why;
+#endif
 
     /* Refused before the chip: not a send. */
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
@@ -2984,14 +3050,74 @@ step_tx_late_counters(dw1000_t *dw, struct stub *s)
 	return REASON("counted sends %" PRIu32 " late first %" PRIu32
 		      " late retry %" PRIu32 ", want 2 1 1",
 		      c.sends, c.late_first, c.late_retry);
+#if DW1000_WITH_PROFILING
+    if ((why = latency_agrees(dw)) != NULL)
+	return why;
+#endif
 
     dw1000_tx_reset_late_counters(dw);
     dw1000_tx_get_late_counters(dw, &c);
     if ((c.sends != 0) || (c.late_first != 0) || (c.late_retry != 0))
 	return "the reset left a counter standing";
+#if DW1000_WITH_PROFILING
+    if ((why = latency_agrees(dw)) != NULL)
+	return why;
+#endif
 
     return NULL;
 }
+
+#if DW1000_WITH_PROFILING
+/* The latency line, byte for byte: every stack prints it and the logs
+ * are compared across them. No sample; one sample, whose percentiles
+ * are clamped to the exact max; one rank in the overflow, which reads
+ * the max; and a hundred samples over two buckets and the overflow.
+ * A bucket is 2^18 ticks, 4.103 us, and an edge is rounded up.
+ */
+static const char *
+step_tx_latency_format(void)
+{
+    static const char *const want[4] = {
+	"Delayed send latency: host p50/p95/p99/max -/-/-/- us"
+	" (N=0, over 1050 us: 0), sends 0, late first 0, late retry 0",
+	"Delayed send latency: host p50/p95/p99/max 1/1/1/1 us"
+	" (N=1, over 1050 us: 0), sends 1, late first 0, late retry 0",
+	"Delayed send latency: host p50/p95/p99/max 5/2101/2101/2101 us"
+	" (N=2, over 1050 us: 1), sends 2, late first 1, late retry 0",
+	"Delayed send latency: host p50/p95/p99/max 5/13/13/2101 us"
+	" (N=100, over 1050 us: 1), sends 100, late first 3, late retry 1",
+    };
+    dw1000_tx_latency_t       l[4];
+    dw1000_tx_late_counters_t c[4] = {
+	{ 0, 0, 0 }, { 1, 0, 0 }, { 2, 1, 0 }, { 100, 3, 1 },
+    };
+    char line[160];
+
+    memset(l, 0, sizeof(l));
+    l[0].min = UINT32_MAX;
+    l[1] = (dw1000_tx_latency_t){ .samples = 1, .min = 1000, .max = 1000 };
+    l[1].bucket[0] = 1;
+    l[2] = (dw1000_tx_latency_t){ .samples = 2, .min = 1000,
+				  .max = 1u << 27, .overflow = 1 };
+    l[2].bucket[0] = 1;
+    l[3] = (dw1000_tx_latency_t){ .samples = 100, .min = 1000,
+				  .max = 1u << 27, .overflow = 1 };
+    l[3].bucket[0] = 90;
+    l[3].bucket[2] = 9;
+
+    for (size_t i = 0 ; i < 4 ; i++) {
+	int n = dw1000_tx_latency_format(line, sizeof(line), &l[i], &c[i]);
+	if ((n < 0) || ((size_t)n != strlen(want[i])) ||
+	    (strcmp(line, want[i]) != 0))
+	    return REASON("case %zu: \"%s\" (%d)", i, line, n);
+    }
+    /* snprintf semantics: truncated, terminated, the full length told. */
+    if ((dw1000_tx_latency_format(line, 10, &l[3], &c[3])
+	 != (int)strlen(want[3])) || (strlen(line) != 9))
+	return "a short buffer was not truncated the snprintf way";
+    return NULL;
+}
+#endif
 
 /* A retry of 0 disables the retry: a first attempt the chip found too
  * late is then reported as that, DW1000_TX_ERR_TOO_LATE, and counted as
@@ -3040,6 +3166,11 @@ step_tx_late_no_retry(dw1000_t *dw, struct stub *s)
 	return REASON("counted sends %" PRIu32 " late first %" PRIu32
 		      " late retry %" PRIu32 ", want 2 2 0",
 		      c.sends, c.late_first, c.late_retry);
+#if DW1000_WITH_PROFILING
+    const char *why = latency_agrees(dw);
+    if (why != NULL)
+	return why;
+#endif
     dw1000_tx_reset_late_counters(dw);
 
     return NULL;
@@ -3811,6 +3942,9 @@ main(void)
     step("tx lead measure, busy",step_tx_lead_measure_busy(&dw, &stub));
     step("tx too-late counters", step_tx_late_counters(&dw, &stub));
     step("tx late, retry disabled", step_tx_late_no_retry(&dw, &stub));
+#if DW1000_WITH_PROFILING
+    step("tx latency line",      step_tx_latency_format());
+#endif
     step("tx frame too long",    step_tx_frame_too_long(&dw, &stub));
     step("rx frame wait timeout",step_rx_frame_wait_timeout(&dw, &stub));
     step("rx preamble timeout",  step_rx_preamble_timeout(&dw, &stub));

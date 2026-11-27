@@ -20,6 +20,8 @@
 # dblbuff is built twice. Errata 1.4 RX-1 needs a TX write past index 127,
 # which the 127 byte standard frame cannot reach, so the second build
 # turns proprietary long frames on and the file compiles one extra step.
+# timing is built a third time with DW1000_WITH_PROFILING, whose latency
+# histogram its too-late and lead steps then check as well.
 #
 # Here: one summary line per test, and the test's own lines kept when
 # something failed. Run by `make tests`.
@@ -51,7 +53,7 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # Not a glob over tests/emulation: tests/check-manifest.sh exists to
 # punish a build step that discovers its own inputs, and a test added
 # here should be added here deliberately.
-tests="smoke timing timing_dblbuff dblbuff dblbuff_longframe"
+tests="smoke timing timing_dblbuff timing_profiling dblbuff dblbuff_longframe"
 
 status=0
 for t in $tests; do
@@ -63,6 +65,8 @@ for t in $tests; do
 		       extra=-DDW1000_WITH_PROPRIETARY_LONG_FRAME=1 ;;
     timing_dblbuff)    file=timing
 		       extra=-DTIMING_DBLBUFF=1 ;;
+    timing_profiling)  file=timing
+		       extra=-DDW1000_WITH_PROFILING=1 ;;
     *)		       file=$t
 		       extra= ;;
     esac
