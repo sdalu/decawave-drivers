@@ -472,11 +472,25 @@ wait_irq(dw1000_t *dw, unsigned timeout_ms)
 #define FRAME_LEN       (PAYLOAD_LEN + DW1000_CRC_LENGTH)
 #define IRQ_TIMEOUT_MS  2000
 
-/* The radio this test configures is a 128-symbol preamble at 64 MHz PRF,
- * so one preamble symbol is 508 * 128 ticks and Ton is 136 of them:
+/* The radio this test configures, the main model and the throwaway ones
+ * alike: channel 5, 64 MHz PRF, 6.8 Mbps, PAC 8, a 128-symbol preamble.
+ * One preamble symbol is then 508 * 128 ticks and Ton is 136 of them:
  * 8 843 264 ticks, about 138.4 us. Every lead below is chosen against
- * that.
+ * that, and the steps are sized against these numbers. Not const:
+ * dw1000_configure() takes it as it is and copies it.
  */
+static struct dw1000_radio radio = {
+    .channel  = 5,
+    .prf      = DW1000_PRF_64MHZ,
+    .rx_pac   = DW1000_PAC8,
+    .tx_plen  = DW1000_PLEN_128,
+    .tx_pcode = 10,
+    .rx_pcode = 10,
+    .bitrate  = DW1000_BITRATE_6800KBPS,
+    .tx_power = DW1000_TX_POWER_AUTO,
+    .proprietary.sfd = 0,
+};
+
 #define USEC(x)         ((uint64_t)DW1000_USEC_TO_CLOCK(x))
 #define MSEC(x)         USEC((x) * 1000)
 
@@ -3448,17 +3462,6 @@ step_lifecycle(dw1000_t *dw, struct stub *s)
 	struct dw1000_ioline     reset = { .line = DW1000_IOLINE_RESET };
 	dw1000_spi_driver_t      sp;
 	dw1000_config_t          cfg;
-	struct dw1000_radio      radio = {
-	    .channel  = 5,
-	    .prf      = DW1000_PRF_64MHZ,
-	    .rx_pac   = DW1000_PAC8,
-	    .tx_plen  = DW1000_PLEN_128,
-	    .tx_pcode = 10,
-	    .rx_pcode = 10,
-	    .bitrate  = DW1000_BITRATE_6800KBPS,
-	    .tx_power = DW1000_TX_POWER_AUTO,
-	    .proprietary.sfd = 0,
-	};
 
 	if ((rs = rsvc_open(s->path, (char *)"lifecycle", NULL)) == NULL)
 	    return REASON("rsvc_open failed on round %d", i);
@@ -3637,17 +3640,6 @@ step_medium_vanishes(dw1000_t *dw, struct stub *s)
     struct dw1000_ioline reset = { .line = DW1000_IOLINE_RESET };
     dw1000_spi_driver_t  sp;
     dw1000_config_t      cfg;
-    struct dw1000_radio  radio = {
-	.channel  = 5,
-	.prf      = DW1000_PRF_64MHZ,
-	.rx_pac   = DW1000_PAC8,
-	.tx_plen  = DW1000_PLEN_128,
-	.tx_pcode = 10,
-	.rx_pcode = 10,
-	.bitrate  = DW1000_BITRATE_6800KBPS,
-	.tx_power = DW1000_TX_POWER_AUTO,
-	.proprietary.sfd = 0,
-    };
 
     (void)dw; (void)s;
 
@@ -3791,21 +3783,6 @@ main(void)
 	.cb.rx_error      = cb_rx_error,
 	.cb.rx_timeout    = cb_rx_timeout,
 	.cb.tx_dropped    = cb_tx_dropped,
-    };
-
-    /* Channel 5, 64 MHz PRF, 6.8 Mbps, PAC 8, 128-symbol preamble: the
-     * numbers the steps above are sized against.
-     */
-    struct dw1000_radio radio = {
-	.channel  = 5,
-	.prf      = DW1000_PRF_64MHZ,
-	.rx_pac   = DW1000_PAC8,
-	.tx_plen  = DW1000_PLEN_128,
-	.tx_pcode = 10,
-	.rx_pcode = 10,
-	.bitrate  = DW1000_BITRATE_6800KBPS,
-	.tx_power = DW1000_TX_POWER_AUTO,
-	.proprietary.sfd = 0,
     };
 
     setvbuf(stdout, NULL, _IOLBF, 0);
