@@ -774,6 +774,9 @@ main(int argc, char *argv[])
     dw1000_config_run.dblbuff          = dblbuff;
     dw1000_config_run.tx_antenna_delay = radio.tx_antenna_delay;
     dw1000_config_run.rx_antenna_delay = radio.rx_antenna_delay;
+    /* --io listens for the whole run, which is the driver's keep-on: the
+     * delayed tx role refuses io without it. No other role sets it. */
+    dw1000_config_run.rx_keep_on       = delayed.io;
 
     dw1000_init(&dw0, &dw1000_config_run);
     /* init -> hardreset -> initialise, which is what
@@ -925,9 +928,10 @@ main(int argc, char *argv[])
                 snprintf(load, sizeof(load), "%s",
                          delayed.io ? "io" : "baseline");
             INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " late, %" PRIu32
-                 " completed, lead %" PRIu32 " us, load %s",
-                 result.started, count, result.late, result.completed,
-                 delayed.lead_us, load);
+                 " busy, %" PRIu32 " refused, %" PRIu32 " completed, lead %"
+                 PRIu32 " us, load %s",
+                 result.started, count, result.late, result.busy,
+                 result.refused, result.completed, delayed.lead_us, load);
             if (delayed.io)
                 INFO("tx: %" PRIu32 " frame%s heard between the sends",
                      result.received, result.received == 1 ? "" : "s");

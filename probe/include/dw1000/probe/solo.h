@@ -91,9 +91,16 @@ struct dw1000_probe_tx_result {
     uint32_t late;          /**< of the rest, delayed sends refused as too
                                  late, their retry included; 0 when the
                                  frames are immediate                      */
+    uint32_t busy;          /**< refused because the previous frame was
+                                 still waiting or on the air               */
+    uint32_t refused;       /**< refused for any other reason; started,
+                                 late, busy and refused add up to
+                                 attempted                                 */
     uint32_t received;      /**< frames heard between the sends: with
                                  dw1000_probe_tx_delayed_params::io only    */
-    bool     failed;        /**< the stress asked for could not be started;
+    bool     failed;        /**< the load asked for could not be applied
+                                 (a stress the host cannot give, or io on
+                                 a configuration without rx_keep_on);
                                  nothing was sent, and nothing else here
                                  means anything                             */
     uint32_t completed;     /**< completions reported by the end of the run;
@@ -150,9 +157,13 @@ struct dw1000_probe_tx_delayed_params {
  * not above the lead and the frame's airtime leaves the previous frame
  * still waiting or on the air, and the next is refused, not started.
  *
- * With @p p->io the receiver is asked back on after each send, which the
- * driver honours once the frame is out, and the next send idles it again
- * before the part the latency measures; what it heard is counted.
+ * With @p p->io the receiver is on for the whole run, which needs the
+ * driver's keep-on (dw1000_config_t::rx_keep_on, refused without it):
+ * the driver puts it back up after every frame heard and every
+ * completion, and each send idles it before the part the latency
+ * measures; what it heard is counted. The stress's busy spells come
+ * with a jittered idle time between them, its mean the period asked, so
+ * that they do not lock to the sends' schedule.
  *
  * @pre @p p->lead_us is above the preamble airtime
  *      (dw1000_tx_get_preamble_airtime()), which the driver would refuse

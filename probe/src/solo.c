@@ -215,29 +215,54 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline)
 /* The preemption stress                                                */
 /*======================================================================*/
 
-/* Busy stress_busy_us of every stress_period_us, on a thread one level
- * above the sender and beside it: the sender pinned to its processor
- * first, which the thread then takes too. The same duty on every host;
- * only the thread and the pinning are the OSAL's. Busy on dw1000_now(), so a port whose
- * clock is coarser (Zephyr's ticks) is busy to its resolution. The
- * periods are on an absolute schedule; one overrun (the host held it
- * off) starts the next from now rather than catching up. */
+/* Busy stress_busy_us of every stress_period_us on average, on a thread
+ * one level above the sender and beside it: the sender pinned to its
+ * processor first, which the thread then takes too. The same duty on
+ * every host; only the thread and the pinning are the OSAL's. Busy on
+ * dw1000_now(), so an OSAL whose clock is coarser (Zephyr's ticks) is
+ * busy to its resolution.
+ *
+ * The idle time between two busy spells varies, uniformly from half to
+ * one and a half times its mean, so that the mean period is the one
+ * asked. A strict period would lock to the sends' own absolute schedule
+ * whenever one divides the other: a send due during a busy spell runs
+ * once it ends, so its timed part would always fall in the idle time,
+ * and the stress would delay when sends start and never what they
+ * measure. The periods are on an absolute schedule; one overrun (the
+ * host held it off) starts the next from now rather than catching up. */
 static atomic_bool                stress_run;
 static uint32_t                   stress_busy_us, stress_period_us;
 static dw1000_thread_t  *stress_thread;
+
+/* xorshift32: the jitter needs spread, not quality. Never 0. */
+static uint32_t
+stress_random(uint32_t *state)
+{
+    uint32_t x = *state;
+
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return *state = x;
+}
 
 static void
 stress_entry(void *arg)
 {
     (void)arg;
 
-    dw1000_time_t next = dw1000_now();
+    const uint32_t idle  = stress_period_us - stress_busy_us;
+    dw1000_time_t  next  = dw1000_now();
+    uint32_t       state = (uint32_t)next | 1u;
+
     while (atomic_load(&stress_run)) {
         const dw1000_time_t until = next + stress_busy_us;
         while (dw1000_now() < until)
             ;                                       /* the load itself */
 
-        next += stress_period_us;
+        /* idle / 2 + [0, idle]: from half to one and a half times */
+        next += stress_busy_us + idle / 2 +
+                (idle ? stress_random(&state) % (idle + 1) : 0);
         const dw1000_time_t now = dw1000_now();
         if (next > now)
             dw1000_sleep((uint32_t)(next - now));
@@ -307,6 +332,15 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us,
 #endif
     dw1000_bus_unlock();
 
+    /* Listening between the sends wants the driver's keep-on: without
+     * it a receiver started over a send comes back for one frame only,
+     * and the load would be one frame per send whatever the peer sends.
+     * Refused rather than run under a load it does not apply. */
+    if (p->io && !dw->config->rx_keep_on) {
+        result.failed = true;
+        return result;
+    }
+
     /* The stress before the first sample, so that every frame runs
      * under it; refused, nothing is sent. */
     if ((p->cpu_busy_us != 0) &&
@@ -317,6 +351,16 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us,
 
     sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_TX,
                   node_name, emit_line);
+
+    /* Listening from now on: under keep-on the driver puts the receiver
+     * back up after every frame and every completion, and each send
+     * idles it before anything it writes, so before the read that
+     * dates it. */
+    if (p->io) {
+        dw1000_bus_lock();
+        dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+        dw1000_bus_unlock();
+    }
 
     /* Paced on an ABSOLUTE schedule, frame i at the start plus i gaps,
      * never "send, then sleep the gap". A send takes a moment of its own,
@@ -330,7 +374,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us,
     dw1000_time_t t0 = dw1000_now();
 
     for (i = 0; i < count; i++) {
-        bool ok;
+        int rc;
 
         /* Slept through the sampler, so a gap longer than the sampling
          * interval does not suspend the sampling. */
@@ -349,33 +393,28 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us,
 
             const uint32_t lead =
                 (uint32_t)DW1000_USEC_TO_CLOCK((uint64_t)lead_us);
-            int rc = dw1000_tx_extended_send(dw, frame, sizeof(frame),
+            rc = dw1000_tx_extended_send(dw, frame, sizeof(frame),
                          SOLO_TX_DELAYED_MODE, (size_t)0, lead,
                          dw1000_tx_retry_lead(lead));
-            ok = rc == 0;
-            /* A listening receiver is the send's own to idle, before
-             * anything it writes and so before the read that dates it,
-             * keeping what the receiver had pending: a TRXOFF here
-             * would also drop a finished send's completion the host
-             * has not processed yet. Back on once the frame is out:
-             * asked over a send, the driver records it and enables
-             * at the completion. */
-            if (p->io)
-                dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
-            if (rc == DW1000_TX_ERR_TOO_LATE)
-                result.late++;
         } else
 #endif
         {
             dw1000_tx_write_frame_data(dw, tx_payload, sizeof(tx_payload), 0);
             dw1000_tx_fctrl(dw, sizeof(tx_payload) + DW1000_CRC_LENGTH, 0,
                             DW1000_TX_IMMEDIATE);
-            ok = dw1000_tx_start(dw, DW1000_TX_IMMEDIATE) == 0;
+            rc = dw1000_tx_start(dw, DW1000_TX_IMMEDIATE);
         }
         dw1000_bus_unlock();
 
-        if (ok)
-            result.started++;
+        /* Every attempt lands in exactly one of the four. */
+        switch (rc) {
+        case 0:                       result.started++; break;
+#if DW1000_WITH_EXTENDED_SEND
+        case DW1000_TX_ERR_TOO_LATE:  result.late++;    break;
+#endif
+        case DW1000_TX_ERR_BUSY:      result.busy++;    break;
+        default:                      result.refused++; break;
+        }
     }
 
     /* The last completions, before the closing sample and the count. */

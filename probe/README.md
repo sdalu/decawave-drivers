@@ -151,12 +151,17 @@ and how many the chip refused as too late. The load it runs under is
 chosen, the same on a Pi and on a board:
 
 - **baseline**, neither option: the receiver off, nothing else running.
-- **+io**, `--io`: the receiver on between the sends, with a peer
+- **+io**, `--io`: the receiver on for the whole run, with a peer
   flooding it through its own `tx` role, so that its frames arrive as
-  interrupts and read-outs while this node sends.
+  interrupts and read-outs while this node sends. The driver keeps it
+  up (`rx_keep_on`, which the application sets for this run alone),
+  back after every frame heard and every completion.
 - **+cpu**, `--cpu=BUSY/PERIOD`: a thread above the sender's priority,
-  on its processor, busy BUSY us of every PERIOD us; it preempts the
-  send anywhere, its timed part included, as a busy stack does. On a
+  on its processor, busy BUSY us of every PERIOD us on average; it
+  preempts the send anywhere, its timed part included, as a busy stack
+  does. The idle time between two busy spells is jittered, half to one
+  and a half times its mean: a strict period would lock to the sends'
+  schedule and only ever delay when they start. On a
   POSIX host (the Pi) it is `SCHED_FIFO`, with the sender pinned beside
   it, which wants root: without it the run is refused before it sends.
 
@@ -171,7 +176,7 @@ the driver's own line (`dw1000_tx_latency_format()`, the bytes every
 stack prints):
 
 ```text
-tx: S/5000 started, L late, C completed, lead 300 us, load io, cpu 300/1000 us
+tx: S/5000 started, L late, B busy, R refused, C completed, lead 300 us, load io, cpu 300/1000 us
 tx: H frames heard between the sends
 Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
 ```
@@ -307,7 +312,9 @@ gaps alone and says afterwards if lines were lost.
   frames do not come; that `tx` is
   told of every frame it sent, and with a lead sends each one delayed,
   zeroes the driver's too-late counters first and counts a frame whose
-  retry was refused too, hears frames under `--io` and none without,
+  retry was refused too, counts a send refused as busy apart, refuses
+  `--io` without keep-on and with it hears more frames than it sends,
+  and none without `--io`,
   and runs under a stress it stops after, that `rx` counts received and rejected
   frames apart, that `rx --settle` ends on the rule's verdict, and that
   `temperature` samples as asked; and that the radio options take what

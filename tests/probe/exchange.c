@@ -499,6 +499,11 @@ stub_medium(void *args)
 
 static dw1000_t dw;
 
+/* The configuration dw was initialised with, for the steps that switch a
+ * policy for their own runs (rx_keep_on): set by main(), restored by
+ * each such step before it returns. */
+static dw1000_config_t *cfgp;
+
 /* The model, for the one step that gives it a carrier integrator. */
 static struct dw1000_emulation *g_emulation;
 
@@ -1077,6 +1082,13 @@ step_tx_delayed(struct stub *s)
     return NULL;
 }
 
+/* Every attempt is counted once: started, late, busy or refused. */
+static bool
+all_counted(const struct dw1000_probe_tx_result *r)
+{
+    return r->started + r->late + r->busy + r->refused == r->attempted;
+}
+
 /* Returns at once: what is checked is that the thread can be had. */
 static void
 thread_nothing(void *arg)
@@ -1084,10 +1096,11 @@ thread_nothing(void *arg)
     (void)arg;
 }
 
-/* The delayed tx role under its two loads. Without io, frames waiting
- * for the node are not heard. io: they are heard between the sends,
- * which still all go out; not every one, a frame arriving while the
- * node's own is on the air being lost, as on a half-duplex radio. cpu:
+/* The delayed tx role under its two loads, and how it counts. Without
+ * io, frames waiting for the node are not heard. io: refused without
+ * the driver's keep-on; with it, heard for the whole run, more frames
+ * than sends, while the sends still all go out. A gap shorter than the
+ * lead: sends refused as busy, every attempt counted once. cpu:
  * as root, a stress runs beside the sends and is gone after; without
  * root, it cannot be had and the run fails before anything is sent; and
  * one no host can give (busy not below the period) fails it the same.
@@ -1120,25 +1133,63 @@ step_tx_delayed_load(struct stub *s)
     pthread_mutex_lock(&s->lock);
     unsigned taken = s->sent;
     pthread_mutex_unlock(&s->lock);
-    if (r.failed || r.started != 3 || r.received != 0 || taken != 0)
+    if (r.failed || r.started != 3 || r.received != 0 || taken != 0 ||
+	!all_counted(&r))
 	return REASON("baseline: failed=%d started=%u received=%u, %u frame(s)"
 		      " taken, wanted 0 3 0 0", (int)r.failed,
 		      (unsigned)r.started, (unsigned)r.received, taken);
 
+    /* io wants the driver's keep-on: without it the run is refused, not
+     * run under a load it does not apply. */
     nlines = 0;
-    /* Gaps longer than STUB_DELIVER_GAP_US, which the stub's reader
-     * sleeps before each delivery, delaying the completion it would
-     * otherwise report at once: the next send would then find the
-     * last one still on the air, which on a chip it is not. */
-    r = dw1000_probe_tx_delayed_run(&dw, 5, 3 * STUB_DELIVER_GAP_US, &io,
+    cfgp->rx_keep_on = 0;
+    r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &io,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
-    if (r.failed || r.started != 5 || r.late != 0 || r.completed != 5 ||
-	r.received < 1 || r.received > 3)
+    if (!r.failed || r.attempted != 0)
+	return REASON("io without keep-on: failed=%d attempted=%u, wanted 1 0",
+		      (int)r.failed, (unsigned)r.attempted);
+
+    /* With it, the receiver is up for the whole run: more frames are
+     * heard than there are sends, which one frame per send could not
+     * give. The stub delivers one frame per STUB_DELIVER_GAP_US, and a
+     * frame arriving while the node's own is waiting or on the air is
+     * lost, as on a half-duplex radio, so each gap is six deliveries
+     * long: several land clear of the sends. */
+    for (uint8_t seq = 3 ; seq < 8 ; seq++)
+	enqueue(s, "xyz", 'P', seq, OWN_ADDR, PEER_ADDR, 12);
+    nlines = 0;
+    cfgp->rx_keep_on = 1;
+    r = dw1000_probe_tx_delayed_run(&dw, 3, 6 * STUB_DELIVER_GAP_US, &io,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    cfgp->rx_keep_on = 0;
+    /* A delivery the stub is still pacing lands now, on a receiver that
+     * is off, rather than in the next step; and nothing stays queued. */
+    dw1000_sleep(2 * STUB_DELIVER_GAP_US);
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+    if (r.failed || r.started != 3 || r.late != 0 || r.completed != 3 ||
+	r.received <= 3 || r.received > 8 || !all_counted(&r))
 	return REASON("io: failed=%d started=%u late=%u completed=%u"
-		      " received=%u, wanted 0 5 0 5 1..3", (int)r.failed,
+		      " received=%u, wanted 0 3 0 3 4..8", (int)r.failed,
 		      (unsigned)r.started, (unsigned)r.late,
 		      (unsigned)r.completed, (unsigned)r.received);
+
+    /* A gap shorter than the lead: each send finds the last one still
+     * waiting for its time, and is refused as busy, not started. */
+    nlines = 0;
+    r = dw1000_probe_tx_delayed_run(&dw, 4, 500, &base,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    if (r.failed || r.started < 1 || r.busy < 1 || r.refused != 0 ||
+	!all_counted(&r))
+	return REASON("busy: started=%u late=%u busy=%u refused=%u of %u",
+		      (unsigned)r.started, (unsigned)r.late, (unsigned)r.busy,
+		      (unsigned)r.refused, (unsigned)r.attempted);
+    /* Past the last one's time, before the next run. */
+    dw1000_sleep(10000);
 
     nlines = 0;
     r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &cpu,
@@ -1493,7 +1544,7 @@ main(void)
     static struct dw1000_ioline ioline_reset = { .line = DW1000_IOLINE_RESET };
     static dw1000_spi_driver_t  spi;
 
-    static const dw1000_config_t config = {
+    static dw1000_config_t config = {
 	.spi              = &spi,
 	.irq              = &ioline_irq,
 	.reset            = &ioline_reset,
@@ -1510,6 +1561,7 @@ main(void)
 	.cb.rx_error      = cb_rx_error,
 	.cb.rx_timeout    = cb_rx_timeout,
     };
+    cfgp = &config;
 
     /* The probe's own radio, minus what the model does not need. */
     struct dw1000_radio radio = {
