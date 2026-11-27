@@ -3717,11 +3717,12 @@ step_medium_vanishes(dw1000_t *dw, struct stub *s)
 static void
 on_alarm(int sig)
 {
+    static const char msg[] = "FAIL: timeout\n";
+
     (void)sig;
-    static const char msg[] = "timing: timed out\n";
-    ssize_t n = write(STDERR_FILENO, msg, sizeof(msg) - 1);
-    (void)n;
-    _exit(1);
+    /* Neither printf() nor exit() may be called from a signal handler. */
+    if (write(STDOUT_FILENO, msg, sizeof(msg) - 1) < 0) { /* nothing to do */ }
+    _exit(2);
 }
 
 static bool
