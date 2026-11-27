@@ -221,6 +221,32 @@ write_one(const char *path, uint32_t snaplen, const struct capture_frame *fr,
     return NULL;
 }
 
+/* Open the file at @p path and read past its Section Header and
+ * Interface Description blocks, into @p b, leaving @p *fp on the first
+ * Enhanced Packet Block. A file whose headers do not read is a failure
+ * for every test that steps over them, not only for the test of them
+ * (case_shb_idb()). NULL when the file is open there, else what failed,
+ * with nothing left open. */
+static const char *
+open_past_headers(const char *path, FILE **fp, struct block *b)
+{
+    const char *why;
+    FILE       *f = fopen(path, "rb");
+
+    if (f == NULL)
+	return REASON("fopen(%s) failed", path);
+    if (read_block(f, b, &why) != 1) {
+	fclose(f);
+	return "SHB missing";
+    }
+    if (read_block(f, b, &why) != 1) {
+	fclose(f);
+	return "IDB missing";
+    }
+    *fp = f;
+    return NULL;
+}
+
 /*----------------------------------------------------------------------*/
 /* 1. Section Header Block and Interface Description Block, field by     */
 /*    field                                                               */
@@ -371,20 +397,8 @@ case_epb_padding(void)
     if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
 	return why;
 
-    f = fopen(path, "rb");
-    if (f == NULL)
-	return REASON("fopen(%s) failed", path);
-
-    rc = read_block(f, &b, &why);	/* SHB */
-    if (rc != 1) {
-	fclose(f);
-	return "SHB missing";
-    }
-    rc = read_block(f, &b, &why);	/* IDB */
-    if (rc != 1) {
-	fclose(f);
-	return "IDB missing";
-    }
+    if ((why = open_past_headers(path, &f, &b)) != NULL)
+	return why;
 
     rc = read_block(f, &b, &why);
     fclose(f);
@@ -435,11 +449,8 @@ case_epb_truncated(void)
     if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
 	return why;
 
-    f = fopen(path, "rb");
-    if (f == NULL)
-	return REASON("fopen(%s) failed", path);
-    read_block(f, &b, &why);	/* SHB, checked field by field elsewhere */
-    read_block(f, &b, &why);	/* IDB, likewise */
+    if ((why = open_past_headers(path, &f, &b)) != NULL)
+	return why;
     rc = read_block(f, &b, &why);
     fclose(f);
     unlink(path);
@@ -512,11 +523,8 @@ check_metadata_file(const char *path, const struct capture_frame *fr,
     int          rc;
     size_t       data_off, opt_off;
 
-    f = fopen(path, "rb");
-    if (f == NULL)
-	return REASON("fopen(%s) failed", path);
-    read_block(f, &b, &why);	/* SHB, checked field by field elsewhere */
-    read_block(f, &b, &why);	/* IDB, likewise */
+    if ((why = open_past_headers(path, &f, &b)) != NULL)
+	return why;
     rc = read_block(f, &b, &why);
     fclose(f);
     unlink(path);
@@ -692,11 +700,8 @@ case_epb_timestamp(void)
     if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
 	return why;
 
-    f = fopen(path, "rb");
-    if (f == NULL)
-	return REASON("fopen(%s) failed", path);
-    read_block(f, &b, &why);	/* SHB, checked field by field elsewhere */
-    read_block(f, &b, &why);	/* IDB, likewise */
+    if ((why = open_past_headers(path, &f, &b)) != NULL)
+	return why;
     rc = read_block(f, &b, &why);
     fclose(f);
     unlink(path);
@@ -748,11 +753,8 @@ read_epb_comment(const char *path, const struct capture_frame *fr,
     int         rc;
     size_t      opt_off;
 
-    f = fopen(path, "rb");
-    if (f == NULL)
-	return REASON("fopen(%s) failed", path);
-    read_block(f, b, &why);	/* SHB */
-    read_block(f, b, &why);	/* IDB */
+    if ((why = open_past_headers(path, &f, b)) != NULL)
+	return why;
     rc = read_block(f, b, &why);
     fclose(f);
     unlink(path);
@@ -928,19 +930,8 @@ case_three_packets(void)
     if (rc != 0)
 	return REASON("pcapng_close: %d", rc);
 
-    f = fopen(path, "rb");
-    if (f == NULL)
-	return REASON("fopen(%s) failed", path);
-    rc = read_block(f, &b, &why);
-    if (rc != 1) {
-	fclose(f);
-	return "SHB missing";
-    }
-    rc = read_block(f, &b, &why);
-    if (rc != 1) {
-	fclose(f);
-	return "IDB missing";
-    }
+    if ((why = open_past_headers(path, &f, &b)) != NULL)
+	return why;
     for (i = 0; i < 3; i++) {
 	rc = read_block(f, &b, &why);
 	if (rc != 1) {
