@@ -240,28 +240,29 @@ dw1000_irq_cb(bitters_gpio_pin_t *pin, void *args)
     dw1000_wake();
 }
 
-/* The DW1000 holds its interrupt line high until the host clears the
- * status that raised it, and bitters reports rising edges. An event that
- * arrives while a pass is clearing the status keeps the line high, so no
- * new edge comes, and a thread that waits for edges alone waits for the
- * rest of the run while the chip asks for attention. So the chip is
- * asked too: after every pass, whether it still requests an interrupt
- * (SYS_STATUS IRQS, UM 7.2.17), and at every timeout of the wait. The
- * timeout is what a missed edge can cost at most. */
-#define PROBE_EVENT_WAIT_TIMEOUT_US 10000U
+/* The DW1000 holds its interrupt line high while an unmasked status bit
+ * is set, and bitters reports rising edges. An event that arrives while
+ * a pass is clearing the status keeps the line high, so no new edge
+ * comes, and a thread that waits for edges alone would wait for the rest
+ * of the run while the chip asks for attention. So every pass runs with
+ * the interrupts masked, which drops the line, and unmasks them after,
+ * which raises it again, a fresh edge, if anything is still pending:
+ * what the stacks do around theirs (rpi-redskin's processing task, and
+ * zephyr-redskin's), so that the probe loads its host as they load
+ * theirs. The interrupts are those the driver enabled for this
+ * configuration's callbacks, overruns only when double buffered. */
+static uint32_t probe_irq_mask;
 
-/* A pass repeated for a line still high can only be bounded, not trusted
- * to end: a status bit the driver does not clear would keep IRQS set. */
-#define PROBE_EVENT_PASSES_MAX      8
+/* A safety net, not the mechanism: at its timeout the thread asks the
+ * chip (SYS_STATUS IRQS, UM 7.2.17) and counts an interrupt it finds
+ * there, one no edge announced. Reported at the end of the run; with
+ * the mask toggled it should stay at 0. */
+#define PROBE_EVENT_WAIT_TIMEOUT_US 1000000U
 
 static volatile sig_atomic_t event_thread_stop;
 
-/* What the asking found, reported at the end of the run: the evidence
- * that edges go missing, and how often. Written by the event thread,
- * read once it has been joined. */
-static unsigned long event_unannounced; /* found at a timeout, no edge */
-static unsigned long event_repeated;    /* line still high after a pass */
-static unsigned long event_capped;      /* PROBE_EVENT_PASSES_MAX reached */
+/* Written by the event thread, read once it has been joined. */
+static unsigned long event_unannounced;
 
 static void *
 dw1000_event_thread(void *arg)
@@ -277,15 +278,10 @@ dw1000_event_thread(void *arg)
             event_unannounced++;
             owed = true;
         }
-        for (int pass = 0; owed; pass++) {
-            if (pass == PROBE_EVENT_PASSES_MAX) {
-                event_capped++;
-                break;
-            }
-            if (pass > 0)
-                event_repeated++;
+        if (owed) {
+            dw1000_interrupt(&dw0, probe_irq_mask, false);
             dw1000_process_events(&dw0);
-            owed = dw1000_pending_interrupt(&dw0) != 0;
+            dw1000_interrupt(&dw0, probe_irq_mask, true);
         }
         dw1000_bus_unlock();
     }
@@ -808,6 +804,11 @@ main(int argc, char *argv[])
     dw1000_config_run.rx_keep_on       = delayed.io;
 
     dw1000_init(&dw0, &dw1000_config_run);
+    probe_irq_mask = DW1000_FLG_SYS_MASK_MTXFRS     |
+                     DW1000_MSK_SYS_MASK_ALL_RX_TO  |
+                     DW1000_MSK_SYS_MASK_ALL_RX_ERR |
+                     DW1000_FLG_SYS_MASK_MRXFCG     |
+                     (dw1000_config_run.dblbuff ? DW1000_FLG_SYS_MASK_MRXOVRR : 0);
     /* init -> hardreset -> initialise, which is what
      * spank/port/hal/io/dw1000/src/driver.c does and what
      * sniffer/app/unix/uwb_dw1000.c does after it. This application used
@@ -1038,9 +1039,7 @@ main(int argc, char *argv[])
     event_thread_stop = 1;
     dw1000_wake(); /* nudge the event thread out of its wait */
     pthread_join(event_tid, NULL);
-    INFO("event: %lu interrupt(s) found with no edge, %lu pass(es)"
-         " repeated for a line still high, %lu capped",
-         event_unannounced, event_repeated, event_capped);
+    INFO("event: %lu interrupt(s) found with no edge", event_unannounced);
 
  pins:
     if (bitters_spi_disable(&dw1000_spi) < 0)
