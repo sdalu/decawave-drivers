@@ -20,7 +20,7 @@
 # vendor, and dw1000.cmake says the same thing to CMake.
 #
 # What this Makefile is for is the other half: `make check` compiles the
-# core over all 256 combinations of the boolean options, against the null
+# core over every combination of the boolean options, against the null
 # port, so that an option nobody here selects cannot quietly stop
 # compiling. One already had.
 
