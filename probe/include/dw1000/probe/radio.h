@@ -172,7 +172,7 @@ size_t dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
 /**
  * @brief Emit the SETUP line for a role about to run, directly.
  *
- * dw1000_probe_port_emit() is safe here: the role has not started, so
+ * dw1000_emit() is safe here: the role has not started, so
  * no exchange is in flight. Called by every role as its first act.
  */
 void dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,

@@ -76,8 +76,8 @@ portvar() {
     cmvar "DW1000_OSAL_${up}_$2"
 }
 
-# set(DW1000_PROBE_EMULATION_SOURCES ...) for probe port emulation. Shallower
-# than portvar(): a probe port implements probe/include/dw1000/probe/port.h
+# set(DW1000_PROBE_EMULATION_SOURCES ...) for probe OSAL emulation. Shallower
+# than portvar(): a probe OSAL implements probe/include/dw1000/probe/osal.h
 # alone, so there is no per-port include directory to ask for.
 probeportvar() {
     up=`echo "$1" | tr 'a-z' 'A-Z'`
@@ -112,7 +112,7 @@ ports)    cmvar DW1000_OSAL_PORTS ;;
 inc)      portvar "$1" INCLUDE_DIR ;;
 src)      portvar "$1" SOURCES ;;
 
-# The probe: record and role, free of <dw1000/dw1000.h>, and its ports.
+# The probe: record and role, free of <dw1000/dw1000.h>, and its OSAL ports.
 # tests/tests-probe.sh asks here rather than naming probe/src or
 # probe/port/* itself, the same discipline tests-emulation.sh keeps for
 # the driver.

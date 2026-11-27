@@ -335,7 +335,7 @@ struct dw1000_probe_origin {
  * being single, and it must be provable with no chip.
  *
  * Writes at most @p len bytes including the NUL, and never a newline:
- * that is dw1000_probe_port_emit()'s.
+ * that is dw1000_emit()'s.
  *
  * @return the length the line would have had, excluding the NUL, the way
  *         snprintf() reports it: a value >= @p len means it was truncated.

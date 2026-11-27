@@ -5,11 +5,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __DW1000_PROBE_PORT_H__
-#define __DW1000_PROBE_PORT_H__
+#ifndef __DW1000_PROBE_OSAL_H__
+#define __DW1000_PROBE_OSAL_H__
 
 /**
- * @file    port.h
+ * @file    osal.h
  * @brief   What a host must supply for the probe to run.
  *
  * The driver's own OSAL (<dw1000/osal.h>) offers delays, the io lines,
@@ -21,10 +21,16 @@
  * grew their own condition variable and clock loop), which is the
  * duplication this header exists to stop.
  *
- * Nothing here knows anything about a measurement. A port is chosen at
- * build time, the way an OSAL port is, and carries no policy: no
+ * Nothing here knows anything about a measurement. The probe's OSAL is
+ * chosen at build time, the way the driver's is, and carries no policy: no
  * timeouts, no counts, no thresholds. Those are parameters, and their
  * values come from the application.
+ *
+ * Its calls share the driver's namespace, dw1000_*, on purpose: they
+ * extend the same OS abstraction. A call that would take a name the
+ * driver's OSAL already has is one the driver needs too, and belongs in
+ * the driver's OSAL (port/<os>/dw/osal) rather than here under another
+ * name.
  *
  * @addtogroup PROBE
  * @{
@@ -42,17 +48,17 @@
  * @brief Monotonic host time, in microseconds.
  *
  * Monotonic is the requirement, not the epoch: only differences are ever
- * taken. A port that can only offer milliseconds multiplies by 1000 and
+ * taken. An OSAL that can only offer milliseconds multiplies by 1000 and
  * says so in its own header: the settle windows are tens of seconds, so
  * the resolution that matters is the frame deadline, which is
  * sub-millisecond.
  */
-typedef uint64_t dw1000_probe_time_t;
+typedef uint64_t dw1000_time_t;
 
 /**
  * @brief Now, monotonic, in microseconds.
  */
-dw1000_probe_time_t dw1000_probe_port_now(void);
+dw1000_time_t dw1000_now(void);
 
 /**
  * @brief Sleep for at least @p us microseconds.
@@ -61,7 +67,7 @@ dw1000_probe_time_t dw1000_probe_port_now(void);
  * and busy-waits for register timing. This one may yield, and is used for
  * the gap between exchanges.
  */
-void dw1000_probe_port_sleep(uint32_t us);
+void dw1000_sleep(uint32_t us);
 
 /*===========================================================================*/
 /* Waiting for the radio                                                     */
@@ -72,10 +78,10 @@ void dw1000_probe_port_sleep(uint32_t us);
  *
  * Binary-semaphore semantics, so that a wake-up cannot be lost:
  *
- *  - a dw1000_probe_port_wake() arriving BEFORE the wait is remembered, and the
+ *  - a dw1000_wake() arriving BEFORE the wait is remembered, and the
  *    next wait returns true at once. This is not a detail: the event
  *    routinely lands between the transmit call returning and the wait
- *    being entered, and a port implementing this as a bare condition
+ *    being entered, and an OSAL implementing this as a bare condition
  *    variable signal would drop exactly those;
  *  - a wait returning true consumes exactly one pending wake-up;
  *  - wake-ups arriving before a wait collapse into one. This is not
@@ -87,33 +93,33 @@ void dw1000_probe_port_sleep(uint32_t us);
  *    would only promise a correspondence the probe cannot use.
  *
  * A @p timeout_us of 0 polls. The probe loops against its own deadline
- * using dw1000_probe_port_now(), so a stale wake-up (a frame that turns
- * out to fail the peer filter) costs one iteration, and a port tracks
+ * using dw1000_now(), so a stale wake-up (a frame that turns
+ * out to fail the peer filter) costs one iteration, and an OSAL tracks
  * nothing.
  *
- * Neither this nor dw1000_probe_port_wake() touches the chip.
+ * Neither this nor dw1000_wake() touches the chip.
  * dw1000_process_events() is called by the PROBE, on the thread that
- * called this, after it returns true; never by the port, and never
- * from the context that calls dw1000_probe_port_wake().
+ * called this, after it returns true; never by the OSAL, and never
+ * from the context that calls dw1000_wake().
  *
- * The permanent reason is the RTOS ports: there the wake context is an
+ * The permanent reason is the RTOSALs: there the wake context is an
  * interrupt handler, and a blocking SPI transaction is not something an
- * interrupt handler may start. That holds for every such port and will
- * not change. A host port has its own reasons, which are not the same
- * reasons and do not move together: under the emulation port the wake
+ * interrupt handler may start. That holds for every such OSAL and will
+ * not change. A host OSAL has its own reasons, which are not the same
+ * reasons and do not move together: under the emulation OSAL the wake
  * context is the socket reader thread, and a driver call from it issues
  * a request and then blocks waiting for a reply that only that same
  * thread could have delivered: a hang, not an error.
  *
- * That port is itself the argument for stating the rule once rather than
+ * That OSAL is itself the argument for stating the rule once rather than
  * per platform. It had TWO independent reasons for this prohibition, a
  * lock and the reader thread; one was removed and the other was not, and
  * for a while it was believed both had gone. A contract resting on any
- * particular port's internals would have been quietly wrong in between.
- * This one does not vary per port, and the probe is written once against
+ * particular OSAL's internals would have been quietly wrong in between.
+ * This one does not vary per OSAL, and the probe is written once against
  * it.
  *
- * A wake-up may arrive from MORE THAN ONE context: a host port can have
+ * A wake-up may arrive from MORE THAN ONE context: a host OSAL can have
  * several sources (a reader thread and a deadline thread, say) and a
  * bare-metal one several interrupt sources. The latch must tolerate
  * concurrent wakes from different threads, which is why it is a latch
@@ -123,7 +129,7 @@ void dw1000_probe_port_sleep(uint32_t us);
  * @return    true if a wake-up was pending or arrived in time;
  *            false on timeout
  */
-bool dw1000_probe_port_wait(uint32_t timeout_us);
+bool dw1000_wait(uint32_t timeout_us);
 
 /**
  * @brief Note that a radio event is pending.
@@ -131,14 +137,14 @@ bool dw1000_probe_port_wait(uint32_t timeout_us);
  * The APPLICATION attaches the DW1000 interrupt line and calls this from
  * its handler. Attaching needs the pin, and a pin is a wiring fact that
  * belongs to the application (a devicetree node on one platform, a
- * GPIO number on another), so the port supplies the primitive and the
- * application wires it. A port that looked the pin up itself would be a
- * port that knows a board.
+ * GPIO number on another), so the OSAL supplies the primitive and the
+ * application wires it. An OSAL that looked the pin up itself would
+ * be one that knows a board.
  *
- * Must be callable from interrupt context on every port; a port where it
+ * Must be callable from interrupt context on every OSAL; one where it
  * is not defers, and says so in its own header.
  */
-void dw1000_probe_port_wake(void);
+void dw1000_wake(void);
 
 /*===========================================================================*/
 /* The bus                                                                   */
@@ -161,8 +167,56 @@ void dw1000_probe_port_wake(void);
  * A single-threaded host may implement both as no-ops, and should say so
  * in its own header rather than leaving a reader to wonder.
  */
-void dw1000_probe_port_bus_lock(void);
-void dw1000_probe_port_bus_unlock(void);
+void dw1000_bus_lock(void);
+void dw1000_bus_unlock(void);
+
+/*===========================================================================*/
+/* Threads and processors                                                    */
+/*===========================================================================*/
+
+/**
+ * @brief A thread, as the OSAL keeps it; opaque to the probe.
+ */
+typedef struct dw1000_thread dw1000_thread_t;
+
+/**
+ * @brief Run @p fn(@p arg) on a thread @p above priority levels above the
+ *        caller's.
+ *
+ * The thread takes the processors the caller may run on, so that a
+ * caller pinned (dw1000_pin()) has it beside it. An OSAL
+ * with no notion of priority runs it at the caller's and says so.
+ *
+ * @return the thread, or NULL when none can be had: the OSAL's
+ *         threads all taken, or no priority that far above the caller's.
+ *         @p fn is not called then.
+ */
+dw1000_thread_t *
+dw1000_thread_start(void (*fn)(void *arg), void *arg,
+			     unsigned above);
+
+/**
+ * @brief Wait for the thread's function to return, and free the thread.
+ *
+ * Making it return is the caller's business.
+ */
+void dw1000_thread_join(dw1000_thread_t *t);
+
+/**
+ * @brief Keep the caller on the processor it is running on.
+ *
+ * Until dw1000_unpin(). An OSAL with one processor has
+ * nothing to do.
+ *
+ * @return false when the caller cannot be pinned; nothing changed then.
+ */
+bool dw1000_pin(void);
+
+/**
+ * @brief Give the caller back the processors it had before
+ *        dw1000_pin().
+ */
+void dw1000_unpin(void);
 
 /*===========================================================================*/
 /* Output                                                                    */
@@ -171,17 +225,17 @@ void dw1000_probe_port_bus_unlock(void);
 /**
  * @brief Emit one finished line.
  *
- * The probe formats; the port transports. @p line is NUL-terminated and
+ * The probe formats; the OSAL transports. @p line is NUL-terminated and
  * carries no newline of its own; appending whatever the host's notion
  * of one is belongs here, since that is the part that differs between a
  * UART and a pipe.
  *
  * Called only between runs, never between the frames of an exchange: a
  * write that blocked there would land in the measurement. The probe
- * enforces that by buffering, and a port must not add buffering of its
+ * enforces that by buffering, and an OSAL must not add buffering of its
  * own that outlives the call.
  */
-void dw1000_probe_port_emit(const char *line);
+void dw1000_emit(const char *line);
 
 /** @} */
 

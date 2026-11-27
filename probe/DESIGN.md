@@ -119,7 +119,7 @@ characterises, with one thin shell per platform outside it.
 ```text
   decawave-drivers/
       probe/                     the core. Chip-generic mechanism.
-      probe/port/<os>/           host glue: clock, wait, line sink
+      probe/port/<os>/osal/      host glue: clock, wait, line sink
       probe/app/unix/            the Linux shell: pin wiring, argv
       hw/drivers/dw1000/         the driver (shared, deliberately)
       port/<os>/                 the driver's own OSAL ports
@@ -204,12 +204,12 @@ reasons:
 
 So the line is three-way:
 
-> **Mechanism in `probe/`; host glue in `probe/port/<os>/` beside the
+> **Mechanism in `probe/`; host glue in `probe/port/<port>/osal/` beside the
 > driver's ports; values in the shell.** Every state machine, formula,
 > format, buffer and rule is chip-generic. Every value it needs is a
 > parameter whose type, unit, default and validation live in `probe/`
 > and whose value comes from the shell. What the host must supply to run
-> it (a clock, a wait, a line sink) is a port and knows nothing
+> it (a clock, a wait, a line sink) is the probe OSAL's and knows nothing
 > about the bench. The shell is what is left: choosing values, wiring
 > pins, and naming things for the people who run the bench.
 
@@ -225,7 +225,7 @@ windowed means, consecutive-window test and give-up; the set of roles
 and the identifiers they print; the parameter struct's fields, units,
 defaults and validation; and the driver version on the `STATS` line.
 
-**`probe/port/<os>/` holds the host glue**, and knows nothing about any
+**`probe/port/<port>/osal/` holds the host glue**, and knows nothing about any
 bench: wait for an interrupt or a timeout, a monotonic clock, a sleep,
 and the line sink that a record is written to.
 
@@ -300,7 +300,25 @@ Each item is something the bench needed and could not get from a board.
 5. **Idle temperature sampling**, radio stopped, for baselines and for
    the settle-until-stable phase.
 
-6. **The same core on Zephyr and on Linux.** Not a reimplementation:
+6. **The host's share of a delayed send, under a chosen load.**
+   `tx --lead` sends every frame as a delayed send carrying its
+   timestamp, the kind of send a stack's ranging frames are, and reports
+   the driver's latency histogram and too-late counts for the run. The
+   lead a stack can afford is then measured on the host alone, without
+   the stack whose timing is in question, under one of three loads that
+   add up: a baseline with nothing else running, +io (the receiver on,
+   a peer's `tx` flooding it) and +cpu (a thread above the sender,
+   busy a set share of every period). The stress is written once in
+   `solo.c` over the probe OSAL's threads and pinning
+   (`dw1000_thread_start()`, `dw1000_pin()`), so a
+   Pi and a board run the same load. Contention for the bus alone is not offered: the timed
+   part of a send runs under the probe's bus lock, so another bus user
+   delays when a send starts and never what it measures; preemption
+   (an interrupt, a higher priority) is what gets inside it. Only this
+   role makes a delayed send, so only the Pi application is built with
+   `DW1000_WITH_PROFILING`, and no other run pays for it.
+
+7. **The same core on Zephyr and on Linux.** Not a reimplementation:
    the same `probe/` sources, over `OSAL=zephyr` and `OSAL=unix`. This
    is what makes a board-to-host pair measurable at all. It holds for
    every role and every read-back: all of them are in `probe/src`, and
@@ -702,7 +720,7 @@ error rather than a permanent hang, but a node that spends those seconds
 has already lost whatever timing it had.
 `dw1000_process_events()` takes that path in double-buffered mode, so
 this is the ordinary case and not a corner of it. The probe is immune by
-construction (`<dw1000/probe/port.h>` forbids touching the chip from
+construction (`<dw1000/probe/osal.h>` forbids touching the chip from
 the wake context), and the rule must survive anyone who thinks it is
 merely tidy. The port has had two independent reasons for the
 prohibition; one was fixed and the other was not, and for a while both
@@ -715,7 +733,7 @@ and the main loop can lose an edge: the derived interrupt state ends up
 describing neither read, and a rising edge disappears. The symptom is a
 transmission whose completion the host is simply never told about,
 although the register says it happened. The probe's protection is the
-same port rule, the status register having one reader, but it is
+same probe OSAL rule, the status register having one reader, but it is
 protection by discipline, and on hardware a lost edge costs a
 measurement.
 

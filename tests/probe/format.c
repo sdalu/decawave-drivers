@@ -48,7 +48,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <dw1000/probe/port.h>
+#include <dw1000/probe/osal.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/settle.h>
@@ -515,16 +515,16 @@ case_stats_ready_temp(void)
 static const char *
 case_port_time(void)
 {
-    dw1000_probe_time_t a, b;
+    dw1000_time_t a, b;
 
-    a = dw1000_probe_port_now();
-    dw1000_probe_port_sleep(2000); /* 2 ms */
-    b = dw1000_probe_port_now();
+    a = dw1000_now();
+    dw1000_sleep(2000); /* 2 ms */
+    b = dw1000_now();
 
     if (b < a)
-	return "dw1000_probe_port_now() went backwards";
+	return "dw1000_now() went backwards";
     if (b - a == 0)
-	return "dw1000_probe_port_now() did not move across dw1000_probe_port_sleep()";
+	return "dw1000_now() did not move across dw1000_sleep()";
     return NULL;
 }
 

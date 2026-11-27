@@ -13,7 +13,7 @@
  *
  * Every one is a monotonic count, never reset: a role takes a snapshot
  * when it starts and a difference when it ends. Read under the bus lock
- * (dw1000_probe_port_bus_lock()), as the writers run under it.
+ * (dw1000_bus_lock()), as the writers run under it.
  */
 
 #ifndef __DW1000_PROBE_CAPTURE_H__

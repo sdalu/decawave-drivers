@@ -36,10 +36,10 @@
 #                            settle rule: no chip, no port, deliberately
 #                            no <dw1000/dw1000.h>) and _EXCHANGE (the
 #                            roles, which drive the chip)
-#   DW1000_PROBE_PORTS              the probe ports this tree ships
-#   DW1000_PROBE_<PORT>_SOURCES     for PORT in EMULATION; a probe port needs no
+#   DW1000_PROBE_PORTS              the probe's OSALs this tree ships
+#   DW1000_PROBE_<PORT>_SOURCES     for PORT in EMULATION; a probe OSAL needs no
 #                            include directory of its own, since it only
-#                            implements probe/include/dw1000/probe/port.h
+#                            implements probe/include/dw1000/probe/osal.h
 #
 # Pick exactly one OSAL: it is the port contract the core compiles
 # against, and its include directory must come before nothing else that
@@ -223,10 +223,10 @@ set(DW1000_PROBE_SOURCES
 set(DW1000_PROBE_PORTS emulation unix zephyr)
 
 set(DW1000_PROBE_EMULATION_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/probe/port/emulation/src/port.c)
+    ${CMAKE_CURRENT_LIST_DIR}/probe/port/emulation/osal/src/osal.c)
 
 set(DW1000_PROBE_UNIX_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/probe/port/unix/src/port.c)
+    ${CMAKE_CURRENT_LIST_DIR}/probe/port/unix/osal/src/osal.c)
 
 set(DW1000_PROBE_ZEPHYR_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/probe/port/zephyr/src/port.c)
+    ${CMAKE_CURRENT_LIST_DIR}/probe/port/zephyr/osal/src/osal.c)

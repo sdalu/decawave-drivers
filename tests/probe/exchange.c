@@ -84,10 +84,11 @@
 #include <unistd.h>
 
 #include "dw1000/dw1000.h"
+#include "dw1000/dw1000_send.h"
 #include "dw1000/emulation.h"
 #include "dw1000/osal.h"
 #include "dw1000/probe/exchange.h"
-#include "dw1000/probe/port.h"
+#include "dw1000/probe/osal.h"
 #include "dw1000/probe/record.h"
 #include "dw1000/probe/role.h"
 #include "dw1000/probe/radio.h"
@@ -378,7 +379,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    if (type == 'P') {
 		uint8_t f[12];
 
-		dw1000_probe_port_sleep(1000);
+		dw1000_sleep(1000);
 		stub_deliver(s, peer, peerlen, f, peer_header(f, 'R', seq));
 		if (s->peer_ss && s->peer == PEER_ANSWERS) {
 		    /* The initiator re-arms its receiver for REPORT: the
@@ -389,7 +390,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 		    pthread_mutex_unlock(&s->lock);
 		}
 	    } else if (type == 'F' && s->peer == PEER_ANSWERS) {
-		dw1000_probe_port_sleep(2000);
+		dw1000_sleep(2000);
 		peer_report(s, peer, peerlen, seq, true);
 	    }
 	}
@@ -411,7 +412,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	s->report_pending = false;
 	pthread_mutex_unlock(&s->lock);
 	if (report) {
-	    dw1000_probe_port_sleep(2000);
+	    dw1000_sleep(2000);
 	    peer_report(s, peer, peerlen, report_seq, false);
 	    break;
 	}
@@ -430,7 +431,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	/* Paced, for the reason STUB_DELIVER_GAP_US gives. This runs on
 	 * the reader thread, which is allowed to sleep: what it may not
 	 * do is call the driver. */
-	dw1000_probe_port_sleep(STUB_DELIVER_GAP_US);
+	dw1000_sleep(STUB_DELIVER_GAP_US);
 
 	memset(&out, 0, sizeof(out));
 	out.drvid        = 0;
@@ -563,7 +564,7 @@ cb_tx_done(dw1000_t *d, uint32_t status)
 
 /* The roles block on the calling thread, so events are pumped from
  * another one. The bus lock is held across dw1000_process_events()
- * because <dw1000/probe/port.h> requires the callbacks to run under it:
+ * because <dw1000/probe/osal.h> requires the callbacks to run under it:
  * that is what lets the capture and its counter be plain variables. */
 static void *
 event_thread(void *args)
@@ -595,9 +596,9 @@ event_thread(void *args)
 	pthread_mutex_unlock(&evt.lock);
 
 	if (fire) {
-	    dw1000_probe_port_bus_lock();
+	    dw1000_bus_lock();
 	    dw1000_process_events(&dw);
-	    dw1000_probe_port_bus_unlock();
+	    dw1000_bus_unlock();
 	}
     }
 }
@@ -1017,6 +1018,153 @@ step_tx(struct stub *s)
     return NULL;
 }
 
+/* The delayed tx role: every frame a delayed send carrying its
+ * timestamp, on the schedule, the driver's too-late counters zeroed when
+ * it starts and holding its own sends at its end. With room, nothing is
+ * late. With a lead a microsecond past the airtime, every first attempt
+ * is late, far less than any host takes to reach TXSTRT; the retry, half
+ * as long again, may get the frame out, and what it does not is the
+ * role's late count.
+ */
+static const char *
+step_tx_delayed(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    dw1000_tx_late_counters_t     c;
+    const uint32_t tight =
+	(uint32_t)DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(&dw)) + 1;
+    const struct dw1000_probe_tx_delayed_params roomy   = { .lead_us = 2000 };
+    const struct dw1000_probe_tx_delayed_params tight_p = { .lead_us = tight };
+
+    (void)s;
+    nlines = 0;
+    r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &roomy,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    if (r.attempted != 5 || r.started != 5 || r.late != 0 ||
+	r.completed != 5)
+	return REASON("2 ms lead: attempted=%u started=%u late=%u"
+		      " completed=%u, wanted 5 5 0 5",
+		      (unsigned)r.attempted, (unsigned)r.started,
+		      (unsigned)r.late, (unsigned)r.completed);
+    dw1000_tx_get_late_counters(&dw, &c);
+    if (c.sends != 5 || c.late_first != 0 || c.late_retry != 0)
+	return REASON("2 ms lead: the driver counted sends %" PRIu32
+		      " late first %" PRIu32 " late retry %" PRIu32
+		      ", wanted 5 0 0", c.sends, c.late_first, c.late_retry);
+    if (nlines < 2 || nlines > LINES_MAX ||
+	temp_elapsed_ds(lines[0]) != 0 ||
+	temp_elapsed_ds(lines[nlines - 1]) < 0)
+	return REASON("%u lines, wanted an opening and a closing TEMP",
+		      nlines);
+
+    nlines = 0;
+    r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &tight_p,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    dw1000_tx_get_late_counters(&dw, &c);
+    if (c.sends != 5 || c.late_first != 5)
+	return REASON("%" PRIu32 " us lead: the driver counted sends %"
+		      PRIu32 " late first %" PRIu32 ", wanted 5 5 (the"
+		      " counters zeroed at the start)", tight, c.sends,
+		      c.late_first);
+    if (r.attempted != 5 || r.late != c.late_retry ||
+	r.started + r.late != 5 || r.completed != r.started)
+	return REASON("%" PRIu32 " us lead: attempted=%u started=%u late=%u"
+		      " completed=%u, late retries %" PRIu32, tight,
+		      (unsigned)r.attempted, (unsigned)r.started,
+		      (unsigned)r.late, (unsigned)r.completed, c.late_retry);
+    return NULL;
+}
+
+/* Returns at once: what is checked is that the thread can be had. */
+static void
+thread_nothing(void *arg)
+{
+    (void)arg;
+}
+
+/* The delayed tx role under its two loads. Without io, frames waiting
+ * for the node are not heard. io: they are heard between the sends,
+ * which still all go out; not every one, a frame arriving while the
+ * node's own is on the air being lost, as on a half-duplex radio. cpu: a
+ * stress the port can start runs beside the sends and is gone after; one
+ * it cannot (busy not below the period) fails the run before anything
+ * is sent.
+ */
+static const char *
+step_tx_delayed_load(struct stub *s)
+{
+    const struct dw1000_probe_tx_delayed_params base = { .lead_us = 2000 };
+    const struct dw1000_probe_tx_delayed_params io  = { .lead_us = 2000,
+							.io = true };
+    const struct dw1000_probe_tx_delayed_params cpu = { .lead_us = 2000,
+							.cpu_busy_us = 200,
+							.cpu_period_us = 1000 };
+    const struct dw1000_probe_tx_delayed_params bad = { .lead_us = 2000,
+							.cpu_busy_us = 1000,
+							.cpu_period_us = 1000 };
+    struct dw1000_probe_tx_result r;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+    enqueue(s, "xyz", 'P', 0, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "xyz", 'P', 1, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "xyz", 'P', 2, OWN_ADDR, PEER_ADDR, 12);
+
+    nlines = 0;
+    r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &base,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    pthread_mutex_lock(&s->lock);
+    unsigned taken = s->sent;
+    pthread_mutex_unlock(&s->lock);
+    if (r.failed || r.started != 3 || r.received != 0 || taken != 0)
+	return REASON("baseline: failed=%d started=%u received=%u, %u frame(s)"
+		      " taken, wanted 0 3 0 0", (int)r.failed,
+		      (unsigned)r.started, (unsigned)r.received, taken);
+
+    nlines = 0;
+    /* Gaps longer than STUB_DELIVER_GAP_US, which the stub's reader
+     * sleeps before each delivery, delaying the completion it would
+     * otherwise report at once: the next send would then find the
+     * last one still on the air, which on a chip it is not. */
+    r = dw1000_probe_tx_delayed_run(&dw, 5, 3 * STUB_DELIVER_GAP_US, &io,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    if (r.failed || r.started != 5 || r.late != 0 || r.completed != 5 ||
+	r.received < 1 || r.received > 3)
+	return REASON("io: failed=%d started=%u late=%u completed=%u"
+		      " received=%u, wanted 0 5 0 5 1..3", (int)r.failed,
+		      (unsigned)r.started, (unsigned)r.late,
+		      (unsigned)r.completed, (unsigned)r.received);
+
+    nlines = 0;
+    r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &cpu,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    if (r.failed || r.started != 5 || r.completed != 5 || r.received != 0)
+	return REASON("cpu: failed=%d started=%u completed=%u received=%u,"
+		      " wanted 0 5 5 0", (int)r.failed, (unsigned)r.started,
+		      (unsigned)r.completed, (unsigned)r.received);
+    /* Joined with the run: the OSAL's thread is free again. */
+    dw1000_thread_t *t =
+	dw1000_thread_start(thread_nothing, NULL, 1);
+    if (t == NULL)
+	return "cpu: the run left its stress running";
+    dw1000_thread_join(t);
+
+    nlines = 0;
+    r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &bad,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    if (!r.failed || r.attempted != 0)
+	return REASON("an impossible stress: failed=%d attempted=%u, wanted"
+		      " 1 0", (int)r.failed, (unsigned)r.attempted);
+    return NULL;
+}
+
 static const char *
 step_rx(struct stub *s)
 {
@@ -1238,9 +1386,9 @@ step_radio_line(struct stub *s)
     if (!dw1000_probe_radio_resolve(&r, DW1000_TX_POWER_AUTO, &out, &why))
 	return REASON("refused: %s", why);
 
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     int rc = dw1000_configure(&dw, &out);
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
     if (rc != 0)
 	return "dw1000_configure() refused what resolve accepted";
 
@@ -1257,9 +1405,9 @@ step_radio_line(struct stub *s)
 		      dw.rxpacc_adj, adj_boot);
 
     /* Back as main() had it, for the steps after this one. */
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     rc = dw1000_configure(&dw, &boot);
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
     return rc == 0 ? NULL : "could not restore the boot radio";
 }
 
@@ -1413,6 +1561,8 @@ main(void)
     step("initiator: REPORT lost",    step_init_no_report(&stub));
     step("initiator: nobody answers", step_init_nobody(&stub));
     step("tx sends and is told",      step_tx(&stub));
+    step("tx delayed, and late",      step_tx_delayed(&stub));
+    step("tx delayed under load",     step_tx_delayed_load(&stub));
     step("rx counts, and rejections", step_rx(&stub));
     step("rx ends when settled",      step_rx_settle(&stub));
     step("temperature samples",       step_temperature(&stub));

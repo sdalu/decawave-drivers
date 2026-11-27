@@ -16,7 +16,7 @@
 # `make sources` does not know about the probe. It is decawave-drivers'
 # own addition, sitting beside the driver rather than folded into it (see
 # dw1000.cmake's own note on why), so its three pieces (the probe API,
-# probe/src, and this port) are asked for directly from scripts/
+# probe/src, and this OSAL) are asked for directly from scripts/
 # manifest.sh, the same way tests/tests-probe.sh already does.
 #
 # Environment, each overridable:
@@ -79,7 +79,7 @@ BITTERS_TAKEN="$BITTERS_SOURCES_CORE $BITTERS_SOURCES_DELAY \
                $BITTERS_SOURCES_GPIO $BITTERS_SOURCES_SPI"
 
 # The probe: its own API, probe/src (role, record, exchange.c, the
-# state machine this application drives), and this port. Asked for
+# state machine this application drives), and this OSAL. Asked for
 # directly, the way tests/tests-probe.sh does, because `make sources`
 # above is the driver's own interface and does not carry these.
 m="sh $DW1000/scripts/manifest.sh"
@@ -116,6 +116,9 @@ mkdir -p -- "$(dirname -- "$out")" || die "cannot create $(dirname -- "$out")"
     set -- "$@" -DDW1000_WITH_PROPRIETARY_SFD=1
     set -- "$@" -DDW1000_WITH_PROPRIETARY_LONG_FRAME=0
     set -- "$@" -DDW1000_WITH_SFD_TIMEOUT=0
+    # An instrument, so the delayed tx role reports the host latency
+    # (tx --lead); no other role makes a delayed send, so none pays for it.
+    set -- "$@" -DDW1000_WITH_PROFILING=1
 
     set -- "$@" -DBITTERS_WITH_GPIO -DBITTERS_WITH_SPI
     set -- "$@" -DBITTERS_WITH_GPIO_IRQ -DBITTERS_WITH_THREADS

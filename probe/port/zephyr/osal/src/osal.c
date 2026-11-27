@@ -6,16 +6,16 @@
  */
 
 /**
- * @file    port.c
+ * @file    osal.c
  * @brief   The probe's host glue for Zephyr.
  *
  * Time from the kernel's tick source, the latch from a k_sem, and a line
  * on the console. Nothing here knows a board: the interrupt line is the
- * application's to attach, and it calls dw1000_probe_port_wake() from its
+ * application's to attach, and it calls dw1000_wake() from its
  * handler.
  *
  * The latch is a k_sem with a limit of 1, which IS the semantics
- * <dw1000/probe/port.h> asks for and not an approximation of it: a give
+ * <dw1000/probe/osal.h> asks for and not an approximation of it: a give
  * before any take is remembered, a take consumes exactly one, and gives
  * beyond the limit are dropped rather than counted, so wakes collapse.
  * k_sem_give() is safe from an interrupt handler, which is the context
@@ -31,25 +31,25 @@
 #include <zephyr/sys/printk.h>
 #endif
 
-#include <dw1000/probe/port.h>
+#include <dw1000/probe/osal.h>
 
 /*===========================================================================*/
 /* Time                                                                      */
 /*===========================================================================*/
 
-dw1000_probe_time_t
-dw1000_probe_port_now(void)
+dw1000_time_t
+dw1000_now(void)
 {
     /* Ticks rather than k_uptime_get(): that one is milliseconds, and a
      * frame deadline is sub-millisecond. k_ticks_to_us_floor64() is the
      * conversion the kernel offers whatever CONFIG_SYS_CLOCK_TICKS_PER_SEC
      * happens to be, so no arithmetic here has to know the tick rate.
      */
-    return (dw1000_probe_time_t)k_ticks_to_us_floor64(k_uptime_ticks());
+    return (dw1000_time_t)k_ticks_to_us_floor64(k_uptime_ticks());
 }
 
 void
-dw1000_probe_port_sleep(uint32_t us)
+dw1000_sleep(uint32_t us)
 {
     k_usleep((int32_t)us);
 }
@@ -63,7 +63,7 @@ dw1000_probe_port_sleep(uint32_t us)
 static K_SEM_DEFINE(wake_sem, 0, 1);
 
 bool
-dw1000_probe_port_wait(uint32_t timeout_us)
+dw1000_wait(uint32_t timeout_us)
 {
     /* K_USEC(0) is K_NO_WAIT, so a zero timeout polls, which is what
      * the contract promises, and a pending give is still consumed. */
@@ -71,9 +71,74 @@ dw1000_probe_port_wait(uint32_t timeout_us)
 }
 
 void
-dw1000_probe_port_wake(void)
+dw1000_wake(void)
 {
     k_sem_give(&wake_sem);
+}
+
+/*===========================================================================*/
+/* Threads and processors                                                    */
+/*===========================================================================*/
+
+/* Zephyr priorities count down: @p above levels over the caller is its
+ * priority less @p above, down to K_HIGHEST_THREAD_PRIO. A caller that
+ * is cooperative (a negative priority) is preempted by no thread,
+ * whatever its priority: it runs until it yields. One processor, so
+ * pinning has nothing to do. */
+#define OS_THREAD_STACK_SIZE 512
+
+struct dw1000_thread {
+    struct k_thread kthread;
+    void          (*fn)(void *);
+    void           *arg;
+    bool            used;
+};
+
+static K_THREAD_STACK_DEFINE(os_thread_stack, OS_THREAD_STACK_SIZE);
+static struct dw1000_thread os_thread;
+
+static void
+os_thread_entry(void *t, void *unused1, void *unused2)
+{
+    (void)unused1;
+    (void)unused2;
+    ((struct dw1000_thread *)t)->fn(
+	((struct dw1000_thread *)t)->arg);
+}
+
+dw1000_thread_t *
+dw1000_thread_start(void (*fn)(void *arg), void *arg,
+			     unsigned above)
+{
+    const int prio = k_thread_priority_get(k_current_get()) - (int)above;
+
+    if (os_thread.used || above == 0 || prio < K_HIGHEST_THREAD_PRIO)
+	return NULL;
+    os_thread.fn  = fn;
+    os_thread.arg = arg;
+    k_thread_create(&os_thread.kthread, os_thread_stack,
+		    K_THREAD_STACK_SIZEOF(os_thread_stack), os_thread_entry,
+		    &os_thread, NULL, NULL, prio, 0, K_NO_WAIT);
+    os_thread.used = true;
+    return &os_thread;
+}
+
+void
+dw1000_thread_join(dw1000_thread_t *t)
+{
+    k_thread_join(&t->kthread, K_FOREVER);
+    t->used = false;
+}
+
+bool
+dw1000_pin(void)
+{
+    return true;
+}
+
+void
+dw1000_unpin(void)
+{
 }
 
 /*===========================================================================*/
@@ -81,7 +146,7 @@ dw1000_probe_port_wake(void)
 /*===========================================================================*/
 
 void
-dw1000_probe_port_emit(const char *line)
+dw1000_emit(const char *line)
 {
     printk("%s\n", line);
 }
@@ -97,13 +162,13 @@ dw1000_probe_port_emit(const char *line)
 static K_MUTEX_DEFINE(bus_lock);
 
 void
-dw1000_probe_port_bus_lock(void)
+dw1000_bus_lock(void)
 {
     k_mutex_lock(&bus_lock, K_FOREVER);
 }
 
 void
-dw1000_probe_port_bus_unlock(void)
+dw1000_bus_unlock(void)
 {
     k_mutex_unlock(&bus_lock);
 }

@@ -13,18 +13,19 @@
  * @brief   What one node does on its own: the tx, rx and temperature
  *          roles, and what it reports about itself.
  *
- * The roles of probe/DESIGN.md's "What it does", items 4 and 5: transmit
- * only, receive only, and idle temperature sampling. They are what
+ * The roles of probe/DESIGN.md's "What it does", items 4 to 6: transmit
+ * only, receive only, idle temperature sampling, and transmit only with
+ * every frame a delayed send. The first two are what
  * separated transmit heating from receive heating, and the rx role is
  * also where the settle rule (<dw1000/probe/settle.h>) runs, since a die
  * settles with its receiver on and no peer at all.
  *
  * Chip mechanism like <dw1000/probe/exchange.h>, and under the same
- * contract: driven through <dw1000/dw1000.h> and <dw1000/probe/port.h>,
+ * contract: driven through <dw1000/dw1000.h> and <dw1000/probe/osal.h>,
  * the radio callbacks feeding the capture hooks declared there
  * (dw1000_probe_rx_capture(), dw1000_probe_tx_capture(),
  * dw1000_probe_rx_error_capture()), and every line handed to the
- * caller's @p emit_line during the run, never to dw1000_probe_port_emit()
+ * caller's @p emit_line during the run, never to dw1000_emit()
  * (see dw1000_probe_twr_resp_run() for why a run's lines are buffered).
  * The roles themselves print nothing; what they counted is returned, and
  * the application reports it.
@@ -63,6 +64,11 @@
 /** @brief Between two frames of the tx role. */
 #define DW1000_PROBE_TX_GAP_US          10000u
 
+/** @brief The longest lead of the delayed tx role: its retry, half as
+ *         long again, stays inside the 32-bit lead the driver takes
+ *         (2^32 ticks, 67 ms). */
+#define DW1000_PROBE_TX_LEAD_MAX_US     40000u
+
 /**
  * @brief The most lines a sampled run of @p seconds emits: the opening
  *        sample, one per interval, and the closing one.
@@ -82,6 +88,14 @@ size_t dw1000_probe_sampled_lines(uint32_t seconds, uint32_t interval_ms);
 struct dw1000_probe_tx_result {
     uint32_t attempted;     /**< frames asked for                          */
     uint32_t started;       /**< of those, transmits the driver accepted   */
+    uint32_t late;          /**< of the rest, delayed sends refused as too
+                                 late, their retry included; 0 when the
+                                 frames are immediate                      */
+    uint32_t received;      /**< frames heard between the sends: with
+                                 dw1000_probe_tx_delayed_params::io only    */
+    bool     failed;        /**< the stress asked for could not be started;
+                                 nothing was sent, and nothing else here
+                                 means anything                             */
     uint32_t completed;     /**< completions reported by the end of the run;
                                  short of @p started means a completion
                                  never came, not that a frame was lost     */
@@ -101,6 +115,55 @@ struct dw1000_probe_tx_result
 dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
                     uint32_t interval_ms, const char *node_name,
                     void (*emit_line)(const char *line));
+
+/**
+ * @brief How the delayed tx role sends, and the load it runs under.
+ *
+ * The load comes in two parts, added to the baseline (neither): @p io, a
+ * receiver kept on between the sends, so that whatever a peer sends
+ * (a flood from its own tx role) arrives as interrupts and read-outs
+ * while this node sends; and the preemption stress, busy @p cpu_busy_us
+ * of every @p cpu_period_us on a thread one level above the sender and
+ * on its processor (dw1000_thread_start(), dw1000_pin()),
+ * @p cpu_busy_us 0 meaning none.
+ */
+struct dw1000_probe_tx_delayed_params {
+    uint32_t lead_us;       /**< each frame this far after the read that
+                                 dates it                                  */
+    bool     io;            /**< listen between the sends                  */
+    uint32_t cpu_busy_us;   /**< the stress's busy time, 0 for none        */
+    uint32_t cpu_period_us; /**< and its period                            */
+};
+
+#if DW1000_WITH_EXTENDED_SEND
+/**
+ * @brief The tx role with every frame a delayed send carrying its
+ *        timestamp: the host's share of the lead, under a chosen load.
+ *
+ * The same role as dw1000_probe_tx_run(), on the same schedule, each
+ * frame sent through dw1000_tx_extended_send() @p p->lead_us after the
+ * read that dates it, its transmit timestamp embedded, and a frame the
+ * chip finds too late retried once at dw1000_tx_retry_lead() of the
+ * lead. The driver's too-late counters are zeroed when the role starts,
+ * so that what they hold at its end (and, with DW1000_WITH_PROFILING,
+ * the latency histogram they are zeroed with) is this run's. A @p gap_us
+ * not above the lead and the frame's airtime leaves the previous frame
+ * still waiting or on the air, and the next is refused, not started.
+ *
+ * With @p p->io the receiver is asked back on after each send, which the
+ * driver honours once the frame is out, and the next send idles it again
+ * before the part the latency measures; what it heard is counted.
+ *
+ * @pre @p p->lead_us is above the preamble airtime
+ *      (dw1000_tx_get_preamble_airtime()), which the driver would refuse
+ *      every send for, and at most DW1000_PROBE_TX_LEAD_MAX_US.
+ */
+struct dw1000_probe_tx_result
+dw1000_probe_tx_delayed_run(dw1000_t *dw, long count, uint32_t gap_us,
+                            const struct dw1000_probe_tx_delayed_params *p,
+                            uint32_t interval_ms, const char *node_name,
+                            void (*emit_line)(const char *line));
+#endif
 
 /*===========================================================================*/
 /* rx                                                                        */

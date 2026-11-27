@@ -21,7 +21,7 @@
 #include <dw1000/dw1000.h>
 #include <dw1000/dw1000_state.h>
 #include <dw1000/dw1000_validate.h>
-#include <dw1000/probe/port.h>
+#include <dw1000/probe/osal.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/radio.h>
@@ -244,10 +244,10 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
     unsigned power;
     int      n;
 
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     dw1000_get_radio_state(dw, &st);
     pac = dw->radio.rx_pac;
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
 
     power = dw1000_tx_power_to_05db(st.tx_power) * 5u;
 
@@ -286,5 +286,5 @@ dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,
     char line[DW1000_PROBE_RECORD_MAX];
 
     dw1000_probe_radio_format(line, sizeof(line), dw, &origin);
-    dw1000_probe_port_emit(line);
+    dw1000_emit(line);
 }

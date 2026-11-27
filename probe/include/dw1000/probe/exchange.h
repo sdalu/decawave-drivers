@@ -14,8 +14,8 @@
  *
  * Chip mechanism, not host or bench: the wire frame, the four-frame
  * state machine and the two roles live here, driven through
- * <dw1000/dw1000.h> and the host primitives in <dw1000/probe/port.h>.
- * Nothing here prints to an operator: dw1000_probe_port_emit() is called
+ * <dw1000/dw1000.h> and the host primitives in <dw1000/probe/osal.h>.
+ * Nothing here prints to an operator: dw1000_emit() is called
  * only for lines that are safe to emit (SETUP and READY, before anything
  * is in flight), everything else goes to the caller's @p emit_line, and
  * nothing here knows a shell, a console or an argv. An
@@ -80,9 +80,9 @@ struct dw1000_probe_twr_resp_result {
  * responder's three in REPORT, so the `TWR` line per attempt and the
  * closing `STATS` line are its. The responder answers, and emits the
  * `READY` line before listening and a `STATS` line of its own at the end.
- * Both lines go to @p emit_line, never to dw1000_probe_port_emit()
- * directly: dw1000_probe_port_emit() may be called only between runs (see
- * <dw1000/probe/port.h>), never between the frames of an exchange, where
+ * Both lines go to @p emit_line, never to dw1000_emit()
+ * directly: dw1000_emit() may be called only between runs (see
+ * <dw1000/probe/osal.h>), never between the frames of an exchange, where
  * a write that blocked would land in the measurement. Where that
  * buffering lives, and how big it is, is a host memory-budget decision
  * this library does not make, which is why @p emit_line is a callback
@@ -155,9 +155,9 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
  *
  * Called by the APPLICATION's rx_ok callback (the one registered as
  * dw1000_config_t.cb.rx_ok), before the receiver is re-armed, and while
- * the bus lock (dw1000_probe_port_bus_lock()) is already held:
+ * the bus lock (dw1000_bus_lock()) is already held:
  * dw1000_process_events() holds it across every callback it invokes, by
- * the contract in <dw1000/probe/port.h>. Reads the frame data, its
+ * the contract in <dw1000/probe/osal.h>. Reads the frame data, its
  * RMARKER time and its power estimate off the chip; a restart is free
  * to disturb all three (this driver runs without cfg->dblbuff, so
  * nothing latches them the way double buffered mode would), which is

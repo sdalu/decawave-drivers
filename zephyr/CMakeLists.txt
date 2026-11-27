@@ -49,8 +49,8 @@ endif()
 
 # The probe is a separate library from the driver and a separate option,
 # for the reason given in Kconfig: it does not depend on the driver. Its
-# include directory is the probe API; a probe port has none of its own,
-# since it only implements <dw1000/probe/port.h>.
+# include directory is the probe API; a probe OSAL has none of its own,
+# since it only implements <dw1000/probe/osal.h>.
 if (CONFIG_DW1000_PROBE)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../dw1000.cmake)

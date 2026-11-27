@@ -6,27 +6,14 @@
  */
 
 /*
- * probe/include/dw1000/probe/port.h under Linux/Unix: a monotonic clock,
- * a pthread-backed latched binary semaphore for dw1000_probe_port_wait()
- * / dw1000_probe_port_wake(), and a line on stdout.
+ * probe/include/dw1000/probe/osal.h under POSIX: a monotonic clock, a
+ * pthread-backed latched binary semaphore for dw1000_wait() /
+ * dw1000_wake(), and a line on stdout.
  *
- * Deliberately identical in shape to port/emulation/src/port.c, which is
- * already POSIX/pthread-based and already correct; this is that same
- * implementation for a real host rather than a simulated one. The two
- * are kept as separate translation units (rather than one shared file)
- * because they are separate PORTS in the manifest: an application
- * building for the emulation medium and one driving real hardware pick
- * one or the other at link time, the same way any two OSAL ports do,
- * even though nothing here differs from it today. A port that later
- * needs to depend on something Linux-specific (a HAT's GPIO edge count
- * for interrupt diagnostics, say) gets that without touching the
- * emulation port's build.
- *
- * "Interrupt context" here is the application's own SIGIO/GPIO-edge
- * handling of the DW1000's interrupt line calling
- * dw1000_probe_port_wake(); see probe/app/unix/main.c, which runs that
- * on an ordinary pthread rather than a real signal handler, so an
- * ordinary mutex is fine here.
+ * "Interrupt context" here is a thread calling dw1000_wake() while
+ * this process's radio port (or, for this stage, a test) is elsewhere,
+ * not a real ISR, so an ordinary mutex is fine; a bare-metal OSAL would
+ * need something that does not block.
  *
  * The condition variable is timed against CLOCK_MONOTONIC rather than
  * the default CLOCK_REALTIME, so that a step of the wall clock (NTP, a
@@ -38,27 +25,28 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <time.h>
 
-#include <dw1000/probe/port.h>
+#include <dw1000/probe/osal.h>
 
 /*===========================================================================*/
 /* Time                                                                      */
 /*===========================================================================*/
 
-dw1000_probe_time_t
-dw1000_probe_port_now(void)
+dw1000_time_t
+dw1000_now(void)
 {
     struct timespec ts;
 
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (dw1000_probe_time_t)ts.tv_sec * 1000000u +
-	   (dw1000_probe_time_t)(ts.tv_nsec / 1000);
+    return (dw1000_time_t)ts.tv_sec * 1000000u +
+	   (dw1000_time_t)(ts.tv_nsec / 1000);
 }
 
 void
-dw1000_probe_port_sleep(uint32_t us)
+dw1000_sleep(uint32_t us)
 {
     struct timespec req;
 
@@ -93,7 +81,7 @@ wait_init(void)
 }
 
 bool
-dw1000_probe_port_wait(uint32_t timeout_us)
+dw1000_wait(uint32_t timeout_us)
 {
     struct timespec deadline;
     bool woke;
@@ -114,7 +102,7 @@ dw1000_probe_port_wait(uint32_t timeout_us)
      * included: the loop condition is false and pthread_cond_timedwait()
      * is never entered. Otherwise it is entered with a deadline already
      * in the past, which returns ETIMEDOUT immediately: the "polls"
-     * dw1000_probe_port_wait() promises for a zero timeout.
+     * dw1000_wait() promises for a zero timeout.
      */
     while (!wait_pending) {
 	if (pthread_cond_timedwait(&wait_cond, &wait_lock, &deadline) != 0)
@@ -128,7 +116,7 @@ dw1000_probe_port_wait(uint32_t timeout_us)
 }
 
 void
-dw1000_probe_port_wake(void)
+dw1000_wake(void)
 {
     pthread_once(&wait_once, wait_init);
 
@@ -139,11 +127,70 @@ dw1000_probe_port_wake(void)
 }
 
 /*===========================================================================*/
+/* Threads and processors                                                    */
+/*===========================================================================*/
+
+/* Ordinary threads at the caller's priority, and no pinning: a simulated
+ * chip has no use for either, and what the tests ask is that a run with a
+ * thread beside it starts, runs and stops. */
+struct dw1000_thread {
+    pthread_t pthread;
+    void    (*fn)(void *);
+    void     *arg;
+    bool      used;
+};
+
+static struct dw1000_thread os_thread;
+
+static void *
+os_thread_entry(void *t)
+{
+    ((struct dw1000_thread *)t)->fn(
+	((struct dw1000_thread *)t)->arg);
+    return NULL;
+}
+
+dw1000_thread_t *
+dw1000_thread_start(void (*fn)(void *arg), void *arg,
+			     unsigned above)
+{
+    (void)above;
+
+    if (os_thread.used)
+	return NULL;
+    os_thread.fn  = fn;
+    os_thread.arg = arg;
+    if (pthread_create(&os_thread.pthread, NULL, os_thread_entry,
+		       &os_thread) != 0)
+	return NULL;
+    os_thread.used = true;
+    return &os_thread;
+}
+
+void
+dw1000_thread_join(dw1000_thread_t *t)
+{
+    pthread_join(t->pthread, NULL);
+    t->used = false;
+}
+
+bool
+dw1000_pin(void)
+{
+    return true;
+}
+
+void
+dw1000_unpin(void)
+{
+}
+
+/*===========================================================================*/
 /* Output                                                                    */
 /*===========================================================================*/
 
 void
-dw1000_probe_port_emit(const char *line)
+dw1000_emit(const char *line)
 {
     fputs(line, stdout);
     fputc('\n', stdout);
@@ -157,13 +204,13 @@ dw1000_probe_port_emit(const char *line)
 static pthread_mutex_t bus_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void
-dw1000_probe_port_bus_lock(void)
+dw1000_bus_lock(void)
 {
     pthread_mutex_lock(&bus_lock);
 }
 
 void
-dw1000_probe_port_bus_unlock(void)
+dw1000_bus_unlock(void)
 {
     pthread_mutex_unlock(&bus_lock);
 }

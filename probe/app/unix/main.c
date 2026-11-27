@@ -51,9 +51,10 @@
 #include <bitters/version.h>
 
 #include <dw1000/dw1000.h>
+#include <dw1000/dw1000_send.h>
 #include <dw1000/dw1000_state.h>
 #include <dw1000/dw1000_version.h>
-#include <dw1000/probe/port.h>
+#include <dw1000/probe/osal.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/exchange.h>
@@ -226,7 +227,7 @@ dw1000_cb_rx_error(dw1000_t *dw, uint32_t status)
  * this callback does exactly one thing, latch the wake-up, and
  * nothing else. It runs on one of bitters' own GPIO IRQ threads (see
  * bitters_gpio_irq_callback()'s own doc comment), not inside a real
- * signal handler, so calling into dw1000_probe_port_wake() (a pthread
+ * signal handler, so calling into dw1000_wake() (a pthread
  * mutex/cond under port/unix/src/port.c) is safe here the same way it
  * is safe from any ordinary thread.
  */
@@ -236,7 +237,7 @@ dw1000_irq_cb(bitters_gpio_pin_t *pin, void *args)
     (void)pin;
     (void)args;
 
-    dw1000_probe_port_wake();
+    dw1000_wake();
 }
 
 /* Not depended upon for correctness (every real wake-up is latched by
@@ -253,10 +254,10 @@ dw1000_event_thread(void *arg)
     pthread_setname_np(pthread_self(), "dw1000-event");
 
     while (!event_thread_stop) {
-        if (dw1000_probe_port_wait(PROBE_EVENT_WAIT_TIMEOUT_US)) {
-            dw1000_probe_port_bus_lock();
+        if (dw1000_wait(PROBE_EVENT_WAIT_TIMEOUT_US)) {
+            dw1000_bus_lock();
             dw1000_process_events(&dw0);
-            dw1000_probe_port_bus_unlock();
+            dw1000_bus_unlock();
         }
     }
     return NULL;
@@ -306,7 +307,7 @@ line_buf_dump(void)
     size_t i;
 
     for (i = 0; i < line_buf_used; i++)
-        dw1000_probe_port_emit(line_buf + i * DW1000_PROBE_RECORD_MAX);
+        dw1000_emit(line_buf + i * DW1000_PROBE_RECORD_MAX);
     if (line_buf_dropped > 0)
         WARN("%zu line(s) lost: out of memory", line_buf_dropped);
     line_buf_used    = 0;
@@ -346,7 +347,8 @@ usage(FILE *out, const char *prog)
         "              the initiator stops; twr_resp\n"
         "              answers whoever polls it, so its peer_addr is\n"
         "              unused, but required for symmetry\n"
-        "  tx <count>  transmit count frames, --gap apart\n"
+        "  tx <count>  transmit count frames, --gap apart; with --lead,\n"
+        "              each a delayed send carrying its timestamp\n"
         "  rx <seconds>\n"
         "              listen, counting received and rejected frames\n"
         "  rx          with --settle: listen until the die settles\n"
@@ -380,6 +382,14 @@ usage(FILE *out, const char *prog)
         "  --ss              twr_*: single-sided exchange, three frames\n"
         "  --warmup=N        twr_init: uncounted exchanges first (default 5)\n"
         "  --gap=MS          tx: between frames (default 10)\n"
+        "  --lead=US         tx: send each frame this far after the read\n"
+        "                    that dates it, its timestamp embedded, and\n"
+        "                    report the host latency and the late sends\n"
+        "                    (above the preamble airtime, at most 40000)\n"
+        "  --io              tx --lead: listen between the sends, so that a\n"
+        "                    peer's frames (its own tx) load this node\n"
+        "  --cpu=BUSY/PERIOD tx --lead: a thread above the sender, on its\n"
+        "                    processor, busy BUSY us of every PERIOD us\n"
         "  --settle          rx: until settled, rather than for <seconds>\n"
         "  --settle-window=S      rx: window length (default 30)\n"
         "  --settle-windows=N     rx: windows that must agree (default 4)\n"
@@ -498,6 +508,9 @@ main(int argc, char *argv[])
     bool     warmup_set  = false;
     uint32_t gap_us      = DW1000_PROBE_TX_GAP_US;
     bool     gap_set     = false;
+    /* lead_us 0: the frames go at once; io and the cpu stress are the
+     * load added to the baseline, and want a lead. */
+    struct dw1000_probe_tx_delayed_params delayed = { 0 };
     bool     settle      = false;
     struct dw1000_probe_settle_params settle_params =
         DW1000_PROBE_SETTLE_PARAMS_DEFAULT;
@@ -544,6 +557,25 @@ main(int argc, char *argv[])
                 DIE("invalid --gap value '%s'", a + 6);
             gap_us  = (uint32_t)v * 1000u;
             gap_set = true;
+        } else if (strncmp(a, "--lead=", 7) == 0) {
+            if (!parse_ulong(a + 7, 1, DW1000_PROBE_TX_LEAD_MAX_US, &v))
+                DIE("invalid --lead value '%s' (1..%u)", a + 7,
+                    DW1000_PROBE_TX_LEAD_MAX_US);
+            delayed.lead_us = (uint32_t)v;
+        } else if (strcmp(a, "--io") == 0) {
+            delayed.io = true;
+        } else if (strncmp(a, "--cpu=", 6) == 0) {
+            unsigned long busy, period;
+            char *end;
+
+            busy = strtoul(a + 6, &end, 10);
+            if (*end != '/' ||
+                !parse_ulong(end + 1, 2, 1000000, &period) ||
+                busy == 0 || busy >= period)
+                DIE("invalid --cpu value '%s' (BUSY/PERIOD, us, BUSY "
+                    "below PERIOD, PERIOD at most 1000000)", a + 6);
+            delayed.cpu_busy_us   = (uint32_t)busy;
+            delayed.cpu_period_us = (uint32_t)period;
         } else if (strcmp(a, "--settle") == 0) {
             settle = true;
         } else if (strncmp(a, "--settle-window=", 16) == 0) {
@@ -627,6 +659,9 @@ main(int argc, char *argv[])
         (warmup_set && !(action == ACTION_ROLE &&
                          role == DW1000_PROBE_ROLE_TWR_INIT)) ||
         (gap_set && !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
+        (delayed.lead_us &&
+         !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
+        ((delayed.io || delayed.cpu_busy_us) && !delayed.lead_us) ||
         (settle && !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_RX))) {
         fprintf(stderr, "%s: an option given does not apply to '%s'\n",
                 prog, verb);
@@ -755,6 +790,15 @@ main(int argc, char *argv[])
     if (dw1000_configure(&dw0, &probe_radio) < 0)
         DIE("DW1000 radio configuration rejected");
 
+    /* Only now is the airtime known, and a lead within it is one the
+     * driver refuses for every frame. */
+    if ((delayed.lead_us != 0) &&
+        (DW1000_USEC_TO_CLOCK((uint64_t)delayed.lead_us) <=
+         dw1000_tx_get_preamble_airtime(&dw0)))
+        DIE("--lead=%" PRIu32 " is not above the preamble airtime, %.0f us",
+            delayed.lead_us,
+            DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(&dw0)));
+
     /* Read back off the chip, not echoed from the config: the two are
      * the same only when the chip honoured what it was asked. Printed
      * once at start-up, never inside an exchange: it is SPI traffic.
@@ -802,23 +846,23 @@ main(int argc, char *argv[])
         if (count < 1) count = 100;
         for (int i = 0; i < (int)sizeof f; i++) f[i] = (uint8_t)i;
         for (int n = 0; n < count; n++) {
-            dw1000_probe_port_bus_lock();
+            dw1000_bus_lock();
             dw1000_txrx_off(&dw0);
             dw1000_tx_write_frame_data(&dw0, f, sizeof f, 0);
             dw1000_tx_fctrl(&dw0, sizeof f + 2, 0, DW1000_TX_IMMEDIATE);
             int rc = dw1000_tx_start(&dw0, DW1000_TX_IMMEDIATE);
-            dw1000_probe_port_bus_unlock();
+            dw1000_bus_unlock();
             if (rc == 0) started++;
-            dw1000_probe_port_sleep(5000);
-            dw1000_probe_port_bus_lock();
+            dw1000_sleep(5000);
+            dw1000_bus_lock();
             if (dw1000_tx_is_status_done(&dw0)) done++;
             dw1000_tx_clear_status_done(&dw0);
-            dw1000_probe_port_bus_unlock();
+            dw1000_bus_unlock();
             /* 200 ms pitch, so 100 frames span 20 s: a listener attached
              * through tribe-control starts ~5 s late, and a 2 s burst at
              * 20 ms was caught only at its tail (11-30 of 100). At this
              * pitch: 99 of 100. Change it and the count means nothing. */
-            dw1000_probe_port_sleep(195000);
+            dw1000_sleep(195000);
         }
         printf("TXTEST: %d/%d started, %d saw TXFRS\n", started, count, done);
         return 0;
@@ -856,13 +900,52 @@ main(int argc, char *argv[])
     }
 
     case DW1000_PROBE_ROLE_TX: {
-        struct dw1000_probe_tx_result result =
-            dw1000_probe_tx_run(&dw0, count, gap_us,
-                                DW1000_PROBE_SAMPLE_INTERVAL_MS,
-                                node_name, line_buf_append);
+        struct dw1000_probe_tx_result result = delayed.lead_us
+            ? dw1000_probe_tx_delayed_run(&dw0, count, gap_us, &delayed,
+                                          DW1000_PROBE_SAMPLE_INTERVAL_MS,
+                                          node_name, line_buf_append)
+            : dw1000_probe_tx_run(&dw0, count, gap_us,
+                                  DW1000_PROBE_SAMPLE_INTERVAL_MS,
+                                  node_name, line_buf_append);
         line_buf_dump();
-        INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed",
-             result.started, count, result.completed);
+        if (result.failed) {
+            WARN("tx: the --cpu stress could not be started (SCHED_FIFO "
+                 "wants root)");
+            rc = EXIT_ERROR;
+            break;
+        }
+        if (delayed.lead_us) {
+            char load[48];
+
+            if (delayed.cpu_busy_us)
+                snprintf(load, sizeof(load), "%scpu %" PRIu32 "/%" PRIu32
+                         " us", delayed.io ? "io, " : "",
+                         delayed.cpu_busy_us, delayed.cpu_period_us);
+            else
+                snprintf(load, sizeof(load), "%s",
+                         delayed.io ? "io" : "baseline");
+            INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " late, %" PRIu32
+                 " completed, lead %" PRIu32 " us, load %s",
+                 result.started, count, result.late, result.completed,
+                 delayed.lead_us, load);
+            if (delayed.io)
+                INFO("tx: %" PRIu32 " frame%s heard between the sends",
+                     result.received, result.received == 1 ? "" : "s");
+#if DW1000_WITH_PROFILING
+            /* The driver's own line, the same bytes every stack prints. */
+            dw1000_tx_late_counters_t late;
+            dw1000_tx_latency_t       lat;
+            char                      text[160];
+
+            dw1000_tx_get_late_counters(&dw0, &late);
+            dw1000_tx_get_latency(&dw0, &lat);
+            dw1000_tx_latency_format(text, sizeof(text), &lat, &late);
+            INFO("%s", text);
+#endif
+        } else {
+            INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed",
+                 result.started, count, result.completed);
+        }
         break;
     }
 
@@ -906,12 +989,12 @@ main(int argc, char *argv[])
 
     /* Shut the radio down before tearing down the event thread and the
      * pins/bus it depends on. */
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     dw1000_txrx_off(&dw0);
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
 
     /* If a wake-up is already latched when the nudge below arrives, the
-     * event thread's current dw1000_probe_port_wait() returns true and
+     * event thread's current dw1000_wait() returns true and
      * it runs one more dw1000_process_events() before it next tests
      * event_thread_stop, and a stray rx_timeout/rx_error there would
      * re-arm the receiver right after the txrx_off() above. Harmless
@@ -920,7 +1003,7 @@ main(int argc, char *argv[])
      * window; a long-lived host that reused this shutdown sequence
      * would want to. */
     event_thread_stop = 1;
-    dw1000_probe_port_wake(); /* nudge the event thread out of its wait */
+    dw1000_wake(); /* nudge the event thread out of its wait */
     pthread_join(event_tid, NULL);
 
  pins:

@@ -54,14 +54,14 @@
  * for the fuller account): the Zephyr coupling was four things, all
  * replaced:
  *
- *  - k_mutex_lock()/unlock() on the driver bus -> dw1000_probe_port_
+ *  - k_mutex_lock()/unlock() on the driver bus -> dw1000_probe_
  *    bus_lock()/unlock(), already implemented by every port;
  *  - atomic_t/atomic_get() on the rx-frame-arrived counter (and,
  *    identically, on the tx-done counter frame_send() polls) -> plain
  *    counters, read only under the bus lock. Correct because the
  *    writer (dw1000_probe_rx_capture()/dw1000_probe_tx_capture()
  *    below) is called from the application's radio callbacks, which
- *    <dw1000/probe/port.h> guarantees run with the bus lock already
+ *    <dw1000/probe/osal.h> guarantees run with the bus lock already
  *    held (inside dw1000_process_events()); a reader that also takes
  *    the lock therefore never races the writer, and atomics bought
  *    nothing an ordinary variable under that lock does not already
@@ -87,8 +87,8 @@
  * its `probe tx` and `probe rx` commands, went when those roles moved
  * into solo.c: every count a role reports is now this file's capture.
  *
- * The per-run line buffering that <dw1000/probe/port.h> requires
- * (dw1000_probe_port_emit() called "only between runs") stays a host
+ * The per-run line buffering that <dw1000/probe/osal.h> requires
+ * (dw1000_emit() called "only between runs") stays a host
  * decision for the same memory-budget reason the rx capture size does
  * not: every role takes an @p emit_line callback rather than owning a
  * buffer of its own, so a RAM-constrained application hands them all
@@ -104,7 +104,7 @@
 #include <dw1000/dw1000.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/record.h>
-#include <dw1000/probe/port.h>
+#include <dw1000/probe/osal.h>
 #include <dw1000/probe/exchange.h>
 #include <dw1000/probe/radio.h>
 
@@ -313,7 +313,7 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
 
 /* Both counters are plain, not atomic: the only writer is the
  * application's radio callback, called from inside
- * dw1000_process_events(), which <dw1000/probe/port.h> guarantees
+ * dw1000_process_events(), which <dw1000/probe/osal.h> guarantees
  * runs with the bus lock held, and every reader below takes that same
  * lock before looking at either counter or the frame it guards. See the
  * file comment above for why this replaces what was an atomic_t under
@@ -442,9 +442,9 @@ heard_reset(void)
 {
     memset(&heard, 0, sizeof(heard));
 
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     heard_start = rx_frame_seq;
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
     heard_upto = heard_start;
 }
 
@@ -474,11 +474,11 @@ rx_arm(dw1000_t *dw, uint32_t timeout_us)
 {
     uint32_t bounded = timeout_us > 65535U ? 65535U : timeout_us;
 
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     dw1000_txrx_off(dw);
     dw1000_rx_set_timeout(dw, (uint16_t)bounded);
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
 }
 
 /* Send one frame and, on success, return its RMARKER transmit time.
@@ -496,11 +496,11 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
     uint8_t  txbuf[FRAME_MAX];
     uint32_t tx_done_before;
     bool     started;
-    dw1000_probe_time_t deadline;
+    dw1000_time_t deadline;
 
     memcpy(txbuf, buf, len);
 
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     tx_done_before = tx_done_seq;
     dw1000_txrx_off(dw);
     dw1000_tx_write_frame_data(dw, txbuf, len, 0);
@@ -520,35 +520,35 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
     }
     dw1000_tx_fctrl(dw, len + 2, 0, mode);
     started = dw1000_tx_start(dw, mode) == 0;
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
 
     if (!started)
         return false;
 
-    deadline = dw1000_probe_port_now() + PROBE_EXCHANGE_TX_SETTLE_TIMEOUT_US;
+    deadline = dw1000_now() + PROBE_EXCHANGE_TX_SETTLE_TIMEOUT_US;
     for (;;) {
         uint32_t cur;
 
-        dw1000_probe_port_bus_lock();
+        dw1000_bus_lock();
         cur = tx_done_seq;
-        dw1000_probe_port_bus_unlock();
+        dw1000_bus_unlock();
 
         if (cur - tx_done_before >= 1)
             break;
-        if (dw1000_probe_port_now() >= deadline)
+        if (dw1000_now() >= deadline)
             return false;
-        dw1000_probe_port_sleep(PROBE_EXCHANGE_POLL_INTERVAL_US);
+        dw1000_sleep(PROBE_EXCHANGE_POLL_INTERVAL_US);
     }
 
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     *tx_time = dw1000_tx_get_rmarker_time(dw);
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
     return true;
 }
 
 /* Wait for one frame of type @p want_type, matching @p expected_seq (or
  * FRAME_SEQ_ANY) and addressed to @p own_addr, until @p deadline
- * (dw1000_probe_port_now()-based, the host-side backstop). Anything
+ * (dw1000_now()-based, the host-side backstop). Anything
  * else captured meanwhile is not ours and the wait continues: the
  * application's rx_ok/rx_timeout/rx_error callbacks already re-arm the
  * receiver on every event, including a filtered-out frame or an
@@ -557,14 +557,14 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
  */
 static bool
 frame_wait(char want_type, int expected_seq, uint16_t own_addr, size_t min_words,
-          dw1000_probe_time_t deadline, struct rx_capture *out)
+          dw1000_time_t deadline, struct rx_capture *out)
 {
     uint32_t seen;
     bool     matched = false;
 
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     seen = rx_frame_seq;
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
 
     /* Frames captured since the previous wait ended. They are COUNTED
      * here and examined below, not discarded: the ring still holds them,
@@ -574,11 +574,11 @@ frame_wait(char want_type, int expected_seq, uint16_t own_addr, size_t min_words
      * worth knowing and used to be fatal. */
     heard_bump(&heard.unwatched, seen - heard_upto);
 
-    while (dw1000_probe_port_now() < deadline) {
+    while (dw1000_now() < deadline) {
         struct rx_capture snap;
         bool got = false;
 
-        dw1000_probe_port_bus_lock();
+        dw1000_bus_lock();
         if (heard_upto != rx_frame_seq) {
             /* Anything the producer has already overwritten is gone for
              * good: the ring is RX_RING deep, so a consumer that fell
@@ -599,7 +599,7 @@ frame_wait(char want_type, int expected_seq, uint16_t own_addr, size_t min_words
             heard_upto++;
             got  = true;
         }
-        dw1000_probe_port_bus_unlock();
+        dw1000_bus_unlock();
 
         if (got) {
             enum frame_verdict verdict =
@@ -613,7 +613,7 @@ frame_wait(char want_type, int expected_seq, uint16_t own_addr, size_t min_words
             }
             heard_bump(&heard.drop[verdict], 1);
         }
-        dw1000_probe_port_sleep(PROBE_EXCHANGE_POLL_INTERVAL_US);
+        dw1000_sleep(PROBE_EXCHANGE_POLL_INTERVAL_US);
     }
 
     /* heard_upto advanced as frames were consumed, so it already says
@@ -642,7 +642,7 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
     uint32_t captured;
     uint8_t  requested;
 
-    dw1000_probe_port_bus_lock();
+    dw1000_bus_lock();
     dw1000_txrx_off(dw);
     /* The tail of the run: anything captured after the last wait ended
      * is unwatched exactly as any other gap is, and counting it here is
@@ -652,7 +652,7 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
     captured    = rx_frame_seq - heard_start;
     txpower_reg = dw1000_tx_get_power(dw);
     requested   = dw->radio.tx_power;
-    dw1000_probe_port_bus_unlock();
+    dw1000_bus_unlock();
 
     memset(&stats, 0, sizeof(stats));
     stats.tx_power_db_x10     = (int16_t)(dw1000_tx_power_to_05db(txpower_reg) * 5u);
@@ -705,7 +705,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
      * no exchange being in flight yet. */
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_RESP, node_name);
     dw1000_probe_ready_format(line, sizeof(line), &origin);
-    dw1000_probe_port_emit(line);
+    dw1000_emit(line);
 
     for (i = 0; i < count; i++) {
         /* Wait for the next POLL, bounded. The long budget until a POLL
@@ -720,7 +720,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
          * one and lets the timeout end the run. */
         rx_arm(dw, 0);
         struct rx_capture poll;
-        dw1000_probe_time_t poll_deadline = dw1000_probe_port_now() +
+        dw1000_time_t poll_deadline = dw1000_now() +
             (result.polled == 0 ? PROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US
                                 : PROBE_EXCHANGE_POLL_TIMEOUT_US);
         if (!frame_wait(FRAME_TYPE_POLL, FRAME_SEQ_ANY, own_addr, 0,
@@ -731,9 +731,9 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
         /* The die at the attempt, for REPORT. */
         int16_t  temp;
         uint16_t vbat;
-        dw1000_probe_port_bus_lock();
+        dw1000_bus_lock();
         dw1000_read_temp_vbat(dw, &temp, &vbat);
-        dw1000_probe_port_bus_unlock();
+        dw1000_bus_unlock();
 
         uint8_t  wire_seq = poll.data[4];
         uint16_t poll_src = get_u16le(&poll.data[7]);
@@ -753,8 +753,8 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
 
         if (!ss) {
             struct rx_capture final;
-            dw1000_probe_time_t final_deadline =
-                dw1000_probe_port_now() + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
+            dw1000_time_t final_deadline =
+                dw1000_now() + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
 
             /* No FINAL, no REPORT: the initiator then records no-report,
              * which is what it is. */
@@ -785,7 +785,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
         put_u40le(&w[REPORT_PRESENT * FRAME_WORD_LEN], present);
 
         /* Not timed: see PROBE_EXCHANGE_REPORT_DELAY_US. */
-        dw1000_probe_port_sleep(PROBE_EXCHANGE_REPORT_DELAY_US);
+        dw1000_sleep(PROBE_EXCHANGE_REPORT_DELAY_US);
 
         /* Tested, so that a REPORT that never left the chip is told
          * apart from one the initiator did not hear: the initiator's
@@ -846,8 +846,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
             rec.status   = DW1000_PROBE_STATUS_NO_RESPONSE;
 
             struct rx_capture response;
-            dw1000_probe_time_t deadline =
-                dw1000_probe_port_now() + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
+            dw1000_time_t deadline =
+                dw1000_now() + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
 
             if (frame_wait(FRAME_TYPE_RESPONSE, wire_seq, own_addr, 0,
                            deadline, &response)) {
@@ -908,7 +908,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
                 }
 
                 struct rx_capture report;
-                dw1000_probe_time_t report_deadline = dw1000_probe_port_now() +
+                dw1000_time_t report_deadline = dw1000_now() +
                     PROBE_EXCHANGE_REPORT_DELAY_US + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
 
                 if (listening &&
@@ -953,9 +953,9 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
          * over rather than between its frames. */
         int16_t  temp;
         uint16_t vbat;
-        dw1000_probe_port_bus_lock();
+        dw1000_bus_lock();
         dw1000_read_temp_vbat(dw, &temp, &vbat);
-        dw1000_probe_port_bus_unlock();
+        dw1000_bus_unlock();
         rec.init_temp = temp;
         rec.init_vbat = vbat;
         rec.present  |= DW1000_PROBE_F_INIT_TEMP | DW1000_PROBE_F_INIT_VBAT;
@@ -970,7 +970,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
 
         wire_seq++;
         if (i + 1 < total)
-            dw1000_probe_port_sleep(PROBE_EXCHANGE_GAP_US);
+            dw1000_sleep(PROBE_EXCHANGE_GAP_US);
     }
 
     stats_emit(dw, result.attempted, result.resolved, &origin, emit_line);

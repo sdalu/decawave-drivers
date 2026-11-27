@@ -19,13 +19,13 @@ split the way they are.
 probe/
   DESIGN.md              the reasoning
   include/dw1000/probe/  the API: record, role, settle, exchange, solo,
-                         port
+                         osal
   src/                   role.c, record.c, settle.c
                                      (no <dw1000/dw1000.h>)
                          exchange.c  the two-node exchange
                          solo.c      tx, rx, temperature, and the
                                      read-backs (both drive the chip)
-  port/{unix,zephyr,emulation}/src/port.c
+  port/{unix,zephyr,emulation}/osal/src/osal.c
   app/unix/              the Raspberry Pi application, and build.sh
 ```
 
@@ -33,11 +33,11 @@ The split is the point. `record.c`, `role.c` and `settle.c` are free of
 `<dw1000/dw1000.h>`, so the line format and the settle rule can be
 proved with no chip, no driver and no radio at all, which is what
 `make tests` does. `exchange.c` and `solo.c` are not free of it: they
-drive the chip. A port implements `include/dw1000/probe/port.h` and
-nothing else.
+drive the chip. The probe's OSAL implements `include/dw1000/probe/osal.h`
+and nothing else.
 
 The same `src/` runs under Zephyr: the Zephyr application
-(`zephyr-redskin/probe/`) is this code with a different port and a
+(`zephyr-redskin/probe/`) is this code with a different probe OSAL and a
 shell around it, not a second implementation. Every role and every
 read-back lives here, so the two applications differ only in how a
 value reaches the role; see [Two platforms, one instrument](#two-platforms-one-instrument).
@@ -94,6 +94,14 @@ probe [options] info | config | power
   --warmup=N        twr_init: uncounted exchanges first (default 5)
   --gap=MS          tx: between frames, on an absolute schedule
                     (default 10)
+  --lead=US         tx: each frame a delayed send this far after the
+                    read that dates it, its timestamp embedded, a late
+                    one retried at 1.5 times the lead; above the
+                    preamble airtime, at most 40000
+  --io              tx --lead: listen between the sends, so that a
+                    peer's frames load this node
+  --cpu=BUSY/PERIOD tx --lead: a thread above the sender, on its
+                    processor, busy BUSY us of every PERIOD us
   --settle          rx: listen until the die settles, not for <seconds>
   --settle-window=S       window length (default 30)
   --settle-windows=N      windows whose means must agree (default 4)
@@ -134,7 +142,44 @@ it; a transmitter heats the far end instead:
 ```sh
 probe --node=rpi-d --settle rx                 # until settled, or 15 min
 probe --node=rpi-c --gap=10 tx 3000            # 30 s of frames
+probe --node=rpi-c --gap=2 --lead=300 tx 5000  # delayed, 300 us lead
 ```
+
+With `--lead`, `tx` measures the host's share of a delayed send: how
+long each first attempt took from the read that dated it to its TXSTRT,
+and how many the chip refused as too late. The load it runs under is
+chosen, the same on a Pi and on a board:
+
+- **baseline**, neither option: the receiver off, nothing else running.
+- **+io**, `--io`: the receiver on between the sends, with a peer
+  flooding it through its own `tx` role, so that its frames arrive as
+  interrupts and read-outs while this node sends.
+- **+cpu**, `--cpu=BUSY/PERIOD`: a thread above the sender's priority,
+  on its processor, busy BUSY us of every PERIOD us; it preempts the
+  send anywhere, its timed part included, as a busy stack does. On the
+  Pi it is `SCHED_FIFO` (root), with the sender pinned beside it.
+
+```sh
+probe --node=rpi-d --gap=1 tx 60000                      # the flood
+probe --node=rpi-c --gap=2 --lead=300 --io tx 5000        # +io
+probe --node=rpi-c --gap=2 --lead=300 --io --cpu=300/1000 tx 5000
+```
+
+The run ends with the role's summary, what it heard under `--io`, and
+the driver's own line (`dw1000_tx_latency_format()`, the bytes every
+stack prints):
+
+```text
+tx: S/5000 started, L late, C completed, lead 300 us, load io, cpu 300/1000 us
+tx: H frames heard between the sends
+Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
+```
+
+The percentiles are 4.1 us buckets' upper edges; the max is exact. A
+`--gap` not above the lead and the frame's airtime is a frame still
+waiting when the next is due, and the next is refused, not started.
+The Pi application is built with `DW1000_WITH_PROFILING` for this; no
+other role makes a delayed send.
 
 [bitters]: https://gitlab.inria.fr/dalu/bitters
 
@@ -213,7 +258,7 @@ means, and the die is settled when it is below the threshold; why
 means and not readings, and why the spread and not each step, is in
 [`DESIGN.md`](DESIGN.md) and `include/dw1000/probe/settle.h`. Each role
 ends with a summary line of its own: `tx: 3000/3000 started, 3000
-completed`; `rx: N frames received over S s` and `rx: N frames REJECTED
+completed` (with `--lead`, the late ones too, and the latency line); `rx: N frames received over S s` and `rx: N frames REJECTED
 by the chip`, the second separating corrupt frames from no frames.
 
 A `status` other than `ok` says what was missing rather than dropping
@@ -236,7 +281,7 @@ around them.
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
-| role options | before the role | after it; also `--own=` `--peer=` |
+| role options | before the role | after it; also `--own=` `--peer=`; no `--lead`, `--io`, `--cpu` yet |
 | a setting lasts | one invocation, defaults every time | until changed: settings stick |
 | run length | unbounded: the line buffer grows | the 64-line buffer: twr counts up to 60, `rx`/`temperature` up to 62 s, the settle give-up up to 62 windows |
 
@@ -259,7 +304,10 @@ gaps alone and says afterwards if lines were lost.
   single-sided exchange and records the responder's numbers as REPORT
   brought them, and records `no-report` and `no-response` when those
   frames do not come; that `tx` is
-  told of every frame it sent, that `rx` counts received and rejected
+  told of every frame it sent, and with a lead sends each one delayed,
+  zeroes the driver's too-late counters first and counts a frame whose
+  retry was refused too, hears frames under `--io` and none without,
+  and runs under a stress it stops after, that `rx` counts received and rejected
   frames apart, that `rx --settle` ends on the rule's verdict, and that
   `temperature` samples as asked; and that the radio options take what
   the driver takes and refuse what it refuses, the combination
