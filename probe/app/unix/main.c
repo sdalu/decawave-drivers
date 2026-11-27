@@ -182,13 +182,19 @@ static dw1000_t dw0;
 /* Same shape as zephyr-redskin/probe/src/main.c's: capture (for the
  * exchange roles) then re-arm, never the other way round: a restart is
  * free to disturb the very registers the capture reads. */
+/* tx --lead --io=rearm: the receiver re-armed from here, as the stacks
+ * do (rpi-redskin's _tx_done, _rx_ok, _rx_error, _rx_timeout), in place
+ * of the driver's keep-on. Every other run leaves it false. */
+static bool rearm_after_send;
+
 static void
 dw1000_cb_tx_done(dw1000_t *dw, uint32_t status)
 {
-    (void)dw;
-    (void)status;
-
     dw1000_probe_tx_capture();
+
+    /* A completion that came with a frame is re-armed by rx_ok. */
+    if (rearm_after_send && !(status & DW1000_FLG_SYS_STATUS_RXFCG))
+        dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
 static void
@@ -198,6 +204,10 @@ dw1000_cb_rx_ok(dw1000_t *dw, uint32_t status, size_t length, bool ranging)
     (void)ranging;
 
     dw1000_probe_rx_capture(dw, length);
+
+    /* Double buffered, the driver has the receiver up again already. */
+    if (rearm_after_send && !dw->config->dblbuff)
+        dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
 static void
@@ -411,8 +421,10 @@ usage(FILE *out, const char *prog)
         "                    that dates it, its timestamp embedded, and\n"
         "                    report the host latency and the late sends\n"
         "                    (above the preamble airtime, at most 40000)\n"
-        "  --io              tx --lead: listen between the sends, so that a\n"
-        "                    peer's frames (its own tx) load this node\n"
+        "  --io[=keep|rearm] tx --lead: listen between the sends, so that a\n"
+        "                    peer's frames (its own tx) load this node; keep\n"
+        "                    (the default) through the driver's keep-on,\n"
+        "                    rearm from the callbacks, as the stacks do\n"
         "  --cpu=BUSY/PERIOD tx --lead: a thread above the sender, on its\n"
         "                    processor, busy BUSY us of every PERIOD us\n"
         "  --settle          rx: until settled, rather than for <seconds>\n"
@@ -587,8 +599,10 @@ main(int argc, char *argv[])
                 DIE("invalid --lead value '%s' (1..%u)", a + 7,
                     DW1000_PROBE_TX_LEAD_MAX_US);
             delayed.lead_us = (uint32_t)v;
-        } else if (strcmp(a, "--io") == 0) {
-            delayed.io = true;
+        } else if (strcmp(a, "--io") == 0 || strcmp(a, "--io=keep") == 0) {
+            delayed.io = DW1000_PROBE_IO_KEEP;
+        } else if (strcmp(a, "--io=rearm") == 0) {
+            delayed.io = DW1000_PROBE_IO_REARM;
         } else if (strncmp(a, "--cpu=", 6) == 0) {
             unsigned long busy, period;
             char *end;
@@ -801,7 +815,8 @@ main(int argc, char *argv[])
     dw1000_config_run.rx_antenna_delay = radio.rx_antenna_delay;
     /* --io listens for the whole run, which is the driver's keep-on: the
      * delayed tx role refuses io without it. No other role sets it. */
-    dw1000_config_run.rx_keep_on       = delayed.io;
+    dw1000_config_run.rx_keep_on       = delayed.io == DW1000_PROBE_IO_KEEP;
+    rearm_after_send                   = delayed.io == DW1000_PROBE_IO_REARM;
 
     dw1000_init(&dw0, &dw1000_config_run);
     probe_irq_mask = DW1000_FLG_SYS_MASK_MTXFRS     |
@@ -952,11 +967,14 @@ main(int argc, char *argv[])
 
             if (delayed.cpu_busy_us)
                 snprintf(load, sizeof(load), "%scpu %" PRIu32 "/%" PRIu32
-                         " us", delayed.io ? "io, " : "",
+                         " us", delayed.io == DW1000_PROBE_IO_KEEP  ? "io, " :
+                                 delayed.io == DW1000_PROBE_IO_REARM ? "io rearm, " : "",
                          delayed.cpu_busy_us, delayed.cpu_period_us);
             else
                 snprintf(load, sizeof(load), "%s",
-                         delayed.io ? "io" : "baseline");
+                         delayed.io == DW1000_PROBE_IO_KEEP  ? "io" :
+                         delayed.io == DW1000_PROBE_IO_REARM ? "io rearm" :
+                                                               "baseline");
             INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " late, %" PRIu32
                  " busy, %" PRIu32 " refused, %" PRIu32 " completed, lead %"
                  PRIu32 " us, load %s",

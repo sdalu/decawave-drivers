@@ -124,6 +124,24 @@ dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
                     void (*emit_line)(const char *line));
 
 /**
+ * @brief How the receiver is kept up for the io load.
+ *
+ * KEEP is the driver's keep-on (dw1000_config_t::rx_keep_on): the driver
+ * puts it back after every frame and completion. REARM is what the
+ * stacks do instead (rpi-redskin, zephyr-redskin): no keep-on, and the
+ * application's callbacks start the receiver again after a completion
+ * that came without a frame, after an error or a timeout, and after a
+ * frame when single buffered. The run checks the configuration matches,
+ * not that the callbacks do.
+ */
+enum dw1000_probe_io {
+    DW1000_PROBE_IO_NONE = 0,   /**< the receiver off for the run          */
+    DW1000_PROBE_IO_KEEP,       /**< kept up by the driver                 */
+    DW1000_PROBE_IO_REARM,      /**< re-armed by the application, as the
+                                     stacks do                             */
+};
+
+/**
  * @brief How the delayed tx role sends, and the load it runs under.
  *
  * The load comes in two parts, added to the baseline (neither): @p io, a
@@ -137,7 +155,7 @@ dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
 struct dw1000_probe_tx_delayed_params {
     uint32_t lead_us;       /**< each frame this far after the read that
                                  dates it                                  */
-    bool     io;            /**< listen between the sends                  */
+    enum dw1000_probe_io io; /**< listen between the sends, and how      */
     uint32_t cpu_busy_us;   /**< the stress's busy time, 0 for none        */
     uint32_t cpu_period_us; /**< and its period                            */
 };
@@ -157,11 +175,11 @@ struct dw1000_probe_tx_delayed_params {
  * not above the lead and the frame's airtime leaves the previous frame
  * still waiting or on the air, and the next is refused, not started.
  *
- * With @p p->io the receiver is on for the whole run, which needs the
- * driver's keep-on (dw1000_config_t::rx_keep_on, refused without it):
- * the driver puts it back up after every frame heard and every
- * completion, and each send idles it before the part the latency
- * measures; what it heard is counted. The stress's busy spells come
+ * With @p p->io the receiver is on for the whole run, kept up as
+ * dw1000_probe_io says: DW1000_PROBE_IO_KEEP needs the driver's keep-on
+ * (dw1000_config_t::rx_keep_on) and DW1000_PROBE_IO_REARM its absence,
+ * the run refused otherwise. Each send idles the receiver before the
+ * part the latency measures; what it heard is counted. The stress's busy spells come
  * with a jittered idle time between them, its mean the period asked, so
  * that they do not lock to the sends' schedule.
  *

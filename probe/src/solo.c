@@ -332,11 +332,13 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us,
 #endif
     dw1000_bus_unlock();
 
-    /* Listening between the sends wants the driver's keep-on: without
-     * it a receiver started over a send comes back for one frame only,
-     * and the load would be one frame per send whatever the peer sends.
-     * Refused rather than run under a load it does not apply. */
-    if (p->io && !dw->config->rx_keep_on) {
+    /* Listening between the sends the driver's way wants its keep-on:
+     * without it a receiver started over a send comes back for one frame
+     * only, and the load would be one frame per send whatever the peer
+     * sends. The stacks' way wants it off, or it is not their way. Either
+     * mismatch is refused rather than run under a load it does not apply. */
+    if ((p->io == DW1000_PROBE_IO_KEEP  && !dw->config->rx_keep_on) ||
+        (p->io == DW1000_PROBE_IO_REARM &&  dw->config->rx_keep_on)) {
         result.failed = true;
         return result;
     }

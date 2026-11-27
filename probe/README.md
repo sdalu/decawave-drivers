@@ -98,8 +98,10 @@ probe [options] info | config | power
                     read that dates it, its timestamp embedded, a late
                     one retried at 1.5 times the lead; above the
                     preamble airtime, at most 40000
-  --io              tx --lead: listen between the sends, so that a
-                    peer's frames load this node
+  --io[=keep|rearm] tx --lead: listen between the sends, so that a
+                    peer's frames load this node: keep (the default)
+                    through the driver's keep-on, rearm from the
+                    callbacks, as the stacks do
   --cpu=BUSY/PERIOD tx --lead: a thread above the sender, on its
                     processor, busy BUSY us of every PERIOD us
   --settle          rx: listen until the die settles, not for <seconds>
@@ -153,9 +155,13 @@ chosen, the same on a Pi and on a board:
 - **baseline**, neither option: the receiver off, nothing else running.
 - **+io**, `--io`: the receiver on for the whole run, with a peer
   flooding it through its own `tx` role, so that its frames arrive as
-  interrupts and read-outs while this node sends. The driver keeps it
-  up (`rx_keep_on`, which the application sets for this run alone),
-  back after every frame heard and every completion.
+  interrupts and read-outs while this node sends. `--io=keep`, the
+  default, has the driver keep it up (`rx_keep_on`, set for this run
+  alone), back after every frame heard and every completion.
+  `--io=rearm` does what the stacks do instead: no keep-on, the
+  application's callbacks starting the receiver again after a
+  completion, an error or a timeout, so that the probe measures their
+  way of listening.
 - **+cpu**, `--cpu=BUSY/PERIOD`: a thread above the sender's priority,
   on its processor, busy BUSY us of every PERIOD us on average; it
   preempts the send anywhere, its timed part included, as a busy stack

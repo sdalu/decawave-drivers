@@ -1110,7 +1110,9 @@ step_tx_delayed_load(struct stub *s)
 {
     const struct dw1000_probe_tx_delayed_params base = { .lead_us = 2000 };
     const struct dw1000_probe_tx_delayed_params io  = { .lead_us = 2000,
-							.io = true };
+							.io = DW1000_PROBE_IO_KEEP };
+    const struct dw1000_probe_tx_delayed_params rearm = { .lead_us = 2000,
+							  .io = DW1000_PROBE_IO_REARM };
     const struct dw1000_probe_tx_delayed_params cpu = { .lead_us = 2000,
 							.cpu_busy_us = 200,
 							.cpu_period_us = 1000 };
@@ -1176,6 +1178,31 @@ step_tx_delayed_load(struct stub *s)
 		      " received=%u, wanted 0 3 0 3 4..8", (int)r.failed,
 		      (unsigned)r.started, (unsigned)r.late,
 		      (unsigned)r.completed, (unsigned)r.received);
+
+    /* The stacks's way, the callbacks re-arming: refused under keep-on,
+     * which would make it the driver's way; run without it. What it hears
+     * depends on the application's callbacks, which this test's do not
+     * re-arm, so only that it runs and sends is checked here. */
+    nlines = 0;
+    cfgp->rx_keep_on = 1;
+    r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &rearm,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    cfgp->rx_keep_on = 0;
+    if (!r.failed || r.attempted != 0)
+	return REASON("rearm under keep-on: failed=%d attempted=%u, wanted 1 0",
+		      (int)r.failed, (unsigned)r.attempted);
+    nlines = 0;
+    r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &rearm,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    if (r.failed || r.started != 3 || r.completed != 3 || !all_counted(&r))
+	return REASON("rearm: failed=%d started=%u completed=%u, wanted 0 3 3",
+		      (int)r.failed, (unsigned)r.started, (unsigned)r.completed);
+    dw1000_sleep(2 * STUB_DELIVER_GAP_US);
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
 
     /* A gap shorter than the lead: each send finds the last one still
      * waiting for its time, and is refused as busy, not started. */
