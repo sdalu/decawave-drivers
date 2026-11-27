@@ -20,6 +20,8 @@
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
 
+#include "fmt.h"
+
 /*===========================================================================*/
 /* Status                                                                    */
 /*===========================================================================*/
@@ -261,12 +263,6 @@ fmt_tx_power_req(char *buf, size_t len, int16_t v)
 	return "auto";
     fmt_tenths_core(buf, len, v);
     return buf;
-}
-
-static const char *
-fmt_str(const char *s)
-{
-    return (s != NULL && s[0] != '\0') ? s : "-";
 }
 
 /*===========================================================================*/

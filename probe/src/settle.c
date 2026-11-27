@@ -19,6 +19,8 @@
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/settle.h>
 
+#include "fmt.h"
+
 /*===========================================================================*/
 /* Parameters                                                                */
 /*===========================================================================*/
@@ -134,12 +136,6 @@ dw1000_probe_settle_feed(struct dw1000_probe_settle *s, int16_t temp)
 /*===========================================================================*/
 /* The line                                                                  */
 /*===========================================================================*/
-
-static const char *
-fmt_str(const char *s)
-{
-    return (s != NULL && s[0] != '\0') ? s : "-";
-}
 
 size_t
 dw1000_probe_settle_format(char *buf, size_t len,

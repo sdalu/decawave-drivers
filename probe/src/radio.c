@@ -26,6 +26,8 @@
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/radio.h>
 
+#include "fmt.h"
+
 
 static void
 say(const char **errmsg, const char *why)
@@ -227,12 +229,6 @@ pac_symbols(uint8_t pac)
     case DW1000_PAC64: return 64;
     }
     return 0;
-}
-
-static const char *
-fmt_str(const char *s)
-{
-    return (s != NULL && s[0] != '\0') ? s : "-";
 }
 
 size_t
