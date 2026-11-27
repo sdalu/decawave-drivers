@@ -66,6 +66,8 @@
 #include "dw1000/osal.h"
 #include "rsvc.h"
 
+#include "../common/check.h"
+
 
 /*----------------------------------------------------------------------*/
 /* The wire protocol (port/emulation/README.md)                                */
@@ -517,30 +519,6 @@ wait_irq(dw1000_t *dw, unsigned timeout_ms)
 #define PAYLOAD_LEN     20
 #define FRAME_LEN       (PAYLOAD_LEN + DW1000_CRC_LENGTH)
 #define IRQ_TIMEOUT_MS  2000
-
-static int failures;
-
-/* One line per step. A step that fails says on that same line which of
- * its assertions went, so the output stays one line per step without
- * becoming useless when something breaks.
- */
-static void
-step(const char *what, const char *reason)
-{
-    if (reason == NULL) {
-	printf("ok: %s\n", what);
-    } else {
-	printf("FAIL: %s (%s)\n", what, reason);
-	failures++;
-    }
-}
-
-/* Where a step formats the reason it failed for. One step runs at a
- * time, and the reason is printed before the next one starts.
- */
-static char reason[256];
-
-#define REASON(...) (snprintf(reason, sizeof(reason), __VA_ARGS__), reason)
 
 static const uint8_t payload[PAYLOAD_LEN] = {
     0x41, 0x88, 0x00, 0xcf, 0xbc, 0x01, 0x00, 0x02, 0x00, 0x2a,

@@ -55,6 +55,8 @@
 #include "capture.h"
 #include "pcapng.h"
 
+#include "../common/check.h"
+
 /* build.sh (around line 127) passes this on the compiler command line,
  * the same way it passes it for cmdline.c's -V; a compile that has not,
  * such as this one, gets a placeholder here rather than one hidden
@@ -62,23 +64,6 @@
 #ifndef VERSION
 #define VERSION "test-0.0.0"
 #endif
-
-static int failures;
-
-static void
-step(const char *what, const char *reason)
-{
-    if (reason == NULL) {
-	printf("ok: %s\n", what);
-    } else {
-	printf("FAIL: %s (%s)\n", what, reason);
-	failures++;
-    }
-}
-
-static char reason[256];
-
-#define REASON(...) (snprintf(reason, sizeof(reason), __VA_ARGS__), reason)
 
 
 /*----------------------------------------------------------------------*/

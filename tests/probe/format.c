@@ -53,25 +53,7 @@
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/settle.h>
 
-static int failures;
-
-static void
-step(const char *what, const char *reason)
-{
-    if (reason == NULL) {
-	printf("ok: %s\n", what);
-    } else {
-	printf("FAIL: %s (%s)\n", what, reason);
-	failures++;
-    }
-}
-
-/* Where a case formats the reason it failed for. One case runs at a
- * time, and the reason is printed before the next one starts.
- */
-static char reason[256];
-
-#define REASON(...) (snprintf(reason, sizeof(reason), __VA_ARGS__), reason)
+#include "../common/check.h"
 
 
 /*----------------------------------------------------------------------*/

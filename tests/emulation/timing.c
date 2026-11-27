@@ -57,6 +57,8 @@
 #include "dw1000/osal.h"
 #include "rsvc.h"
 
+#include "../common/check.h"
+
 #if defined(__FreeBSD__)
 #include <sys/sysctl.h>
 #include <sys/user.h>
@@ -524,8 +526,6 @@ wait_irq(dw1000_t *dw, unsigned timeout_ms)
 #define USEC(x)         ((uint64_t)DW1000_USEC_TO_CLOCK(x))
 #define MSEC(x)         USEC((x) * 1000)
 
-static int     failures;
-static char    reason[256];
 static rsvc_t *g_rsvc;          /* the connection step_unanswered_call tunes */
 
 /* The rx_keep_on/manual policy is flipped per step through this: main()
@@ -534,19 +534,6 @@ static rsvc_t *g_rsvc;          /* the connection step_unanswered_call tunes */
  */
 static dw1000_config_t *cfgp;
 static struct dw1000_emulation *emup;      /* the model, for its knobs */
-
-#define REASON(...) (snprintf(reason, sizeof(reason), __VA_ARGS__), reason)
-
-static void
-step(const char *what, const char *why)
-{
-    if (why == NULL) {
-	printf("ok: %s\n", what);
-    } else {
-	printf("FAIL: %s (%s)\n", what, why);
-	failures++;
-    }
-}
 
 static const uint8_t payload[PAYLOAD_LEN] = {
     0x41, 0x88, 0x00, 0xcf, 0xbc, 0x01, 0x00, 0x02, 0x00, 0x2a,

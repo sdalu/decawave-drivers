@@ -96,6 +96,9 @@
 #include "dw1000/probe/solo.h"
 #include "rsvc.h"
 
+#define CHECK_REASON_MAX 512
+#include "../common/check.h"
+
 /*----------------------------------------------------------------------*/
 /* The wire protocol (port/emulation/README.md)                                */
 /*----------------------------------------------------------------------*/
@@ -153,22 +156,6 @@ crc16_ccitt(const uint8_t *src, size_t len)
 /*----------------------------------------------------------------------*/
 /* Reporting                                                            */
 /*----------------------------------------------------------------------*/
-
-static int  failures;
-static char reason[512];
-
-#define REASON(...) (snprintf(reason, sizeof(reason), __VA_ARGS__), reason)
-
-static void
-step(const char *what, const char *why)
-{
-    if (why == NULL) {
-	printf("ok: %s\n", what);
-    } else {
-	printf("FAIL: %s (%s)\n", what, why);
-	failures++;
-    }
-}
 
 /*----------------------------------------------------------------------*/
 /* The stub medium                                                      */

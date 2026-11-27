@@ -49,6 +49,8 @@
 #include "dw1000/osal.h"
 #include "rsvc.h"
 
+#include "../common/check.h"
+
 
 /*----------------------------------------------------------------------*/
 /* The wire protocol (port/emulation/README.md)                         */
@@ -391,22 +393,6 @@ line_cb(int line, void *args)
 /*----------------------------------------------------------------------*/
 /* Steps                                                                */
 /*----------------------------------------------------------------------*/
-
-static int  failures;
-static char reason[256];
-
-#define REASON(...) (snprintf(reason, sizeof(reason), __VA_ARGS__), reason)
-
-static void
-step(const char *what, const char *why)
-{
-    if (why == NULL) {
-	printf("ok: %s\n", what);
-    } else {
-	printf("FAIL: %s (%s)\n", what, why);
-	failures++;
-    }
-}
 
 /* The two pointers, as a host reads them out of SYS_STATUS. */
 static void

@@ -67,22 +67,7 @@
 
 #include "dissect.h"
 
-static int failures;
-
-static void
-step(const char *what, const char *reason)
-{
-    if (reason == NULL) {
-	printf("ok: %s\n", what);
-    } else {
-	printf("FAIL: %s (%s)\n", what, reason);
-	failures++;
-    }
-}
-
-static char reason[256];
-
-#define REASON(...) (snprintf(reason, sizeof(reason), __VA_ARGS__), reason)
+#include "../common/check.h"
 
 
 /*----------------------------------------------------------------------*/

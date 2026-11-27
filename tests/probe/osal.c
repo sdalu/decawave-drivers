@@ -51,21 +51,7 @@ typedef cpu_set_t cpus_t;
 
 #include <dw1000/probe/osal.h>
 
-static int  failures;
-static char reason[256];
-
-#define REASON(...) (snprintf(reason, sizeof(reason), __VA_ARGS__), reason)
-
-static void
-step(const char *what, const char *why)
-{
-    if (why == NULL) {
-	printf("ok: %s\n", what);
-    } else {
-	printf("FAIL: %s (%s)\n", what, why);
-	failures++;
-    }
-}
+#include "../common/check.h"
 
 /*----------------------------------------------------------------------*/
 
