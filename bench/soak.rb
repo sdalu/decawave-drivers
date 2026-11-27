@@ -4,6 +4,8 @@
 # placement alternated run by run (even runs: end of the pass, the
 # driver's default; odd runs: inside the pass, DW1000_RX_ENABLE_EARLY=1),
 # every run's output kept, one JSON line per node per run.
+# SOAK_PLACEMENT=end keeps the default placement for every run instead
+# (soak-end.rb sets it); a value other than alternate or end is refused.
 # DECAWAVE_DRIVERS_DIR is the variable ruby-dw1000 reads (ext/vendoring.rb,
 # Vendoring.override): it sends this tree to the nodes in place of the
 # gem's submodule. The name this line carried until 2026-09-19,
@@ -17,11 +19,14 @@ runs  = Integer(ARGV[0] || 48)
 out   = ARGV[1] or abort "usage: soak.rb RUNS OUTDIR [FIRST]"
 first = Integer(ARGV[2] || 0)
 count = 50
+placement = ENV.fetch("SOAK_PLACEMENT", "alternate")
+%w[alternate end].include?(placement) or
+    abort "soak.rb: SOAK_PLACEMENT=#{placement}: alternate or end"
 hosts = [ Remote::HOST_A, Remote::HOST_B ]
 hosts.each { |h| Remote.prepare(h) }
 
 (first...(first + runs)).each do |i|
-    early = i.odd?
+    early = placement == "alternate" && i.odd?
     env   = { "DW1000_DUPLEX_TRACE" => "1" }
     env["DW1000_RX_ENABLE_EARLY"] = "1" if early
     t0    = Time.now
