@@ -298,6 +298,35 @@ forms, to see whether the time goes on the wire or between the end of
 the clock and the driver's return. If it is off the wire, read
 `spi_nrfx_spim.c` for what waits. Cost: an hour with one board.
 
+## 9. Delayed sends that never complete while the receiver is asked up
+
+**Seen.** On rpi-d, 2026-11-27, kernel 6.18.60, the probe's
+`tx --lead=200 --io` at a 2 ms gap, rpi-b flooding it at 1 ms: 5000
+sends started, none refused as late, 100 completions reported; with
+`--cpu=300/1000` as well, 951 of 5000. At `--lead=300` the same loads
+complete all 5000, and so does `--lead=200` without `--io`. Logs in
+positioning-bench, `runs/probe-lead-2026-11-27/`. That run predates
+the probe's `--io` keeping the receiver up through the driver's keep-on:
+the role then asked the receiver back on right after each send, which
+the driver records over a send in progress (`DW1000_RX_WANT_ONCE`).
+
+**What differs at 200.** The preamble airtime is 138 us, so a frame
+dated with a 200 us lead starts transmitting about 62 us after the
+dating read: by the time the send returned (a 46 us host term) and the
+role asked the receiver back on, the frame was leaving or gone. At
+300 us it was still waiting.
+
+**Not ruled out.** Nothing has been. A completion handled in the same
+pass as a received frame, or a dropped-send diagnosis
+(`_dw1000_tx_dropped()`) taking a frame on the air for one that never
+began, would both lose `tx_done`; so would a probe-side miscount.
+
+**Next.** Rerun `--lead=200 --io` with the keep-on version: if the
+completions come back, the trigger was the request over a leaving
+frame; reproduce that in `port/emulation` (a receiver start issued
+while a delayed send is on the air, a frame delivered in the same
+pass) before reading the driver. Cost: one bench run, then a test.
+
 ## Housekeeping, not investigation
 
 - The shelf in `docs/` is behind Qorvo's current revisions for seven
