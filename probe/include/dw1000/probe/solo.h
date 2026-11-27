@@ -101,7 +101,8 @@ struct dw1000_probe_tx_result {
     bool     failed;        /**< the load asked for could not be applied
                                  (a stress the host cannot give, io on
                                  a configuration without rx_keep_on, or
-                                 a jitter not below the gap);
+                                 a jitter above
+                                 dw1000_probe_tx_jitter_max_us());
                                  nothing was sent, and nothing else here
                                  means anything                             */
     uint32_t completed;     /**< completions reported by the end of the run;
@@ -127,14 +128,27 @@ struct dw1000_probe_tx_result {
  * lands in that part for the whole run or never, so that what it hears
  * depends on how the two runs started (DW1000.md, "A node sending on a
  * schedule is deaf to the peer frames that land on its own sends"). A
- * @p jitter_us not below @p gap_us fails the run before anything is
- * sent.
+ * @p jitter_us above dw1000_probe_tx_jitter_max_us() fails the run
+ * before anything is sent.
  */
 struct dw1000_probe_tx_result
 dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
                     uint32_t jitter_us,
                     uint32_t interval_ms, const char *node_name,
                     void (*emit_line)(const char *line));
+
+/**
+ * @brief The largest jitter the tx role takes at @p gap_us.
+ *
+ * The gap less the airtime of the role's frame
+ * (dw1000_tx_get_frame_airtime(), rounded up to the microsecond), so
+ * that two frames, the first as late in its slot as the jitter allows
+ * and the next as early, never overlap: a frame started while the one
+ * before is on the air is refused. 0 when the gap is not above the
+ * airtime, which no jitter fits. Valid once the radio is configured.
+ */
+uint32_t
+dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us);
 
 /**
  * @brief How the receiver is kept up for the io load.

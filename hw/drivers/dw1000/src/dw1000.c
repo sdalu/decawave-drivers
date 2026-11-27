@@ -1566,6 +1566,45 @@ bool dw1000_radio_is_valid(dw1000_radio_t radio) {
 }
 
 
+/* The PHY header and the data are BPM/BPSK at a bit time that is a whole
+ * number of 499.2 MHz chips, 128 device clock ticks each (UM 2.12 §10.2):
+ * 64 chips a bit at 6.8 Mbps, 512 at 850 kbps, 4096 at 110 kbps, the
+ * quoted rates being 0.87 of these to allow for the Reed-Solomon code.
+ * The header goes at the 850 kbps coding for both of the faster rates
+ * (UM §4.1.4, "just less than 980 kbps") and at the 110 kbps coding for
+ * that rate. The data carries the code's parity, 48 bits for every block
+ * of up to 330 data bits (RS6(63,55): 55 information and 8 parity
+ * symbols of six bits).
+ */
+#define _DW1000_CHIP_TICKS      (DW1000_TIME_CLOCK_HZ / 499200000ull)
+#define _DW1000_PHR_BITS        21
+#define _DW1000_RS_BLOCK_BITS   330
+#define _DW1000_RS_PARITY_BITS  48
+
+uint32_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length) {
+    uint64_t phr_chips, data_chips;
+
+    switch (dw->radio.bitrate) {
+    case DW1000_BITRATE_110KBPS:  phr_chips = 4096; data_chips = 4096; break;
+    case DW1000_BITRATE_850KBPS:  phr_chips =  512; data_chips =  512; break;
+    case DW1000_BITRATE_6800KBPS: phr_chips =  512; data_chips =   64; break;
+    default:
+	// dw1000_configure() refuses any other
+	DW1000_ASSERT(0, "configured bit rate is one of the three");
+	return UINT32_MAX;
+    }
+
+    const uint64_t bits   = (uint64_t)length * 8;
+    const uint64_t blocks = (bits + _DW1000_RS_BLOCK_BITS - 1)
+			  / _DW1000_RS_BLOCK_BITS;
+    const uint64_t coded  = bits + blocks * _DW1000_RS_PARITY_BITS;
+    const uint64_t ticks  = (uint64_t)dw->tx_ton +
+	(_DW1000_PHR_BITS * phr_chips + coded * data_chips) * _DW1000_CHIP_TICKS;
+
+    return (ticks > UINT32_MAX) ? UINT32_MAX : (uint32_t)ticks;
+}
+
+
 int dw1000_configure(dw1000_t *dw, dw1000_radio_t radio) {
     /* Guard against out of range and unsupported values.
      * Checked in every build: on failure nothing is written to the chip
@@ -2743,22 +2782,6 @@ void dw1000_tx_write_frame_data(dw1000_t *dw,
 }
 
 
-/* Airtime of the send in progress, in device ticks: preamble and SFD
- * (tx_ton, APS022 5.4), the PHR, and the payload with its Reed-Solomon
- * parity (48 bits per 330-bit block, UM 10.2). The PHR goes at 850 kbps
- * except at 110 kbps, where it goes at 110. A bound, not a timestamp:
- * dropped-send detection adds a millisecond to it. */
-static uint32_t _dw1000_tx_airtime(const dw1000_t *dw) {
-    static const uint32_t kbps[3] = { 110, 850, 6800 };
-    const unsigned br   = (dw->radio.bitrate < 3) ? dw->radio.bitrate : 2;
-    const uint64_t phr  = 21ull * DW1000_TIME_CLOCK_HZ
-			/ ((br == DW1000_BITRATE_110KBPS) ? 110000ull
-							  : 850000ull);
-    const uint64_t bits = (uint64_t)dw->tx_length * 8ull * 378ull / 330ull;
-    const uint64_t data = bits * DW1000_TIME_CLOCK_HZ / ((uint64_t)kbps[br] * 1000ull);
-    return dw->tx_ton + (uint32_t)phr + (uint32_t)data;
-}
-
 int dw1000_tx_start(dw1000_t *dw, int tx_mode) {
     uint8_t sys_ctrl  = DW1000_FLG_SYS_CTRL_TXSTRT;
 
@@ -2832,7 +2855,9 @@ int dw1000_tx_start(dw1000_t *dw, int tx_mode) {
 		   ? DW1000_STATE_TX_W4R : DW1000_STATE_TX;
     dw->tx_suspect = 0;
     dw->tx_delayed = (tx_mode & DW1000_TX_DELAYED_START) ? 1 : 0;
-    dw->tx_airtime = _dw1000_tx_airtime(dw);
+    // A bound, not a timestamp: dropped-send detection adds a
+    // millisecond to it
+    dw->tx_airtime = dw1000_tx_get_frame_airtime(dw, dw->tx_length);
 
     // Perform extra check for delayed transmit
     if (tx_mode & DW1000_TX_DELAYED_START) {

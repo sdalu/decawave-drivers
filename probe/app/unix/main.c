@@ -418,7 +418,8 @@ usage(FILE *out, const char *prog)
         "  --warmup=N        twr_init: uncounted exchanges first (default 5)\n"
         "  --gap=MS          tx: between frames (default 10)\n"
         "  --jitter=US       tx, no --lead: each frame a random 0..US-1 us\n"
-        "                    late in its slot, US below the gap\n"
+        "                    late in its slot, US at most the gap less the\n"
+        "                    frame's airtime\n"
         "  --lead=US         tx: send each frame this far after the read\n"
         "                    that dates it, its timestamp embedded, and\n"
         "                    report the host latency and the late sends\n"
@@ -716,11 +717,6 @@ main(int argc, char *argv[])
                 prog, verb);
         return EXIT_USAGE;
     }
-    if (jitter_us >= gap_us && jitter_us != 0) {
-        fprintf(stderr, "%s: --jitter must be below the gap (%" PRIu32
-                " us)\n", prog, gap_us);
-        return EXIT_USAGE;
-    }
     if (settle && !dw1000_probe_settle_params_valid(&settle_params)) {
         fprintf(stderr, "%s: these settle values cannot settle: the give-up "
                 "must cover the windows, a window one reading\n", prog);
@@ -861,6 +857,13 @@ main(int argc, char *argv[])
         DIE("--lead=%" PRIu32 " is not above the preamble airtime, %.0f us",
             delayed.lead_us,
             DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(&dw0)));
+
+    /* And a jitter past the gap less the frame's airtime would overlap
+     * two frames, the second refused. */
+    if (jitter_us > dw1000_probe_tx_jitter_max_us(&dw0, gap_us))
+        DIE("--jitter=%" PRIu32 " is above %" PRIu32 " us, the gap less"
+            " the frame's airtime", jitter_us,
+            dw1000_probe_tx_jitter_max_us(&dw0, gap_us));
 
     /* Read back off the chip, not echoed from the config: the two are
      * the same only when the chip honoured what it was asked. Printed

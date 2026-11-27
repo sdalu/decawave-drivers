@@ -325,9 +325,9 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
     uint32_t tx_before, rx_before;
     long     i;
 
-    /* A jitter of a whole gap or more would let a frame overtake the
-     * next one's slot, and the rate would no longer be the one asked. */
-    if (jitter_us != 0 && jitter_us >= gap_us) {
+    /* Past the gap less the airtime, a frame late in its slot and the
+     * next early in its own overlap, and the second is refused. */
+    if (jitter_us > dw1000_probe_tx_jitter_max_us(dw, gap_us)) {
         result.failed = true;
         return result;
     }
@@ -462,6 +462,17 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
 
     sampler_end(&s);
     return result;
+}
+
+uint32_t
+dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us)
+{
+    const uint64_t ticks  = dw1000_tx_get_frame_airtime(dw,
+                                sizeof(tx_payload) + DW1000_CRC_LENGTH);
+    const uint64_t air_us = (ticks * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
+                            / DW1000_TIME_CLOCK_HZ;
+
+    return (gap_us > air_us) ? (uint32_t)(gap_us - air_us) : 0;
 }
 
 struct dw1000_probe_tx_result

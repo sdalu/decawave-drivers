@@ -951,7 +951,9 @@ step_tx(struct stub *s)
  * in its slot: the spacings between them spread over several
  * milliseconds, where a strict schedule keeps them within a fraction of
  * one, and the run still spans its seven gaps, give or take the
- * jitter. A jitter of a whole gap is refused before anything is sent.
+ * jitter. The largest jitter is the gap less the frame's airtime, rounded
+ * up to the microsecond, none when the gap is not above it; one past the
+ * largest is refused before anything is sent.
  */
 static const char *
 step_tx_jitter(struct stub *s)
@@ -962,11 +964,23 @@ step_tx_jitter(struct stub *s)
     uint64_t       at[TX_AT_MAX], lo = UINT64_MAX, hi = 0;
     unsigned       got, i;
 
+    const uint64_t air  = dw1000_tx_get_frame_airtime(&dw, 8 + DW1000_CRC_LENGTH);
+    const uint32_t air_us =
+	(uint32_t)((air * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
+		   / DW1000_TIME_CLOCK_HZ);
+    const uint32_t max  = dw1000_probe_tx_jitter_max_us(&dw, gap);
+
+    if (max != gap - air_us)
+	return REASON("largest jitter %" PRIu32 " us, want the gap less the"
+		      " %" PRIu32 " us airtime", max, air_us);
+    if (dw1000_probe_tx_jitter_max_us(&dw, air_us) != 0)
+	return "a jitter was allowed at a gap no longer than the airtime";
+
     nlines = 0;
-    r = dw1000_probe_tx_run(&dw, n, gap, gap, DW1000_PROBE_SAMPLE_INTERVAL_MS,
-			    "T1", collect);
+    r = dw1000_probe_tx_run(&dw, n, gap, max + 1,
+			    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1", collect);
     if (!r.failed || r.attempted != 0)
-	return REASON("a jitter of the whole gap: failed=%d attempted=%u,"
+	return REASON("a jitter past the largest: failed=%d attempted=%u,"
 		      " wanted refused with nothing sent", (int)r.failed,
 		      (unsigned)r.attempted);
 

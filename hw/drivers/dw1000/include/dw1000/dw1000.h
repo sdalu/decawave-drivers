@@ -1914,6 +1914,30 @@ static inline uint32_t dw1000_tx_get_preamble_airtime(dw1000_t *dw)
     return dw->tx_ton;
 }
 
+/**
+ * @brief Get the airtime of a whole frame
+ *
+ * @details From the first preamble symbol to the last data bit: the
+ *          preamble and SFD (@p dw1000_tx_get_preamble_airtime()), the
+ *          PHY header, and the data with its Reed-Solomon parity, at
+ *          the bit rate configured. Two sends closer together than this
+ *          overlap, and the second is refused while the first is on the
+ *          air.
+ *
+ * @note   The PHY header is counted as 21 bits, as UM 2.12 figure 10
+ *         draws it; §10.4 counts 19. The longer is taken: the figure is
+ *         a bound on how long the transmitter is busy.
+ * @note   Saturates at UINT32_MAX ticks (about 67 ms), which only a
+ *         long frame at 110 kbps exceeds.
+ *
+ * @param[in]  dw        driver context, its radio configured
+ * @param[in]  length    frame length as the PHY header carries it, the
+ *                       CRC included
+ *
+ * @return airtime of the frame, in @p DW1000_TIME_CLOCK_HZ ticks
+ */
+uint32_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length);
+
 
 /**
  * @brief Get frame transmission time

@@ -179,8 +179,10 @@ schedule is deaf to the peer frames that land on its own sends").
 `--jitter=US` on the flood, a plain `tx`, sends each frame a random
 0 to US-1 us late in its slot, drawn afresh for every frame: the rate
 stays the one asked, the phase no longer holds, and every run hears
-about the same share. US is below the gap, and `--jitter` does not go
-with `--lead`.
+about the same share. US is at most the gap less the frame's airtime
+(`dw1000_tx_get_frame_airtime()`, 177 us at the default radio), so that
+a frame late in its slot never overlaps the next one early in its own,
+which the driver would refuse; `--jitter` does not go with `--lead`.
 
 ```sh
 probe --node=rpi-d --gap=1 tx 60000                      # the flood

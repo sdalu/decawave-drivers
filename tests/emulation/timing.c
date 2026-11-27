@@ -2913,6 +2913,56 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
  * value past what 32 bits of ticks hold. The check reads the radio as it
  * is when asked, and a refused lead leaves the default as it was.
  */
+/* A whole frame's airtime, at each bit rate, against figures worked out
+ * by hand from the chip counts: 128 ticks a chip, the header 21 bits of
+ * 512 chips (4096 at 110 kbps), the data 64, 512 or 4096 chips a bit,
+ * and 48 parity bits for each block of up to 330 data bits. A 10 octet
+ * frame is 80 bits, one block, 128 coded; 42 octets are 336 bits, two
+ * blocks; 165 octets are 1320 bits, exactly four, where a count that
+ * adds a block for a full one would give five. A long frame at 110 kbps
+ * is past what 32 bits of ticks hold, and saturates. The bit rate is the
+ * step's to set, and is put back after.
+ */
+static const char *
+step_tx_frame_airtime(dw1000_t *dw, struct stub *s)
+{
+    static const struct {
+	uint8_t  bitrate;
+	size_t   length;
+	uint64_t ticks;         /* beyond the preamble and SFD */
+    } cases[] = {
+	{ DW1000_BITRATE_6800KBPS,  10, (21 *  512 +  128 *   64) * 128ull },
+	{ DW1000_BITRATE_6800KBPS,  42, (21 *  512 +  432 *   64) * 128ull },
+	{ DW1000_BITRATE_6800KBPS, 165, (21 *  512 + 1512 *   64) * 128ull },
+	{ DW1000_BITRATE_850KBPS,   10, (21 *  512 +  128 *  512) * 128ull },
+	{ DW1000_BITRATE_110KBPS,   10, (21 * 4096 +  128 * 4096) * 128ull },
+    };
+    const uint8_t bitrate = dw->radio.bitrate;
+    const char   *why     = NULL;
+
+    (void)s;
+    for (size_t i = 0 ; i < sizeof(cases) / sizeof(cases[0]) ; i++) {
+	dw->radio.bitrate = cases[i].bitrate;
+	const uint64_t want = dw1000_tx_get_preamble_airtime(dw) +
+			      cases[i].ticks;
+	const uint32_t got  = dw1000_tx_get_frame_airtime(dw,
+							  cases[i].length);
+	if (got != want) {
+	    why = REASON("bit rate %u, %zu octets: %" PRIu32 " ticks, want %"
+			 PRIu64, cases[i].bitrate, cases[i].length, got, want);
+	    goto out;
+	}
+    }
+
+    dw->radio.bitrate = DW1000_BITRATE_110KBPS;
+    if (dw1000_tx_get_frame_airtime(dw, 1023) != UINT32_MAX)
+	why = "a 1023 octet frame at 110 kbps did not saturate";
+
+out:
+    dw->radio.bitrate = bitrate;
+    return why;
+}
+
 #define LEAD_US(us)  ((uint32_t)((DW1000_TIME_CLOCK_HZ * (us)) / 1000000))
 
 static const char *
@@ -4019,6 +4069,7 @@ main(void)
     step("tx lead measurement",  step_tx_lead_measure(&dw, &stub));
     step("tx lead measure, busy",step_tx_lead_measure_busy(&dw, &stub));
     step("tx lead, fixed and its lines", step_tx_lead_fixed(&dw, &stub));
+    step("tx frame airtime",     step_tx_frame_airtime(&dw, &stub));
     step("tx too-late counters", step_tx_late_counters(&dw, &stub));
     step("tx late, retry disabled", step_tx_late_no_retry(&dw, &stub));
 #if DW1000_WITH_PROFILING
