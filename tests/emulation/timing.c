@@ -58,6 +58,7 @@
 #include "rsvc.h"
 
 #include "../common/check.h"
+#include "stub.h"
 
 #if defined(__FreeBSD__)
 #include <sys/sysctl.h>
@@ -99,29 +100,6 @@ thread_count(void)
 #endif
 }
 
-
-/*----------------------------------------------------------------------*/
-/* The wire protocol (port/emulation/README.md)                                */
-/*----------------------------------------------------------------------*/
-
-/* Copied rather than included, for the reason smoke.c gives: a medium
- * server is entitled to the document and nothing else.
- */
-struct rsvc_inhdr {                     /* node -> server, 11 bytes */
-    uint16_t type;
-    uint64_t id;
-    uint8_t  flags;
-} __attribute__((packed));
-
-struct rsvc_outhdr {                    /* server -> node, 12 bytes */
-    uint16_t type;
-    uint64_t id;
-    int8_t   status;
-    uint8_t  flags;
-} __attribute__((packed));
-
-#define RSVC_HDR_FLG_INCLUDE_NICKNAME   0x01
-#define RSVC_HDR_FLG_INTERRUPT          0x02
 
 #define STUB_SEED                       0x715E00Du
 
@@ -170,30 +148,6 @@ struct stub {
 };
 
 static void
-stub_send(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
-	  uint16_t type, uint64_t id, int8_t status, uint8_t flags,
-	  const void *data, size_t datalen)
-{
-    uint8_t buf[sizeof(struct rsvc_outhdr) + RSVC_DATA_MAXLEN];
-    struct rsvc_outhdr hdr = {
-	.type = type, .id = id, .status = status, .flags = flags,
-    };
-
-    if (datalen > RSVC_DATA_MAXLEN) {
-	fprintf(stderr, "stub: reply payload too big (%zu)\n", datalen);
-	return;
-    }
-
-    memcpy(buf, &hdr, sizeof(hdr));
-    if (datalen > 0)
-	memcpy(buf + sizeof(hdr), data, datalen);
-
-    if (sendto(s->fd, buf, sizeof(hdr) + datalen, 0,
-	       (const struct sockaddr *)peer, peerlen) < 0)
-	fprintf(stderr, "stub: sendto: %s\n", strerror(errno));
-}
-
-static void
 stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    uint64_t id, const uint8_t *payload, size_t paylen)
 {
@@ -229,7 +183,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	delay_ms        = s->tx_done_delay_ms;
 	pthread_mutex_unlock(&s->lock);
 
-	stub_send(s, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
 	if (delay_ms)
 	    usleep(delay_ms * 1000);
@@ -238,7 +192,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	out.drvid             = in.drvid;
 	out.type              = DW1000_RSVC_TX_DONE;
 	out.tx_done.timestamp = stamp;
-	stub_send(s, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
 		  RSVC_HDR_FLG_INTERRUPT, &out,
 		  offsetof(struct dw1000_driver_iopkt, tx_done.timestamp) +
 		  sizeof(out.tx_done.timestamp));
@@ -257,7 +211,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	}
 	pthread_mutex_unlock(&s->lock);
 
-	stub_send(s, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
 	memset(&out, 0, sizeof(out));
 	pthread_mutex_lock(&s->lock);
@@ -273,7 +227,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	pthread_mutex_unlock(&s->lock);
 
 	if (deliver)
-	    stub_send(s, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
 		      RSVC_HDR_FLG_INTERRUPT, &out,
 		      offsetof(struct dw1000_driver_iopkt, rx.frame) +
 		      framelen);
@@ -282,7 +236,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 
     default:
 	fprintf(stderr, "stub: unknown UWB packet type 0x%02x\n", in.type);
-	stub_send(s, peer, peerlen, RSVC_UWB_IO, id, -1, 0, NULL, 0);
+	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, -1, 0, NULL, 0);
 	break;
     }
 }
@@ -341,12 +295,12 @@ stub_medium(void *args)
 
 	switch (hdr.type) {
 	case RSVC_OPEN:
-	    stub_send(s, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
 	    break;
 
 	case RSVC_SEED_GET: {
 	    uint32_t seed = STUB_SEED;
-	    stub_send(s, &peer, peerlen, hdr.type, hdr.id, 0, 0,
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0,
 		      &seed, sizeof(seed));
 	    break;
 	}
@@ -354,7 +308,7 @@ stub_medium(void *args)
 	case RSVC_UWB_IO:
 	    if (paylen < DW1000_DRIVER_PKT_HDRLEN) {
 		fprintf(stderr, "stub: short UWB packet (%zu bytes)\n", paylen);
-		stub_send(s, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
+		stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
 		break;
 	    }
 	    stub_uwb_io(s, &peer, peerlen, hdr.id, payload, paylen);
@@ -362,7 +316,7 @@ stub_medium(void *args)
 
 	case RSVC_CLOSE: {
 	    bool last;
-	    stub_send(s, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
 	    pthread_mutex_lock(&s->lock);
 	    last = s->shutdown;
 	    pthread_mutex_unlock(&s->lock);
@@ -373,7 +327,7 @@ stub_medium(void *args)
 
 	default:
 	    fprintf(stderr, "stub: unknown service type 0x%04x\n", hdr.type);
-	    stub_send(s, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
 	    break;
 	}
     }
@@ -3647,8 +3601,6 @@ step_unanswered_call(dw1000_t *dw, struct stub *s)
 /* Defined with the rest of the harness below; this step needs to build a
  * medium of its own, which is the only reason they are used up here.
  */
-static bool make_socket_dir(char *dir, size_t dirlen,
-			    char *sock, size_t socklen);
 static bool stub_start(struct stub *s, const char *path, pthread_t *thread);
 
 /* The medium server disappears while the node is still running.
@@ -3702,7 +3654,7 @@ step_medium_vanishes(dw1000_t *dw, struct stub *s)
     /* A medium of its own, so that taking it away does not take the
      * one every other step is using with it.
      */
-    if (!make_socket_dir(dir2, sizeof(dir2), path2, sizeof(path2)))
+    if (!make_socket_dir("timing", dir2, sizeof(dir2), path2, sizeof(path2)))
 	return "cannot make a second socket directory";
     if (!stub_start(&s2, path2, &th2))
 	return REASON("cannot start the second medium: %s", strerror(errno));
@@ -3778,24 +3730,6 @@ on_alarm(int sig)
     ssize_t n = write(STDERR_FILENO, msg, sizeof(msg) - 1);
     (void)n;
     _exit(1);
-}
-
-static bool
-make_socket_dir(char *dir, size_t dirlen, char *sock, size_t socklen)
-{
-    const char *tmp = getenv("TMPDIR");
-
-    if (tmp == NULL || tmp[0] == '\0')
-	tmp = "/tmp";
-
-    if ((size_t)snprintf(dir, dirlen, "%s/dw1000-timing.XXXXXX", tmp) >= dirlen)
-	return false;
-    if (mkdtemp(dir) == NULL)
-	return false;
-    if ((size_t)snprintf(sock, socklen, "%s/medium", dir) >= socklen)
-	return false;
-
-    return true;
 }
 
 static bool
@@ -3878,7 +3812,7 @@ main(void)
     signal(SIGALRM, on_alarm);
     alarm(60);
 
-    if (!make_socket_dir(dir, sizeof(dir), sockpath, sizeof(sockpath))) {
+    if (!make_socket_dir("timing", dir, sizeof(dir), sockpath, sizeof(sockpath))) {
 	fprintf(stderr, "timing: cannot make a socket directory\n");
 	return 1;
     }

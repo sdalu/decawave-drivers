@@ -67,59 +67,13 @@
 #include "rsvc.h"
 
 #include "../common/check.h"
+#include "stub.h"
 
-
-/*----------------------------------------------------------------------*/
-/* The wire protocol (port/emulation/README.md)                                */
-/*----------------------------------------------------------------------*/
-
-/* Copied rather than included: <rsvc.h> exports the client API, while
- * the framing a server has to speak is described in port/emulation/README.md
- * and written in rsvc.c, which is not a header. A medium server is
- * entitled to nothing but the document, so the test takes nothing else
- * either, and a change to the framing that skips the document breaks
- * this test, which is the point.
- */
-struct rsvc_inhdr {                     /* node -> server, 11 bytes */
-    uint16_t type;
-    uint64_t id;
-    uint8_t  flags;
-} __attribute__((packed));
-
-struct rsvc_outhdr {                    /* server -> node, 12 bytes */
-    uint16_t type;
-    uint64_t id;
-    int8_t   status;
-    uint8_t  flags;
-} __attribute__((packed));
-
-#define RSVC_HDR_FLG_INCLUDE_NICKNAME   0x01
-#define RSVC_HDR_FLG_INTERRUPT          0x02
 
 
 /*----------------------------------------------------------------------*/
 /* Frame check sequence                                                 */
 /*----------------------------------------------------------------------*/
-
-/* The same routine the model uses to append an FCS on transmit and to
- * check one on receive (e_crc16_ccitt(), static in osal.c). Recomputed
- * here so that the test checks the bytes on the wire against the 802.15.4
- * FCS, and not merely against the port agreeing with itself.
- */
-static uint16_t
-crc16_ccitt(const uint8_t *src, size_t len)
-{
-    uint16_t seed = 0x0000;
-    for (; len > 0; len--) {
-	uint8_t e, f;
-
-	e = seed ^ *src++;
-	f = e ^ (e << 4);
-	seed = (seed >> 8) ^ ((uint16_t)f << 8) ^
-	       ((uint16_t)f << 3) ^ ((uint16_t)f >> 4);
-    }
-    return seed;
-}
 
 
 /*----------------------------------------------------------------------*/
@@ -167,36 +121,6 @@ stub_stamp(struct stub *s)
     return now;
 }
 
-/* One datagram back to whoever sent the request. A reply and an
- * interrupt differ only by the id (0 for an interrupt) and the flag.
- */
-static void
-stub_send(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
-	  uint16_t type, uint64_t id, int8_t status, uint8_t flags,
-	  const void *data, size_t datalen)
-{
-    uint8_t buf[sizeof(struct rsvc_outhdr) + RSVC_DATA_MAXLEN];
-    struct rsvc_outhdr hdr = {
-	.type   = type,
-	.id     = id,
-	.status = status,
-	.flags  = flags,
-    };
-
-    if (datalen > RSVC_DATA_MAXLEN) {
-	fprintf(stderr, "stub: reply payload too big (%zu)\n", datalen);
-	return;
-    }
-
-    memcpy(buf, &hdr, sizeof(hdr));
-    if (datalen > 0)
-	memcpy(buf + sizeof(hdr), data, datalen);
-
-    if (sendto(s->fd, buf, sizeof(hdr) + datalen, 0,
-	       (const struct sockaddr *)peer, peerlen) < 0)
-	fprintf(stderr, "stub: sendto: %s\n", strerror(errno));
-}
-
 /* An RSVC_UWB_IO request: TX, which the stub completes and remembers,
  * or RX_CONFIG, which hands the remembered frame back.
  */
@@ -234,13 +158,13 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	s->tx_done_time = stamp;
 	pthread_mutex_unlock(&s->lock);
 
-	stub_send(s, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
 	memset(&out, 0, sizeof(out));
 	out.drvid             = in.drvid;
 	out.type              = DW1000_RSVC_TX_DONE;
 	out.tx_done.timestamp = stamp;
-	stub_send(s, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
 		  RSVC_HDR_FLG_INTERRUPT, &out,
 		  offsetof(struct dw1000_driver_iopkt, tx_done.timestamp) +
 		  sizeof(out.tx_done.timestamp));
@@ -252,7 +176,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	size_t   framelen = 0;
 	uint64_t stamp    = 0;
 
-	stub_send(s, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
 	memset(&out, 0, sizeof(out));
 	pthread_mutex_lock(&s->lock);
@@ -282,7 +206,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	pthread_mutex_unlock(&s->lock);
 
 	if (deliver)
-	    stub_send(s, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
 		      RSVC_HDR_FLG_INTERRUPT, &out,
 		      offsetof(struct dw1000_driver_iopkt, rx.frame) +
 		      framelen);
@@ -291,7 +215,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 
     default:
 	fprintf(stderr, "stub: unknown UWB packet type 0x%02x\n", in.type);
-	stub_send(s, peer, peerlen, RSVC_UWB_IO, id, -1, 0, NULL, 0);
+	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, -1, 0, NULL, 0);
 	break;
     }
 }
@@ -343,12 +267,12 @@ stub_medium(void *args)
 
 	switch (hdr.type) {
 	case RSVC_OPEN:
-	    stub_send(s, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
 	    break;
 
 	case RSVC_SEED_GET: {
 	    uint32_t seed = STUB_SEED;
-	    stub_send(s, &peer, peerlen, hdr.type, hdr.id, 0, 0,
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0,
 		      &seed, sizeof(seed));
 	    break;
 	}
@@ -356,20 +280,20 @@ stub_medium(void *args)
 	case RSVC_UWB_IO:
 	    if (paylen < DW1000_DRIVER_PKT_HDRLEN) {
 		fprintf(stderr, "stub: short UWB packet (%zu bytes)\n", paylen);
-		stub_send(s, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
+		stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
 		break;
 	    }
 	    stub_uwb_io(s, &peer, peerlen, hdr.id, payload, paylen);
 	    break;
 
 	case RSVC_CLOSE:
-	    stub_send(s, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
 	    running = false;
 	    break;
 
 	default:
 	    fprintf(stderr, "stub: unknown service type 0x%04x\n", hdr.type);
-	    stub_send(s, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
 	    break;
 	}
     }
@@ -679,28 +603,6 @@ on_alarm(int sig)
     _exit(2);
 }
 
-/* The socket lives in a directory of its own, so that two runs at once
- * cannot collide and the cleanup is one rmdir that fails loudly if
- * anything was left behind.
- */
-static bool
-make_socket_dir(char *dir, size_t dirlen, char *sock, size_t socklen)
-{
-    const char *tmp = getenv("TMPDIR");
-
-    if (tmp == NULL || tmp[0] == '\0')
-	tmp = "/tmp";
-
-    if ((size_t)snprintf(dir, dirlen, "%s/dw1000-smoke.XXXXXX", tmp) >= dirlen)
-	return false;
-    if (mkdtemp(dir) == NULL)
-	return false;
-    if ((size_t)snprintf(sock, socklen, "%s/medium", dir) >= socklen)
-	return false;
-
-    return true;
-}
-
 static bool
 stub_start(struct stub *s, const char *path, pthread_t *thread)
 {
@@ -788,7 +690,7 @@ main(void)
     signal(SIGALRM, on_alarm);
     alarm(20);
 
-    if (!make_socket_dir(dir, sizeof(dir), sockpath, sizeof(sockpath))) {
+    if (!make_socket_dir("smoke", dir, sizeof(dir), sockpath, sizeof(sockpath))) {
 	fprintf(stderr, "smoke: cannot make a socket directory\n");
 	return 1;
     }
