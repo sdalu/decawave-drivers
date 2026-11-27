@@ -203,6 +203,24 @@ test_path(char *buf, size_t bufsz, const char *name)
 }
 
 
+/* Write @p fr alone to a fresh file at @p path, as the sniffer would:
+ * open with @p snaplen, one frame with the comment @p note (NULL for
+ * none), close. NULL when all three succeed, else what failed. */
+static const char *
+write_one(const char *path, uint32_t snaplen, const struct capture_frame *fr,
+	  const char *note)
+{
+    int rc;
+
+    if ((rc = pcapng_open(path, snaplen)) != 0)
+	return REASON("pcapng_open: %d", rc);
+    if ((rc = pcapng_write(fr, note)) != 0)
+	return REASON("pcapng_write: %d", rc);
+    if ((rc = pcapng_close()) != 0)
+	return REASON("pcapng_close: %d", rc);
+    return NULL;
+}
+
 /*----------------------------------------------------------------------*/
 /* 1. Section Header Block and Interface Description Block, field by     */
 /*    field                                                               */
@@ -350,15 +368,8 @@ case_epb_padding(void)
     test_path(path, sizeof(path), "epb-padding.pcapng");
     frame_init(&fr, 7, 7);	/* 7 bytes: not a multiple of 4 */
 
-    rc = pcapng_open(path, 2000);
-    if (rc != 0)
-	return REASON("pcapng_open: %d", rc);
-    rc = pcapng_write(&fr, NULL);
-    if (rc != 0)
-	return REASON("pcapng_write: %d", rc);
-    rc = pcapng_close();
-    if (rc != 0)
-	return REASON("pcapng_close: %d", rc);
+    if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
+	return why;
 
     f = fopen(path, "rb");
     if (f == NULL)
@@ -421,15 +432,8 @@ case_epb_truncated(void)
     frame_init(&fr, 20, 200);	/* driver reported 200, only 20 kept */
     fr.flags = CAPTURE_F_TRUNCATED;
 
-    rc = pcapng_open(path, 2000);
-    if (rc != 0)
-	return REASON("pcapng_open: %d", rc);
-    rc = pcapng_write(&fr, NULL);
-    if (rc != 0)
-	return REASON("pcapng_write: %d", rc);
-    rc = pcapng_close();
-    if (rc != 0)
-	return REASON("pcapng_close: %d", rc);
+    if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
+	return why;
 
     f = fopen(path, "rb");
     if (f == NULL)
@@ -560,9 +564,9 @@ check_metadata_file(const char *path, const struct capture_frame *fr,
 static const char *
 case_epb_with_metadata(void)
 {
+    const char          *why;
     char                 path[256];
     struct capture_frame fr;
-    int                  rc;
 
     test_path(path, sizeof(path), "epb-meta.pcapng");
     frame_init(&fr, 10, 10);
@@ -578,15 +582,8 @@ case_epb_with_metadata(void)
     fr.meta.std_noise       = 10;
     fr.meta.max_noise       = 20;
 
-    rc = pcapng_open(path, 2000);
-    if (rc != 0)
-	return REASON("pcapng_open: %d", rc);
-    rc = pcapng_write(&fr, NULL);
-    if (rc != 0)
-	return REASON("pcapng_write: %d", rc);
-    rc = pcapng_close();
-    if (rc != 0)
-	return REASON("pcapng_close: %d", rc);
+    if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
+	return why;
 
     return check_metadata_file(path, &fr, 1);
 }
@@ -594,23 +591,16 @@ case_epb_with_metadata(void)
 static const char *
 case_epb_without_metadata(void)
 {
+    const char          *why;
     char                 path[256];
     struct capture_frame fr;
-    int                  rc;
 
     test_path(path, sizeof(path), "epb-nometa.pcapng");
     frame_init(&fr, 10, 10);
     fr.flags = 0;	/* CAPTURE_F_METADATA clear: meta was never read */
 
-    rc = pcapng_open(path, 2000);
-    if (rc != 0)
-	return REASON("pcapng_open: %d", rc);
-    rc = pcapng_write(&fr, NULL);
-    if (rc != 0)
-	return REASON("pcapng_write: %d", rc);
-    rc = pcapng_close();
-    if (rc != 0)
-	return REASON("pcapng_close: %d", rc);
+    if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
+	return why;
 
     return check_metadata_file(path, &fr, 0);
 }
@@ -623,9 +613,9 @@ case_epb_without_metadata(void)
 static const char *
 case_comment_sentinels(void)
 {
+    const char          *why;
     char                 path[256];
     struct capture_frame fr;
-    int                  rc;
     const char          *err;
     char                 expected[192];
 
@@ -642,15 +632,8 @@ case_comment_sentinels(void)
     fr.meta.std_noise       = 2;
     fr.meta.max_noise       = 3;
 
-    rc = pcapng_open(path, 2000);
-    if (rc != 0)
-	return REASON("pcapng_open: %d", rc);
-    rc = pcapng_write(&fr, NULL);
-    if (rc != 0)
-	return REASON("pcapng_write: %d", rc);
-    rc = pcapng_close();
-    if (rc != 0)
-	return REASON("pcapng_close: %d", rc);
+    if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
+	return why;
 
     err = check_metadata_file(path, &fr, 1);
     if (err != NULL)
@@ -706,15 +689,8 @@ case_epb_timestamp(void)
     test_path(path, sizeof(path), "epb-timestamp.pcapng");
     frame_init(&fr, 8, 8);
 
-    rc = pcapng_open(path, 2000);
-    if (rc != 0)
-	return REASON("pcapng_open: %d", rc);
-    rc = pcapng_write(&fr, NULL);
-    if (rc != 0)
-	return REASON("pcapng_write: %d", rc);
-    rc = pcapng_close();
-    if (rc != 0)
-	return REASON("pcapng_close: %d", rc);
+    if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
+	return why;
 
     f = fopen(path, "rb");
     if (f == NULL)
@@ -802,28 +778,21 @@ read_epb_comment(const char *path, const struct capture_frame *fr,
 static const char *
 case_epb_note(void)
 {
+    const char          *why;
     char                 path[256];
     struct capture_frame fr;
     struct block         b;
     const uint8_t       *txt;
     size_t               len;
     const char          *err;
-    int                  rc;
 
     /* (a) metadata AND a note: the radio half, a bar, then the note. */
     test_path(path, sizeof(path), "epb-note-both.pcapng");
     frame_init(&fr, 4, 4);
     fr.flags = CAPTURE_F_METADATA;
 
-    rc = pcapng_open(path, 2000);
-    if (rc != 0)
-	return REASON("pcapng_open: %d", rc);
-    rc = pcapng_write(&fr, "spank ftmbc round=3");
-    if (rc != 0)
-	return REASON("pcapng_write: %d", rc);
-    rc = pcapng_close();
-    if (rc != 0)
-	return REASON("pcapng_close: %d", rc);
+    if ((why = write_one(path, 2000, &fr, "spank ftmbc round=3")) != NULL)
+	return why;
 
     err = read_epb_comment(path, &fr, &b, &txt, &len);
     if (err != NULL)
@@ -850,15 +819,8 @@ case_epb_note(void)
     frame_init(&fr, 4, 4);
     fr.flags = 0;
 
-    rc = pcapng_open(path, 2000);
-    if (rc != 0)
-	return REASON("pcapng_open: %d", rc);
-    rc = pcapng_write(&fr, "bare note");
-    if (rc != 0)
-	return REASON("pcapng_write: %d", rc);
-    rc = pcapng_close();
-    if (rc != 0)
-	return REASON("pcapng_close: %d", rc);
+    if ((why = write_one(path, 2000, &fr, "bare note")) != NULL)
+	return why;
 
     err = read_epb_comment(path, &fr, &b, &txt, &len);
     if (err != NULL)
@@ -875,15 +837,8 @@ case_epb_note(void)
     frame_init(&fr, 4, 4);
     fr.flags = 0;
 
-    rc = pcapng_open(path, 2000);
-    if (rc != 0)
-	return REASON("pcapng_open: %d", rc);
-    rc = pcapng_write(&fr, "");
-    if (rc != 0)
-	return REASON("pcapng_write: %d", rc);
-    rc = pcapng_close();
-    if (rc != 0)
-	return REASON("pcapng_close: %d", rc);
+    if ((why = write_one(path, 2000, &fr, "")) != NULL)
+	return why;
 
     err = read_epb_comment(path, &fr, &b, &txt, &len);
     if (err != NULL)
@@ -909,15 +864,8 @@ case_epb_note(void)
 	frame_init(&fr, 4, 4);
 	fr.flags = CAPTURE_F_METADATA;
 
-	rc = pcapng_open(path, 2000);
-	if (rc != 0)
-	    return REASON("pcapng_open: %d", rc);
-	rc = pcapng_write(&fr, huge);
-	if (rc != 0)
-	    return REASON("pcapng_write: %d", rc);
-	rc = pcapng_close();
-	if (rc != 0)
-	    return REASON("pcapng_close: %d", rc);
+	if ((why = write_one(path, 2000, &fr, huge)) != NULL)
+	    return why;
 
 	err = read_epb_comment(path, &fr, &b, &txt, &len);
 	if (err != NULL)
