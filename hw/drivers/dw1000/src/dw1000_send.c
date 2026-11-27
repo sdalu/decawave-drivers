@@ -478,11 +478,13 @@ dw1000_tx_extended_vsendv(
 }
 
 #if DW1000_WITH_PROFILING
-// Ticks to microseconds, rounded up: 63897.6 ticks a microsecond
+// Ticks to microseconds, rounded up. Exact in integers: a tick count
+// below 2^44 times a million stays inside 64 bits.
 static unsigned long
 _dw1000_ticks_to_usec_ceil(uint64_t ticks)
 {
-    return (unsigned long)((ticks * 10 + 638975) / 638976);
+    return (unsigned long)((ticks * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
+			   / DW1000_TIME_CLOCK_HZ);
 }
 
 // The bucket holding the sample of the given rank (1 based), as its
@@ -510,10 +512,11 @@ dw1000_tx_latency_format(char *buf, size_t len,
 			 const dw1000_tx_late_counters_t *late)
 {
     // The range the buckets cover, rounded to the nearest microsecond
+    const uint64_t      ticks =
+	(uint64_t)DW1000_TX_LATENCY_BUCKETS << DW1000_TX_LATENCY_SHIFT;
     const unsigned long range =
-	(unsigned long)((((uint64_t)DW1000_TX_LATENCY_BUCKETS
-			  << DW1000_TX_LATENCY_SHIFT) * 10 + 319488)
-			/ 638976);
+	(unsigned long)((ticks * 1000000 + DW1000_TIME_CLOCK_HZ / 2)
+			/ DW1000_TIME_CLOCK_HZ);
 
     if (lat->samples == 0)
 	return snprintf(buf, len,
