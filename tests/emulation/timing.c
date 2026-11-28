@@ -1115,8 +1115,15 @@ sys_state_pmsc(dw1000_t *dw)
 /* A delayed send clears the transmit flags at its programmed instant,
  * not at the TXSTRT write. UM 7.2.17 has TXFRB, TXPRS, TXPHS and TXFRS
  * "automatically cleared at the next transmitter enable"; measured
- * (DW1000.md), a delayed send's enable is the DX_TIME instant, and a
- * standing TXFRS reads set through the whole wait.
+ * (DW1000.md), a standing TXFRS reads set through the whole wait and
+ * is set again once the send has gone out, so the chip clears it when
+ * the transmitter starts and not at the command. The model clears the
+ * four and sets TXFRB at the RMARKER, the DX_TIME instant. Where the
+ * chip's enable falls between the start of power-up, the start of the
+ * preamble Ton before the RMARKER, and the RMARKER itself is not
+ * established here: the measurement brackets it only between 4.5 ms
+ * into a 5 ms wait and 9 ms, so the model may show the previous send's
+ * flags for up to Ton, or Ton and the power-up, longer than the chip.
  *
  * The start is written to SYS_CTRL by hand: dw1000_tx_start() clears
  * the four itself before a delayed start, so through it the model's

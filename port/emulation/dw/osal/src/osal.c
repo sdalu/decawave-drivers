@@ -1816,9 +1816,12 @@ static int e_tx_engage(struct dw1000_emulation *e) {
 
 /* The transmitter enable, as the four transmit event flags see it. UM
  * 7.2.17 has TXFRB, TXPRS, TXPHS and TXFRS "automatically cleared at
- * the next transmitter enable"; for a delayed send that enable is the
- * programmed instant, not the TXSTRT write (DW1000.md: a standing TXFRS
- * reads set through the whole wait). TXFRB is then set, the frame
+ * the next transmitter enable"; for a delayed send that enable is not
+ * the TXSTRT write (DW1000.md: a standing TXFRS reads set at least 4.5 ms
+ * into a 5 ms wait). The model takes the programmed instant; the chip's
+ * own moment, power-up or preamble start before it, is not established,
+ * so the model may show the previous flags up to a preamble airtime
+ * longer than the chip. TXFRB is then set, the frame
  * beginning. Then IRQS is settled, as the chip would: the flags cleared
  * may have held the line up, and this send's completion must be a
  * rising edge of its own. TXFRB set can raise the line for a host that
