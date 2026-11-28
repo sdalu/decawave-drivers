@@ -1814,6 +1814,27 @@ static int e_tx_engage(struct dw1000_emulation *e) {
     return e_tx_deliver(e, &pkt, len);
 }
 
+/* The transmitter enable, as the four transmit event flags see it. UM
+ * 7.2.17 has TXFRB, TXPRS, TXPHS and TXFRS "automatically cleared at
+ * the next transmitter enable"; for a delayed send that enable is the
+ * programmed instant, not the TXSTRT write (DW1000.md: a standing TXFRS
+ * reads set through the whole wait). TXFRB is then set, the frame
+ * beginning. Then IRQS is settled, as the chip would: the flags cleared
+ * may have held the line up, and this send's completion must be a
+ * rising edge of its own. Clearing can only lower the line, so there is
+ * no edge to report. The mutex must be held.
+ */
+static void e_tx_enable_flags(struct dw1000_emulation *e) {
+    // 40 bits: TXPUTE is bit 34, and the 32-bit accessors would drop it
+    uint64_t sys_status = E_REG_IC_READ40_KEY(e, SYS_STATUS);
+    DW1000_SET_FLG(sys_status, SYS_STATUS_TXFRB);
+    DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPRS);
+    DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPHS);
+    DW1000_CLR_FLG(sys_status, SYS_STATUS_TXFRS);
+    E_REG_IC_WRITE40_KEY(e, sys_status, SYS_STATUS);
+    (void)e_irq_update(e);
+}
+
 /* A delayed send has come due.
  *
  * The check and the commitment are one hold. Splitting them (test the
@@ -1834,6 +1855,7 @@ static void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
 	return;
     }
     E_SET_STATE(e, TX);
+    e_tx_enable_flags(e);
     pkt = e->tx_pkt;
     len = e->tx_pktlen;
     pthread_mutex_unlock(&e->mutex);
@@ -1847,10 +1869,6 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 
     uint32_t tx_fctrl   = E_REG_IC_READ32_KEY(e, TX_FCTRL);
     uint32_t sys_ctrl   = E_REG_IC_READ32_KEY(e, SYS_CTRL);
-    /* 40 bits, not 32: TXPUTE is bit 34, in the fifth byte, and the
-     * 32-bit accessors would drop it on the way back out.
-     */
-    uint64_t sys_status = E_REG_IC_READ40_KEY(e, SYS_STATUS);
     int      len        = DW1000_GET_VAL(tx_fctrl, TX_FCTRL_TFLE_TFLEN);
     int      offset     = DW1000_GET_VAL(tx_fctrl, TX_FCTRL_TXBOFFS   );
     int      ranging    = DW1000_GET_FLG(tx_fctrl, TX_FCTRL_TR        );
@@ -1903,15 +1921,10 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
     if (ranging) flags |= DW1000_RSVC_FLG_RANGING;
 
 
-    // Cleared at transmitter enable:
-    //  TXFRB : Transmit Frame Begin
-    //  TXPRS : Transmit Preamble Sent
-    //  TXPHS : Transmit PHY Header Sent
-    //  TXFRS : Transmit Frame Sent
-    DW1000_SET_FLG(sys_status, SYS_STATUS_TXFRB);
-    DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPRS);
-    DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPHS);
-    DW1000_CLR_FLG(sys_status, SYS_STATUS_TXFRS);
+    /* The transmit flags are not touched yet: an immediate send's enable
+     * is below, a delayed send's is the programmed instant
+     * (e_tx_enable_flags()).
+     */
 
     // Sys Ctrl
     // - Suppress auto-FCS transmission
@@ -1964,11 +1977,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 
     if (!delayed) {
 	e->tx_rawst = 0;
-	E_REG_IC_WRITE40_KEY(e, sys_status, SYS_STATUS);
-	/* The flags the enable cleared may have held the line up: settle
-	 * IRQS now, as the chip would, so that this send's completion is a
-	 * rising edge of its own. */
-	(void)e_irq_update(e);
+	e_tx_enable_flags(e);
 	pthread_mutex_unlock(&e->mutex);
 	return e_tx_engage(e);
     }
@@ -2005,7 +2014,6 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
      */
     e->tx_start = e_clock_forward(now, start);
     e->tx_rawst = dx;
-    E_REG_IC_WRITE40_KEY(e, sys_status, SYS_STATUS);
 
     E_SET_STATE(e, TX_WAIT);
     e_deadline_arm(e, E_DEADLINE_TX, e->tx_start + ton, 0);

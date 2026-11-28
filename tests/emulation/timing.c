@@ -1110,6 +1110,118 @@ sys_state_pmsc(dw1000_t *dw)
     return (v >> 16) & 0x1F;
 }
 
+/* A delayed send clears the transmit flags at its programmed instant,
+ * not at the TXSTRT write. UM 7.2.17 has TXFRB, TXPRS, TXPHS and TXFRS
+ * "automatically cleared at the next transmitter enable"; measured
+ * (DW1000.md), a delayed send's enable is the DX_TIME instant, and a
+ * standing TXFRS reads set through the whole wait.
+ *
+ * The start is written to SYS_CTRL by hand: dw1000_tx_start() clears
+ * the four itself before a delayed start, so through it the model's
+ * own timing would never show. A send left unprocessed provides the
+ * standing TXFRS; the stub holds the delayed frame's TX_DONE for
+ * 100 ms, so that between the instant and the completion the frame is
+ * on the air with TXFRB set and TXFRS clear.
+ */
+#define TX_FLAGS_LEAD_MS	20	/* the wait the flags are read in */
+
+static const char *
+step_tx_delayed_flags_at_instant(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t txfrb = DW1000_FLG_SYS_STATUS_TXFRB;
+    const uint32_t txfrs = DW1000_FLG_SYS_STATUS_TXFRS;
+    const char    *why   = NULL;
+    uint32_t       st;
+    unsigned       pmsc;
+    uint64_t       dx;
+
+    cfgp->rx_keep_on = 0;
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_idle(dw);
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the first send was refused";
+	goto done;
+    }
+    if (!wait_line(IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for the first send's completion";
+	goto done;
+    }
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if ((st & txfrs) == 0) {
+	why = "no standing TXFRS after the first send";
+	goto done;
+    }
+
+    pthread_mutex_lock(&s->lock);
+    s->tx_done_delay_ms = 100;
+    pthread_mutex_unlock(&s->lock);
+
+    dx = (dw1000_get_system_time(dw) + MSEC(TX_FLAGS_LEAD_MS))
+       & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    dw1000_txrx_set_time(dw, dx);
+    _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
+		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TXDLYS);
+
+    /* At the command and halfway through the wait: the previous send's
+     * flags. The state is read after the status, so a TX_WAIT here
+     * says the status was read inside the wait. */
+    for (int i = 0; i < 2; i++) {
+	if (i == 1)
+	    usleep(TX_FLAGS_LEAD_MS * 1000 / 2);
+	st   = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+	pmsc = sys_state_pmsc(dw);
+	if (pmsc != 2) {
+	    why = REASON("PMSC reads %u %s, not 2 (TX_WAIT)", pmsc,
+			 i ? "halfway through the wait" : "at the command");
+	    goto done;
+	}
+	if ((st & (txfrb | txfrs)) != (txfrb | txfrs)) {
+	    why = REASON("SYS_STATUS 0x%08" PRIx32 " %s: TXFRB and TXFRS"
+			 " must keep the previous send's values until the"
+			 " programmed instant", st,
+			 i ? "halfway through the wait" : "at the command");
+	    goto done;
+	}
+    }
+
+    /* Past the instant, inside the 100 ms the stub holds TX_DONE back:
+     * the enable has cleared the four and the frame has begun. */
+    usleep(TX_FLAGS_LEAD_MS * 1000);
+    st   = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    pmsc = sys_state_pmsc(dw);
+    if (pmsc != 4) {
+	why = REASON("PMSC reads %u past the programmed instant, not 4 (TX)",
+		     pmsc);
+	goto done;
+    }
+    if ((st & (txfrb | txfrs)) != txfrb) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " past the programmed"
+		     " instant: want TXFRB set and TXFRS clear", st);
+	goto done;
+    }
+
+    /* The completion is a rising edge of its own. */
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+	why = "no completion for the delayed send";
+	goto done;
+    }
+
+done:
+    pthread_mutex_lock(&s->lock);
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 /* rx_keep_on: the pass that reports a frame wait timeout re-enables the
  * receiver by itself, with no rx_start from the test or the callbacks.
  * On the previous driver (no rx_keep_on) PMSC is left at 1 (IDLE).
@@ -4166,6 +4278,8 @@ main(void)
     step("tx delayed",           step_tx_delayed(&dw, &stub));
     step("tx delayed, late",     step_tx_delayed_late(&dw, &stub));
     step("tx delayed after late",step_tx_delayed_after_late(&dw, &stub));
+    step("tx delayed, flags cleared at the instant",
+	 step_tx_delayed_flags_at_instant(&dw, &stub));
     step("tx embed timestamp",   step_tx_embed_timestamp(&dw, &stub));
     step("tx lead statistics",   step_tx_lead_stats(&dw, &stub));
     step("tx lead measurement",  step_tx_lead_measure(&dw, &stub));
