@@ -1016,6 +1016,76 @@ step_tx_jitter(struct stub *s)
     return NULL;
 }
 
+/* Holds the bus for a while, as a stalled host would between a frame's
+ * wake and its send. */
+struct bus_stall {
+    unsigned after_ms;
+    unsigned hold_ms;
+};
+
+static void *
+bus_stall_thread(void *arg)
+{
+    const struct bus_stall *st = arg;
+
+    usleep(st->after_ms * 1000);
+    dw1000_bus_lock();
+    usleep(st->hold_ms * 1000);
+    dw1000_bus_unlock();
+    return NULL;
+}
+
+/* The tx role's count of frames behind their slot. Ten frames 20 ms
+ * apart: run alone, none is behind. With the bus held 45 ms from about
+ * 70 ms in, the frame due at 80 ms comes to its send some 35 ms late,
+ * past the gap less the airtime, and is counted, and the furthest is
+ * past that slack too.
+ */
+static const char *
+step_tx_behind(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    const uint32_t   gap   = 20000;
+    const unsigned   n     = 10;
+    struct bus_stall stall = { .after_ms = 70, .hold_ms = 45 };
+    pthread_t        th;
+
+    (void)s;
+    const uint64_t air  = dw1000_tx_get_frame_airtime(&dw, 8 + DW1000_CRC_LENGTH);
+    const uint32_t air_us =
+	(uint32_t)((air * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
+		   / DW1000_TIME_CLOCK_HZ);
+
+    nlines = 0;
+    r = dw1000_probe_tx_run(&dw, n, gap, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+			    "T1", collect);
+    if (r.failed || r.started != n)
+	return REASON("alone: failed=%d started=%u, wanted %u started",
+		      (int)r.failed, (unsigned)r.started, n);
+    if (r.behind_slack_us != gap - air_us)
+	return REASON("slack %" PRIu32 " us, wanted the gap less the %"
+		      PRIu32 " us airtime", r.behind_slack_us, air_us);
+    if (r.behind != 0)
+	return REASON("alone: %" PRIu32 " frames behind their slot, the"
+		      " furthest %" PRIu32 " us, wanted none", r.behind,
+		      r.behind_max_us);
+
+    if (pthread_create(&th, NULL, bus_stall_thread, &stall) != 0)
+	return "cannot start the thread that holds the bus";
+    nlines = 0;
+    r = dw1000_probe_tx_run(&dw, n, gap, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+			    "T1", collect);
+    pthread_join(th, NULL);
+    if (r.failed || r.attempted != n)
+	return REASON("stalled: failed=%d attempted=%u, wanted %u attempted",
+		      (int)r.failed, (unsigned)r.attempted, n);
+    if (r.behind < 1 || r.behind_max_us <= r.behind_slack_us)
+	return REASON("stalled: %" PRIu32 " frames behind, the furthest %"
+		      PRIu32 " us, wanted at least one past the %" PRIu32
+		      " us slack", r.behind, r.behind_max_us, r.behind_slack_us);
+    return NULL;
+}
+
 /* The delayed tx role: every frame a delayed send carrying its
  * timestamp, on the schedule, the driver's too-late counters zeroed when
  * it starts and holding its own sends at its end. With room, nothing is
@@ -1615,6 +1685,7 @@ main(void)
     step("initiator: nobody answers", step_init_nobody(&stub));
     step("tx sends and is told",      step_tx(&stub));
     step("tx jitter, within its slot", step_tx_jitter(&stub));
+    step("tx behind its slot",        step_tx_behind(&stub));
     step("tx delayed, and late",      step_tx_delayed(&stub));
     step("tx delayed under load",     step_tx_delayed_load(&stub));
     step("rx counts, and rejections", step_rx(&stub));

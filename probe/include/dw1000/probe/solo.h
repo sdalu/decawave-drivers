@@ -108,6 +108,16 @@ struct dw1000_probe_tx_result {
     uint32_t completed;     /**< completions reported by the end of the run;
                                  short of @p started means a completion
                                  never came, not that a frame was lost     */
+    uint32_t behind;        /**< frames that came to their send, the bus
+                                 held, more than @p behind_slack_us after
+                                 their slot: late enough that the next
+                                 frame, kept to its own slot, may find
+                                 this one still pending and be refused
+                                 as busy; with a jitter, a lower bound     */
+    uint32_t behind_slack_us; /**< the gap less the lead and the frame's
+                                 airtime, 0 when the two fill the gap      */
+    uint32_t behind_max_us; /**< the furthest any frame came to its send
+                                 after its slot                            */
 };
 
 /**

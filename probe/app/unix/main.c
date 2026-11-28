@@ -1021,6 +1021,10 @@ main(int argc, char *argv[])
                 INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed",
                      result.started, count, result.completed);
         }
+        INFO("tx: %" PRIu32 " frame%s more than %" PRIu32 " us behind"
+             " the slot, the furthest %" PRIu32 " us", result.behind,
+             result.behind == 1 ? "" : "s", result.behind_slack_us,
+             result.behind_max_us);
         break;
     }
 

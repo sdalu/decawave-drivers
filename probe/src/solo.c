@@ -309,6 +309,17 @@ stress_stop(void)
 /* tx                                                                   */
 /*======================================================================*/
 
+/* The tx role's frame on the air, rounded up to the microsecond. */
+static uint32_t
+tx_frame_air_us(dw1000_t *dw)
+{
+    const uint64_t ticks = dw1000_tx_get_frame_airtime(dw,
+                               sizeof(tx_payload) + DW1000_CRC_LENGTH);
+
+    return (uint32_t)((ticks * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
+                      / DW1000_TIME_CLOCK_HZ);
+}
+
 /* One body for both tx entry points: a lead of 0 sends each frame at
  * once, anything else as a delayed send that far ahead, under the load
  * the rest of @p p asks for; @p jitter_us offsets each frame in its
@@ -377,6 +388,14 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
         dw1000_bus_unlock();
     }
 
+    /* A frame that comes to its send later than this after its slot is
+     * still pending when the next comes to its own on time: the send
+     * returns about the lead and the airtime before the frame is over.
+     * A jitter can bring the next one early in its slot, and a frame
+     * less late than this collides as well. */
+    const uint32_t busy_us = lead_us + tx_frame_air_us(dw);
+    result.behind_slack_us = gap_us > busy_us ? gap_us - busy_us : 0;
+
     /* Paced on an ABSOLUTE schedule, frame i at the start plus i gaps,
      * never "send, then sleep the gap". A send takes a moment of its own,
      * different on every host, so relative pacing gives two transmitters
@@ -397,13 +416,24 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
 
         /* Slept through the sampler, so a gap longer than the sampling
          * interval does not suspend the sampling. */
-        sampler_wait_until(&s, t0 + (dw1000_time_t)i * gap_us + offset);
+        const dw1000_time_t slot = t0 + (dw1000_time_t)i * gap_us + offset;
+        sampler_wait_until(&s, slot);
 
         result.attempted++;
 
         /* One frame, one hold of the bus, so the event thread reports
          * completions as they happen rather than at the end. */
         dw1000_bus_lock();
+
+        /* Dated with the bus held, so a stall of the host in the wake
+         * from the sleep or in the wait for the bus is counted. */
+        const dw1000_time_t at     = dw1000_now();
+        const uint64_t      behind = at > slot ? at - slot : 0;
+        if (behind > result.behind_slack_us)
+            result.behind++;
+        if (behind > result.behind_max_us)
+            result.behind_max_us =
+                behind < UINT32_MAX ? (uint32_t)behind : UINT32_MAX;
 #if DW1000_WITH_EXTENDED_SEND
         if (lead_us != 0) {
             /* A copy: the send writes the timestamp into the frame. */
@@ -467,12 +497,9 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
 uint32_t
 dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us)
 {
-    const uint64_t ticks  = dw1000_tx_get_frame_airtime(dw,
-                                sizeof(tx_payload) + DW1000_CRC_LENGTH);
-    const uint64_t air_us = (ticks * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
-                            / DW1000_TIME_CLOCK_HZ;
+    const uint32_t air_us = tx_frame_air_us(dw);
 
-    return (gap_us > air_us) ? (uint32_t)(gap_us - air_us) : 0;
+    return (gap_us > air_us) ? gap_us - air_us : 0;
 }
 
 struct dw1000_probe_tx_result

@@ -199,6 +199,7 @@ stack prints):
 tx: S/5000 started, L late, B busy, R refused, C completed, lead 300 us, load io, cpu 300/1000 us
 tx: H frames heard between the sends
 Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
+tx: K frames more than G us behind the slot, the furthest M us
 ```
 
 The percentiles are 4.1 us buckets' upper edges; the max is exact. A
@@ -206,6 +207,16 @@ The percentiles are 4.1 us buckets' upper edges; the max is exact. A
 waiting when the next is due, and the next is refused, not started.
 The Pi application is built with `DW1000_WITH_PROFILING` for this; no
 other role makes a delayed send.
+
+The last line, which every `tx` run prints, dates each frame as it
+comes to its send with the bus held. G is the gap less the lead and the
+frame's airtime: a frame later than that after its slot is still
+pending when the next comes to its own slot on time, and the next is
+refused as busy. So a busy send with K at 0 is not a stall of this
+host, and one with K above 0 may be. The latency line cannot tell: it
+times a send only from its `SYS_TIME` read on. Under `--jitter` the
+next frame may come early in its own slot, so a frame less late than G
+can be caught as well, and K is a lower bound.
 
 [bitters]: https://gitlab.inria.fr/dalu/bitters
 
@@ -284,7 +295,8 @@ means, and the die is settled when it is below the threshold; why
 means and not readings, and why the spread and not each step, is in
 [`DESIGN.md`](DESIGN.md) and `include/dw1000/probe/settle.h`. Each role
 ends with a summary line of its own: `tx: 3000/3000 started, 3000
-completed` (with `--lead`, the late ones too, and the latency line); `rx: N frames received over S s` and `rx: N frames REJECTED
+completed` (with `--lead`, the late ones too, and the latency line),
+then the frames behind their slot; `rx: N frames received over S s` and `rx: N frames REJECTED
 by the chip`, the second separating corrupt frames from no frames.
 
 A `status` other than `ok` says what was missing rather than dropping
