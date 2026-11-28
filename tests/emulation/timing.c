@@ -358,6 +358,7 @@ static struct {
     pthread_mutex_t lock;
     pthread_cond_t  wake;
     bool            irq;
+    uint64_t        irq_at;     /* the model's clock when the line rose */
 
     bool     tx_done;
     bool     rx_ok;
@@ -411,7 +412,8 @@ line_cb(int line, void *args)
 	return;
 
     pthread_mutex_lock(&evt.lock);
-    evt.irq = true;
+    evt.irq    = true;
+    evt.irq_at = dw1000_emulation_clock();
     pthread_cond_signal(&evt.wake);
     pthread_mutex_unlock(&evt.lock);
 }
@@ -3636,9 +3638,10 @@ step_rx_frame_wait_timeout(dw1000_t *dw, struct stub *s)
 
     elapsed = delta(started, dw1000_get_system_time(dw));
     if (elapsed < (int64_t)MSEC(18))
-	return REASON("RXRFTO came after %" PRId64 " ticks, and 19500"
-		      " units of 65536 ticks is %" PRIu64,
-		      elapsed, (uint64_t)19500 * 65536);
+	return REASON("RXRFTO came after %" PRId64 " ticks, the line rising"
+		      " after %" PRId64 ", and 19500 units of 65536 ticks"
+		      " is %" PRIu64, elapsed, delta(started, evt.irq_at),
+		      (uint64_t)19500 * 65536);
     if (!evt.rx_timeout)
 	return "the rx_timeout callback was not called";
     if (!(evt.rx_timeout_status & DW1000_FLG_SYS_STATUS_RXRFTO))
@@ -3683,10 +3686,14 @@ step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
 	return "no interrupt for the preamble detection timeout";
 
     elapsed = delta(started, dw1000_get_system_time(dw));
+    /* Timed to when the step sees it, so a late wake of this thread
+     * counts as well; the failure says when the line rose too, which
+     * tells the model's lateness from this thread's. */
     if (elapsed < (int64_t)MSEC(18) || elapsed > (int64_t)MSEC(30))
-	return REASON("RXPTO came after %" PRId64 " ticks; (2456+1) PACs"
-		      " of 8 symbols is %" PRIu64,
-		      elapsed, (uint64_t)2457 * 8 * 508 * 128);
+	return REASON("RXPTO came after %" PRId64 " ticks, the line rising"
+		      " after %" PRId64 "; (2456+1) PACs of 8 symbols is %"
+		      PRIu64, elapsed, delta(started, evt.irq_at),
+		      (uint64_t)2457 * 8 * 508 * 128);
     if (!evt.rx_timeout)
 	return "the rx_timeout callback was not called";
     if (!(evt.rx_timeout_status & DW1000_FLG_SYS_STATUS_RXPTO))
