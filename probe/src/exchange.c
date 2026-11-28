@@ -728,11 +728,13 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
             break;
         result.polled++;
 
-        /* The die at the attempt, for REPORT. */
-        int16_t  temp;
-        uint16_t vbat;
+        /* The die at the attempt, for REPORT. No send of this end is
+         * pending here, the poll just received; should the read still be
+         * refused, the frame carries zeros rather than stack contents. */
+        int16_t  temp = 0;
+        uint16_t vbat = 0;
         dw1000_bus_lock();
-        dw1000_read_temp_vbat(dw, &temp, &vbat);
+        (void)dw1000_read_temp_vbat(dw, &temp, &vbat);
         dw1000_bus_unlock();
 
         uint8_t  wire_seq = poll.data[4];
@@ -953,12 +955,15 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
          * over rather than between its frames. */
         int16_t  temp;
         uint16_t vbat;
+        bool     read;
         dw1000_bus_lock();
-        dw1000_read_temp_vbat(dw, &temp, &vbat);
+        read = dw1000_read_temp_vbat(dw, &temp, &vbat);
         dw1000_bus_unlock();
-        rec.init_temp = temp;
-        rec.init_vbat = vbat;
-        rec.present  |= DW1000_PROBE_F_INIT_TEMP | DW1000_PROBE_F_INIT_VBAT;
+        if (read) {
+            rec.init_temp = temp;
+            rec.init_vbat = vbat;
+            rec.present  |= DW1000_PROBE_F_INIT_TEMP | DW1000_PROBE_F_INIT_VBAT;
+        }
 
         if (counted) {
             result.attempted++;

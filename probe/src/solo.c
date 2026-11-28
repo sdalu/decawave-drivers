@@ -115,12 +115,27 @@ elapsed_ds(const struct sampler *s, dw1000_time_t now)
     return (uint32_t)((now - s->start) / 100000u);
 }
 
-static void
+/* The opening and closing readings, outside the sends. A send can still
+ * read as pending there, the last one dropped and never sighted since:
+ * a pass sights it, and the dropped-send check wants two sightings an
+ * airtime and a millisecond apart, so a few passes 2 ms apart settle it.
+ * False when the read was still refused; the outputs are then as they
+ * were. */
+static bool
 read_die(dw1000_t *dw, int16_t *temp, uint16_t *vbat)
 {
-    dw1000_bus_lock();
-    dw1000_read_temp_vbat(dw, temp, vbat);
-    dw1000_bus_unlock();
+    bool read = false;
+
+    for (int i = 0 ; i < 4 && !read ; i++) {
+        if (i > 0)
+            dw1000_sleep(2000);
+        dw1000_bus_lock();
+        if (dw1000_tx_is_pending(dw))
+            dw1000_process_events(dw);
+        read = dw1000_read_temp_vbat(dw, temp, vbat);
+        dw1000_bus_unlock();
+    }
+    return read;
 }
 
 /* A reading, unless a send is pending: dw1000_read_temp_vbat() writes RF
@@ -170,10 +185,11 @@ sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
     s->lines       = 0;
     s->deferred    = false;
 
-    read_die(dw, &temp, &vbat);
+    const bool read = read_die(dw, &temp, &vbat);
     s->start = dw1000_now();
     s->next  = s->start + s->interval_us;
-    sample_emit(s, s->start, temp, vbat);
+    if (read)
+        sample_emit(s, s->start, temp, vbat);
 }
 
 /* A reading if one is due, not emitted: the caller decides whether it
@@ -208,8 +224,8 @@ sampler_end(struct sampler *s)
     int16_t  temp;
     uint16_t vbat;
 
-    read_die(s->dw, &temp, &vbat);
-    sample_emit(s, dw1000_now(), temp, vbat);
+    if (read_die(s->dw, &temp, &vbat))
+        sample_emit(s, dw1000_now(), temp, vbat);
 }
 
 /* Sleep until @p deadline, emitting TEMP lines as they fall due. The

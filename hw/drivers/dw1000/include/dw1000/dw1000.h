@@ -1336,9 +1336,13 @@ dw1000_get_system_time(dw1000_t *dw)
  * @note  It writes RF and calibration registers (UM §6.4), which the
  *        manual has the host configure in IDLE only (§3.1): not while a
  *        send is pending (@p dw1000_tx_is_pending()), its frame then
- *        waiting for DX_TIME or on the air.
+ *        waiting for DX_TIME or on the air. It refuses then.
+ *
+ * @retval true   read, @p temp and @p vbat set
+ * @retval false  a send is pending: nothing written to the chip, and
+ *                @p temp and @p vbat left as they were
  */
-void dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat);
+bool dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat);
 
 
 /**

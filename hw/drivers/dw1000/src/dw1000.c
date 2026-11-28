@@ -1703,7 +1703,15 @@ int dw1000_configure(dw1000_t *dw, dw1000_radio_t radio) {
 // System
 //----------------------------------------------------------------------
 
-void dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat) {
+bool dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat) {
+    // The read writes RF and calibration registers, which UM §3.1 has
+    // the host configure in IDLE only: not while a send waits for
+    // DX_TIME or is on the air. A refusal, not an assertion: a dropped
+    // send stays pending until sighted, and a host reading then is not
+    // in error
+    if (_dw1000_tx_pending(dw))
+	return false;
+
     // From official deca_device.c (undocummented, part of RF_RES2)
     //   These writes should be single writes and in sequence
     // Enable TLD Bias
@@ -1735,6 +1743,7 @@ void dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat) {
     // UM §7.243.2: TC_SARL
     if (temp) *temp = 2300 + ((tempvbat[1] - dw->ref_temp_23) * 114);
     if (vbat) *vbat = 3300 + ((tempvbat[0] - dw->ref_vbat_33) * 1000) / 173;
+    return true;
 }
 
 

@@ -1787,6 +1787,44 @@ step_dropped_delayed_armed_late(dw1000_t *dw, struct stub *s)
     return dropped_delayed_then_send(dw, s, age_armed_late, false);
 }
 
+/* The temperature read reports whether it read: with a delayed send
+ * pending it answers false and leaves both outputs as they were; idle,
+ * true, both set.
+ */
+static const char *
+step_temp_read_reports(dw1000_t *dw, struct stub *s)
+{
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    int16_t  temp = INT16_MIN;
+    uint16_t vbat = 0;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_txrx_idle(dw);
+    dw1000_txrx_set_time(dw, (dw1000_get_system_time(dw) + MSEC(20)) & mask);
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_DELAYED_START) != 0)
+	return "the delayed send to read beside was refused";
+    if (! dw1000_tx_is_pending(dw))
+	return "the delayed send is not pending";
+    if (dw1000_read_temp_vbat(dw, &temp, &vbat))
+	return "a read with a send pending answered true";
+    if ((temp != INT16_MIN) || (vbat != 0))
+	return REASON("a refused read wrote its outputs: temp %d vbat %u",
+		      (int)temp, (unsigned)vbat);
+
+    dw1000_txrx_idle(dw);
+    if (dw1000_tx_is_pending(dw))
+	return "a send is still pending after dw1000_txrx_idle()";
+    if (! dw1000_read_temp_vbat(dw, &temp, &vbat))
+	return "an idle read answered false";
+    if ((temp == INT16_MIN) || (vbat == 0))
+	return REASON("an idle read left its outputs: temp %d vbat %u",
+		      (int)temp, (unsigned)vbat);
+    return NULL;
+}
+
 /* A send the chip drops (Errata TX-1, or a start written into an active
  * receiver): the model does it on request, no transmit flag is ever
  * raised, and the chip stays exactly as it was. The driver has to find
@@ -4571,6 +4609,8 @@ main(void)
 	 step_dropped_embed_found_out_late(&dw, &stub));
     step("a dropped delayed send, armed past its time",
 	 step_dropped_delayed_armed_late(&dw, &stub));
+    step("a temperature read reports that it read",
+	 step_temp_read_reports(&dw, &stub));
     step("a send needs no idle",  step_send_needs_no_idle(&dw, &stub));
     step("a standing completion is consumed", step_standing_completion_is_consumed(&dw, &stub));
     step("state follows a re-arm from rx_ok", step_state_follows_rearm(&dw, &stub));
