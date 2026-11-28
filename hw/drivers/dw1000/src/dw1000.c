@@ -1943,6 +1943,11 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
 	// not do: it cannot tell a time ahead from one more than half the
 	// clock's period (8.6 s) behind. A lead over half the period means
 	// DX_TIME had passed when the arming was read: the send is due.
+	// The elapsed time is itself modulo the 17.2 s period: a dropped
+	// send first sighted more than a period after its arming reads as
+	// waiting when that sighting falls within its lead of a wrap, a
+	// chance of the lead over the period, and the next sighting finds
+	// it dropped.
 	const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
 	const uint64_t half = 1ull << (DW1000_TIME_CLOCK_BITS - 1);
 	uint64_t dx = 0;
