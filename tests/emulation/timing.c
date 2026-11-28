@@ -136,6 +136,12 @@ struct stub {
      */
     unsigned tx_done_delay_ms;
 
+    /* When set, the frame an RX_CONFIG is answered with is held back
+     * this long after the reply, so that it is still in the medium when
+     * the step that asked for it turns the receiver off.
+     */
+    unsigned rx_frame_delay_ms;
+
     /* Written by the stub thread, read by a step once it has finished. */
     uint8_t  frame[DW1000_FRAME_MAXSIZE];
     size_t   framelen;
@@ -201,6 +207,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 
     case DW1000_RSVC_RX_CONFIG: {
 	bool     deliver;
+	unsigned delay_ms;
 	size_t   framelen = 0;
 
 	pthread_mutex_lock(&s->lock);
@@ -209,13 +216,20 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    pthread_mutex_unlock(&s->lock);
 	    return;                     /* no reply, deliberately */
 	}
+	/* Decided as the request arrives, not once it is answered: a step
+	 * may change deliver as soon as its start returns, and whether this
+	 * start gets a frame must not depend on which thread runs first. */
+	deliver  = s->deliver && s->have_frame;
+	delay_ms = deliver ? s->rx_frame_delay_ms : 0;
 	pthread_mutex_unlock(&s->lock);
 
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
+	if (delay_ms)
+	    usleep(delay_ms * 1000);
+
 	memset(&out, 0, sizeof(out));
 	pthread_mutex_lock(&s->lock);
-	deliver = s->deliver && s->have_frame;
 	if (deliver) {
 	    framelen         = s->framelen;
 	    out.drvid        = 0;
@@ -3510,6 +3524,81 @@ step_rx_frame_beats_timeout(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* How long the stub holds back the frame of step_late_frame_round_trip:
+ * long enough that the step, even on a loaded machine, has turned the
+ * receiver off before the frame arrives. */
+#define LATE_FRAME_MS   300
+
+/* One pass of step_late_frame_round_trip: a reception whose frame comes
+ * only after the start's reply, then the receiver turned off, with or
+ * without the round trip first, then the next reception as the next
+ * step would start it. *heard says whether that one was handed a frame.
+ */
+static const char *
+late_frame_pass(dw1000_t *dw, struct stub *s, bool round_trip, bool *heard)
+{
+    pthread_mutex_lock(&s->lock);
+    if (!s->have_frame) {
+	pthread_mutex_unlock(&s->lock);
+	return "the stub holds no frame from an earlier send";
+    }
+    s->deliver           = true;
+    s->rx_frame_delay_ms = LATE_FRAME_MS;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "dw1000_rx_start did not start the reception";
+
+    /* The start has its reply and the frame is still in the medium. */
+    pthread_mutex_lock(&s->lock);
+    s->deliver           = false;
+    s->rx_frame_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+    if (round_trip)
+	dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    dw1000_txrx_off(dw);
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "dw1000_rx_start did not start the next reception";
+    *heard = wait_irq(dw, 3 * LATE_FRAME_MS) && evt.rx_ok;
+    dw1000_txrx_off(dw);
+    return NULL;
+}
+
+/* The round trip step_rx_frame_beats_timeout makes before its TRXOFF.
+ * There a frame comes late only when the reader thread is starved, now
+ * and then; here the stub holds one back past the start's reply, so it
+ * is late on every run. Without the round trip, the next reception must
+ * be handed that frame: this is what shows it was late. With it, the
+ * start returns only once the frame has landed, the medium's datagrams
+ * being handled in order, the TRXOFF drops it, and the next reception
+ * must hear nothing.
+ */
+static const char *
+step_late_frame_round_trip(dw1000_t *dw, struct stub *s)
+{
+    const char *why;
+    bool        heard;
+
+    if ((why = late_frame_pass(dw, s, false, &heard)) != NULL)
+	return why;
+    if (!heard)
+	return "without the round trip, the frame held past the start's"
+	       " reply did not reach the next reception: it was not late";
+
+    if ((why = late_frame_pass(dw, s, true, &heard)) != NULL)
+	return why;
+    if (heard)
+	return "with the round trip, the late frame still reached the next"
+	       " reception";
+
+    return NULL;
+}
+
 /* A delayed receive whose turn-on time has gone by: HPDWARN, and the
  * driver falls back to an immediate start (returning 1) unless told to
  * stay idle.
@@ -4092,6 +4181,8 @@ main(void)
     step("rx frame wait timeout",step_rx_frame_wait_timeout(&dw, &stub));
     step("rx preamble timeout",  step_rx_preamble_timeout(&dw, &stub));
     step("rx frame beats timeout", step_rx_frame_beats_timeout(&dw, &stub));
+    step("a late frame is dropped by the round trip",
+	 step_late_frame_round_trip(&dw, &stub));
     step("unanswered call",      step_unanswered_call(&dw, &stub));
     step("rx delayed",           step_rx_delayed(&dw, &stub));
     step("rx delayed, late",     step_rx_delayed_late(&dw, &stub));
