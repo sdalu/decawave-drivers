@@ -1032,11 +1032,11 @@ main(int argc, char *argv[])
                          delayed.io == DW1000_PROBE_IO_REARM ? "io rearm" :
                                                                "baseline");
             INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " late, %" PRIu32
-                 " busy, %" PRIu32 " refused, %" PRIu32 " completed, lead %"
-                 PRIu32 " us, load %s%s",
+                 " busy, %" PRIu32 " refused, %" PRIu32 " completed, %"
+                 PRIu32 " consumed, lead %" PRIu32 " us, load %s%s",
                  result.started, count, result.late, result.busy,
-                 result.refused, result.completed, delayed.lead_us, load,
-                 rt ? ", rt" : "");
+                 result.refused, result.completed, result.consumed,
+                 delayed.lead_us, load, rt ? ", rt" : "");
             if (delayed.io)
                 INFO("tx: %" PRIu32 " frame%s heard between the sends",
                      result.received, result.received == 1 ? "" : "s");
@@ -1053,13 +1053,14 @@ main(int argc, char *argv[])
 #endif
         } else {
             if (jitter_us)
-                INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed,"
-                     " jitter %" PRIu32 " us%s", result.started, count,
-                     result.completed, jitter_us, rt ? ", rt" : "");
-            else
-                INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed%s",
+                INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed, %"
+                     PRIu32 " consumed, jitter %" PRIu32 " us%s",
                      result.started, count, result.completed,
-                     rt ? ", rt" : "");
+                     result.consumed, jitter_us, rt ? ", rt" : "");
+            else
+                INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed, %"
+                     PRIu32 " consumed%s", result.started, count,
+                     result.completed, result.consumed, rt ? ", rt" : "");
         }
         INFO("tx: %" PRIu32 " frame%s more than %" PRIu32 " us behind"
              " the slot, the furthest %" PRIu32 " us", result.behind,

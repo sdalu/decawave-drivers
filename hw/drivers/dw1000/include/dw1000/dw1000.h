@@ -789,6 +789,9 @@ struct dw1000 {
                             //  first seen absent from the chip (no TX
                             //  flag, transceiver not in TX); 0 otherwise.
                             //  Past the airtime it is a dropped send.
+    uint32_t tx_consumed;   // Completions a send took over unreported:
+                            //  a TXFRS standing when the next send
+                            //  started, released with no tx_done. Wraps
 
     struct {
 	uint32_t sys_cfg;   // Shadow of SYS_CFG,  UM 7.2.6
@@ -1940,6 +1943,23 @@ static inline uint32_t dw1000_tx_get_preamble_airtime(dw1000_t *dw)
  * @return airtime of the frame, in @p DW1000_TIME_CLOCK_HZ ticks
  */
 uint32_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length);
+
+/**
+ * @brief Get how many completions a send took over unreported
+ *
+ * @details A send started while the previous one's completion stands
+ *          unprocessed (TXFRS set, no dw1000_process_events() since)
+ *          takes the transmitter over: the previous frame went out,
+ *          and no tx_done is called for it. This counts those, since
+ *          dw1000_initialise(), so that a host counting its tx_done
+ *          calls can add them back: the two together are the frames
+ *          that went out.
+ *
+ * @param[in]  dw        driver context
+ *
+ * @return the count, wrapping at 2^32
+ */
+uint32_t dw1000_tx_get_consumed(dw1000_t *dw);
 
 
 /**

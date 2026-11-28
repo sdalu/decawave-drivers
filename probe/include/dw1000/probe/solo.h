@@ -106,8 +106,13 @@ struct dw1000_probe_tx_result {
                                  nothing was sent, and nothing else here
                                  means anything                             */
     uint32_t completed;     /**< completions reported by the end of the run;
-                                 short of @p started means a completion
-                                 never came, not that a frame was lost     */
+                                 with @p consumed, short of @p started
+                                 means a completion never came, not that
+                                 a frame was lost                          */
+    uint32_t consumed;      /**< completions the next send took over before
+                                 they were reported (no tx_done for them,
+                                 dw1000_tx_get_consumed()): with
+                                 @p completed, the frames that went out    */
     uint32_t behind;        /**< frames that came to their send, the bus
                                  held, more than @p behind_slack_us after
                                  their slot: late enough that the next

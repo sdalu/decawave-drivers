@@ -237,6 +237,12 @@ driver clears the four itself before the start: measured, a standing
 `TXFRS` stays set through the whole wait and is cleared only when the
 send goes out.
 
+A completion standing when the next send starts is taken over by that
+send: the previous frame went out, the transmitter is free, and no
+`tx_done` is called for it. `dw1000_tx_get_consumed()` counts these, so
+a host counting its `tx_done` calls can add them back; the two together
+are the frames that went out.
+
 ### A delayed-send delay is the whole lead, airtime included
 
 Both `DW1000_TX_DELAYED_DELAY` and the pair held by

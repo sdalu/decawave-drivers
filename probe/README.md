@@ -210,11 +210,17 @@ the driver's own line (`dw1000_tx_latency_format()`, the bytes every
 stack prints):
 
 ```text
-tx: S/5000 started, L late, B busy, R refused, C completed, lead 300 us, load io, cpu 300/1000 us
+tx: S/5000 started, L late, B busy, R refused, C completed, T consumed, lead 300 us, load io, cpu 300/1000 us
 tx: H frames heard between the sends
 Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
 tx: K frames more than G us behind the slot, the furthest M us
 ```
+
+C counts the completions the driver reported, T those the next send
+took over before they were reported (`dw1000_tx_get_consumed()`): the
+previous frame went out, and no `tx_done` came for it. C and T together
+are the frames that went out, so S less both is completions that never
+came.
 
 The percentiles are 4.1 us buckets' upper edges; the max is exact. A
 `--gap` not above the lead and the frame's airtime is a frame still
@@ -309,7 +315,8 @@ means, and the die is settled when it is below the threshold; why
 means and not readings, and why the spread and not each step, is in
 [`DESIGN.md`](DESIGN.md) and `include/dw1000/probe/settle.h`. Each role
 ends with a summary line of its own: `tx: 3000/3000 started, 3000
-completed` (with `--lead`, the late ones too, and the latency line),
+completed, 0 consumed` (with `--lead`, the late ones too, and the
+latency line),
 then the frames behind their slot; `rx: N frames received over S s` and `rx: N frames REJECTED
 by the chip`, the second separating corrupt frames from no frames.
 

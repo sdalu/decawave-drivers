@@ -333,7 +333,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
     struct dw1000_probe_tx_result result = { 0 };
     const uint32_t lead_us = p->lead_us;
     struct sampler s;
-    uint32_t tx_before, rx_before;
+    uint32_t tx_before, rx_before, consumed_before;
     long     i;
 
     /* Past the gap less the airtime, a frame late in its slot and the
@@ -348,8 +348,9 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
     /* The receiver off, and kept off: this role heats the far end. */
     dw1000_bus_lock();
     dw1000_txrx_off(dw);
-    tx_before = _dw1000_probe_tx_count();
-    rx_before = _dw1000_probe_rx_count();
+    tx_before       = _dw1000_probe_tx_count();
+    rx_before       = _dw1000_probe_rx_count();
+    consumed_before = dw1000_tx_get_consumed(dw);
 #if DW1000_WITH_EXTENDED_SEND
     if (lead_us != 0)
         dw1000_tx_reset_late_counters(dw);
@@ -466,17 +467,21 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
         }
     }
 
-    /* The last completions, before the closing sample and the count. */
+    /* The last completions, before the closing sample and the count. A
+     * completion the next send took over is counted apart: it is not
+     * coming, and is not missing. */
     dw1000_time_t deadline = dw1000_now() + SOLO_TX_SETTLE_US;
     for (;;) {
-        uint32_t done;
+        uint32_t done, taken;
 
         dw1000_bus_lock();
-        done = _dw1000_probe_tx_count() - tx_before;
+        done  = _dw1000_probe_tx_count() - tx_before;
+        taken = dw1000_tx_get_consumed(dw) - consumed_before;
         dw1000_bus_unlock();
 
         result.completed = done;
-        if (done >= result.started || dw1000_now() >= deadline)
+        result.consumed  = taken;
+        if (done + taken >= result.started || dw1000_now() >= deadline)
             break;
         dw1000_sleep(1000);
     }

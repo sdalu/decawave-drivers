@@ -604,6 +604,7 @@ void _dw1000_softreset(dw1000_t *dw) {
     dw->rx_reset_due  = 0;
     dw->rx_want       = DW1000_RX_WANT_NONE;
     dw->tx_suspect    = 0;
+    dw->tx_consumed   = 0;
 #if DW1000_WITH_DEBUG
     dw->tx_late_flags = 0;
     dw->dbg_lde_cuts  = 0;
@@ -1901,7 +1902,12 @@ void _dw1000_tx_release(dw1000_t *dw) {
 			DW1000_MSK_SYS_STATUS_ALL_TX);
     _dw1000_tx_done_state(dw);          // IDLE, or the receiver WAIT4RESP put up
     dw->tx_suspect = 0;
+    dw->tx_consumed++;
     _dw1000_tx_clock_release(dw);
+}
+
+uint32_t dw1000_tx_get_consumed(dw1000_t *dw) {
+    return dw->tx_consumed;
 }
 
 bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {

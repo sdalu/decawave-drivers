@@ -2053,7 +2053,8 @@ step_send_needs_no_idle(dw1000_t *dw, struct stub *s)
 static const char *
 step_standing_completion_is_consumed(dw1000_t *dw, struct stub *s)
 {
-    const char *why = NULL;
+    const char *why      = NULL;
+    uint32_t    consumed = dw1000_tx_get_consumed(dw);
     int         rc;
 
     cfgp->rx_keep_on = 0;
@@ -2087,6 +2088,12 @@ step_standing_completion_is_consumed(dw1000_t *dw, struct stub *s)
     }
     if (_dw1000_tx_pending(dw)) {
 	why = "the transmitter is still held after send B's completion";
+	goto done;
+    }
+    /* A's completion is counted as taken over; B's, reported, is not. */
+    if (dw1000_tx_get_consumed(dw) - consumed != 1) {
+	why = REASON("%" PRIu32 " completions counted as taken over, not 1:"
+		     " A's only", dw1000_tx_get_consumed(dw) - consumed);
 	goto done;
     }
  done:
