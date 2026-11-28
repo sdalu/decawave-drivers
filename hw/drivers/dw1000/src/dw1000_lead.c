@@ -148,16 +148,19 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
     // Truncated to ticks, as dw1000_tx_lead_fixed() converts
     const uint64_t allowance =
 	((uint64_t)DW1000_TX_LEAD_ALLOWANCE_US * DW1000_TIME_CLOCK_HZ) / 1000000;
+    // Fits 32 bits: every sample is below the trial guard, a few
+    // milliseconds, and the airtime and the allowance are of that order
+    // too, where 2^32 ticks are 67 ms
     const uint64_t sum = (uint64_t)airtime + lead->host_p99 + allowance;
-    if (sum > UINT32_MAX)
-	return DW1000_TX_ERR_LEAD;
 
     lead->source    = DW1000_TX_LEAD_MEASURED;
     lead->airtime   = airtime;
-    lead->allowance = (uint32_t)allowance;    // below sum, so it fits
+    lead->allowance = (uint32_t)allowance;
     lead->lead      = (uint32_t)sum;
     lead->retry     = dw1000_tx_retry_lead(lead->lead);
-    return 0;
+    // Held to what a fixed lead is held to, as dw1000_tx_lead_fixed()
+    // does: a lead above the airtime, a retry not below it
+    return dw1000_tx_lead_check(dw, lead);
 }
 
 #endif

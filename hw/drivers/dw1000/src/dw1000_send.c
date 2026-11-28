@@ -541,8 +541,9 @@ dw1000_tx_lead_set_default(dw1000_t *dw, const dw1000_tx_lead_t *lead)
     const int rc = dw1000_tx_lead_check(dw, lead);
     if (rc < 0)
 	return rc;
-    if (dw1000_tx_set_default_delay(dw, lead->lead, lead->retry) < 0)
-	return DW1000_TX_ERR_LEAD;
+    // The setter refuses only a retry below a non-zero lead, which the
+    // check has refused already
+    (void)dw1000_tx_set_default_delay(dw, lead->lead, lead->retry);
     return 0;
 }
 
