@@ -361,9 +361,11 @@ int dw1000_tx_lead_format_summary(char *buf, size_t len,
  *          those the chip refused as too late, and how many of the
  *          retries that followed were refused too.
  *
- * @note  No lock: the counters are updated by the send path, under
- *        whatever serialises the sends. A read concurrent with a send
- *        may see one field ahead of another.
+ * @note  No lock of its own: the counters are updated by the send path,
+ *        under whatever serialises the sends, and are read under the
+ *        same guard. A read from another thread without it races the
+ *        update, which C leaves undefined; within the guard the
+ *        fields agree.
  *
  * @param dw   driver context
  * @param out  where the counters go
@@ -402,9 +404,8 @@ dw1000_tx_reset_late_counters(dw1000_t *dw)
  *          @p dw1000_tx_reset_late_counters(); dw1000_tx_latency_t says
  *          what a sample is.
  *
- * @note  Under the same terms as @p dw1000_tx_get_late_counters(): a
- *        read concurrent with a send may see the samples, a bucket and
- *        the extremes disagree by one.
+ * @note  Under the same terms as @p dw1000_tx_get_late_counters(): read
+ *        under the guard that serialises the sends.
  *
  * @param dw   driver context
  * @param out  where the histogram goes
