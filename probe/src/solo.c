@@ -141,13 +141,19 @@ read_die(dw1000_t *dw, int16_t *temp, uint16_t *vbat)
 /* A reading, unless a send is pending: dw1000_read_temp_vbat() writes RF
  * and calibration registers that the User Manual has the host configure
  * in IDLE only (§3.1), and a delayed send waits for its time, or is on
- * the air, until the driver has seen it over. */
+ * the air, until the driver has seen it over. The pending query reads
+ * the driver's record, which only a sighting ends: a dropped send raises
+ * no interrupt, so a last send dropped with nothing after it would put
+ * the sample off for ever. A pass sights it, under the lock the event
+ * thread takes for its own, its callbacks then running on this thread. */
 static bool
 read_die_idle(dw1000_t *dw, int16_t *temp, uint16_t *vbat)
 {
     bool idle;
 
     dw1000_bus_lock();
+    if (dw1000_tx_is_pending(dw))
+        dw1000_process_events(dw);
     idle = !dw1000_tx_is_pending(dw);
     if (idle)
         dw1000_read_temp_vbat(dw, temp, vbat);
