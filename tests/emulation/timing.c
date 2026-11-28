@@ -1702,10 +1702,13 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
 	for (unsigned i = 0; i < 5; i++)
 	    dx |= (uint64_t)frame[i] << (8 * i);
 	dx = (dx - dw->config->tx_antenna_delay) & mask;
-	if (((dx - dw->tx_armed) & mask) < MSEC(5)) {
-	    why = REASON("the arming read %llu ticks before DX_TIME, less"
-			 " than the 5 ms lead: not the read DX_TIME was"
-			 " computed from",
+	/* The lead from that read to DX_TIME is the 5 ms asked for, rounded
+	 * up to DX_TIME's 512 ticks: no less, and no more. */
+	if ((((dx - dw->tx_armed) & mask) < MSEC(5)) ||
+	    (((dx - dw->tx_armed) & mask) >= MSEC(5) + 512)) {
+	    why = REASON("the arming read %llu ticks before DX_TIME, not"
+			 " the 5 ms lead rounded up: not the read DX_TIME"
+			 " was computed from",
 			 (unsigned long long)((dx - dw->tx_armed) & mask));
 	    goto done;
 	}
@@ -1715,6 +1718,15 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
 	if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 			   DW1000_TX_DELAYED_START) != 0) {
 	    why = "the delayed send to be dropped was refused";
+	    goto done;
+	}
+	/* A plain delayed send dates its wait with a read after the
+	 * command: after this test's own read, and before DX_TIME. */
+	if ((((dx - dw->tx_armed) & mask) == 0) ||
+	    (((dx - dw->tx_armed) & mask) > MSEC(5))) {
+	    why = REASON("the arming read %llu ticks before DX_TIME, not"
+			 " inside the 5 ms the send was given",
+			 (unsigned long long)((dx - dw->tx_armed) & mask));
 	    goto done;
 	}
     }
