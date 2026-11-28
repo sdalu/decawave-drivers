@@ -93,7 +93,8 @@ void dw1000_tx_lead_stats(uint32_t *samples, size_t n,
  *          frame through @p dw1000_tx_extended_send(), each programmed
  *          @p DW1000_TX_LEAD_TRIAL_GUARD_US beyond the preamble airtime,
  *          so it is never late, and stopped by @p dw1000_txrx_off() long
- *          before its preamble is due: no trial transmits. One sample
+ *          before its preamble is due, unless the host is held up past
+ *          the guard after TXSTRT (see the return values). One sample
  *          of the host term is the time from the read that dated the
  *          send, recovered from the timestamp the send embedded, to a
  *          system-time read made as soon as the send returns. The lead

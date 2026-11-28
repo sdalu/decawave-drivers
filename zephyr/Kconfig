@@ -30,9 +30,10 @@ config DW1000_LEAD
 	help
 	  Adds dw1000_tx_measure_lead() and its statistics
 	  (dw1000/dw1000_lead.h): trials of the delayed embedded-timestamp
-	  send, stopped before they transmit, timing the host's own share
-	  of the lead. A host runs it at start-up or on a bench; no send
-	  needs it, so it is off by default.
+	  send, each stopped before its preamble is due, timing the host's
+	  own share of the lead; a host held up past the guard after a
+	  trial's start can let that trial reach the air. A host runs it at
+	  start-up or on a bench; no send needs it, so it is off by default.
 
 config DW1000_PROFILING
         bool "Keep the host latency of delayed sends"
