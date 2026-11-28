@@ -1086,6 +1086,37 @@ step_tx_behind(struct stub *s)
     return NULL;
 }
 
+/* The tx role's samples between the sends. A sample falls due while a
+ * send is pending, often right after one returns, and is put off until
+ * the send is over rather than read through it: delayed sends 3 ms ahead
+ * of each slot, 5 ms apart, leave 2 ms of every 5 to read in, and a 3.5 s
+ * run must still carry a sample each second beside the opening and
+ * closing ones.
+ */
+static const char *
+step_tx_samples_between_sends(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    const struct dw1000_probe_tx_delayed_params lead = { .lead_us = 3000 };
+    unsigned i, mid = 0;
+
+    (void)s;
+    nlines = 0;
+    r = dw1000_probe_tx_delayed_run(&dw, 700, 5000, &lead,
+				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				    collect);
+    if (r.failed || r.started + r.late + r.busy + r.refused != r.attempted)
+	return REASON("failed=%d attempted=%u started=%u", (int)r.failed,
+		      (unsigned)r.attempted, (unsigned)r.started);
+    for (i = 1; i + 1 < nlines; i++)
+	if (temp_elapsed_ds(lines[i]) > 0)
+	    mid++;
+    if (mid < 3)
+	return REASON("%u samples between the opening and the closing one"
+		      " over 3.5 s, wanted 3 at least", mid);
+    return NULL;
+}
+
 /* The delayed tx role: every frame a delayed send carrying its
  * timestamp, on the schedule, the driver's too-late counters zeroed when
  * it starts and holding its own sends at its end. With room, nothing is
@@ -1689,6 +1720,7 @@ main(void)
     step("tx jitter, within its slot", step_tx_jitter(&stub));
     step("tx behind its slot",        step_tx_behind(&stub));
     step("tx delayed, and late",      step_tx_delayed(&stub));
+    step("tx samples between sends",  step_tx_samples_between_sends(&stub));
     step("tx delayed under load",     step_tx_delayed_load(&stub));
     step("rx counts, and rejections", step_rx(&stub));
     step("rx ends when settled",      step_rx_settle(&stub));

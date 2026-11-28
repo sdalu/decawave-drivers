@@ -55,6 +55,11 @@
  * late. */
 #define SOLO_TICK_US        50000U
 
+/* How soon a sample put off by a pending send is tried again: a delayed
+ * send is over within its lead and airtime, a fraction of a millisecond
+ * at the probe's radio, and a later try would land on the next send. */
+#define SOLO_DEFER_US       100U
+
 /* Single buffered, the rx role re-arms the receiver itself after every
  * frame (see dw1000_probe_rx_run() in solo.h), so its loop turns at the
  * exchange's own frame-watching rate: the receiver is off for at most
@@ -95,6 +100,7 @@ struct sampler {
     struct dw1000_probe_origin  origin;
     void                      (*emit_line)(const char *line);
     uint32_t                    lines;
+    bool                        deferred;   /* the last due one put off */
 };
 
 size_t
@@ -115,6 +121,23 @@ read_die(dw1000_t *dw, int16_t *temp, uint16_t *vbat)
     dw1000_bus_lock();
     dw1000_read_temp_vbat(dw, temp, vbat);
     dw1000_bus_unlock();
+}
+
+/* A reading, unless a send is pending: dw1000_read_temp_vbat() writes RF
+ * and calibration registers that the User Manual has the host configure
+ * in IDLE only (§3.1), and a delayed send waits for its time, or is on
+ * the air, until the driver has seen it over. */
+static bool
+read_die_idle(dw1000_t *dw, int16_t *temp, uint16_t *vbat)
+{
+    bool idle;
+
+    dw1000_bus_lock();
+    idle = !dw1000_tx_is_pending(dw);
+    if (idle)
+        dw1000_read_temp_vbat(dw, temp, vbat);
+    dw1000_bus_unlock();
+    return idle;
 }
 
 static void
@@ -145,6 +168,7 @@ sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
     s->origin.run  = NULL;
     s->emit_line   = emit_line;
     s->lines       = 0;
+    s->deferred    = false;
 
     read_die(dw, &temp, &vbat);
     s->start = dw1000_now();
@@ -155,17 +179,22 @@ sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
 /* A reading if one is due, not emitted: the caller decides whether it
  * becomes a TEMP line or feeds the settle rule. One reading however many
  * intervals have passed, so that every line's elapsed time is when it was
- * read; the intervals it missed are skipped, not made up. */
+ * read; the intervals it missed are skipped, not made up. A sample due
+ * while a send is pending is put off (s->deferred), still due. */
 static bool
 sampler_due(struct sampler *s, dw1000_time_t *at,
             int16_t *temp, uint16_t *vbat)
 {
     dw1000_time_t now = dw1000_now();
 
+    s->deferred = false;
     if (now < s->next)
         return false;
 
-    read_die(s->dw, temp, vbat);
+    if (!read_die_idle(s->dw, temp, vbat)) {
+        s->deferred = true;
+        return false;
+    }
     *at = now;
     do {
         s->next += s->interval_us;
@@ -205,8 +234,8 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline)
         }
 
         uint64_t left = deadline - now;
-        dw1000_sleep(left < SOLO_TICK_US ? (uint32_t)left
-                                                    : SOLO_TICK_US);
+        uint32_t tick = s->deferred ? SOLO_DEFER_US : SOLO_TICK_US;
+        dw1000_sleep(left < tick ? (uint32_t)left : tick);
     }
 }
 

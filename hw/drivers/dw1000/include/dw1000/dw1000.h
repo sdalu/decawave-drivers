@@ -1324,6 +1324,11 @@ dw1000_get_system_time(dw1000_t *dw)
  * @param dw         driver context
  * @param[out] temp  temperature (in 1/100 °C, signed: can be below 0 °C)
  * @param[out] vbat  battery voltage in mV
+ *
+ * @note  It writes RF and calibration registers (UM §6.4), which the
+ *        manual has the host configure in IDLE only (§3.1): not while a
+ *        send is pending (@p dw1000_tx_is_pending()), its frame then
+ *        waiting for DX_TIME or on the air.
  */
 void dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat);
 
@@ -1960,6 +1965,24 @@ uint32_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length);
  * @return the count, wrapping at 2^32
  */
 uint32_t dw1000_tx_get_consumed(dw1000_t *dw);
+
+/**
+ * @brief Whether a send is pending
+ *
+ * @details From a send the chip accepted until the driver has seen it
+ *          over: its completion reported or taken over by the next
+ *          send, the send found dropped, or the transmitter stopped.
+ *          Meanwhile the frame may be waiting for DX_TIME or on the
+ *          air. Read under whatever guards the driver's other calls.
+ *
+ * @param[in]  dw        driver context
+ *
+ * @return true while a send is pending
+ */
+static inline bool dw1000_tx_is_pending(const dw1000_t *dw)
+{
+    return _dw1000_tx_pending(dw);
+}
 
 
 /**
