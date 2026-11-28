@@ -100,6 +100,8 @@ enum dw1000_probe_tx_refusal {
     DW1000_PROBE_TX_REFUSED_STRESS_THREAD, /**< the stress thread could
                                              not be started at its
                                              priority                   */
+    DW1000_PROBE_TX_REFUSED_IO_START,   /**< the receiver the io load
+                                             listens with did not start */
 };
 
 /**
@@ -120,7 +122,8 @@ struct dw1000_probe_tx_result {
                                  dw1000_probe_tx_delayed_params::io only    */
     bool     failed;        /**< the load asked for could not be applied
                                  (a stress the host cannot give, io on
-                                 a configuration without rx_keep_on, or
+                                 a configuration without rx_keep_on or
+                                 a receiver that did not start, or
                                  a jitter above
                                  dw1000_probe_tx_jitter_max_us());
                                  nothing was sent, and nothing else here
@@ -134,14 +137,17 @@ struct dw1000_probe_tx_result {
                                  they were reported (no tx_done for them,
                                  dw1000_tx_get_consumed()): with
                                  @p completed, the frames that went out    */
-    uint32_t behind;        /**< frames that came to their send, the bus
-                                 held, more than @p behind_slack_us after
-                                 their slot: late enough that the next
-                                 frame, kept to its own slot, may find
-                                 this one still pending and be refused
-                                 as busy; with a jitter, a lower bound     */
+    uint32_t behind;        /**< frames that came to their send more
+                                 than @p behind_slack_us after their
+                                 slot: late enough that the next frame,
+                                 kept to its own slot, may find this one
+                                 still pending and be refused as busy;
+                                 with a jitter, an indication rather than
+                                 a count of collisions                     */
     uint32_t behind_slack_us; /**< the gap less the lead and the frame's
-                                 airtime, 0 when the two fill the gap      */
+                                 airtime, 0 when the two fill the gap: a
+                                 fixed threshold, the same under a
+                                 jitter                                    */
     uint32_t behind_max_us; /**< the furthest any frame came to its send
                                  after its slot                            */
 };
@@ -191,7 +197,7 @@ dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us);
  *
  * KEEP is the driver's keep-on (dw1000_config_t::rx_keep_on): the driver
  * puts it back after every frame and completion. REARM is what the
- * stacks do instead (rpi-redskin, zephyr-redskin): no keep-on, and the
+ * radio stacks do instead: no keep-on, and the
  * application's callbacks start the receiver again after a completion
  * that came without a frame, after an error or a timeout, and after a
  * frame when single buffered. The run checks the configuration matches,
@@ -286,8 +292,8 @@ struct dw1000_probe_rx_result {
  * re-enables before the rx_ok callback runs) and nobody's single
  * buffered, where the probe applications' rx_ok does not re-arm (see the
  * applications' own notes). So single buffered this role re-arms from its
- * own loop when it sees a frame has arrived, which leaves the receiver off
- * for up to a loop turn per frame: the count is then a floor, and the
+ * own loop after the pass that took a frame, which leaves the receiver
+ * off for that pass per frame: the count is then a floor, and the
  * heating a little less than continuous. The bench runs it double
  * buffered.
  */
@@ -360,7 +366,7 @@ size_t dw1000_probe_info_format(char *buf, size_t len, const dw1000_t *dw);
  * @brief Write the transmit power the chip holds, read back off it.
  *
  * One line: `TX power: 7.5 dB (applied, read back from chip;
- * TX_POWER=0x...)`. One SPI read, under the bus lock this takes itself;
+ * TX_POWER=0x...)`. One SPI read, on the thread that owns the chip;
  * see probe/DESIGN.md, "What a transmit power read-back is worth".
  *
  * @return as snprintf()

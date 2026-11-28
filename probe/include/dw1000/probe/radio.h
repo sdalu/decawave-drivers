@@ -163,7 +163,8 @@ bool dw1000_probe_radio_resolve(const struct dw1000_probe_radio *radio,
  * `run=`. Every role emits one when it starts, before anything else, so
  * that two runs at different settings cannot be confused afterwards.
  *
- * SPI traffic: takes the bus lock itself; never inside an exchange.
+ * SPI traffic: on the thread that owns the chip, never inside an
+ * exchange.
  * Same return contract as dw1000_probe_record_format().
  */
 size_t dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,

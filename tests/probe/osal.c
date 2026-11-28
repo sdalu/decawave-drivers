@@ -19,7 +19,8 @@
  *    nothing pending says so at once, a timed wait with nothing pending
  *    lasts its timeout;
  *  - a thread at the caller's priority starts, runs, and is joined, and
- *    the OSAL's one thread cannot be had twice;
+ *    the OSAL's one thread cannot be had twice, two starts racing for
+ *    it included;
  *  - a thread above the caller's priority is SCHED_FIFO one level above
  *    it when this runs as root, and is refused otherwise: a POSIX host
  *    gives a real-time priority to root alone;
@@ -140,6 +141,49 @@ case_thread_caller(void)
     return NULL;
 }
 
+/* Two callers released together, each asking for the one thread. */
+struct racer {
+    pthread_barrier_t *go;
+    struct seen        seen;
+    dw1000_thread_t   *got;
+};
+
+static void *
+racer_entry(void *arg)
+{
+    struct racer *r = arg;
+
+    pthread_barrier_wait(r->go);
+    r->got = dw1000_thread_start(record, &r->seen, 0);
+    return NULL;
+}
+
+static const char *
+case_thread_race(void)
+{
+    pthread_barrier_t go;
+    struct racer      r[2] = { { .go = &go }, { .go = &go } };
+    pthread_t         th[2];
+    int               won = 0;
+
+    pthread_barrier_init(&go, NULL, 2);
+    for (int i = 0; i < 2; i++)
+	if (pthread_create(&th[i], NULL, racer_entry, &r[i]) != 0)
+	    return "cannot start the racing callers";
+    for (int i = 0; i < 2; i++)
+	pthread_join(th[i], NULL);
+    pthread_barrier_destroy(&go);
+
+    for (int i = 0; i < 2; i++)
+	if (r[i].got != NULL) {
+	    won++;
+	    dw1000_thread_join(r[i].got);
+	}
+    if (won != 1)
+	return REASON("%d of two racing starts had the one thread", won);
+    return NULL;
+}
+
 static const char *
 case_thread_above(void)
 {
@@ -231,6 +275,7 @@ main(void)
     step("the clock moves, a sleep lasts", case_clock());
     step("wait and wake",                  case_latch());
     step("a thread at the caller's priority", case_thread_caller());
+    step("two starts racing for one thread", case_thread_race());
     step("a thread above the caller",      case_thread_above());
     step("pin, a thread beside, unpin",    case_pin());
     return failures == 0 ? 0 : 1;

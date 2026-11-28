@@ -120,12 +120,11 @@
 #define STUB_CLOCK_STEP   63897600ull
 #define STUB_CLOCK_MASK   ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
 
-/* Between one queued frame and the next. frame_wait() samples the
- * capture slot every 500 us and the slot is one deep, so frames arriving
- * faster than that would be counted as overruns rather than as the
- * reasons this test is asserting. Twenty times the poll interval is
- * margin enough to make the attribution deterministic without making the
- * test slow. */
+/* Between one queued frame and the next. The model is single buffered,
+ * so frames arriving faster than the role takes them would be lost or
+ * counted as overruns rather than as the reasons this test is asserting.
+ * Ten milliseconds is margin enough to make the attribution
+ * deterministic without making the test slow. */
 #define STUB_DELIVER_GAP_US 10000
 
 #define QUEUE_MAX  8
@@ -431,18 +430,9 @@ static dw1000_config_t *cfgp;
 /* The model, for the one step that gives it a carrier integrator. */
 static struct dw1000_emulation *g_emulation;
 
-static struct {
-    pthread_mutex_t lock;
-    pthread_cond_t  wake;
-    bool            irq;
-    bool            stop;
-} evt = {
-    .lock = PTHREAD_MUTEX_INITIALIZER,
-    .wake = PTHREAD_COND_INITIALIZER,
-};
-
 /* On the rsvc reader thread, inside the model's own mutex: it may only
- * say that something happened. */
+ * say that something happened, which is the probe OSAL's latch. The
+ * role waiting on it takes the events itself. */
 static void
 line_cb(int line, void *args)
 {
@@ -451,11 +441,17 @@ line_cb(int line, void *args)
     if (line != DW1000_IOLINE_IRQ)
 	return;
 
-    pthread_mutex_lock(&evt.lock);
-    evt.irq = true;
-    pthread_cond_signal(&evt.wake);
-    pthread_mutex_unlock(&evt.lock);
+    dw1000_wake();
 }
+
+/* A stall of the host, on the role's own thread: armed by a step, it
+ * holds the first tx_done callback due after @p at for @p hold_us, as a
+ * host stalled between a frame's wake and its send would. */
+static struct {
+    bool          armed;
+    dw1000_time_t at;
+    uint32_t      hold_us;
+} stall;
 
 /* What every probe application's rx_ok does: capture first, because a
  * restart is free to disturb the timestamp and the power estimate, then
@@ -489,46 +485,9 @@ cb_tx_done(dw1000_t *d, uint32_t status)
 {
     (void)d; (void)status;
     dw1000_probe_tx_capture();
-}
-
-/* The roles block on the calling thread, so events are pumped from
- * another one. The bus lock is held across dw1000_process_events()
- * because <dw1000/probe/osal.h> requires the callbacks to run under it:
- * that is what lets the capture and its counter be plain variables. */
-static void *
-event_thread(void *args)
-{
-    (void)args;
-
-    for (;;) {
-	struct timespec deadline;
-	bool fire;
-
-	clock_gettime(CLOCK_REALTIME, &deadline);
-	deadline.tv_nsec += 20 * 1000000L;
-	if (deadline.tv_nsec >= 1000000000L) {
-	    deadline.tv_sec  += 1;
-	    deadline.tv_nsec -= 1000000000L;
-	}
-
-	pthread_mutex_lock(&evt.lock);
-	while (!evt.irq && !evt.stop) {
-	    if (pthread_cond_timedwait(&evt.wake, &evt.lock, &deadline) != 0)
-		break;
-	}
-	if (evt.stop) {
-	    pthread_mutex_unlock(&evt.lock);
-	    return NULL;
-	}
-	fire = evt.irq;
-	evt.irq = false;
-	pthread_mutex_unlock(&evt.lock);
-
-	if (fire) {
-	    dw1000_bus_lock();
-	    dw1000_process_events(&dw);
-	    dw1000_bus_unlock();
-	}
+    if (stall.armed && dw1000_now() >= stall.at) {
+	stall.armed = false;
+	usleep(stall.hold_us);
     }
 }
 
@@ -1018,30 +977,12 @@ step_tx_jitter(struct stub *s)
     return NULL;
 }
 
-/* Holds the bus for a while, as a stalled host would between a frame's
- * wake and its send. */
-struct bus_stall {
-    unsigned after_ms;
-    unsigned hold_ms;
-};
-
-static void *
-bus_stall_thread(void *arg)
-{
-    const struct bus_stall *st = arg;
-
-    usleep(st->after_ms * 1000);
-    dw1000_bus_lock();
-    usleep(st->hold_ms * 1000);
-    dw1000_bus_unlock();
-    return NULL;
-}
-
 /* The tx role's count of frames behind their slot. Ten frames 20 ms
- * apart: run alone, none is behind. With the bus held 45 ms from about
- * 70 ms in, the frame due at 80 ms comes to its send some 35 ms late,
- * past the gap less the airtime, and is counted, and the furthest is
- * past that slack too.
+ * apart: run alone, none is behind. With the role's thread held 45 ms
+ * in the first completion past 70 ms in (the frame due at 80 ms), the
+ * frame due at 100 ms comes to its send some 25 ms late, past the gap
+ * less the airtime, and is counted, and the furthest is past that slack
+ * too.
  */
 static const char *
 step_tx_behind(struct stub *s)
@@ -1049,8 +990,6 @@ step_tx_behind(struct stub *s)
     struct dw1000_probe_tx_result r;
     const uint32_t   gap   = 20000;
     const unsigned   n     = 10;
-    struct bus_stall stall = { .after_ms = 70, .hold_ms = 45 };
-    pthread_t        th;
 
     (void)s;
     const uint64_t air  = dw1000_tx_get_frame_airtime(&dw, 8 + DW1000_CRC_LENGTH);
@@ -1072,12 +1011,13 @@ step_tx_behind(struct stub *s)
 		      " furthest %" PRIu32 " us, wanted none", r.behind,
 		      r.behind_max_us);
 
-    if (pthread_create(&th, NULL, bus_stall_thread, &stall) != 0)
-	return "cannot start the thread that holds the bus";
+    stall.at      = dw1000_now() + 70000;
+    stall.hold_us = 45000;
+    stall.armed   = true;
     nlines = 0;
     r = dw1000_probe_tx_run(&dw, n, gap, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
 			    "T1", collect);
-    pthread_join(th, NULL);
+    stall.armed = false;
     if (r.failed || r.attempted != n)
 	return REASON("stalled: failed=%d attempted=%u, wanted %u attempted",
 		      (int)r.failed, (unsigned)r.attempted, n);
@@ -1580,9 +1520,7 @@ step_radio_line(struct stub *s)
     if (!dw1000_probe_radio_resolve(&r, DW1000_TX_POWER_AUTO, &out, &why))
 	return REASON("refused: %s", why);
 
-    dw1000_bus_lock();
     int rc = dw1000_configure(&dw, &out);
-    dw1000_bus_unlock();
     if (rc != 0)
 	return "dw1000_configure() refused what resolve accepted";
 
@@ -1599,9 +1537,7 @@ step_radio_line(struct stub *s)
 		      dw.rxpacc_adj, adj_boot);
 
     /* Back as main() had it, for the steps after this one. */
-    dw1000_bus_lock();
     rc = dw1000_configure(&dw, &boot);
-    dw1000_bus_unlock();
     return rc == 0 ? NULL : "could not restore the boot radio";
 }
 
@@ -1641,7 +1577,7 @@ main(void)
     char dir[128];
     char sockpath[sizeof(((struct sockaddr_un *)0)->sun_path)];
     struct stub  stub;
-    pthread_t    stub_thread, events;
+    pthread_t    stub_thread;
     rsvc_t      *rsvc;
     struct dw1000_emulation *emulation;
     struct stat  st;
@@ -1716,10 +1652,6 @@ main(void)
 	fprintf(stderr, "exchange: dw1000_configure failed\n");
 	return 1;
     }
-    if (pthread_create(&events, NULL, event_thread, NULL) != 0) {
-	fprintf(stderr, "exchange: cannot start the event thread\n");
-	return 1;
-    }
 
     step("a run nobody answers ends", step_silence(&stub));
     step("and says what it heard",    step_account(&stub));
@@ -1738,12 +1670,6 @@ main(void)
     step("temperature samples",       step_temperature(&stub));
     step("radio options and refusals",step_radio_options(&stub));
     step("SETUP line follows the chip",step_radio_line(&stub));
-
-    pthread_mutex_lock(&evt.lock);
-    evt.stop = true;
-    pthread_cond_signal(&evt.wake);
-    pthread_mutex_unlock(&evt.lock);
-    pthread_join(events, NULL);
 
     dw1000_txrx_off(&dw);
     dw1000_emulation_stop(emulation);

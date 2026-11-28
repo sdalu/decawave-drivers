@@ -240,10 +240,8 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
     unsigned power;
     int      n;
 
-    dw1000_bus_lock();
     dw1000_get_radio_state(dw, &st);
     pac = dw->radio.rx_pac;
-    dw1000_bus_unlock();
 
     power = dw1000_tx_power_to_05db(st.tx_power) * 5u;
 

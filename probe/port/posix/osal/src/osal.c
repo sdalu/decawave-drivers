@@ -8,7 +8,7 @@
 /*
  * probe/include/dw1000/probe/osal.h under POSIX: a sleep, a
  * pthread-backed latched binary semaphore for dw1000_wait() /
- * dw1000_wake(), a line on stdout, the bus lock, threads, and pinning.
+ * dw1000_wake(), a line on stdout, threads, and pinning.
  * The clock is the driver port's dw1000_now().
  *
  * One file for every POSIX host, and for both probe ports that run on
@@ -38,6 +38,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <time.h>
@@ -152,10 +153,11 @@ dw1000_wake(void)
  * nothing. A new thread takes its creator's affinity, which is what puts
  * it beside a pinned caller. */
 struct dw1000_thread {
-    pthread_t pthread;
-    void    (*fn)(void *);
-    void     *arg;
-    bool      used;
+    pthread_t   pthread;
+    void      (*fn)(void *);
+    void       *arg;
+    atomic_bool used;       /* taken by an atomic exchange, so two starts
+                               racing for it cannot both have it */
 };
 
 static struct dw1000_thread os_thread;  /* one is all the probe uses */
@@ -177,7 +179,7 @@ dw1000_thread_start(void (*fn)(void *arg), void *arg, unsigned above)
     pthread_attr_t attr;
     int            rc;
 
-    if (os_thread.used)
+    if (atomic_exchange(&os_thread.used, true))
 	return NULL;
 
     pthread_attr_init(&attr);
@@ -187,6 +189,7 @@ dw1000_thread_start(void (*fn)(void *arg), void *arg, unsigned above)
 
 	if (pthread_getschedparam(pthread_self(), &policy, &caller) != 0) {
 	    pthread_attr_destroy(&attr);
+	    atomic_store(&os_thread.used, false);
 	    return NULL;
 	}
 	param.sched_priority = (policy == SCHED_FIFO || policy == SCHED_RR)
@@ -195,6 +198,7 @@ dw1000_thread_start(void (*fn)(void *arg), void *arg, unsigned above)
 	if (param.sched_priority > sched_get_priority_max(SCHED_FIFO) ||
 	    param.sched_priority >= OS_THREAD_PRIO_IRQ) {
 	    pthread_attr_destroy(&attr);
+	    atomic_store(&os_thread.used, false);
 	    return NULL;
 	}
 	pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
@@ -207,9 +211,10 @@ dw1000_thread_start(void (*fn)(void *arg), void *arg, unsigned above)
     rc = pthread_create(&os_thread.pthread, &attr, os_thread_entry,
 			&os_thread);
     pthread_attr_destroy(&attr);
-    if (rc != 0)
+    if (rc != 0) {
+	atomic_store(&os_thread.used, false);
 	return NULL;
-    os_thread.used = true;
+    }
     return &os_thread;
 }
 
@@ -217,7 +222,7 @@ void
 dw1000_thread_join(dw1000_thread_t *t)
 {
     pthread_join(t->pthread, NULL);
-    t->used = false;
+    atomic_store(&t->used, false);
 }
 
 /*===========================================================================*/
@@ -280,22 +285,4 @@ dw1000_emit(const char *line)
     fputs(line, stdout);
     fputc('\n', stdout);
     fflush(stdout);
-}
-
-/*===========================================================================*/
-/* The bus                                                                   */
-/*===========================================================================*/
-
-static pthread_mutex_t bus_lock = PTHREAD_MUTEX_INITIALIZER;
-
-void
-dw1000_bus_lock(void)
-{
-    pthread_mutex_lock(&bus_lock);
-}
-
-void
-dw1000_bus_unlock(void)
-{
-    pthread_mutex_unlock(&bus_lock);
 }

@@ -81,7 +81,8 @@ struct dw1000_thread {
     struct k_thread kthread;
     void          (*fn)(void *);
     void           *arg;
-    bool            used;
+    atomic_t        used;   /* taken by atomic_cas(), so two starts
+                               racing for it cannot both have it */
 };
 
 static K_THREAD_STACK_DEFINE(os_thread_stack, OS_THREAD_STACK_SIZE);
@@ -102,14 +103,13 @@ dw1000_thread_start(void (*fn)(void *arg), void *arg,
 {
     const int prio = k_thread_priority_get(k_current_get()) - (int)above;
 
-    if (os_thread.used || prio < K_HIGHEST_THREAD_PRIO)
+    if (prio < K_HIGHEST_THREAD_PRIO || !atomic_cas(&os_thread.used, 0, 1))
 	return NULL;
     os_thread.fn  = fn;
     os_thread.arg = arg;
     k_thread_create(&os_thread.kthread, os_thread_stack,
 		    K_THREAD_STACK_SIZEOF(os_thread_stack), os_thread_entry,
 		    &os_thread, NULL, NULL, prio, 0, K_NO_WAIT);
-    os_thread.used = true;
     return &os_thread;
 }
 
@@ -117,7 +117,7 @@ void
 dw1000_thread_join(dw1000_thread_t *t)
 {
     k_thread_join(&t->kthread, K_FOREVER);
-    t->used = false;
+    atomic_clear(&t->used);
 }
 
 /* One processor runs every thread, so a thread started after this one is
@@ -147,26 +147,4 @@ void
 dw1000_emit(const char *line)
 {
     printk("%s\n", line);
-}
-
-/*===========================================================================*/
-/* The bus                                                                   */
-/*===========================================================================*/
-
-/* Not K_MUTEX_DEFINE'd as recursive, because the contract does not ask
- * for recursion and a caller that needs it has a structural problem
- * rather than a locking one. Zephyr's k_mutex does happen to allow the
- * owner to relock; nothing here relies on that. */
-static K_MUTEX_DEFINE(bus_lock);
-
-void
-dw1000_bus_lock(void)
-{
-    k_mutex_lock(&bus_lock, K_FOREVER);
-}
-
-void
-dw1000_bus_unlock(void)
-{
-    k_mutex_unlock(&bus_lock);
 }

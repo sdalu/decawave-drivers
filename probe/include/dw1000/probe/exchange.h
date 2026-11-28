@@ -22,6 +22,14 @@
  * application reports what these return however it reports anything
  * else.
  *
+ * A role owns the chip while it runs, here and in <dw1000/probe/solo.h>:
+ * it waits on the interrupt latch (dw1000_wait()) and runs
+ * dw1000_process_events() itself, the interrupts masked around it, so
+ * the application's radio callbacks run on the thread that called the
+ * role, inside it. Nothing else touches the chip meanwhile, and nothing
+ * else calls dw1000_process_events(): the application's interrupt
+ * handler only calls dw1000_wake().
+ *
  * @addtogroup PROBE
  * @{
  */
@@ -154,10 +162,9 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
  * @brief Capture one received frame for the exchange roles.
  *
  * Called by the APPLICATION's rx_ok callback (the one registered as
- * dw1000_config_t.cb.rx_ok), before the receiver is re-armed, and while
- * the bus lock (dw1000_bus_lock()) is already held:
- * dw1000_process_events() holds it across every callback it invokes, by
- * the contract in <dw1000/probe/osal.h>. Reads the frame data, its
+ * dw1000_config_t.cb.rx_ok), before the receiver is re-armed, inside
+ * dw1000_process_events(), which only the running role calls, on its
+ * own thread: the capture needs no lock. Reads the frame data, its
  * RMARKER time and its power estimate off the chip; a restart is free
  * to disturb all three (this driver runs without cfg->dblbuff, so
  * nothing latches them the way double buffered mode would), which is
@@ -180,8 +187,8 @@ void dw1000_probe_rx_capture(dw1000_t *dw, size_t length);
  * (<dw1000/probe/solo.h>).
  *
  * Called by the application's tx_done callback (dw1000_config_t.cb.
- * tx_done), under the same bus-lock guarantee as
- * dw1000_probe_rx_capture() above.
+ * tx_done), on the role's thread as dw1000_probe_rx_capture() above
+ * is.
  */
 void dw1000_probe_tx_capture(void);
 
@@ -190,7 +197,7 @@ void dw1000_probe_tx_capture(void);
  * timeout), for the rx role's account (<dw1000/probe/solo.h>).
  *
  * Called by the application's rx_error callback (dw1000_config_t.cb.
- * rx_error), under the same bus-lock guarantee as the two above, and
+ * rx_error), on the role's thread as the two above are, and
  * before it re-arms the receiver. It is what lets a listener tell
  * "corrupt frames arriving" from "nothing arriving".
  */

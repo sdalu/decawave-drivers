@@ -8,33 +8,29 @@
 /**
  * DW1000 probe: Linux/Raspberry Pi application.
  *
- * Where zephyr-redskin/probe's src/shell.c offers the roles as `probe`
- * shell commands, this offers the same five (twr_init, twr_resp, tx, rx,
- * temperature) and the same three read-backs (info, config, power) as
- * one argv-driven run: bring the radio up, run the selected role once,
- * report a summary, exit. Both drive the roles in probe/src, so what is
- * left here is choosing values: argv, defaults and the pin wiring. It is deliberately not a daemon, unlike
- * rpi-redskin/main.c, which this is modelled on for the bring-up shape
- * (bitters GPIO/SPI wiring, the DW1000 pin map, the processing thread),
- * there is no protocol running underneath needing a long-lived process,
- * no reset signal, no debug channel: one role, one run, one exit code.
+ * Where a board's shell offers the roles as `probe` commands, this
+ * offers the same five (twr_init, twr_resp, tx, rx, temperature) and the
+ * same three read-backs (info, config, power) as one argv-driven run:
+ * bring the radio up, run the selected role once, report a summary,
+ * exit. Both drive the roles in probe/src, so what is left here is
+ * choosing values: argv, defaults and the pin wiring. It is deliberately
+ * not a daemon: there is no protocol running underneath needing a
+ * long-lived process, no reset signal, no debug channel: one role, one
+ * run, one exit code. The role runs on main()'s own thread, which owns
+ * the chip for the run: the interrupt line only latches a wake-up, and
+ * the role takes its events itself (<dw1000/probe/exchange.h>).
  *
  * Needs a Raspberry Pi with a DW1000 attached and the bitters GPIO/SPI
  * library, so it builds nowhere else; see probe/app/unix/build.sh,
- * which takes BITTERS= and reads both trees' manifests. Built and run on
- * rpi-a; the bench pair for measurements is rpi-c to rpi-d.
+ * which takes BITTERS= and reads both trees' manifests.
  */
 
-/* pthread_setname_np() is a glibc extension. */
+/* glibc's extensions, gethostname() among them under a strict -std. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 
 #include <pthread.h>
-#if defined(__FreeBSD__)
-#include <pthread_np.h>
-#endif
-#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -84,18 +80,15 @@ dw1000_wakeup = RPI_GPIO_PIN_INITIALIZER(DW1000_WAKEUP);
 static bitters_spi_t
 dw1000_spi   = RPI_SPI_INITIALIZER(DW1000_SPI, 0);
 
-/* dw1000_wakeup IS driven here, high, as rpi-redskin does. The driver
- * only asserts it at init and never on the transmit path, and the Zephyr
- * application has no such line. But on this HAT the pin exists and is
- * an input to the chip, and left unconfigured it floats. The working
- * stack drives it and prints a boot-time hint to pull it up; an earlier
- * version of this file reasoned from the Zephyr side and left it
- * floating. */
+/* dw1000_wakeup IS driven here, high, as the Pi's radio stack does. The
+ * driver only asserts it at init and never on the transmit path, and a
+ * board has no such line. But on this HAT the pin exists and is an
+ * input to the chip, and left unconfigured it floats. */
 
 /* SPI: initialised at the low speed (required during dw1000_initialise()
  * and dw1000_hardreset()); the driver's own _dw1000_spi_high_speed()/
  * _dw1000_spi_low_speed() (port/unix/dw/osal) switch cfg.speed for the
- * rest of a transaction, exactly as they do for rpi-redskin. */
+ * rest of a transaction. */
 static struct bitters_spi_cfg dw1000_spi_cfg = {
     .mode     = BITTERS_SPI_MODE_0,
     .transfer = BITTERS_SPI_TRANSFER_MSB,
@@ -114,18 +107,13 @@ static dw1000_spi_driver_t dw1000_spi_drv = {
 /* Driver bring-up                                                      */
 /*======================================================================*/
 
-/* Not calibrated for this instrument; see zephyr-redskin/probe/src/
- * main.c's own note by the same name. rpi-redskin's HAT uses 154.6 m;
- * kept the same here since this app targets the same hardware, so the
- * two remain comparable the way the Zephyr probe and redskin are on
- * their bench. */
-/* The conversion is DW1000_METER_TO_CLOCK() in <dw1000/dw1000.h> now,
- * where the sniffer and rpi-redskin reach it too. This file used to
- * spell its own, in integer decimetres, because metres as an integer are
- * too coarse for an antenna delay (one metre is 213 ticks). The driver's
- * is floating point for that reason, so the figure is written in metres
- * as it is everywhere it is measured and written down. Same answer:
- * 154.6 m is 32951 ticks either way, 16475 after halving.
+/* Not calibrated for this instrument: 154.6 m is the figure the Pi's
+ * radio stack uses on the same HAT, so that the two stay comparable.
+ * The conversion is DW1000_METER_TO_CLOCK() in <dw1000/dw1000.h>,
+ * floating point because metres as an integer are too coarse for an
+ * antenna delay (one metre is 213 ticks), so the figure is written in
+ * metres as it is everywhere it is measured and written down: 154.6 m
+ * is 32951 ticks, 16475 after halving.
  *
  * A default and no more: --antenna-delay= (and its tx/rx halves) sets
  * another for one run, in the ticks the SETUP line prints.
@@ -143,7 +131,7 @@ static const dw1000_config_t dw1000_config = {
     .irq              = &dw1000_irq,
     .reset            = &dw1000_reset,
     .wakeup           = &dw1000_wakeup,
-    /* As rpi-redskin has them. Not for the LEDs: the driver's LED block
+    /* As the Pi's radio stack has them. Not for the LEDs: the driver's LED block
      * is also where PMSC_CTRL0's GPDCE and KHZCLKEN get enabled, beside
      * the driver author's own note "XXX: seems to be mandatory?!", and
      * with leds == 0 that block is skipped entirely. Under test. */
@@ -152,7 +140,7 @@ static const dw1000_config_t dw1000_config = {
     .lde_loading      = 1,
     .rxauto           = 0,     // A sender leaves the chip's re-enable off: see hw/drivers/dw1000/README.md
     /* Not an experiment any more, and for the responder not a choice:
-     * benched against rpi-d, 4 interleaved rounds of 30
+     * benched, 4 interleaved rounds of 30
      * exchanges per combination, a single-buffered responder resolved
      * 0 of 120: it hears the POLL and the FINAL and never the REPORT.
      * Double buffered it resolved 120 of 120. AUDIT.md carries the
@@ -185,12 +173,13 @@ static dw1000_t dw0;
 /* Radio event callbacks                                                */
 /*======================================================================*/
 
-/* Same shape as zephyr-redskin/probe/src/main.c's: capture (for the
- * exchange roles) then re-arm, never the other way round: a restart is
- * free to disturb the very registers the capture reads. */
-/* tx --lead --io=rearm: the receiver re-armed from here, as the stacks
- * do (rpi-redskin's _tx_done, _rx_ok, _rx_error, _rx_timeout), in place
- * of the driver's keep-on. Every other run leaves it false. */
+/* Capture (for the exchange roles) then re-arm, never the other way
+ * round: a restart is free to disturb the very registers the capture
+ * reads. They run inside the role's own event pass, on main()'s thread.
+ */
+/* tx --lead --io=rearm: the receiver re-armed from here, as the radio
+ * stacks' own callbacks do, in place of the driver's keep-on. Every
+ * other run leaves it false. */
 static bool rearm_after_send;
 
 static void
@@ -236,15 +225,15 @@ dw1000_cb_rx_error(dw1000_t *dw, uint32_t status)
 
 
 /*======================================================================*/
-/* Interrupt line and event thread                                     */
+/* Interrupt line                                                       */
 /*======================================================================*/
 
-/* THE ONE INVIOLABLE RULE, same as zephyr-redskin/probe/src/main.c's:
- * this callback does exactly one thing, latch the wake-up, and
- * nothing else. It runs on one of bitters' own GPIO IRQ threads (see
- * bitters_gpio_irq_callback()'s own doc comment), not inside a real
- * signal handler, so calling into dw1000_wake() (a pthread
- * mutex/cond under port/unix/src/port.c) is safe here the same way it
+/* THE ONE INVIOLABLE RULE: this callback does exactly one thing, latch
+ * the wake-up, and nothing else; the role waiting on the latch takes the
+ * chip's events itself. It runs on one of bitters' own GPIO IRQ threads
+ * (see bitters_gpio_irq_callback()'s own doc comment), not inside a real
+ * signal handler, so calling into dw1000_wake() (a pthread mutex/cond
+ * under probe/port/posix/osal/src/osal.c) is safe here the same way it
  * is safe from any ordinary thread.
  */
 static void
@@ -254,54 +243,6 @@ dw1000_irq_cb(bitters_gpio_pin_t *pin, void *args)
     (void)args;
 
     dw1000_wake();
-}
-
-/* The DW1000 holds its interrupt line high while an unmasked status bit
- * is set, and bitters reports rising edges. An event that arrives while
- * a pass is clearing the status keeps the line high, so no new edge
- * comes, and a thread that waits for edges alone would wait for the rest
- * of the run while the chip asks for attention. So every pass runs with
- * the interrupts masked, which drops the line, and unmasks them after,
- * which raises it again, a fresh edge, if anything is still pending:
- * what the stacks do around theirs (rpi-redskin's processing task, and
- * zephyr-redskin's), so that the probe loads its host as they load
- * theirs. The interrupts are those the driver enabled for this
- * configuration's callbacks, overruns only when double buffered. */
-static uint32_t probe_irq_mask;
-
-/* A safety net, not the mechanism: at its timeout the thread asks the
- * chip (SYS_STATUS IRQS, UM 7.2.17) and counts an interrupt it finds
- * there, one no edge announced. Reported at the end of the run; with
- * the mask toggled it should stay at 0. */
-#define PROBE_EVENT_WAIT_TIMEOUT_US 1000000U
-
-static volatile sig_atomic_t event_thread_stop;
-
-/* Written by the event thread, read once it has been joined. */
-static unsigned long event_unannounced;
-
-static void *
-dw1000_event_thread(void *arg)
-{
-    (void)arg;
-    pthread_setname_np(pthread_self(), "dw1000-event");
-
-    while (!event_thread_stop) {
-        bool owed = dw1000_wait(PROBE_EVENT_WAIT_TIMEOUT_US);
-
-        dw1000_bus_lock();
-        if (!owed && dw1000_pending_interrupt(&dw0)) {
-            event_unannounced++;
-            owed = true;
-        }
-        if (owed) {
-            dw1000_interrupt(&dw0, probe_irq_mask, false);
-            dw1000_process_events(&dw0);
-            dw1000_interrupt(&dw0, probe_irq_mask, true);
-        }
-        dw1000_bus_unlock();
-    }
-    return NULL;
 }
 
 
@@ -463,8 +404,8 @@ parse_addr(const char *s, uint16_t *out)
     return true;
 }
 
-/* Same grammar and grid as zephyr-redskin/probe/src/shell.c's `probe
- * power`: tenths of a dB, hand-parsed because the chip's grid is half-dB
+/* Same grammar and grid as a board shell's `probe power`: tenths of a
+ * dB, hand-parsed because the chip's grid is half-dB
  * steps and a float would only invite a value between two settings.
  */
 static bool
@@ -516,7 +457,7 @@ parse_ulong(const char *s, unsigned long min, unsigned long max,
 }
 
 /* Degrees with at most two decimals, to hundredths: "0.2" -> 20. By hand
- * for the reason parse_power() gives; the same grammar as the Zephyr
+ * for the reason parse_power() gives; the same grammar as a board
  * shell's --settle-threshold. */
 static bool
 parse_cdeg(const char *s, uint16_t *out)
@@ -570,8 +511,8 @@ main(int argc, char *argv[])
     char     node_name[64] = {0};
     /* Default on, as the config template has it. The switch exists so a
      * bench run can interleave the two modes without rebuilding between
-     * them, which is the only way to compare them against the same air:
-     * rpi-redskin has the same pair of flags, for the same reason. */
+     * them, which is the only way to compare them against the same air.
+     */
     bool     dblbuff      = dw1000_config.dblbuff;
     struct dw1000_probe_radio radio;
     unsigned long v;
@@ -614,6 +555,10 @@ main(int argc, char *argv[])
                 DIE("invalid --jitter value '%s'", a + 9);
             jitter_us = (uint32_t)v;
         } else if (strncmp(a, "--lead=", 7) == 0) {
+#if !DW1000_WITH_EXTENDED_SEND
+            DIE("--lead needs the driver's extended send"
+                " (DW1000_WITH_EXTENDED_SEND)");
+#endif
             if (!parse_ulong(a + 7, 1, DW1000_PROBE_TX_LEAD_MAX_US, &v))
                 DIE("invalid --lead value '%s' (1..%u)", a + 7,
                     DW1000_PROBE_TX_LEAD_MAX_US);
@@ -807,8 +752,8 @@ main(int argc, char *argv[])
         DIE_ERRNO("bitters library initialisation failed");
 
     /* --rt, before the first thread: bitters' GPIO thread, made when the
-     * interrupt callback is registered, and the event thread inherit the
-     * caller's scheduling. bitters_reduced_latency() locks the memory and
+     * interrupt callback is registered, inherits the caller's
+     * scheduling, and the role runs on the caller's thread. bitters_reduced_latency() locks the memory and
      * goes to SCHED_FIFO at its own level; the level is then lowered by
      * one (PROBE_RT_PRIORITY). */
     if (rt) {
@@ -848,8 +793,7 @@ main(int argc, char *argv[])
 
     struct bitters_gpio_cfg reset_cfg = {
         .dir    = BITTERS_GPIO_DIR_OUTPUT,
-        .defval = 1, /* active-low: inactive is high, same polarity as
-                      * zephyr-redskin's GPIO_OUTPUT_INACTIVE */
+        .defval = 1, /* active-low: inactive is high */
         .label  = "dw1000-reset",
     };
     struct bitters_gpio_cfg irq_cfg = {
@@ -883,18 +827,9 @@ main(int argc, char *argv[])
     rearm_after_send                   = delayed.io == DW1000_PROBE_IO_REARM;
 
     dw1000_init(&dw0, &dw1000_config_run);
-    probe_irq_mask = DW1000_FLG_SYS_MASK_MTXFRS     |
-                     DW1000_MSK_SYS_MASK_ALL_RX_TO  |
-                     DW1000_MSK_SYS_MASK_ALL_RX_ERR |
-                     DW1000_FLG_SYS_MASK_MRXFCG     |
-                     (dw1000_config_run.dblbuff ? DW1000_FLG_SYS_MASK_MRXOVRR : 0);
-    /* init -> hardreset -> initialise, which is what
-     * spank/port/hal/io/dw1000/src/driver.c does and what
-     * sniffer/app/unix/uwb_dw1000.c does after it. This application used
-     * to skip the reset and was the one thing on the bench bringing the
-     * DW1000 up differently from everything else on it, on the strength
-     * of a comment that misread the very file it cited as precedent.
-     */
+    /* init -> hardreset -> initialise, as every other host of this
+     * driver brings the DW1000 up, the sniffer's included
+     * (sniffer/app/unix/uwb_dw1000.c). */
     dw1000_hardreset(&dw0);
     if (dw1000_initialise(&dw0) < 0)
         DIE("DW1000 not identified");
@@ -921,7 +856,7 @@ main(int argc, char *argv[])
     /* Read back off the chip, not echoed from the config: the two are
      * the same only when the chip honoured what it was asked. Printed
      * once at start-up, never inside an exchange: it is SPI traffic.
-     * The identical lines come out of the Zephyr shell's `probe info`,
+     * The identical lines come out of a board shell's `probe info`,
      * `probe config` and `probe power`, so the two platforms diff
      * directly. A role run prints the configuration and the power, so
      * that every run's log says what the radio was; a read-back prints
@@ -955,7 +890,7 @@ main(int argc, char *argv[])
         DIE_ERRNO("failed to attach DW1000 IRQ callback");
 
     /* PROBE_TXTEST=1: the rawest possible transmit, bypassing the exchange,
-     * the receiver and the event thread entirely: write, start, poll
+     * the receiver and the event pass entirely: write, start, poll
      * TXFRS. A listener that hears this and not the exchange indicts the
      * exchange's interaction; one that hears neither indicts bring-up. */
     if (getenv("PROBE_TXTEST") != NULL) {
@@ -965,20 +900,16 @@ main(int argc, char *argv[])
         if (count < 1) count = 100;
         for (int i = 0; i < (int)sizeof f; i++) f[i] = (uint8_t)i;
         for (int n = 0; n < count; n++) {
-            dw1000_bus_lock();
             dw1000_txrx_off(&dw0);
             dw1000_tx_write_frame_data(&dw0, f, sizeof f, 0);
             dw1000_tx_fctrl(&dw0, sizeof f + 2, 0, DW1000_TX_IMMEDIATE);
             int rc = dw1000_tx_start(&dw0, DW1000_TX_IMMEDIATE);
-            dw1000_bus_unlock();
             if (rc == 0) started++;
             dw1000_sleep(5000);
-            dw1000_bus_lock();
             if (dw1000_tx_is_status_done(&dw0)) done++;
             dw1000_tx_clear_status_done(&dw0);
-            dw1000_bus_unlock();
             /* 200 ms pitch, so 100 frames span 20 s: a listener attached
-             * through tribe-control starts ~5 s late, and a 2 s burst at
+             * remotely starts ~5 s late, and a 2 s burst at
              * 20 ms was caught only at its tail (11-30 of 100). At this
              * pitch: 99 of 100. Change it and the count means nothing. */
             dw1000_sleep(195000);
@@ -986,10 +917,6 @@ main(int argc, char *argv[])
         printf("TXTEST: %d/%d started, %d saw TXFRS\n", started, count, done);
         return 0;
     }
-
-    pthread_t event_tid;
-    if (pthread_create(&event_tid, NULL, dw1000_event_thread, NULL) != 0)
-        DIE_ERRNO("failed to start the event thread");
 
     switch (role) {
     case DW1000_PROBE_ROLE_TWR_RESP: {
@@ -1019,6 +946,7 @@ main(int argc, char *argv[])
     }
 
     case DW1000_PROBE_ROLE_TX: {
+#if DW1000_WITH_EXTENDED_SEND
         struct dw1000_probe_tx_result result = delayed.lead_us
             ? dw1000_probe_tx_delayed_run(&dw0, count, gap_us, &delayed,
                                           DW1000_PROBE_SAMPLE_INTERVAL_MS,
@@ -1026,6 +954,13 @@ main(int argc, char *argv[])
             : dw1000_probe_tx_run(&dw0, count, gap_us, jitter_us,
                                   DW1000_PROBE_SAMPLE_INTERVAL_MS,
                                   node_name, line_buf_append);
+#else
+        /* --lead is refused at parsing without the extended send. */
+        struct dw1000_probe_tx_result result =
+            dw1000_probe_tx_run(&dw0, count, gap_us, jitter_us,
+                                DW1000_PROBE_SAMPLE_INTERVAL_MS,
+                                node_name, line_buf_append);
+#endif
         line_buf_dump();
         if (result.failed) {
             switch (result.refusal) {
@@ -1048,6 +983,9 @@ main(int argc, char *argv[])
                 WARN("tx: --cpu could not pin the sender to its processor,"
                      " so the stress would not run beside it");
                 break;
+            case DW1000_PROBE_TX_REFUSED_IO_START:
+                WARN("tx: --io could not start the receiver");
+                break;
             case DW1000_PROBE_TX_REFUSED_STRESS_THREAD:
             default:
                 WARN("tx: the --cpu stress could not be started: it wants"
@@ -1059,18 +997,17 @@ main(int argc, char *argv[])
             break;
         }
         if (delayed.lead_us) {
+            const char *io = delayed.io == DW1000_PROBE_IO_KEEP  ? "io"       :
+                             delayed.io == DW1000_PROBE_IO_REARM ? "io rearm" :
+                                                                   NULL;
             char load[48];
 
             if (delayed.cpu_busy_us)
-                snprintf(load, sizeof(load), "%scpu %" PRIu32 "/%" PRIu32
-                         " us", delayed.io == DW1000_PROBE_IO_KEEP  ? "io, " :
-                                 delayed.io == DW1000_PROBE_IO_REARM ? "io rearm, " : "",
+                snprintf(load, sizeof(load), "%s%scpu %" PRIu32 "/%" PRIu32
+                         " us", io ? io : "", io ? ", " : "",
                          delayed.cpu_busy_us, delayed.cpu_period_us);
             else
-                snprintf(load, sizeof(load), "%s",
-                         delayed.io == DW1000_PROBE_IO_KEEP  ? "io" :
-                         delayed.io == DW1000_PROBE_IO_REARM ? "io rearm" :
-                                                               "baseline");
+                snprintf(load, sizeof(load), "%s", io ? io : "baseline");
             INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " late, %" PRIu32
                  " busy, %" PRIu32 " refused, %" PRIu32 " completed, %"
                  PRIu32 " consumed, lead %" PRIu32 " us, load %s%s",
@@ -1148,25 +1085,11 @@ main(int argc, char *argv[])
         break;
     }
 
-    /* Shut the radio down before tearing down the event thread and the
-     * pins/bus it depends on. */
-    dw1000_bus_lock();
+    /* Shut the radio down before tearing down the pins and the bus. No
+     * event pass follows: the role that ran them has returned, and
+     * nothing else runs one, so no callback can re-arm the receiver
+     * after this. */
     dw1000_txrx_off(&dw0);
-    dw1000_bus_unlock();
-
-    /* If a wake-up is already latched when the nudge below arrives, the
-     * event thread's current dw1000_wait() returns true and
-     * it runs one more dw1000_process_events() before it next tests
-     * event_thread_stop, and a stray rx_timeout/rx_error there would
-     * re-arm the receiver right after the txrx_off() above. Harmless
-     * for a process about to tear down its pins and exit, so left as
-     * best-effort rather than adding a second flag to close that
-     * window; a long-lived host that reused this shutdown sequence
-     * would want to. */
-    event_thread_stop = 1;
-    dw1000_wake(); /* nudge the event thread out of its wait */
-    pthread_join(event_tid, NULL);
-    INFO("event: %lu interrupt(s) found with no edge", event_unannounced);
 
  pins:
     if (bitters_spi_disable(&dw1000_spi) < 0)

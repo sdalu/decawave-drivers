@@ -314,10 +314,11 @@ Each item is something the bench needed and could not get from a board.
    busy a set share of every period). The stress is written once in
    `solo.c` over the probe OSAL's threads and pinning
    (`dw1000_thread_start()`, `dw1000_pin()`), so a
-   Pi and a board run the same load. Contention for the bus alone is not offered: the timed
-   part of a send runs under the probe's bus lock, so another bus user
-   delays when a send starts and never what it measures; preemption
-   (an interrupt, a higher priority) is what gets inside it. The sender
+   Pi and a board run the same load. Contention for the bus alone is not offered: the
+   sender is the one thread that owns the chip, its events included,
+   so no other bus user exists to delay a send; preemption (an
+   interrupt, a higher priority) is what gets inside it, and the
+   stress thread never touches the chip. The sender
    is an ordinary thread unless `--rt` makes it real-time: a stack's
    sender is one, so the default measures the host a stack meets, and
    `--rt`, named in the summary, is a second instrument beside it, the

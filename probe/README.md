@@ -181,8 +181,9 @@ chosen, the same on a Pi and on a board:
   `Scheduling:` line at start (`SCHED_FIFO 48, memory locked` under
   `--rt`, `SCHED_FIFO 49` under a plain `chrt -f 49`, or `ordinary`)
   and, for `tx`, `, rt` at the end of the `tx:` line whenever the
-  policy is real-time. The probe's threads, the sender, the event thread and
-  bitters' GPIO thread, run `SCHED_FIFO` 48 with the memory locked;
+  policy is real-time. The probe's threads, the sender (which runs every
+  role, and takes the chip's events itself) and bitters' GPIO thread, run
+  `SCHED_FIFO` 48 with the memory locked;
   `--cpu`'s stress, one level above, is then at 49. Without it the
   sender is an ordinary thread, as a stack's is, and a stall of the host
   between the wake and the send shows in the frames behind their slot.

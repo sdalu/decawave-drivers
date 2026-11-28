@@ -1529,6 +1529,27 @@ void dw1000_interrupt(dw1000_t *dw, uint32_t bitmask, bool enable);
 
 
 /**
+ * @brief Get the interrupt mask the chip holds.
+ *
+ * @details What @p dw1000_initialise() installed for the registered
+ *          callbacks, as changed by @p dw1000_interrupt() since: a host
+ *          that masks the interrupts around @p dw1000_process_events()
+ *          reads it once rather than spelling a copy of its own.
+ *
+ * @param[in]  dw       driver context
+ *
+ * @return the mask (from: @p DW1000_FLG_SYS_MASK_*)
+ */
+static inline uint32_t
+dw1000_interrupt_get_mask(dw1000_t *dw)
+{
+    // UM §7.2.16: System Event Mask Register
+    return _dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE) &
+	     DW1000_MSK_SYS_MASK;
+}
+
+
+/**
  * @brief To be used for interrupt processing
  *
  * Will perform basic low-level processing of the events and will

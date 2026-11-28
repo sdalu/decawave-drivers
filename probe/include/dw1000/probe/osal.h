@@ -60,8 +60,9 @@
  * @brief Sleep for at least @p us microseconds.
  *
  * Distinct from the driver's _dw1000_delay_usec(), which takes a uint16_t
- * and busy-waits for register timing. This one may yield, and is used for
- * the gap between exchanges.
+ * and busy-waits for register timing. This one may yield, and is used
+ * where no radio event is awaited (the tx role's stress thread); a role
+ * waits on dw1000_wait() instead, so that its events are taken.
  */
 void dw1000_sleep(uint32_t us);
 
@@ -95,8 +96,11 @@ void dw1000_sleep(uint32_t us);
  *
  * Neither this nor dw1000_wake() touches the chip.
  * dw1000_process_events() is called by the PROBE, on the thread that
- * called this, after it returns true; never by the OSAL, and never
- * from the context that calls dw1000_wake().
+ * called this, once it returns (true, or false at its timeout: the
+ * probe runs the pass either way); never by the OSAL, and never from
+ * the context that calls dw1000_wake(). That thread is the role's, the
+ * one thread that owns the chip, so the probe needs no lock around the
+ * bus and this header offers none.
  *
  * The permanent reason is the RTOS ones: there the wake context is an
  * interrupt handler, and a blocking SPI transaction is not something an
@@ -141,30 +145,6 @@ bool dw1000_wait(uint32_t timeout_us);
  * is not defers, and says so in its own header.
  */
 void dw1000_wake(void);
-
-/*===========================================================================*/
-/* The bus                                                                   */
-/*===========================================================================*/
-
-/**
- * @brief Take and release exclusive use of the radio's bus.
- *
- * The driver is not thread safe and its OSAL ports add no serialisation
- * of their own: every consumer supplies it, and they each invented
- * their own before this existed. The exchange needs it because at least
- * two contexts reach the chip: whatever drives the exchange, and
- * whatever calls dw1000_process_events() after a wake-up.
- *
- * Recursive is NOT required and must not be relied upon: a caller
- * already holding the lock does not take it again. In particular the
- * driver's rx/tx callbacks run inside dw1000_process_events(), which is
- * called with the lock held, so they are already covered.
- *
- * A single-threaded host may implement both as no-ops, and should say so
- * in its own header rather than leaving a reader to wonder.
- */
-void dw1000_bus_lock(void);
-void dw1000_bus_unlock(void);
 
 /*===========================================================================*/
 /* Threads and processors                                                    */
