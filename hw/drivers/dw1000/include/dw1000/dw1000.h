@@ -757,6 +757,9 @@ struct dw1000 {
                             //  included, for its airtime
     uint32_t tx_airtime;    // Airtime of the send in progress, ticks
     uint8_t  tx_delayed;    // The send in progress waits for DX_TIME
+    uint64_t tx_armed;      // System time read once a delayed send was
+                            //  armed: it waits while the clock runs from
+                            //  here to DX_TIME
     dw1000_tx_late_counters_t tx_late; // Delayed embedded-timestamp
                             //  sends and their too-late refusals;
                             //  guarded by whatever guards the send

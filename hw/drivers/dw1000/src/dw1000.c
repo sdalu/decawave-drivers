@@ -1921,16 +1921,22 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
     }
     const uint64_t now = dw1000_get_system_time(dw);
     if (dw->tx_delayed) {
-	// A delayed send waits for DX_TIME reading TX_WAIT (measured), a
-	// state the manual does not document; DX_TIME itself is asked as
-	// well: still ahead, less than half a period away, the send is
-	// waiting, not dropped
+	// A delayed send may be waiting for DX_TIME: the chip then reads
+	// TX_WAIT (measured; the manual does not document that state).
+	// It counts as waiting while the time since it was armed is less
+	// than its lead, DX_TIME less the arming time. DX_TIME alone would
+	// not do: it cannot tell a time ahead from one more than half the
+	// clock's period (8.6 s) behind. A lead over half the period means
+	// DX_TIME had passed when the arming was read: the send is due.
+	const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+	const uint64_t half = 1ull << (DW1000_TIME_CLOCK_BITS - 1);
 	uint64_t dx = 0;
 	_dw1000_reg_read(dw, DW1000_REG_DX_TIME, DW1000_OFF_NONE,
 			 (uint8_t *)&dx, 5);
 	dx = dw1000_le64_to_cpu(dx);
-	if (((dx - now) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1)) <
-	    (1ull << (DW1000_TIME_CLOCK_BITS - 1))) {
+	const uint64_t lead    = (dx  - dw->tx_armed) & mask;
+	const uint64_t elapsed = (now - dw->tx_armed) & mask;
+	if ((lead < half) && (elapsed < lead)) {
 	    dw->tx_suspect = 0;
 	    return false;
 	}
@@ -2873,8 +2879,12 @@ int dw1000_tx_start(dw1000_t *dw, int tx_mode) {
 	// Check status
 	uint16_t tx_ok = 0;
         tx_ok = _dw1000_reg_read16(dw, DW1000_REG_SYS_STATUS, off);
-        if ((tx_ok & msk) == 0)
+        if ((tx_ok & msk) == 0) {
+	    // The start of the wait, for _dw1000_tx_dropped(): read after
+	    // the command, so the send is not held up by it
+	    dw->tx_armed = dw1000_get_system_time(dw);
             return 0;
+	}
 #if DW1000_WITH_DEBUG
 	dw->tx_late_flags = tx_ok & msk;
 #endif

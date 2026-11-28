@@ -1582,6 +1582,104 @@ done:
     return why;
 }
 
+/* A delayed send armed 5 ms ahead, which the chip drops; @p age then
+ * stands for the time gone by before the host sights it again, by
+ * moving what the dropped-send check compares with the clock: DX_TIME
+ * and the arming. Then two sends 3 ms apart: past the first sighting,
+ * which costs one send by design, the second must find the send dropped
+ * and go out, and complete.
+ */
+static const char *
+dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
+			  void (*age)(dw1000_t *dw, uint64_t dx))
+{
+    const char *why = NULL;
+    uint64_t    dx;
+    int         rc1, rc2;
+
+    cfgp->rx_keep_on = 0;
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_idle(dw);
+    evt_reset();
+    dw1000_emulation_drop_next_start(emup);
+    dx = (dw1000_get_system_time(dw) + MSEC(5)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    dw1000_txrx_set_time(dw, dx);
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_DELAYED_START) != 0) {
+	why = "the delayed send to be dropped was refused";
+	goto done;
+    }
+
+    age(dw, dx);
+
+    rc1 = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			 DW1000_TX_IMMEDIATE);
+    usleep(3000);
+    rc2 = (rc1 == 0) ? 0 : dw1000_tx_send(dw, (uint8_t *)payload,
+					  PAYLOAD_LEN, DW1000_TX_IMMEDIATE);
+    if (rc2 != 0 || !evt.tx_dropped) {
+	why = REASON("two sends 3 ms apart answered %d and %d (dropped: %d):"
+		     " the second should have found the send dropped and gone"
+		     " out", rc1, rc2, (int)evt.tx_dropped);
+	goto done;
+    }
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
+	why = "no completion for the send after the dropped one";
+
+done:
+    dw1000_txrx_off(dw);
+    dw1000_process_events(dw);
+    return why;
+}
+
+/* Ten seconds on: DX_TIME and the arming both ten seconds behind the
+ * clock, which is what waiting ten seconds would give the check. */
+static void
+age_ten_seconds(dw1000_t *dw, uint64_t dx)
+{
+    const uint64_t back = (dw1000_get_system_time(dw) - MSEC(10000))
+			  & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+
+    (void)dx;
+    dw1000_txrx_set_time(dw, back);
+    dw->tx_armed = (back - MSEC(5)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+}
+
+/* The arming dated a millisecond past DX_TIME, then ten milliseconds on. */
+static void
+age_armed_late(dw1000_t *dw, uint64_t dx)
+{
+    dw->tx_armed = (dx + MSEC(1)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    usleep(10000);
+}
+
+/* A dropped delayed send sighted again only ten seconds on, as a host
+ * sending every ten seconds sights it. Ten seconds is past half a period
+ * of the 40-bit clock, where how far ahead DX_TIME reads would call the
+ * send still waiting.
+ */
+static const char *
+step_dropped_delayed_found_out_late(dw1000_t *dw, struct stub *s)
+{
+    return dropped_delayed_then_send(dw, s, age_ten_seconds);
+}
+
+/* A dropped delayed send armed past its own time: the host was held up
+ * between the command and the read that dates the arming, past DX_TIME.
+ * The send came due at once and is not waiting; a lead taken from the
+ * arming to DX_TIME, the wrong way round, would be almost a whole period
+ * of the clock, 17 s of busy sends.
+ */
+static const char *
+step_dropped_delayed_armed_late(dw1000_t *dw, struct stub *s)
+{
+    return dropped_delayed_then_send(dw, s, age_armed_late);
+}
+
 /* A send the chip drops (Errata TX-1, or a start written into an active
  * receiver): the model does it on request, no transmit flag is ever
  * raised, and the chip stays exactly as it was. The driver has to find
@@ -4317,6 +4415,10 @@ main(void)
     step("a real send is not called dropped", step_real_send_not_dropped(&dw, &stub));
     step("a dropped start after a consumed completion",
 	 step_dropped_start_after_a_consumed_completion(&dw, &stub));
+    step("a dropped delayed send, sighted ten seconds on",
+	 step_dropped_delayed_found_out_late(&dw, &stub));
+    step("a dropped delayed send, armed past its time",
+	 step_dropped_delayed_armed_late(&dw, &stub));
     step("a send needs no idle",  step_send_needs_no_idle(&dw, &stub));
     step("a standing completion is consumed", step_standing_completion_is_consumed(&dw, &stub));
     step("state follows a re-arm from rx_ok", step_state_follows_rearm(&dw, &stub));
