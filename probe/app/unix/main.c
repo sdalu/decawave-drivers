@@ -64,6 +64,12 @@
 
 #include "config.h"
 
+/* --rt: the probe's threads on SCHED_FIFO, one level below bitters'
+ * own. --cpu's stress goes one level above its caller, so it still
+ * preempts the sender, and lands at bitters' level, below the kernel's
+ * threaded interrupt handlers. */
+#define PROBE_RT_PRIORITY (BITTERS_REDUCED_LATENCY_PRIORITY - 1)
+
 
 /*======================================================================*/
 /* GPIO / SPI wiring                                                    */
@@ -413,6 +419,9 @@ usage(FILE *out, const char *prog)
         "                    (default: this host's hostname)\n"
         "  --dblbuff         double-buffered receive (default)\n"
         "  --no-dblbuff      single-buffered, to compare against\n"
+        "  --rt              the probe's threads SCHED_FIFO, below the\n"
+        "                    kernel's interrupt threads, its memory locked;\n"
+        "                    wants root\n"
         "options, one role:\n"
         "  --ss              twr_*: single-sided exchange, three frames\n"
         "  --warmup=N        twr_init: uncounted exchanges first (default 5)\n"
@@ -553,6 +562,7 @@ main(int argc, char *argv[])
      * load added to the baseline, and want a lead. */
     struct dw1000_probe_tx_delayed_params delayed = { 0 };
     bool     settle      = false;
+    bool     rt          = false;
     struct dw1000_probe_settle_params settle_params =
         DW1000_PROBE_SETTLE_PARAMS_DEFAULT;
     uint8_t  power        = DW1000_TX_POWER_AUTO;
@@ -623,6 +633,8 @@ main(int argc, char *argv[])
                     "below PERIOD, PERIOD at most 1000000)", a + 6);
             delayed.cpu_busy_us   = (uint32_t)busy;
             delayed.cpu_period_us = (uint32_t)period;
+        } else if (strcmp(a, "--rt") == 0) {
+            rt = true;
         } else if (strcmp(a, "--settle") == 0) {
             settle = true;
         } else if (strncmp(a, "--settle-window=", 16) == 0) {
@@ -792,6 +804,32 @@ main(int argc, char *argv[])
 
     if (bitters_init() < 0)
         DIE_ERRNO("bitters library initialisation failed");
+
+    /* --rt, before the first thread: bitters' GPIO thread, made when the
+     * interrupt callback is registered, and the event thread inherit the
+     * caller's scheduling. bitters_reduced_latency() locks the memory and
+     * goes to SCHED_FIFO at its own level; the level is then lowered by
+     * one (PROBE_RT_PRIORITY). */
+    if (rt) {
+        int err = bitters_reduced_latency();
+        if (err < 0) {
+            errno = -err;
+            DIE_ERRNO("--rt: SCHED_FIFO or the memory lock was refused"
+                      " (it wants root)");
+        }
+        const struct sched_param sp = { .sched_priority = PROBE_RT_PRIORITY };
+        err = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+        if (err != 0) {
+            errno = err;
+            DIE_ERRNO("--rt: SCHED_FIFO %d was refused", PROBE_RT_PRIORITY);
+        }
+    }
+    /* Every run says how it was scheduled: --rt changes the instrument,
+     * and records from the two must not be mixed. */
+    if (rt)
+        INFO("Scheduling: SCHED_FIFO %d, memory locked", PROBE_RT_PRIORITY);
+    else
+        INFO("Scheduling: ordinary");
 
     struct bitters_gpio_cfg reset_cfg = {
         .dir    = BITTERS_GPIO_DIR_OUTPUT,
@@ -995,9 +1033,10 @@ main(int argc, char *argv[])
                                                                "baseline");
             INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " late, %" PRIu32
                  " busy, %" PRIu32 " refused, %" PRIu32 " completed, lead %"
-                 PRIu32 " us, load %s",
+                 PRIu32 " us, load %s%s",
                  result.started, count, result.late, result.busy,
-                 result.refused, result.completed, delayed.lead_us, load);
+                 result.refused, result.completed, delayed.lead_us, load,
+                 rt ? ", rt" : "");
             if (delayed.io)
                 INFO("tx: %" PRIu32 " frame%s heard between the sends",
                      result.received, result.received == 1 ? "" : "s");
@@ -1015,11 +1054,12 @@ main(int argc, char *argv[])
         } else {
             if (jitter_us)
                 INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed,"
-                     " jitter %" PRIu32 " us", result.started, count,
-                     result.completed, jitter_us);
+                     " jitter %" PRIu32 " us%s", result.started, count,
+                     result.completed, jitter_us, rt ? ", rt" : "");
             else
-                INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed",
-                     result.started, count, result.completed);
+                INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed%s",
+                     result.started, count, result.completed,
+                     rt ? ", rt" : "");
         }
         INFO("tx: %" PRIu32 " frame%s more than %" PRIu32 " us behind"
              " the slot, the furthest %" PRIu32 " us", result.behind,

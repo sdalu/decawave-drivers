@@ -314,7 +314,12 @@ Each item is something the bench needed and could not get from a board.
    Pi and a board run the same load. Contention for the bus alone is not offered: the timed
    part of a send runs under the probe's bus lock, so another bus user
    delays when a send starts and never what it measures; preemption
-   (an interrupt, a higher priority) is what gets inside it. Only this
+   (an interrupt, a higher priority) is what gets inside it. The sender
+   is an ordinary thread unless `--rt` makes it real-time: a stack's
+   sender is one, so the default measures the host a stack meets, and
+   `--rt`, named in the summary, is a second instrument beside it, the
+   stress kept one level above the sender and below the kernel's
+   interrupt threads. Only this
    role makes a delayed send, so only the Pi application is built with
    `DW1000_WITH_PROFILING`, and no other run pays for it.
 

@@ -188,9 +188,11 @@ typedef struct dw1000_thread dw1000_thread_t;
  * pinned (dw1000_pin()) has it beside it.
  *
  * @return the thread, or NULL when none can be had: the OSAL's threads
- *         all taken, no priority that far above the caller's, or none
- *         the caller is allowed to give (a real-time priority wants
- *         privilege on a POSIX host). @p fn is not called then.
+ *         all taken, no priority that far above the caller's, one at
+ *         or above the host's threaded interrupt handlers (SCHED_FIFO
+ *         50 on Linux), or none the caller is allowed to give (a
+ *         real-time priority wants privilege on a POSIX host). @p fn is
+ *         not called then.
  */
 dw1000_thread_t *
 dw1000_thread_start(void (*fn)(void *arg), void *arg, unsigned above);

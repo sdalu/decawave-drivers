@@ -153,7 +153,10 @@ dw1000_wake(void)
  * SCHED_FIFO for such a caller, @p above levels over a caller already
  * real-time. It needs privilege (root, on Linux and FreeBSD alike),
  * which the probe has for its GPIO and SPI and the tests have not: there
- * the start is refused, which is the answer the contract gives. At the
+ * the start is refused, which is the answer the contract gives. It is
+ * refused as well at or above OS_THREAD_PRIO_IRQ, the level of Linux's
+ * threaded interrupt handlers: a busy thread there would delay the very
+ * events the probe waits for. At the
  * caller's priority (@p above 0) the thread is an ordinary one and needs
  * nothing. A new thread takes its creator's affinity, which is what puts
  * it beside a pinned caller. */
@@ -165,6 +168,8 @@ struct dw1000_thread {
 };
 
 static struct dw1000_thread os_thread;  /* one is all the probe uses */
+
+#define OS_THREAD_PRIO_IRQ 50
 
 static void *
 os_thread_entry(void *arg)
@@ -196,7 +201,8 @@ dw1000_thread_start(void (*fn)(void *arg), void *arg, unsigned above)
 	param.sched_priority = (policy == SCHED_FIFO || policy == SCHED_RR)
 	    ? caller.sched_priority + (int)above
 	    : sched_get_priority_min(SCHED_FIFO) + (int)above - 1;
-	if (param.sched_priority > sched_get_priority_max(SCHED_FIFO)) {
+	if (param.sched_priority > sched_get_priority_max(SCHED_FIFO) ||
+	    param.sched_priority >= OS_THREAD_PRIO_IRQ) {
 	    pthread_attr_destroy(&attr);
 	    return NULL;
 	}

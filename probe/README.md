@@ -76,6 +76,9 @@ probe [options] info | config | power
   --node=NAME       the name emitted lines carry (default: hostname)
   --dblbuff         double-buffered receive (default)
   --no-dblbuff      single-buffered, to compare against
+  --rt              the probe's threads SCHED_FIFO 48, below the
+                    kernel's interrupt threads, its memory locked;
+                    wants root
 
   the radio, every role (defaults in brackets):
   --channel=N              1 2 3 4 5 7                     [5]
@@ -170,6 +173,17 @@ chosen, the same on a Pi and on a board:
   schedule and only ever delay when they start. On a
   POSIX host (the Pi) it is `SCHED_FIFO`, with the sender pinned beside
   it, which wants root: without it the run is refused before it sends.
+  A stress that would land at or above the kernel's threaded interrupt
+  handlers (`SCHED_FIFO` 50) is refused too.
+- **rt**, `--rt`, which every role takes: not a load but a change of
+  instrument, so it is off unless asked for, and every run says which
+  it had, in its `Scheduling:` line at start (`SCHED_FIFO 48, memory
+  locked` or `ordinary`) and, for `tx`, with `, rt` at the end of the
+  `tx:` line. The probe's threads, the sender, the event thread and
+  bitters' GPIO thread, run `SCHED_FIFO` 48 with the memory locked;
+  `--cpu`'s stress, one level above, is then at 49. Without it the
+  sender is an ordinary thread, as a stack's is, and a stall of the host
+  between the wake and the send shows in the frames behind their slot.
 
 A sender on a schedule is deaf for the same part of each of its
 periods, and a strict flood lands there for the whole run or never: the
