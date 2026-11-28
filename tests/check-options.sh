@@ -10,7 +10,8 @@
 #
 # Only -fsyntax-only: this is about the options being coherent, not about
 # codegen, and 2048 real compiles would cost more than the answer is worth.
-# Even syntax-only it is minutes, the matrix being 2^n in the option count.
+# Even syntax-only it is minutes one at a time, the matrix being 2^n in
+# the option count, so the compiles run one per processor (JOBS).
 # If that ever has to come down, note that EVENT_COUNTERS, ACCUMULATOR and
 # TEMP_COMPENSATION touch no code the other seven touch, so crossing them
 # with everything buys less than the count suggests.
@@ -66,42 +67,74 @@ run=0
 echo "options: $total combinations of $n options, port/null, $cc"
 printf '  '
 
-# Counting to 2^n and reading the bits off the counter, rather than
-# nesting seven loops. `expr` and `test` are all this needs, so it stays
-# in POSIX sh.
-i=0
-while [ "$i" -lt "$total" ]; do
+# How many compiles run at once: one per processor, JOBS to say
+# otherwise. getconf names the count differently on FreeBSD and Linux;
+# neither answering means one at a time.
+jobs=${JOBS:-`getconf NPROCESSORS_ONLN 2>/dev/null ||
+              getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1`}
+[ "$jobs" -ge 1 ] 2>/dev/null || jobs=1
+
+# The defines and the label of combination $1, reading its bits off the
+# counter rather than nesting a loop per option. Sets $defs and $label.
+combination() {
     defs=
     label=
     bit=1
     for opt in $OPTS; do
-        if [ $(( (i / bit) % 2 )) -eq 1 ]; then
+        if [ $(( ($1 / bit) % 2 )) -eq 1 ]; then
             defs="$defs -D$opt=1"; label="$label"1
         else
             defs="$defs -D$opt=0"; label="$label"0
         fi
         bit=$(( bit * 2 ))
     done
+}
 
-    if $cc $cflags $inc $defs -fsyntax-only $src > "$tmp/log" 2>&1; then
-        printf '.'
-    else
-        printf 'X'
-        sig=`cksum < "$tmp/log" | tr -d ' \t'`
-        if [ ! -f "$tmp/g.$sig.log" ]; then
-            cp "$tmp/log" "$tmp/g.$sig.log"
-            echo "$sig" >> "$tmp/order"
+# A batch of $jobs compiles runs in the background, each into its own
+# log and status file; once the batch is in, the results are read back
+# in counter order, so the dots and the failure groups come out as they
+# would one at a time. Background jobs and wait are POSIX sh.
+i=0
+while [ "$i" -lt "$total" ]; do
+    first=$i
+    while [ "$i" -lt "$total" ] && [ $(( i - first )) -lt "$jobs" ]; do
+        combination "$i"
+        echo "$label" > "$tmp/r.$i.label"
+        (
+            if $cc $cflags $inc $defs -fsyntax-only $src \
+                   > "$tmp/r.$i.log" 2>&1; then
+                echo 0 > "$tmp/r.$i.rc"
+            else
+                echo 1 > "$tmp/r.$i.rc"
+            fi
+        ) &
+        i=$(( i + 1 ))
+    done
+    wait
+
+    j=$first
+    while [ "$j" -lt "$i" ]; do
+        if [ "`cat "$tmp/r.$j.rc"`" -eq 0 ]; then
+            printf '.'
+        else
+            printf 'X'
+            sig=`cksum < "$tmp/r.$j.log" | tr -d ' \t'`
+            if [ ! -f "$tmp/g.$sig.log" ]; then
+                cp "$tmp/r.$j.log" "$tmp/g.$sig.log"
+                echo "$sig" >> "$tmp/order"
+            fi
+            cat "$tmp/r.$j.label" >> "$tmp/g.$sig.labels"
+            bad=1
         fi
-        echo "$label" >> "$tmp/g.$sig.labels"
-        bad=1
-    fi
-    run=$(( run + 1 ))
-    i=$(( i + 1 ))
+        rm -f "$tmp/r.$j.rc" "$tmp/r.$j.log" "$tmp/r.$j.label"
+        run=$(( run + 1 ))
+        j=$(( j + 1 ))
 
-    if [ $(( run % row )) -eq 0 ]; then
-        printf ' %4d/%d\n' "$run" "$total"
-        if [ "$run" -lt "$total" ]; then printf '  '; fi
-    fi
+        if [ $(( run % row )) -eq 0 ]; then
+            printf ' %4d/%d\n' "$run" "$total"
+            if [ "$run" -lt "$total" ]; then printf '  '; fi
+        fi
+    done
 done
 
 # A total that is not a whole number of rows would leave the last row
