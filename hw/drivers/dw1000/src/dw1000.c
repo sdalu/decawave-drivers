@@ -1582,7 +1582,7 @@ bool dw1000_radio_is_valid(dw1000_radio_t radio) {
 #define _DW1000_RS_BLOCK_BITS   330
 #define _DW1000_RS_PARITY_BITS  48
 
-uint32_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length) {
+uint64_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length) {
     uint64_t phr_chips, data_chips;
 
     switch (dw->radio.bitrate) {
@@ -1602,7 +1602,7 @@ uint32_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length) {
     const uint64_t ticks  = (uint64_t)dw->tx_ton +
 	(_DW1000_PHR_BITS * phr_chips + coded * data_chips) * _DW1000_CHIP_TICKS;
 
-    return (ticks > UINT32_MAX) ? UINT32_MAX : (uint32_t)ticks;
+    return ticks;
 }
 
 
@@ -1970,7 +1970,7 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
     // the suspicion standing, and the next sighting answers right
     const uint64_t elapsed =
 	(now - dw->tx_suspect) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
-    if (elapsed < (uint64_t)dw->tx_airtime + _TX_DROPPED_MARGIN)
+    if (elapsed < dw->tx_airtime + _TX_DROPPED_MARGIN)
 	return false;
 
     // Dropped: the transmitter is free, and nothing is on the air

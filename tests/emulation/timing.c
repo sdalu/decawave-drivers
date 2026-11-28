@@ -3355,8 +3355,9 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
  * frame is 80 bits, one block, 128 coded; 42 octets are 336 bits, two
  * blocks; 165 octets are 1320 bits, exactly four, where a count that
  * adds a block for a full one would give five. A long frame at 110 kbps
- * is past what 32 bits of ticks hold, and saturates. The bit rate is the
- * step's to set, and is put back after.
+ * is past what 32 bits of ticks hold, and is reported whole: 1023 octets
+ * are 8184 bits, 25 blocks, 9384 coded, more than 2^32 ticks of data
+ * alone. The bit rate is the step's to set, and is put back after.
  */
 static const char *
 step_tx_frame_airtime(dw1000_t *dw, struct stub *s)
@@ -3380,18 +3381,20 @@ step_tx_frame_airtime(dw1000_t *dw, struct stub *s)
 	dw->radio.bitrate = cases[i].bitrate;
 	const uint64_t want = dw1000_tx_get_preamble_airtime(dw) +
 			      cases[i].ticks;
-	const uint32_t got  = dw1000_tx_get_frame_airtime(dw,
+	const uint64_t got  = dw1000_tx_get_frame_airtime(dw,
 							  cases[i].length);
 	if (got != want) {
-	    why = REASON("bit rate %u, %zu octets: %" PRIu32 " ticks, want %"
+	    why = REASON("bit rate %u, %zu octets: %" PRIu64 " ticks, want %"
 			 PRIu64, cases[i].bitrate, cases[i].length, got, want);
 	    goto out;
 	}
     }
 
     dw->radio.bitrate = DW1000_BITRATE_110KBPS;
-    if (dw1000_tx_get_frame_airtime(dw, 1023) != UINT32_MAX)
-	why = "a 1023 octet frame at 110 kbps did not saturate";
+    const uint64_t longest = dw1000_tx_get_frame_airtime(dw, 1023);
+    if (longest <= (1ull << 32))
+	why = REASON("a 1023 octet frame at 110 kbps: %" PRIu64 " ticks, not"
+		     " past 2^32", longest);
 
 out:
     dw->radio.bitrate = bitrate;

@@ -760,7 +760,7 @@ struct dw1000 {
                             //  to stop: dw1000_txrx_off)
     uint16_t tx_length;     // Frame length of the send in progress, CRC
                             //  included, for its airtime
-    uint32_t tx_airtime;    // Airtime of the send in progress, ticks
+    uint64_t tx_airtime;    // Airtime of the send in progress, ticks
     uint8_t  tx_delayed;    // The send in progress waits for DX_TIME
     uint64_t tx_armed;      // System time read once a delayed send was
                             //  armed, or the read that computed its
@@ -1962,21 +1962,23 @@ static inline uint32_t dw1000_tx_get_preamble_airtime(dw1000_t *dw)
  *          PHY header, and the data with its Reed-Solomon parity, at
  *          the bit rate configured. Two sends closer together than this
  *          overlap, and the second is refused while the first is on the
- *          air.
+ *          air. The count is not saturated: a long frame at 110 kbps
+ *          is past what 32 bits of ticks hold (2^32 ticks, about
+ *          67 ms; 1023 octets take about 77 ms).
  *
  * @note   The PHY header is counted as 21 bits, as UM 2.12 figure 10
  *         draws it; §10.4 counts 19. The longer is taken: the figure is
  *         a bound on how long the transmitter is busy.
- * @note   Saturates at UINT32_MAX ticks (about 67 ms), which only a
- *         long frame at 110 kbps exceeds.
  *
  * @param[in]  dw        driver context, its radio configured
  * @param[in]  length    frame length as the PHY header carries it, the
  *                       CRC included
  *
- * @return airtime of the frame, in @p DW1000_TIME_CLOCK_HZ ticks
+ * @return airtime of the frame, in @p DW1000_TIME_CLOCK_HZ ticks, as a
+ *         uint64_t; a caller storing it in a uint32_t still compiles,
+ *         and truncates the airtime of a frame longer than 67 ms
  */
-uint32_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length);
+uint64_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length);
 
 /**
  * @brief Get how many completions a send took over unreported
