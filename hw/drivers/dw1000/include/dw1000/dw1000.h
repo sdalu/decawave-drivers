@@ -21,6 +21,7 @@
 #include "dw1000/dw1000_bswap.h"
 #include "dw1000/dw1000_otp.h"
 #include "dw1000/dw1000_reg.h"
+#include "dw1000/dw1000_time.h"
 #include "dw1000/dw1000_version.h"
 
 
@@ -167,6 +168,18 @@
 #endif
 
 /** @} */
+
+
+
+/*===========================================================================*/
+/* Host time                                                                 */
+/*===========================================================================*/
+
+/* The default of DW1000_HOST_CLOCK, documented with the contract in
+ * <dw1000/dw1000_time.h>: applied here, once the port's header is read. */
+#if !defined(DW1000_HOST_CLOCK)
+#define DW1000_HOST_CLOCK 0
+#endif
 
 
 

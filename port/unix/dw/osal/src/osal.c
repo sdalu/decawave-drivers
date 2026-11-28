@@ -6,7 +6,24 @@
  */
 
 #include "dw1000/osal.h"
+#include "dw1000/dw1000_time.h"
 #include <string.h>
+#include <time.h>
+
+
+/* The host clock (<dw1000/dw1000_time.h>). CLOCK_MONOTONIC, because a step
+ * of the wall clock (NTP, a user setting the time) must not move it; it
+ * cannot fail with a valid clock id and a valid pointer, so its result is
+ * not checked.
+ */
+dw1000_time_t
+dw1000_now(void) {
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (dw1000_time_t)ts.tv_sec * 1000000u +
+	   (dw1000_time_t)(ts.tv_nsec / 1000);
+}
 
 static inline
 void _dw1000_spi_record(dw1000_spi_driver_t *spi, int rc) {

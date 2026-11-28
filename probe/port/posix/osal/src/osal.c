@@ -6,9 +6,10 @@
  */
 
 /*
- * probe/include/dw1000/probe/osal.h under POSIX: a monotonic clock, a
+ * probe/include/dw1000/probe/osal.h under POSIX: a sleep, a
  * pthread-backed latched binary semaphore for dw1000_wait() /
  * dw1000_wake(), a line on stdout, the bus lock, threads, and pinning.
+ * The clock is the driver port's dw1000_now().
  *
  * One file for every POSIX host, and for both probe ports that run on
  * one: unix (the Raspberry Pi application) and emulation (the tests).
@@ -52,16 +53,6 @@
 /*===========================================================================*/
 /* Time                                                                      */
 /*===========================================================================*/
-
-dw1000_time_t
-dw1000_now(void)
-{
-    struct timespec ts;
-
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (dw1000_time_t)ts.tv_sec * 1000000u +
-	   (dw1000_time_t)(ts.tv_nsec / 1000);
-}
 
 void
 dw1000_sleep(uint32_t us)

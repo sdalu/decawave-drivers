@@ -63,6 +63,9 @@ _dw1000_delay_msec(uint16_t ms) {
     os_time_delay(((ms) * OS_TICKS_PER_SEC + 999) / 1000);
 }
 
+/* A host clock, dw1000_now() in src/osal.c (<dw1000/dw1000_time.h>). */
+#define DW1000_HOST_CLOCK 1
+
 
 
 /*----------------------------------------------------------------------*/

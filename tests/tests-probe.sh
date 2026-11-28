@@ -26,10 +26,13 @@
 #             used; and the roles a node runs alone (tx, rx, rx under the
 #             settle rule, temperature)
 #   osal      the probe's POSIX OSAL alone: clock, latch, threads and
-#             pinning. Built natively, and on a FreeBSD host as a Linux
-#             binary too when /compat/linux has a compiler, so that both
-#             of the file's spellings run; without one the gate says
-#             the Linux variant was not run rather than skip it quietly.
+#             pinning. The clock is the driver port's dw1000_now(), so
+#             port/emulation is linked in for it, and the test sees only
+#             <dw1000/dw1000_time.h> of the driver. Built natively, and on a
+#             FreeBSD host as a Linux binary too when /compat/linux has
+#             a compiler, so that both of the file's spellings run;
+#             without one the gate says the Linux variant was not run
+#             rather than skip it quietly.
 #             The real-time half wants root and is checked as root only.
 #
 # The second is why exchange.c being linked in is no longer merely a
@@ -106,12 +109,29 @@ for t in format exchange; do
     fi
 done
 
-# The OSAL test: the POSIX OSAL and nothing else.
+# The OSAL test: the POSIX OSAL, and port/emulation for the dw1000_now()
+# it defines. The test and the POSIX OSAL are compiled with the probe's
+# include directory and the driver's alone, so <dw1000/dw1000_time.h> is
+# all they can reach of the driver: a slip back to <dw1000/dw1000.h> or a
+# port header does not build. The port is compiled apart, with its own.
 osalsrc=`$m probeportsrc unix`
+osalinc="-I$top/`$m probeincdir` -I$top/`$m incdir`"
+emuinc="-I$top/`$m incdir` -I$top/`$m inc emulation`"
+emusrc=`$m src emulation`
 system=`uname -s`
 echo "probe: building the osal test, the POSIX OSAL, $system, $cc"
-if ! $cc $cflags -I"$top/`$m probeincdir`" -pthread -o "$tmp/osal" \
-	"$top/tests/probe/osal.c" "$top/$osalsrc" > "$tmp/build.log" 2>&1; then
+: > "$tmp/build.log"
+emuobj=
+for f in $emusrc; do
+    o="$tmp/`basename "$f" .c`.o"
+    $cc $cflags $emuinc -c -o "$o" "$top/$f" >> "$tmp/build.log" 2>&1 ||
+	emuobj=failed
+    [ "$emuobj" = failed ] || emuobj="$emuobj $o"
+done
+if [ "$emuobj" = failed ] ||
+   ! $cc $cflags $osalinc -pthread -o "$tmp/osal" \
+	"$top/tests/probe/osal.c" "$top/$osalsrc" $emuobj $libs \
+	>> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"
     echo "probe: the osal test does not build"
     status=1
@@ -131,14 +151,29 @@ lxgcc=/compat/linux/usr/bin/gcc
 if [ "$system" = FreeBSD ]; then
     if [ -x "$lxgcc" ]; then
 	abstop=`cd "$top" && pwd`
-	inc_abs="$abstop/`$m probeincdir`"
+	osalinc_abs="-I$abstop/`$m probeincdir` -I$abstop/`$m incdir`"
+	emuinc_abs="-I$abstop/`$m incdir` -I$abstop/`$m inc emulation`"
+	emusrc_abs=
+	for f in $emusrc; do
+	    emusrc_abs="$emusrc_abs $abstop/$f"
+	done
+	# shellcheck disable=SC2086 # the port's sources are a list
 	if env -i PATH=/compat/linux/bin:/compat/linux/usr/bin \
 	       /compat/linux/bin/sh -c '
 		d=`mktemp -d` || exit 2
-		gcc -Wall -Wextra -I"$1" -pthread -o "$d/osal" "$2" "$3" &&
-		    "$d/osal"
+		oi=$1; ei=$2; libs=$3; t=$4; o=$5; shift 5
+		objs=
+		for s in "$@"; do
+		    b="$d/`basename "$s" .c`.o"
+		    gcc -Wall -Wextra $ei -c -o "$b" "$s" ||
+			{ rm -rf "$d"; exit 1; }
+		    objs="$objs $b"
+		done
+		gcc -Wall -Wextra $oi -pthread -o "$d/osal" "$t" "$o" \
+		    $objs $libs && "$d/osal"
 		rc=$?; rm -rf "$d"; exit $rc' \
-	       sh "$inc_abs" "$abstop/tests/probe/osal.c" "$abstop/$osalsrc" \
+	       sh "$osalinc_abs" "$emuinc_abs" "$libs" \
+	       "$abstop/tests/probe/osal.c" "$abstop/$osalsrc" $emusrc_abs \
 	       > "$tmp/run.log" 2>&1; then
 	    echo "probe: osal test passed (Linux, $lxgcc)"
 	else

@@ -8,8 +8,18 @@
 #include <string.h>
 
 #include "dw1000/osal.h"
+#include "dw1000/dw1000_time.h"
 
 #include "hal/hal_spi.h"
+
+
+/* The host clock (<dw1000/dw1000_time.h>): the OS uptime, already 64-bit
+ * microseconds.
+ */
+dw1000_time_t
+dw1000_now(void) {
+    return (dw1000_time_t)os_get_uptime_usec();
+}
 
 
 /* Keep the first failure for the caller to find (see the error field):

@@ -9,8 +9,8 @@
  * @file    osal.c
  * @brief   The probe's host glue for Zephyr.
  *
- * Time from the kernel's tick source, the latch from a k_sem, and a line
- * on the console. Nothing here knows a board: the interrupt line is the
+ * A sleep from the kernel, the latch from a k_sem, and a line on the
+ * console; the clock is the driver port's dw1000_now(). Nothing here knows a board: the interrupt line is the
  * application's to attach, and it calls dw1000_wake() from its
  * handler.
  *
@@ -36,17 +36,6 @@
 /*===========================================================================*/
 /* Time                                                                      */
 /*===========================================================================*/
-
-dw1000_time_t
-dw1000_now(void)
-{
-    /* Ticks rather than k_uptime_get(): that one is milliseconds, and a
-     * frame deadline is sub-millisecond. k_ticks_to_us_floor64() is the
-     * conversion the kernel offers whatever CONFIG_SYS_CLOCK_TICKS_PER_SEC
-     * happens to be, so no arithmetic here has to know the tick rate.
-     */
-    return (dw1000_time_t)k_ticks_to_us_floor64(k_uptime_ticks());
-}
 
 void
 dw1000_sleep(uint32_t us)

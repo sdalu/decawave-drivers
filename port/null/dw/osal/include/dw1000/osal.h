@@ -74,6 +74,11 @@ _dw1000_delay_msec(uint16_t ms) {
     (void)ms;
 }
 
+/* No host clock: there is no host to keep time on
+ * (<dw1000/dw1000_time.h>).
+ */
+#define DW1000_HOST_CLOCK 0
+
 
 /*----------------------------------------------------------------------*/
 /* IO line                                                              */

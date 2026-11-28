@@ -8,6 +8,44 @@
 #include <string.h>
 
 #include "dw1000/osal.h"
+#include "dw1000/dw1000_time.h"
+
+
+/* The host clock (<dw1000/dw1000_time.h>), offered only where the kernel
+ * keeps a 64-bit time, as <dw1000/osal.h> decides:
+ *
+ *  - CH_CFG_ST_RESOLUTION == 64: the system time itself, which
+ *    chVTGetSystemTimeX() reads from any context;
+ *  - CH_CFG_ST_RESOLUTION == 32 with CH_CFG_USE_TIMESTAMP: the 64-bit
+ *    time stamp. chVTGetTimeStamp() takes chSysLock(), which is wrong
+ *    from an interrupt handler or under the lock, so the I-class call is
+ *    made inside chSysGetStatusAndLockX(), which works from every
+ *    context. The stamp stays monotonic only if it is read at least once
+ *    per wrap of the 32-bit system time, 2^32 / CH_CFG_ST_FREQUENCY
+ *    seconds (about 71 minutes at 1 MHz, 5 days at 10 kHz): an
+ *    application that may go longer without calling dw1000_now() keeps
+ *    it in step with a periodic virtual timer that reads it;
+ *  - otherwise (16 bits, or 32 without time stamps) no host clock.
+ *
+ * The ticks become microseconds by whole seconds and a remainder rather
+ * than through TIME_I2US(), whose result is a 32-bit time_usecs_t that
+ * would wrap; neither product here can overflow 64 bits.
+ */
+#if DW1000_HOST_CLOCK
+dw1000_time_t
+dw1000_now(void) {
+    const uint64_t hz = (uint64_t)CH_CFG_ST_FREQUENCY;
+    uint64_t       ticks;
+#if CH_CFG_ST_RESOLUTION == 64
+    ticks = (uint64_t)chVTGetSystemTimeX();
+#else
+    const syssts_t sts = chSysGetStatusAndLockX();
+    ticks = (uint64_t)chVTGetTimeStampI();
+    chSysRestoreStatusX(sts);
+#endif
+    return (ticks / hz) * 1000000u + ((ticks % hz) * 1000000u) / hz;
+}
+#endif
 
 
 /*

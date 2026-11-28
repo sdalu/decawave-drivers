@@ -8,6 +8,20 @@
 #include <string.h>
 
 #include "dw1000/osal.h"
+#include "dw1000/dw1000_time.h"
+
+#include "usec_time.h"
+
+
+/* The host clock (<dw1000/dw1000_time.h>): the Crazyflie's microsecond
+ * timer, which reads without a lock and so from any context. It runs only
+ * once started, which _dw1000_spi_low_speed() does, so dw1000_now() needs
+ * dw1000_initialise() to have run first.
+ */
+dw1000_time_t
+dw1000_now(void) {
+    return usecTimestamp();
+}
 
 
 #define DW1000_OSAL_SPI_BUFSIZE 196

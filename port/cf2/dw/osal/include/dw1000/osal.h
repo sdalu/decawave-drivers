@@ -42,6 +42,9 @@ void _dw1000_delay_msec(uint16_t ms) {
     vTaskDelay(pdMS_TO_TICKS(ms));
 }
 
+/* A host clock, dw1000_now() in src/osal.c (<dw1000/dw1000_time.h>). */
+#define DW1000_HOST_CLOCK 1
+
 
 
 /*----------------------------------------------------------------------*/
@@ -123,6 +126,13 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
 
 static inline
 void _dw1000_spi_low_speed(dw1000_spi_driver_t *spi) {
+    /* dw1000_initialise() calls this in thread context before any
+     * transfer, which makes it the port's init hook: sleepus(0) starts
+     * the Crazyflie microsecond timer once, through sleepus()'s own
+     * guard, so dw1000_now() never reads it unstarted. Calling
+     * initUsecTimer() directly would restart the count instead.
+     */
+    sleepus(0);
     spi->speed = SPI_BAUDRATE_2MHZ;
 }
 

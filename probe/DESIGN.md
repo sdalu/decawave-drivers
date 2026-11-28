@@ -119,7 +119,7 @@ characterises, with one thin shell per platform outside it.
 ```text
   decawave-drivers/
       probe/                     the core. Chip-generic mechanism.
-      probe/port/<os>/osal/      host glue: clock, wait, line sink
+      probe/port/<os>/osal/      host glue: wait, threads, line sink
       probe/app/unix/            the Linux shell: pin wiring, argv
       hw/drivers/dw1000/         the driver (shared, deliberately)
       port/<os>/                 the driver's own OSAL ports
@@ -194,13 +194,16 @@ reasons:
   but **values**: addresses, radio configuration, antenna delays,
   counts, gaps, timeouts, settle thresholds. Their type, unit, default
   and validation are chip facts; only the value is the bench's.
-- The driver's port contract offers a delay, the IO lines, SPI and an
-  assert, and **nothing else**. No monotonic clock, no
-  wait-for-interrupt-or-timeout. The exchange state machine needs both,
-  and every consumer that has needed them hand-rolled its own condition
-  variable and `clock_gettime` loop. That is **host glue**, not bench
-  knowledge, and putting it in the shells would mean a second lab
-  rewriting plumbing that has nothing to do with its bench.
+- The driver's port contract offers a delay, the IO lines, SPI, an
+  assert and, where the port has one, a monotonic host clock
+  (`dw1000_now()`, declared in `<dw1000/dw1000_time.h>`), and **nothing
+  else**: no wait-for-interrupt-or-timeout. The exchange state machine
+  needs both. The clock it takes from the driver's port, through that
+  one header, so its sources stay free of `<dw1000/dw1000.h>`; the wait
+  every consumer that has needed it hand-rolled as its own condition
+  variable loop. That is **host glue**, not bench knowledge, and putting
+  it in the shells would mean a second lab rewriting plumbing that has
+  nothing to do with its bench.
 
 So the line is three-way:
 
@@ -209,7 +212,7 @@ So the line is three-way:
 > format, buffer and rule is chip-generic. Every value it needs is a
 > parameter whose type, unit, default and validation live in `probe/`
 > and whose value comes from the shell. What the host must supply to run
-> it (a clock, a wait, a line sink) is the probe OSAL's and knows nothing
+> it (a wait, a line sink; the clock is the driver port's) is the probe OSAL's and knows nothing
 > about the bench. The shell is what is left: choosing values, wiring
 > pins, and naming things for the people who run the bench.
 
@@ -226,7 +229,7 @@ and the identifiers they print; the parameter struct's fields, units,
 defaults and validation; and the driver version on the `STATS` line.
 
 **`probe/port/<port>/osal/` holds the host glue**, and knows nothing about any
-bench: wait for an interrupt or a timeout, a monotonic clock, a sleep,
+bench: wait for an interrupt or a timeout, a sleep,
 and the line sink that a record is written to.
 
 **The shell holds the values**: own and peer address; channel, PRF, PAC,

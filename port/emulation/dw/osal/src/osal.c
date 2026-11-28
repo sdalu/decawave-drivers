@@ -60,6 +60,22 @@
 #include "emulation.h"
 
 
+/* The host clock (<dw1000/dw1000_time.h>, through <dw1000/dw1000.h>).
+ * CLOCK_MONOTONIC, as on the unix port. It does not follow the model's
+ * chip clock, which counts from CLOCK_REALTIME (e_clock_full() below): no
+ * driver code reads the host clock, so nothing compares the two, and
+ * nothing needs them to agree yet.
+ */
+dw1000_time_t
+dw1000_now(void) {
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (dw1000_time_t)ts.tv_sec * 1000000u +
+	   (dw1000_time_t)(ts.tv_nsec / 1000);
+}
+
+
 /* The host's SPI traffic, one line per transfer, reads and writes both.
  *
  * Its own option rather than a corner of DW1000_EMULATION_DEBUG: what it

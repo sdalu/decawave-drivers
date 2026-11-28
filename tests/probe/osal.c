@@ -7,7 +7,9 @@
 
 /*
  * The probe's POSIX OSAL (probe/port/posix/osal/src/osal.c) on the host
- * this runs on, and nothing else: no driver, no chip, no probe/src. Run
+ * this runs on, and nothing else: no driver, no chip, no probe/src. Of
+ * the driver it sees <dw1000/dw1000_time.h> alone; port/emulation is
+ * linked in for the dw1000_now() it defines. Run
  * by tests/tests-probe.sh natively and, on a FreeBSD host with a Linux
  * compiler under /compat/linux, as a Linux binary too, so that both of
  * the file's spellings run.

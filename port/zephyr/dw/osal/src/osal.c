@@ -6,7 +6,19 @@
  */
 
 #include "dw1000/osal.h"
+#include "dw1000/dw1000_time.h"
 #include <string.h>
+
+
+/* The host clock (<dw1000/dw1000_time.h>). Ticks rather than
+ * k_uptime_get(), which is milliseconds; k_ticks_to_us_floor64() converts
+ * whatever CONFIG_SYS_CLOCK_TICKS_PER_SEC is, and k_uptime_ticks() is 64
+ * bits and safe from an interrupt handler.
+ */
+dw1000_time_t
+dw1000_now(void) {
+    return (dw1000_time_t)k_ticks_to_us_floor64(k_uptime_ticks());
+}
 
 
 /* Keep the first failure for the caller to find (see the error field):

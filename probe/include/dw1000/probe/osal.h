@@ -12,14 +12,16 @@
  * @file    osal.h
  * @brief   What a host must supply for the probe to run.
  *
- * The driver's own OSAL (<dw1000/osal.h>) offers delays, the io lines,
- * SPI and an assert, and deliberately nothing else: it is what a driver
- * needs, not what a measurement needs. A probe additionally needs to know
- * what time it is, to wait for a frame with a deadline, and to put a line
+ * The driver's own OSAL (<dw1000/osal.h>) offers delays, the host clock
+ * (dw1000_now(), see <dw1000/dw1000_time.h>), the io lines, SPI and an
+ * assert, and deliberately nothing else: it is what a
+ * driver needs, not what a measurement needs. A probe additionally needs
+ * to sleep, to wait for a frame with a deadline, and to put a line
  * somewhere. Every existing consumer of this driver has hand-rolled those
- * three (tests/emulation/smoke.c and the Raspberry Pi application each
- * grew their own condition variable and clock loop), which is the
- * duplication this header exists to stop.
+ * (tests/emulation/smoke.c and the Raspberry Pi application each grew
+ * their own condition variable and clock loop), which is the duplication
+ * this header exists to stop. The clock is the driver's, so a probe runs
+ * only on a port that provides one.
  *
  * Nothing here knows anything about a measurement. The probe's OSAL is
  * chosen at build time, the way the driver's is, and carries no policy: no
@@ -40,25 +42,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dw1000/dw1000_time.h"
+
 /*===========================================================================*/
 /* Time                                                                      */
 /*===========================================================================*/
 
-/**
- * @brief Monotonic host time, in microseconds.
- *
- * Monotonic is the requirement, not the epoch: only differences are ever
- * taken. An OSAL that can only offer milliseconds multiplies by 1000 and
- * says so in its own header: the settle windows are tens of seconds, so
- * the resolution that matters is the frame deadline, which is
- * sub-millisecond.
+/* dw1000_time_t and dw1000_now() are the driver's, from a header that
+ * includes nothing of the port, so this layer stays free of
+ * <dw1000/dw1000.h>. The definition is the driver port's: a probe linked
+ * with a port that has no host clock fails at link time. The settle
+ * windows are tens of seconds, so the resolution that matters is the
+ * frame deadline, which is sub-millisecond.
  */
-typedef uint64_t dw1000_time_t;
-
-/**
- * @brief Now, monotonic, in microseconds.
- */
-dw1000_time_t dw1000_now(void);
 
 /**
  * @brief Sleep for at least @p us microseconds.

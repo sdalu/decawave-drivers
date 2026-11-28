@@ -46,6 +46,16 @@ _dw1000_delay_msec(uint16_t ms) {
     osalThreadSleepMilliseconds(ms);
 }
 
+/* A host clock, dw1000_now() in src/dw_osal.c (<dw1000/dw1000_time.h>),
+ * only where the kernel keeps a 64-bit time: see there.
+ */
+#if (CH_CFG_ST_RESOLUTION == 64) ||					\
+    ((CH_CFG_ST_RESOLUTION == 32) && (CH_CFG_USE_TIMESTAMP == TRUE))
+#define DW1000_HOST_CLOCK 1
+#else
+#define DW1000_HOST_CLOCK 0
+#endif
+
 
 
 /*----------------------------------------------------------------------*/
