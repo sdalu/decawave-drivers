@@ -773,6 +773,8 @@ struct dw1000 {
     dw1000_tx_latency_t tx_latency; // Their host latency, the same way
     uint64_t tx_latency_dated; // The read that dated the send in
                             //  progress, before DX_TIME's rounding
+    uint64_t tx_latency_end; // The read that ended an attempt the chip
+                            //  found too late, just after its TRXOFF
     uint8_t  tx_latency_hold; // Set while dw1000_tx_measure_lead() runs
                             //  its trials, which are not sends
 #endif

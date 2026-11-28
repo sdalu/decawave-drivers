@@ -174,19 +174,24 @@ _dw1000_iovec_write(struct iovec *iovec, int iovcnt,
 }
 
 #if DW1000_WITH_PROFILING
-// One sample of dw1000_tx_latency_t: the read made here, once the
-// transmit has been started, so the frame waits for nothing, less the
-// read that dated the send. Not while dw1000_tx_measure_lead() runs its
-// trials, which are not sends.
+// One sample of dw1000_tx_latency_t: the read that ends the attempt,
+// less the read that dated the send. For an accepted send it is made
+// here, once the transmit has been started, so the frame waits for
+// nothing; for one the chip found too late it is the read
+// _dw1000_tx_start() made right after the TRXOFF that cancels it, left
+// in tx_latency_end, so that the sample holds that one write more than
+// an accepted one's and not the rest of the cancelling. Not
+// while dw1000_tx_measure_lead() runs its trials, which are not sends.
 static void
-_dw1000_tx_latency_sample(dw1000_t *dw)
+_dw1000_tx_latency_sample(dw1000_t *dw, bool refused)
 {
     if (dw->tx_latency_hold)
 	return;
 
     const uint64_t mask  = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
-    const uint64_t ticks =
-	(dw1000_get_system_time(dw) - dw->tx_latency_dated) & mask;
+    const uint64_t end   = refused ? dw->tx_latency_end
+				   : dw1000_get_system_time(dw);
+    const uint64_t ticks = (end - dw->tx_latency_dated) & mask;
     const uint32_t s     = (ticks > UINT32_MAX) ? UINT32_MAX
 						: (uint32_t)ticks;
     const uint64_t b     = ticks >> DW1000_TX_LATENCY_SHIFT;
@@ -453,7 +458,7 @@ dw1000_tx_extended_vsendv(
 	if (! last_try) {
 	    dw->tx_late.sends++;
 #if DW1000_WITH_PROFILING
-	    _dw1000_tx_latency_sample(dw);
+	    _dw1000_tx_latency_sample(dw, rc == DW1000_TX_ERR_TOO_LATE);
 #endif
 	}
 	if (rc == DW1000_TX_ERR_TOO_LATE) {

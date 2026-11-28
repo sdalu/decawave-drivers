@@ -3699,6 +3699,24 @@ step_tx_late_no_retry(dw1000_t *dw, struct stub *s)
     if (rc != DW1000_TX_ERR_TOO_LATE)
 	return REASON("a late first attempt with the retry disabled"
 		      " answered %d, not DW1000_TX_ERR_TOO_LATE", rc);
+#if DW1000_WITH_PROFILING
+    /* Its one sample ends at the read made right after the TRXOFF that
+     * cancels it: not after the TX clock release, nor at a read of the
+     * sampler's own. */
+    {
+	const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+	const uint64_t want =
+	    (dw->tx_latency_end - dw->tx_latency_dated) & mask;
+	dw1000_tx_latency_t l;
+
+	dw1000_tx_get_latency(dw, &l);
+	if ((l.samples != 1) || (l.min != want) || (l.max != want))
+	    return REASON("a refused attempt sampled n %" PRIu32 " min %"
+			  PRIu32 " max %" PRIu32 ", want 1 sample of %"
+			  PRIu64 " ticks, ending after the TRXOFF", l.samples,
+			  l.min, l.max, want);
+    }
+#endif
 
     /* The same with the retry disabled by the caller, explicitly. */
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN,

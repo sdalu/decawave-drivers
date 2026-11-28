@@ -2910,6 +2910,13 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode, const uint64_t *armed) {
 	_dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 			   DW1000_FLG_SYS_CTRL_TRXOFF);
 	dw->state      = DW1000_STATE_IDLE;
+#if DW1000_WITH_PROFILING
+	// Where the latency sample of a refused attempt ends: right after
+	// the TRXOFF write that cancels it, so a refused sample holds that
+	// one write more than an accepted one's. Not before it: with
+	// TXPUTE, DX_TIME is near, and the cancel must not wait on a read.
+	dw->tx_latency_end = dw1000_get_system_time(dw);
+#endif
 
 	// Nothing is pending anymore: let the TX clock be sequenced again
 	// (Errata 1.4 §3.1)
