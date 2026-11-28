@@ -59,6 +59,12 @@ int
 dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
 		       int tx_mode, dw1000_tx_lead_t *lead)
 {
+    // No trial measures nothing: the lead would be the airtime and the
+    // allowance alone, reported as measured, and every send made with
+    // it refused as too late
+    if ((trials == 0) || (samples == NULL))
+	return DW1000_TX_ERR_LEAD;
+
     const uint64_t mask    = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
     const uint32_t guard   =
 	(uint32_t)DW1000_USEC_TO_CLOCK(DW1000_TX_LEAD_TRIAL_GUARD_US);

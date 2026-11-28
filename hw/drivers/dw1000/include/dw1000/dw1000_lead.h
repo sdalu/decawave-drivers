@@ -132,8 +132,10 @@ void dw1000_tx_lead_stats(uint32_t *samples, size_t n,
  *               free, @p DW1000_TX_ERR_TOO_LATE for a host held up past
  *               the guard during a trial (run it again; held up after
  *               TXSTRT, the trial may have started transmitting);
- *               @p DW1000_TX_ERR_LEAD for a sum that would not fit a
- *               lead. @p lead is then unspecified.
+ *               @p DW1000_TX_ERR_LEAD for no trial asked for, no room
+ *               for the samples, or a sum that would not fit a lead,
+ *               the first two before anything reaches the chip.
+ *               @p lead is then unspecified.
  */
 int dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
 			   int tx_mode, dw1000_tx_lead_t *lead);

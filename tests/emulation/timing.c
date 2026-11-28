@@ -3162,6 +3162,17 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
     dw1000_tx_get_latency(dw, &before_lat);
 #endif
 
+    /* No trial, or no room for one, is refused before the chip is
+     * touched, rather than a lead of the airtime and the allowance
+     * reported as measured. */
+    if ((rc = dw1000_tx_measure_lead(dw, samples, 0, mode, &lead)) !=
+	DW1000_TX_ERR_LEAD)
+	return REASON("0 trials answered %d, not DW1000_TX_ERR_LEAD", rc);
+    if ((rc = dw1000_tx_measure_lead(dw, NULL, 50, mode, &lead)) !=
+	DW1000_TX_ERR_LEAD)
+	return REASON("no sample buffer answered %d, not DW1000_TX_ERR_LEAD",
+		      rc);
+
     /* The other encoding: 64 bits, little endian. */
     if ((rc = dw1000_tx_measure_lead(dw, samples, 50,
 			DW1000_TX_DELAYED_EMBED_TIMESTAMP_64BIT |
