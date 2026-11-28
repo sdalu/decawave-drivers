@@ -1807,8 +1807,8 @@ step_dropped_delayed_armed_late(dw1000_t *dw, struct stub *s)
 }
 
 /* The temperature read reports whether it read: with a delayed send
- * pending it answers false and leaves both outputs as they were; idle,
- * true, both set.
+ * pending it answers false, leaves both outputs as they were and writes
+ * none of the registers the read writes; idle, true, both set.
  */
 static const char *
 step_temp_read_reports(dw1000_t *dw, struct stub *s)
@@ -1816,6 +1816,7 @@ step_temp_read_reports(dw1000_t *dw, struct stub *s)
     const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
     int16_t  temp = INT16_MIN;
     uint16_t vbat = 0;
+    unsigned before;
 
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
@@ -1827,8 +1828,13 @@ step_temp_read_reports(dw1000_t *dw, struct stub *s)
 	return "the delayed send to read beside was refused";
     if (! dw1000_tx_is_pending(dw))
 	return "the delayed send is not pending";
+    before = dw1000_emulation_rf_writes_in_send(emup);
     if (dw1000_read_temp_vbat(dw, &temp, &vbat))
 	return "a read with a send pending answered true";
+    if (dw1000_emulation_rf_writes_in_send(emup) != before)
+	return REASON("a refused read wrote RF_CONF or TC_SARC %u times"
+		      " during the send",
+		      dw1000_emulation_rf_writes_in_send(emup) - before);
     if ((temp != INT16_MIN) || (vbat != 0))
 	return REASON("a refused read wrote its outputs: temp %d vbat %u",
 		      (int)temp, (unsigned)vbat);

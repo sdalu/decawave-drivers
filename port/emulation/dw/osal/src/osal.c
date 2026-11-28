@@ -134,6 +134,7 @@ struct dw1000_emulation {
     bool drop_next_start;               /* dw1000_emulation_drop_next_start() */
     bool fail_next_frame;               /* dw1000_emulation_fail_next_frame() */
     int32_t car_int;                    /* dw1000_emulation_carrier_integrator() */
+    unsigned rf_writes_in_send;         /* dw1000_emulation_rf_writes_in_send() */
 
     /* The LDE phase, dw1000_emulation_lde_delay(). Zero (the reset
      * value) keeps a reception atomic, the way it always was. Otherwise
@@ -1312,6 +1313,13 @@ void dw1000_emulation_drop_next_start(struct dw1000_emulation *e) {
     pthread_mutex_unlock(&e->mutex);
 }
 
+unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e) {
+    pthread_mutex_lock(&e->mutex);
+    unsigned count = e->rf_writes_in_send;
+    pthread_mutex_unlock(&e->mutex);
+    return count;
+}
+
 void dw1000_emulation_fail_next_frame(struct dw1000_emulation *e) {
     pthread_mutex_lock(&e->mutex);
     e->fail_next_frame = true;
@@ -2096,6 +2104,18 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
     bool send = false;
     bool recv = false;
     pthread_mutex_lock(&e->mutex);
+
+    /* The temperature and voltage read writes RF_CONF and TC_SARC,
+     * which UM 3.1 has the host configure in IDLE only: not while a send
+     * waits for DX_TIME or is on the air. Counted, not refused, so that
+     * a test can say a host never did it.
+     */
+    if ((E_IS_STATE(e, TX_WAIT) || E_IS_STATE(e, TX)) &&
+	((reg == DW1000_REG_RF_CONF) ||
+	 ((reg == DW1000_REG_TX_CAL) &&
+	  (offset < DW1000_OFF_TC_SARC + 2) &&
+	  (offset + datalen > DW1000_OFF_TC_SARC))))
+	e->rf_writes_in_send++;
 
     E_REG_HOST_WRITE_IDX(e, reg, offset, data, datalen);
 

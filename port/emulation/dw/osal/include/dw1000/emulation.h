@@ -70,6 +70,22 @@ void dw1000_emulation_reset(struct dw1000_emulation *e);
 void dw1000_emulation_drop_next_start(struct dw1000_emulation *e);
 
 /**
+ * Count the host writes to RF_CONF (0x28), any part of it, and to
+ * TX_CAL's TC_SARC made while the model's transmitter is waiting for
+ * DX_TIME or on the air: the writes of a temperature and voltage read,
+ * which UM 3.1 has the host make in IDLE only. The model takes them as
+ * any other write and only counts them. The count starts at 0 when the
+ * model is created and only grows; a reset does not clear it, so that a
+ * write made before one is still counted after it. For a test of a host
+ * that never reads the temperature beside a send.
+ *
+ * @param e		the emulation
+ *
+ * @return the number of such writes since the model was created
+ */
+unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e);
+
+/**
  * Fail the next frame delivered to the model in its PHY header, as the
  * chip does when the header does not decode (UM 4.3.2, 4.3.3, 7.2.17):
  * RXPRD, RXSFDD, RXPHD and RXPHE are raised and none of RXDFR, RXFCG

@@ -1091,7 +1091,8 @@ step_tx_behind(struct stub *s)
  * the send is over rather than read through it: delayed sends 3 ms ahead
  * of each slot, 5 ms apart, leave 2 ms of every 5 to read in, and a 3.5 s
  * run must still carry a sample each second beside the opening and
- * closing ones.
+ * closing ones. None of the reads writes the chip's RF or SAR
+ * registers while a send waits or is on the air, which the model counts.
  */
 static const char *
 step_tx_samples_between_sends(struct stub *s)
@@ -1108,6 +1109,12 @@ step_tx_samples_between_sends(struct stub *s)
     if (r.failed || r.started + r.late + r.busy + r.refused != r.attempted)
 	return REASON("failed=%d attempted=%u started=%u", (int)r.failed,
 		      (unsigned)r.attempted, (unsigned)r.started);
+    if (r.started == 0)
+	return "no frame was started, so no read was beside a send";
+    if (dw1000_emulation_rf_writes_in_send(g_emulation) != 0)
+	return REASON("%u writes to RF_CONF or TC_SARC during a send,"
+		      " wanted 0",
+		      dw1000_emulation_rf_writes_in_send(g_emulation));
     for (i = 1; i + 1 < nlines; i++)
 	if (temp_elapsed_ds(lines[i]) > 0)
 	    mid++;
