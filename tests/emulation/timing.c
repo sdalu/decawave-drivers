@@ -1584,7 +1584,9 @@ done:
     return why;
 }
 
-/* A delayed send armed 5 ms ahead, which the chip drops; @p age then
+/* A delayed send armed 5 ms ahead, which the chip drops, a plain one or,
+ * with @p embed, one embedding its timestamp, whose arming is the read
+ * that computed DX_TIME, made before it; @p age then
  * stands for the time gone by before the host sights it again, by
  * moving what the dropped-send check compares with the clock: DX_TIME
  * and the arming. Then two sends 3 ms apart: past the first sighting,
@@ -1593,8 +1595,14 @@ done:
  */
 static const char *
 dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
-			  void (*age)(dw1000_t *dw, uint64_t dx))
+			  void (*age)(dw1000_t *dw, uint64_t dx), bool embed)
 {
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    const int   mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP             |
+		       DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT       |
+		       DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
+		       DW1000_TX_DELAYED_DELAY;
+    uint8_t     frame[PAYLOAD_LEN];
     const char *why = NULL;
     uint64_t    dx;
     int         rc1, rc2;
@@ -1608,12 +1616,32 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
     dw1000_txrx_idle(dw);
     evt_reset();
     dw1000_emulation_drop_next_start(emup);
-    dx = (dw1000_get_system_time(dw) + MSEC(5)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
-    dw1000_txrx_set_time(dw, dx);
-    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
-		       DW1000_TX_DELAYED_START) != 0) {
-	why = "the delayed send to be dropped was refused";
-	goto done;
+    if (embed) {
+	dx = 0;
+	memcpy(frame, payload, PAYLOAD_LEN);
+	if (dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode,
+				    (size_t)0, (uint32_t)MSEC(5)) != 0) {
+	    why = "the embedding send to be dropped was refused";
+	    goto done;
+	}
+	for (unsigned i = 0; i < 5; i++)
+	    dx |= (uint64_t)frame[i] << (8 * i);
+	dx = (dx - dw->config->tx_antenna_delay) & mask;
+	if (((dx - dw->tx_armed) & mask) < MSEC(5)) {
+	    why = REASON("the arming read %llu ticks before DX_TIME, less"
+			 " than the 5 ms lead: not the read DX_TIME was"
+			 " computed from",
+			 (unsigned long long)((dx - dw->tx_armed) & mask));
+	    goto done;
+	}
+    } else {
+	dx = (dw1000_get_system_time(dw) + MSEC(5)) & mask;
+	dw1000_txrx_set_time(dw, dx);
+	if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			   DW1000_TX_DELAYED_START) != 0) {
+	    why = "the delayed send to be dropped was refused";
+	    goto done;
+	}
     }
 
     age(dw, dx);
@@ -1667,7 +1695,16 @@ age_armed_late(dw1000_t *dw, uint64_t dx)
 static const char *
 step_dropped_delayed_found_out_late(dw1000_t *dw, struct stub *s)
 {
-    return dropped_delayed_then_send(dw, s, age_ten_seconds);
+    return dropped_delayed_then_send(dw, s, age_ten_seconds, false);
+}
+
+/* The same, the send embedding its timestamp: the read that computed
+ * DX_TIME dates its arming, and the dropped send is found out as well.
+ */
+static const char *
+step_dropped_embed_found_out_late(dw1000_t *dw, struct stub *s)
+{
+    return dropped_delayed_then_send(dw, s, age_ten_seconds, true);
 }
 
 /* A dropped delayed send armed past its own time: the host was held up
@@ -1679,7 +1716,7 @@ step_dropped_delayed_found_out_late(dw1000_t *dw, struct stub *s)
 static const char *
 step_dropped_delayed_armed_late(dw1000_t *dw, struct stub *s)
 {
-    return dropped_delayed_then_send(dw, s, age_armed_late);
+    return dropped_delayed_then_send(dw, s, age_armed_late, false);
 }
 
 /* A send the chip drops (Errata TX-1, or a start written into an active
@@ -4431,6 +4468,8 @@ main(void)
 	 step_dropped_start_after_a_consumed_completion(&dw, &stub));
     step("a dropped delayed send, sighted ten seconds on",
 	 step_dropped_delayed_found_out_late(&dw, &stub));
+    step("a dropped embedding send, sighted ten seconds on",
+	 step_dropped_embed_found_out_late(&dw, &stub));
     step("a dropped delayed send, armed past its time",
 	 step_dropped_delayed_armed_late(&dw, &stub));
     step("a send needs no idle",  step_send_needs_no_idle(&dw, &stub));

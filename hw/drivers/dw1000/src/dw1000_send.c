@@ -209,7 +209,8 @@ _dw1000_tx_latency_sample(dw1000_t *dw)
 static inline int
 _dw1000_tx_prepare_delayed_embed_timestamp(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt,
-	size_t offset, size_t length, uint32_t delay, int tx_mode)
+	size_t offset, size_t length, uint32_t delay, int tx_mode,
+	uint64_t *dated)
 {
     // Sanity check
     DW1000_ASSERT(((tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_ENDIAN_MASK)
@@ -263,6 +264,7 @@ _dw1000_tx_prepare_delayed_embed_timestamp(
 
     // Compute delayed send
     time = dw1000_get_system_time(dw);
+    *dated = time;
 #if DW1000_WITH_PROFILING
     dw->tx_latency_dated = time;
 #endif
@@ -391,6 +393,7 @@ dw1000_tx_extended_vsendv(
     // 0 means the host never set one: the send then has to carry its own
     // delay, or be refused below.
     int      rc          = 0;
+    uint64_t dated       = 0;
     bool     last_try    = false;
     size_t   offset      = 0;
     uint32_t delay       = dw->tx_delay;
@@ -441,10 +444,11 @@ dw1000_tx_extended_vsendv(
     // Prepare embedded timestamp and start transmit
     prep = _dw1000_tx_prepare_delayed_embed_timestamp(dw, iovec, iovcnt,
 						      offset, length, delay,
-						      tx_mode);
+						      tx_mode, &dated);
     if (prep < 0)
 	return prep;
-    rc = dw1000_tx_start(dw, tx_mode);
+    // The dating read stands for the arming: one SPI read less per send
+    rc = _dw1000_tx_start(dw, tx_mode, &dated);
 
     // Counted once a refusal can no longer come from the arguments: a
     // send is a first attempt the chip was asked to make, and a too-late

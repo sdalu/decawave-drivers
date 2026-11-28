@@ -2795,6 +2795,10 @@ void dw1000_tx_write_frame_data(dw1000_t *dw,
 
 
 int dw1000_tx_start(dw1000_t *dw, int tx_mode) {
+    return _dw1000_tx_start(dw, tx_mode, NULL);
+}
+
+int _dw1000_tx_start(dw1000_t *dw, int tx_mode, const uint64_t *armed) {
     uint8_t sys_ctrl  = DW1000_FLG_SYS_CTRL_TXSTRT;
 
     // Errata 1.4 §3.3 (TX-2): "When preparing the transmission of the
@@ -2886,9 +2890,10 @@ int dw1000_tx_start(dw1000_t *dw, int tx_mode) {
 	uint16_t tx_ok = 0;
         tx_ok = _dw1000_reg_read16(dw, DW1000_REG_SYS_STATUS, off);
         if ((tx_ok & msk) == 0) {
-	    // The start of the wait, for _dw1000_tx_dropped(): read after
-	    // the command, so the send is not held up by it
-	    dw->tx_armed = dw1000_get_system_time(dw);
+	    // The start of the wait, for _dw1000_tx_dropped(): the read
+	    // the caller computed DX_TIME from, else one made after the
+	    // command, so the send is not held up by it
+	    dw->tx_armed = armed ? *armed : dw1000_get_system_time(dw);
             return 0;
 	}
 #if DW1000_WITH_DEBUG

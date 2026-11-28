@@ -758,8 +758,9 @@ struct dw1000 {
     uint32_t tx_airtime;    // Airtime of the send in progress, ticks
     uint8_t  tx_delayed;    // The send in progress waits for DX_TIME
     uint64_t tx_armed;      // System time read once a delayed send was
-                            //  armed: it waits while the clock runs from
-                            //  here to DX_TIME
+                            //  armed, or the read that computed its
+                            //  DX_TIME just before: it waits while the
+                            //  clock runs from here to DX_TIME
     dw1000_tx_late_counters_t tx_late; // Delayed embedded-timestamp
                             //  sends and their too-late refusals;
                             //  guarded by whatever guards the send
@@ -1589,6 +1590,23 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status);
  * @param[in]  dw       driver context
  */
 void _dw1000_tx_release(dw1000_t *dw);
+
+/**
+ * @internal
+ * @brief dw1000_tx_start(), with the start of a delayed send's wait
+ *
+ * @details For a caller that computed DX_TIME from a system time it read
+ *          just before: that read dates the wait for the dropped-send
+ *          check, in place of one more read after the command.
+ *
+ * @param[in]  dw       driver context
+ * @param[in]  tx_mode  as for @p dw1000_tx_start()
+ * @param[in]  armed    the system time read before DX_TIME was set,
+ *                      or NULL to read it once the send is accepted
+ *
+ * @return as @p dw1000_tx_start()
+ */
+int _dw1000_tx_start(dw1000_t *dw, int tx_mode, const uint64_t *armed);
 
 
 /**
