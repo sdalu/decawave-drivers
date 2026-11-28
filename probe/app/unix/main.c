@@ -1028,9 +1028,33 @@ main(int argc, char *argv[])
                                   node_name, line_buf_append);
         line_buf_dump();
         if (result.failed) {
-            WARN("tx: the --cpu stress could not be started: it wants"
-                 " root, and one level above this process it must stay"
-                 " below SCHED_FIFO 50, the kernel's interrupt threads");
+            switch (result.refusal) {
+            case DW1000_PROBE_TX_REFUSED_JITTER:
+                WARN("tx: --jitter is above what the gap leaves room for");
+                break;
+            case DW1000_PROBE_TX_REFUSED_IO_KEEP:
+                WARN("tx: --io=keep needs rx_keep_on in the radio"
+                     " configuration");
+                break;
+            case DW1000_PROBE_TX_REFUSED_IO_REARM:
+                WARN("tx: --io=rearm needs rx_keep_on off in the radio"
+                     " configuration");
+                break;
+            case DW1000_PROBE_TX_REFUSED_STRESS_DUTY:
+                WARN("tx: --cpu wants a busy time above 0 and below its"
+                     " period");
+                break;
+            case DW1000_PROBE_TX_REFUSED_STRESS_PIN:
+                WARN("tx: --cpu could not pin the sender to its processor,"
+                     " so the stress would not run beside it");
+                break;
+            case DW1000_PROBE_TX_REFUSED_STRESS_THREAD:
+            default:
+                WARN("tx: the --cpu stress could not be started: it wants"
+                     " root, and one level above this process it must stay"
+                     " below SCHED_FIFO 50, the kernel's interrupt threads");
+                break;
+            }
             rc = EXIT_ERROR;
             break;
         }

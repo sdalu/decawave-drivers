@@ -979,10 +979,12 @@ step_tx_jitter(struct stub *s)
     nlines = 0;
     r = dw1000_probe_tx_run(&dw, n, gap, max + 1,
 			    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1", collect);
-    if (!r.failed || r.attempted != 0)
-	return REASON("a jitter past the largest: failed=%d attempted=%u,"
-		      " wanted refused with nothing sent", (int)r.failed,
-		      (unsigned)r.attempted);
+    if (!r.failed || r.attempted != 0 ||
+	r.refusal != DW1000_PROBE_TX_REFUSED_JITTER)
+	return REASON("a jitter past the largest: failed=%d attempted=%u"
+		      " refusal=%d, wanted refused for the jitter with nothing"
+		      " sent", (int)r.failed, (unsigned)r.attempted,
+		      (int)r.refusal);
 
     pthread_mutex_lock(&s->lock);
     s->ntx = 0;
@@ -1251,9 +1253,11 @@ step_tx_delayed_load(struct stub *s)
     r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &io,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
-    if (!r.failed || r.attempted != 0)
-	return REASON("io without keep-on: failed=%d attempted=%u, wanted 1 0",
-		      (int)r.failed, (unsigned)r.attempted);
+    if (!r.failed || r.attempted != 0 ||
+	r.refusal != DW1000_PROBE_TX_REFUSED_IO_KEEP)
+	return REASON("io without keep-on: failed=%d attempted=%u refusal=%d,"
+		      " wanted refused for keep-on with nothing sent",
+		      (int)r.failed, (unsigned)r.attempted, (int)r.refusal);
 
     /* With it, the receiver is up for the whole run: more frames are
      * heard than there are sends, which one frame per send could not

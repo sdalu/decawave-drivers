@@ -327,23 +327,23 @@ stress_entry(void *arg)
     }
 }
 
-static bool
+static enum dw1000_probe_tx_refusal
 stress_start(uint32_t busy_us, uint32_t period_us)
 {
     if (busy_us == 0 || busy_us >= period_us)
-        return false;
+        return DW1000_PROBE_TX_REFUSED_STRESS_DUTY;
     stress_busy_us   = busy_us;
     stress_period_us = period_us;
     if (!dw1000_pin())
-        return false;
+        return DW1000_PROBE_TX_REFUSED_STRESS_PIN;
     atomic_store(&stress_run, true);
     stress_thread = dw1000_thread_start(stress_entry, NULL, 1);
     if (stress_thread == NULL) {
         atomic_store(&stress_run, false);
         dw1000_unpin();
-        return false;
+        return DW1000_PROBE_TX_REFUSED_STRESS_THREAD;
     }
-    return true;
+    return DW1000_PROBE_TX_REFUSED_NONE;
 }
 
 static void
@@ -390,7 +390,8 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
     /* Past the gap less the airtime, a frame late in its slot and the
      * next early in its own overlap, and the second is refused. */
     if (jitter_us > dw1000_probe_tx_jitter_max_us(dw, gap_us)) {
-        result.failed = true;
+        result.failed  = true;
+        result.refusal = DW1000_PROBE_TX_REFUSED_JITTER;
         return result;
     }
 
@@ -415,16 +416,21 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
      * mismatch is refused rather than run under a load it does not apply. */
     if ((p->io == DW1000_PROBE_IO_KEEP  && !dw->config->rx_keep_on) ||
         (p->io == DW1000_PROBE_IO_REARM &&  dw->config->rx_keep_on)) {
-        result.failed = true;
+        result.failed  = true;
+        result.refusal = (p->io == DW1000_PROBE_IO_KEEP)
+                       ? DW1000_PROBE_TX_REFUSED_IO_KEEP
+                       : DW1000_PROBE_TX_REFUSED_IO_REARM;
         return result;
     }
 
     /* The stress before the first sample, so that every frame runs
      * under it; refused, nothing is sent. */
-    if ((p->cpu_busy_us != 0) &&
-        !stress_start(p->cpu_busy_us, p->cpu_period_us)) {
-        result.failed = true;
-        return result;
+    if (p->cpu_busy_us != 0) {
+        result.refusal = stress_start(p->cpu_busy_us, p->cpu_period_us);
+        if (result.refusal != DW1000_PROBE_TX_REFUSED_NONE) {
+            result.failed = true;
+            return result;
+        }
     }
 
     sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_TX,

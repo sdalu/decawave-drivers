@@ -83,6 +83,26 @@ size_t dw1000_probe_sampled_lines(uint32_t seconds, uint32_t interval_ms);
 /*===========================================================================*/
 
 /**
+ * @brief Why a tx run was refused, @p failed set and nothing sent.
+ */
+enum dw1000_probe_tx_refusal {
+    DW1000_PROBE_TX_REFUSED_NONE = 0,   /**< not refused                */
+    DW1000_PROBE_TX_REFUSED_JITTER,     /**< a jitter above
+                                             dw1000_probe_tx_jitter_max_us() */
+    DW1000_PROBE_TX_REFUSED_IO_KEEP,    /**< io keep on a configuration
+                                             without rx_keep_on         */
+    DW1000_PROBE_TX_REFUSED_IO_REARM,   /**< io rearm on a configuration
+                                             with rx_keep_on            */
+    DW1000_PROBE_TX_REFUSED_STRESS_DUTY, /**< a busy time of 0, or not
+                                             below the period           */
+    DW1000_PROBE_TX_REFUSED_STRESS_PIN, /**< the sender could not be
+                                             pinned beside the stress   */
+    DW1000_PROBE_TX_REFUSED_STRESS_THREAD, /**< the stress thread could
+                                             not be started at its
+                                             priority                   */
+};
+
+/**
  * @brief What one tx run produced.
  */
 struct dw1000_probe_tx_result {
@@ -104,7 +124,8 @@ struct dw1000_probe_tx_result {
                                  a jitter above
                                  dw1000_probe_tx_jitter_max_us());
                                  nothing was sent, and nothing else here
-                                 means anything                             */
+                                 means anything but @p refusal              */
+    enum dw1000_probe_tx_refusal refusal; /**< why, when @p failed      */
     uint32_t completed;     /**< completions reported by the end of the run;
                                  with @p consumed, short of @p started
                                  means a completion never came, not that
