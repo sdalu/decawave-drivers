@@ -3191,6 +3191,34 @@ latency_agrees(dw1000_t *dw)
 }
 #endif
 
+/* One measurement of 50 trials in @p mode, judged on its own outputs:
+ * the samples and the summary are seeded with values no measurement
+ * leaves, so a run that writes nothing cannot pass on an earlier one's.
+ * Every sample inside the guard, sorted, and the summary theirs. */
+static const char *
+lead_run_checked(dw1000_t *dw, int mode, const char *what,
+		 uint32_t *samples, dw1000_tx_lead_t *lead, uint32_t guard)
+{
+    int rc;
+
+    for (size_t i = 0 ; i < 50 ; i++)
+	samples[i] = UINT32_MAX;
+    memset(lead, 0xff, sizeof(*lead));
+    if ((rc = dw1000_tx_measure_lead(dw, samples, 50, mode, lead)) != 0)
+	return REASON("%s: 50 trials failed (%d)", what, rc);
+    if (lead->trials != 50)
+	return REASON("%s: %zu trials reported, not 50", what, lead->trials);
+    for (size_t i = 0 ; i < 50 ; i++)
+	if ((samples[i] == 0) || (samples[i] >= guard) ||
+	    ((i > 0) && (samples[i - 1] > samples[i])))
+	    return REASON("%s: sample %zu is %" PRIu32 ": not sorted, or not"
+			  " inside the guard", what, i, samples[i]);
+    if ((samples[0] != lead->host_min) || (samples[49] != lead->host_max))
+	return REASON("%s: the summary is not that of the samples handed"
+		      " back", what);
+    return NULL;
+}
+
 /* The lead measurement: trials of the delayed embedded-timestamp send,
  * each stopped before its preamble. Nothing may reach the medium, not
  * even after the time the last trial was programmed for has gone by;
@@ -3204,8 +3232,7 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
 {
     const int        mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
 			    DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN;
-    const uint32_t   guard = (uint32_t)MSEC(DW1000_TX_LEAD_TRIAL_GUARD_US
-					    / 1000);
+    const uint32_t   guard = (uint32_t)USEC(DW1000_TX_LEAD_TRIAL_GUARD_US);
     uint32_t         samples[50];
     dw1000_tx_lead_t lead;
     dw1000_tx_late_counters_t before_late, after_late;
@@ -3236,27 +3263,20 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
 	return REASON("no sample buffer answered %d, not DW1000_TX_ERR_LEAD",
 		      rc);
 
-    /* The other encoding: 64 bits, little endian. */
-    if ((rc = dw1000_tx_measure_lead(dw, samples, 50,
+    /* The other encoding, 64 bits little endian, then the step's own;
+     * each run judged on what it wrote itself. */
+    {
+	const char *why;
+
+	if ((why = lead_run_checked(dw,
 			DW1000_TX_DELAYED_EMBED_TIMESTAMP_64BIT |
 			DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN,
-			&lead)) != 0)
-	return REASON("50 trials, 64 bit little endian, failed (%d)", rc);
-    if ((lead.trials != 50) || (lead.host_min == 0) ||
-	(lead.host_max >= guard))
-	return REASON("64 bit little endian: n %zu min %" PRIu32 " max %"
-		      PRIu32 ", want 50 trials inside the guard",
-		      lead.trials, lead.host_min, lead.host_max);
-
-    if ((rc = dw1000_tx_measure_lead(dw, samples, 50, mode, &lead)) != 0)
-	return REASON("50 trials failed (%d)", rc);
-    for (size_t i = 0 ; i < 50 ; i++)
-	if ((samples[i] == 0) || (samples[i] >= guard) ||
-	    ((i > 0) && (samples[i - 1] > samples[i])))
-	    return REASON("sample %zu is %" PRIu32 ": not sorted, or not"
-			  " inside the guard", i, samples[i]);
-    if ((samples[0] != lead.host_min) || (samples[49] != lead.host_max))
-	return "the summary is not that of the samples handed back";
+			"64 bit little endian", samples, &lead, guard)) != NULL)
+	    return why;
+	if ((why = lead_run_checked(dw, mode, "40 bit big endian", samples,
+				     &lead, guard)) != NULL)
+	    return why;
+    }
 
     /* The chip right after: idle, nothing armed, nothing pending. */
     if (sys_state_pmsc(dw) != 1)
