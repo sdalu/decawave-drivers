@@ -2004,6 +2004,14 @@ uint32_t dw1000_tx_get_consumed(dw1000_t *dw);
  *          Meanwhile the frame may be waiting for DX_TIME or on the
  *          air. Read under whatever guards the driver's other calls.
  *
+ * @note  It reads the driver's record, not the chip, and the record
+ *        ends only when the driver next sights the send: a send,
+ *        @p dw1000_rx_start() or @p dw1000_process_events(). A dropped
+ *        send raises no interrupt, and a completion raises one only
+ *        with a @p tx_done callback, so a host that polls this with no
+ *        other traffic calls @p dw1000_process_events() to have the
+ *        send sighted.
+ *
  * @param[in]  dw        driver context
  *
  * @return true while a send is pending
