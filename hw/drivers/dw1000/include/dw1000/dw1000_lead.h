@@ -16,11 +16,13 @@
  * adds up the three into a @p dw1000_tx_lead_t (<dw1000/dw1000_send.h>),
  * which the send component checks, sets and reports without it.
  *
- * It is a client of the driver and nothing more: every trial is a
- * @p dw1000_tx_extended_send() like any other, stopped by
- * @p dw1000_txrx_off() before its preamble is due, and timed with
+ * Every trial is a @p dw1000_tx_extended_send() like any other, stopped
+ * by @p dw1000_txrx_off() before its preamble is due, and timed with
  * @p dw1000_get_system_time() and the timestamp the send embeds in the
- * caller's frame. The send path knows nothing of it and no send needs
+ * caller's frame, less the antenna delay the driver configured
+ * (@p dw->config->tx_antenna_delay). It sets @p dw->tx_trials while the
+ * trials run, the one thing the send path knows of it: a send made then
+ * is left out of the late counters and the latency sample. No send needs
  * it, which is why it is a source list of its own,
  * @p DW1000_SOURCES_LEAD, left out of @p DW1000_SOURCES the way
  * <dw1000/dw1000_state.h> is: a host that wants it names it.

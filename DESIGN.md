@@ -202,10 +202,13 @@ shows up at the next send rather than as a lost frame.
 ### Measuring the host term
 
 `dw1000_tx_measure_lead()` measures the second part on the host it runs
-on, and reports the first beside it. It is a client of the driver, in a
-source of its own (`dw1000_lead.c`), and the send path has no hook for
-it: each trial is a `dw1000_tx_extended_send()` like any other, so what
-it times is a send exactly as a host makes one. Both ends of a sample
+on, and reports the first beside it. It lives in a source of its own
+(`dw1000_lead.c`) and drives the send path through the public call: each
+trial is a `dw1000_tx_extended_send()` like any other, so what it times
+is a send exactly as a host makes one. Of the driver's internals it
+reads the antenna delay and sets one flag, `tx_trials`, which the send
+path honours by counting neither its late counters nor its latency for
+the trials. Both ends of a sample
 come from what any caller has. The start is the system-time read that
 dated the send, recovered from the timestamp the send embeds in the
 caller's frame: that stamp is the dating read plus the lead plus the

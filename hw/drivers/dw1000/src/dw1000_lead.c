@@ -6,9 +6,12 @@
  */
 
 /*
- * Everything here goes through the public API: the send path has no
- * hook for it, so what a trial times is a send exactly as a host makes
- * one, and nothing in dw1000.c or dw1000_send.c has to know.
+ * A trial is a send exactly as a host makes one, through the public
+ * API. Two things here are the driver's own: dw->tx_trials, set while
+ * the trials run, which dw1000_tx_extended_vsendv() honours by leaving
+ * them out of the late counters and the latency sample, since they are
+ * not sends; and dw->config->tx_antenna_delay, which the timestamp a
+ * trial embeds holds and which is taken back to recover its dating read.
  */
 
 #include <stdbool.h>
@@ -89,12 +92,9 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
     const bool     little  =
 	((mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_ENDIAN_MASK)
 	 == DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN);
-    // The trials are not sends: what the send path counts for them is
-    // taken back at the end, and their latency is not sampled at all
-    const dw1000_tx_late_counters_t counters = dw->tx_late;
-#if DW1000_WITH_PROFILING
-    dw->tx_latency_hold = 1;
-#endif
+    // The trials are not sends: the send path neither counts them nor
+    // samples their latency
+    dw->tx_trials = 1;
     int rc = 0;
 
     for (size_t i = 0 ; i < trials ; i++) {
@@ -139,10 +139,7 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
 	samples[i] = (uint32_t)((t1 - t0) & mask);
     }
 
-    dw->tx_late = counters;
-#if DW1000_WITH_PROFILING
-    dw->tx_latency_hold = 0;
-#endif
+    dw->tx_trials = 0;
     if (rc < 0)
 	return rc;
 

@@ -180,15 +180,14 @@ _dw1000_iovec_write(struct iovec *iovec, int iovcnt,
 // nothing; for one the chip found too late it is the read
 // _dw1000_tx_start() made right after the TRXOFF that cancels it, left
 // in tx_latency_end, so that the sample holds that one write more than
-// an accepted one's and not the rest of the cancelling. Not
-// while dw1000_tx_measure_lead() runs its trials, which are not sends.
-// Not once samples has reached UINT32_MAX either: the histogram stops
-// as a unit, since a count wrapped to zero would rank against buckets
-// still holding every earlier sample.
+// an accepted one's and not the rest of the cancelling. Not once
+// samples has reached UINT32_MAX: the histogram stops as a unit, since
+// a count wrapped to zero would rank against buckets still holding
+// every earlier sample.
 static void
 _dw1000_tx_latency_sample(dw1000_t *dw, bool refused)
 {
-    if (dw->tx_latency_hold || (dw->tx_latency.samples == UINT32_MAX))
+    if (dw->tx_latency.samples == UINT32_MAX)
 	return;
 
     const uint64_t mask  = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
@@ -456,8 +455,9 @@ dw1000_tx_extended_vsendv(
 
     // Counted once a refusal can no longer come from the arguments: a
     // send is a first attempt the chip was asked to make, and a too-late
-    // refusal is the chip's, first attempt or retry.
-    if ((rc == 0) || (rc == DW1000_TX_ERR_TOO_LATE)) {
+    // refusal is the chip's, first attempt or retry. Neither while
+    // dw1000_tx_measure_lead() runs its trials, which are not sends.
+    if (!dw->tx_trials && ((rc == 0) || (rc == DW1000_TX_ERR_TOO_LATE))) {
 	if (! last_try) {
 	    dw->tx_late.sends++;
 #if DW1000_WITH_PROFILING
