@@ -380,7 +380,8 @@ dw1000_tx_get_late_counters(dw1000_t *dw, dw1000_tx_late_counters_t *out)
  * @brief Zero the delayed-send counters
  *
  * @details With @p DW1000_WITH_PROFILING, the latency histogram too, so
- *          that its samples keep following the sends.
+ *          that its samples follow the sends again, including after it
+ *          stopped at UINT32_MAX samples.
  *
  * @note  Under the same terms as @p dw1000_tx_get_late_counters().
  *

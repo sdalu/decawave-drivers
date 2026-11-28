@@ -368,6 +368,10 @@ typedef struct {
  *          @p overflow past the last bucket. Read and zeroed with the
  *          late counters (@p dw1000_tx_get_latency(),
  *          @p dw1000_tx_reset_late_counters()).
+ *          Once @p samples reaches UINT32_MAX the histogram stops as a
+ *          unit until the reset: a further sample is dropped and no
+ *          field is updated, so the ranks stay those of the buckets,
+ *          and @p samples no longer follows the sends.
  */
 typedef struct {
     uint32_t samples;     /**< first attempts sampled                     */

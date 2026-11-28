@@ -182,10 +182,13 @@ _dw1000_iovec_write(struct iovec *iovec, int iovcnt,
 // in tx_latency_end, so that the sample holds that one write more than
 // an accepted one's and not the rest of the cancelling. Not
 // while dw1000_tx_measure_lead() runs its trials, which are not sends.
+// Not once samples has reached UINT32_MAX either: the histogram stops
+// as a unit, since a count wrapped to zero would rank against buckets
+// still holding every earlier sample.
 static void
 _dw1000_tx_latency_sample(dw1000_t *dw, bool refused)
 {
-    if (dw->tx_latency_hold)
+    if (dw->tx_latency_hold || (dw->tx_latency.samples == UINT32_MAX))
 	return;
 
     const uint64_t mask  = (1ull << DW1000_TIME_CLOCK_BITS) - 1;

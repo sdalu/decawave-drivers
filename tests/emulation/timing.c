@@ -3827,6 +3827,73 @@ step_tx_late_no_retry(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+#if DW1000_WITH_PROFILING
+/* The histogram saturates as a unit: with the count seeded one short
+ * of UINT32_MAX, one more refused first attempt is sampled, into a
+ * bucket or the overflow, and the count reaches UINT32_MAX; the next
+ * is dropped whole, every field left as it was, rather than the count
+ * wrapping to zero under buckets that keep their history. The reset
+ * then starts the histogram again.
+ */
+static const char *
+step_tx_latency_saturates(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t short_lead = dw1000_tx_get_preamble_airtime(dw) + 1;
+    const int      mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP             |
+			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT       |
+			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
+			  DW1000_TX_DELAYED_DELAY                       |
+			  DW1000_TX_DELAYED_RETRY_DELAY;
+    uint8_t             frame[PAYLOAD_LEN];
+    dw1000_tx_latency_t before, last, after;
+    uint64_t            sum_before, sum_last;
+    int                 rc;
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_tx_reset_late_counters(dw);
+    dw->tx_latency.samples = UINT32_MAX - 1;
+    dw1000_tx_get_latency(dw, &before);
+
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
+				 short_lead, (uint32_t)0);
+    if (rc != DW1000_TX_ERR_TOO_LATE)
+	return REASON("the last sampled attempt answered %d, not"
+		      " DW1000_TX_ERR_TOO_LATE", rc);
+    dw1000_tx_get_latency(dw, &last);
+    sum_before = before.overflow;
+    sum_last   = last.overflow;
+    for (size_t i = 0 ; i < DW1000_TX_LATENCY_BUCKETS ; i++) {
+	sum_before += before.bucket[i];
+	sum_last   += last.bucket[i];
+    }
+    if ((last.samples != UINT32_MAX) || (sum_last != sum_before + 1) ||
+	(last.min > last.max))
+	return REASON("the last sample left %" PRIu32 " samples and %"
+		      PRIu64 " in the buckets, want UINT32_MAX and %"
+		      PRIu64, last.samples, sum_last, sum_before + 1);
+
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
+				 short_lead, (uint32_t)0);
+    if (rc != DW1000_TX_ERR_TOO_LATE)
+	return REASON("the attempt past saturation answered %d, not"
+		      " DW1000_TX_ERR_TOO_LATE", rc);
+    dw1000_tx_get_latency(dw, &after);
+    if (memcmp(&last, &after, sizeof(after)) != 0)
+	return "a sample past UINT32_MAX changed the histogram";
+
+    dw1000_tx_reset_late_counters(dw);
+    dw1000_tx_get_latency(dw, &after);
+    if ((after.samples != 0) || (after.min != UINT32_MAX))
+	return "the reset did not start the histogram again";
+
+    return NULL;
+}
+#endif
+
 /* The frame wait timeout: receiver on, nothing delivered, RXRFTO. */
 static const char *
 step_rx_frame_wait_timeout(dw1000_t *dw, struct stub *s)
@@ -4624,6 +4691,7 @@ main(void)
     step("tx late, retry disabled", step_tx_late_no_retry(&dw, &stub));
 #if DW1000_WITH_PROFILING
     step("tx latency line",      step_tx_latency_format());
+    step("tx latency saturates", step_tx_latency_saturates(&dw, &stub));
 #endif
     step("tx frame too long",    step_tx_frame_too_long(&dw, &stub));
     step("rx frame wait timeout",step_rx_frame_wait_timeout(&dw, &stub));
