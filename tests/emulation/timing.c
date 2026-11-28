@@ -1224,6 +1224,74 @@ done:
     return why;
 }
 
+/* TXFRB raises the line for a host that has unmasked it. UM 7.2.16 gives
+ * TXFRB its own mask bit, MTXFRB, so a delayed send's frame beginning,
+ * set at the programmed instant, is an interrupt of its own. Only MTXFRB
+ * is unmasked here, so nothing else can be what raised the line, and the
+ * completion that follows (TXFRS, masked) cannot either.
+ *
+ * Before the send, the mask is cleared and the four transmit flags with
+ * it, so the line is low and TXFRB starts clear. After, the driver's
+ * mask comes back through a zero, which makes a standing TXFRS a rising
+ * edge again for the completion to be processed on.
+ */
+static const char *
+step_tx_delayed_txfrb_interrupt(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t tx_flags = DW1000_FLG_SYS_STATUS_TXFRB |
+			      DW1000_FLG_SYS_STATUS_TXPRS |
+			      DW1000_FLG_SYS_STATUS_TXPHS |
+			      DW1000_FLG_SYS_STATUS_TXFRS;
+    const char    *why      = NULL;
+    uint32_t       sys_mask;
+    uint32_t       st;
+    uint64_t       dx;
+
+    cfgp->rx_keep_on = 0;
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_idle(dw);
+    sys_mask = _dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+			tx_flags);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
+			DW1000_FLG_SYS_MASK_MTXFRB);
+    evt_reset();
+
+    dx = (dw1000_get_system_time(dw) + MSEC(5))
+       & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    dw1000_txrx_set_time(dw, dx);
+    if (dw1000_tx_start(dw, DW1000_TX_DELAYED_START) != 0) {
+	why = "dw1000_tx_start refused a send programmed 5 ms ahead";
+	goto done;
+    }
+
+    if (!wait_line(IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for TXFRB with MTXFRB alone unmasked";
+	goto done;
+    }
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if ((st & DW1000_FLG_SYS_STATUS_TXFRB) == 0) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " at the interrupt:"
+		     " want TXFRB set", st);
+	goto done;
+    }
+
+done:
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, sys_mask);
+    if (why == NULL && (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done))
+	why = "no completion for the delayed send";
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 /* rx_keep_on: the pass that reports a frame wait timeout re-enables the
  * receiver by itself, with no rx_start from the test or the callbacks.
  * On the previous driver (no rx_keep_on) PMSC is left at 1 (IDLE).
@@ -4429,6 +4497,8 @@ main(void)
     step("tx delayed after late",step_tx_delayed_after_late(&dw, &stub));
     step("tx delayed, flags cleared at the instant",
 	 step_tx_delayed_flags_at_instant(&dw, &stub));
+    step("tx delayed, TXFRB interrupt",
+	 step_tx_delayed_txfrb_interrupt(&dw, &stub));
     step("tx embed timestamp",   step_tx_embed_timestamp(&dw, &stub));
     step("tx lead statistics",   step_tx_lead_stats(&dw, &stub));
     step("tx lead measurement",  step_tx_lead_measure(&dw, &stub));

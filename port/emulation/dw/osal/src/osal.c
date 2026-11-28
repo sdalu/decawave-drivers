@@ -1821,10 +1821,11 @@ static int e_tx_engage(struct dw1000_emulation *e) {
  * reads set through the whole wait). TXFRB is then set, the frame
  * beginning. Then IRQS is settled, as the chip would: the flags cleared
  * may have held the line up, and this send's completion must be a
- * rising edge of its own. Clearing can only lower the line, so there is
- * no edge to report. The mutex must be held.
+ * rising edge of its own. TXFRB set can raise the line for a host that
+ * has unmasked MTXFRB, so the edge is returned for the caller to fire
+ * once the mutex is released. The mutex must be held.
  */
-static void e_tx_enable_flags(struct dw1000_emulation *e) {
+static bool e_tx_enable_flags(struct dw1000_emulation *e) {
     // 40 bits: TXPUTE is bit 34, and the 32-bit accessors would drop it
     uint64_t sys_status = E_REG_IC_READ40_KEY(e, SYS_STATUS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_TXFRB);
@@ -1832,7 +1833,7 @@ static void e_tx_enable_flags(struct dw1000_emulation *e) {
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPHS);
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXFRS);
     E_REG_IC_WRITE40_KEY(e, sys_status, SYS_STATUS);
-    (void)e_irq_update(e);
+    return e_irq_update(e);
 }
 
 /* A delayed send has come due.
@@ -1846,6 +1847,7 @@ static void e_tx_enable_flags(struct dw1000_emulation *e) {
 static void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
     struct dw1000_driver_iopkt pkt;
     size_t                     len;
+    bool                       edge;
 
     pthread_mutex_lock(&e->mutex);
     if (!E_IS_STATE(e, TX_WAIT) || !e_deadline_current(e, E_DEADLINE_TX, seq)) {
@@ -1855,11 +1857,12 @@ static void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
 	return;
     }
     E_SET_STATE(e, TX);
-    e_tx_enable_flags(e);
-    pkt = e->tx_pkt;
-    len = e->tx_pktlen;
+    edge = e_tx_enable_flags(e);
+    pkt  = e->tx_pkt;
+    len  = e->tx_pktlen;
     pthread_mutex_unlock(&e->mutex);
 
+    if (edge) e_irq_fire(e);
     e_tx_deliver(e, &pkt, len);
 }
 
@@ -1977,8 +1980,10 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 
     if (!delayed) {
 	e->tx_rawst = 0;
-	e_tx_enable_flags(e);
+	bool edge = e_tx_enable_flags(e);
 	pthread_mutex_unlock(&e->mutex);
+
+	if (edge) e_irq_fire(e);
 	return e_tx_engage(e);
     }
 
