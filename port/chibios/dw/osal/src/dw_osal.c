@@ -12,25 +12,38 @@
 
 /*
  * ChibiOS has two SPI APIs. The low level driver selects between them
- * by defining HAL_LLD_SELECT_SPI_V2, and only the v2 one reports
- * anything: with SPI_USE_SYNCHRONIZATION enabled its spiSend() and
- * spiReceive() return a msg_t (MSG_OK, MSG_TIMEOUT or MSG_RESET). The
- * v1 functions return void, so there a failed transfer cannot be told
- * from a good one at all.
+ * by defining HAL_LLD_SELECT_SPI_V2. The v2 spiSend() and spiReceive()
+ * return a msg_t (MSG_OK, MSG_TIMEOUT or MSG_RESET); the v1 ones return
+ * void, so there a failed transfer cannot be told from a good one at
+ * all. spiStart() returns a msg_t in v2, and in v1 too from HAL 9 on
+ * (ChibiOS 21.x); before that it returns void.
  *
- * Both are wrapped so the transfer code below reads the same either
- * way; on v1 the wrapper evaluates to MSG_OK, which is all "no error
- * was reported" can mean there.
+ * Each call is wrapped so the transfer code below reads the same either
+ * way; where the API reports nothing the wrapper evaluates to MSG_OK,
+ * which is all "no error was reported" can mean there.
+ *
+ * The blocking calls exist only with the synchronous API enabled:
+ * SPI_USE_SYNCHRONIZATION in v2, SPI_USE_WAIT in v1. Without it they
+ * are not declared, so say which setting is missing.
  */
-#if defined(HAL_LLD_SELECT_SPI_V2) &&					\
-    defined(SPI_USE_SYNCHRONIZATION) && (SPI_USE_SYNCHRONIZATION == TRUE)
+#if defined(HAL_LLD_SELECT_SPI_V2)
+#if SPI_USE_SYNCHRONIZATION != TRUE
+#error "the DW1000 port needs SPI_USE_SYNCHRONIZATION (SPI v2) in halconf.h"
+#endif
 #define DW1000_SPI_SEND(drv, n, buf)     spiSend(drv, n, buf)
 #define DW1000_SPI_RECEIVE(drv, n, buf)  spiReceive(drv, n, buf)
 #define DW1000_SPI_START(drv, cfg)       spiStart(drv, cfg)
 #else
+#if SPI_USE_WAIT != TRUE
+#error "the DW1000 port needs SPI_USE_WAIT (SPI v1) in halconf.h"
+#endif
 #define DW1000_SPI_SEND(drv, n, buf)     (spiSend(drv, n, buf),    MSG_OK)
 #define DW1000_SPI_RECEIVE(drv, n, buf)  (spiReceive(drv, n, buf), MSG_OK)
+#if CH_HAL_MAJOR >= 9
+#define DW1000_SPI_START(drv, cfg)       spiStart(drv, cfg)
+#else
 #define DW1000_SPI_START(drv, cfg)       (spiStart(drv, cfg),      MSG_OK)
+#endif
 #endif
 
 
@@ -92,9 +105,9 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
 	memset(data, 0, datalen);
 }
 
-/* spiStart() reports a configuration the driver rejected, again only on
- * the v2 API. A bus that would not start is worth the same latch as a
- * transfer that failed on it. */
+/* spiStart() reports a configuration the driver rejected, on the v2 API
+ * and on v1 from HAL 9. A bus that would not start is worth the same
+ * latch as a transfer that failed on it. */
 void _dw1000_spi_low_speed(dw1000_spi_driver_t *spi) {
     _dw1000_spi_record(spi, DW1000_SPI_START(spi->drv, spi->low_cfg));
 }

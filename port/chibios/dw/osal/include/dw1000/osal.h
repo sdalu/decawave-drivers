@@ -83,9 +83,10 @@ typedef struct dw1000_spi_driver {
      * caller must look here to tell a failure from a register that
      * really did read 0. Cleared by whoever reports it.
      *
-     * Only ever set when the SPI v2 API is in use: the v1 spiSend()
-     * and spiReceive() return void and report nothing. The field is
-     * carried in both cases so the interface stays the same as the
+     * The transfers set it on the SPI v2 API only: the v1 spiSend()
+     * and spiReceive() return void and report nothing. A bus that
+     * would not start sets it on v2, and on v1 from HAL 9. The field
+     * is carried in every case so the interface stays the same as the
      * unix and zephyr ports. */
     int error;
 } dw1000_spi_driver_t;
