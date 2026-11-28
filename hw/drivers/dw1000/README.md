@@ -227,6 +227,23 @@ So a host still bounds its wait for a completion, as every host here
 does, but the transmitter frees itself the moment the host next asks
 anything of it, and `DW1000_TX_ERR_BUSY` is never a stale flag's doing.
 
+A delayed send waiting for DX_TIME is told from a dropped one by its
+arming, the `SYS_TIME` read the wait is dated from. It counts as waiting
+while the time since its arming is less than its lead, DX_TIME less the
+arming; a lead over half the clock period means DX_TIME had passed at
+the arming, and the send is due. So a dropped delayed send is found out
+however late it is sighted. For an embedded-timestamp send the arming
+is the `SYS_TIME` read that computed DX_TIME; for a `dw1000_tx_start()`
+whose DX_TIME the caller set, it is one read made after the command.
+
+`dw1000_tx_is_pending()` reads the driver's record, not the chip. The
+record ends when the driver next sights the send (on a send, a
+`dw1000_rx_start()` or a `dw1000_process_events()`), or when the host
+stops the transmitter. A dropped send raises no interrupt, and a
+completion raises one only when a `tx_done` callback is registered
+(`TXFRS` is masked otherwise), so a host that polls the query with no
+other traffic calls `dw1000_process_events()` to have the send sighted.
+
 What the transmitter raised for an earlier send is gone once the next
 is enabled: UM 7.2.17 has TXFRB, TXPRS, TXPHS and TXFRS "automatically
 cleared at the next transmitter enable", so a completion the chip shows

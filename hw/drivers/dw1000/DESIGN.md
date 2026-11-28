@@ -480,9 +480,29 @@ something: a send with no transmit flag and the transceiver neither in
 TX nor TX_WAIT is suspected, the chip's time noted, and called dropped on
 a later sighting past its airtime and a millisecond. The two sightings
 are what keep the moment after `TXSTRT`, when the chip still reads IDLE,
-from being mistaken for a drop, without a clock read on every send. The
+from being mistaken for a drop. The clock is read at a suspect sighting,
+and at a delayed send's arming, which an embedded-timestamp send takes
+from the read that computed its DX_TIME. The
 airtime is computed at the start from the frame length and the bitrate,
 as a bound rather than a timestamp.
+
+A delayed send is dated from its arming rather than judged by DX_TIME
+against the time now, because DX_TIME cannot tell a time ahead from one
+more than half the 17.2 s period behind: a dropped send sighted 10 s
+later would read as waiting again, about a minute of refused sends. An
+embedded-timestamp send reuses its dating read because a read after
+`TXSTRT` is one SPI read per send inside the call and lengthens the lead
+`dw1000_tx_measure_lead()` reports, while the earlier origin only widens
+the waiting window by the host time between the read and the command; a
+plain `dw1000_tx_start()` has no such read, so keeps one after the
+command, where the frame waits for nothing.
+
+`dw1000_tx_is_pending()` reads the record and does not sight the send
+itself. Sighting from a query could book a standing completion and lose
+its `tx_done`, for a host polling under the bus lock ahead of its event
+pass, and would run `tx_dropped` from inside a query. The sighting is
+`dw1000_process_events()`'s, completion and callback included, and a
+host that finds the query stuck calls it.
 
 ## The formulas, and where their constants come from
 
