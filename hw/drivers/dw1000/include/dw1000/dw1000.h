@@ -96,6 +96,11 @@
  *          a 1 KiB table in @p dw1000_t. Separate from
  *          @p DW1000_WITH_DEBUG, whose status reads would weigh on the
  *          very latency measured.
+ *
+ * @note  Only @p DW1000_WITH_EXTENDED_SEND fills it. Without that
+ *        option the table stays in @p dw1000_t, unfilled: the layout of
+ *        @p dw1000_t cannot depend on an option only
+ *        <dw1000/dw1000_send.h> knows.
  */
 #if !defined(DW1000_WITH_PROFILING) || defined(__DOXYGEN__)
 #define DW1000_WITH_PROFILING 0
