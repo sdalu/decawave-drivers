@@ -131,10 +131,18 @@ dw1000_thread_join(dw1000_thread_t *t)
     t->used = false;
 }
 
+/* One processor runs every thread, so a thread started after this one is
+ * beside it already. Under SMP a started thread may run on another
+ * processor and apply no load beside the sender, which nothing here can
+ * prevent: refused there, as on a POSIX host without affinity. */
 bool
 dw1000_pin(void)
 {
+#if defined(CONFIG_SMP)
+    return false;
+#else
     return true;
+#endif
 }
 
 void
