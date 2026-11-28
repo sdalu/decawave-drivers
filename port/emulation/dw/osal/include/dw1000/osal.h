@@ -87,8 +87,13 @@ _dw1000_delay_msec(uint16_t ms) {
     pthread_sigmask(SIG_SETMASK, &oldmask, NULL);
 }
 
-/* A host clock, dw1000_now() in src/osal.c (<dw1000/dw1000_time.h>). */
+/* A host clock, dw1000_now() in src/osal.c (<dw1000/dw1000_time.h>).
+ * A build may set DW1000_HOST_CLOCK to 0 to run the driver as on a port
+ * without one, its chip-clock paths then exercised; dw1000_now() stays
+ * defined either way, for the code outside the driver that reads it. */
+#if !defined(DW1000_HOST_CLOCK)
 #define DW1000_HOST_CLOCK 1
+#endif
 
 
 /*----------------------------------------------------------------------*/

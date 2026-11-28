@@ -21,7 +21,9 @@
 # which the 127 byte standard frame cannot reach, so the second build
 # turns proprietary long frames on and the file compiles one extra step.
 # timing is built a third time with DW1000_WITH_PROFILING, whose latency
-# histogram its too-late and lead steps then check as well.
+# histogram its too-late and lead steps then check as well, and a fourth
+# with DW1000_HOST_CLOCK=0, so the driver runs as on a port without a
+# host clock: the dropped-send check then dates on the chip's clock.
 #
 # Here: one summary line per test, and the test's own lines kept when
 # something failed. Run by `make tests`.
@@ -53,7 +55,8 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # Not a glob over tests/emulation: tests/check-manifest.sh exists to
 # punish a build step that discovers its own inputs, and a test added
 # here should be added here deliberately.
-tests="smoke timing timing_dblbuff timing_profiling dblbuff dblbuff_longframe"
+tests="smoke timing timing_dblbuff timing_profiling timing_chipclock
+       dblbuff dblbuff_longframe"
 
 status=0
 for t in $tests; do
@@ -67,6 +70,8 @@ for t in $tests; do
 		       extra=-DTIMING_DBLBUFF=1 ;;
     timing_profiling)  file=timing
 		       extra=-DDW1000_WITH_PROFILING=1 ;;
+    timing_chipclock)  file=timing
+		       extra=-DDW1000_HOST_CLOCK=0 ;;
     *)		       file=$t
 		       extra= ;;
     esac

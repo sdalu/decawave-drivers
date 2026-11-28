@@ -1894,6 +1894,19 @@ void _dw1000_rx_overrun_recover(dw1000_t *dw, uint32_t status) {
  * many times over. */
 #define _TX_DROPPED_MARGIN      ((uint32_t)(DW1000_TIME_CLOCK_HZ / 1000))
 
+#if DW1000_HOST_CLOCK
+/* Device ticks as host microseconds, rounded up, so that a wait or a
+ * bound measured on the host clock is never shorter than the chip's.
+ * For a span under half the 40-bit period, as every caller's is: the
+ * product then stays below 2^60. */
+static inline dw1000_time_t
+_dw1000_tx_ticks_to_usec(uint64_t ticks)
+{
+    return (ticks * 1000000u + (DW1000_TIME_CLOCK_HZ - 1))
+	 / DW1000_TIME_CLOCK_HZ;
+}
+#endif
+
 static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host);
 
 void _dw1000_tx_release(dw1000_t *dw) {
@@ -1934,27 +1947,45 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
 	dw->tx_suspect = 0;
 	return false;
     }
-    const uint64_t now = dw1000_get_system_time(dw);
+#if DW1000_HOST_CLOCK
+    // The host clock, which does not wrap: no bound on how late a look
+    // may come, and no SPI. A delayed send may be waiting for DX_TIME,
+    // the chip then reading TX_WAIT (measured; the manual does not
+    // document that state); it counts as waiting until the host
+    // deadline its arming recorded (_dw1000_tx_arm()).
+    const dw1000_time_t now = dw1000_now();
+    if (dw->tx_delayed && (now < dw->tx_due)) {
+	dw->tx_suspect = 0;
+	return false;
+    }
+    if (dw->tx_suspect == 0) {
+	dw->tx_suspect = now | 1;           // never 0, which means none
+	return false;
+    }
+    if (now - dw->tx_suspect <
+	_dw1000_tx_ticks_to_usec(dw->tx_airtime + _TX_DROPPED_MARGIN))
+	return false;
+#else
+    // The chip's clock, modulo its 17.2 s period: one read of SYS_TIME
+    // per look, and each comparison below holds within one period.
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    const uint64_t now  = dw1000_get_system_time(dw);
     if (dw->tx_delayed) {
 	// A delayed send may be waiting for DX_TIME: the chip then reads
 	// TX_WAIT (measured; the manual does not document that state).
 	// It counts as waiting while the time since it was armed is less
-	// than its lead, DX_TIME less the arming time. DX_TIME alone would
-	// not do: it cannot tell a time ahead from one more than half the
-	// clock's period (8.6 s) behind. A lead over half the period means
-	// DX_TIME had passed when the arming was read: the send is due.
-	// The elapsed time is itself modulo the 17.2 s period: a dropped
-	// send first sighted more than a period after its arming reads as
-	// waiting when that sighting falls within its lead of a wrap, a
-	// chance of the lead over the period, and the next sighting finds
-	// it dropped.
-	const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
-	const uint64_t half = 1ull << (DW1000_TIME_CLOCK_BITS - 1);
-	uint64_t dx = 0;
-	_dw1000_reg_read(dw, DW1000_REG_DX_TIME, DW1000_OFF_NONE,
-			 (uint8_t *)&dx, 5);
-	dx = dw1000_le64_to_cpu(dx);
-	const uint64_t lead    = (dx  - dw->tx_armed) & mask;
+	// than its lead, DX_TIME (tx_due, stored at arming) less the
+	// arming time. DX_TIME alone would not do: it cannot tell a time
+	// ahead from one more than half the clock's period (8.6 s)
+	// behind. A lead over half the period means DX_TIME had passed
+	// when the arming was read: the send is due. The elapsed time is
+	// itself modulo the period, the one-period bound of this path: a
+	// dropped send first sighted more than a period after its arming
+	// reads as waiting when that sighting falls within its lead of a
+	// wrap, a chance of the lead over the period, and the next
+	// sighting finds it dropped.
+	const uint64_t half    = 1ull << (DW1000_TIME_CLOCK_BITS - 1);
+	const uint64_t lead    = (dw->tx_due - dw->tx_armed) & mask;
 	const uint64_t elapsed = (now - dw->tx_armed) & mask;
 	if ((lead < half) && (elapsed < lead)) {
 	    dw->tx_suspect = 0;
@@ -1965,13 +1996,13 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
 	dw->tx_suspect = now | 1;           // never 0, which means none
 	return false;
     }
-    // Modulo the 40-bit clock, which wraps every 17.2 s: a pair of
-    // sightings straddling a wrap reads short and answers "not yet" once,
-    // the suspicion standing, and the next sighting answers right
-    const uint64_t elapsed =
-	(now - dw->tx_suspect) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    // Modulo the period as well: a pair of sightings straddling a wrap
+    // reads short and answers "not yet" once, the suspicion standing,
+    // and the next sighting answers right
+    const uint64_t elapsed = (now - dw->tx_suspect) & mask;
     if (elapsed < dw->tx_airtime + _TX_DROPPED_MARGIN)
 	return false;
+#endif
 
     // Dropped: the transmitter is free, and nothing is on the air
     dw->state      = DW1000_STATE_IDLE;
@@ -2812,7 +2843,45 @@ int dw1000_tx_start(dw1000_t *dw, int tx_mode) {
     return _dw1000_tx_start(dw, tx_mode, NULL);
 }
 
-int _dw1000_tx_start(dw1000_t *dw, int tx_mode, const uint64_t *armed) {
+/* The wait of a delayed send just accepted, recorded once, so that a
+ * look of _dw1000_tx_dropped() reads neither DX_TIME nor, with a host
+ * clock, SYS_TIME. With one, a host deadline: the host time of the
+ * dating read plus its lead to DX_TIME, a lead over half the 40-bit
+ * period meaning DX_TIME had passed at that read, the send due at once.
+ * Without, DX_TIME and the dating read themselves, compared with
+ * SYS_TIME at each look. With no dating from the caller, the system
+ * time is read now, after the command, so the send is not held up by
+ * it, and DX_TIME, which the caller set, is read once for its lead. */
+static void
+_dw1000_tx_arm(dw1000_t *dw, const dw1000_tx_dated_t *armed)
+{
+    const uint64_t    mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    dw1000_tx_dated_t read;
+
+    if (armed == NULL) {
+	uint64_t dx = 0;
+	read.time = dw1000_get_system_time(dw);
+#if DW1000_HOST_CLOCK
+	read.host = dw1000_now();
+#endif
+	_dw1000_reg_read(dw, DW1000_REG_DX_TIME, DW1000_OFF_NONE,
+			 (uint8_t *)&dx, 5);
+	read.dx = dw1000_le64_to_cpu(dx);
+	armed   = &read;
+    }
+#if DW1000_HOST_CLOCK
+    const uint64_t half = 1ull << (DW1000_TIME_CLOCK_BITS - 1);
+    const uint64_t lead = (armed->dx - armed->time) & mask;
+    dw->tx_due = armed->host +
+	((lead < half) ? _dw1000_tx_ticks_to_usec(lead) : 0);
+#else
+    dw->tx_armed = armed->time & mask;
+    dw->tx_due   = armed->dx   & mask;
+#endif
+}
+
+int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
+		     const dw1000_tx_dated_t *armed) {
     uint8_t sys_ctrl  = DW1000_FLG_SYS_CTRL_TXSTRT;
 
     // Errata 1.4 §3.3 (TX-2): "When preparing the transmission of the
@@ -2904,10 +2973,8 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode, const uint64_t *armed) {
 	uint16_t tx_ok = 0;
         tx_ok = _dw1000_reg_read16(dw, DW1000_REG_SYS_STATUS, off);
         if ((tx_ok & msk) == 0) {
-	    // The start of the wait, for _dw1000_tx_dropped(): the read
-	    // the caller computed DX_TIME from, else one made after the
-	    // command, so the send is not held up by it
-	    dw->tx_armed = armed ? *armed : dw1000_get_system_time(dw);
+	    // The wait, for _dw1000_tx_dropped()
+	    _dw1000_tx_arm(dw, armed);
             return 0;
 	}
 #if DW1000_WITH_DEBUG

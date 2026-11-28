@@ -175,7 +175,8 @@ _dw1000_iovec_write(struct iovec *iovec, int iovcnt,
 
 #if DW1000_WITH_PROFILING
 // One sample of dw1000_tx_latency_t: the read that ends the attempt,
-// less the read that dated the send. For an accepted send it is made
+// less @p dated, the read that dated the send, before DX_TIME's
+// rounding. For an accepted send it is made
 // here, once the transmit has been started, so the frame waits for
 // nothing; for one the chip found too late it is the read
 // _dw1000_tx_start() made right after the TRXOFF that cancels it, left
@@ -185,7 +186,7 @@ _dw1000_iovec_write(struct iovec *iovec, int iovcnt,
 // a count wrapped to zero would rank against buckets still holding
 // every earlier sample.
 static void
-_dw1000_tx_latency_sample(dw1000_t *dw, bool refused)
+_dw1000_tx_latency_sample(dw1000_t *dw, bool refused, uint64_t dated)
 {
     if (dw->tx_latency.samples == UINT32_MAX)
 	return;
@@ -193,7 +194,7 @@ _dw1000_tx_latency_sample(dw1000_t *dw, bool refused)
     const uint64_t mask  = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
     const uint64_t end   = refused ? dw->tx_latency_end
 				   : dw1000_get_system_time(dw);
-    const uint64_t ticks = (end - dw->tx_latency_dated) & mask;
+    const uint64_t ticks = (end - dated) & mask;
     const uint32_t s     = (ticks > UINT32_MAX) ? UINT32_MAX
 						: (uint32_t)ticks;
     const uint64_t b     = ticks >> DW1000_TX_LATENCY_SHIFT;
@@ -213,7 +214,7 @@ static inline int
 _dw1000_tx_prepare_delayed_embed_timestamp(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt,
 	size_t offset, size_t length, uint32_t delay, int tx_mode,
-	uint64_t *dated)
+	dw1000_tx_dated_t *dated)
 {
     // Sanity check
     DW1000_ASSERT(((tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_ENDIAN_MASK)
@@ -265,13 +266,15 @@ _dw1000_tx_prepare_delayed_embed_timestamp(
     uint8_t  data[8] = { 0 };
     uint64_t time;
 
-    // Compute delayed send
+    // Compute delayed send, the host clock read beside the read that
+    // dates it
     time = dw1000_get_system_time(dw);
-    *dated = time;
-#if DW1000_WITH_PROFILING
-    dw->tx_latency_dated = time;
+#if DW1000_HOST_CLOCK
+    dated->host = dw1000_now();
 #endif
+    dated->time = time;
     time = DW1000_CLOCK_ROUNDUP(time + delay);
+    dated->dx   = time;
     
     // Set delayed time
     dw1000_txrx_set_time(dw, time);
@@ -396,11 +399,11 @@ dw1000_tx_extended_vsendv(
     // 0 means the host never set one: the send then has to carry its own
     // delay, or be refused below.
     int      rc          = 0;
-    uint64_t dated       = 0;
     bool     last_try    = false;
     size_t   offset      = 0;
     uint32_t delay       = dw->tx_delay;
     uint32_t retry_delay = dw->tx_retry_delay;
+    dw1000_tx_dated_t dated = { 0 };
     
     // Retrieve variadic arguments
     offset = va_arg(ap, size_t);
@@ -450,7 +453,9 @@ dw1000_tx_extended_vsendv(
 						      tx_mode, &dated);
     if (prep < 0)
 	return prep;
-    // The dating read stands for the arming: one SPI read less per send
+    // The dating read stands for the arming, and DX_TIME is the one
+    // just set: no read of either after the command. The same read
+    // dates the latency sample below.
     rc = _dw1000_tx_start(dw, tx_mode, &dated);
 
     // Counted once a refusal can no longer come from the arguments: a
@@ -461,7 +466,8 @@ dw1000_tx_extended_vsendv(
 	if (! last_try) {
 	    dw->tx_late.sends++;
 #if DW1000_WITH_PROFILING
-	    _dw1000_tx_latency_sample(dw, rc == DW1000_TX_ERR_TOO_LATE);
+	    _dw1000_tx_latency_sample(dw, rc == DW1000_TX_ERR_TOO_LATE,
+				      dated.time);
 #endif
 	}
 	if (rc == DW1000_TX_ERR_TOO_LATE) {

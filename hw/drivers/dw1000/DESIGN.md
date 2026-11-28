@@ -479,25 +479,44 @@ belongs to that receiver.
 `_dw1000_tx_dropped()` is the one read of `SYS_STATE` in the driver, and
 it happens only where a stale `tx_pending` would otherwise refuse
 something: a send with no transmit flag and the transceiver neither in
-TX nor TX_WAIT is suspected, the chip's time noted, and called dropped on
-a later sighting past its airtime and a millisecond. The two sightings
-are what keep the moment after `TXSTRT`, when the chip still reads IDLE,
-from being mistaken for a drop. The clock is read at a suspect sighting,
-and at a delayed send's arming, which an embedded-timestamp send takes
-from the read that computed its DX_TIME. The
-airtime is computed at the start from the frame length and the bitrate,
-as a bound rather than a timestamp.
+TX nor TX_WAIT is suspected, the time noted, and called dropped on a
+later sighting past its airtime and a millisecond. The two sightings are
+what keep the moment after `TXSTRT`, when the chip still reads IDLE, from
+being mistaken for a drop. The airtime is computed at the start from the
+frame length and the bitrate, as a bound rather than a timestamp.
 
-A delayed send is dated from its arming rather than judged by DX_TIME
-against the time now, because DX_TIME cannot tell a time ahead from one
-more than half the 17.2 s period behind: a dropped send sighted 10 s
-later would read as waiting again, about a minute of refused sends. An
+A delayed send waits for DX_TIME, and its wait is recorded once, at
+arming, from a dating read: the read of `SYS_TIME` that computed DX_TIME
+for an embedded-timestamp send, one made after the command for a plain
+`dw1000_tx_start()`, which then reads DX_TIME once as well, the caller
+having set it. The lead is DX_TIME less that read, modulo the 40-bit
+clock, and a lead over half the 17.2 s period means DX_TIME had passed
+at the read: the send is due at once. DX_TIME alone, judged against the
+time of a sighting, would not do: it cannot tell a time ahead from one
+more than half the period behind, and a dropped send sighted 10 s later
+would read as waiting again, about a minute of refused sends. An
 embedded-timestamp send reuses its dating read because a read after
 `TXSTRT` is one SPI read per send inside the call and lengthens the lead
 `dw1000_tx_measure_lead()` reports, while the earlier origin only widens
 the waiting window by the host time between the read and the command; a
-plain `dw1000_tx_start()` has no such read, so keeps one after the
-command, where the frame waits for nothing.
+plain `dw1000_tx_start()` has no such read, so makes one after the
+command, where the frame waits for nothing. The same dating read is the
+start of the send's latency sample.
+
+The record, and the clock a sighting reads, depend on the port. With a
+host clock (`DW1000_HOST_CLOCK`), the arming records a host deadline,
+the host time read beside the dating read plus the lead converted to
+microseconds, rounded up; a sighting reads `dw1000_now()` and no
+register beyond `SYS_STATE`, and the suspicion is dated on the host
+clock too. That clock does not wrap, so a sighting may come any time
+later. Without one, the arming records the dating read and DX_TIME, and
+a sighting reads `SYS_TIME` once: the send waits while the time since
+the dating read is under the lead, and is dropped past its airtime from
+the suspicion. Both differences are modulo the period, which bounds this
+path: a dropped send first sighted more than a period after its arming
+reads as waiting when that sighting falls within its lead of a wrap, and
+a pair of sightings straddling a wrap answers "not yet" once; in either
+case the next sighting answers right.
 
 `dw1000_tx_is_pending()` reads the record and does not sight the send
 itself. Sighting from a query could book a standing completion and lose

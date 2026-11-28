@@ -61,10 +61,15 @@
 
 
 /* The host clock (<dw1000/dw1000_time.h>, through <dw1000/dw1000.h>).
- * CLOCK_MONOTONIC, as on the unix port. It does not follow the model's
- * chip clock, which counts from CLOCK_REALTIME (e_clock_full() below): no
- * driver code reads the host clock, so nothing compares the two, and
- * nothing needs them to agree yet.
+ * CLOCK_MONOTONIC, as on the unix port. Read by the driver's dropped-send
+ * check, for a delayed send's deadline and the suspicion of a drop, and
+ * by the probe and the tests. It does not follow the model's chip clock,
+ * which counts from CLOCK_REALTIME (e_clock_full() below); the two run
+ * at the same rate, which is all the driver relies on: it converts a
+ * lead measured on the chip's clock into host time, and never compares
+ * a reading of one with a reading of the other. Defined whatever
+ * DW1000_HOST_CLOCK says, so the probe links against a build that sets
+ * it to 0.
  */
 dw1000_time_t
 dw1000_now(void) {

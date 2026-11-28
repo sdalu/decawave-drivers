@@ -1663,10 +1663,11 @@ done:
  * with @p embed, one embedding its timestamp, whose arming is the read
  * that computed DX_TIME, made before it; @p age then
  * stands for the time gone by before the host sights it again, by
- * moving what the dropped-send check compares with the clock: DX_TIME
- * and the arming. Then two sends 3 ms apart: past the first sighting,
- * which costs one send by design, the second must find the send dropped
- * and go out, and complete.
+ * moving the record the dropped-send check compares with the clock:
+ * the host deadline with a host clock, DX_TIME and the arming without.
+ * Then two sends 3 ms apart: the first sighting only suspects the send
+ * and must answer busy, which costs one send by design; the second must
+ * find the send dropped and go out, and complete.
  */
 static const char *
 dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
@@ -1681,6 +1682,9 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
     const char *why = NULL;
     uint64_t    dx;
     int         rc1, rc2;
+#if DW1000_HOST_CLOCK
+    dw1000_time_t t0, t1;
+#endif
 
     cfgp->rx_keep_on = 0;
     pthread_mutex_lock(&s->lock);
@@ -1694,14 +1698,33 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
     if (embed) {
 	dx = 0;
 	memcpy(frame, payload, PAYLOAD_LEN);
+#if DW1000_HOST_CLOCK
+	t0 = dw1000_now();
+#endif
 	if (dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode,
 				    (size_t)0, (uint32_t)MSEC(5)) != 0) {
 	    why = "the embedding send to be dropped was refused";
 	    goto done;
 	}
+#if DW1000_HOST_CLOCK
+	t1 = dw1000_now();
+#endif
 	for (unsigned i = 0; i < 5; i++)
 	    dx |= (uint64_t)frame[i] << (8 * i);
 	dx = (dx - dw->config->tx_antenna_delay) & mask;
+#if DW1000_HOST_CLOCK
+	/* The deadline is the host time of that read, taken within the
+	 * call, plus the 5 ms asked for, rounded up to DX_TIME's 512 ticks
+	 * and then to a microsecond: no less, and no more. */
+	if ((dw->tx_due < t0 + 5000) || (dw->tx_due > t1 + 5001)) {
+	    why = REASON("the host deadline %lld us after the send began,"
+			 " %lld us after it returned: not the dating read"
+			 " plus its 5 ms lead",
+			 (long long)(dw->tx_due - t0),
+			 (long long)(dw->tx_due - t1));
+	    goto done;
+	}
+#else
 	/* The lead from that read to DX_TIME is the 5 ms asked for, rounded
 	 * up to DX_TIME's 512 ticks: no less, and no more. */
 	if ((((dx - dw->tx_armed) & mask) < MSEC(5)) ||
@@ -1712,7 +1735,11 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
 			 (unsigned long long)((dx - dw->tx_armed) & mask));
 	    goto done;
 	}
+#endif
     } else {
+#if DW1000_HOST_CLOCK
+	t0 = dw1000_now();
+#endif
 	dx = (dw1000_get_system_time(dw) + MSEC(5)) & mask;
 	dw1000_txrx_set_time(dw, dx);
 	if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
@@ -1720,6 +1747,22 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
 	    why = "the delayed send to be dropped was refused";
 	    goto done;
 	}
+#if DW1000_HOST_CLOCK
+	t1 = dw1000_now();
+	/* A plain delayed send dates its wait with a read after the
+	 * command, and DX_TIME read back for its lead: the deadline is
+	 * then 5 ms after this test's own read, the model's clock running
+	 * at the host's, and the millisecond below it is slack for the
+	 * two clocks' readings, not for the lead. */
+	if ((dw->tx_due < t0 + 4000) || (dw->tx_due > t1 + 5001)) {
+	    why = REASON("the host deadline %lld us after the test's read,"
+			 " %lld us after the send returned: not 5 ms from"
+			 " the test's read",
+			 (long long)(dw->tx_due - t0),
+			 (long long)(dw->tx_due - t1));
+	    goto done;
+	}
+#else
 	/* A plain delayed send dates its wait with a read after the
 	 * command: after this test's own read, and before DX_TIME. */
 	if ((((dx - dw->tx_armed) & mask) == 0) ||
@@ -1729,19 +1772,33 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
 			 (unsigned long long)((dx - dw->tx_armed) & mask));
 	    goto done;
 	}
+	/* DX_TIME is stored at arming, not read again at each look. */
+	if (dw->tx_due != dx) {
+	    why = REASON("the stored DX_TIME %llu is not the one set, %llu",
+			 (unsigned long long)dw->tx_due,
+			 (unsigned long long)dx);
+	    goto done;
+	}
+#endif
     }
 
     age(dw, dx);
 
     rc1 = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 			 DW1000_TX_IMMEDIATE);
+    if ((rc1 != DW1000_TX_ERR_BUSY) || evt.tx_dropped) {
+	why = REASON("the first sighting answered %d (dropped: %d), not"
+		     " DW1000_TX_ERR_BUSY: it should only suspect the send",
+		     rc1, (int)evt.tx_dropped);
+	goto done;
+    }
     usleep(3000);
-    rc2 = (rc1 == 0) ? 0 : dw1000_tx_send(dw, (uint8_t *)payload,
-					  PAYLOAD_LEN, DW1000_TX_IMMEDIATE);
+    rc2 = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			 DW1000_TX_IMMEDIATE);
     if (rc2 != 0 || !evt.tx_dropped) {
-	why = REASON("two sends 3 ms apart answered %d and %d (dropped: %d):"
-		     " the second should have found the send dropped and gone"
-		     " out", rc1, rc2, (int)evt.tx_dropped);
+	why = REASON("the second sighting, 3 ms on, answered %d (dropped:"
+		     " %d): it should have found the send dropped and gone"
+		     " out", rc2, (int)evt.tx_dropped);
 	goto done;
     }
     if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
@@ -1753,24 +1810,37 @@ done:
     return why;
 }
 
-/* Ten seconds on: DX_TIME and the arming both ten seconds behind the
- * clock, which is what waiting ten seconds would give the check. */
+/* Ten seconds on: with a host clock, the deadline ten seconds behind
+ * it; without, DX_TIME and the arming both ten seconds behind the chip's
+ * clock. Either is what waiting ten seconds would give the check. */
 static void
 age_ten_seconds(dw1000_t *dw, uint64_t dx)
 {
+    (void)dx;
+#if DW1000_HOST_CLOCK
+    dw->tx_due = dw1000_now() - 10000000u;
+#else
     const uint64_t back = (dw1000_get_system_time(dw) - MSEC(10000))
 			  & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
 
-    (void)dx;
-    dw1000_txrx_set_time(dw, back);
+    dw->tx_due   = back;
     dw->tx_armed = (back - MSEC(5)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+#endif
 }
 
-/* The arming dated a millisecond past DX_TIME, then ten milliseconds on. */
+/* The arming dated a millisecond past DX_TIME, then ten milliseconds on.
+ * With a host clock the arming has already judged such a send due at
+ * once, its deadline the host time of that dating read: a millisecond
+ * past the deadline DX_TIME gave. */
 static void
 age_armed_late(dw1000_t *dw, uint64_t dx)
 {
+#if DW1000_HOST_CLOCK
+    (void)dx;
+    dw->tx_due += 1000u;
+#else
     dw->tx_armed = (dx + MSEC(1)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+#endif
     usleep(10000);
 }
 
@@ -1805,6 +1875,78 @@ step_dropped_delayed_armed_late(dw1000_t *dw, struct stub *s)
 {
     return dropped_delayed_then_send(dw, s, age_armed_late, false);
 }
+
+#if DW1000_HOST_CLOCK
+/* A delayed send dated by a read a millisecond past the DX_TIME it
+ * gives, armed through _dw1000_tx_start() with that dating: the lead
+ * from the read to DX_TIME is then almost a whole period of the 40-bit
+ * clock, over half of it, and the arming takes the send as due at once,
+ * its host deadline the host time of the read. Taken as it reads, the
+ * lead would put the deadline 17 s on, 17 s of busy sends. The chip
+ * drops the send, and two sends 3 ms apart then find it out: the first
+ * only suspects it, the second sends and completes.
+ */
+static const char *
+step_arm_due_at_once(dw1000_t *dw, struct stub *s)
+{
+    const uint64_t    mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    const char       *why  = NULL;
+    dw1000_tx_dated_t dated;
+    int               rc;
+
+    cfgp->rx_keep_on = 0;
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_idle(dw);
+    evt_reset();
+    dw1000_emulation_drop_next_start(emup);
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, PAYLOAD_LEN + DW1000_CRC_LENGTH, 0,
+		    DW1000_TX_DELAYED_START);
+    dated.dx   = (dw1000_get_system_time(dw) + MSEC(5)) & mask;
+    dated.time = (dated.dx + MSEC(1)) & mask;
+    dated.host = dw1000_now();
+    dw1000_txrx_set_time(dw, dated.dx);
+    if (_dw1000_tx_start(dw, DW1000_TX_DELAYED_START, &dated) != 0) {
+	why = "the delayed send to be dropped was refused";
+	goto done;
+    }
+    if (dw->tx_due != dated.host) {
+	why = REASON("the host deadline is %lld us after the dating read,"
+		     " not at it: a lead over half the period was taken"
+		     " as a wait", (long long)(dw->tx_due - dated.host));
+	goto done;
+    }
+
+    rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			DW1000_TX_IMMEDIATE);
+    if ((rc != DW1000_TX_ERR_BUSY) || evt.tx_dropped) {
+	why = REASON("the first sighting answered %d (dropped: %d), not"
+		     " DW1000_TX_ERR_BUSY: it should only suspect the send",
+		     rc, (int)evt.tx_dropped);
+	goto done;
+    }
+    usleep(3000);
+    rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			DW1000_TX_IMMEDIATE);
+    if (rc != 0 || !evt.tx_dropped) {
+	why = REASON("the second sighting, 3 ms on, answered %d (dropped:"
+		     " %d): it should have found the send dropped and gone"
+		     " out", rc, (int)evt.tx_dropped);
+	goto done;
+    }
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
+	why = "no completion for the send after the dropped one";
+
+done:
+    dw1000_txrx_off(dw);
+    dw1000_process_events(dw);
+    return why;
+}
+#endif
 
 /* The temperature read reports whether it read: with a delayed send
  * pending it answers false, leaves both outputs as they were and writes
@@ -3788,19 +3930,26 @@ step_tx_late_no_retry(dw1000_t *dw, struct stub *s)
 #if DW1000_WITH_PROFILING
     /* Its one sample ends at the read made right after the TRXOFF that
      * cancels it: not after the TX clock release, nor at a read of the
-     * sampler's own. */
+     * sampler's own. It starts at the dating read, which the embedded
+     * timestamp gives back to within DX_TIME's rounding: DX_TIME is
+     * that read plus the lead, rounded up to 512 ticks. */
     {
 	const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
-	const uint64_t want =
-	    (dw->tx_latency_end - dw->tx_latency_dated) & mask;
+	uint64_t dx = 0;
 	dw1000_tx_latency_t l;
 
+	for (unsigned i = 0; i < 5; i++)
+	    dx |= (uint64_t)frame[4 + i] << (8 * i);
+	dx = (dx - dw->config->tx_antenna_delay) & mask;
+	const uint64_t low = (dw->tx_latency_end - dx + short_lead) & mask;
+
 	dw1000_tx_get_latency(dw, &l);
-	if ((l.samples != 1) || (l.min != want) || (l.max != want))
+	if ((l.samples != 1) || (l.min != l.max) ||
+	    (l.min < low) || (l.min > low + 511))
 	    return REASON("a refused attempt sampled n %" PRIu32 " min %"
 			  PRIu32 " max %" PRIu32 ", want 1 sample of %"
-			  PRIu64 " ticks, ending after the TRXOFF", l.samples,
-			  l.min, l.max, want);
+			  PRIu64 " to %" PRIu64 " ticks, ending after the"
+			  " TRXOFF", l.samples, l.min, l.max, low, low + 511);
     }
 #endif
 
@@ -4725,6 +4874,10 @@ main(void)
 	 step_dropped_embed_found_out_late(&dw, &stub));
     step("a dropped delayed send, armed past its time",
 	 step_dropped_delayed_armed_late(&dw, &stub));
+#if DW1000_HOST_CLOCK
+    step("a send dated past its DX_TIME is due at once",
+	 step_arm_due_at_once(&dw, &stub));
+#endif
     step("a temperature read reports that it read",
 	 step_temp_read_reports(&dw, &stub));
     step("a send needs no idle",  step_send_needs_no_idle(&dw, &stub));

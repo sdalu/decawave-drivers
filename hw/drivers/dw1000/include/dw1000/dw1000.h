@@ -779,10 +779,17 @@ struct dw1000 {
                             //  included, for its airtime
     uint64_t tx_airtime;    // Airtime of the send in progress, ticks
     uint8_t  tx_delayed;    // The send in progress waits for DX_TIME
+#if DW1000_HOST_CLOCK
+    dw1000_time_t tx_due;   // Host time at which a delayed send comes
+                            //  due: its dating read's host time plus
+                            //  the lead from that read to DX_TIME
+#else
     uint64_t tx_armed;      // System time read once a delayed send was
                             //  armed, or the read that computed its
                             //  DX_TIME just before: it waits while the
-                            //  clock runs from here to DX_TIME
+                            //  clock runs from here to tx_due
+    uint64_t tx_due;        // DX_TIME of a delayed send, as armed
+#endif
     dw1000_tx_late_counters_t tx_late; // Delayed embedded-timestamp
                             //  sends and their too-late refusals;
                             //  guarded by whatever guards the send
@@ -792,8 +799,6 @@ struct dw1000 {
                             //  tx_late nor samples their latency
 #if DW1000_WITH_PROFILING
     dw1000_tx_latency_t tx_latency; // Their host latency, the same way
-    uint64_t tx_latency_dated; // The read that dated the send in
-                            //  progress, before DX_TIME's rounding
     uint64_t tx_latency_end; // The read that ended an attempt the chip
                             //  found too late, just after its TRXOFF
 #endif
@@ -812,10 +817,12 @@ struct dw1000 {
                             //  LDEDONE clear): the bench counts them
                             //  against the soak's deliveries
 #endif
-    uint64_t tx_suspect;    // System time at which a send in progress was
-                            //  first seen absent from the chip (no TX
-                            //  flag, transceiver not in TX); 0 otherwise.
-                            //  Past the airtime it is a dropped send.
+    uint64_t tx_suspect;    // Time at which a send in progress was first
+                            //  seen absent from the chip (no TX flag,
+                            //  transceiver not in TX), host time with a
+                            //  host clock, system time without; 0
+                            //  otherwise. Past the airtime it is a
+                            //  dropped send.
     uint32_t tx_consumed;   // Completions a send took over unreported:
                             //  a TXFRS standing when the next send
                             //  started, released with no tx_done. Wraps
@@ -1599,7 +1606,9 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear);
  *          absent again past its airtime and a margin, it is dropped:
  *          tx_pending is cleared, the tx_dropped callback runs, and
  *          true is returned. No SPI on a send that is where it should be
- *          beyond the status word the caller already has.
+ *          beyond the status word the caller already has. The times are
+ *          the host clock's with DW1000_HOST_CLOCK, read with no SPI;
+ *          the chip's system time without, read once per look.
  *
  * @param[in]  dw       driver context
  * @param[in]  status   SYS_STATUS, as just read
@@ -1623,20 +1632,35 @@ void _dw1000_tx_release(dw1000_t *dw);
 
 /**
  * @internal
+ * @brief The read a delayed send's DX_TIME was computed from
+ */
+typedef struct dw1000_tx_dated {
+    uint64_t      time;     // System time, as read
+    uint64_t      dx;       // DX_TIME, as set from it
+#if DW1000_HOST_CLOCK
+    dw1000_time_t host;     // dw1000_now(), read just after it
+#endif
+} dw1000_tx_dated_t;
+
+/**
+ * @internal
  * @brief dw1000_tx_start(), with the start of a delayed send's wait
  *
  * @details For a caller that computed DX_TIME from a system time it read
  *          just before: that read dates the wait for the dropped-send
- *          check, in place of one more read after the command.
+ *          check, in place of one more read after the command, and
+ *          DX_TIME is taken from it rather than read back.
  *
  * @param[in]  dw       driver context
  * @param[in]  tx_mode  as for @p dw1000_tx_start()
- * @param[in]  armed    the system time read before DX_TIME was set,
- *                      or NULL to read it once the send is accepted
+ * @param[in]  armed    the read made before DX_TIME was set, or NULL
+ *                      to read the system time and DX_TIME once the
+ *                      send is accepted
  *
  * @return as @p dw1000_tx_start()
  */
-int _dw1000_tx_start(dw1000_t *dw, int tx_mode, const uint64_t *armed);
+int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
+		     const dw1000_tx_dated_t *armed);
 
 
 /**
