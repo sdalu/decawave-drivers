@@ -214,8 +214,13 @@ write_one(const char *path, uint32_t snaplen, const struct capture_frame *fr,
 
     if ((rc = pcapng_open(path, snaplen)) != 0)
 	return REASON("pcapng_open: %d", rc);
-    if ((rc = pcapng_write(fr, note)) != 0)
+    if ((rc = pcapng_write(fr, note)) != 0) {
+	/* Closed and removed here, so the next case does not meet an open
+	 * writer and fail for that instead. */
+	(void)pcapng_close();
+	unlink(path);
 	return REASON("pcapng_write: %d", rc);
+    }
     if ((rc = pcapng_close()) != 0)
 	return REASON("pcapng_close: %d", rc);
     return NULL;
