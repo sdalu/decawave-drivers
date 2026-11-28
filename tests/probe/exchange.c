@@ -1092,7 +1092,9 @@ step_tx_behind(struct stub *s)
  * late. With a lead a microsecond past the airtime, every first attempt
  * is late, far less than any host takes to reach TXSTRT; the retry, half
  * as long again, may get the frame out, and what it does not is the
- * role's late count.
+ * role's late count. The frames are 20 ms apart, so that a stall of a
+ * loaded host, a few milliseconds, cannot make one busy: 5 ms apart, a
+ * 2 ms lead would leave under 3 ms.
  */
 static const char *
 step_tx_delayed(struct stub *s)
@@ -1106,7 +1108,7 @@ step_tx_delayed(struct stub *s)
 
     (void)s;
     nlines = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &roomy,
+    r = dw1000_probe_tx_delayed_run(&dw, 5, 20000, &roomy,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     if (r.attempted != 5 || r.started != 5 || r.late != 0 ||
@@ -1127,7 +1129,7 @@ step_tx_delayed(struct stub *s)
 		      nlines);
 
     nlines = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &tight_p,
+    r = dw1000_probe_tx_delayed_run(&dw, 5, 20000, &tight_p,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     dw1000_tx_get_late_counters(&dw, &c);
