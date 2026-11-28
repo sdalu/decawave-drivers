@@ -19,6 +19,8 @@ This file repeats neither.
 | ------------------- | -------------------------------------------- |
 | `dw1000.c`          | registers, tables, bring-up, receive, events |
 | `dw1000_send.c`     | the transmit entry points and their checks   |
+| `dw1000_format.c`   | the lead and latency lines, kept out of the  |
+|                     | send code so that sending needs no `stdio.h` |
 | `dw1000_lead.c`     | a delayed send's lead, measured on the host  |
 | `dw1000_validate.c` | human radio values to encoded fields         |
 | `dw1000_state.c`    | reading the radio back off the chip          |

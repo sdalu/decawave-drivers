@@ -84,13 +84,17 @@ case $gitver in
     *) echo "  git part does not start with '+': '$gitver'"; bad=1 ;;
 esac
 
+# Each path of an answer on its own: send is a list, and the whole
+# answer taken as one name names nothing as soon as it holds two.
 for q in incdir core send validate lead; do
     v=`$m $q`
     if [ -z "$v" ]; then
 	echo "  manifest: $q is empty"; bad=1
-    elif [ ! -e "$top/$v" ]; then
-	echo "  manifest: $q names nothing: $v"; bad=1
+	continue
     fi
+    for f in $v; do
+	[ -e "$top/$f" ] || { echo "  manifest: $q names nothing: $f"; bad=1; }
+    done
 done
 
 ports=`$m ports`

@@ -274,7 +274,7 @@ The variables worth knowing:
 | ------------------------- | ----------------------------------------- |
 | `DW1000_SOURCES`          | core, send and radio-value validation     |
 | `DW1000_SOURCES_CORE`     | `dw1000.c` alone; receive-only builds     |
-| `DW1000_SOURCES_SEND`     | `dw1000_send.c`; nothing in core calls it |
+| `DW1000_SOURCES_SEND`     | `dw1000_send.c`, `dw1000_format.c`        |
 | `DW1000_SOURCES_VALIDATE` | human radio values to radio fields        |
 | `DW1000_SOURCES_STATE`    | read the radio back; opt-in, see below    |
 | `DW1000_SOURCES_LEAD`     | measure a send's lead; opt-in, see below  |

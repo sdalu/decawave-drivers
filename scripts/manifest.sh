@@ -84,6 +84,19 @@ probeportvar() {
     cmvar "DW1000_PROBE_${up}_SOURCES"
 }
 
+# The values of set(NAME ...) with directory $2 put before each one: a
+# source list may hold several paths, and only the first would get the
+# directory from a plain "$2/`cmvar NAME`". The directory goes through
+# the environment, not awk -v, which would read its backslashes as
+# escapes.
+cmvarin() {
+    cmvar "$1" | dir=$2 awk '{
+	for (i = 1; i <= NF; i++)
+	    printf "%s%s/%s", (i > 1 ? " " : ""), ENVIRON["dir"], $i
+	print ""
+    }'
+}
+
 what=$1
 [ $# -gt 0 ] && shift
 
@@ -153,18 +166,18 @@ vars)
     [ -n "$port" ] || { echo "manifest: vars needs a port" >&2; exit 1; }
     [ -n "$d"    ] || { echo "manifest: vars needs a directory" >&2; exit 1; }
 
-    core=$d/`cmvar DW1000_SOURCES_CORE`
-    send=$d/`cmvar DW1000_SOURCES_SEND`
+    core=`cmvarin DW1000_SOURCES_CORE "$d"`
+    send=`cmvarin DW1000_SOURCES_SEND "$d"`
     # Optional, so it is NOT folded into DW1000_SOURCES: a consumer
     # opts in by naming DW1000_SOURCES_STATE, and one that does not
     # simply ignores it. Emitted here rather than left to `make state`
     # so that a single `eval $(make sources)` gets it: a consumer that
     # has to ask twice fails differently against a driver too old to
     # answer, which is exactly what happened to rpi-redskin's build.sh.
-    state=$d/`cmvar DW1000_SOURCES_STATE`
-    validate=$d/`cmvar DW1000_SOURCES_VALIDATE`
+    state=`cmvarin DW1000_SOURCES_STATE "$d"`
+    validate=`cmvarin DW1000_SOURCES_VALIDATE "$d"`
     # Optional as state is, and emitted for the same reason.
-    lead=$d/`cmvar DW1000_SOURCES_LEAD`
+    lead=`cmvarin DW1000_SOURCES_LEAD "$d"`
     inc=$d/`cmvar DW1000_INCLUDE_DIR`
     oinc=$d/`portvar "$port" INCLUDE_DIR`
     osrc=$d/`portvar "$port" SOURCES`

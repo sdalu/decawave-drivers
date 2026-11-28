@@ -17,7 +17,8 @@
 #   DW1000_INCLUDE_DIR       the driver API, add to your include path
 #   DW1000_SOURCES           the whole core
 #   DW1000_SOURCES_CORE      registers, configuration, receive, events
-#   DW1000_SOURCES_SEND      dw1000_tx_send() and the vectored variants
+#   DW1000_SOURCES_SEND      dw1000_tx_send() and the vectored variants,
+#                            and the lead and latency lines
 #   DW1000_SOURCES_LEAD      the delayed-send lead measured on the host;
 #                            a client of _SEND, NOT part of
 #                            DW1000_SOURCES: named by who wants it
@@ -112,11 +113,12 @@ unset(_dw1000_v_PATCH)
 set(DW1000_SOURCES_CORE
     ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000.c)
 set(DW1000_SOURCES_SEND
-    ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000_send.c)
+    ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000_send.c
+    ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000_format.c)
 
 # Deliberately NOT part of DW1000_SOURCES: reading the radio
-# configuration back off the chip is diagnostic, not operational, and it
-# is the only file here that formats strings. A consumer that wants it
+# configuration back off the chip is diagnostic, not operational, and,
+# with the send code's lines, it formats strings. A consumer that wants it
 # names DW1000_SOURCES_STATE itself. See dw1000/dw1000_state.h.
 set(DW1000_SOURCES_STATE
     ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000_state.c)
