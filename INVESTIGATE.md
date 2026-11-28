@@ -298,26 +298,6 @@ forms, to see whether the time goes on the wire or between the end of
 the clock and the driver's return. If it is off the wire, read
 `spi_nrfx_spim.c` for what waits. Cost: an hour with one board.
 
-## 10. timing_dblbuff fails three steps about one run in ten
-
-**Seen.** 2026-11-27, this host under a load average of about 4: the
-double-buffered build of `tests/emulation/timing.c` failed "owed reset
-before auto-rx" ("the uncrc'd frame did not complete"), "wait4resp
-survives a stale frame" ("RXFCG not in the status (0xc00000f3)") and
-"keep-on after a timeout" ("no interrupt for the frame wait timeout")
-in a gate, and the same three again in 2 of 20 bare runs, on the tree
-before that day's test refactoring as much as after it. The plain
-build of the same file passed every time.
-
-**Not ruled out.** Nothing has been. All three steps wait for something
-the model reports through the medium's thread: a gate that fails one run
-in ten is a wait sized for an idle host, or a race between the stub's
-reader and the driver.
-
-**Next.** Run it 50 times at idle and 50 under load (`make check`
-beside it) to see whether load is the variable, then read the three
-steps' waits against `IRQ_TIMEOUT_MS`. Cost: an hour, no hardware.
-
 ## Housekeeping, not investigation
 
 - The shelf in `docs/` is behind Qorvo's current revisions for seven

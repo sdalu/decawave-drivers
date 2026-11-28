@@ -956,14 +956,17 @@ step_rx_start_beside_completion(dw1000_t *dw, struct stub *s)
 	    break;
 	usleep(10000);
     }
+    /* Delivery off before the last pass, the receiver off after it: a
+     * frame arriving later would be left latched for the next step. */
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
     dw1000_process_events(dw);
     if (!evt.rx_ok)
 	return "the receiver started from rx_ok beside the completion"
 	       " received nothing";
 
-    pthread_mutex_lock(&s->lock);
-    s->deliver = false;
-    pthread_mutex_unlock(&s->lock);
+    dw1000_txrx_off(dw);
     return NULL;
 }
 
@@ -3495,9 +3498,14 @@ step_rx_frame_beats_timeout(dw1000_t *dw, struct stub *s)
     s->deliver = false;
     pthread_mutex_unlock(&s->lock);
     /* The good-frame branch re-enabled the receiver, so another frame
-     * landed behind the one reported and is queued unprocessed;
-     * dw1000_rx_start() keeps such a frame now rather than discarding
-     * it, so the step drops it here instead of leaving it to the next. */
+     * came behind the one reported; dw1000_rx_start() keeps such a frame
+     * rather than discarding it, so the step drops it here instead of
+     * leaving it to the next. It may still be in the medium's queue: a
+     * start, now that nothing is delivered, is a round trip, and the
+     * medium's datagrams are handled in order, so once it returns the
+     * frame has landed, and the TRXOFF drops it. Without the round trip a
+     * late one lands in the next step's receiver. */
+    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
     dw1000_txrx_off(dw);
     return NULL;
 }
@@ -3831,12 +3839,17 @@ step_unanswered_call(dw1000_t *dw, struct stub *s)
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "the receiver could not be restarted after a timed-out call";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.rx_ok)
-	return "no frame after the server started answering again";
+    const bool got = wait_irq(dw, IRQ_TIMEOUT_MS) && evt.rx_ok;
 
+    /* Delivery and the receiver off whether or not the frame came: left
+     * on, frames keep arriving into the next steps, and a double
+     * buffered receiver overruns. */
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
     pthread_mutex_unlock(&s->lock);
+    dw1000_txrx_off(dw);
+    if (!got)
+	return "no frame after the server started answering again";
     return NULL;
 }
 
