@@ -25,6 +25,7 @@
 #include "wire.h"
 #include "pcapng.h"
 #include "dissect.h"
+#include "drain.h"
 
 #ifndef __arraycount
 #define	__arraycount(__x)	(sizeof(__x) / sizeof(__x[0]))
@@ -38,23 +39,6 @@
  * program would sit in poll(2) with frames arriving and never look.
  */
 #define POLL_TIMEOUT_MS		1000
-
-/* How many events one wake-up may drain before going back to poll(2).
- *
- * dw1000_process_events() takes one snapshot of the status register and
- * handles at most one frame from it, and it returns whether it did: with
- * two frames in the two buffers, one call leaves one of them sitting
- * there. So it is called until it says there was nothing, which is what
- * its return value is for and what the loop used to discard.
- *
- * Bounded rather than a bare `while`, because the condition being waited
- * on is a bit in a register on the other end of an SPI bus: a status bit
- * that nothing here knows how to clear would turn an unbounded loop into
- * a program that never returns to poll(2) again. Sixteen is the ring's
- * depth, so a wake-up can never drain more than the ring can hold
- * anyway, and the poll timeout above is what picks up the remainder.
- */
-#define DRAIN_MAX		16
 
 /* How much room a dissector gets for its one line. It shares the pcapng
  * packet comment with the radio metadata, which takes most of
@@ -400,15 +384,8 @@ int loop(void) {
 	    return -1;
 	}
 
-	if ((n > 0) && pollfd[0].revents) {
-	    uwb_wait_events();
-
-	    /* Until there is nothing left, not once. See DRAIN_MAX. */
-	    for (int i = 0; i < DRAIN_MAX; i++) {
-		if (!uwb_process_events())
-		    break;
-	    }
-	}
+	/* On a timeout too, not only on an edge. See drain.h. */
+	drain_events((n > 0) && pollfd[0].revents);
 
 	/* Drain what the callbacks captured. This is where the frame
 	 * leaves the program, deliberately outside the callback that

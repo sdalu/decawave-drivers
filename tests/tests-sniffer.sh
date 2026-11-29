@@ -19,6 +19,9 @@
 #   dissect   the dissector registry and the shared-object loader: what
 #             registration refuses, which hook wins, and what the loader
 #             makes of a bare name, a missing file and a non-dissector
+#   drain     drain.h, loop()'s one wake-up of the chip's events, run
+#             against a stub uwb_wait_events() and uwb_process_events():
+#             that a poll(2) timeout drains what an edge left pending
 #
 # and then two checks on sniffer/wireshark/uwbs.lua, which is not C and
 # not compiled: tests/check-wireshark.sh compares its offsets against
@@ -95,12 +98,13 @@ else
 fi
 
 status=0
-for t in capture pcapng dissect; do
+for t in capture pcapng dissect drain; do
     args=
     case $t in
     capture) src="$app/capture.c $app/wire.c" ;;
     pcapng)  src="$app/pcapng.c"              ;;
     dissect) src="$app/dissect.c"; args=$fixtures ;;
+    drain)   src=                             ;;
     esac
 
     echo "sniffer: building the $t test, $cc"
