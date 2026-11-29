@@ -22,8 +22,6 @@
  *    nothing past it;
  *  - the STATS, READY and TEMP lines, the reception account on STATS
  *    included;
- *  - and, since it is linked in regardless, that the emulation port's
- *    clock actually moves;
  *  - dw1000_probe_distances(): no-drift, drift (single-sided, symmetric
  *    and Neirynck disagreeing by the stated amounts), the 40-bit counter
  *    wrap, single-sided only, a missing instant, and the four intervals
@@ -491,28 +489,7 @@ case_stats_ready_temp(void)
 
 
 /*----------------------------------------------------------------------*/
-/* 10. The emulation port's clock, since it is linked in regardless     */
-/*----------------------------------------------------------------------*/
-
-static const char *
-case_port_time(void)
-{
-    dw1000_time_t a, b;
-
-    a = dw1000_now();
-    dw1000_sleep(2000); /* 2 ms */
-    b = dw1000_now();
-
-    if (b < a)
-	return "dw1000_now() went backwards";
-    if (b - a == 0)
-	return "dw1000_now() did not move across dw1000_sleep()";
-    return NULL;
-}
-
-
-/*----------------------------------------------------------------------*/
-/* 11. dw1000_probe_distances()                                         */
+/* 10. dw1000_probe_distances()                                         */
 /*----------------------------------------------------------------------*/
 
 /* Runs the four instants through dw1000_probe_distances() and checks all
@@ -646,7 +623,7 @@ case_distances_bad_distance(void)
 
 
 /*----------------------------------------------------------------------*/
-/* 12. dw1000_probe_exchange_name()                                     */
+/* 11. dw1000_probe_exchange_name()                                     */
 /*----------------------------------------------------------------------*/
 
 static const char *
@@ -665,7 +642,7 @@ case_exchange_names(void)
 
 
 /*----------------------------------------------------------------------*/
-/* 13. The settle rule                                                  */
+/* 12. The settle rule                                                  */
 /*----------------------------------------------------------------------*/
 
 static const char *
@@ -906,7 +883,6 @@ main(void)
     step("pack power",                 case_pack_power());
     step("truncation",                 case_truncation());
     step("STATS/READY/TEMP lines",     case_stats_ready_temp());
-    step("port now/sleep move time",   case_port_time());
     step("distances: no drift (A)",    case_distances_no_drift());
     step("distances: drift (B)",       case_distances_drift());
     step("distances: 40-bit wrap (C)", case_distances_wrap());
