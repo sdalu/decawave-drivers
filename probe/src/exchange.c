@@ -51,9 +51,11 @@
  * recorded at the responder would still have had the single-sided one.
  *
  * ONE THREAD OWNS THE CHIP: the one running the role. A wait in any role
- * is a wait on the interrupt latch (dw1000_wait()), and when it returns,
- * woken or timed out, the role runs the event pass itself
- * (_dw1000_probe_events_wait() below). So the application's callbacks,
+ * is a wait on the interrupt latch (dw1000_wait()), and when it returns
+ * the role runs the event pass itself (_dw1000_probe_events_wait()
+ * below): woken or timed out, except where a send is due right after the
+ * wait, which skips the pass on a timeout while one has run recently
+ * (solo.c, sampler_wait_until()). So the application's callbacks,
  * and the capture hooks they call, run on the role's thread, inside
  * dw1000_process_events(), and the capture's counters are plain
  * variables: their writer and every reader are the same thread. There is
@@ -314,14 +316,22 @@ _dw1000_probe_events_pass(dw1000_t *dw)
 }
 
 /* The pass runs on a timeout too: it costs a few SPI transactions, and
- * it covers an interrupt whose edge was missed. */
+ * it covers an interrupt whose edge was missed. A wait with a send due
+ * at its end cannot afford those transactions on every timeout, and
+ * bounds the coverage by time instead (solo.c, sampler_wait_until()). */
 bool
-_dw1000_probe_events_wait(dw1000_t *dw, dw1000_time_t deadline)
+_dw1000_probe_latch_wait(dw1000_time_t deadline)
 {
     const dw1000_time_t now  = dw1000_now();
     const uint64_t      left = deadline > now ? deadline - now : 0;
-    const bool          woke =
-        dw1000_wait(left < UINT32_MAX ? (uint32_t)left : UINT32_MAX);
+
+    return dw1000_wait(left < UINT32_MAX ? (uint32_t)left : UINT32_MAX);
+}
+
+bool
+_dw1000_probe_events_wait(dw1000_t *dw, dw1000_time_t deadline)
+{
+    const bool woke = _dw1000_probe_latch_wait(deadline);
 
     _dw1000_probe_events_pass(dw);
     return woke;

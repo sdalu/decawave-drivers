@@ -19,9 +19,9 @@
  * Counting is the capture's (exchange.c, read through capture.h): a
  * role snapshots the monotonic counts when it starts and takes the
  * difference when it ends, so nothing is reset and no role can disturb
- * another's account. Every wait is the capture's event wait, so the
- * role's thread is the one that runs the chip's events and their
- * callbacks.
+ * another's account. Every wait is on the capture's latch and runs the
+ * capture's event pass, so the role's thread is the one that runs the
+ * chip's events and their callbacks.
  */
 
 #include <stdatomic.h>
@@ -94,6 +94,8 @@ struct sampler {
     dw1000_time_t               send_over;  /* when the last send accepted
                                                is over, its retry and
                                                airtime included        */
+    dw1000_time_t               passed;     /* when this sampler's waits
+                                               last ran the pass       */
 };
 
 size_t
@@ -179,6 +181,7 @@ sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
     s->lines       = 0;
     s->deferred    = false;
     s->send_over   = 0;
+    s->passed      = 0;
 
     const bool read = read_die(dw, &temp, &vbat);
     s->start = dw1000_now();
@@ -228,9 +231,18 @@ sampler_end(struct sampler *s)
  * that a sample falling due exactly at the end of a run is left to the
  * closing one rather than taken twice. A sample put off by a pending
  * send waits for that send to be over, its completion's interrupt ending
- * the wait sooner. */
+ * the wait sooner.
+ *
+ * With @p before_send, the wait that ends at @p deadline itself runs the
+ * pass only when the latch woke it, so that the send due there is not
+ * held up by a pass with nothing to take. A timeout still runs it once
+ * SOLO_TICK_US has gone by since this sampler's last pass: a pass on a
+ * timeout is what covers an interrupt whose edge was missed, and the
+ * tick bounds how long one can go unnoticed even when every wait is
+ * shorter than the tick. */
 static void
-sampler_wait_until(struct sampler *s, dw1000_time_t deadline)
+sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
+                   bool before_send)
 {
     for (;;) {
         dw1000_time_t now = dw1000_now();
@@ -250,7 +262,19 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline)
         dw1000_time_t until = now + SOLO_TICK_US;
         if (s->deferred)
             until = s->send_over > now ? s->send_over : now + SOLO_DEFER_US;
-        _dw1000_probe_events_wait(s->dw, until < deadline ? until : deadline);
+        if (!before_send || until < deadline) {
+            _dw1000_probe_events_wait(s->dw,
+                                      until < deadline ? until : deadline);
+            s->passed = dw1000_now();
+            continue;
+        }
+
+        const bool woke = _dw1000_probe_latch_wait(deadline);
+        now = dw1000_now();
+        if (woke || now - s->passed >= SOLO_TICK_US) {
+            _dw1000_probe_events_pass(s->dw);
+            s->passed = dw1000_now();
+        }
     }
 }
 
@@ -577,7 +601,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
         /* Waited through the sampler, so a gap longer than the sampling
          * interval does not suspend the sampling. */
         const dw1000_time_t slot = t0 + (dw1000_time_t)i * gap_us + offset;
-        sampler_wait_until(&s, slot);
+        sampler_wait_until(&s, slot, true);
 
         result.attempted++;
 
@@ -819,7 +843,7 @@ dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
 
     if (seconds > 0) {
         sampler_wait_until(&s, s.start +
-                           (dw1000_time_t)seconds * 1000000u);
+                           (dw1000_time_t)seconds * 1000000u, false);
         sampler_end(&s);
     }
 

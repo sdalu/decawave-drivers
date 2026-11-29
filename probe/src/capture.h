@@ -38,6 +38,10 @@ void _dw1000_probe_events_start(dw1000_t *dw);
  * thread. */
 void _dw1000_probe_events_pass(dw1000_t *dw);
 
+/* Wait on the interrupt latch until @p deadline, running no pass.
+ * True when woken. */
+bool _dw1000_probe_latch_wait(dw1000_time_t deadline);
+
 /* Wait on the interrupt latch until @p deadline, then run the pass,
  * woken or not. True when woken. */
 bool _dw1000_probe_events_wait(dw1000_t *dw, dw1000_time_t deadline);
