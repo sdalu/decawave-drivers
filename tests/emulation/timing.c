@@ -130,6 +130,12 @@ struct stub {
      */
     bool     swallow;
 
+    /* When set, an RX_CONFIG is answered, but only this long after it
+     * arrived: the behaviour of a server that stalls once and recovers,
+     * whose reply reaches a caller that has already given up.
+     */
+    unsigned reply_late_ms;
+
     /* When set, the completion of a send is held back this long
      * before it is sent, so that a step can act on the chip while
      * the frame is still on the air.
@@ -229,6 +235,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
     case DW1000_RSVC_RX_CONFIG: {
 	bool     deliver;
 	unsigned delay_ms;
+	unsigned late_ms;
 	size_t   framelen = 0;
 
 	pthread_mutex_lock(&s->lock);
@@ -242,7 +249,11 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	 * start gets a frame must not depend on which thread runs first. */
 	deliver  = s->deliver && s->have_frame;
 	delay_ms = deliver ? s->rx_frame_delay_ms : 0;
+	late_ms  = s->reply_late_ms;
 	pthread_mutex_unlock(&s->lock);
+
+	if (late_ms)
+	    usleep(late_ms * 1000);
 
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
@@ -5244,6 +5255,42 @@ step_unanswered_call(dw1000_t *dw, struct stub *s)
 }
 
 
+/* A reply that arrives after its call gave up is dropped, not fatal.
+ *
+ * A server that stalls once and recovers answers a request its caller
+ * has already abandoned. The reply matches no waiter: the node must
+ * discard it, and carry on, since an assertion there takes the whole
+ * node down for a delay the model itself expects.
+ */
+static const char *
+step_late_reply(dw1000_t *dw, struct stub *s)
+{
+    const unsigned bound_ms = 150, late_ms = 400;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver       = false;
+    s->reply_late_ms = late_ms;
+    pthread_mutex_unlock(&s->lock);
+
+    rsvc_set_reply_timeout(g_rsvc, bound_ms);
+    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    rsvc_set_reply_timeout(g_rsvc, 5000);
+
+    /* Long enough for the late reply to reach the node and be read. */
+    usleep((late_ms + 300) * 1000);
+
+    pthread_mutex_lock(&s->lock);
+    s->reply_late_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    /* Still alive, and the connection still serves calls. */
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "the receiver could not be restarted after a late reply";
+    dw1000_txrx_off(dw);
+    return NULL;
+}
+
+
 /* Defined with the rest of the harness below; this step needs to build a
  * medium of its own, which is the only reason they are used up here.
  */
@@ -6109,6 +6156,7 @@ main(void)
     step("a late frame is dropped by the round trip",
 	 step_late_frame_round_trip(&dw, &stub));
     step("unanswered call",      step_unanswered_call(&dw, &stub));
+    step("late reply is dropped", step_late_reply(&dw, &stub));
     step("rx delayed",           step_rx_delayed(&dw, &stub));
     step("rx delayed, late",     step_rx_delayed_late(&dw, &stub));
     step("wait4resp auto-rx",    step_wait4resp(&dw, &stub));

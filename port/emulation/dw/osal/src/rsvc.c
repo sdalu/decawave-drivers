@@ -352,7 +352,12 @@ rsvc_loop(void *args)
 	    rsvc_interrupt_descriptor_t *idesc =
 		rsvc_interrupt_lookup(rsvc, hdr.type);
 	    RSVC_UNLOCK(rsvc);
-	    assert(idesc != NULL);
+	    // A type nobody registered: nobody is waiting for it, drop it
+	    if (idesc == NULL) {
+		RSVC_DEBUG("loop: interrupt 0x%04x has no handler, dropped",
+			   hdr.type);
+		continue;
+	    }
 	    idesc->handler(rsvc, hdr.type, &data, datasize, idesc->args);
 
 	// Reply to one of our request?
@@ -371,8 +376,13 @@ rsvc_loop(void *args)
 	    }
 	    RSVC_UNLOCK(rsvc);
 	    
+	    // No waiter: the call timed out before its reply came
+	    if (inprogress == NULL) {
+		RSVC_DEBUG("loop: reply %lu has no waiter, dropped", hdr.id);
+		continue;
+	    }
+
 	    // Sanity check
-	    assert(inprogress != NULL);
 	    assert((inprogress->datalen != NULL) || (inprogress->data == NULL));
 
 	    // Transfer information to the in-progress structure
