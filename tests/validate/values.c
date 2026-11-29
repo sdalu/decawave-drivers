@@ -28,6 +28,7 @@
  * value mapping, and this links against dw1000_validate.c alone.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -265,6 +266,22 @@ test_antenna_delay(void)
 	FAIL("307 m refused; it fits in 16 bits");
     if (dw1000_validate_antenna_delay(308.0, NULL, NULL))
 	FAIL("308 m accepted; it does not fit in 16 bits");
+
+    /* Not a number and the infinities: none is a distance, and none may
+     * reach the conversion to sixteen bits, which is undefined for them.
+     * NaN fails both range comparisons, so it has to be refused as such.
+     */
+    const double odd[] = { NAN, INFINITY, -INFINITY };
+    for (size_t i = 0 ; i < sizeof(odd) / sizeof(odd[0]) ; i++) {
+	v   = 0xBEEF;
+	msg = NULL;
+	if (dw1000_validate_antenna_delay(odd[i], &v, &msg))
+	    FAIL("antenna delay %f accepted (gave %u ticks)", odd[i], v);
+	else if (msg == NULL)
+	    FAIL("antenna delay %f refused with no message", odd[i]);
+	else if (v != 0xBEEF)
+	    FAIL("a refused antenna delay %f wrote %u ticks", odd[i], v);
+    }
 }
 
 /* Both out parameters are documented as optional, and a caller that wants

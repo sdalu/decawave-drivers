@@ -2571,7 +2571,8 @@ size_t dw1000_rx_read_accumulator(dw1000_t *dw, uint16_t index,
  *          of its readings goes in unconverted.
  *
  * @note    Each of the register's four settings is moved on its own, and
- *          one left at zero is left alone. The result is clamped to the
+ *          one whose output is off (coarse field 111) is left alone; 0x00
+ *          is the 15 dB setting and is moved. The result is clamped to the
  *          part's range rather than allowed to wrap.
  *
  * @note    On channels other than 2 and 5 the reference is returned

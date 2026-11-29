@@ -213,12 +213,18 @@ dw1000_validate_antenna_delay(double meters, uint16_t *val,
 
     /* The register field is sixteen bits (TX_ANTD, and the RX half of
      * LDE_RXANTD), so the ceiling is a property of the chip rather than a
-     * policy: UINT16_MAX ticks is about 307 m of flight. */
+     * policy: UINT16_MAX ticks is about 307 m of flight. The infinities
+     * fall to the two range tests; NaN fails both, and converting it to
+     * an integer is undefined, so it is refused by the third, which only
+     * NaN reaches (no <math.h>, whose isnan() needs libm on some libcs).
+     */
     if (ticks < 0) {
 	msg = "antenna delay cannot be negative";
     } else if (ticks > (double)UINT16_MAX) {
 	msg = "antenna delay is too big for the 16-bit register"
 	      " (the most it holds is about 307 m)";
+    } else if (! (ticks >= 0)) {
+	msg = "antenna delay is not a number";
     } else {
 	if (val) *val = (uint16_t)ticks;
     }

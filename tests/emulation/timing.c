@@ -2125,6 +2125,41 @@ step_pg_calibration_restores(dw1000_t *dw, struct stub *s)
 }
 #endif
 
+/* The transmit power octets at the two ends of the coarse field. A
+ * coarse field of 000 is the 15 dB setting and 0x00 a level like any
+ * other; a coarse field of 111 is the output turned off (UM §7.2.31.1),
+ * which a temperature correction must leave off rather than read as a
+ * gain and turn on.
+ */
+static const char *
+step_tx_power_octets(dw1000_t *dw, struct stub *s)
+{
+    (void)s;
+
+    if (dw1000_tx_power_to_05db(0x00000000) != 30)
+	return REASON("0x00 decodes to %u half-dB, want 30 (15 dB)",
+		      (unsigned)dw1000_tx_power_to_05db(0x00000000));
+
+#if DW1000_WITH_TEMP_COMPENSATION
+    /* Channel 5, 20 °C warmer: 13 x 2000 / 10000 rounds to +3 half-dB. */
+    static const struct { uint32_t in, want; } c[] = {
+	{ 0xE0E0E0E0, 0xE0E0E0E0 },  /* off stays off                */
+	{ 0x00000000, 0x03030303 },  /* 15 dB + 1.5 dB, coarse first  */
+	{ 0xE000E000, 0xE003E003 },  /* each octet on its own         */
+    };
+    for (size_t i = 0 ; i < sizeof(c) / sizeof(c[0]) ; i++) {
+	uint32_t got = dw1000_tx_power_temp_correction(dw, c[i].in, 2000);
+	if (got != c[i].want)
+	    return REASON("a +20 C correction of 0x%08" PRIx32 " gave 0x%08"
+			  PRIx32 ", want 0x%08" PRIx32,
+			  c[i].in, got, c[i].want);
+    }
+#else
+    (void)dw;
+#endif
+    return NULL;
+}
+
 /* A send the chip drops (Errata TX-1, or a start written into an active
  * receiver): the model does it on request, no transmit flag is ever
  * raised, and the chip stays exactly as it was. The driver has to find
@@ -5263,6 +5298,8 @@ main(void)
 #endif
     step("a temperature read reports that it read",
 	 step_temp_read_reports(&dw, &stub));
+    step("tx power octets at the ends of the coarse field",
+	 step_tx_power_octets(&dw, &stub));
 #if DW1000_WITH_TEMP_COMPENSATION
     step("a pulse generator calibration restores TC_PGDELAY and TC_PG_CTRL",
 	 step_pg_calibration_restores(&dw, &stub));

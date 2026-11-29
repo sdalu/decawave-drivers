@@ -3471,13 +3471,28 @@ size_t dw1000_rx_read_accumulator(dw1000_t *dw, uint16_t index,
 
 /**
  * @internal
+ * @brief Whether a transmit power octet turns the output off
+ *
+ * @details UM §7.2.31.1: a coarse field of 111 is the output off, not a
+ *          seventh gain step; (6 - coarse) would wrap on it.
+ */
+static inline
+bool _dw1000_tx_power_octet_is_off(uint8_t octet) {
+    return ((octet >> 5) & 0x07) == 0x07;
+}
+
+
+/**
+ * @internal
  * @brief One transmit power octet, as a level in half-dB steps
  *
  * @details UM §7.2.31.1 (figure 26): bits 7:5 carry the coarse gain as
  *          (6 - coarse) and bits 4:0 the fine gain. The same encoding
  *          _dw1000_radio_tuning() builds and dw1000_tx_power_to_05db()
  *          reads, spelt once more here because this works octet by
- *          octet where that takes the register's word.
+ *          octet where that takes the register's word. An octet that
+ *          turns the output off has no level and is not passed here
+ *          (_dw1000_tx_power_octet_is_off()).
  */
 static inline
 uint8_t _dw1000_tx_power_octet_to_05db(uint8_t octet) {
@@ -3539,16 +3554,17 @@ uint32_t dw1000_tx_power_temp_correction(dw1000_t *dw, uint32_t txpower,
 
     /* Step 3: the difference applied to the reference setting. UM §7.2.31
      * has the register as "four octets each of which specifies a separate
-     * transmit power setting", so each is moved on its own. An octet left
-     * at zero is one nothing set: dw1000_configure() writes only the two
-     * the manual mode reads, and giving the other two a power here would
-     * turn settings that are off into settings that are not.
+     * transmit power setting", so each is moved on its own. An octet
+     * whose coarse field is 111 is the output off and stays so: read as
+     * a gain it would come back on near the top of the range. An octet
+     * of 0x00 is not off but the 15 dB coarse setting, moved like any
+     * other.
      */
     uint32_t out = 0;
     for (int i = 0 ; i < 4 ; i++) {
 	uint8_t octet = (txpower >> (i * 8)) & 0xFF;
 
-	if (octet != 0) {
+	if (! _dw1000_tx_power_octet_is_off(octet)) {
 	    int32_t level =
 		(int32_t)_dw1000_tx_power_octet_to_05db(octet) + adj;
 
