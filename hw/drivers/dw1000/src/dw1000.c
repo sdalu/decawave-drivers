@@ -2273,10 +2273,6 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    // Clear AAT status
 	    clear  |=  DW1000_FLG_SYS_STATUS_AAT;
 	    status &= ~DW1000_FLG_SYS_STATUS_AAT;
-	    // No wait for response. Not for the RX_W4R this pass's own
-	    // completion booked: that WAIT4RESP receiver went up after
-	    // this frame, and the AAT cleared here is this frame's.
-	    _dw1000_state_rx_answered(dw, tx_completed);
 	}
     }
 
