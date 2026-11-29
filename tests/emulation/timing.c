@@ -2085,6 +2085,46 @@ step_temp_read_reports(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+#if DW1000_WITH_TEMP_COMPENSATION
+/* Both pulse generator calibrations leave the chip as they found it:
+ * TC_PGDELAY and TC_PG_CTRL, which every trial writes, read the same
+ * after each call as before it. A delay left at the last trial is a
+ * transmit bandwidth nobody configured, and a CALSTART left set starts
+ * a measurement on the next write to the register.
+ */
+static const char *
+step_pg_calibration_restores(dw1000_t *dw, struct stub *s)
+{
+    static const char *const name[] = { "dw1000_tx_get_pg_count()",
+					"dw1000_tx_calibrate_pg_delay()" };
+    (void)s;
+
+    dw1000_txrx_idle(dw);
+    for (int i = 0 ; i < 2 ; i++) {
+	const uint8_t delay = _dw1000_reg_read8(dw, DW1000_REG_TX_CAL,
+						DW1000_OFF_TC_PGDELAY);
+	const uint8_t ctrl  = _dw1000_reg_read8(dw, DW1000_REG_TX_CAL,
+						DW1000_OFF_TC_PG_CTRL);
+
+	if (i == 0)
+	    (void)dw1000_tx_get_pg_count(dw, 0x80);
+	else
+	    (void)dw1000_tx_calibrate_pg_delay(dw, 1000);
+
+	const uint8_t delay_after = _dw1000_reg_read8(dw, DW1000_REG_TX_CAL,
+						      DW1000_OFF_TC_PGDELAY);
+	const uint8_t ctrl_after  = _dw1000_reg_read8(dw, DW1000_REG_TX_CAL,
+						      DW1000_OFF_TC_PG_CTRL);
+	if ((delay_after != delay) || (ctrl_after != ctrl))
+	    return REASON("%s left TC_PGDELAY 0x%02x (was 0x%02x) and"
+			  " TC_PG_CTRL 0x%02x (was 0x%02x)", name[i],
+			  (unsigned)delay_after, (unsigned)delay,
+			  (unsigned)ctrl_after, (unsigned)ctrl);
+    }
+    return NULL;
+}
+#endif
+
 /* A send the chip drops (Errata TX-1, or a start written into an active
  * receiver): the model does it on request, no transmit flag is ever
  * raised, and the chip stays exactly as it was. The driver has to find
@@ -5223,6 +5263,10 @@ main(void)
 #endif
     step("a temperature read reports that it read",
 	 step_temp_read_reports(&dw, &stub));
+#if DW1000_WITH_TEMP_COMPENSATION
+    step("a pulse generator calibration restores TC_PGDELAY and TC_PG_CTRL",
+	 step_pg_calibration_restores(&dw, &stub));
+#endif
     step("a send needs no idle",  step_send_needs_no_idle(&dw, &stub));
     step("a standing completion is consumed", step_standing_completion_is_consumed(&dw, &stub));
     step("state follows a re-arm from rx_ok", step_state_follows_rearm(&dw, &stub));

@@ -25,7 +25,10 @@
 # build covers the "tx latency line" and "tx latency saturates" steps
 # and the latency agreement checks inside the too-late and lead steps;
 # every other step it runs again as the plain build ran it, so the
-# build stays for those and is not a spare. A fourth is built with
+# build stays for those and is not a spare. The same build turns on
+# DW1000_WITH_TEMP_COMPENSATION, which adds functions and changes no
+# other code, for the one step that checks the pulse generator
+# calibration puts its registers back. A fourth is built with
 # DW1000_HOST_CLOCK=0, so the driver runs as on a port without a
 # host clock: the dropped-send check then dates on the chip's clock.
 #
@@ -73,7 +76,8 @@ for t in $tests; do
     timing_dblbuff)    file=timing
 		       extra=-DTIMING_DBLBUFF=1 ;;
     timing_profiling)  file=timing
-		       extra=-DDW1000_WITH_PROFILING=1 ;;
+		       extra="-DDW1000_WITH_PROFILING=1
+			      -DDW1000_WITH_TEMP_COMPENSATION=1" ;;
     timing_chipclock)  file=timing
 		       extra=-DDW1000_HOST_CLOCK=0 ;;
     *)		       file=$t

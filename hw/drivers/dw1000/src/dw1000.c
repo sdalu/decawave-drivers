@@ -3587,15 +3587,26 @@ void dw1000_tx_set_power(dw1000_t *dw, uint32_t txpower) {
  *          back, so the transceiver is as they found it; both therefore
  *          require it to have been idle to begin with.
  */
+struct _pg_cal_saved {
+    uint8_t  pmsc0;
+    uint16_t pmsc1;
+    uint32_t rf_conf;
+    uint8_t  pgdelay;   // every trial writes it, and it sets the bandwidth
+    uint8_t  pg_ctrl;   // every trial leaves CALSTART and TMEAS in it
+};
+
 static
-void _dw1000_pg_cal_enter(dw1000_t *dw, uint8_t *pmsc0, uint16_t *pmsc1,
-			  uint32_t *rf_conf) {
-    *pmsc0   = _dw1000_reg_read8 (dw, DW1000_REG_PMSC,
-				  DW1000_OFF_PMSC_CTRL0);
-    *pmsc1   = _dw1000_reg_read16(dw, DW1000_REG_PMSC,
-				  DW1000_OFF_PMSC_CTRL1);
-    *rf_conf = _dw1000_reg_read32(dw, DW1000_REG_RF_CONF,
-				  DW1000_OFF_RF_CONF);
+void _dw1000_pg_cal_enter(dw1000_t *dw, struct _pg_cal_saved *saved) {
+    saved->pmsc0   = _dw1000_reg_read8 (dw, DW1000_REG_PMSC,
+					DW1000_OFF_PMSC_CTRL0);
+    saved->pmsc1   = _dw1000_reg_read16(dw, DW1000_REG_PMSC,
+					DW1000_OFF_PMSC_CTRL1);
+    saved->rf_conf = _dw1000_reg_read32(dw, DW1000_REG_RF_CONF,
+					DW1000_OFF_RF_CONF);
+    saved->pgdelay = _dw1000_reg_read8 (dw, DW1000_REG_TX_CAL,
+					DW1000_OFF_TC_PGDELAY);
+    saved->pg_ctrl = _dw1000_reg_read8 (dw, DW1000_REG_TX_CAL,
+					DW1000_OFF_TC_PG_CTRL);
 
     // APS023 Part 2 §4.2 gives these four writes exactly: 0x01 to
     // PMSC_CTRL0, 0x0000 to PMSC_CTRL1, 0x001FA700 to RF_CONF, 0x22 to
@@ -3626,11 +3637,20 @@ void _dw1000_pg_cal_enter(dw1000_t *dw, uint8_t *pmsc0, uint16_t *pmsc1,
  * @brief Give it back, exactly as it was
  */
 static
-void _dw1000_pg_cal_leave(dw1000_t *dw, uint8_t pmsc0, uint16_t pmsc1,
-			  uint32_t rf_conf) {
-    _dw1000_reg_write8 (dw, DW1000_REG_PMSC,    DW1000_OFF_PMSC_CTRL0, pmsc0);
-    _dw1000_reg_write16(dw, DW1000_REG_PMSC,    DW1000_OFF_PMSC_CTRL1, pmsc1);
-    _dw1000_reg_write32(dw, DW1000_REG_RF_CONF, DW1000_OFF_RF_CONF,    rf_conf);
+void _dw1000_pg_cal_leave(dw1000_t *dw, const struct _pg_cal_saved *saved) {
+    // The calibration registers first, while the clocks the trials ran
+    // on are still up; a TC_PGDELAY left at the last trial would
+    // transmit with a bandwidth nobody configured.
+    _dw1000_reg_write8 (dw, DW1000_REG_TX_CAL,  DW1000_OFF_TC_PG_CTRL,
+			saved->pg_ctrl);
+    _dw1000_reg_write8 (dw, DW1000_REG_TX_CAL,  DW1000_OFF_TC_PGDELAY,
+			saved->pgdelay);
+    _dw1000_reg_write8 (dw, DW1000_REG_PMSC,    DW1000_OFF_PMSC_CTRL0,
+			saved->pmsc0);
+    _dw1000_reg_write16(dw, DW1000_REG_PMSC,    DW1000_OFF_PMSC_CTRL1,
+			saved->pmsc1);
+    _dw1000_reg_write32(dw, DW1000_REG_RF_CONF, DW1000_OFF_RF_CONF,
+			saved->rf_conf);
 }
 
 
@@ -3660,11 +3680,9 @@ uint16_t _dw1000_pg_measure(dw1000_t *dw, uint8_t pg_delay) {
 
 
 uint16_t dw1000_tx_get_pg_count(dw1000_t *dw, uint8_t pg_delay) {
-    uint8_t  pmsc0;
-    uint16_t pmsc1;
-    uint32_t rf_conf;
+    struct _pg_cal_saved saved;
 
-    _dw1000_pg_cal_enter(dw, &pmsc0, &pmsc1, &rf_conf);
+    _dw1000_pg_cal_enter(dw, &saved);
 
     // Averaged over ten, as deca_device.c does, the count being noisy
     // enough that a single reading makes a poor reference.
@@ -3672,18 +3690,16 @@ uint16_t dw1000_tx_get_pg_count(dw1000_t *dw, uint8_t pg_delay) {
     for (int i = 0 ; i < 10 ; i++)
 	sum += _dw1000_pg_measure(dw, pg_delay);
 
-    _dw1000_pg_cal_leave(dw, pmsc0, pmsc1, rf_conf);
+    _dw1000_pg_cal_leave(dw, &saved);
 
     return (uint16_t)(sum / 10);
 }
 
 
 uint8_t dw1000_tx_calibrate_pg_delay(dw1000_t *dw, uint16_t target_count) {
-    uint8_t  pmsc0;
-    uint16_t pmsc1;
-    uint32_t rf_conf;
+    struct _pg_cal_saved saved;
 
-    _dw1000_pg_cal_enter(dw, &pmsc0, &pmsc1, &rf_conf);
+    _dw1000_pg_cal_enter(dw, &saved);
 
     // APS023 Part 2 §4.3: start PG_DELAY at 0x80 and walk down the bits,
     // keeping a bit set where the count read exceeds the reference and
@@ -3717,7 +3733,7 @@ uint8_t dw1000_tx_calibrate_pg_delay(dw1000_t *dw, uint16_t target_count) {
 	else                      current &= ~bit;
     }
 
-    _dw1000_pg_cal_leave(dw, pmsc0, pmsc1, rf_conf);
+    _dw1000_pg_cal_leave(dw, &saved);
 
     return best;
 }
