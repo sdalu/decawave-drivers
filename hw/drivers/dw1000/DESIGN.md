@@ -152,7 +152,7 @@ after the `dw1000_config_t` field: the flag
 (`DW1000_RX_NO_DBLBUFF_SYNC`), the internals
 (`_dw1000_rx_sync_dblbuff()`), the emulation model's own field and
 helpers, and the test (`tests/emulation/dblbuff.c`). So `DBLBUFF`
-appears in `dw1000_reg.h` exactly once, in
+appears in `include/dw1000/dw1000_reg.h` exactly once, in
 `DW1000_MSK_SYS_STATUS_ALL_DBLBUFF`, which is this driver's aggregate
 over two manual-named bits (`RXDFR | RXFCG`) and takes the house
 spelling because the manual names no such group.
@@ -203,12 +203,12 @@ of an earlier reception, which carries `RXFCG` without `LDEDONE` too
 and is stripped a few lines below.
 
 Such a frame is reported through `rx_error`, and no payload is offered
-for it. The reason is a survey of every consumer of this driver on
-2026-09-19 (`PROPAGATE.md`, "The frame a node's own send cut is now a
+for it. The reason is a survey of every consumer of this driver
+(`PROPAGATE.md`, "The frame a node's own send cut is now a
 receive error"): not one of them tests `LDEDONE` in its `rx_ok`, and in
-SPANK the status word never reaches `spank_io_get_from_driver()`
-(`spank/src/io.c:233`), where the timestamp is read, so the bit could
-not be tested there even by a host that wanted to. What the frame
+one ranging stack the status word never reaches the function that reads
+the timestamp, so the bit could not be tested there even by a host that
+wanted to. What the frame
 carries is the `RX_TIME` of an earlier reception into the same buffer,
 and a distance or a clock offset computed from it is plausible and
 wrong, in every ranging host, silently. Reported as an error it costs
