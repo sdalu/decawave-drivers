@@ -35,6 +35,18 @@ config DW1000_LEAD
 	  trial's start can let that trial reach the air. A host runs it at
 	  start-up or on a bench; no send needs it, so it is off by default.
 
+config DW1000_LEAD_ALLOWANCE_US
+        int "Allowance added to a measured lead, in microseconds"
+	depends on DW1000_LEAD
+	default 50
+	range 0 1000
+	help
+	  The third term of a measured lead (DW1000_TX_LEAD_ALLOWANCE_US),
+	  after the preamble airtime and the host term's 99th percentile:
+	  it covers the transmitter's power-up after TXSTRT and a
+	  preemption no trial met. The default is a choice, not a
+	  measurement.
+
 config DW1000_PROFILING
         bool "Keep the host latency of delayed sends"
 	default n

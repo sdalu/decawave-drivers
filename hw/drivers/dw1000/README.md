@@ -286,7 +286,8 @@ before its preamble so nothing is transmitted, and reports the preamble
 airtime and the minimum, median, 99th percentile and maximum of the host
 term, and the lead they add up to: the airtime, plus the host's 99th
 percentile, plus `DW1000_TX_LEAD_ALLOWANCE_US` (50 us unless the host
-defines it, the same for the driver and its callers) for the
+defines it, the same for the driver and its callers; under Zephyr,
+`CONFIG_DW1000_LEAD_ALLOWANCE_US`) for the
 transmitter power-up and for preemption, its retry one and a half times
 that. Call it after `dw1000_configure()` and before the host processes
 interrupts: every trial ends in `dw1000_txrx_off()`.
