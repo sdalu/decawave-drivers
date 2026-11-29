@@ -286,6 +286,15 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 
     }
 
+    /* A code below -1 is popt refusing the line: an unknown option, a
+     * value it cannot read, an option missing its value. Left alone,
+     * the loop ends there with the defaults in force and every later
+     * option unread. */
+    if (c < -1) {
+	DIE("%s: %s", poptBadOption(popt_ctx, POPT_BADOPTION_NOALIAS),
+	    poptStrerror(c));
+    }
+
     /* The destination is required, unless -w gives the capture somewhere
      * else to go: a run that writes pcapng locally has no second host
      * and nothing to address, which is what makes

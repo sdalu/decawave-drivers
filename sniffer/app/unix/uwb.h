@@ -8,6 +8,7 @@
 #ifndef __UWB_DW1000__H
 #define __UWB_DW1000__H
 
+#include <poll.h>
 #include <stdbool.h>
 #include <dw1000/dw1000.h>
 

@@ -22,6 +22,12 @@
 #   drain     drain.h, loop()'s one wake-up of the chip's events, run
 #             against a stub uwb_wait_events() and uwb_process_events():
 #             that a poll(2) timeout drains what an edge left pending
+#   cmdline   cmdline.c's real cmdline_parse(), built with the driver's
+#             dw1000_validate.c against libpopt: that an option popt does
+#             not know, a value it cannot read and an option missing its
+#             value each end the run naming the offender, where they used
+#             to leave the defaults in force. Not run, and said so, where
+#             libpopt is not installed
 #
 # and then two checks on sniffer/wireshark/uwbs.lua, which is not C and
 # not compiled: tests/check-wireshark.sh compares its offsets against
@@ -97,14 +103,47 @@ else
     sed 's/^/  /' "$tmp/fx.log"
 fi
 
+# libpopt, where this host has it: tried bare, then under /usr/local,
+# where FreeBSD's packages put it. The cmdline test is skipped, loudly,
+# when neither builds.
+popt=
+popt_cflags=
+popt_libs=
+printf '#include <popt.h>\nint main(void) { return poptStrerror(0) == 0; }\n' \
+    > "$tmp/popt.c"
+if $cc -o "$tmp/popt" "$tmp/popt.c" -lpopt > /dev/null 2>&1; then
+    popt=yes
+    popt_libs=-lpopt
+elif $cc -I/usr/local/include -o "$tmp/popt" "$tmp/popt.c" \
+	-L/usr/local/lib -lpopt > /dev/null 2>&1; then
+    popt=yes
+    popt_cflags=-I/usr/local/include
+    popt_libs="-L/usr/local/lib -lpopt"
+fi
+
 status=0
-for t in capture pcapng dissect drain; do
+for t in capture pcapng dissect drain cmdline; do
     args=
+    xcflags=
+    xlibs=
     case $t in
     capture) src="$app/capture.c $app/wire.c" ;;
     pcapng)  src="$app/pcapng.c"              ;;
     dissect) src="$app/dissect.c"; args=$fixtures ;;
     drain)   src=                             ;;
+    cmdline)
+	# cmdline.c includes config.h, which includes bitters/rpi.h for
+	# macros only uwb_dw1000.c expands, so an empty one stands in.
+	if [ -z "$popt" ]; then
+	    echo "sniffer: cmdline test NOT RUN (libpopt is not installed)"
+	    continue
+	fi
+	mkdir -p "$tmp/stub/bitters"
+	: > "$tmp/stub/bitters/rpi.h"
+	src="$app/cmdline.c $top/`$m validate`"
+	xcflags="-I$tmp/stub $popt_cflags"
+	xlibs="$popt_libs"
+	;;
     esac
 
     echo "sniffer: building the $t test, $cc"
@@ -113,9 +152,10 @@ for t in capture pcapng dissect drain; do
     # driver's release; the writer puts it in the pcapng file's
     # shb_userappl option. A test build has no such thing to report and
     # says so rather than failing to compile.
-    if ! $cc $cflags $inc -DVERSION='"uwb-sniffer (test build)"' \
+    # shellcheck disable=SC2086
+    if ! $cc $cflags $inc $xcflags -DVERSION='"uwb-sniffer (test build)"' \
 	    -o "$tmp/$t" \
-	    "$top/tests/sniffer/$t.c" $src \
+	    "$top/tests/sniffer/$t.c" $src $xlibs \
 	    > "$tmp/build.log" 2>&1; then
 	sed 's/^/  /' "$tmp/build.log"
 	echo "sniffer: the $t test does not build"
