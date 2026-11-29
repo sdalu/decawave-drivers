@@ -100,6 +100,28 @@ case_complete_record(void)
 /* 2. A cleared bit prints '-'                                          */
 /*----------------------------------------------------------------------*/
 
+/* The line with the one field `name` replaced by '-': the whole line a
+ * cleared bit must produce. Returns false when the field is not there. */
+static bool
+line_with_dash(char *dst, size_t cap, const char *full, const char *name)
+{
+    char key[40];
+    const char *at, *end;
+    int k = snprintf(key, sizeof(key), " %s=", name);
+
+    if (k < 0 || (size_t)k >= sizeof(key))
+	return false;
+    at = strstr(full, key);
+    if (at == NULL)
+	return false;
+    at += k;
+    end = strchr(at, ' ');
+    if (end == NULL)
+	return false;
+    return snprintf(dst, cap, "%.*s-%s", (int)(at - full), full, end)
+	    < (int)cap;
+}
+
 static const char *
 case_cleared_bits(void)
 {
@@ -107,37 +129,63 @@ case_cleared_bits(void)
 	.seq = 7, .status = DW1000_PROBE_STATUS_OK, .present = DW1000_PROBE_F_ALL,
 	.t_sp = 1000000, .t_rp = 2000000, .t_sr = 3000000,
 	.t_rr = 4000000, .t_sf = 5000000, .t_rf = 6000000,
-	.sym_dmm = 3625, .asym_dmm = -125,
+	.exchange = DW1000_PROBE_EXCHANGE_DS,
+	.ss_dmm = 10322, .sym_dmm = 3625, .asym_dmm = -125,
 	.resp_temp = 2537, .resp_vbat = 3300,
 	.init_temp = -150, .init_vbat = 3280,
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
+	.init_ttck_ppb = -1234, .init_carint_ppb = 5,
     };
     struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
     };
-    /* Leading space in the needle so that "sym_mm=-" cannot match inside
-     * "asym_mm=...": "asym_mm" contains "sym_mm" as a substring.
-     */
-    static const struct { uint32_t bit; const char *needle; } t[] = {
-	{ DW1000_PROBE_F_INIT_RX,   " init_rx=-"   },
-	{ DW1000_PROBE_F_INIT_TEMP, " init_temp=-" },
-	{ DW1000_PROBE_F_SYM,       " sym_mm=-"    },
-	{ DW1000_PROBE_F_ASYM,      " asym_mm=-"   },
-	{ DW1000_PROBE_F_INIT_TTCK,   " init_ttck_ppm=-"   },
-	{ DW1000_PROBE_F_INIT_CARINT, " init_carint_ppm=-" },
+    /* One row per bit of DW1000_PROBE_F_ALL; the names are the field names
+     * on the line. A name that ends another ("sym_mm" in "asym_mm") is
+     * found by its leading space. */
+    static const struct { uint32_t bit; const char *name; } t[] = {
+	{ DW1000_PROBE_F_T_SP,        "t_sp"            },
+	{ DW1000_PROBE_F_T_RP,        "t_rp"            },
+	{ DW1000_PROBE_F_T_SR,        "t_sr"            },
+	{ DW1000_PROBE_F_T_RR,        "t_rr"            },
+	{ DW1000_PROBE_F_T_SF,        "t_sf"            },
+	{ DW1000_PROBE_F_T_RF,        "t_rf"            },
+	{ DW1000_PROBE_F_SYM,         "sym_mm"          },
+	{ DW1000_PROBE_F_ASYM,        "asym_mm"         },
+	{ DW1000_PROBE_F_RESP_TEMP,   "resp_temp"       },
+	{ DW1000_PROBE_F_RESP_VBAT,   "resp_vbat"       },
+	{ DW1000_PROBE_F_INIT_TEMP,   "init_temp"       },
+	{ DW1000_PROBE_F_INIT_VBAT,   "init_vbat"       },
+	{ DW1000_PROBE_F_RESP_RX,     "resp_rx"         },
+	{ DW1000_PROBE_F_RESP_FP,     "resp_fp"         },
+	{ DW1000_PROBE_F_INIT_RX,     "init_rx"         },
+	{ DW1000_PROBE_F_INIT_FP,     "init_fp"         },
+	{ DW1000_PROBE_F_SS,          "ss_mm"           },
+	{ DW1000_PROBE_F_INIT_TTCK,   "init_ttck_ppm"   },
+	{ DW1000_PROBE_F_INIT_CARINT, "init_carint_ppm" },
     };
+    char full[DW1000_PROBE_RECORD_MAX];
+    char want[DW1000_PROBE_RECORD_MAX];
     char buf[DW1000_PROBE_RECORD_MAX];
+    uint32_t seen = 0;
     size_t i;
 
+    dw1000_probe_record_format(full, sizeof(full), &base, &o);
     for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 	struct dw1000_probe_record r = base;
+
+	seen |= t[i].bit;
+	if (!line_with_dash(want, sizeof(want), full, t[i].name))
+	    return REASON("field '%s' not in '%s'", t[i].name, full);
 	r.present = DW1000_PROBE_F_ALL & ~t[i].bit;
 	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
-	if (strstr(buf, t[i].needle) == NULL)
-	    return REASON("clearing 0x%x: '%s' not in '%s'",
-			  t[i].bit, t[i].needle, buf);
+	if (strcmp(buf, want) != 0)
+	    return REASON("clearing 0x%x: got '%s', want '%s'",
+			  t[i].bit, buf, want);
     }
+    if (seen != DW1000_PROBE_F_ALL)
+	return REASON("table covers 0x%x, DW1000_PROBE_F_ALL is 0x%x",
+		      seen, DW1000_PROBE_F_ALL);
     return NULL;
 }
 

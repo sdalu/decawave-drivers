@@ -1166,13 +1166,18 @@ step_bad_crc_keeps_buffer(dw1000_t *dw, struct stub *s)
     if (host_after != host_before)
 	return REASON("HSRBP moved on its own, %d to %d",
 		      host_before, host_after);
-    if (ic_after == ic_before)
+    /* The pointer is one bit, so two moves read like none: the buffer
+     * the host is on tells them apart, holding the damaged frame when
+     * both were kept.
+     */
+    id = buffered_frame_id(dw);
+    if (ic_after == ic_before) {
+	if (id == (int)first)
+	    return "ICRBP moved twice, so the damaged frame was kept";
 	return "ICRBP did not move for the good frame of the pair";
-    if (ic_after == ((ic_before + 2) % 2))
-	return "ICRBP moved twice, so the damaged frame was kept";
+    }
 
     // And what is in the buffer is the good frame, not the damaged one.
-    id = buffered_frame_id(dw);
     if (id != (int)(first + 1))
 	return REASON("the buffer holds frame %d, want %u: the damaged"
 		      " frame's buffer must have been reused",

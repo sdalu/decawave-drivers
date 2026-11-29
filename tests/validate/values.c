@@ -24,8 +24,8 @@
  * length are the two things here worth a test, and the run is done twice,
  * once with the option and once without (see tests/tests-validate.sh).
  *
- * Nothing in this file touches a chip, a driver or a port: the API is a
- * value mapping, and this links against dw1000_validate.c alone.
+ * Nothing in this file touches a chip: the API is a value mapping, linked
+ * with the driver core (and the null port) to ask dw1000_radio_is_valid().
  */
 
 #include <math.h>
@@ -297,6 +297,73 @@ test_null_out_params(void)
 	FAIL("pcode 24 refused with no out parameters");
 }
 
+/* The driver's own verdict, asked beside the API's. A radio whose field
+ * holds a value the API produced must be valid, and one whose field holds
+ * any other byte must not be: so the two agree on every byte a field can
+ * hold, the refused inputs included. The rest of the radio is a valid
+ * one; the preamble codes follow the PRF, because the API validates the
+ * fields singly and the code range of a PRF is the driver's alone.
+ */
+typedef bool (*validate_fn)(int, uint8_t *, const char **);
+typedef void (*set_fn)(struct dw1000_radio *, uint8_t);
+
+static void set_channel(struct dw1000_radio *r, uint8_t v) { r->channel = v; }
+static void set_bitrate(struct dw1000_radio *r, uint8_t v) { r->bitrate = v; }
+static void set_pac(struct dw1000_radio *r, uint8_t v)     { r->rx_pac = v; }
+static void set_plen(struct dw1000_radio *r, uint8_t v)    { r->tx_plen = v; }
+
+static void
+set_pcode(struct dw1000_radio *r, uint8_t v)
+{
+    r->tx_pcode = r->rx_pcode = v;
+    r->prf = v < 9 ? DW1000_PRF_16MHZ : DW1000_PRF_64MHZ;
+}
+
+static void
+set_prf(struct dw1000_radio *r, uint8_t v)
+{
+    r->prf = v;
+    r->tx_pcode = r->rx_pcode = v == DW1000_PRF_16MHZ ? 5 : 9;
+}
+
+static void
+agree(const char *name, validate_fn fn, set_fn set, int lo, int hi)
+{
+    bool produced[256] = { false };
+
+    for (int in = lo; in <= hi; in++) {
+	uint8_t v = 0;
+
+	if (fn(in, &v, NULL))
+	    produced[v] = true;
+    }
+    for (unsigned b = 0; b < 256; b++) {
+	struct dw1000_radio r = {
+	    .channel = 5, .prf = DW1000_PRF_64MHZ, .rx_pac = DW1000_PAC8,
+	    .tx_plen = DW1000_PLEN_64, .tx_pcode = 9, .rx_pcode = 9,
+	    .bitrate = DW1000_BITRATE_6800KBPS,
+	};
+
+	set(&r, (uint8_t)b);
+	if (dw1000_radio_is_valid(&r) != produced[b])
+	    FAIL("%s byte %u: the validate API %s it, "
+		 "dw1000_radio_is_valid() says %s", name, b,
+		 produced[b] ? "produces" : "never produces",
+		 produced[b] ? "invalid" : "valid");
+    }
+}
+
+static void
+test_agrees_with_radio_is_valid(void)
+{
+    agree("channel", dw1000_validate_channel, set_channel, -2, 300);
+    agree("bitrate", dw1000_validate_bitrate, set_bitrate, -2, 7000);
+    agree("pac",     dw1000_validate_pac,     set_pac,     -2, 300);
+    agree("plen",    dw1000_validate_plen,    set_plen,    -2, 8200);
+    agree("pcode",   dw1000_validate_pcode,   set_pcode,   -2, 300);
+    agree("prf",     dw1000_validate_prf,     set_prf,     -2, 100);
+}
+
 #else  /* VALUES_SPEED_OF_LIGHT_OVERRIDDEN */
 
 /* dw1000.h guards DW1000_SPEED_OF_LIGHT_MPS so a caller can define its
@@ -335,6 +402,7 @@ main(void)
     test_pac();
     test_antenna_delay();
     test_null_out_params();
+    test_agrees_with_radio_is_valid();
 
     printf("validate: proprietary preamble lengths %s, %d failure(s)\n",
 #if DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH

@@ -6,9 +6,11 @@
 # a hand-written copy of that table got it wrong in three places (see
 # tests/validate/values.c, which names them).
 #
-# Nothing here touches a chip, a driver or a port: the source is a value
-# mapping and links on its own, so this is the cheapest test in the tree:
-# two compiles and two runs, no hardware, no threads, no clock.
+# Nothing here touches a chip, a thread or a clock: the values test links
+# the value mapping with the driver core, so that dw1000_radio_is_valid()
+# can be asked beside it, and with the null port, which is there only to
+# satisfy the core's SPI symbols. So this is the cheapest test in the
+# tree: three compiles and three runs, no hardware.
 #
 # TWICE, on purpose. Five of the eight preamble lengths are proprietary
 # and dw1000_configure() refuses them in a build without
@@ -29,7 +31,11 @@ m="sh $top/scripts/manifest.sh"
 # The null port, because it is the one that needs nothing installed and
 # all that is wanted from it is a <dw1000/osal.h> for dw1000.h to find.
 inc="-I$top/`$m incdir` -I$top/`$m inc null`"
-src="$top/`$m validate`"
+libs=`$m libs`
+src=
+for f in `$m core` `$m validate` `$m src null`; do
+    src="$src $top/$f"
+done
 
 tmp=`mktemp -d`
 trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -57,7 +63,7 @@ for proprietary in 1 0 half-c; do
     if ! $cc $cflags $inc $extra \
 	    -DDW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH=$proprietary \
 	    -o "$tmp/values" \
-	    "$top/tests/validate/values.c" $src \
+	    "$top/tests/validate/values.c" $src $libs \
 	    > "$tmp/build.log" 2>&1; then
 	sed 's/^/  /' "$tmp/build.log"
 	echo "validate: the values test does not build $what"
