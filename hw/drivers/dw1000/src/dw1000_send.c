@@ -30,10 +30,11 @@
  * byte frame sent every 0.15 ms against 0.17 ms of airtime delivers 1
  * frame out of 20000, silently, with every call returning success.
  *
- * dw->tx_pending is the driver's own record of a send it started and has
- * not seen reported done, so this costs no SPI at all. It is cleared
- * wherever a transmission ends: the TXFRS branch of
- * dw1000_process_events(), dw1000_tx_clear_status_done() for a host that
+ * The state (TX or TX_W4R, _dw1000_tx_pending()) is the driver's own
+ * record of a send it started and has not seen reported done, so a free
+ * transmitter costs no SPI at all. It leaves that state wherever a
+ * transmission ends: a TXFRS seen by dw1000_process_events(),
+ * dw1000_tx_clear_status_done() for a host that
  * polls instead, _dw1000_txrx_off() which stops the transmitter outright,
  * the late path of dw1000_tx_start(), and the soft reset. A host that
  * uses none of those never learns its frames went out either, and is the

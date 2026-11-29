@@ -358,14 +358,16 @@ an `rx_error` callback is unusable, which is why it is refused outright.
 
 ## Transmit: one frame at a time
 
-`dw1000_send.c` keeps a flag saying whether a transmission is in flight
-and refuses a send while one is, with `DW1000_TX_ERR_BUSY`, before
-anything is written to the chip. The reason is Errata TX-2: writing the
+The driver's state says whether a send is pending (TX or TX_W4R), and
+`dw1000_send.c` refuses a send while one is on the air, with
+`DW1000_TX_ERR_BUSY`, before anything is written to the chip. The
+reason is Errata TX-2: writing the
 transmit buffer while a transmission is in progress corrupts what is on
 the air, and that write happens before any later check could stop it.
-The flag costs no SPI: the driver already maintains it.
+A free transmitter costs no SPI: the driver already maintains the
+state.
 
-The flag is a shadow, and it can be stale: a completion left standing,
+The state is a shadow, and it can be stale: a completion left standing,
 or a send the chip dropped. So `_dw1000_tx_idle()` asks the chip
 before refusing, once: a completion standing there is consumed by
 the new send, a send with no flag goes through `_dw1000_tx_dropped()`,
@@ -392,8 +394,9 @@ send whose programmed time falls just after the TXPUTE window is dropped
 with no flag raised and no TX-done event, and the driver reports success
 for a frame that never left.
 
-Errata RX-1 is handled by refusing a transmit that would write past TX
-index 127 while a received frame is held. It is unreachable without
+Errata RX-1 is handled by refusing, double buffered, a transmit that
+would write past TX index 127 while a received frame is being read out
+or stands unread on the chip. It is unreachable without
 proprietary long frames, and `dw1000_tx_write_frame_data()` does not
 enforce it, because it returns void and cannot know a send will follow.
 

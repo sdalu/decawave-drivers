@@ -587,8 +587,9 @@ typedef struct dw1000_config {
      * transmit whose payload passes index 127, issued while a frame is
      * still unread in the second receive buffer, corrupts that frame's
      * 129th octet. The send functions refuse such a transmit while a
-     * frame is held, and it cannot arise at all without proprietary long
-     * frames. See @p dw1000_tx_write_frame_data().
+     * frame is being read out or stands unread on the chip, and it
+     * cannot arise at all without proprietary long frames. See
+     * @p dw1000_tx_write_frame_data().
      */
     uint8_t    dblbuff:1;
     /**
@@ -2325,7 +2326,6 @@ void dw1000_rx_set_frame_filtering(dw1000_t *dw, uint16_t bitmask);
  * @param rx_mode   Receiving mode
  *                   - @p DW1000_RX_IDLE_ON_DELAY_ERROR
  *                   - @p DW1000_RX_DELAYED_START
- * @retval  0        Reception started
  * @retval  1        Reception started, but delayed start was not
  *                   respected.
  * @retval  0        Reception started; or, with a transmission on the

@@ -205,7 +205,7 @@ waits for or polls its completion before sending again, so none loses
 one; a host that wants the completion reported processes events, or
 polls `dw1000_tx_is_status_done()`, before its next send. A previous
 send with no flag at all may never have begun, and is asked of the chip
-(next section). The pending flag is the driver's own, so a free
+(next section). The pending state is the driver's own, so a free
 transmitter costs no SPI; a pending one costs one status read, and the
 one SYS_STATE read only when it is neither over nor visibly on the air.
 
@@ -214,18 +214,18 @@ one SYS_STATE read only when it is neither over nor visibly on the air.
 A `TXSTRT` written into an enabled receiver is dropped by the chip
 (measured: 200 raw starts into a listening receiver, 200 dropped), and
 Errata 1.4 3.1 (TX-1) drops a delayed one: no
-transmit flag is ever raised, and the flag above stays set. The driver
+transmit flag is ever raised, and the send stays pending. The driver
 notices on its own. On a `dw1000_tx_send()` or a `dw1000_tx_start()`
 that would otherwise be refused, on a `dw1000_rx_start()`, and at the
 start of every `dw1000_process_events()`, a send that is pending with no transmit flag
 and the transceiver neither in TX nor waiting to transmit (`SYS_STATE`,
 one read) is suspected, its time noted; seen so again past its airtime
-and a millisecond, it is dropped: `tx_pending` is cleared, the
+and a millisecond, it is dropped: the state returns to idle, the
 `tx_dropped` callback runs, and the call goes on as if the transmitter
 had been free. Nothing is read for a send that is where it should be.
 So a host still bounds its wait for a completion, as every host here
 does, but the transmitter frees itself the moment the host next asks
-anything of it, and `DW1000_TX_ERR_BUSY` is never a stale flag's doing.
+anything of it, and `DW1000_TX_ERR_BUSY` is never a stale state's doing.
 
 A delayed send waiting for DX_TIME is told from a dropped one by its
 arming, the `SYS_TIME` read the wait is dated from. It counts as waiting
@@ -360,8 +360,8 @@ releases it on completion. Nothing for a caller to do.
 **RX-1, handled, and unreachable by default anyway.** A TX buffer write
 past index 127, followed by a send, while a frame sits unread in the
 second receive buffer, corrupts that frame's 129th octet. The send
-functions refuse such a transmit while a frame is held, so an ordinary
-caller cannot hit it.
+functions refuse such a transmit while a frame is being read out or
+stands unread on the chip, so an ordinary caller cannot hit it.
 
 Two things worth knowing if you drive the transmitter yourself.
 `dw1000_tx_write_frame_data()` does **not** enforce it: it returns void
