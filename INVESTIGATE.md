@@ -14,7 +14,7 @@ settled cause goes to `DW1000.md`, a refuted one stays there under
 
 ## The bench's own numbers, for reading the rest
 
-Two nodes, rpi-c and rpi-d, DWM1000 modules on Raspberry Pis, 6.8
+Two nodes, C and D, DWM1000 modules on Raspberry Pis, 6.8
 Mbps, 128-symbol preamble, PRF 64 MHz, channel 5, double buffered,
 receiver auto re-enable off. Sending at each other every 30 ms, 50
 frames a run each way, twelve runs a soak. Where things stand after
@@ -23,8 +23,8 @@ the driver as of `10d1882`:
 | | Result | Runs |
 | :-- | :-- | :-- |
 | Sends written and never completed | 0 in 440 000 frames | six soaks |
-| rpi-d hearing rpi-c | 47 to 50 of 50, mostly 49 or 50 | 24 |
-| rpi-c hearing rpi-d | 27 to 50 of 50, typically 33 to 38 | 24 |
+| node D hearing node C | 47 to 50 of 50, mostly 49 or 50 | 24 |
+| node C hearing node D | 27 to 50 of 50, typically 33 to 38 | 24 |
 
 The two receive rows were taken with a harness that started its two
 nodes one after the other, so they mix link loss with the prefix of
@@ -42,14 +42,14 @@ stronger for a second.
 Six entries left this file that day; their answers are in
 `DW1000.md`:
 
-- the 2 of 50 on rpi-c, and the link that seemed to favour rpi-d: the
+- the 2 of 50 on node C, and the link that seemed to favour node D: the
   harness's start skew, not the chip and not the antennas ("The bench,
   for scale");
 - the `SYS_STATE` readings against 2.18 §7.2.27 and APS022 §4.3–4.6:
   all five agree, PMSC 3 is `RX_WAIT` ("SYS_STATE (0x19)");
 - errata TX-1 inside the reported region: 0 lost in 8440 delayed
   sends, every refusal flagged, `TXPUTE` from 168 to 173.4 µs of lead
-  on rpi-b and `HPDWARN` below ("Errata TX-1");
+  on node B and `HPDWARN` below ("Errata TX-1");
 - a reception delivered twice, one in 300, found the same day once the
   traces existed: with the two buffer pointers on one buffer the
   swinging status bits are the chip's live flags, not the buffer's;
@@ -65,7 +65,7 @@ Six entries left this file that day; their answers are in
   a `DW1000_WITH_DEBUG` bench knob, and the firmware experiment that
   was owed is not needed ("A buffer toggle that moves the host off the
   chip's buffer under a live receiver"; settled by trace analysis over
-  the kept duplex logs).
+  the duplex runs' traces).
 
 ## Settled on 2026-09-19
 
@@ -83,8 +83,8 @@ One entry left this file that day; its answer is in `DW1000.md`:
   the same buffer. The driver reports such a frame through `rx_error`,
   with `RXFCG` set and `LDEDONE` clear in the word it hands over, offers
   no payload for it and toggles nothing: no consumer surveyed on
-  2026-09-19 tested the bit in its `rx_ok`, and in SPANK the status word
-  never reaches the place the timestamp is read, so a frame handed over
+  2026-09-19 tested the bit in its `rx_ok`, and in one portable consumer shim
+  the status word never reaches the place the timestamp is read, so a frame handed over
   as a good one was a wrong distance or clock offset in every ranging
   host, silently (`PROPAGATE.md`, "The frame a node's own send cut is
   now a receive error"). It waits for the bit nowhere: two
@@ -102,17 +102,17 @@ One entry left this file that day; its answer is in `DW1000.md`:
 - the counter's gain at a delayed send, entry 2 of this file: not the
   send at all, neither its wait nor its launch, but the sender's
   receiver. The clock runs 2.0 to 2.6 ppm faster with the receiver off
-  than on on rpi-b, 0.55 to 0.68 ppm on rpi-c and 0.43 to 0.69 ppm on
-  rpi-d; an immediate send after
+  than on on node B, 0.55 to 0.68 ppm on node C and 0.43 to 0.69 ppm on
+  node D; an immediate send after
   16 ms of idle gains what a 16 ms delayed send gains, and with the
   receiver never on neither gains more than 0.05 ppm. The 2026-09-18
   control that put the gain at the launch compared fired sends made
-  through ruby-dw1000's engine, which keeps the receiver on between
-  frames, with cancelled ones made by hand, which never turned it on,
+  through the bench harness's send engine, which keeps the receiver on
+  between frames, with cancelled ones made by hand, which never turned it on,
   and is withdrawn ("The clock runs at one rate with the receiver on
-  and another with it off"; ruby-dw1000 `measurements/delayed-send/`,
-  `MANUAL=1`, twenty-seven runs over the three chips and two radio
-  configurations, repeated the next day, and confirmed in SDS-TWR to
+  and another with it off"; the harness's delayed-send measurement
+  with the sends made by hand, twenty-seven runs over the three chips
+  and two radio configurations, repeated the next day, and confirmed in SDS-TWR to
   within 3 % of the bias it predicts). What the chip does to tie
   the two is entry 7.
 
@@ -181,8 +181,8 @@ offset at which it reads RX. Cost: an hour on the two nodes.
 **Seen.** 2026-10-01, all three chips (`DW1000.md`, "The clock runs at
 one rate with the receiver on and another with it off"): an interval
 the sender spends with its receiver off, idle or with a send armed,
-gains 2.0 to 2.6 ppm on rpi-b, 0.55 to 0.68 ppm on rpi-c and 0.43 to
-0.69 ppm on rpi-d against frames sent straight after the receiver;
+gains 2.0 to 2.6 ppm on node B, 0.55 to 0.68 ppm on node C and 0.43 to
+0.69 ppm on node D against frames sent straight after the receiver;
 with the receiver never on, 0.02 to 0.10 ppm. The step is complete
 within 0.2 ms of the `TRXOFF` and undone within 0.23 ms of the enable;
 it is the same at PRF 16 MHz with a 1024-symbol preamble, and single
@@ -197,23 +197,23 @@ run per configuration).
 
 **Ruled out.** The delayed send itself; the ranging bit; SPI traffic
 during the interval; the driver's `dw1000_tx_send()` against the bare
-`TXSTRT`; the TX-1 workaround (`TXCLKS` forced on or not, ruby-dw1000
-`measurements/errata-tx1/README.md`); the chip's self-heating, the step
-being complete in 0.2 ms; the partner, rpi-d's step being the same
-heard by rpi-b or by rpi-c, and two observers of one sender agreeing;
+`TXSTRT`; the TX-1 workaround (`TXCLKS` forced on or not, in the
+harness's TX-1 measurement); the chip's self-heating, the step
+being complete in 0.2 ms; the partner, node D's step being the same
+heard by node B or by node C, and two observers of one sender agreeing;
 the radio configuration; the receive buffering; the chip's digital
 clock gating, `RXCLKS`, `SYSCLKS` or both forced to the PLL for a
-whole run changing nothing (`CLKFORCE=`, through the debug build's new
-`reg_write8`); the RF synthesiser and the regulators being switched
+whole run changing nothing (forced through the debug build's
+register write); the RF synthesiser and the regulators being switched
 on, `RF_CONF`'s `PLLFEN` and `LDOFEN` forced for a whole run changing
-nothing either (`RFFORCE=`, 2026-10-02). The receiving chip's timing
+nothing either (2026-10-02). The receiving chip's timing
 tracking (`RXTOFS` over `RXTTCKI`) was read for a while as evidence
 about the oscillator; it moves with the radio settings (1.9 ppm on
-rpi-b by default, 0.2 at PRF 16 MHz, and of either sign from chip to
+node B by default, 0.2 at PRF 16 MHz, and of either sign from chip to
 chip), so it is not evidence either way. The carrier recovery
 integrator (`DRX_CAR_INT`) estimates the same offset from a different
 loop, thirty to fifty times finer. Read on 2026-10-03 through the
-probe, both ways round between rpi-c and rpi-d at the default radio and
+probe, both ways round between node C and node D at the default radio and
 at PRF 16 MHz with the long preamble, it agrees with the timestamps on
 the pair's offset to 0.1 ppm at both settings, and the part of it that
 does not flip with the roles held at +0.28 and +0.31 ppm where the
@@ -221,15 +221,15 @@ timing tracking's went from +0.63 to +0.18 (`DW1000.md`, "The two
 per-frame clock offsets"; one run per cell). So it may be the witness
 the timing tracking failed to be, but those were frames sent straight
 after a reception, not the off-state frames this entry is about.
-**Next** for it: ruby-dw1000's `measurements/delayed-send/` receiver
+**Next** for it: the harness's delayed-send receiver
 reading `:carrier_integrator` on the off-state and on-state frames,
 with that receiver's `RXAUTR` clear, which the integrator needs
 (`DW1000.md`, "RXAUTR clears the carrier integrator").
-The same day's `pair-baseline` (positioning-bench, every pair of A2,
-D4, rpi-b and rpi-c both ways, twice) adds a role dependence worth
+The same day's pair baseline (every pair of four
+modules, both ways, twice) adds a role dependence worth
 keeping beside this entry: the timestamps' clock ratio over POLL to
-FINAL does not simply flip with the roles. A2 against D4 reads −3.35
-ppm one way and −0.18 the other, rpi-b against rpi-c −2.97 and +0.80,
+FINAL does not simply flip with the roles. One pair of modules reads −3.35
+ppm one way and −0.18 the other, node B against node C −2.97 and +0.80,
 where a pure oscillator offset would give equal and opposite figures;
 the pair's responder spends its reply delay with the receiver off, so
 the clock-rate step this entry is about would produce exactly such an
@@ -238,10 +238,10 @@ asymmetry (inferred, not tested).
 **Candidates.** The supply: receiving and transmitting both draw an
 order of magnitude more than idle, and a crystal or its oscillator
 pulled by the module's supply or by the current through it would
-follow the radio's state with a fast time constant; rpi-b, whose step
+follow the radio's state with a fast time constant; node B, whose step
 is four times the others', reads 2.59 V on its SAR against 2.9 V on
-rpi-d (the temperature run of ruby-dw1000's
-`measurements/delayed-send/README.md`). Or the receive and transmit
+node D (the harness's temperature run of the
+delayed-send measurement). Or the receive and transmit
 signal chains themselves, coupling into the reference some other way.
 The digital clock selects, the synthesiser and the regulators are out
 (above), so a setting would have to be one no documented register
@@ -252,18 +252,18 @@ the receiver running it returns values about 565 steps off in supply
 and 200 in temperature, which is not a reading of either.
 
 **Next.** Both need hands on the bench. The decisive one: a frequency
-counter on rpi-b's 38.4 MHz oscillator, referenced to GPS or rubidium,
+counter on node B's 38.4 MHz oscillator, referenced to GPS or rubidium,
 picked up with a near-field loop, across receiver on/off edges; a
 2.5 ppm step is about 96 Hz there. A crystal that steps is the
 oscillator moving, the supply the likely cause; one that does not puts
 the step inside the chip, after the crystal. Then the supply itself: a
-scope on rpi-b's module VDD across the same edges, and the
+scope on node B's module VDD across the same edges, and the
 `RXON=1 IDLEOFF=1` run repeated with the module fed from a bench supply
-at 3.3 V, where a step that shrinks towards rpi-c's size is the supply.
+at 3.3 V, where a step that shrinks towards node C's size is the supply.
 Little is left to try from the host: of the documented forces only
 `RF_CONF`'s `TXFEN` has not been tried, deliberately, since the
 transmit chain forced on outside a frame could radiate into the
-measurement. The sessions of mid-September that put rpi-b at 3.1 to 3.6 ppm
+measurement. The sessions of mid-September that put node B at 3.1 to 3.6 ppm
 are the one figure the two days of October do not repeat; they went
 through the engine on another build and may have carried that day's
 temperature or supply, which the supply test would bear on.
@@ -280,8 +280,7 @@ and between 33 and 80 octets the median flips between two levels 10 us
 apart from one run to the next; below 32 and above 80 they repeat to
 within 1 us. The legacy SPI of the same chip shows none of it: 2.5 us
 an octet, repeating to 0.1 us. Median of 200 accesses, limit 0 against
-32 and 256 on the same board; logs in positioning-bench,
-`runs/dd-lead-2026-11-26/c-hw-spim3-*`.
+32 and 256 on the same board.
 
 **Not ruled out.** Nothing has been. A step of 21 us says the end of a
 transfer is seen at some period rather than when it happens, in the
@@ -296,7 +295,7 @@ lengths 7 and 8 do (`DESIGN.md`, "Measuring the host term").
 **Next.** A logic analyser on SCK and CS for lengths 6 to 9 in both
 forms, to see whether the time goes on the wire or between the end of
 the clock and the driver's return. If it is off the wire, read
-`spi_nrfx_spim.c` for what waits. Cost: an hour with one board.
+Zephyr's nRF SPIM driver for what waits. Cost: an hour with one board.
 
 ## 9. The instant a delayed send clears the transmit flags
 
@@ -330,8 +329,8 @@ nodes, one to send and one to confirm the frame.
 - The shelf in `docs/` is behind Qorvo's current revisions for seven
   application notes (README, "The vendor documents"). Only APS022 and
   the manual are cited by section, and both are current, so nothing
-  cited is stale. The newer files were fetched once, into a session's
-  scratchpad that is gone; they are to be fetched again if wanted.
-- Every entry above that needs bench time needs the bench free of
-  ruby-ftmbc and of other sessions' probes, which has bitten once
-  already.
+  cited is stale. The newer files were fetched once and not kept; they
+  are to be fetched again if wanted.
+- Every entry above that needs bench time needs the bench free of any
+  other program that drives the radios and of other sessions' probes,
+  which has bitten once already.
