@@ -87,12 +87,20 @@ delta40(uint64_t later, uint64_t earlier)
 }
 
 /* num/den, an exact rational up to here, converted to tenths of a
- * millimetre only at the very end.
+ * millimetre only at the very end, into @p dmm when it fits int32_t.
+ * False, @p dmm untouched, when it does not: the intervals come from a
+ * peer's REPORT words, and a conversion past the bounds is undefined
+ * and would print as a plausible distance.
  */
-static int32_t
-ticks_to_dmm(int64_t num, int64_t den)
+static bool
+ticks_to_dmm(int64_t num, int64_t den, int32_t *dmm)
 {
-    return (int32_t)llround((double)num / (double)den * tenths_per_tick);
+    const double v = round((double)num / (double)den * tenths_per_tick);
+
+    if (!(v >= (double)INT32_MIN && v <= (double)INT32_MAX))
+	return false;
+    *dmm = (int32_t)v;
+    return true;
 }
 
 /* Whether a*b, and its difference with another such product, stay
@@ -122,8 +130,8 @@ dw1000_probe_distances(struct dw1000_probe_record *record)
     round1 = delta40(record->t_rr, record->t_sp);
     reply1 = delta40(record->t_sr, record->t_rp);
 
-    record->ss_dmm = ticks_to_dmm(round1 - reply1, 2);
-    record->present |= DW1000_PROBE_F_SS;
+    if (ticks_to_dmm(round1 - reply1, 2, &record->ss_dmm))
+	record->present |= DW1000_PROBE_F_SS;
 
     if ((record->present & DW1000_PROBE_F_INSTANTS) == DW1000_PROBE_F_INSTANTS) {
 	round2 = delta40(record->t_rf, record->t_sr);
@@ -139,9 +147,11 @@ dw1000_probe_distances(struct dw1000_probe_record *record)
 	     */
 	    int64_t asym_num = round1 * round2 - reply1 * reply2;
 
-	    record->sym_dmm  = ticks_to_dmm((round1 - reply1) + (round2 - reply2), 4);
-	    record->asym_dmm = ticks_to_dmm(asym_num, sum);
-	    record->present |= DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM;
+	    if (ticks_to_dmm((round1 - reply1) + (round2 - reply2), 4,
+			     &record->sym_dmm))
+		record->present |= DW1000_PROBE_F_SYM;
+	    if (ticks_to_dmm(asym_num, sum, &record->asym_dmm))
+		record->present |= DW1000_PROBE_F_ASYM;
 	}
     }
 

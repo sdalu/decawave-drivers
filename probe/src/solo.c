@@ -545,10 +545,11 @@ tx_send(dw1000_t *dw, uint32_t lead_us)
 #else
     (void)lead_us;
 #endif
-    dw1000_tx_write_frame_data(dw, tx_payload, sizeof(tx_payload), 0);
-    dw1000_tx_fctrl(dw, sizeof(tx_payload) + DW1000_CRC_LENGTH, 0,
-                    DW1000_TX_IMMEDIATE);
-    return dw1000_tx_start(dw, DW1000_TX_IMMEDIATE);
+    /* Through the send, which refuses a busy transmitter before it
+     * writes: written first, the data and frame control would land
+     * under a frame still on the air (Errata TX-2). */
+    return dw1000_tx_send(dw, tx_payload, sizeof(tx_payload),
+                          DW1000_TX_IMMEDIATE);
 }
 
 /* One body for both tx entry points: a lead of 0 sends each frame at

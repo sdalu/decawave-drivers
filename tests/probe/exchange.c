@@ -183,6 +183,11 @@ struct stub {
      * node takes the frame in its send's own pass, outside any wait. */
     bool          gap_foreign;
 
+    /* While set, a TX request is answered and its completion never
+     * sent: the frame stays on the air until the node turns the
+     * transmitter off. */
+    bool          hold_tx_done;
+
     /* When each TX request arrived, on the host's clock, in us: the
      * schedule a tx run kept. Reset by the step that reads it. */
     uint64_t      tx_at[TX_AT_MAX];
@@ -203,10 +208,13 @@ struct stub {
 
 /* What the stub's REPORT says, and so what the initiator's record must
  * show. The instants are 40-bit values with every byte different, so a
- * word read from the wrong offset cannot pass for the right one. */
+ * word read from the wrong offset cannot pass for the right one. Each
+ * follows the one before by about a stub clock step, as the initiator's
+ * own intervals do, so that every estimate fits its field: a distance
+ * past int32_t tenths of a millimetre is left absent. */
 #define PEER_T_RP   0x0102030405ull
-#define PEER_T_SR   0x0112131415ull
-#define PEER_T_RF   0x0122232425ull
+#define PEER_T_SR   0x0105D31415ull
+#define PEER_T_RF   0x0109A32425ull
 #define PEER_TEMP   (-150)          /* -1.50 degrees: sign extension */
 #define PEER_VBAT   3296
 #define PEER_RX     8125            /* -81.25 dBm                    */
@@ -315,7 +323,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	uint64_t        clk = dw1000_emulation_clock();
 	struct timespec ts;
 	unsigned        b;
-	bool            gap;
+	bool            gap, hold;
 
 	for (b = 0; b < 5; b++)
 	    frame_stamp |= (uint64_t)in.tx.frame[b] << (8 * b);
@@ -333,10 +341,13 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	      in.tx.frame[3] == 'P';
 	if (gap)
 	    s->gap_foreign = false;
+	hold = s->hold_tx_done;
 	pthread_mutex_unlock(&s->lock);
 
 	if (!gap)
 	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+	if (hold)
+	    break;
 
 	/* Completed and dropped on the floor: this medium carries nothing
 	 * anywhere, and a responder with no peer is the whole subject. */
@@ -1347,6 +1358,58 @@ step_tx_edge_lost(struct stub *s)
     return NULL;
 }
 
+/* A send at gap 0 behind a frame still on the air is refused as busy,
+ * and refused before it writes anything: the frame on the air keeps its
+ * bytes (Errata TX-2). The stub holds every completion back, so the
+ * first frame never ends: it is the only one the medium is asked to
+ * send, every later attempt is counted busy, none refused, and nothing
+ * completes. The model copies the frame at its start, so a write under
+ * it would not show here; what this holds is the count. */
+static const char *
+step_tx_on_air(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    const unsigned n = 4;
+    unsigned       ntx;
+    uint64_t       first;
+
+    pthread_mutex_lock(&s->lock);
+    s->hold_tx_done = true;
+    s->ntx          = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    nlines = 0;
+    r = dw1000_probe_tx_run(&dw, n, 0, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+			    "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->hold_tx_done = false;
+    ntx             = s->ntx;
+    first           = s->tx_stamp[0];
+    pthread_mutex_unlock(&s->lock);
+    /* The held frame ends here, and no completion is left to come. */
+    dw1000_txrx_off(&dw);
+
+    if (r.failed || r.attempted != n)
+	return REASON("failed=%d attempted=%u, wanted %u attempted",
+		      (int)r.failed, (unsigned)r.attempted, n);
+    if (r.started != 1 || r.busy != n - 1 || r.refused != 0 ||
+	r.completed != 0)
+	return REASON("started=%u busy=%u refused=%u completed=%u, wanted"
+		      " 1 started, %u busy, none refused or completed",
+		      (unsigned)r.started, (unsigned)r.busy,
+		      (unsigned)r.refused, (unsigned)r.completed, n - 1);
+    if (ntx != 1)
+	return REASON("the medium was asked to send %u frames, wanted 1",
+		      ntx);
+    /* "PROBE", little-endian, as the stub reads a frame's first five
+     * bytes. */
+    if (first != 0x45424F5250ull)
+	return REASON("the frame on the air begins 0x%010" PRIx64
+		      ", not \"PROBE\"", first);
+    return NULL;
+}
+
 /* The tx role's samples between the sends. A sample falls due while a
  * send is pending, often right after one returns, and is put off until
  * the send is over rather than read through it: delayed sends 3 ms ahead
@@ -2202,6 +2265,8 @@ main(void)
 	 step_tx_behind_samples(&stub));
     step("a completion whose edge was lost is taken before the next send",
 	 step_tx_edge_lost(&stub));
+    step("a send behind a frame on the air is refused as busy",
+	 step_tx_on_air(&stub));
     step("tx delayed, and late",      step_tx_delayed(&stub));
     step("tx samples between sends",  step_tx_samples_between_sends(&stub));
     step("tx delayed under load",     step_tx_delayed_load(&stub));

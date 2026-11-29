@@ -213,13 +213,21 @@ dw1000_cb_rx_timeout(dw1000_t *dw, uint32_t status)
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
+/* Receiver overruns reported through rx_error, for the rx role's
+ * account; on main()'s thread, as every callback here. */
+static uint32_t rx_overruns;
+
 static void
 dw1000_cb_rx_error(dw1000_t *dw, uint32_t status)
 {
-    (void)status;
-
-    /* Counted for the rx role's account of what the chip rejected. */
-    dw1000_probe_rx_error_capture();
+    /* An overrun lost frames the chip had received well, while both
+     * buffers were held: counted apart, or it would read as frames
+     * rejected for a bad CRC, PHR or SFD. The rest is counted for the
+     * rx role's account of what the chip rejected. */
+    if (status & DW1000_FLG_SYS_STATUS_RXOVRR)
+        rx_overruns++;
+    else
+        dw1000_probe_rx_error_capture();
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
@@ -1068,6 +1076,7 @@ main(int argc, char *argv[])
     }
 
     case DW1000_PROBE_ROLE_RX: {
+        rx_overruns = 0;
         struct dw1000_probe_rx_result result = settle
             ? dw1000_probe_rx_settle_run(&dw0, &settle_params,
                                          node_name, line_buf_append)
@@ -1085,6 +1094,9 @@ main(int argc, char *argv[])
              result.elapsed_ds / 10, result.elapsed_ds % 10);
         INFO("rx: %" PRIu32 " frames REJECTED by the chip "
              "(rx_error: bad CRC, PHR, SFD timeout)", result.rejected);
+        INFO("rx: %" PRIu32 " receiver overrun%s (rx_error: both buffers"
+             " held, frames lost)", rx_overruns,
+             rx_overruns == 1 ? "" : "s");
         if (settle)
             INFO("rx: %s", dw1000_probe_settle_state_name(result.settle));
         break;

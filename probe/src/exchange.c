@@ -1000,7 +1000,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
                     }
 
                     if (dw1000_probe_distances(&rec)) {
-                        bool have_all = ss || (rec.present & DW1000_PROBE_F_SYM) != 0;
+                        bool have_all = (rec.present & (ss ? DW1000_PROBE_F_SS
+                                                           : DW1000_PROBE_F_SYM)) != 0;
                         rec.status = have_all ? DW1000_PROBE_STATUS_OK
                                               : DW1000_PROBE_STATUS_BAD_DISTANCE;
                     }

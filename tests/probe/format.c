@@ -24,8 +24,8 @@
  *    included;
  *  - dw1000_probe_distances(): no-drift, drift (single-sided, symmetric
  *    and Neirynck disagreeing by the stated amounts), the 40-bit counter
- *    wrap, single-sided only, a missing instant, and the four intervals
- *    summing to zero;
+ *    wrap, single-sided only, a missing instant, the four intervals
+ *    summing to zero, and an estimate past int32_t left absent;
  *  - dw1000_probe_exchange_name(), canonical and out of range;
  *  - the settle rule (<dw1000/probe/settle.h>): which parameters it
  *    refuses, a still die settling on the fourth window, a die
@@ -707,6 +707,59 @@ case_distances_wide_interval(void)
     return NULL;
 }
 
+/* A distance past int32_t tenths of a millimetre is absent, never
+ * narrowed into the field: the responder's instants arrive in REPORT,
+ * and a peer's words can make any interval. Each estimate is judged on
+ * its own, and the answer stays true, the SS instants being there.
+ *
+ *  - single-sided only, 5e7 ticks either way: ss past both bounds;
+ *  - four frames, round1 and round2 1e8 ticks, the replies 0: all three
+ *    past the bound (5e7 ticks each);
+ *  - four frames, round1 1e8 ticks, round2 and reply2 1000: ss alone
+ *    past it, sym and asym standing.
+ */
+static const char *
+case_distances_too_far(void)
+{
+    static const struct {
+	const char *label;
+	uint32_t    present;
+	uint64_t    t_sp, t_rp, t_sr, t_rr, t_sf, t_rf;
+	uint32_t    want;
+    } t[] = {
+	{ "ss, positive", DW1000_PROBE_F_INSTANTS_SS,
+	  0, 0, 0, 100000000, 0, 0, 0 },
+	{ "ss, negative", DW1000_PROBE_F_INSTANTS_SS,
+	  0, 0, 100000000, 0, 0, 0, 0 },
+	{ "all three",    DW1000_PROBE_F_INSTANTS,
+	  0, 0, 0, 100000000, 100000000, 100000000, 0 },
+	{ "ss alone",     DW1000_PROBE_F_INSTANTS,
+	  0, 0, 0, 100000000, 100001000, 1000,
+	  DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM },
+    };
+    const uint32_t bits =
+	DW1000_PROBE_F_SS | DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM;
+    size_t i;
+
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	struct dw1000_probe_record r = {
+	    .present = t[i].present,
+	    .t_sp = t[i].t_sp, .t_rp = t[i].t_rp, .t_sr = t[i].t_sr,
+	    .t_rr = t[i].t_rr, .t_sf = t[i].t_sf, .t_rf = t[i].t_rf,
+	};
+
+	if (!dw1000_probe_distances(&r))
+	    return REASON("too far, %s: dw1000_probe_distances() returned"
+			  " false", t[i].label);
+	if ((r.present & bits) != t[i].want)
+	    return REASON("too far, %s: present 0x%" PRIx32 " of 0x%" PRIx32
+			  ", want 0x%" PRIx32 " (ss_dmm=%" PRId32 ")",
+			  t[i].label, r.present & bits, bits, t[i].want,
+			  r.ss_dmm);
+    }
+    return NULL;
+}
+
 /* The widest TWR line: every field present and at its widest, the
  * longest role and status names, and both origin strings at the 64
  * bytes DW1000_PROBE_RECORD_MAX states. */
@@ -1046,6 +1099,8 @@ main(void)
     step("distances: zero-sum",        case_distances_bad_distance());
     step("distances: a peer's wide interval",
 	 case_distances_wide_interval());
+    step("distances: past int32_t, absent",
+	 case_distances_too_far());
     step("the widest TWR line fits",   case_record_widest());
     step("exchange names",             case_exchange_names());
     step("settle: parameters",         case_settle_params());

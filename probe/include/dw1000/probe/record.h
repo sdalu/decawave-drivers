@@ -121,7 +121,8 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  *    not the responder's;
  *  - it could not be computed: both distances, when the four intervals
  *    sum to zero, or when two of them are too long for their Neirynck
- *    product to fit int64_t (DW1000_PROBE_STATUS_BAD_DISTANCE);
+ *    product to fit int64_t (DW1000_PROBE_STATUS_BAD_DISTANCE); and any
+ *    one distance whose tenths of a millimetre do not fit int32_t;
  *  - there was no estimate: dw1000_rx_get_power_estimate() yields
  *    -INFINITY when the preamble accumulation count came out 0: a frame
  *    shorter than the SFD adjustment, or a failed read of RX_FINFO. The
@@ -254,9 +255,11 @@ struct dw1000_probe_record {
  * @brief Compute every estimate the record's instants allow.
  *
  * Fills `ss_dmm`, and for a four-frame exchange `sym_dmm` and
- * `asym_dmm` too, setting the matching presence bits. The three are kept
- * side by side rather than one being chosen, because they disagree in a
- * way that is itself the measurement:
+ * `asym_dmm` too, setting the matching presence bits. A distance whose
+ * tenths of a millimetre do not fit int32_t, which a peer's REPORT can
+ * make, is left absent, its bit clear, the others judged on their own.
+ * The three are kept side by side rather than one being chosen, because
+ * they disagree in a way that is itself the measurement:
  *
  *   round1 = t_rr - t_sp   reply1 = t_sr - t_rp
  *   round2 = t_rf - t_sr   reply2 = t_sf - t_rr
@@ -285,7 +288,9 @@ struct dw1000_probe_record {
  *         which a peer's REPORT can carry: either costs `sym` and `asym` alone (their bits stay
  *         clear and the record
  *         is DW1000_PROBE_STATUS_BAD_DISTANCE), while the single-sided
- *         estimate still stands, so the answer is still true. (The
+ *         estimate still stands, so the answer is still true. Nor is a
+ *         distance past int32_t, the single-sided one included: its
+ *         bit stays clear and the answer is true. (The
  *         earlier wording of this line said otherwise and contradicted
  *         both the presence-bit note above and the status enum; it was
  *         wrong, and an implementer caught it.)
