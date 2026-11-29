@@ -112,7 +112,9 @@ dw1000_probe_sampled_lines(uint32_t seconds, uint32_t interval_ms)
 {
     if (!interval_valid(interval_ms))
         return 0;
-    return (size_t)((uint64_t)seconds * 1000u / interval_ms) + 2;
+    const uint64_t n = (uint64_t)seconds * 1000u / interval_ms + 2;
+
+    return (size_t)n == n ? (size_t)n : SIZE_MAX;
 }
 
 static uint32_t
@@ -280,6 +282,13 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
         uint16_t vbat;
 
         if (now >= deadline) {
+            /* A run whose slots are all overdue never reaches the waits
+             * below: the tick still bounds how long a completion or an
+             * edge goes unnoticed. */
+            if (before_send && now - s->passed >= SOLO_TICK_US) {
+                _dw1000_probe_events_pass(s->dw);
+                s->passed = dw1000_now();
+            }
             if (before_send && sampler_due(s, &at, &temp, &vbat))
                 sample_emit(s, at, temp, vbat);
             return;
@@ -788,7 +797,13 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     }
 
     seen = rx_before;
-    dw1000_time_t end = s.start + (dw1000_time_t)seconds * 1000000u;
+    /* From the receiver's start, not from the opening sample before it:
+     * the listening is what the seconds are for. The sampling slots move
+     * with it, or the last slot would fall just before the end and print
+     * the same elapsed time as the closing sample. */
+    const dw1000_time_t listen_from = dw1000_now();
+    dw1000_time_t end = listen_from + (dw1000_time_t)seconds * 1000000u;
+    s.next += listen_from - s.start;
 
     for (;;) {
         dw1000_time_t at;
@@ -840,7 +855,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     result.received = _dw1000_probe_rx_count()       - rx_before;
     result.rejected = _dw1000_probe_rx_error_count() - err_before;
 
-    result.elapsed_ds = elapsed_ds(&s, dw1000_now());
+    result.elapsed_ds = (uint32_t)((dw1000_now() - listen_from) / 100000u);
     sampler_end(&s);
     return result;
 }

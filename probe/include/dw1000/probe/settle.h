@@ -85,7 +85,8 @@ struct dw1000_probe_settle_params {
  *
  * Refused: a zero interval, window or threshold; fewer than two windows
  * (one window has no spread) or more than DW1000_PROBE_SETTLE_WINDOWS_MAX;
- * a window shorter than one interval (it would hold no reading); and a
+ * a window shorter than one interval (it would hold no reading), or not a
+ * whole number of intervals (it would close early); and a
  * give-up shorter than the windows it has to compare, which could never
  * settle.
  */
@@ -98,7 +99,8 @@ bool dw1000_probe_settle_params_valid(
  *
  * For a host that buffers a run's lines in fixed memory, which is how a
  * board does it, to refuse a run that would not fit rather than lose its
- * end. Meaningful only for valid @p params.
+ * end. Meaningful only for valid @p params. SIZE_MAX when the count does
+ * not fit a size_t: no buffer holds it.
  */
 size_t dw1000_probe_settle_lines(
     const struct dw1000_probe_settle_params *params);

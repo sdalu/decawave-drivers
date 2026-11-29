@@ -619,6 +619,10 @@ main(int argc, char *argv[])
             if (!parse_power(a + 8, &power))
                 DIE("invalid --power value '%s'", a + 8);
         } else if (strncmp(a, "--node=", 7) == 0) {
+            /* The name is one word of a line a parser splits on spaces. */
+            for (const char *c = a + 7; *c != '\0'; c++)
+                if (*c == ' ' || (*c >= '\t' && *c <= '\r'))
+                    DIE("invalid --node value '%s' (no whitespace)", a + 7);
             strncpy(node_name, a + 7, sizeof(node_name) - 1);
         } else if (strcmp(a, "--dblbuff") == 0) {
             dblbuff = true;
@@ -910,23 +914,35 @@ main(int argc, char *argv[])
         int     count = atoi(getenv("PROBE_TXTEST"));
         if (count < 1) count = 100;
         for (int i = 0; i < (int)sizeof f; i++) f[i] = (uint8_t)i;
+        const uint32_t budget_us = 5000 + (uint32_t)
+            ((dw1000_tx_get_frame_airtime(&dw0, sizeof f + 2) * 1000000u
+              + DW1000_TIME_CLOCK_HZ - 1) / DW1000_TIME_CLOCK_HZ);
         for (int n = 0; n < count; n++) {
             dw1000_txrx_off(&dw0);
             dw1000_tx_write_frame_data(&dw0, f, sizeof f, 0);
             dw1000_tx_fctrl(&dw0, sizeof f + 2, 0, DW1000_TX_IMMEDIATE);
             int rc = dw1000_tx_start(&dw0, DW1000_TX_IMMEDIATE);
             if (rc == 0) started++;
-            dw1000_sleep(5000);
-            if (dw1000_tx_is_status_done(&dw0)) done++;
+            /* Until the frame is reported out, or its airtime and 5 ms
+             * more have gone: a slow radio setting outlasts a fixed wait. */
+            uint32_t waited = 0;
+            bool     sent;
+            while (!(sent = dw1000_tx_is_status_done(&dw0)) &&
+                   waited < budget_us) {
+                dw1000_sleep(100);
+                waited += 100;
+            }
+            if (sent) done++;
             dw1000_tx_clear_status_done(&dw0);
             /* 200 ms pitch, so 100 frames span 20 s: a listener attached
              * remotely starts ~5 s late, and a 2 s burst at
              * 20 ms was caught only at its tail (11-30 of 100). At this
              * pitch: 99 of 100. Change it and the count means nothing. */
-            dw1000_sleep(195000);
+            dw1000_sleep(waited < 200000 ? 200000 - waited : 0);
         }
         printf("TXTEST: %d/%d started, %d saw TXFRS\n", started, count, done);
-        return 0;
+        dw1000_txrx_off(&dw0);
+        goto pins;
     }
 
     switch (role) {
@@ -1045,7 +1061,7 @@ main(int argc, char *argv[])
             if (delayed.io)
                 INFO("tx: %" PRIu32 " frame%s heard between the sends",
                      result.received, result.received == 1 ? "" : "s");
-#if DW1000_WITH_PROFILING
+#if DW1000_WITH_PROFILING && DW1000_WITH_EXTENDED_SEND
             /* The driver's own line, the same bytes every stack prints. */
             dw1000_tx_late_counters_t late;
             dw1000_tx_latency_t       lat;
@@ -1126,10 +1142,12 @@ main(int argc, char *argv[])
  pins:
     if (bitters_spi_disable(&dw1000_spi) < 0)
         WARN_ERRNO("unable to disable spi for dw1000");
-    if (bitters_gpio_pin_disable(&dw1000_irq) < 0 ||
-        bitters_gpio_pin_disable(&dw1000_wakeup) < 0 ||
-        bitters_gpio_pin_disable(&dw1000_reset) < 0)
-        WARN_ERRNO("unable to disable gpio for dw1000");
+    if (bitters_gpio_pin_disable(&dw1000_irq) < 0)
+        WARN_ERRNO("unable to disable the irq pin for dw1000");
+    if (bitters_gpio_pin_disable(&dw1000_wakeup) < 0)
+        WARN_ERRNO("unable to disable the wakeup pin for dw1000");
+    if (bitters_gpio_pin_disable(&dw1000_reset) < 0)
+        WARN_ERRNO("unable to disable the reset pin for dw1000");
 
     free(line_buf);
 

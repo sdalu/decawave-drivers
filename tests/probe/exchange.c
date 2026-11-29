@@ -820,6 +820,36 @@ step_account(struct stub *s)
     return NULL;
 }
 
+/* The driver's length counts the CRC: a header of eleven bytes arrives as
+ * thirteen and is still short of the twelve a header is. */
+static const char *
+step_short_header(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result r;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer   = PEER_OFF;
+    pthread_mutex_unlock(&s->lock);
+
+    enqueue(s, "dwp", 'P', 0, OWN_ADDR, PEER_ADDR, 11);
+
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, 1, false, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    if (nlines != 1 || strncmp(lines[0], "STATS ", 6) != 0)
+	return REASON("%u lines, wanted a STATS line alone", nlines);
+    if (r.polled != 0 || field(lines[0], "drop_short") != 1)
+	return REASON("polled=%u, wanted 0 and drop_short=1: %s",
+		      (unsigned)r.polled, lines[0]);
+    return NULL;
+}
+
 /* Single buffered, a frame that is not ours leaves the receiver off: the
  * application's rx_ok captures it and re-arms nothing. A responder that
  * relied on the callback would hear the foreign frame and then nothing,
@@ -1948,8 +1978,8 @@ step_interval_refused(struct stub *s)
     };
     static const struct dw1000_probe_settle_params wide = {
 	.interval_ms = DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS + 1,
-	.window_s = 4295, .windows = 2, .threshold_cdeg = 20,
-	.give_up_s = 8590,
+	.window_s = 4294968, .windows = 2, .threshold_cdeg = 20,
+	.give_up_s = 8589936,
     };
     struct dw1000_probe_tx_result          tx;
     struct dw1000_probe_rx_result          rx;
@@ -2249,6 +2279,7 @@ main(void)
 
     step("a run nobody answers ends", step_silence(&stub));
     step("and says what it heard",    step_account(&stub));
+    step("a header short of its CRC", step_short_header(&stub));
     step("a single-buffered responder answers after a foreign frame",
 	 step_resp_after_foreign(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));

@@ -214,14 +214,14 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  * reference instrument's doing and neither worth copying:
  *
  *  - @p seq is a single byte on the wire and wraps at 256; it is widened
- *    here so a run longer than that still counts up;
+ *    here to 32 bits so a run longer than that still counts up;
  *  - the far end's temperature travels masked to 16 bits unsigned and
  *    is read back unsigned, so the reference prints a sub-zero far-end
  *    temperature as 65xxx. It is signed here, and the probe
  *    sign-extends on receipt.
  */
 struct dw1000_probe_record {
-    uint16_t       seq;         /**< exchange number within the run      */
+    uint32_t       seq;         /**< exchange number within the run      */
     dw1000_probe_status_t status;      /**< how it ended                        */
     uint32_t       present;     /**< DW1000_PROBE_F_* for the fields below      */
 
@@ -359,7 +359,7 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  *        origin's `node` and `run` are each at most 64 bytes.
  *
  * Every numeric field at its widest plus slack: the widest line is a
- * TWR one, 553 bytes with its NUL left out, under the role and status
+ * TWR one, 558 bytes with its NUL left out, under the role and status
  * names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and

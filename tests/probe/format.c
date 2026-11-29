@@ -375,6 +375,12 @@ case_pack_power(void)
     if (!dw1000_probe_pack_power(0.0, &out) || out != 0)
 	return REASON("0.0 -> %u, want 0", out);
 
+    /* Finite, and far past what lround() converts. */
+    if (!dw1000_probe_pack_power(-1e300, &out) || out != 65535)
+	return REASON("clamp: -1e300 -> %u, want 65535", out);
+    if (!dw1000_probe_pack_power(1e300, &out) || out != 0)
+	return REASON("clamp: 1e300 -> %u, want 0", out);
+
     if (dw1000_probe_pack_power(INFINITY, &out))
 	return "INFINITY should return false";
     if (dw1000_probe_pack_power(-INFINITY, &out))
@@ -779,7 +785,7 @@ case_record_widest(void)
     o.run  = wide;
 
     memset(&r, 0, sizeof(r));
-    r.seq      = UINT16_MAX;
+    r.seq      = UINT32_MAX;
     r.exchange = DW1000_PROBE_EXCHANGE_DS;
     r.present  = DW1000_PROBE_F_ALL;
     r.t_sp = r.t_rp = r.t_sr = r.t_rr = r.t_sf = r.t_rf = 0xFFFFFFFFFFull;
@@ -806,6 +812,47 @@ case_record_widest(void)
     return NULL;
 }
 
+
+/* The record's seq counts the run past the 65535 a 16-bit field repeats
+ * at. */
+static const char *
+case_seq_wide(void)
+{
+    struct dw1000_probe_record r = {
+	.seq = 65536, .status = DW1000_PROBE_STATUS_OK,
+    };
+    struct dw1000_probe_origin o = { "T1", DW1000_PROBE_ROLE_TWR_INIT, "r1" };
+    char buf[DW1000_PROBE_RECORD_MAX];
+
+    dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+    if (strncmp(buf, "TWR seq=65536 ", 14) != 0)
+	return REASON("seq 65536 printed as: %.20s", buf);
+    r.seq = UINT32_MAX;
+    dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+    if (strncmp(buf, "TWR seq=4294967295 ", 19) != 0)
+	return REASON("seq UINT32_MAX printed as: %.30s", buf);
+    return NULL;
+}
+
+/* A record recomputed from instants that earn fewer distances does not
+ * keep the bits of the earlier computation. */
+static const char *
+case_distances_stale_bits(void)
+{
+    struct dw1000_probe_record r = {
+	.present = DW1000_PROBE_F_INSTANTS | DW1000_PROBE_F_SS |
+		   DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM,
+	.t_sp = 0, .t_rp = 0, .t_sr = 1000, .t_rr = 1000,
+	.t_sf = 1099511625776ull, .t_rf = 2000,
+    };
+
+    /* The instants of case_distances_bad_distance(): a zero sum. */
+    if (!dw1000_probe_distances(&r))
+	return "stale bits: dw1000_probe_distances() returned false";
+    if (r.present & (DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM))
+	return "stale bits: sym/asym kept from the earlier computation";
+    return NULL;
+}
 
 /*----------------------------------------------------------------------*/
 /* 11. dw1000_probe_exchange_name()                                     */
@@ -844,6 +891,10 @@ case_settle_params(void)
 		      dw1000_probe_settle_lines(&def));
     if (dw1000_probe_settle_params_valid(NULL))
 	return "NULL accepted";
+    p = def;
+    p.window_s = 1; p.interval_ms = 300; p.give_up_s = 100;
+    if (dw1000_probe_settle_params_valid(&p))
+	return "a window of 3.33 readings accepted";
 
 #define REFUSED(field, value, why)					\
     do {								\
@@ -1102,6 +1153,8 @@ main(void)
     step("distances: past int32_t, absent",
 	 case_distances_too_far());
     step("the widest TWR line fits",   case_record_widest());
+    step("a long run's seq",           case_seq_wide());
+    step("distances: stale bits",      case_distances_stale_bits());
     step("exchange names",             case_exchange_names());
     step("settle: parameters",         case_settle_params());
     step("settle: a still die",        case_settle_still());

@@ -40,6 +40,12 @@
 void
 dw1000_sleep(uint32_t us)
 {
+    /* k_usleep() takes a signed 32-bit count: a longer sleep is taken in
+     * pieces rather than wrapped into a negative one. */
+    while (us > (uint32_t)INT32_MAX) {
+        k_usleep(INT32_MAX);
+        us -= (uint32_t)INT32_MAX;
+    }
     k_usleep((int32_t)us);
 }
 
@@ -103,7 +109,10 @@ dw1000_thread_start(void (*fn)(void *arg), void *arg,
 {
     const int prio = k_thread_priority_get(k_current_get()) - (int)above;
 
-    if (prio < K_HIGHEST_THREAD_PRIO || !atomic_cas(&os_thread.used, 0, 1))
+    /* A cooperative caller is never preempted, so a thread beside it
+     * would run only where it yields: no load, whatever its priority. */
+    if (!k_is_preempt_thread() || prio < K_HIGHEST_THREAD_PRIO ||
+	!atomic_cas(&os_thread.used, 0, 1))
 	return NULL;
     os_thread.fn  = fn;
     os_thread.arg = arg;

@@ -214,7 +214,10 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
      * short frame of ours. Its own guard is the three bytes it reads. */
     if (len < 3 || buf[0] != 'd' || buf[1] != 'w' || buf[2] != 'p')
         return FRAME_DROP_FOREIGN;
-    if (len < FRAME_HDR_LEN + min_words * FRAME_WORD_LEN)
+    /* The driver's length counts the CRC the chip appends, which is no
+     * payload. */
+    if (len < DW1000_CRC_LENGTH ||
+        len - DW1000_CRC_LENGTH < FRAME_HDR_LEN + min_words * FRAME_WORD_LEN)
         return FRAME_DROP_SHORT;
     if ((char)buf[3] != want_type)
         return FRAME_DROP_TYPE;
@@ -514,19 +517,20 @@ heard_reset(void)
  * and the consequence of believing it was a responder that hung with
  * nothing printed rather than reporting what it had failed to hear.
  * See dw1000_probe_twr_resp_run() below).
- * Always starts from IDLE via dw1000_txrx_off(), which
+ * Always starts from IDLE via dw1000_txrx_idle(), which
  * dw1000_rx_set_timeout() requires (see its own doc comment), so a
  * caller never has to reason about what a previous wait or transmit left
- * the chip in. */
+ * the chip in. It keeps the pending events, so a frame that finished
+ * between the pass and the idle is still delivered by the next one. */
 static void
 rx_arm(dw1000_t *dw, uint32_t timeout_us)
 {
     uint32_t bounded = timeout_us > 65535U ? 65535U : timeout_us;
 
-    /* What the chip has raised is taken first: dw1000_txrx_off() drops
-     * the pending events, a frame received meanwhile among them. */
+    /* What the chip has raised is taken first, and the idle keeps what it
+     * raises meanwhile: a frame received in between is not dropped. */
     _dw1000_probe_events_poll(dw);
-    dw1000_txrx_off(dw);
+    dw1000_txrx_idle(dw);
     dw1000_rx_set_timeout(dw, (uint16_t)bounded);
     rx_armed_seq = rx_frame_seq;
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
@@ -627,10 +631,12 @@ frame_wait(dw1000_t *dw, char want_type, int expected_seq, uint16_t own_addr,
              * good: the ring is RX_RING deep, so a consumer that fell
              * further behind than that has lost the oldest entries. This
              * is the only remaining way to lose a received frame. */
-            uint32_t oldest = rx_frame_seq > RX_RING ? rx_frame_seq - RX_RING : 0;
-            if (heard_upto < oldest) {
-                heard_bump(&heard.overrun, oldest - heard_upto);
-                heard_upto = oldest;
+            /* Compared as a difference, so the counters wrapping past
+             * 2^32 does not read as a consumer ahead of the producer. */
+            const uint32_t behind = rx_frame_seq - heard_upto;
+            if (behind > RX_RING) {
+                heard_bump(&heard.overrun, behind - RX_RING);
+                heard_upto += behind - RX_RING;
             }
             /* One frame per turn, oldest first, so a burst is examined in
              * arrival order instead of collapsing to its last member.
@@ -891,7 +897,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
         struct dw1000_probe_record rec;
 
         memset(&rec, 0, sizeof(rec));
-        rec.seq      = (uint16_t)(counted ? i - warmup : 0);
+        rec.seq      = (uint32_t)(counted ? i - warmup : 0);
         rec.exchange = ss ? DW1000_PROBE_EXCHANGE_SS : DW1000_PROBE_EXCHANGE_DS;
         rec.status   = DW1000_PROBE_STATUS_NO_POLL;
 

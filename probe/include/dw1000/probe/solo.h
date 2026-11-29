@@ -81,10 +81,13 @@
  * @brief The most lines a sampled run of @p seconds emits: the opening
  *        sample, one per interval, and the closing one.
  *
- * Exact for the rx and temperature roles, whose duration is given; the
- * tx role runs as long as its frames take, so for it this is a floor.
- * 0 for an @p interval_ms the roles refuse (0, or above
+ * An upper bound for the rx and temperature roles, whose duration is
+ * given: a run whose duration is a whole number of intervals emits one
+ * line fewer, the closing sample standing in for the one due at the end.
+ * The tx role runs as long as its frames take, so for it this is a
+ * floor. 0 for an @p interval_ms the roles refuse (0, or above
  * DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS): a refused run emits no line.
+ * SIZE_MAX when the count does not fit a size_t: no buffer holds it.
  */
 size_t dw1000_probe_sampled_lines(uint32_t seconds, uint32_t interval_ms);
 

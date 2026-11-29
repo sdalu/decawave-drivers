@@ -49,7 +49,10 @@ dw1000_probe_radio_default(struct dw1000_probe_radio *radio,
     radio->channel          = 5;
     radio->bitrate_kbps     = 6800;
     radio->prf_mhz          = 64;
-    radio->preamble         = 128;
+    /* 128 is a proprietary length; a build without them takes the
+     * shortest standard one, or the defaults would not validate. */
+    radio->preamble         = DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH ? 128
+                                                                      : 64;
     radio->pac              = 8;
     radio->tx_code          = 10;
     radio->rx_code          = 10;

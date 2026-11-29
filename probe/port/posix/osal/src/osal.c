@@ -238,7 +238,9 @@ typedef cpu_set_t os_cpuset_t;
 typedef cpuset_t  os_cpuset_t;
 #endif
 
-static os_cpuset_t os_unpinned;
+/* The caller's own set, kept per thread: a pin of one thread must not
+ * restore another's. */
+static _Thread_local os_cpuset_t os_unpinned;
 
 bool
 dw1000_pin(void)

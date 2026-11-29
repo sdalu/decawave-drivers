@@ -127,6 +127,11 @@ dw1000_probe_distances(struct dw1000_probe_record *record)
 	    != DW1000_PROBE_F_INSTANTS_SS)
 	return false;
 
+    /* Derived bits are this call's to set: a record recomputed from
+     * other instants must not keep a bit its new values do not earn. */
+    record->present &= ~(DW1000_PROBE_F_SS | DW1000_PROBE_F_SYM |
+			 DW1000_PROBE_F_ASYM);
+
     round1 = delta40(record->t_rr, record->t_sp);
     reply1 = delta40(record->t_sr, record->t_rp);
 
@@ -166,19 +171,19 @@ bool
 dw1000_probe_pack_power(double dbm, uint16_t *out)
 {
     double scaled;
-    long   v;
 
     if (!isfinite(dbm))
 	return false;
 
+    /* Clamped before the conversion: lround() of a value outside long's
+     * range is unspecified, and a finite dBm can reach one. */
     scaled = -dbm * 100.0;
-    v = lround(scaled);
-    if (v < 0)
-	v = 0;
-    else if (v > 65535)
-	v = 65535;
+    if (scaled < 0.0)
+	scaled = 0.0;
+    else if (scaled > 65535.0)
+	scaled = 65535.0;
 
-    *out = (uint16_t)v;
+    *out = (uint16_t)lround(scaled);
     return true;
 }
 
@@ -318,7 +323,7 @@ dw1000_probe_record_format(char *buf, size_t len,
     char b_ttck[DW1000_PROBE_FIELD_BUFSZ], b_carint[DW1000_PROBE_FIELD_BUFSZ];
 
     return (size_t)snprintf(buf, len,
-	"TWR seq=%u"
+	"TWR seq=%lu"
 	" t_sp=%s t_rp=%s t_sr=%s t_rr=%s t_sf=%s t_rf=%s"
 	" sym_mm=%s asym_mm=%s"
 	" resp_temp=%s resp_vbat=%s init_temp=%s init_vbat=%s"
@@ -326,7 +331,7 @@ dw1000_probe_record_format(char *buf, size_t len,
 	" exchange=%s ss_mm=%s"
 	" init_ttck_ppm=%s init_carint_ppm=%s"
 	" status=%s node=%s role=%s run=%s",
-	(unsigned)record->seq,
+	(unsigned long)record->seq,
 	fmt_u64(b_t_sp, sizeof(b_t_sp), p, DW1000_PROBE_F_T_SP, record->t_sp),
 	fmt_u64(b_t_rp, sizeof(b_t_rp), p, DW1000_PROBE_F_T_RP, record->t_rp),
 	fmt_u64(b_t_sr, sizeof(b_t_sr), p, DW1000_PROBE_F_T_SR, record->t_sr),
