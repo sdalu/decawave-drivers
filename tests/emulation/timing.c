@@ -401,8 +401,22 @@ static struct {
     bool     tx_dropped;
 } evt = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
-    .wake = PTHREAD_COND_INITIALIZER,
 };
+
+/* The line's condition variable times out on the monotonic clock, as
+ * wait_line() computes its deadline on it: a step's wait does not
+ * stretch or shrink with a wall-clock adjustment. Called once, before
+ * any thread signals it. */
+static void
+evt_init(void)
+{
+    pthread_condattr_t attr;
+
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&evt.wake, &attr);
+    pthread_condattr_destroy(&attr);
+}
 
 static void cb_tx_done(dw1000_t *dw, uint32_t status)
 { (void)dw; (void)status; evt.tx_done = true; }
@@ -490,7 +504,7 @@ wait_line(unsigned timeout_ms)
     struct timespec deadline;
     bool got;
 
-    clock_gettime(CLOCK_REALTIME, &deadline);
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
     deadline.tv_sec  += timeout_ms / 1000;
     deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
     if (deadline.tv_nsec >= 1000000000L) {
@@ -1366,9 +1380,16 @@ step_tx_delayed_flags_at_instant(dw1000_t *dw, struct stub *s)
  * it, so the line is low and TXFRB starts clear. After, the driver's
  * mask comes back through a zero, which makes a standing TXFRS a rising
  * edge again for the completion to be processed on.
+ *
+ * The stub holds the completion for TX_FLAGS_HOLD_MS, so that at the
+ * interrupt the frame is on the air with TXFRB set and TXFRS clear: a
+ * model that raised TXFRB together with the completion shows TXFRS
+ * there. A read that the clock puts at or past the end of the hold is a
+ * window the host missed, not a reading of the model, and the attempt
+ * is made once more, as flags_at_instant_once() does.
  */
 static const char *
-step_tx_delayed_txfrb_interrupt(dw1000_t *dw, struct stub *s)
+tx_delayed_txfrb_interrupt_once(dw1000_t *dw, struct stub *s, bool *missed)
 {
     const uint32_t tx_flags = DW1000_FLG_SYS_STATUS_TXFRB |
 			      DW1000_FLG_SYS_STATUS_TXPRS |
@@ -1377,12 +1398,16 @@ step_tx_delayed_txfrb_interrupt(dw1000_t *dw, struct stub *s)
     const char    *why      = NULL;
     uint32_t       sys_mask;
     uint32_t       st;
-    uint64_t       dx;
+    uint64_t       dx, now, seen_at;
+    unsigned       before;
+    bool           sent;
 
+    *missed = false;
     cfgp->rx_keep_on = 0;
     pthread_mutex_lock(&s->lock);
     s->deliver          = false;
-    s->tx_done_delay_ms = 0;
+    s->tx_done_delay_ms = TX_FLAGS_HOLD_MS;
+    before              = s->tx_count;
     pthread_mutex_unlock(&s->lock);
 
     dw1000_txrx_idle(dw);
@@ -1408,19 +1433,46 @@ step_tx_delayed_txfrb_interrupt(dw1000_t *dw, struct stub *s)
 	why = "no interrupt for TXFRB with MTXFRB alone unmasked";
 	goto done;
     }
-    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-    if ((st & DW1000_FLG_SYS_STATUS_TXFRB) == 0) {
+    st  = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    now = dw1000_emulation_clock();
+    pthread_mutex_lock(&s->lock);
+    sent    = s->tx_count != before;
+    seen_at = s->tx_seen_at;
+    pthread_mutex_unlock(&s->lock);
+    if (sent && (delta(seen_at, now) >= (int64_t)MSEC(TX_FLAGS_HOLD_MS))) {
+	*missed = true;
+	goto done;
+    }
+    if ((st & tx_flags) != DW1000_FLG_SYS_STATUS_TXFRB) {
 	why = REASON("SYS_STATUS 0x%08" PRIx32 " at the interrupt:"
-		     " want TXFRB set", st);
+		     " want TXFRB set and TXPRS, TXPHS and TXFRS clear",
+		     st);
 	goto done;
     }
 
 done:
+    pthread_mutex_lock(&s->lock);
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, sys_mask);
     if (why == NULL && (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done))
 	why = "no completion for the delayed send";
     dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_tx_delayed_txfrb_interrupt(dw1000_t *dw, struct stub *s)
+{
+    bool        missed;
+    const char *why = tx_delayed_txfrb_interrupt_once(dw, s, &missed);
+
+    if ((why == NULL) && missed)
+	why = tx_delayed_txfrb_interrupt_once(dw, s, &missed);
+    if ((why == NULL) && missed)
+	why = "the interrupt was read outside its window twice: the host"
+	      " was held up too long for the step to tell anything";
     return why;
 }
 
@@ -6194,6 +6246,7 @@ main(void)
     };
 
     setvbuf(stdout, NULL, _IOLBF, 0);
+    evt_init();
     signal(SIGALRM, on_alarm);
     alarm(60);
 

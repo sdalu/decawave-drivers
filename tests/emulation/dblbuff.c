@@ -813,26 +813,90 @@ restart(dw1000_t *dw)
     return NULL;
 }
 
-/* Ask the medium for a burst and give the frames time to land. */
+/* What a landed frame leaves in SYS_STATUS: a good frame, a damaged one,
+ * a header error, a frame lost to a full buffer pair.
+ */
+#define RX_END_BITS     (DW1000_FLG_SYS_STATUS_RXFCG |  \
+			 DW1000_FLG_SYS_STATUS_RXFCE |  \
+			 DW1000_FLG_SYS_STATUS_RXPHE |  \
+			 DW1000_FLG_SYS_STATUS_RXRFSL | \
+			 DW1000_FLG_SYS_STATUS_RXOVRR)
+
+/* How the pointers stand when a burst has landed. */
+enum ptrs { PTRS_ANY, PTRS_EQUAL };
+
+/* How long a frame that nothing receives is given to show it was
+ * dropped. */
+#define DROPPED_FRAME_SETTLE_US 150000
+
 static void
-deliver(dw1000_t *dw, struct stub *s, unsigned n)
+start_burst(dw1000_t *dw, struct stub *s, unsigned n)
 {
     pthread_mutex_lock(&s->lock);
     s->burst = n;
     pthread_mutex_unlock(&s->lock);
 
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE | DW1000_RX_NO_DBLBUFF_SYNC);
-    usleep(150000);
+}
+
+/* Ask the medium for a burst and wait until `bits` all stand in
+ * SYS_STATUS and the pointers stand as `ptrs` says: the state its last
+ * frame leaves, which a step names because the earlier frames of a
+ * burst leave a different one. Two seconds is the ceiling, and a burst
+ * that did not land is left for the step's own check to report.
+ */
+static void
+deliver_until(dw1000_t *dw, struct stub *s, unsigned n, uint32_t bits,
+	      enum ptrs ptrs)
+{
+    start_burst(dw, s, n);
+
+    for (int i = 0 ; i < WAIT_STEPS ; i++) {
+	uint32_t st = sys_status(dw);
+	int      host, ic;
+
+	buffer_pointers(dw, &host, &ic);
+	if ((st & bits) == bits && (ptrs == PTRS_ANY || host == ic))
+	    return;
+	usleep(WAIT_SLEEP_US);
+    }
+}
+
+/* Ask the medium for one frame and wait until it has left its mark: the
+ * IC pointer has moved off where it stood before the receiver was
+ * enabled, or an error bit stands that did not (a damaged frame keeps
+ * the pointer where it is). RXFCG is not a mark of its own: the enable
+ * itself resets the aligned word's stale RXFCG, so it can differ before
+ * the frame has landed.
+ */
+static void
+deliver(dw1000_t *dw, struct stub *s)
+{
+    uint32_t st0 = sys_status(dw);
+    int      host0, ic0;
+
+    buffer_pointers(dw, &host0, &ic0);
+    start_burst(dw, s, 1);
+
+    for (int i = 0 ; i < WAIT_STEPS ; i++) {
+	uint32_t st = sys_status(dw);
+	int      host, ic;
+
+	buffer_pointers(dw, &host, &ic);
+	if (ic != ic0 ||
+	    (st & ~st0 & RX_END_BITS & ~DW1000_FLG_SYS_STATUS_RXFCG))
+	    return;
+	usleep(WAIT_SLEEP_US);
+    }
 }
 
 /* A frame, and not a moment's sleep afterwards.
  *
- * deliver() above gives the burst 150 ms to land, which is right for
- * every step that wants the frame simply to be there. The LDE step
- * wants the opposite: the TRXOFF that cuts the run has to be issued
- * while the run is still going, so the frame has to be caught the
- * instant the model reports it. Hence the tight poll, with no usleep in
- * it, and the same two second ceiling the other waits use.
+ * deliver() above sleeps between its polls, which is right for every
+ * step that wants the frame simply to be there. The LDE step wants the
+ * opposite: the TRXOFF that cuts the run has to be issued while the run
+ * is still going, so the frame has to be caught the instant the model
+ * reports it. Hence the tight poll, with no usleep in it.
  *
  * The word that was read is handed back either way: on a timeout it is
  * the evidence.
@@ -900,7 +964,7 @@ step_one_frame_moves_ic(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    deliver(dw, s, 1);
+    deliver(dw, s);
 
     buffer_pointers(dw, &host, &ic);
     if (host == ic)
@@ -934,7 +998,7 @@ step_two_frames_two_sets(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    deliver(dw, s, 2);
+    deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL);
 
     /* Both buffers are full, so the IC has come all the way round and
      * the pointers agree again, with two frames outstanding, not none.
@@ -978,7 +1042,7 @@ step_overrun(dw1000_t *dw, struct stub *s)
     before = s->next_id;
     pthread_mutex_unlock(&s->lock);
 
-    deliver(dw, s, 3);
+    deliver_until(dw, s, 3, DW1000_FLG_SYS_STATUS_RXOVRR, PTRS_ANY);
 
     if (!(sys_status(dw) & DW1000_FLG_SYS_STATUS_RXOVRR))
 	return "a third frame with both buffers full did not set RXOVRR";
@@ -1044,7 +1108,11 @@ step_single_buffered(dw1000_t *dw, struct stub *s)
     first = s->next_id;
     pthread_mutex_unlock(&s->lock);
 
-    deliver(dw, s, 2);
+    /* The second frame arrives with nothing listening and is dropped,
+     * which leaves nothing to poll for: the first frame's mark is
+     * awaited, and the dropped one is given a settle after it. */
+    deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_ANY);
+    usleep(DROPPED_FRAME_SETTLE_US);
 
     buffer_pointers(dw, &host1, &ic1);
     if (host1 != host0 || ic1 != ic0)
@@ -1101,7 +1169,7 @@ step_second_frame_interrupts(dw1000_t *dw, struct stub *s)
     if (!(mask & DW1000_FLG_SYS_STATUS_RXFCG))
 	return "RXFCG is masked, so this step would prove nothing";
 
-    deliver(dw, s, 2);
+    deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL);
 
     // First frame: in the set the host is on, and the line is asserted.
     if (buffered_frame_id(dw) != (int)first)
@@ -1157,7 +1225,7 @@ step_bad_crc_keeps_buffer(dw1000_t *dw, struct stub *s)
     s->corrupt = 0;             /* damage the first of the two */
     pthread_mutex_unlock(&s->lock);
 
-    deliver(dw, s, 2);
+    deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_ANY);
 
     /* One frame was kept, not two: the IC pointer moved once, so it now
      * differs from the host's, which has not moved at all.
@@ -1274,7 +1342,7 @@ step_hold_survives_txrx_off(dw1000_t *dw, struct stub *s)
     first = s->next_id;
     pthread_mutex_unlock(&s->lock);
 
-    deliver(dw, s, 1);
+    deliver(dw, s);
 
     memset(&rx_probe, 0, sizeof(rx_probe));
     rx_probe.active = true;
@@ -1339,7 +1407,7 @@ step_rx_start_keeps_a_queued_frame(dw1000_t *dw, struct stub *s)
     first = s->next_id;
     pthread_mutex_unlock(&s->lock);
 
-    deliver(dw, s, 1);
+    deliver(dw, s);
 
     /* The premise: a frame is queued and unprocessed, so the pointers
      * differ and the chip's RXFCG stands. Without that this step proves
@@ -1421,7 +1489,7 @@ step_error_beside_a_good_frame(dw1000_t *dw, struct stub *s)
     g_stub = s;
 
     /* Frame 1: good, completed into the host's buffer, unreported. */
-    deliver(dw, s, 1);
+    deliver(dw, s);
     if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_one))
 	return REASON("no RXFCG for the first frame within 2 s"
 		      " (status 0x%08" PRIx32 ")", st_one);
@@ -1429,7 +1497,7 @@ step_error_beside_a_good_frame(dw1000_t *dw, struct stub *s)
 
     /* Frame 2: fails in its PHY header, so RXPHE joins that RXFCG. */
     dw1000_emulation_fail_next_frame(g_emulation);
-    deliver(dw, s, 1);
+    deliver(dw, s);
     if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG |
 			      DW1000_FLG_SYS_STATUS_RXPHE, &st_two))
 	return REASON("RXPHE never stood beside RXFCG within 2 s"
@@ -1494,9 +1562,12 @@ step_error_beside_a_good_frame(dw1000_t *dw, struct stub *s)
     printf("    second pass                 : %u rx_ok, %u rx_error\n",
 	   err_probe.rx_ok_2, err_probe.rx_error_2);
 
-    if (st_after & DW1000_FLG_SYS_STATUS_RXFCG)
-	return NULL;                    /* still queued, still reportable */
-    if (err_probe.rx_ok_2 > 0) {
+    if (err_probe.rx_ok_2 > 0 || (st_after & DW1000_FLG_SYS_STATUS_RXFCG)) {
+	/* Whether frame 3 stood in the word the pass left or not, the
+	 * second pass reports it once, and not the first frame again. */
+	if (err_probe.rx_ok_2 != 1)
+	    return REASON("the second pass raised %u rx_ok, want 1 (frame"
+			  " %u, once)", err_probe.rx_ok_2, first + 2);
 	if (err_probe.id_ok_2 != (int)(first + 2))
 	    return REASON("the second pass reported frame %d, want %u",
 			  err_probe.id_ok_2, first + 2);
@@ -1539,12 +1610,12 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct stub *s)
     memset(&err_probe, 0, sizeof(err_probe));
     g_stub = s;
 
-    deliver(dw, s, 1);
+    deliver(dw, s);
     if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_one))
 	return REASON("no RXFCG for the first frame within 2 s"
 		      " (status 0x%08" PRIx32 ")", st_one);
     dw1000_emulation_fail_next_frame(g_emulation);
-    deliver(dw, s, 1);
+    deliver(dw, s);
     if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG |
 			      DW1000_FLG_SYS_STATUS_RXPHE, &st_two))
 	return REASON("RXPHE never stood beside RXFCG within 2 s"
@@ -1669,7 +1740,7 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
      * the bench's setting and what leaves the host to read it out over
      * its own send.
      */
-    deliver(dw, s, 1);
+    deliver(dw, s);
     if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
 	return REASON("no RXFCG for the frame within 2 s"
 		      " (status 0x%08" PRIx32 ")", st_frame);
@@ -1958,7 +2029,7 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
      * re-arms nothing on its own, no more than it does after an RXPHE,
      * and the host asks for the receiver as it always does.
      */
-    deliver(dw, s, 1);
+    deliver(dw, s);
     stamp = stub_last_stamp(s);
     dw1000_process_events(dw);
 
@@ -2111,7 +2182,7 @@ step_errata_rx1(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    deliver(dw, s, 1);
+    deliver(dw, s);
 
     memset(&rx_probe, 0, sizeof(rx_probe));
     rx_probe.active   = true;
@@ -2151,7 +2222,7 @@ step_errata_rx1_unreported(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    deliver(dw, s, 1);
+    deliver(dw, s);
     if (! ((st = sys_status(dw)) & DW1000_FLG_SYS_STATUS_RXFCG))
 	return REASON("no frame stands before the send (SYS_STATUS"
 		      " 0x%08" PRIx32 ")", st);
@@ -2235,7 +2306,7 @@ carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
     g_stub = s;
 
     dw1000_emulation_carrier_integrator(g_emulation, first);
-    deliver(dw, s, 1);
+    deliver(dw, s);
     if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
 	return REASON("no RXFCG for the first frame within 2 s"
 		      " (status 0x%08" PRIx32 ")", st);
