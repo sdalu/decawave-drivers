@@ -134,7 +134,9 @@ struct dw1000_probe_settle {
     uint32_t samples_per_window;
     uint32_t windows_max;            /**< windows that fit the give-up    */
 
-    int32_t  sum;                    /**< of the open window's readings   */
+    int64_t  sum;                    /**< of the open window's readings:
+                                          up to 2^32 of them, past
+                                          int32_t                         */
     uint32_t n;                      /**< readings in the open window     */
 
     uint32_t closed;                 /**< windows closed so far           */

@@ -95,6 +95,20 @@ ticks_to_dmm(int64_t num, int64_t den)
     return (int32_t)llround((double)num / (double)den * tenths_per_tick);
 }
 
+/* Whether a*b, and its difference with another such product, stay
+ * inside int64_t. Each interval is a 40-bit delta, so the magnitudes
+ * are safe to take, but a product of two of them is not: the
+ * responder's instants arrive in REPORT, and a peer can put any word
+ * there. */
+static bool
+product_fits(int64_t a, int64_t b)
+{
+    const int64_t ma = a < 0 ? -a : a;
+    const int64_t mb = b < 0 ? -b : b;
+
+    return mb == 0 || ma <= (INT64_MAX / 2) / mb;
+}
+
 bool
 dw1000_probe_distances(struct dw1000_probe_record *record)
 {
@@ -116,7 +130,8 @@ dw1000_probe_distances(struct dw1000_probe_record *record)
 	reply2 = delta40(record->t_sf, record->t_rr);
 
 	sum = round1 + reply1 + round2 + reply2;
-	if (sum != 0) {
+	if (sum != 0 &&
+	    product_fits(round1, round2) && product_fits(reply1, reply2)) {
 	    /* round1*round2 and reply1*reply2 each reach ~1.6e16 for a
 	     * 2 ms reply: past a double's 53-bit mantissa but well
 	     * inside int64_t, so both products and their difference are

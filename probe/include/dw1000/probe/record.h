@@ -64,7 +64,9 @@ typedef enum {
     DW1000_PROBE_STATUS_NO_REPORT,     /**< FINAL sent (or, single-sided,
                                      RESPONSE received), no REPORT: no
                                      distance, every estimate needing t_sr */
-    DW1000_PROBE_STATUS_BAD_DISTANCE,  /**< six instants, intervals sum to zero   */
+    DW1000_PROBE_STATUS_BAD_DISTANCE,  /**< six instants, intervals sum to
+                                     zero or too long for the Neirynck
+                                     products                              */
     DW1000_PROBE_STATUS__COUNT
 } dw1000_probe_status_t;
 
@@ -118,7 +120,8 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  *    REPORT, so an attempt that ended earlier has the initiator's and
  *    not the responder's;
  *  - it could not be computed: both distances, when the four intervals
- *    sum to zero (DW1000_PROBE_STATUS_BAD_DISTANCE);
+ *    sum to zero, or when two of them are too long for their Neirynck
+ *    product to fit int64_t (DW1000_PROBE_STATUS_BAD_DISTANCE);
  *  - there was no estimate: dw1000_rx_get_power_estimate() yields
  *    -INFINITY when the preamble accumulation count came out 0: a frame
  *    shorter than the SFD adjustment, or a failed read of RX_FINFO. The
@@ -277,7 +280,9 @@ struct dw1000_probe_record {
  * @return false only when not even the single-sided estimate could be
  *         computed, which means one of its four instants (t_sp, t_rp,
  *         t_sr, t_rr) was missing. A four-interval sum of zero is NOT
- *         that case: it costs `sym` and `asym` alone (their bits stay
+ *         that case, nor is a pair of intervals whose Neirynck product
+ *         (round1*round2 or reply1*reply2) passes half of INT64_MAX,
+ *         which a peer's REPORT can carry: either costs `sym` and `asym` alone (their bits stay
  *         clear and the record
  *         is DW1000_PROBE_STATUS_BAD_DISTANCE), while the single-sided
  *         estimate still stands, so the answer is still true. (The
@@ -348,12 +353,14 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  * @brief Enough for any line these formatters produce, PROVIDED the
  *        origin's `node` and `run` are each at most 64 bytes.
  *
- * Every numeric field at its widest plus slack. The origin strings are
+ * Every numeric field at its widest plus slack: the widest line is a
+ * TWR one, 553 bytes with its NUL left out, under the role and status
+ * names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and
  * truncation is visible in the return value.
  */
-#define DW1000_PROBE_RECORD_MAX 512
+#define DW1000_PROBE_RECORD_MAX 576
 
 /**
  * @brief What a whole run amounted to.

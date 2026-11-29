@@ -633,6 +633,78 @@ case_distances_bad_distance(void)
     return NULL;
 }
 
+/* The responder's two instants arrive in REPORT, so a peer can supply
+ * any 40-bit word for them: here t_rf a quarter of the counter after
+ * t_sr, a round2 whose product with round1 is past int64_t. The
+ * Neirynck product is not taken, and the record is the one the zero sum
+ * makes: ss valid, sym/asym left clear (DW1000_PROBE_STATUS_BAD_DISTANCE).
+ */
+static const char *
+case_distances_wide_interval(void)
+{
+    struct dw1000_probe_record r = {
+	.present = DW1000_PROBE_F_INSTANTS,
+	.t_sp = 1000000000ull, .t_rp = 5000000100ull,
+	.t_sr = 5128000100ull, .t_rr = 1128000200ull,
+	.t_sf = 1256000200ull, .t_rf = 5128000100ull + (1ull << 38),
+    };
+
+    if (!dw1000_probe_distances(&r))
+	return "wide interval: dw1000_probe_distances() returned false";
+    if ((r.present & DW1000_PROBE_F_SS) == 0)
+	return "wide interval: F_SS not set";
+    if (r.present & (DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM))
+	return REASON("wide interval: F_SYM/F_ASYM set, asym_dmm=%d",
+		      r.asym_dmm);
+    return NULL;
+}
+
+/* The widest TWR line: every field present and at its widest, the
+ * longest role and status names, and both origin strings at the 64
+ * bytes DW1000_PROBE_RECORD_MAX states. */
+static const char *
+case_record_widest(void)
+{
+    char wide[65];
+    char buf[DW1000_PROBE_RECORD_MAX];
+    struct dw1000_probe_origin o;
+    struct dw1000_probe_record r;
+    size_t want = 0;
+    int role, status;
+
+    memset(wide, 'x', sizeof(wide) - 1);
+    wide[sizeof(wide) - 1] = '\0';
+    o.node = wide;
+    o.run  = wide;
+
+    memset(&r, 0, sizeof(r));
+    r.seq      = UINT16_MAX;
+    r.exchange = DW1000_PROBE_EXCHANGE_DS;
+    r.present  = DW1000_PROBE_F_ALL;
+    r.t_sp = r.t_rp = r.t_sr = r.t_rr = r.t_sf = r.t_rf = 0xFFFFFFFFFFull;
+    r.ss_dmm = r.sym_dmm = r.asym_dmm = INT32_MIN;
+    r.resp_temp = r.init_temp = INT16_MIN;
+    r.resp_vbat = r.init_vbat = UINT16_MAX;
+    r.resp_rx = r.resp_fp = r.init_rx = r.init_fp = UINT16_MAX;
+    r.init_ttck_ppb = r.init_carint_ppb = INT32_MIN;
+
+    for (role = 0; role < DW1000_PROBE_ROLE__COUNT; role++)
+	for (status = 0; status < DW1000_PROBE_STATUS__COUNT; status++) {
+	    size_t n;
+
+	    o.role   = (dw1000_probe_role_t)role;
+	    r.status = (dw1000_probe_status_t)status;
+	    n = dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+	    if (n > want)
+		want = n;
+	}
+    if (want >= DW1000_PROBE_RECORD_MAX)
+	return REASON("the widest TWR line wants %zu bytes,"
+		      " DW1000_PROBE_RECORD_MAX is %d",
+		      want, DW1000_PROBE_RECORD_MAX);
+    return NULL;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* 11. dw1000_probe_exchange_name()                                     */
@@ -838,6 +910,29 @@ case_settle_strict_and_negative(void)
     return NULL;
 }
 
+/* The longest window the parameters allow at the shortest interval: a
+ * million readings of 30 degrees, whose sum is past int32_t. */
+static const char *
+case_settle_long_window(void)
+{
+    static const struct dw1000_probe_settle_params p = {
+	.interval_ms = 1, .window_s = 1000, .windows = 2,
+	.threshold_cdeg = 20, .give_up_s = 2000,
+    };
+    struct dw1000_probe_settle rule;
+    uint32_t i;
+
+    if (!dw1000_probe_settle_params_valid(&p))
+	return "the parameters are refused";
+    dw1000_probe_settle_start(&rule, &p);
+    for (i = 0; i < 1000000u; i++)
+	dw1000_probe_settle_feed(&rule, 3000);
+    if (rule.closed != 1 || rule.mean != 3000)
+	return REASON("window %lu closed with mean %d, want 1 and 3000",
+		      (unsigned long)rule.closed, rule.mean);
+    return NULL;
+}
+
 static const char *
 case_settle_line(void)
 {
@@ -901,12 +996,16 @@ main(void)
     step("distances: ss only",         case_distances_ss_only());
     step("distances: missing instant", case_distances_missing_instant());
     step("distances: zero-sum",        case_distances_bad_distance());
+    step("distances: a peer's wide interval",
+	 case_distances_wide_interval());
+    step("the widest TWR line fits",   case_record_widest());
     step("exchange names",             case_exchange_names());
     step("settle: parameters",         case_settle_params());
     step("settle: a still die",        case_settle_still());
     step("settle: a dithering die",    case_settle_dither());
     step("settle: a steady climb",     case_settle_climb());
     step("settle: strict, negative",   case_settle_strict_and_negative());
+    step("settle: a long window's mean", case_settle_long_window());
     step("settle: the SETTLE line",    case_settle_line());
 
     return failures == 0 ? 0 : 1;

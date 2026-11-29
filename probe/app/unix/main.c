@@ -419,7 +419,10 @@ parse_power(const char *s, uint8_t *encoded)
     const char *p = s;
     int tenths = 0, digits = 0;
 
-    for (; *p >= '0' && *p <= '9'; p++) {
+    /* Stopped once well past the most (30.5 dB), as parse_cdeg() is: a
+     * digit left over refuses the value, where taking it would overflow
+     * int for a long enough one. */
+    for (; *p >= '0' && *p <= '9' && tenths < 1000; p++) {
         tenths = tenths * 10 + (*p - '0');
         digits++;
     }
@@ -995,6 +998,9 @@ main(int argc, char *argv[])
                 break;
             case DW1000_PROBE_TX_REFUSED_IO_START:
                 WARN("tx: --io could not start the receiver");
+                break;
+            case DW1000_PROBE_TX_REFUSED_INTERVAL:
+                WARN("tx: the sampling interval is out of range");
                 break;
             case DW1000_PROBE_TX_REFUSED_STRESS_THREAD:
             default:

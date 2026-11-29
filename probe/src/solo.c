@@ -47,8 +47,8 @@
 /*======================================================================*/
 
 /* How long a role's loop waits on the interrupt latch with nothing
- * coming: an event ends the wait at once, so this bounds only how late
- * a sample owed is taken. */
+ * coming: an event ends the wait at once, and so does the next sample
+ * due (sampler_wake()). */
 #define SOLO_TICK_US        50000U
 
 /* How soon a sample put off by a pending send is tried again once that
@@ -98,9 +98,20 @@ struct sampler {
                                                last ran the pass       */
 };
 
+/* An interval of 0 would never advance the sampling, and one above the
+ * most would wrap in microseconds. */
+static bool
+interval_valid(uint32_t interval_ms)
+{
+    return interval_ms != 0 &&
+           interval_ms <= DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS;
+}
+
 size_t
 dw1000_probe_sampled_lines(uint32_t seconds, uint32_t interval_ms)
 {
+    if (!interval_valid(interval_ms))
+        return 0;
     return (size_t)((uint64_t)seconds * 1000u / interval_ms) + 2;
 }
 
@@ -216,6 +227,17 @@ sampler_due(struct sampler *s, dw1000_time_t *at,
     return true;
 }
 
+/* When a wait from @p now ends with nothing coming: at the tick, or at
+ * the next sample when that is sooner, or an interval below the tick
+ * would be sampled at the tick. */
+static dw1000_time_t
+sampler_wake(const struct sampler *s, dw1000_time_t now)
+{
+    const dw1000_time_t tick = now + SOLO_TICK_US;
+
+    return s->next < tick ? s->next : tick;
+}
+
 static void
 sampler_end(struct sampler *s)
 {
@@ -269,7 +291,7 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
                 return;
         }
 
-        dw1000_time_t until = now + SOLO_TICK_US;
+        dw1000_time_t until = sampler_wake(s, now);
         if (s->deferred)
             until = s->send_over > now ? s->send_over : now + SOLO_DEFER_US;
         if (!before_send || until < deadline) {
@@ -546,8 +568,10 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
     long     i;
 
     /* Refused before the SETUP line: a refused run emits nothing. */
-    result.refusal = tx_refusal(dw, gap_us, jitter_us, p,
-                                &result.stress_step_us);
+    result.refusal = interval_valid(interval_ms)
+                   ? tx_refusal(dw, gap_us, jitter_us, p,
+                                &result.stress_step_us)
+                   : DW1000_PROBE_TX_REFUSED_INTERVAL;
     if (result.refusal != DW1000_PROBE_TX_REFUSED_NONE) {
         result.failed = true;
         return result;
@@ -728,15 +752,22 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     bool     rearm = !dw->config->dblbuff;
     int      rc;
 
+    memset(&result, 0, sizeof(result));
+    result.settle = DW1000_PROBE_SETTLE_SAMPLING;
+    if (settle != NULL)
+        interval_ms = settle->interval_ms;
+
+    /* Refused before the SETUP line: a refused run emits nothing. */
+    if (!interval_valid(interval_ms)) {
+        result.failed = true;
+        return result;
+    }
+
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_RX, node_name);
     _dw1000_probe_events_start(dw);
 
-    memset(&result, 0, sizeof(result));
-    result.settle = DW1000_PROBE_SETTLE_SAMPLING;
-    if (settle != NULL) {
+    if (settle != NULL)
         dw1000_probe_settle_start(&rule, settle);
-        interval_ms = settle->interval_ms;
-    }
 
     sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_RX,
                   node_name, emit_line);
@@ -795,7 +826,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
                     break;
             }
         }
-        dw1000_time_t until = dw1000_now() + SOLO_TICK_US;
+        dw1000_time_t until = sampler_wake(&s, dw1000_now());
         if (settle == NULL && end < until)
             until = end;
         _dw1000_probe_events_wait(dw, until);
@@ -840,8 +871,14 @@ dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
                              uint32_t interval_ms, const char *node_name,
                              void (*emit_line)(const char *line))
 {
-    struct dw1000_probe_temperature_result result;
+    struct dw1000_probe_temperature_result result = { 0 };
     struct sampler s;
+
+    /* Refused before the SETUP line: a refused run emits nothing. */
+    if (!interval_valid(interval_ms)) {
+        result.failed = true;
+        return result;
+    }
 
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TEMPERATURE, node_name);
     _dw1000_probe_events_start(dw);

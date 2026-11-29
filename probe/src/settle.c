@@ -83,12 +83,12 @@ dw1000_probe_settle_start(struct dw1000_probe_settle *s,
  * die sitting between two codes does not have its mean pulled towards
  * zero by truncation. */
 static int16_t
-mean_of(int32_t sum, uint32_t n)
+mean_of(int64_t sum, uint32_t n)
 {
-    int32_t half = (int32_t)(n / 2);
+    int64_t half = (int64_t)(n / 2);
 
-    return (int16_t)(sum >= 0 ? (sum + half) / (int32_t)n
-			      : (sum - half) / (int32_t)n);
+    return (int16_t)(sum >= 0 ? (sum + half) / (int64_t)n
+			      : (sum - half) / (int64_t)n);
 }
 
 dw1000_probe_settle_state_t

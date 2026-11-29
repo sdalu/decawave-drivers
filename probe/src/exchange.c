@@ -82,6 +82,7 @@
  * footprint.
  */
 
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -876,7 +877,9 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
     struct dw1000_probe_twr_init_result result = { 0, 0 };
     char    line[DW1000_PROBE_RECORD_MAX];
     uint8_t wire_seq = 0;
-    long    total    = warmup + count;
+    /* Saturated: a count near LONG_MAX would overflow the sum and run
+     * nothing. */
+    long    total    = count > LONG_MAX - warmup ? LONG_MAX : warmup + count;
     long    i;
 
     _dw1000_probe_events_start(dw);

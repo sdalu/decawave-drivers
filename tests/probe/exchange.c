@@ -101,6 +101,11 @@ typedef cpu_set_t cpus_t;
 #define HAVE_AFFINITY
 #endif
 
+/* First of the project's headers, so that it is compiled alone: a
+ * declaration it guards on an option another header defines would be
+ * dropped here, and the delayed tx steps below would not build. */
+#include "dw1000/probe/solo.h"
+
 #include "dw1000/dw1000.h"
 #include "dw1000/dw1000_send.h"
 #include "dw1000/emulation.h"
@@ -111,7 +116,6 @@ typedef cpu_set_t cpus_t;
 #include "dw1000/probe/role.h"
 #include "dw1000/probe/radio.h"
 #include "dw1000/probe/settle.h"
-#include "dw1000/probe/solo.h"
 #include "rsvc.h"
 
 #define CHECK_REASON_MAX 512
@@ -1840,6 +1844,92 @@ step_temperature(struct stub *s)
     return temp_lines_increase();
 }
 
+/* An interval shorter than the roles' tick, 10 ms, is the one sampled:
+ * a second's run holds about a hundred readings, where a wait bounded
+ * by the 50 ms tick alone gives at most twenty-two. Forty leaves room
+ * for a loaded host. */
+static const char *
+step_short_interval(struct stub *s)
+{
+    struct dw1000_probe_temperature_result t;
+    struct dw1000_probe_rx_result r;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    nlines = 0;
+    t = dw1000_probe_temperature_run(&dw, 1, 10, "T1", collect);
+    if (t.samples < 40 || nlines > dw1000_probe_sampled_lines(1, 10))
+	return REASON("temperature: %u lines for one second at 100 Hz",
+		      nlines);
+
+    nlines = 0;
+    r = dw1000_probe_rx_run(&dw, 1, 10, "T1", collect);
+    if (r.failed)
+	return "rx: the receiver did not start";
+    if (nlines < 40 || nlines > dw1000_probe_sampled_lines(1, 10))
+	return REASON("rx: %u lines for one second at 100 Hz", nlines);
+    return NULL;
+}
+
+/* An interval of 0 never advances the sampling, and one past
+ * DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS does not fit in microseconds:
+ * every role refuses both before its SETUP line, and the line bound
+ * says no TEMP line comes. The settle parameters accept the second. */
+static const char *
+step_interval_refused(struct stub *s)
+{
+    static const uint32_t bad[] = {
+	0, DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS + 1,
+    };
+    static const struct dw1000_probe_settle_params wide = {
+	.interval_ms = DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS + 1,
+	.window_s = 4295, .windows = 2, .threshold_cdeg = 20,
+	.give_up_s = 8590,
+    };
+    struct dw1000_probe_tx_result          tx;
+    struct dw1000_probe_rx_result          rx;
+    struct dw1000_probe_temperature_result t;
+    unsigned i;
+
+    (void)s;
+    if (dw1000_probe_sampled_lines(1, DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS)
+	!= 2)
+	return "the line bound at the longest interval is not two";
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+	if (dw1000_probe_sampled_lines(1, bad[i]) != 0)
+	    return REASON("interval %" PRIu32 ": a line bound of %zu",
+			  bad[i], dw1000_probe_sampled_lines(1, bad[i]));
+
+	nlines = 0;
+	tx = dw1000_probe_tx_run(&dw, 1, 2000, 0, bad[i], "T1", collect);
+	if (!tx.failed || tx.refusal != DW1000_PROBE_TX_REFUSED_INTERVAL ||
+	    tx.attempted != 0 || nlines != 0)
+	    return REASON("tx at %" PRIu32 ": failed=%d refusal=%d"
+			  " attempted=%u, %u lines", bad[i], (int)tx.failed,
+			  (int)tx.refusal, (unsigned)tx.attempted, nlines);
+
+	rx = dw1000_probe_rx_run(&dw, 1, bad[i], "T1", collect);
+	if (!rx.failed || nlines != 0)
+	    return REASON("rx at %" PRIu32 ": failed=%d, %u lines",
+			  bad[i], (int)rx.failed, nlines);
+
+	t = dw1000_probe_temperature_run(&dw, 1, bad[i], "T1", collect);
+	if (!t.failed || t.samples != 0 || nlines != 0)
+	    return REASON("temperature at %" PRIu32 ": failed=%d, %u lines",
+			  bad[i], (int)t.failed, nlines);
+    }
+
+    if (!dw1000_probe_settle_params_valid(&wide))
+	return "the settle parameters refuse the wide interval";
+    rx = dw1000_probe_rx_settle_run(&dw, &wide, "T1", collect);
+    if (!rx.failed || nlines != 0)
+	return REASON("rx under the settle rule: failed=%d, %u lines",
+		      (int)rx.failed, nlines);
+    return NULL;
+}
+
 /*----------------------------------------------------------------------*/
 /* The run's radio                                                      */
 /*----------------------------------------------------------------------*/
@@ -2118,6 +2208,10 @@ main(void)
     step("rx counts, and rejections", step_rx(&stub));
     step("rx ends when settled",      step_rx_settle(&stub));
     step("temperature samples",       step_temperature(&stub));
+    step("an interval below the tick is honoured",
+	 step_short_interval(&stub));
+    step("an interval out of range is refused",
+	 step_interval_refused(&stub));
     step("radio options and refusals",step_radio_options(&stub));
     step("SETUP line follows the chip",step_radio_line(&stub));
 

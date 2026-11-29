@@ -51,6 +51,9 @@
 #include <stdint.h>
 
 #include <dw1000/dw1000.h>
+/* DW1000_WITH_EXTENDED_SEND, which guards dw1000_probe_tx_delayed_run():
+ * left undefined, the guard reads 0 and the declaration is dropped. */
+#include <dw1000/dw1000_send.h>
 #include <dw1000/probe/settle.h>
 
 /*===========================================================================*/
@@ -60,6 +63,11 @@
 /** @brief Between two TEMP samples: 1 Hz, the rate at which the readings
  *         dither enough for a window mean to resolve (settle.h). */
 #define DW1000_PROBE_SAMPLE_INTERVAL_MS 1000u
+
+/** @brief The longest interval between two TEMP samples a role takes:
+ *         the most whose microseconds fit 32 bits. Every role refuses a
+ *         longer one, and one of 0, before its SETUP line. */
+#define DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS (UINT32_MAX / 1000u)
 
 /** @brief Between two frames of the tx role. */
 #define DW1000_PROBE_TX_GAP_US          10000u
@@ -75,6 +83,8 @@
  *
  * Exact for the rx and temperature roles, whose duration is given; the
  * tx role runs as long as its frames take, so for it this is a floor.
+ * 0 for an @p interval_ms the roles refuse (0, or above
+ * DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS): a refused run emits no line.
  */
 size_t dw1000_probe_sampled_lines(uint32_t seconds, uint32_t interval_ms);
 
@@ -106,6 +116,9 @@ enum dw1000_probe_tx_refusal {
                                              steps of the host clock
                                              (@p stress_step_us), or a
                                              clock that did not move    */
+    DW1000_PROBE_TX_REFUSED_INTERVAL,   /**< a sampling interval of 0, or
+                                             above
+                                             DW1000_PROBE_SAMPLE_INTERVAL_MAX_MS */
 };
 
 /**
@@ -127,9 +140,10 @@ struct dw1000_probe_tx_result {
     bool     failed;        /**< the load asked for could not be applied
                                  (a stress the host cannot give, io on
                                  a configuration without rx_keep_on or
-                                 a receiver that did not start, or
+                                 a receiver that did not start,
                                  a jitter above
-                                 dw1000_probe_tx_jitter_max_us());
+                                 dw1000_probe_tx_jitter_max_us(), or a
+                                 sampling interval out of range);
                                  nothing was sent, and nothing else here
                                  means anything but @p refusal              */
     enum dw1000_probe_tx_refusal refusal; /**< why, when @p failed      */
@@ -284,9 +298,11 @@ dw1000_probe_tx_delayed_run(dw1000_t *dw, long count, uint32_t gap_us,
  * @brief What one rx run produced.
  */
 struct dw1000_probe_rx_result {
-    bool     failed;        /**< the receiver could not be started; the
-                                 run ended at once, and nothing below
-                                 means anything                            */
+    bool     failed;        /**< the receiver could not be started, or
+                                 the sampling interval is out of range
+                                 (refused before the SETUP line, nothing
+                                 emitted); the run ended at once, and
+                                 nothing below means anything              */
     uint32_t elapsed_ds;    /**< how long it listened, tenths of a second  */
     uint32_t received;      /**< frames the chip delivered                 */
     uint32_t rejected;      /**< frames the chip rejected: bad CRC, bad
@@ -340,6 +356,9 @@ dw1000_probe_rx_settle_run(dw1000_t *dw,
  */
 struct dw1000_probe_temperature_result {
     uint32_t samples;       /**< TEMP lines emitted                        */
+    bool     failed;        /**< the sampling interval is out of range:
+                                 refused before the SETUP line, nothing
+                                 emitted                                   */
 };
 
 /**

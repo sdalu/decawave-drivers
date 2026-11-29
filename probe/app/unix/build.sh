@@ -91,8 +91,6 @@ for f in $($m probesrc) $($m probeportsrc unix); do
     PROBE_SOURCES="$PROBE_SOURCES $DW1000/$f"
 done
 
-mkdir -p -- "$(dirname -- "$out")" || die "cannot create $(dirname -- "$out")"
-
 # One argument list, built up and then handed to the compiler, so -n can
 # print exactly what would run. Deliberately unquoted below: CCEXTRA and
 # every *_SOURCES/*_CFLAGS/*_LIBS variable is a list, and splitting it
@@ -149,6 +147,8 @@ if [ "$dryrun" -eq 1 ]; then
     exit 0
 fi
 
+# After the dry run, which writes nothing.
+mkdir -p -- "$(dirname -- "$out")" || die "cannot create $(dirname -- "$out")"
 rm -f -- "$out"
 
 printf '%s: building %s (dw1000 %s%s, bitters %s%s, %s)\n' \
