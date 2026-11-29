@@ -605,18 +605,13 @@ static bool
 frame_wait(dw1000_t *dw, char want_type, int expected_seq, uint16_t own_addr,
           size_t min_words, dw1000_time_t deadline, struct rx_capture *out)
 {
-    uint32_t seen;
-    bool     matched = false;
+    bool matched = false;
 
-    seen = rx_frame_seq;
-
-    /* Frames captured since the previous wait ended. They are COUNTED
-     * here and examined below, not discarded: the ring still holds them,
-     * and a peer answering faster than this role gets back into a wait
-     * lands here. So drop_unwatched is no longer a loss: it is the
-     * measure of how often the peer beat us back to the wait, which is
-     * worth knowing and used to be fatal. */
-    heard_bump(&heard.unwatched, seen - heard_upto);
+    /* Frames captured since the previous wait ended are examined below
+     * like any other, the ring still holding them, and counted once, by
+     * what the classifier makes of them. Counting them here as well
+     * would make the account hear more frames than were delivered; only
+     * those no wait ever examines are unwatched (stats_emit()). */
 
     /* The ring before the clock: a frame the last pass captured is
      * examined even when that pass ran at the deadline. */
@@ -697,9 +692,9 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
     /* Taken first, for the reason rx_arm() gives. */
     _dw1000_probe_events_poll(dw);
     dw1000_txrx_off(dw);
-    /* The tail of the run: anything captured after the last wait ended
-     * is unwatched exactly as any other gap is, and counting it here is
-     * what makes the account add up to the frames delivered. */
+    /* The tail of the run: anything captured that no wait examined is
+     * unwatched, and counting it here, once the role has ended, is what
+     * makes the account add up to the frames delivered. */
     heard_bump(&heard.unwatched, rx_frame_seq - heard_upto);
     heard_upto  = rx_frame_seq;
     captured    = rx_frame_seq - heard_start;

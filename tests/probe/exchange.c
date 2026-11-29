@@ -173,6 +173,11 @@ struct stub {
     bool          report_pending;/* single-sided: on the next RX_CONFIG  */
     uint8_t       pending_seq;
 
+    /* One-shot: the next POLL's completion is followed by a foreign
+     * frame, both delivered before the TX request is answered, so the
+     * node takes the frame in its send's own pass, outside any wait. */
+    bool          gap_foreign;
+
     /* When each TX request arrived, on the host's clock, in us: the
      * schedule a tx run kept. Reset by the step that reads it. */
     uint64_t      tx_at[TX_AT_MAX];
@@ -305,6 +310,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	uint64_t        clk = dw1000_emulation_clock();
 	struct timespec ts;
 	unsigned        b;
+	bool            gap;
 
 	for (b = 0; b < 5; b++)
 	    frame_stamp |= (uint64_t)in.tx.frame[b] << (8 * b);
@@ -318,9 +324,14 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	}
 	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
 		& STUB_CLOCK_MASK;
+	gap = s->gap_foreign && memcmp(in.tx.frame, "dwp", 3) == 0 &&
+	      in.tx.frame[3] == 'P';
+	if (gap)
+	    s->gap_foreign = false;
 	pthread_mutex_unlock(&s->lock);
 
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+	if (!gap)
+	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
 	/* Completed and dropped on the floor: this medium carries nothing
 	 * anywhere, and a responder with no peer is the whole subject. */
@@ -332,6 +343,19 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 		  RSVC_HDR_FLG_INTERRUPT, &out,
 		  offsetof(struct dw1000_driver_iopkt, tx_done.timestamp) +
 		  sizeof(out.tx_done.timestamp));
+
+	/* The completion turned the receiver on (WAIT4RESP) and the node
+	 * is still waiting for the request's answer: the foreign frame is
+	 * on the chip before the send can return, so its pass takes it
+	 * with the completion, ahead of any wait. */
+	if (gap) {
+	    uint8_t f[12];
+
+	    peer_header(f, 'P', 0);
+	    memcpy(f, "xyz", 3);
+	    stub_deliver(s, peer, peerlen, f, sizeof(f));
+	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+	}
 
 	/* The stand-in responder. Only probe frames for it get an answer,
 	 * and each after a pause of the kind a real one takes, so that the
@@ -822,6 +846,7 @@ peer_set(struct stub *s, int peer, bool ss)
     s->peer           = peer;
     s->peer_ss        = ss;
     s->report_pending = false;
+    s->gap_foreign    = false;
     pthread_mutex_unlock(&s->lock);
 }
 
@@ -900,6 +925,51 @@ step_init_resolves(struct stub *s)
     if (field(lines[3], "of") != 3 || field(lines[3], "completed") != 3 ||
 	!has(lines[3], "role=twr_init"))
 	return REASON("STATS: %s", lines[3]);
+    return NULL;
+}
+
+/* A foreign frame taken between two waits, in the POLL's own send, is
+ * examined by the wait that follows and counted once, as the drop it
+ * is: heard is the seven drops and the frames matched, two to an
+ * exchange that resolves (RESPONSE, REPORT). An account that also
+ * called it unwatched would hear one frame more than it was sent. */
+static const char *
+step_init_account(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+    static const char *const drops[] = {
+	"drop_unwatched", "drop_overrun", "drop_foreign", "drop_short",
+	"drop_type", "drop_dst", "drop_seq",
+    };
+    long     sum = 0;
+    unsigned i;
+
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&s->lock);
+    s->gap_foreign = true;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+    peer_set(s, PEER_OFF, false);
+
+    if (r.attempted != 1 || r.resolved != 1 || nlines != 2 ||
+	strncmp(lines[1], "STATS ", 6) != 0)
+	return REASON("attempted=%u resolved=%u lines=%u",
+		      r.attempted, r.resolved, nlines);
+    for (i = 0; i < sizeof(drops) / sizeof(drops[0]); i++) {
+	long got = field(lines[1], drops[i]);
+
+	if (got < 0)
+	    return REASON("no %s: %s", drops[i], lines[1]);
+	sum += got;
+    }
+    if (field(lines[1], "heard") != 3 || field(lines[1], "drop_foreign") != 1)
+	return REASON("wanted heard=3 drop_foreign=1: %s", lines[1]);
+    if (field(lines[1], "heard") != sum + 2 * field(lines[1], "completed"))
+	return REASON("heard=%ld, the drops %ld and 2 x completed=%ld: %s",
+		      field(lines[1], "heard"), sum,
+		      field(lines[1], "completed"), lines[1]);
     return NULL;
 }
 
@@ -1932,6 +2002,8 @@ main(void)
     step("a single-buffered responder answers after a foreign frame",
 	 step_resp_after_foreign(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
+    step("the reception account partitions heard",
+	 step_init_account(&stub));
     step("initiator: single-sided",   step_init_ss(&stub));
     step("initiator: REPORT lost",    step_init_no_report(&stub));
     step("initiator: nobody answers", step_init_nobody(&stub));

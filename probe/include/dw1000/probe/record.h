@@ -386,12 +386,11 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  * about this instrument rather than the link, and are the more
  * interesting for that:
  *
- *  - `drop_unwatched=` arrived while no wait was running. The exchange
- *    is a sequence of waits with gaps between them, and this counts the
- *    frames that landed in a gap: a peer answering faster than this
- *    role gets back into its wait. It is NOT a loss: the ring holds
- *    them and the next wait examines them. It was a loss once, and the
- *    day it cost is in exchange.c's comment on the ring;
+ *  - `drop_unwatched=` arrived and was never examined by any wait,
+ *    counted when the role ends: the frames taken after its last wait.
+ *    A frame that lands in a gap between two waits is not one of them:
+ *    the ring holds it, the next wait examines it, and it is counted
+ *    there, once, as a drop or a match;
  *  - `drop_overrun=` arrived and was overwritten before being examined,
  *    the consumer having fallen more than RX_RING frames behind. This
  *    is now the only way a received frame is lost.
@@ -431,7 +430,7 @@ struct dw1000_probe_stats {
        has gone round is worse than useless and 65535 frames rejected
        says everything a larger number would. */
     uint16_t    heard;               /**< frames delivered during the run   */
-    uint16_t    drop_unwatched;      /**< no wait was running               */
+    uint16_t    drop_unwatched;      /**< examined by no wait              */
     uint16_t    drop_overrun;        /**< overwritten before it was read    */
     uint16_t    drop_foreign;        /**< no `dwp` mark                     */
     uint16_t    drop_short;          /**< too short for the awaited type    */
