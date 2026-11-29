@@ -142,6 +142,12 @@ struct stub {
      */
     unsigned rx_frame_delay_ms;
 
+    /* When set, a send is answered with its own frame right after its
+     * completion, as a responder answers inside the WAIT4RESP window:
+     * no RX_CONFIG asks for it, the chip's receiver being its own.
+     */
+    bool     answer_tx;
+
     /* Written by the stub thread, read by a step once it has finished. */
     uint8_t  frame[DW1000_FRAME_MAXSIZE];
     size_t   framelen;
@@ -169,6 +175,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	uint64_t now      = dw1000_emulation_clock();
 	uint64_t stamp;
 	unsigned delay_ms;
+	bool     answer;
 
 	pthread_mutex_lock(&s->lock);
 	memcpy(s->frame, in.tx.frame, framelen);
@@ -187,6 +194,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	        & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
 	s->tx_done_time = stamp;
 	delay_ms        = s->tx_done_delay_ms;
+	answer          = s->answer_tx;
 	pthread_mutex_unlock(&s->lock);
 
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
@@ -202,6 +210,19 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 		  RSVC_HDR_FLG_INTERRUPT, &out,
 		  offsetof(struct dw1000_driver_iopkt, tx_done.timestamp) +
 		  sizeof(out.tx_done.timestamp));
+
+	if (answer) {
+	    memset(&out, 0, sizeof(out));
+	    out.type         = DW1000_RSVC_RX;
+	    out.rx.flags     = (in.tx.flags & DW1000_RSVC_FLG_RANGING)
+			       ? DW1000_RSVC_FLG_RANGING : 0;
+	    out.rx.timestamp = dw1000_emulation_clock();
+	    memcpy(out.rx.frame, in.tx.frame, framelen);
+	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+		      RSVC_HDR_FLG_INTERRUPT, &out,
+		      offsetof(struct dw1000_driver_iopkt, rx.frame) +
+		      framelen);
+	}
 	break;
     }
 
@@ -5447,6 +5468,274 @@ done:
     return why;
 }
 
+/* Poll, without processing, until the status word carries both bits of
+ * want, for up to timeout_ms. The status word last read. */
+static uint32_t
+wait_status(dw1000_t *dw, uint32_t want, unsigned timeout_ms)
+{
+    uint32_t status = 0;
+    unsigned i;
+
+    for (i = 0; i < timeout_ms / 10; i++) {
+	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+				    DW1000_OFF_NONE);
+	if ((status & want) == want)
+	    break;
+	usleep(10000);
+    }
+    return status;
+}
+
+/* rx_keep_on: a response-expected send whose response lands in the
+ * same pass as its completion. The WAIT4RESP receiver is one-shot and
+ * has finished with that frame, so the policy has to put the receiver
+ * back as it does after any good frame; left in RX_W4R, the pass takes
+ * the chip for listening, and every frame after the response is lost.
+ */
+static const char *
+step_keep_on_response_beside_completion(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t both = DW1000_FLG_SYS_STATUS_RXFCG |
+			  DW1000_FLG_SYS_STATUS_TXFRS;
+    const char    *why  = NULL;
+    uint32_t       status;
+    unsigned       pmsc;
+
+    cfgp->rx_keep_on = 1;
+    rearm = false;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+
+    /* The frame sent is looped back as the response, into the receiver
+     * WAIT4RESP puts up at the end of the send. */
+    pthread_mutex_lock(&s->lock);
+    s->answer_tx = true;
+    pthread_mutex_unlock(&s->lock);
+
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    status = wait_status(dw, both, IRQ_TIMEOUT_MS);
+
+    pthread_mutex_lock(&s->lock);
+    s->answer_tx = false;
+    pthread_mutex_unlock(&s->lock);
+
+    if ((status & both) != both) {
+	why = REASON("the status word does not carry both RXFCG and TXFRS"
+		      " (0x%08" PRIx32 "): the case under test never arose",
+		      status);
+	goto done;
+    }
+
+    dw1000_process_events(dw);
+    if (!evt.rx_ok || !evt.tx_done) {
+	why = REASON("rx_ok=%d tx_done=%d after the pass carrying the"
+		      " response and the completion",
+		      (int)evt.rx_ok, (int)evt.tx_done);
+	goto done;
+    }
+    pmsc = sys_state_pmsc(dw);
+    if (pmsc != 5)
+	why = REASON("PMSC reads %u and dw->state %u after the response"
+		      " beside its completion, not 5 (RX): rx_keep_on"
+		      " stopped listening", pmsc, dw->state);
+
+done:
+    pthread_mutex_lock(&s->lock);
+    s->answer_tx = false;
+    pthread_mutex_unlock(&s->lock);
+    cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static int send_from_rx_ok_rc;
+
+/* An rx_ok that answers with a delayed send, 20 ms ahead. */
+static void
+cb_rx_ok_send_delayed(dw1000_t *dw, uint32_t status, size_t length, bool rng)
+{
+    (void)status; (void)length; (void)rng;
+    evt.rx_ok = true;
+    dw1000_txrx_set_time(dw, (dw1000_get_system_time(dw) + MSEC(20)) &
+			 ((1ull << DW1000_TIME_CLOCK_BITS) - 1));
+    send_from_rx_ok_rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+					DW1000_TX_DELAYED_START);
+}
+
+/* A delayed send made from rx_ok, in a pass that carries the previous
+ * send's completion beside the frame, keeps the TX clock it forced on
+ * (Errata 1.4 3.1, TX-1): the completion of the earlier send must not
+ * release it, or the workaround is off for the send it was meant for.
+ */
+static const char *
+step_send_from_rx_ok_keeps_tx_clock(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t both = DW1000_FLG_SYS_STATUS_RXFCG |
+			  DW1000_FLG_SYS_STATUS_TXFRS;
+    const char    *why  = NULL;
+    uint32_t       status;
+    uint8_t        ctrl0;
+
+    cfgp->rx_keep_on = 0;
+    rearm = false;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->answer_tx        = true;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    send_from_rx_ok_rc = -1000;
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    status = wait_status(dw, both, IRQ_TIMEOUT_MS);
+
+    pthread_mutex_lock(&s->lock);
+    s->answer_tx = false;
+    pthread_mutex_unlock(&s->lock);
+
+    if ((status & both) != both) {
+	why = REASON("the status word does not carry both RXFCG and TXFRS"
+		      " (0x%08" PRIx32 "): the case under test never arose",
+		      status);
+	goto done;
+    }
+
+    cfgp->cb.rx_ok = cb_rx_ok_send_delayed;
+    dw1000_process_events(dw);
+    cfgp->cb.rx_ok = cb_rx_ok;
+
+    if (!evt.rx_ok || (send_from_rx_ok_rc != 0)) {
+	why = REASON("rx_ok=%d, and the delayed send from it answered %d",
+		      (int)evt.rx_ok, send_from_rx_ok_rc);
+	goto done;
+    }
+    ctrl0 = _dw1000_reg_read8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0);
+    if (!dw1000_tx_is_pending(dw)) {
+	why = "the delayed send from rx_ok is not pending after the pass";
+	goto done;
+    }
+    if (!dw->tx_clk_forced || ((ctrl0 & DW1000_MSK_PMSC_CTRL0_TXCLKS) == 0)) {
+	why = REASON("PMSC_CTRL0 is 0x%02x and tx_clk_forced %u with the"
+		      " delayed send from rx_ok pending: the earlier send's"
+		      " completion released its TX clock",
+		      (unsigned)ctrl0, (unsigned)dw->tx_clk_forced);
+	goto done;
+    }
+
+    evt.tx_done = false;
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS))
+	why = "no completion for the delayed send from rx_ok";
+
+done:
+    pthread_mutex_lock(&s->lock);
+    s->answer_tx = false;
+    pthread_mutex_unlock(&s->lock);
+    cfgp->cb.rx_ok = cb_rx_ok;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+/* rx_keep_on with no tx_done callback: TXFRS is then masked by default,
+ * and a send's completion raises no interrupt, so no pass runs to put
+ * the receiver back after it. A restart owed at the completion, by the
+ * policy's standing ask at the send or by a start recorded over it,
+ * must have that completion raise the line. The mask a configuration
+ * without tx_done gets is reproduced here by clearing MTXFRS.
+ */
+static const char *
+step_keep_on_without_tx_done_wakes(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    unsigned    pmsc;
+
+    cfgp->rx_keep_on = 1;
+    cfgp->cb.tx_done = NULL;
+    rearm = false;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    /* The standing ask, there when the send starts. */
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, false);
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the send was refused";
+	goto done;
+    }
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for the send's completion under rx_keep_on"
+	      " with no tx_done: nothing restarts the receiver";
+	goto done;
+    }
+    pmsc = sys_state_pmsc(dw);
+    if (pmsc != 5) {
+	why = REASON("PMSC reads %u after the completion, not 5 (RX)", pmsc);
+	goto done;
+    }
+
+    /* A start recorded over a send already on the air. */
+    dw1000_txrx_off(dw);
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, false);
+    pthread_mutex_lock(&s->lock);
+    s->tx_done_delay_ms = 100;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the send before the recorded start was refused";
+	goto done;
+    }
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start over the send was not recorded";
+	goto done;
+    }
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for the completion of a send a start was"
+	      " recorded over, with no tx_done: the start is never honoured";
+	goto done;
+    }
+    pmsc = sys_state_pmsc(dw);
+    if (pmsc != 5)
+	why = REASON("PMSC reads %u after the recorded start's completion,"
+		      " not 5 (RX)", pmsc);
+
+done:
+    pthread_mutex_lock(&s->lock);
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+    cfgp->cb.tx_done = cb_tx_done;
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
+    cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* Harness                                                              */
@@ -5659,6 +5948,18 @@ main(void)
     {
 	step("a polled RX timeout acknowledgement resets the receiver",
 	     step_polled_rx_timeout_ack_resets_receiver(&dw, &stub));
+    }
+    {
+	step("keep-on listens after a response beside its completion",
+	     step_keep_on_response_beside_completion(&dw, &stub));
+    }
+    {
+	step("a delayed send from rx_ok keeps its forced TX clock",
+	     step_send_from_rx_ok_keeps_tx_clock(&dw, &stub));
+    }
+    {
+	step("keep-on without tx_done is woken by the completion",
+	     step_keep_on_without_tx_done_wakes(&dw, &stub));
     }
 
     dw1000_txrx_off(&dw);

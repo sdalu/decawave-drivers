@@ -2115,14 +2115,27 @@ bool dw1000_process_events(dw1000_t *dw) {
     // entitled to see the transmitter free; asking "is a send on the
     // air" then means asking the state, and nothing has to carry the
     // status word around to correct it. What the completion owes the
-    // chip and the host (the TX group cleared, the forced TX clock
-    // released, the hotfixes, the owed receiver reset, tx_done) is
-    // reported by the TXFRS branch below, in the order it always had.
+    // host (the hotfixes, the owed receiver reset, tx_done) is reported
+    // by the TXFRS branch below.
     const bool tx_completed = _dw1000_tx_pending(dw) &&
 	                      (status & DW1000_FLG_SYS_STATUS_TXFRS);
     if (tx_completed) {
 	_dw1000_tx_done_state(dw);      // IDLE, or RX_W4R: the chip's own
 	dw->tx_suspect = 0;
+    }
+
+    // What the completion owes the chip, paid here, before any callback
+    // of this pass runs: a callback may start the next send, and the TX
+    // group cleared after it would take that send's flags, the forced
+    // TX clock released after it that send's Errata 1.4 §3.1 workaround.
+    // The TX events (AAT | TXFRB | TXPRS | TXPHS | TXFRS) are cleared,
+    // only 4 bytes out of 5 being used (See UM §7.2.17), and if a
+    // delayed send forced the TX clock on it returns to automatic
+    // sequencing.
+    if (status & DW1000_FLG_SYS_STATUS_TXFRS) {
+        _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+			   DW1000_MSK_SYS_STATUS_ALL_TX);
+	_dw1000_tx_clock_release(dw);
     }
 
     // Handle RX overrun (double buffered receive only)
@@ -2473,16 +2486,8 @@ bool dw1000_process_events(dw1000_t *dw) {
     //   TXPHS : Transmit PHY Header Sent
     //   TXFRS : Transmit Frame Sent
     if (status & DW1000_FLG_SYS_STATUS_TXFRS) {
-	// Clear TX events (AAT | TXFRB | TXPRS | TXPHS | TXFRS)
-	//   Only using 4 bytes out of 5 (See UM §7.2.17)
-        _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-			   DW1000_MSK_SYS_STATUS_ALL_TX);
-
-	// The frame is out: the transmitter was freed at the top of the
-	// pass, where the completion was booked into the state, and if a
-	// delayed send forced the TX clock on (Errata 1.4 §3.1) it
-	// returns to automatic sequencing here
-	_dw1000_tx_clock_release(dw);
+	// The frame is out: the transmitter was freed, its TX events
+	// cleared and its forced TX clock released at the top of the pass
 
 	// HOTFIX: UM §5.4: Transmit and automatically wait for response
 	//   "If the response that is received is a frame requesting an
@@ -2535,6 +2540,21 @@ bool dw1000_process_events(dw1000_t *dw) {
         if (cfg->cb.tx_done) {
 	    cfg->cb.tx_done(dw, status);
         }
+
+	// Single buffered, a frame reported beside this send's own
+	// completion is taken for the response, as the double buffered
+	// branch takes it: the RX_W4R kept above for the owed reset and
+	// for tx_done is over once both have run. WAIT4RESP's receiver is
+	// one-shot, and left in RX_W4R the reconcile at the end of the
+	// pass would take it for still listening when it has finished
+	// with that frame, and rx_keep_on would stop listening. Only for
+	// the policy's standing ask: with nothing asked, the receiver is
+	// left as the chip left it.
+	if (! cfg->dblbuff && tx_completed &&
+	    (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
+	    (dw->state == DW1000_STATE_RX_W4R) &&
+	    (dw->rx_want == DW1000_RX_WANT_KEEP))
+	    dw->state = DW1000_STATE_IDLE;
     }
 
     
@@ -2882,6 +2902,18 @@ _dw1000_tx_arm(dw1000_t *dw, const dw1000_tx_dated_t *armed)
 #endif
 }
 
+/* A receiver restart owed at a send's completion (rx_keep_on's standing
+ * ask, or a start recorded over the send) is made by the pass that
+ * completion runs, and without a tx_done callback TXFRS is masked by
+ * default, so no interrupt would run that pass and the receiver would
+ * stay down. Unmasked here instead; SYS_MASK raises the line for an
+ * event already set as for one to come (UM §7.2.16). */
+static void _dw1000_tx_wake_owed(dw1000_t *dw) {
+    if ((dw->rx_want != DW1000_RX_WANT_NONE) &&
+	(dw->config->cb.tx_done == NULL))
+	dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
+}
+
 int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 		     const dw1000_tx_dated_t *armed) {
     uint8_t sys_ctrl  = DW1000_FLG_SYS_CTRL_TXSTRT;
@@ -2949,6 +2981,9 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 	_dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
 			    DW1000_FLG_SYS_STATUS_TXFRB | DW1000_FLG_SYS_STATUS_TXPRS |
 			    DW1000_FLG_SYS_STATUS_TXPHS | DW1000_FLG_SYS_STATUS_TXFRS);
+
+    // The completion must raise the line if a receiver restart is owed
+    _dw1000_tx_wake_owed(dw);
 
     // Write to SYS_CTRL register, which will trigger transmit
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL, sys_ctrl);
@@ -3074,9 +3109,11 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	if (status & DW1000_FLG_SYS_STATUS_TXFRS) {
 	    _dw1000_tx_release(dw);
 	} else if (! _dw1000_tx_dropped(dw, status)) {
-	    if (host)
+	    if (host) {
 		dw->rx_want = wanted ? DW1000_RX_WANT_KEEP
 				     : DW1000_RX_WANT_ONCE;
+		_dw1000_tx_wake_owed(dw);
+	    }
 	    return 0;
 	}
     }
