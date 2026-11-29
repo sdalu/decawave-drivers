@@ -38,9 +38,9 @@ a separate list anyway is that a receive-only consumer takes
 `DW1000_SOURCES_CORE` and has to name it. It validates one field at a
 time and deliberately does not check combinations: `dw1000_configure()`
 already refuses an inconsistent radio, and re-stating those rules in a
-caller is how two copies come to disagree. That is not hypothetical:
-the sniffer this file was lifted out of had a hand-written check that
-accepted preamble codes the driver rejects and rejected ones it accepts.
+caller is how two copies come to disagree: a hand-written check ends
+up accepting preamble codes the driver rejects and rejecting ones it
+accepts.
 
 Inside `dw1000.c` the layout is conventional: local definitions, then
 the tables, then the static helpers, then the exported functions. The
@@ -171,7 +171,7 @@ therefore takes `RXFCG` with the pointers aligned and none of
 works on, reports nothing, toggles nothing, and lets the enable that
 ends the pass reset them. Measured, not read (24 of 24 duplicates over
 96 runs had that shape, and 0 of 48 runs duplicate with the check), and
-since reproduced in `port/emulation`, which shows the chip's flags with
+reproduced in `port/emulation`, which shows the chip's flags with
 the pointers aligned: `tests/emulation/dblbuff.c`,
 `step_stale_frame_told_apart`, where the pass over a send on the air
 reads the frame out, toggles, and the completion's pass finds that word
@@ -187,16 +187,16 @@ CRC are already in and whose leading edge run has not run, and the chip
 posts that frame's `RXFCG` afterwards all the same, without `RX_TIME`
 and without moving `ICRBP` (`DW1000.md`, "A TRXOFF between RXFCG and
 LDEDONE leaves the frame without its timestamp, and the IC pointer
-where it was", measured 2026-09-19, 5 of 4482, 11 of 4415 and 13 of
-4507 deliveries over three duplex soaks).
+where it was", measured: 5 of 4482, 11 of 4415 and 13 of 4507
+deliveries over three duplex soaks).
 
-Nothing is waited for, and the measurement is why. Two soaks of the
-same day ran a driver that polled for `LDEDONE` on exactly these words,
-before the `TRXOFF` of its own send and again in the pass: 46 waits of
-up to 1 ms of the chip's own clock, every one of them run to the bound,
-0 ended by the bit. The wait before the `TRXOFF` never fired at all,
-the frame's `RXFCG` not being posted yet when the send path read the
-status. So `dw1000_process_events()` reads the word once, and
+Nothing is waited for, and the measurement is why. A pass that polls
+for `LDEDONE` on exactly these words gains nothing: of 46 waits of up
+to 1 ms of the chip's own clock, every one ran to the bound and 0
+ended by the bit. A wait before the `TRXOFF` of the driver's own send
+has nothing to wait on, the frame's `RXFCG` not being posted yet when
+the send path reads the status. So `dw1000_process_events()` reads the
+word once, and
 `_dw1000_rx_lde_pending()` on it is the whole of the decision: the
 detect bits are what tell such a frame from the chip's standing record
 of an earlier reception, which carries `RXFCG` without `LDEDONE` too
@@ -295,8 +295,8 @@ inside the start keeps whatever was completed into the other buffer
 meanwhile. Not over a send in flight, which leaves the state in TX or
 TX_W4R and the reconcile with nothing to do; that send's completion
 brings the receiver back in its own pass. A host without the policy
-still finds the receiver down in `rx_error` and re-arms it there, as
-before, with one exception: a `dw1000_rx_start()` recorded over a send
+finds the receiver down in `rx_error` and re-arms it there, with one
+exception: a `dw1000_rx_start()` recorded over a send
 whose completion is in this same status word is honoured here rather
 than at the end of the pass, so the enable is written before the
 callback instead of after it. The receiver ends the pass in the same
@@ -328,14 +328,13 @@ finds the receiver listening (`PMSC_STATE` 5) with a fourth frame
 complete, and that the two passes after it report the third and the
 fourth in order.
 
-The rule both of these obey, and the one the receiver-enable placement
-was measuring without knowing it (`DW1000.md`, "A buffer toggle that
+The rule both of these obey (`DW1000.md`, "A buffer toggle that
 moves the host off the chip's buffer under a live receiver"): never
 toggle `HRBPT` off the chip's buffer with the receiver enabled, and let
 every `RXENAB` after a toggle go through `_dw1000_rx_sync_dblbuff()`.
 The end-of-pass enable is the driver's because it does; an enable
-written before the toggle skips it, and the pass that did that lost the
-next frame unread and the one after to an overrun.
+written before the toggle skips it, and loses the next frame unread and
+the one after to an overrun.
 
 ### Overrun recovery
 
@@ -366,9 +365,9 @@ transmit buffer while a transmission is in progress corrupts what is on
 the air, and that write happens before any later check could stop it.
 The flag costs no SPI: the driver already maintains it.
 
-The flag is a shadow, and a stale one used to refuse: a completion left
-standing, or a send the chip dropped. `_dw1000_tx_idle()` now asks the
-chip before refusing, once: a completion standing there is consumed by
+The flag is a shadow, and it can be stale: a completion left standing,
+or a send the chip dropped. So `_dw1000_tx_idle()` asks the chip
+before refusing, once: a completion standing there is consumed by
 the new send, a send with no flag goes through `_dw1000_tx_dropped()`,
 and only a frame on the air refuses. The consequence for the driver is
 that IDLE is enforced rather than documented, the way the vendor does
@@ -400,9 +399,8 @@ enforce it, because it returns void and cannot know a send will follow.
 
 ## One state, one table
 
-The transceiver is one field, `dw->state`, in place of the two flags
-the driver kept until 1.4 (`tx_pending`, `wait4resp`), and every public
-operation and every event branch is a cell of the table below.
+The transceiver is one field, `dw->state`, and every public operation
+and every event branch is a cell of the table below.
 `rx_held` (a frame being read out of the double buffer),
 `rx_reset_due` (a receiver reset owed, UM 4.1.6) and `rx_want` (what the
 host has asked of the receiver: NONE, ONCE for a start that came over a
@@ -444,13 +442,13 @@ word means the chip left TX before the pass began: the first thing the
 pass does, after the dropped-send check, is apply that send's state
 transition (`_dw1000_state_tx_done()`, and the suspicion it carried
 dropped). What the completion owes the chip and the host stays in the
-`TXFRS` branch, in the order it always had: the `TX` status group
+`TXFRS` branch, in this order: the `TX` status group
 cleared, the forced TX clock released, the two hotfixes, the receiver
 reset owed under UM 4.1.6, and `tx_done`. What the booking buys is that
 "is a send on the air" is a question about the state alone
 (`_dw1000_tx_pending()`), asked seven times a pass, instead of a
-question about the state *and* the status word that every branch had to
-carry around and correct for.
+question about the state *and* the status word that every branch would
+have to carry around and correct for.
 
 RX_W4R is the receiver the chip put up itself at the end of a send
 that expected a response; it is what `dw1000_tx_is_expecting_response()`
@@ -462,11 +460,12 @@ response, whose RX_W4R the booking above has already produced and which
 the branch therefore leaves alone (with the two "RX_W4R to RX" lines of
 that branch, which speak for the frame being reported and not for a
 receiver put up after it). The chip has its own receiver up by then, so a
-state written to IDLE there had `dw1000_tx_is_expecting_response()`
-answering false, left an owed receiver reset unapplied, and cost the next
-send, whose start went into a listening receiver. A start recorded over a send is honoured
-at the end of the completion's pass, whatever the policy, and a host
-that tests for `DW1000_RX_ERR_BUSY` never sees it any more.
+state written to IDLE there would have `dw1000_tx_is_expecting_response()`
+answer false, leave an owed receiver reset unapplied, and cost the next
+send, whose start would go into a listening receiver. A start recorded
+over a send is honoured at the end of the completion's pass, whatever
+the policy, and a host that tests for `DW1000_RX_ERR_BUSY` never sees
+it.
 `tests/emulation/timing.c` runs every one of its steps in both receive
 modes, `TIMING_DBLBUFF` selecting the build.
 
@@ -475,15 +474,13 @@ modes, `TIMING_DBLBUFF` selecting the build.
 Two things the driver keeps for a host that asks. `cfg->rx_keep_on` makes
 `dw1000_process_events()` reconcile the receiver from `rx_want` and the
 state: IDLE means nothing has the receiver up, and `rx_want` is what the
-host has asked for, in one field with three settings rather than the two
-flags (`rx_wanted` and `rx_deferred`) it replaces. NONE is nothing
+host has asked for, in one field with three settings. NONE is nothing
 asked; KEEP is the policy's standing ask, which a `dw1000_rx_start()`
 sets under `rx_keep_on` and only `dw1000_txrx_off()` ends, and which no
 enable spends; ONCE is a single start, recorded because it came over a
-send on the air, and spent the moment the receiver is back up. The
-fourth combination the two flags could hold, a start recorded with the
-policy also asking, was never anything but KEEP, and saying so removes
-the pair of writes that had to keep the two flags agreeing. That
+send on the air, and spent the moment the receiver is back up. A start
+recorded with the policy also asking is nothing but KEEP, so there is
+no fourth setting. That
 reconcile is one function, `_dw1000_rx_reconcile()`, and it is the only
 thing in the pass that writes `RXENAB` on the policy's behalf, which is
 what makes the order of the branches irrelevant to the receiver; the
@@ -496,7 +493,7 @@ buffer, and the re-enable the `TXFRS` branch owes a WAIT4RESP receiver
 belongs to that receiver.
 
 `_dw1000_tx_dropped()` is the one read of `SYS_STATE` in the driver, and
-it happens only where a stale `tx_pending` would otherwise refuse
+it happens only where a stale state would otherwise refuse
 something: a send with no transmit flag and the transceiver neither in
 TX nor TX_WAIT is suspected, the time noted, and called dropped on a
 later sighting past its airtime and a millisecond. The two sightings are

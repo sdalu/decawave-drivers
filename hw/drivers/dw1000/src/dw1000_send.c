@@ -24,11 +24,11 @@
  * before a single byte goes to the chip.
  *
  * The send functions document "the DW1000 is in IDLE state" as a
- * precondition and used to take the caller's word for it. A caller that
- * sent faster than the air allows was accepted every time and lost
- * nearly every frame: measured on the bench at 6.8 Mbps, sending a 27
- * byte frame every 0.15 ms against 0.17 ms of airtime delivered 1 frame
- * out of 20000, silently, with every call returning success.
+ * precondition, and the caller's word for it is not enough: a caller
+ * that sends faster than the air allows would be accepted every time
+ * and lose nearly every frame. Measured on the bench at 6.8 Mbps, a 27
+ * byte frame sent every 0.15 ms against 0.17 ms of airtime delivers 1
+ * frame out of 20000, silently, with every call returning success.
  *
  * dw->tx_pending is the driver's own record of a send it started and has
  * not seen reported done, so this costs no SPI at all. It is cleared

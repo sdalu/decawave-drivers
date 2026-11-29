@@ -318,9 +318,8 @@
  *
  * Every one is negative, so a caller testing the sign or comparing
  * against 0 is unaffected; only a caller that needs to tell the causes
- * apart has to look. @p DW1000_TX_ERR_TOO_LATE keeps the value -1 it
- * always had, that being the cause the headers documented when -1 was
- * the only answer.
+ * apart has to look. @p DW1000_TX_ERR_TOO_LATE is -1, the value a
+ * caller that names no cause tests for.
  *
  * The distinction worth making is what the caller should do next.
  * @p DW1000_TX_ERR_TOO_LATE and @p DW1000_TX_ERR_BUSY are transient: the
@@ -414,9 +413,9 @@ typedef struct {
  *  @p DW1000_RX_IDLE_ON_DELAY_ERROR asked to stay idle rather than
  *  fall back to an immediate start */
 #define DW1000_RX_ERR_TOO_LATE      (-1)
-/** No longer returned: a start over a transmission on the air is
- *  recorded and honoured at the completion (dw1000_rx_start()). Kept
- *  for a host that tests for it. */
+/** Never returned: a start over a transmission on the air is
+ *  recorded and honoured at the completion (dw1000_rx_start()).
+ *  Defined for a host that tests for it. */
 #define DW1000_RX_ERR_BUSY          (-2)
 /** @} */
 
@@ -627,7 +626,7 @@ typedef struct dw1000_config {
      * Double buffered, a good frame reported beside the host's own
      * completion has the receiver enabled at the end of the pass, once
      * the completion is booked. Set, it is enabled where the frame is
-     * handled, before the read-out, as the driver did before 10d1882.
+     * handled, before the read-out.
      * A bench knob (DW1000.md, "A buffer toggle
      * that moves the host off the chip's buffer under a live
      * receiver"); leave clear.
@@ -865,9 +864,8 @@ struct dw1000 {
  * @internal
  * @brief The transceiver, as far as the driver knows
  *
- * One state in place of the flags it used to keep, so that every
- * operation and every event is a cell of one table (DESIGN.md, "One
- * state, one table"). IDLE is the chip doing nothing; RX the receiver
+ * One state, so that every operation and every event is a cell of
+ * one table (DESIGN.md, "One state, one table"). IDLE is the chip doing nothing; RX the receiver
  * up at the host's request or the driver's; RX_W4R the receiver the
  * chip put up itself at the end of a send that expects a response; TX
  * a send on the air; TX_W4R one that will leave the receiver up.
@@ -884,10 +882,9 @@ enum dw1000_state {
  * @internal
  * @brief What the host has asked of the receiver
  *
- * One field in place of the two the driver kept until 1.5 (`rx_wanted`
- * and `rx_deferred`), the receive intent being one thing with three
- * settings rather than two flags with a dead combination (DESIGN.md,
- * "The receiver policy, and the send the chip never began"). NONE is
+ * One field, the receive intent being one thing with three settings
+ * (DESIGN.md, "The receiver policy, and the send the chip never
+ * began"). NONE is
  * nothing asked for; ONCE a single start, recorded over a send on the
  * air and spent when the receiver goes back up; KEEP the rx_keep_on
  * policy's standing ask, which no enable consumes and which only
@@ -1913,7 +1910,7 @@ void dw1000_tx_set_rx_activation_delay(dw1000_t *dw, uint32_t delay);
  * returns what was written; and dw1000_configure() clamps, encodes and
  * resolves the automatic setting before caching, so the cache is already
  * the applied value and not the request. The chip is not a second opinion
- * here, and an earlier version of this comment said it was.
+ * here.
  *
  * What the read adds over the cache is one thing only: it is what would
  * notice the chip having reset since it was configured. The identity
