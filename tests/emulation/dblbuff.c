@@ -1898,14 +1898,32 @@ step_stale_frame_told_apart(dw1000_t *dw, struct stub *s)
  * the two assertions below on those two counts both fail.
  */
 
-/* A run long enough that no scheduling accident closes the window
- * between the frame being caught and the TRXOFF being written.
+/* A run long enough that a host running the step as written closes no
+ * window between the frame being caught and the TRXOFF being written.
+ *
+ * The run is timed on the model's clock from the reception, which comes
+ * after the receiver start, so LDEDONE cannot stand at RXFCG, nor come
+ * up across the TRXOFF, sooner than a run after that start. A read made
+ * later than that is a host held up past the run, not a reading of the
+ * model: the attempt judged nothing, and it is made once more, as
+ * flags_at_instant_once() in timing.c does.
  */
 #define LDE_RUN_LONG_US         20000
 
-static const char *
-step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
+/* Whether the model's clock has run @p span ticks since @p since. */
+static bool
+lde_run_elapsed(uint64_t since, uint64_t span)
 {
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+
+    return ((dw1000_emulation_clock() - since) & mask) >= span;
+}
+
+static const char *
+step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s,
+				    bool *missed)
+{
+    const uint64_t run    = DW1000_TX_DELAYED_US(LDE_RUN_LONG_US);
     const uint32_t good   = DW1000_MSK_SYS_STATUS_ALL_RX_GOOD;
     const uint32_t detect = DW1000_FLG_SYS_STATUS_RXPRD  |
 			    DW1000_FLG_SYS_STATUS_RXSFDD |
@@ -1913,9 +1931,10 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
     unsigned    first, second;
     int         host, ic, host_before, ic_before;
     uint32_t    st_frame, st_off, st_pass;
-    uint64_t    stamp;
+    uint64_t    stamp, started;
     const char *why;
 
+    *missed = false;
     if ((why = restart(dw)) != NULL)
 	return why;
 
@@ -1934,14 +1953,21 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
 
     lde_probe.active = true;
 
+    started = dw1000_emulation_clock();
     if (! deliver_and_catch(dw, s, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
 	return REASON("no RXFCG for the frame within the poll"
 		      " (status 0x%08" PRIx32 ")", st_frame);
     printf("    status at RXFCG            : 0x%08" PRIx32 "\n", st_frame);
 
-    if (st_frame & DW1000_FLG_SYS_STATUS_LDEDONE)
-	return REASON("LDEDONE is already set at RXFCG (0x%08" PRIx32 ")",
+    if (st_frame & DW1000_FLG_SYS_STATUS_LDEDONE) {
+	if (lde_run_elapsed(started, run)) {
+	    *missed = true;
+	    return NULL;
+	}
+	return REASON("LDEDONE is already set at RXFCG (0x%08" PRIx32 "),"
+		      " read sooner than the run after the receiver start",
 		      st_frame);
+    }
     buffer_pointers(dw, &host_before, &ic_before);
     if (host_before != ic_before)
 	return REASON("HSRBP is %d and ICRBP is %d before LDEDONE",
@@ -1959,12 +1985,18 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
      * about uses this call, which is what its @details says.
      */
     dw1000_txrx_idle(dw);
+    const bool off_late = lde_run_elapsed(started, run);
     st_off = sys_status(dw);
     printf("    status after the TRXOFF    : 0x%08" PRIx32 "\n", st_off);
-    if (st_off & DW1000_FLG_SYS_STATUS_LDEDONE)
-	return REASON("LDEDONE came up across the TRXOFF (0x%08" PRIx32 "):"
-		      " the run was not cut and there is nothing to test",
-		      st_off);
+    if (st_off & DW1000_FLG_SYS_STATUS_LDEDONE) {
+	if (off_late) {
+	    *missed = true;
+	    return NULL;
+	}
+	return REASON("LDEDONE came up across the TRXOFF (0x%08" PRIx32 "),"
+		      " issued sooner than the run after the receiver"
+		      " start: the run was not cut", st_off);
+    }
 
     dw1000_process_events(dw);
     st_pass = sys_status(dw);
@@ -2068,8 +2100,15 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
 static const char *
 step_lde_cut_frame_is_an_error(dw1000_t *dw, struct stub *s)
 {
+    bool missed;
+
     g_config->rxauto = 0;
-    const char *why = step_lde_cut_frame_is_an_error_body(dw, s);
+    const char *why = step_lde_cut_frame_is_an_error_body(dw, s, &missed);
+    if ((why == NULL) && missed)
+	why = step_lde_cut_frame_is_an_error_body(dw, s, &missed);
+    if ((why == NULL) && missed)
+	why = "a read fell past the LDE run twice: the host was held up"
+	      " too long for the step to tell anything";
     g_config->rxauto = 1;
 
     lde_probe.active = false;

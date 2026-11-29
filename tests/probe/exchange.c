@@ -188,6 +188,12 @@ struct stub {
      * transmitter off. */
     bool          hold_tx_done;
 
+    /* While set, a TX request's completion is sent before the request is
+     * answered: it stands on the chip, its edge latched, by the time the
+     * send returns, so that the role's next slot finds it raised however
+     * the host schedules the medium's thread. */
+    bool          done_first;
+
     /* When each TX request arrived, on the host's clock, in us: the
      * schedule a tx run kept. Reset by the step that reads it. */
     uint64_t      tx_at[TX_AT_MAX];
@@ -323,7 +329,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	uint64_t        clk = dw1000_emulation_clock();
 	struct timespec ts;
 	unsigned        b;
-	bool            gap, hold;
+	bool            gap, hold, first;
 
 	for (b = 0; b < 5; b++)
 	    frame_stamp |= (uint64_t)in.tx.frame[b] << (8 * b);
@@ -342,9 +348,11 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	if (gap)
 	    s->gap_foreign = false;
 	hold = s->hold_tx_done;
+	/* A held completion is never sent, so it cannot go first. */
+	first = s->done_first && !hold && !gap;
 	pthread_mutex_unlock(&s->lock);
 
-	if (!gap)
+	if (!gap && !first)
 	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 	if (hold)
 	    break;
@@ -359,6 +367,8 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 		  RSVC_HDR_FLG_INTERRUPT, &out,
 		  offsetof(struct dw1000_driver_iopkt, tx_done.timestamp) +
 		  sizeof(out.tx_done.timestamp));
+	if (first)
+	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
 	/* The completion turned the receiver on (WAIT4RESP) and the node
 	 * is still waiting for the request's answer: the foreign frame is
@@ -542,6 +552,7 @@ static struct {
     bool     armed;
     unsigned skip;
     uint32_t hold_us;
+    uint64_t began_us;  /* host_us() when the hold began */
     uint64_t ended_us;  /* host_us() when the hold ended */
 } stall;
 
@@ -602,7 +613,8 @@ cb_tx_done(dw1000_t *d, uint32_t status)
 	if (stall.skip > 0) {
 	    stall.skip--;
 	} else {
-	    stall.armed = false;
+	    stall.armed    = false;
+	    stall.began_us = host_us();
 	    usleep(stall.hold_us);
 	    stall.ended_us = host_us();
 	}
@@ -1382,73 +1394,117 @@ collect_order(const char *line)
 }
 
 /* A sample due at a slot is taken after that slot's send, not before
- * it: a read there would make the send late by the read. Ten frames 20
- * ms apart, sampled every 30 ms; the fifth completion is held 45 ms, so
- * the wait for the sixth frame's slot comes out of the hold past that
- * slot with a sample due. The first line emitted after the hold must
- * find the medium already asked for the sixth frame. */
+ * it: a read there would make the send late by the read. Six frames 50
+ * ms apart, sampled every 90 ms; the second completion is held 70 ms.
+ * The wait for the third frame's slot (100 ms) takes that completion
+ * before the sample falls due (90 ms) and comes out of the hold past
+ * the slot (at 120 ms or later) with the sample due there. The first
+ * line emitted after the hold must find the medium already asked for
+ * the third frame.
+ *
+ * The hold must begin before the sample falls due: begun later, it was
+ * taken after the second send, whose own sample is rightly read before
+ * the third, and the attempt judged nothing. The sample falls due an
+ * interval after the run's opening reading, so no earlier than an
+ * interval after the run was called; a hold that does not begin before
+ * that is a host held up past a 40 ms margin, and the attempt is made
+ * once more, as flags_at_instant_once() in tests/emulation/timing.c
+ * does. */
+#define SAMPLE_SEND_N           6
+#define SAMPLE_SEND_GAP_US      50000u
+#define SAMPLE_SEND_INTERVAL_MS 90u
+#define SAMPLE_SEND_HOLD_US     70000u
+
 static const char *
-step_tx_sample_after_send(struct stub *s)
+sample_after_send_once(struct stub *s, bool *missed)
 {
     struct dw1000_probe_tx_result r;
-    const unsigned n = 10;
+    const unsigned n = SAMPLE_SEND_N;
     unsigned       i;
 
+    *missed = false;
     pthread_mutex_lock(&s->lock);
     s->ntx = 0;
     pthread_mutex_unlock(&s->lock);
     order_stub     = s;
     norder         = 0;
     nlines         = 0;
-    stall.skip     = 4;
-    stall.hold_us  = 45000;
+    stall.skip     = 1;
+    stall.hold_us  = SAMPLE_SEND_HOLD_US;
+    stall.began_us = 0;
     stall.ended_us = 0;
     stall.armed    = true;
-    r = dw1000_probe_tx_run(&dw, n, 20000, 0, 30, "T1", collect_order);
+    const uint64_t due_min = host_us() + SAMPLE_SEND_INTERVAL_MS * 1000u;
+    r = dw1000_probe_tx_run(&dw, n, SAMPLE_SEND_GAP_US, 0,
+			    SAMPLE_SEND_INTERVAL_MS, "T1", collect_order);
     stall.armed = false;
     if (r.failed || r.attempted != n || stall.ended_us == 0)
 	return REASON("failed=%d attempted=%u held=%d, wanted %u attempted"
 		      " and the hold taken", (int)r.failed,
 		      (unsigned)r.attempted, stall.ended_us != 0, n);
+    if (stall.began_us >= due_min) {
+	*missed = true;
+	return NULL;
+    }
     for (i = 0; i < norder && i < ORDER_MAX; i++)
 	if (order_at[i] >= stall.ended_us)
 	    break;
     if (i == norder || i == ORDER_MAX)
 	return "no line emitted after the hold";
-    if (order_ntx[i] < 6)
+    if (order_ntx[i] < 3)
 	return REASON("the first line after the hold came with %u sends"
-		      " made: a sample was read between the sixth slot and"
+		      " made: a sample was read between the third slot and"
 		      " its send", order_ntx[i]);
     return NULL;
 }
 
+static const char *
+step_tx_sample_after_send(struct stub *s)
+{
+    bool        missed;
+    const char *why = sample_after_send_once(s, &missed);
+
+    if (why == NULL && missed)
+	why = sample_after_send_once(s, &missed);
+    if (why == NULL && missed)
+	why = "the hold began past the sample's due time twice: the host"
+	      " was held up too long for the step to tell anything";
+    return why;
+}
+
 /* A slot already overdue when its wait begins still has the previous
  * send's completion taken before its send. At gap 0 every slot is
- * overdue, and each completion is over on the medium by the next send:
- * a send made without a pass first takes it over unreported, and the
- * run counts nearly every frame consumed. With the pass, a completion
- * is consumed only when it lands between the pass and the send, a race
- * the medium's own timing decides: fewer than one in ten. */
+ * overdue. The stub sends each completion before it answers the send's
+ * request, so every completion is raised on the chip before the next
+ * slot's pass, and none can reach it between that pass and the send: a
+ * send made without a pass first takes it over unreported, and the run
+ * counts nearly every frame consumed; with the pass, every frame is
+ * started and completed, none consumed and none refused as busy. */
 static const char *
 step_tx_overdue_completes(struct stub *s)
 {
     struct dw1000_probe_tx_result r;
     const unsigned n = 200;
 
-    (void)s;
+    pthread_mutex_lock(&s->lock);
+    s->done_first = true;
+    pthread_mutex_unlock(&s->lock);
     nlines = 0;
     r = dw1000_probe_tx_run(&dw, n, 0, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
 			    "T1", collect);
+    pthread_mutex_lock(&s->lock);
+    s->done_first = false;
+    pthread_mutex_unlock(&s->lock);
+
     if (r.failed || r.attempted != n)
 	return REASON("failed=%d attempted=%u, wanted %u attempted",
 		      (int)r.failed, (unsigned)r.attempted, n);
-    if (r.started == 0 || r.consumed * 10 >= r.started ||
-	r.completed + r.consumed != r.started)
+    if (r.started != n || r.completed != n || r.consumed != 0 ||
+	r.busy != 0)
 	return REASON("started=%u completed=%u consumed=%u busy=%u, wanted"
-		      " every started frame completed or consumed, fewer"
-		      " than one in ten consumed",
+		      " %u started and completed, none consumed or busy",
 		      (unsigned)r.started, (unsigned)r.completed,
-		      (unsigned)r.consumed, (unsigned)r.busy);
+		      (unsigned)r.consumed, (unsigned)r.busy, n);
     return NULL;
 }
 
