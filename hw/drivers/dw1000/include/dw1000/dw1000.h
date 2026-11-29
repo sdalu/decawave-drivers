@@ -761,31 +761,22 @@ struct dw1000 {
     uint8_t  ref_temp_23;   // SAR reading at 23C         (OTP 0x009)
     uint8_t  ref_temp_ant;  // SAR at antenna calibration (OTP 0x009)
 
+    // What was configured
+    struct {
+	uint32_t sys_cfg;   // Shadow of SYS_CFG,  UM 7.2.6
+	uint32_t tx_fctrl;  // Shadow of TX_FCTRL, UM 7.2.10
+    } reg;
+    uint32_t tx_power;      // Encoded TX_POWER word (UM 7.2.31)
     uint32_t sleep_mode;    // Accumulated, never written: no sleep path
-    uint8_t  tx_clk_forced; // TX clock forced on (errata 1.4 3.1, TX-1)
+    int8_t   rxpacc_adj;    // RXPACC SFD correction (UM table 18)
+
+    // The transceiver, and what the host asked of the receiver
     uint8_t  state;         // The transceiver as the driver knows it, one
                             //  of enum dw1000_state below: TX and TX_W4R
                             //  are a send in progress (Errata 1.4 3.3,
                             //  TX-2, refuses another), RX_W4R a receiver
                             //  the chip put up itself after a send that
                             //  expects a response
-    uint32_t tx_ton;        // Preamble+SFD airtime, ticks (APS022 5.4)
-    uint32_t tx_delay;      // Whole delayed-send lead, tx_ton included,
-    uint32_t tx_retry_delay; // and that of its retry; 0 until the host
-                            //  sets dw1000_tx_set_default_delay()
-
-    int8_t   rxpacc_adj;    // RXPACC SFD correction (UM table 18)
-    uint16_t rxpacc_nosat;  // Sampled for the frame being reported:
-    uint16_t lde_thresh;    // none of the three is in the swinging set,
-    int32_t  car_int;       //  UM table 7 (car_int sign-extended)
-    uint8_t  rx_held;       // Double buffered: a reported frame is still
-                            //  in the host side buffer, being read out
-                            //  by the rx_ok callback. Releasing it now
-                            //  would hand it back to the chip mid-read.
-    uint8_t  rx_reset_due;  // A receive error or timeout was handled
-                            //  while a transmission was in flight, so
-                            //  the receiver reset UM 4.1.6 asks for
-                            //  was put off: dw1000_rx_start() applies it
     uint8_t  rx_want;       // What the host has asked of the receiver,
                             //  one of enum dw1000_rx_want below: NONE,
                             //  ONCE (a dw1000_rx_start() that came over
@@ -799,6 +790,21 @@ struct dw1000 {
                             //  delayed start would listen at once
     uint64_t rx_want_dx;    // DX_TIME as that start found it, written
                             //  back for its enable when it is delayed
+    uint8_t  rx_held;       // Double buffered: a reported frame is still
+                            //  in the host side buffer, being read out
+                            //  by the rx_ok callback. Releasing it now
+                            //  would hand it back to the chip mid-read.
+    uint8_t  rx_reset_due;  // A receive error or timeout was handled
+                            //  while a transmission was in flight, so
+                            //  the receiver reset UM 4.1.6 asks for
+                            //  was put off: dw1000_rx_start() applies it
+
+    // The frame being reported
+    uint16_t rxpacc_nosat;  // Sampled for the frame being reported:
+    uint16_t lde_thresh;    // none of the three is in the swinging set,
+    int32_t  car_int;       //  UM table 7 (car_int sign-extended)
+
+    // The send in progress
     uint16_t tx_length;    // Frame length of the send in progress, CRC
                             //  included, for its airtime
     uint64_t tx_airtime;    // Airtime of the send in progress, ticks
@@ -814,6 +820,20 @@ struct dw1000 {
                             //  clock runs from here to tx_due
     uint64_t tx_due;        // DX_TIME of a delayed send, as armed
 #endif
+    uint64_t tx_suspect;    // Time at which a send in progress was first
+                            //  seen absent from the chip (no TX flag,
+                            //  transceiver not in TX), host time with a
+                            //  host clock, system time without, with
+                            //  bit 63 set beside it; 0 otherwise.
+                            //  Past the airtime it is a
+                            //  dropped send.
+    uint8_t  tx_clk_forced; // TX clock forced on (errata 1.4 3.1, TX-1)
+
+    // Sends: their lead, and what became of them
+    uint32_t tx_ton;        // Preamble+SFD airtime, ticks (APS022 5.4)
+    uint32_t tx_delay;      // Whole delayed-send lead, tx_ton included,
+    uint32_t tx_retry_delay; // and that of its retry; 0 until the host
+                            //  sets dw1000_tx_set_default_delay()
     dw1000_tx_late_counters_t tx_late; // Delayed embedded-timestamp
                             //  sends and their too-late refusals;
                             //  guarded by whatever guards the send
@@ -826,6 +846,10 @@ struct dw1000 {
     uint64_t tx_latency_end; // The read that ended an attempt the chip
                             //  found too late, just after its TRXOFF
 #endif
+    uint32_t tx_consumed;   // Completions a send took over unreported:
+                            //  a TXFRS standing when the next send
+                            //  started, released with no tx_done. Wraps
+
 #if DW1000_WITH_DEBUG
     uint32_t dbg_pass[3];   // Bench trace (DW1000_DUPLEX_TRACE): SYS_STATUS
                             //  as dw1000_process_events() read it on
@@ -842,23 +866,6 @@ struct dw1000 {
                             //  counts them
                             //  against the soak's deliveries
 #endif
-    uint64_t tx_suspect;    // Time at which a send in progress was first
-                            //  seen absent from the chip (no TX flag,
-                            //  transceiver not in TX), host time with a
-                            //  host clock, system time without, with
-                            //  bit 63 set beside it; 0 otherwise.
-                            //  Past the airtime it is a
-                            //  dropped send.
-    uint32_t tx_consumed;   // Completions a send took over unreported:
-                            //  a TXFRS standing when the next send
-                            //  started, released with no tx_done. Wraps
-
-    struct {
-	uint32_t sys_cfg;   // Shadow of SYS_CFG,  UM 7.2.6
-	uint32_t tx_fctrl;  // Shadow of TX_FCTRL, UM 7.2.10
-    } reg;
-
-    uint32_t tx_power;      // Encoded TX_POWER word (UM 7.2.31)
 };
 
 /**
