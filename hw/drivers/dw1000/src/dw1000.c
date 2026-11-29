@@ -544,14 +544,6 @@ void _dw1000_tx_clock_force(dw1000_t *dw, bool force) {
 }
 
 
-/**
- * @internal
- * @brief  Return the transmitter clock to sequencing if this driver
- *         forced it on for a delayed send (Errata 1.4 §3.1, TX-1)
- *
- * @param[in]  dw       driver context
- */
-static inline
 void _dw1000_tx_clock_release(dw1000_t *dw) {
     if (dw->tx_clk_forced)
 	_dw1000_tx_clock_force(dw, false);
@@ -966,15 +958,6 @@ void _dw1000_radio_tuning(dw1000_t *dw) {
 }
 
 
-/**
- * @internal
- * @brief Reset the DW1000 receiver
- * 
- * @note  Used to deal with a bug in DW1000, see UM §4.1.6.
- *
- * @param[in]  dw       driver context
- */
-static inline
 void _dw1000_rx_reset(dw1000_t *dw) {
     // Trigger reset for RX by creating a 0 pulse
     _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,

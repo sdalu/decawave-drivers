@@ -1654,6 +1654,32 @@ void _dw1000_tx_release(dw1000_t *dw);
 
 /**
  * @internal
+ * @brief  Return the transmitter clock to sequencing if this driver
+ *         forced it on for a delayed send (Errata 1.4 §3.1, TX-1)
+ *
+ * @details Nothing when the clock is not forced. Called where a send is
+ *          over: the TXFRS branch of dw1000_process_events(), and
+ *          dw1000_tx_clear_status_done() for a host that polls.
+ *
+ * @param[in]  dw       driver context
+ */
+void _dw1000_tx_clock_release(dw1000_t *dw);
+
+/**
+ * @internal
+ * @brief Reset the DW1000 receiver
+ *
+ * @note  UM §4.1.6 asks for it after a receive error or timeout, or the
+ *        next frame's timestamp may be wrong. Called by
+ *        dw1000_process_events() and, for a host that polls,
+ *        dw1000_rx_clear_status_done().
+ *
+ * @param[in]  dw       driver context
+ */
+void _dw1000_rx_reset(dw1000_t *dw);
+
+/**
+ * @internal
  * @brief The read a delayed send's DX_TIME was computed from
  */
 typedef struct dw1000_tx_dated {
@@ -1989,6 +2015,11 @@ dw1000_tx_clear_status_done(dw1000_t *dw)
     // branch of dw1000_process_events().
     _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
 		       DW1000_MSK_SYS_STATUS_ALL_TX);
+
+    // A delayed send forced the TX clock on (Errata 1.4 §3.1, TX-1):
+    // released here as in the TXFRS branch of dw1000_process_events(),
+    // or a polling host keeps it forced on after the send is over.
+    _dw1000_tx_clock_release(dw);
 }
 
 
@@ -2353,14 +2384,33 @@ dw1000_rx_is_status_done(dw1000_t *dw)
 /**
  * @brief Clear/Acknowledge the RX done events (good, errors, timeout)
  *
+ * @details An error or a timeout among them is followed by the receiver
+ *          reset UM §4.1.6 asks for, as dw1000_process_events() applies
+ *          it: at once, or, while a transmission is in flight, owed to
+ *          the next dw1000_rx_start().
+ *
  * @param[in]  dw       driver context
  */
 static inline
 void dw1000_rx_clear_status_done(dw1000_t *dw) {
+    const uint32_t status =
+	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+
     // Trigger clearing of RX frame received event by setting them to 1
     // UM §7.2.17: System Event Status Register
     _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
 		       DW1000_MSK_SYS_STATUS_ALL_RX);
+
+    // UM §4.1.6: without a receiver reset after an error or timeout
+    // event, the next frame received can carry a wrong timestamp. Put
+    // off over a send in flight, as the event pass puts it off.
+    if (status & (DW1000_MSK_SYS_STATUS_ALL_RX_TO |
+		  DW1000_MSK_SYS_STATUS_ALL_RX_ERR)) {
+	if (_dw1000_tx_pending(dw))
+	    dw->rx_reset_due = 1;
+	else
+	    _dw1000_rx_reset(dw);
+    }
 }
 
 

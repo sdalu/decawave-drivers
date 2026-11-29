@@ -4834,6 +4834,131 @@ step_wait4resp(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* A polling host acknowledges a delayed send with
+ * dw1000_tx_clear_status_done(), and dw1000_process_events() never
+ * runs. The TX clock the send forced on (Errata 1.4 3.1, TX-1) must be
+ * released by that acknowledgement, as the TXFRS branch of the pass
+ * releases it: PMSC_CTRL0's TXCLKS back to 0, automatic sequencing.
+ * Left forced, the transmitter's clock runs on after every polled
+ * delayed send.
+ */
+static const char *
+step_polled_delayed_ack_releases_tx_clock(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    uint64_t    dx;
+    uint8_t     ctrl0;
+    int         i;
+
+    cfgp->rx_keep_on = 0;                       /* manual policy */
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    dx = (dw1000_get_system_time(dw) + MSEC(5)) &
+	 ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    dw1000_txrx_set_time(dw, dx);
+    if (dw1000_tx_start(dw, DW1000_TX_DELAYED_START) != 0) {
+	why = "dw1000_tx_start refused a send programmed 5 ms ahead";
+	goto done;
+    }
+    if (!dw->tx_clk_forced) {
+	why = "the delayed send did not force the TX clock on";
+	goto done;
+    }
+
+    for (i = 0; i < 200 && !dw1000_tx_is_status_done(dw); i++)
+	usleep(10000);
+    if (!dw1000_tx_is_status_done(dw)) {
+	why = "the delayed send did not complete";
+	goto done;
+    }
+    dw1000_tx_clear_status_done(dw);            /* the polling host's ack */
+
+    ctrl0 = _dw1000_reg_read8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0);
+    if ((ctrl0 & DW1000_MSK_PMSC_CTRL0_TXCLKS) != 0 || dw->tx_clk_forced) {
+	why = REASON("PMSC_CTRL0 is 0x%02x and tx_clk_forced %u after the"
+		      " polled acknowledgement: the TX clock stays forced on",
+		      (unsigned)ctrl0, (unsigned)dw->tx_clk_forced);
+	goto done;
+    }
+
+done:
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+/* A polling host acknowledges an RX timeout with
+ * dw1000_rx_clear_status_done(), and dw1000_process_events() never
+ * runs. The receiver reset UM 4.1.6 asks for after an error or a
+ * timeout must be applied there, as the timeout branch of the pass
+ * applies it, or the next frame received can carry a wrong timestamp.
+ *
+ * The model keeps PMSC's SOFTRESET byte as written and does nothing
+ * with it, so the reset is seen there: the byte is set to 0xE0, the
+ * receiver held in reset, before the acknowledgement, and the 0xF0 of
+ * the reset's release must be read back after it.
+ */
+static const char *
+step_polled_rx_timeout_ack_resets_receiver(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    uint32_t    status;
+    uint8_t     softreset;
+
+    cfgp->rx_keep_on = 0;                       /* manual policy */
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_off(dw);
+    evt_reset();
+    dw1000_rx_set_timeout_preamble(dw, 0);      /* RXPTO out of the way */
+    dw1000_rx_set_timeout(dw, 19500);           /* ~20 ms, 1.026 us units */
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if (!wait_line(IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for the frame wait timeout";
+	goto done;
+    }
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXRFTO)) {
+	why = REASON("RXRFTO not in the status (0x%08" PRIx32 ")", status);
+	goto done;
+    }
+
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xE0);
+    dw1000_rx_clear_status_done(dw);            /* the polling host's ack */
+
+    softreset = _dw1000_reg_read8(dw, DW1000_REG_PMSC,
+				  DW1000_OFF_PMSC_CTRL0_SOFTRESET);
+    if (softreset != 0xF0 && !dw->rx_reset_due) {
+	why = REASON("SOFTRESET is 0x%02x after the polled acknowledgement"
+		      " and no reset is owed: the receiver was not reset",
+		      (unsigned)softreset);
+	goto done;
+    }
+
+done:
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xF0);
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 /* Create and tear down a model over and over.
  *
  * Every other step here creates one model and destroys it at exit, so
@@ -5439,6 +5564,14 @@ main(void)
     {
 	step("a completion overtaken by rx_start is counted",
 	     step_completion_overtaken_by_rx_start(&dw, &stub));
+    }
+    {
+	step("a polled delayed-send acknowledgement releases the TX clock",
+	     step_polled_delayed_ack_releases_tx_clock(&dw, &stub));
+    }
+    {
+	step("a polled RX timeout acknowledgement resets the receiver",
+	     step_polled_rx_timeout_ack_resets_receiver(&dw, &stub));
     }
 
     dw1000_txrx_off(&dw);
