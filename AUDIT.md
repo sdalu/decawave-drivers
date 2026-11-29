@@ -12,7 +12,7 @@ another. Recorded here so the next reader does not repeat the work.
   below is 2.12 unless stated), cross-checked with 2.15 and, in a second
   round, with **2.18** (249 pages, the current revision); Errata 1.4
   (April 2021); application note **APS022 v1.4** (Qorvo, 2024). The PDFs
-  sit in `docs/`, which git ignores. For the code-to-code comparison,
+  are not part of the repository (`docs/*.pdf` is git-ignored). For the code-to-code comparison,
   Decawave's own uwb-dw1000 at `9503f2a` (30 September 2020, the last
   upstream commit), https://github.com/Decawave/uwb-dw1000; where each
   vendor source comes from is in [VENDOR-SOURCES.md](VENDOR-SOURCES.md).
@@ -44,12 +44,12 @@ fixed and all carrying a regression test against `port/emulation`. None
 of them is a place where the manual had been read wrong; every one is a
 gap between the driver and its own documented contract. A seventh
 candidate, a receiver going deaf after an overrun, was measured and
-turned out to be two faults in ruby-dw1000's test rather than anything
+turned out to be two faults in a Ruby binding's test rather than anything
 here.
 
 A fourth round, 2026-09-17 and 18, was neither audit nor bug hunt but
 measurement: what the chip does at the transitions the driver used to
-leave to the host, read off the bench when ruby-dw1000's two-node
+leave to the host, read off the bench when a Ruby binding's two-node
 tests lost one send in a thousand. The numbers are in
 [`DW1000.md`](DW1000.md), which gathers what is established about the
 chip from the manual, the errata and the bench, each finding graded by
@@ -111,7 +111,7 @@ bullet above; it is still uncovered.
   carrying `0x001E3FE0` is neglect and not a considered choice; the
   earlier argument here, that adopting would put this driver alone among
   DW1000 drivers, was weighing a bug as though it were a convention.
-- **Measured** when adopted, rpi-c to rpi-d on channel 5, matched runs
+- **Measured** when adopted, node C to node D on channel 5, matched runs
   interleaved:
 
   | | signal power | SDS-TWR distance |
@@ -142,7 +142,7 @@ bullet above; it is still uncovered.
   power estimate when no saturation occurred, about 0.3 dB at N = 128,
   with interoperation between nodes running this driver unaffected.
 - **Settled 2026-09-16, in favour of the driver**: no change needed,
-  `-10` is correct. Measured rpi-c to rpi-d at 6.8 Mbps, 40 frames a
+  `-10` is correct. Measured node C to node D at 6.8 Mbps, 40 frames a
   run, matched runs interleaved with crossed ones so a dead link could
   not pass for a result:
 
@@ -167,7 +167,7 @@ bullet above; it is still uncovered.
 
 ### Settled: a single-buffered responder loses the REPORT, every time
 
-- **Measured** 2026-09-17, rpi-c initiator to rpi-d responder, channel 5,
+- **Measured** 2026-09-17, node C initiator to node D responder, channel 5,
   4 rounds round-robin over the four combinations, 30 exchanges each, so
   drift falls on all four equally. `D` is `--dblbuff`, `S` is
   `--no-dblbuff`, written `<initiator><responder>`.
@@ -220,7 +220,7 @@ bullet above; it is still uncovered.
 
 ### Measured: each end's buffering moves the distance, and the two add
 
-- **Measured** 2026-10-03, rpi-c initiator to rpi-d responder, channel
+- **Measured** 2026-10-03, node C initiator to node D responder, channel
   5, the same design as the entry above: 4 rounds round-robin over the
   four combinations, 30 exchanges each. The probe's exchange had
   changed in between, and that is what makes this measurement possible:
@@ -255,10 +255,10 @@ bullet above; it is still uncovered.
 
 ### Settled: the overrun recovery works, and the test could not see it
 
-Carried here on 2026-09-16 as a live defect: ruby-dw1000's
-`test_an_overrun_does_not_leave_the_receiver_deaf` reported
-`received=0 after=0 overruns=1` on rpi-d, reproducing on pristine
-`e9191ec`. It is not a driver defect. Measured the same day on a quiet
+Carried here on 2026-09-16 as a live defect: the overrun-recovery
+test of a Ruby binding of the driver (the receiver must not be left deaf
+after an overrun) reported `received=0 after=0 overruns=1` on node D,
+reproducing on a pristine checkout of the binding. It is not a driver defect. Measured the same day on a quiet
 channel, with the flood paced so its frames actually reach the air:
 
 ```text
@@ -269,7 +269,7 @@ Three overruns, and 3590 of 4000 flooded frames delivered after the
 first of them, every one carrying the flood's own payload. The receiver
 recovers exactly as documented.
 
-Two faults in the test produced the zero, and both are in ruby-dw1000
+Two faults in the test produced the zero, and both are in the binding
 rather than here:
 
 - **The flood is over before the receiver looks.** The role floods 600
@@ -281,15 +281,15 @@ rather than here:
 - **The flood barely transmits.** At 0.15 ms a frame against roughly
   0.17 ms of airtime for a 27 byte frame at 6.8 Mbps, the host issues
   the next send before the previous transmission has finished. Of 20000
-  frames sent that way, rpi-d heard 1. Its companion test does not catch
-  this because `DW1000_MIN_DELIVERY` defaults to 0, so one frame in
-  twenty thousand passes.
+  frames sent that way, node D heard 1. The binding's companion test does
+  not catch this because its minimum-delivery setting defaults to 0, so
+  one frame in twenty thousand passes.
 
 The general lesson is the test's, not the driver's: it counts only
 frames whose payload carries its own prefix, so a recovered receiver
 hearing anything else scores the same zero as a deaf one. The first run
-of this investigation was contaminated by another session's probe
-traffic and showed exactly that, 25 frames received and 0 counted.
+of this investigation was contaminated by another probe's
+traffic on the channel and showed exactly that, 25 frames received and 0 counted.
 
 Bearing on this driver, one thing, since fixed: the send functions
 documented "the DW1000 is in IDLE state" as a precondition and did not
@@ -304,7 +304,7 @@ the receive-side precondition.
 
 ### Settled: the delayed-send floor is airtime, not power-up
 
-Measured on rpi-a (2026-09-15), the smallest lead the chip accepts
+Measured on node A (2026-09-15), the smallest lead the chip accepts
 against the airtime the driver computes, three runs per configuration:
 
 | preamble | Ton computed | min lead measured | residual |
@@ -320,14 +320,14 @@ power-up, which would not scale. It also checks the table 60 arithmetic
 behind `dw1000_tx_get_preamble_airtime()`: computed Ton predicts the
 hardware boundary to a constant within 0.3 µs in four configurations.
 The residual holds the host's register writes and the power-up together;
-this cannot separate them, but bounds both at about 35 µs on that host.
+this cannot separate them, but bounds both at about 35 µs on that node.
 
 ### Settled: the TX-1 band does not survive inside the reported region
 
 This was the one measurement left open: whether the fix removes the
 silent band or merely moves it into the later, reported region, which
 the binding could not tell apart without a raw register read. Measured
-on rpi-b on 2026-09-18 with the driver keeping the flags of a refusal
+on node B on 2026-09-18 with the driver keeping the flags of a refusal
 (`tx_late_flags`, a `DW1000_WITH_DEBUG` diagnostic): 0 lost in 8440
 delayed sends from 150 to 180 µs, every refusal flagged, `TXPUTE` from
 168 to 173.4 µs of lead and `HPDWARN` below. The band is removed, not
@@ -414,22 +414,22 @@ that `dblbuff.c` had never called `dw1000_process_events()` before this
 round: the driver's double-buffer event path had no test at all, which
 is how a defect of that severity survived two audits.
 
-Verified on hardware as well, rpi-a driving rpi-c and rpi-d: the
+Verified on hardware as well, node A driving node C and node D: the
 embedded-timestamp path passes over the air, ranging is unchanged (60/60
 exchanges, 60.76 cm symmetric, 59.55 cm asymmetric), and four
 consecutive runs of the single-node suite are clean in both receive
 modes.
 
-**The TX-1 measurement**, the only one taken on hardware. ruby-dw1000
-`errata-tx1/` counts delayed sends the driver accepts (`tx_start()`
+**The TX-1 measurement**, the only one taken on hardware. The Ruby
+binding's errata-TX-1 test counts delayed sends the driver accepts (`tx_start()`
 returns 0) that never raise TXFRS; one node, no receiver, since the
-symptom is sender side. On rpi-b, sweeping each build's own boundary at
+symptom is sender side. On node B, sweeping each build's own boundary at
 0.1 µs, 200 attempts per lead, trials shuffled: 85 silent losses in 3347
 eligible attempts before (`117a784`) against 0 in 3279 after
 (`3a6a44f`). The band is about 0.4 µs wide, immediately above the lead
 at which the chip stops refusing the send as too late, with the loss
 rate running 85.7%, 52.7%, 18.3%, 4.9%, 0 at 159.2 to 159.6 µs. The
-fix costs about 8.5 µs of extra lead (159.3 to 167.8 µs on rpi-b), of
+fix costs about 8.5 µs of extra lead (159.3 to 167.8 µs on node B), of
 which only ~1.6 µs is SPI clocking at 20 MHz and the rest spidev ioctl
 overhead, so that delta belongs to the port; against the 400 µs default
 lead, ~2%. The boundary itself is not a host figure: at the 128-symbol
@@ -442,7 +442,7 @@ than left to the chip to report as HPDWARN afterwards. The silent band
 itself is gone: TX-1 is worked around for every delayed start, which is
 what the 0 above measures.
 The clock-rate excess then read as a property of a pending send
-(ruby-dw1000, `delayed-send/README.md`) is unchanged with TXCLKS forced
+(measured through the Ruby binding) is unchanged with TXCLKS forced
 on (2.57-3.01 ppm against 2.58-3.35 ppm), so the two effects are
 unrelated. That reading was revised on 2026-10-01: the excess is the
 clock running faster with the radio idle than with it receiving, which
@@ -466,7 +466,7 @@ Kept here so they are not raised again.
 | :-------- | :--------------------- |
 | 850 kbps proprietary SFD sets DWSFD but not TNSSFD/RNSSFD; 2.12 Table 22 calls 1/0/0 the 8-symbol SFD | UM 2.15 §7.2.32 adds "DWSFD takes precedence over TNSSFD & RNSSFD. If DWSFD is set, the settings of TNSSFD & RNSSFD are ignored." DWSFD with SFD_LENGTH 16 is the 16-symbol SFD; the 2.12 table row is the self-contradiction. |
 | GPIO_MODE written without GPCE/GPRN set (§7.2.39 note) | Vendor `dwt_setleds()` does the same; the LED clock is GPDCE, which is set. |
-| Temperature/voltage read without ADCCE (§7.2.50.1) | Table 14 (§6.4), the manual's own procedure, omits it; the vendor omits it; SAR readings in ruby-dw1000 `temperature-effects/` track ambient in 1.14 °C steps. |
+| Temperature/voltage read without ADCCE (§7.2.50.1) | Table 14 (§6.4), the manual's own procedure, omits it; the vendor omits it; SAR readings taken through the Ruby binding track ambient in 1.14 °C steps. |
 | 12 µs between clearing and setting SOFTRESET | The manual states no timing (§7.2.50.1, p. 196); the comment's "PLL lock" rationale is wrong but harmless. |
 | RXENAB issued in double-buffered mode when RXAUTR already re-enabled the receiver | The manual is silent on RXENAB while already enabled. Suspected only. |
 | No HSRBP == ICRBP test in the good-frame path (Figure 14) | Figure 14's arrow polarity contradicts §4.3.2; the driver relies on RXOVRR one frame later. Manual ambiguous. |
@@ -736,7 +736,7 @@ exists is still unchecked.
   option combinations, `-Wall -Wextra`, zero warnings; it was 256 when
   the audit ran, see **Status**), `clang --analyze` on both sources (no
   reports).
-- **On rpi-a** (Debian, LLVM 19.1.7, Cppcheck 2.17.1, GCC 12), over the
+- **On node A** (Debian, LLVM 19.1.7, Cppcheck 2.17.1, GCC 12), over the
   core plus `port/null`: `gcc -O2 -Wall -Wextra -fanalyzer` reports
   nothing. `clang-tidy` (`clang-analyzer-*`, `bugprone-*`, `cert-*`,
   `misc-*`) gave the two `switch` warnings since fixed, plus two
