@@ -1693,11 +1693,12 @@ int dw1000_configure(dw1000_t *dw, dw1000_radio_t radio) {
 //----------------------------------------------------------------------
 
 bool dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat) {
-    // The read writes RF and calibration registers, which UM §3.1 has
-    // the host configure in IDLE only: not while a send waits for
-    // DX_TIME or is on the air. A refusal, not an assertion: a dropped
-    // send stays pending until sighted, and a host reading then is not
-    // in error
+    // UM §6.4 states no chip state the read requires, and a read leaves
+    // receptions intact while the receiver listens. It is refused only
+    // while a send waits for DX_TIME or is on the air, a case never
+    // measured and not worth a send's risk. A refusal, not
+    // an assertion: a dropped send stays pending until sighted, and a
+    // host reading then is not in error
     if (_dw1000_tx_pending(dw))
 	return false;
 

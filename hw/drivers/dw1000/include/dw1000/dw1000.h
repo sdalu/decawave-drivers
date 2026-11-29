@@ -1449,10 +1449,14 @@ dw1000_get_system_time(dw1000_t *dw)
  * @param[out] temp  temperature (in 1/100 °C, signed: can be below 0 °C)
  * @param[out] vbat  battery voltage in mV
  *
- * @note  It writes RF and calibration registers (UM §6.4), which the
- *        manual has the host configure in IDLE only (§3.1): not while a
- *        send is pending (@p dw1000_tx_is_pending()), its frame then
- *        waiting for DX_TIME or on the air. It refuses then.
+ * @note  It writes RF and calibration registers (UM §6.4), which
+ *        states no chip state the read requires. It refuses only while
+ *        a send is pending (@p dw1000_tx_is_pending()), its frame then
+ *        waiting for DX_TIME or on the air: a read during a send has
+ *        not been measured, and a send is not to be put at risk for a
+ *        temperature sample. A read leaves receptions
+ *        intact while the receiver listens, so do not idle the receiver
+ *        around it: that costs frames.
  *
  * @retval true   read, @p temp and @p vbat set
  * @retval false  a send is pending: nothing written to the chip, and
