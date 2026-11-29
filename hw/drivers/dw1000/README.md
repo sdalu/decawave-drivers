@@ -177,7 +177,7 @@ the completion is booked, through `dw1000_rx_start()` and the buffer
 pointer sync it runs first. That sync is why: before the stale frame was
 told apart (`273fb9d`), an enable written inside that pass followed by
 the pass's own `HRBPT` left the host pointer off the chip's buffer under
-a live receiver, and rpi-d lost about one frame in fifty that way, none
+a live receiver, and a bench node lost about one frame in fifty that way, none
 with the enable at the end of the pass (`DW1000.md`, "A buffer toggle
 that moves the host off the chip's buffer under a live receiver"). The
 chip's enable timing was not involved; since that fix the two placements
@@ -439,9 +439,9 @@ branches above it does not matter to it.
 
 A `dw1000_rx_start()` issued over a send on the air is recorded and
 honoured at the completion, and returns 0, under either policy;
-`DW1000_RX_ERR_BUSY` is never returned any more. ruby-dw1000's engine
+`DW1000_RX_ERR_BUSY` is never returned any more. A Ruby binding's engine
 runs under the policy and has no re-arm of its own left; the probe and
-the SPANK firmwares still drive the receiver themselves.
+firmware applications still drive the receiver themselves.
 
 ### `rxauto` is a separate bit, and a host that sends keeps it off
 
@@ -457,14 +457,14 @@ and the send's `TXSTRT`. When that off cuts a reception, the chip
 raises the error and, with `RXAUTR` set, has the receiver back on
 within the hundred-odd microseconds the frame write takes; a `TXSTRT`
 written while the receiver is enabled is dropped, no transmit flag ever
-raised, and the host waits for a completion that never comes. Measured on ruby-dw1000's two-node bench, two nodes
+raised, and the host waits for a completion that never comes. Measured on a two-node bench, two nodes
 sending at each other every 30 ms with `dblbuff` set: one send in
 about six thousand lost with `rxauto` set, `SYS_STATE` reading RX with
 a preamble found right after the start, and none in 81216 frames with
 it clear, receive counts unchanged. So a host that sends, and re-arms
 from its `rx_error` and `rx_timeout` callbacks as every host here
 does, leaves `rxauto` clear; the bit buys such a host nothing. The
-sniffer, which never sends, keeps it; the probe and the SPANK firmwares
+sniffer, which never sends, keeps it; the probe and firmware applications
 no longer do.
 
 ### The `rx_ok` contract changes
