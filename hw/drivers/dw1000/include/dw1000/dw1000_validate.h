@@ -20,10 +20,9 @@
  * not checked here and must not be: @p dw1000_configure() already refuses
  * an inconsistent radio (a preamble code that does not go with the PRF,
  * UM §10.5) and returns -1 without touching the chip. Re-stating those
- * rules in a caller is how two copies come to disagree, which is
- * exactly what happened to the sniffer this file was lifted out of, where
- * a hand-written check accepted preamble codes the driver rejects and
- * rejected ones it accepts. So: parse each field here, hand the result to
+ * rules in a caller is how two copies come to disagree: a hand-written
+ * check ends up accepting preamble codes the driver rejects and
+ * rejecting ones it accepts. So: parse each field here, hand the result to
  * @p dw1000_configure(), and check ITS return value.
  *
  * On failure @p val is left alone and @p errmsg is set to a static

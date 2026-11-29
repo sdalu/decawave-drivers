@@ -20,9 +20,9 @@
 #if DW1000_WITH_EXTENDED_SEND
 #include <stdio.h>
 
-// Ticks to microseconds, truncated: the conversion every stack's lead
-// lines have printed. Exact in integers: below 2^32 ticks, times a
-// million, stays inside 64 bits.
+// Ticks to microseconds, truncated: the conversion of the lead lines.
+// Exact in integers: below 2^32 ticks, times a million, stays inside
+// 64 bits.
 static unsigned long
 _dw1000_tx_lead_ticks_to_usec(uint32_t ticks)
 {

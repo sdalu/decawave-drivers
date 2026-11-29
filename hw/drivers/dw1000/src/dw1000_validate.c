@@ -10,10 +10,10 @@
  * enforces in dw1000.c, field for field, including the option guard on
  * the proprietary preamble lengths. That is a deliberate pairing and the
  * reason this file is worth having: a caller that writes its own table
- * gets it wrong, as the sniffer's did: it refused preamble codes 13..16
- * as "not supported in this implementation" when lde_repc_tunning covers
- * all of 1..24, refused 21..24 outright, and accepted every preamble
- * length whether the build had proprietary lengths or not.
+ * gets it wrong: refusing preamble codes 13..16 as "not supported" when
+ * lde_repc_tunning covers all of 1..24, refusing 21..24 outright, or
+ * accepting every preamble length whether the build has proprietary
+ * lengths or not.
  *
  * What is NOT here is anything about a combination of fields. Those rules
  * live in dw1000_radio_is_valid() alone, and dw1000_configure() runs

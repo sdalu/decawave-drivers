@@ -74,13 +74,13 @@
  * @brief Keep the bench diagnostics
  *
  * @details Three things a measurement wants and a radio does not:
- *          the receiver enable placed back inside the event pass
+ *          the receiver enable placed inside the event pass
  *          (dw1000_config_t::rx_enable_early), the flags of a refused
  *          delayed send (dw1000_t::tx_late_flags) and the status word
  *          at three points of a pass (dw1000_t::dbg_pass). The last
  *          costs two SYS_STATUS reads per double buffered good frame.
  *          Off unless something is being measured; INVESTIGATE.md
- *          says what each was for.
+ *          says what each is for.
  */
 #if !defined(DW1000_WITH_DEBUG) || defined(__DOXYGEN__)
 #define DW1000_WITH_DEBUG 0
@@ -873,8 +873,9 @@ struct dw1000 {
  * @brief The transceiver, as far as the driver knows
  *
  * One state, so that every operation and every event is a cell of
- * one table (DESIGN.md, "One state, one table"). IDLE is the chip doing nothing; RX the receiver
- * up at the host's request or the driver's; RX_W4R the receiver the
+ * one table (DESIGN.md, "One state, one table"). IDLE is the chip
+ * doing nothing; RX the receiver up at the host's request or the
+ * driver's; RX_W4R the receiver the
  * chip put up itself at the end of a send that expects a response; TX
  * a send on the air; TX_W4R one that will leave the receiver up.
  */
@@ -1719,12 +1720,12 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear);
  *
  * @details A TXSTRT is dropped by the chip when written into a receiver
  *          locking onto a preamble (measured), and a delayed send can
- *          be dropped by Errata TX-1. Either leaves tx_pending set with
+ *          be dropped by Errata TX-1. Either leaves the send pending with
  *          no transmit flag ever raised. This looks at the chip: a TX
  *          flag, or PMSC in TX or TX_WAIT, means the send is real. Seen
  *          absent, the send is only suspected, the time noted; seen
  *          absent again past its airtime and a margin, it is dropped:
- *          tx_pending is cleared, the tx_dropped callback runs, and
+ *          the state returns to IDLE, the tx_dropped callback runs, and
  *          true is returned. No SPI on a send that is where it should be
  *          beyond the status word the caller already has. The times are
  *          the host clock's with DW1000_HOST_CLOCK, read with no SPI;

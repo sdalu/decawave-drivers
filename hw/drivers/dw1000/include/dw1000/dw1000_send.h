@@ -270,8 +270,8 @@ typedef struct {
  *
  * @details Fills @p lead: the source fixed, the airtime of the radio as
  *          configured, @p lead_us and the retry in ticks, the rest 0.
- *          Microseconds go to ticks truncated, as every stack's lead
- *          lines have always printed them.
+ *          Microseconds go to ticks truncated, as the lead lines print
+ *          them.
  *
  * @param dw        driver context, its radio configured
  * @param lead_us   the lead, airtime included

@@ -44,8 +44,9 @@ typedef struct dw1000_radio_state {
     uint16_t bitrate_kbps;      /**< TXBR decoded: 110, 850 or 6800     */
     uint16_t tx_plen;           /**< TXPSR/PE decoded: symbols          */
     /* PAC is not read back decoded: it is configured by writing a tuned
-     * DRX_TUNE2 word chosen per PAC and PRF (dw1000.c:706), so the chip
-     * holds the word and not the size. The word is reported raw below;
+     * DRX_TUNE2 word chosen per PAC and PRF (_dw1000_radio_tuning()),
+     * so the chip holds the word and not the size. The word is reported
+     * raw below;
      * a differing drx_tune2 between two nodes means a differing PAC or
      * PRF, which is what a cross-platform diff needs to know. */
 

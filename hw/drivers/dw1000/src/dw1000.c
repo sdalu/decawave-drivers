@@ -675,9 +675,9 @@ void _dw1000_radio_tuning(dw1000_t *dw) {
 	// of 32 fine (mixer gain) control steps of 0.5 dB and 7 coarse (DA
 	// gain) steps of 2.5 dB", ie 61 half-dB steps: 15 dB coarse
 	// + 15.5 dB fine.
-	//  NOTE: 2.12 read 33.5 dB and 3 dB coarse steps, which is what this
-	//        computed until UM 2.18 corrected it. A node calibrated
-	//        against the old mapping is off by 0.5 dB per coarse step.
+	//  NOTE: 2.12 reads 33.5 dB and 3 dB coarse steps, which 2.18
+	//        corrects. A node calibrated against the 2.12 mapping is
+	//        off by 0.5 dB per coarse step.
 	uint8_t power_05db = radio->tx_power & DW1000_TX_POWER_MSK_MANUAL;
 	if (power_05db > 61) power_05db = 61;
 	// UM §7.2.31.4: power = coarse (DA, 2.5dB = 5 x 0.5dB steps)
@@ -836,9 +836,8 @@ void _dw1000_radio_tuning(dw1000_t *dw) {
      * programs anyway). What is left is the Decawave SFD, so the
      * Decawave-8 adjustment is the correct one and the driver keeps it.
      *
-     * This does not measure RXPACC itself, which would have been the
-     * direct check; the binding exposes no raw register read. It
-     * measures which sequence goes on the air, which is the fact the
+     * The measurement is not of RXPACC itself, the direct check, but
+     * of which sequence goes on the air, which is the fact the
      * adjustment depends on.
      */
     if (radio->proprietary.sfd) {

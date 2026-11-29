@@ -1193,7 +1193,7 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
     // the transmitter by hand, too late to save the frame in flight but
     // in time to say so rather than start a second one on top of it.
     //
-    // dw->tx_pending is the driver's own record, so a free transmitter
+    // The state is the driver's own record, so a free transmitter
     // costs no SPI. A pending one is asked of the chip once: a completion
     // standing there is over and consumed by this send, a send with no
     // flag may have been dropped (_dw1000_tx_dropped()), and only a frame
@@ -1366,7 +1366,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     if (_dw1000_tx_on_air(dw)) {
 	// Recorded with its delay and its DX_TIME, or the enable at
 	// the completion would listen at once. The buffer sync stays
-	// the enable's own, which a recorded start never changed.
+	// the enable's own, which a recorded start does not change.
 	if (host) {
 	    dw->rx_want = wanted ? DW1000_RX_WANT_KEEP
 				 : DW1000_RX_WANT_ONCE;

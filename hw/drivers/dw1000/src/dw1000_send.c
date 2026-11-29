@@ -131,7 +131,7 @@ _dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
      * Reachable only with proprietary long frames. Without them
      * dw1000_tx_get_frame_maxsize() is 127, so the largest payload is
      * 125 and a host cannot write past index 124 whatever it does. That
-     * is why this has never bitten anyone here, and why the test for it
+     * is why no ordinary build reaches it, and why the test for it
      * needs its own build.
      *
      * Conservative in one direction, deliberately: the erratum names the
