@@ -379,7 +379,7 @@ size_t dw1000_probe_info_format(char *buf, size_t len, const dw1000_t *dw);
  * @brief Write the transmit power the chip holds, read back off it.
  *
  * One line: `TX power: 7.5 dB (applied, read back from chip;
- * TX_POWER=0x...)`. One SPI read, on the thread that owns the chip;
+ * TX_POWER=0x...)`, or `TX power: off (...)` when the output is off. One SPI read, on the thread that owns the chip;
  * see probe/DESIGN.md, "What a transmit power read-back is worth".
  *
  * @return as snprintf()

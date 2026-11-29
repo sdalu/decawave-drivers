@@ -1846,10 +1846,15 @@ uint32_t dw1000_tx_get_power(dw1000_t *dw);
  * a wrong encoder round-trips cleanly through this. It exists so that a
  * consumer needs no second copy of the field layout.
  *
+ * A coarse field of 111 is the output turned off (UM 7.2.31.1), which has
+ * no half-dB step: it decodes to UINT8_MAX, outside the 0 .. 61 range, so
+ * a caller must test for it before scaling the result.
+ *
  * Pure: it touches no chip, so it decodes a word from anywhere.
  *
  * @param txpower  a TX_POWER word
- * @return         applied power in half-dB steps, 0 .. 61
+ * @return         applied power in half-dB steps, 0 .. 61, or UINT8_MAX
+ *                 when the output is off
  */
 uint8_t dw1000_tx_power_to_05db(uint32_t txpower);
 

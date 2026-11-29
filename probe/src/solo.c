@@ -889,12 +889,19 @@ size_t
 dw1000_probe_power_format(char *buf, size_t len, dw1000_t *dw)
 {
     uint32_t reg;
+    uint8_t  half_db;
     unsigned tenths;
+    char     level[16];
 
     reg = dw1000_tx_get_power(dw);
 
-    tenths = dw1000_tx_power_to_05db(reg) * 5u;
+    half_db = dw1000_tx_power_to_05db(reg);
+    tenths  = half_db * 5u;
+    if (half_db == UINT8_MAX)
+        snprintf(level, sizeof level, "off");
+    else
+        snprintf(level, sizeof level, "%u.%u dB", tenths / 10, tenths % 10);
     return (size_t)snprintf(buf, len,
-        "TX power: %u.%u dB (applied, read back from chip; TX_POWER=0x%08lx)",
-        tenths / 10, tenths % 10, (unsigned long)reg);
+        "TX power: %s (applied, read back from chip; TX_POWER=0x%08lx)",
+        level, (unsigned long)reg);
 }

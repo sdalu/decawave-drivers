@@ -406,7 +406,9 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
 struct dw1000_probe_stats {
     int16_t     tx_power_db_x10;     /**< APPLIED power, read back from the
                                           chip, tenths of a dB: the grid is
-                                          half-dB steps, so 75 is 7.5 dB    */
+                                          half-dB steps, so 75 is 7.5 dB;
+                                          -1 for the output turned off,
+                                          printed "off"                     */
     int16_t     tx_power_req_db_x10; /**< REQUESTED power, tenths of a dB;
                                           -1 for the automatic setting.
                                           Kept beside the applied value

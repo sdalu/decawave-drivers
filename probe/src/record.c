@@ -245,10 +245,15 @@ fmt_thousandths(char *buf, size_t len, uint32_t present, uint32_t bit,
     return buf;
 }
 
-/* tx_power_db_x10: a read-back applied value, always present. */
+/* tx_power_db_x10: a read-back applied value, always present. -1 is the
+ * output turned off, printed "off" rather than the "-0.1" the bit
+ * pattern would otherwise give.
+ */
 static const char *
-fmt_tenths_always(char *buf, size_t len, int16_t v)
+fmt_tx_power_applied(char *buf, size_t len, int16_t v)
 {
+    if (v == -1)
+	return "off";
     fmt_tenths_core(buf, len, v);
     return buf;
 }
@@ -348,7 +353,7 @@ dw1000_probe_stats_format(char *buf, size_t len,
 	" drop_short=%u drop_type=%u drop_dst=%u drop_seq=%u"
 	" node=%s run=%s",
 	dw1000_probe_role_name(origin->role),
-	fmt_tenths_always(b_applied, sizeof(b_applied), stats->tx_power_db_x10),
+	fmt_tx_power_applied(b_applied, sizeof(b_applied), stats->tx_power_db_x10),
 	fmt_tx_power_req(b_req, sizeof(b_req), stats->tx_power_req_db_x10),
 	fmt_str(stats->driver_version),
 	(unsigned)stats->resolved,

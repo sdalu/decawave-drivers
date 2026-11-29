@@ -425,6 +425,18 @@ case_stats_ready_temp(void)
 	    " node=D4 run=r1") != 0)
 	return REASON("STATS: got '%s'", buf);
 
+    /* An output-off setting is -1 in the applied field and prints "off",
+       not the "-0.1" the bit pattern would give. */
+    {
+	struct dw1000_probe_stats off = st;
+	char offbuf[DW1000_PROBE_RECORD_MAX];
+
+	off.tx_power_db_x10 = -1;
+	dw1000_probe_stats_format(offbuf, sizeof(offbuf), &off, &o);
+	if (strstr(offbuf, " tx_power_db=off tx_power_req_db=auto ") == NULL)
+	    return REASON("STATS with the output off: got '%s'", offbuf);
+    }
+
     /* The account is a partition, so the drops can never exceed what was
        heard and the remainder is the frames that matched. Checked on the
        jig above rather than left as prose in record.h: 97 - 26 = 71. */

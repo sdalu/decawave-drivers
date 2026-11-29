@@ -237,24 +237,32 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
 {
     dw1000_radio_state_t st;
     uint8_t  pac;
+    uint8_t  half_db;
     unsigned power;
+    char     power_str[16];
     int      n;
 
     dw1000_get_radio_state(dw, &st);
     pac = dw->radio.rx_pac;
 
-    power = dw1000_tx_power_to_05db(st.tx_power) * 5u;
+    half_db = dw1000_tx_power_to_05db(st.tx_power);
+    power   = half_db * 5u;
+    if (half_db == UINT8_MAX)
+        snprintf(power_str, sizeof power_str, "off");
+    else
+        snprintf(power_str, sizeof power_str, "%u.%u", power / 10,
+                 power % 10);
 
     n = snprintf(buf, len,
         "SETUP channel=%u bitrate=%u prf=%u preamble=%u pac=%u"
         " tx_code=%u rx_code=%u sfd=%s tx_antd=%u rx_antd=%u"
-        " tx_power_db=%u.%u",
+        " tx_power_db=%s",
         (unsigned)st.tx_channel, (unsigned)st.bitrate_kbps,
         (unsigned)st.rx_prf, (unsigned)st.tx_plen, pac_symbols(pac),
         (unsigned)st.tx_pcode, (unsigned)st.rx_pcode,
         st.dwsfd ? "decawave" : "standard",
         (unsigned)st.tx_antenna_delay, (unsigned)st.rx_antenna_delay,
-        power / 10, power % 10);
+        power_str);
     if (n < 0)
         return 0;
     if (origin == NULL)

@@ -689,7 +689,11 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
     requested   = dw->radio.tx_power;
 
     memset(&stats, 0, sizeof(stats));
-    stats.tx_power_db_x10     = (int16_t)(dw1000_tx_power_to_05db(txpower_reg) * 5u);
+    {
+        uint8_t half_db = dw1000_tx_power_to_05db(txpower_reg);
+        stats.tx_power_db_x10 = half_db == UINT8_MAX
+                              ? -1 : (int16_t)(half_db * 5u);
+    }
     /* The request as the driver was given it: DW1000_TX_POWER_AUTO, or
      * DW1000_TX_POWER_05DB(n), n half-dB steps behind the 0x80 flag. */
     stats.tx_power_req_db_x10 = requested == DW1000_TX_POWER_AUTO

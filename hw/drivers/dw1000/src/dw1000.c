@@ -2797,6 +2797,13 @@ uint8_t dw1000_tx_power_to_05db(uint32_t txpower) {
     // (6 - coarse) in 3 bits and the fine field 5 bits, which is what the
     // encoder in _dw1000_radio_tuning() builds; see its UM 7.2.31.1 note.
     uint8_t byte   = (txpower >> 16) & 0xFF;
+
+    // A coarse field of 111 is the output turned off (UM 7.2.31.1); read
+    // as a gain it would wrap to the top of the range and report a silent
+    // transmitter at full power.
+    if (((byte >> 5) & 0x07) == 0x07)
+	return UINT8_MAX;
+
     uint8_t coarse = 6 - ((byte >> 5) & 0x07);
     uint8_t fine   = byte & 0x1F;
     uint8_t power  = coarse * 5 + fine;

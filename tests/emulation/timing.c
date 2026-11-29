@@ -5890,6 +5890,26 @@ stub_start(struct stub *s, const char *path, pthread_t *thread)
     return pthread_create(thread, NULL, stub_medium, s) == 0;
 }
 
+/* A word whose coarse field is 111 is the output turned off; decoding it
+ * as a gain would report a 61 half-dB output from a silent transmitter.
+ */
+static const char *
+step_tx_power_off_sentinel(void)
+{
+    static const uint32_t off[] = { 0x00E00000, 0xE0E0E0E0, 0x00FF0000 };
+
+    for (size_t i = 0 ; i < sizeof(off) / sizeof(off[0]) ; i++) {
+	unsigned got = dw1000_tx_power_to_05db(off[i]);
+	if (got != UINT8_MAX)
+	    return REASON("0x%08" PRIx32 " decodes to %u half-dB, want the"
+			  " off sentinel %u", off[i], got, (unsigned)UINT8_MAX);
+    }
+    if (dw1000_tx_power_to_05db(0x00000000) != 30)
+	return REASON("0x00 decodes to %u half-dB, want 30",
+		      (unsigned)dw1000_tx_power_to_05db(0x00000000));
+    return NULL;
+}
+
 int
 main(void)
 {
@@ -6092,6 +6112,11 @@ main(void)
     {
 	step("a refused delayed start ends the keep-on policy",
 	     step_refused_delayed_start_ends_keep_on(&dw, &stub));
+    }
+
+    {
+	step("an output-off TX_POWER word decodes to the sentinel",
+	     step_tx_power_off_sentinel());
     }
 
     dw1000_txrx_off(&dw);
