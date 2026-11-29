@@ -1782,6 +1782,16 @@ void _dw1000_tx_clock_release(dw1000_t *dw);
 
 /**
  * @internal
+ * @brief Force the transmitter clock on, or return it to sequencing
+ *        (Errata 1.4 3.1, TX-1; the definition says why)
+ *
+ * @param[in]  dw       driver context
+ * @param[in]  force    true to force the clock on, false to release it
+ */
+void _dw1000_tx_clock_force(dw1000_t *dw, bool force);
+
+/**
+ * @internal
  * @brief Reset the DW1000 receiver
  *
  * @note  UM §4.1.6 asks for it after a receive error or timeout, or the
@@ -1792,6 +1802,16 @@ void _dw1000_tx_clock_release(dw1000_t *dw);
  * @param[in]  dw       driver context
  */
 void _dw1000_rx_reset(dw1000_t *dw);
+
+/**
+ * @internal
+ * @brief Read the carrier recovery integrator off the chip
+ *
+ * @param[in]  dw       driver context
+ *
+ * @return the 21-bit integrator, sign-extended
+ */
+int32_t _dw1000_rx_read_car_int(dw1000_t *dw);
 
 /**
  * @internal

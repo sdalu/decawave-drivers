@@ -46,7 +46,7 @@
 # against, and its include directory must come before nothing else that
 # offers a <dw1000/osal.h>.
 #
-# SOURCES_SEND is separable -- dw1000.c never calls into it -- so an
+# SOURCES_SEND is separable -- SOURCES_CORE never calls into it -- so an
 # application that only receives can leave it out. SOURCES_CORE is not
 # optional; everything else reaches into it.
 #
@@ -111,7 +111,8 @@ unset(_dw1000_v_MINOR)
 unset(_dw1000_v_PATCH)
 
 set(DW1000_SOURCES_CORE
-    ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000.c)
+    ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000.c
+    ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000_txrx.c)
 set(DW1000_SOURCES_SEND
     ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000_send.c
     ${CMAKE_CURRENT_LIST_DIR}/hw/drivers/dw1000/src/dw1000_format.c)

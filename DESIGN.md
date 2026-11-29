@@ -57,9 +57,9 @@ decawave-drivers
 │   │   ├── dw1000_otp.h           OTP memory map
 │   │   ├── dw1000_bswap.h         endian helpers
 │   │   └── dw1000_version.h       the release, and nothing else
-│   ├── src                        dw1000.c, dw1000_send.c,
-│   │                              dw1000_format.c, dw1000_lead.c,
-│   │                              dw1000_validate.c,
+│   ├── src                        dw1000.c, dw1000_txrx.c,
+│   │                              dw1000_send.c, dw1000_format.c,
+│   │                              dw1000_lead.c, dw1000_validate.c,
 │   │                              and dw1000_state.c which is the one
 │   │                              optional source
 │   ├── README.md                  the pitfalls guide, for applications

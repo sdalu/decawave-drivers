@@ -296,7 +296,8 @@ never land inside one.
 
 `dw1000_process_events()` takes one snapshot of the status register and
 handles at most one frame from it, returning whether it did
-(`dw1000_process_events()` in `hw/drivers/dw1000/src/dw1000.c`). The loop
+(`dw1000_process_events()` in `hw/drivers/dw1000/src/dw1000_txrx.c`). The
+loop
 used to call it once
 per wake-up and discard that return value; with two frames sitting in
 the two buffers, one of them would wait for the next interrupt. It is

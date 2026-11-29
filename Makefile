@@ -73,7 +73,7 @@ W_yes      = -Werror
 W_no       =
 
 # --- sources ----------------------------------------------------------
-# dw1000.c never calls into dw1000_send.c, so an application that only
+# SRC_CORE never calls into dw1000_send.c, so an application that only
 # receives can vendor SRC_CORE alone. Nothing works without SRC_CORE.
 INCDIR    != $(MANIFEST) incdir
 VERSIONHDR = $(INCDIR)/dw1000/dw1000_version.h

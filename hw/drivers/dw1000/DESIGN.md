@@ -13,11 +13,12 @@ register value was checked and where the open questions live, is
 behaviour, graded by source, is [`../../../DW1000.md`](../../../DW1000.md).
 This file repeats neither.
 
-## The five sources
+## The sources
 
 | Source              | Holds                                        |
 | ------------------- | -------------------------------------------- |
-| `dw1000.c`          | registers, tables, bring-up, receive, events |
+| `dw1000.c`          | registers, tables, bring-up, frame read-out  |
+| `dw1000_txrx.c`     | the transceiver: state, events, start, stop  |
 | `dw1000_send.c`     | the transmit entry points and their checks   |
 | `dw1000_format.c`   | the lead and latency lines, kept out of the  |
 |                     | send code so that sending needs no `stdio.h` |
@@ -25,8 +26,8 @@ This file repeats neither.
 | `dw1000_validate.c` | human radio values to encoded fields         |
 | `dw1000_state.c`    | reading the radio back off the chip          |
 
-`dw1000.c` never calls into `dw1000_send.c`, which is what lets a
-receive-only application leave the latter out. `dw1000_state.c` is not
+Neither `dw1000.c` nor `dw1000_txrx.c` calls into `dw1000_send.c`,
+which is what lets a receive-only application leave the latter out. `dw1000_state.c` is not
 part of `DW1000_SOURCES` at all: reading the configuration back is
 diagnostic, and it is the only source here that formats strings, so an
 image that does not want them does not carry them. `dw1000_lead.c` is
@@ -46,7 +47,10 @@ Inside `dw1000.c` the layout is conventional: local definitions, then
 the tables, then the static helpers, then the exported functions. The
 `_dw1000_` prefix marks what is internal. A handful of `dw1000_rx_*`
 functions live among the helpers because the overrun recovery needs
-them; only those declared in a header are API.
+them; only those declared in a header are API. `dw1000_txrx.c` holds
+what drives the transceiver (the interrupt mask, the event pass, the
+transmit primitives, the receiver start), and shares with `dw1000.c`
+only what `dw1000.h` declares as internal.
 
 ## The tables are the expensive part
 
