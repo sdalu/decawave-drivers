@@ -2048,10 +2048,11 @@ uint64_t dw1000_tx_get_frame_airtime(dw1000_t *dw, size_t length);
 /**
  * @brief Get how many completions a send took over unreported
  *
- * @details A send started while the previous one's completion stands
- *          unprocessed (TXFRS set, no dw1000_process_events() since)
- *          takes the transmitter over: the previous frame went out,
- *          and no tx_done is called for it. This counts those, since
+ * @details A send, or a dw1000_rx_start(), made while the previous
+ *          send's completion stands unprocessed (TXFRS set, no
+ *          dw1000_process_events() since) takes the transmitter over:
+ *          the previous frame went out, and no tx_done is called for
+ *          it. This counts those, since
  *          dw1000_initialise(), so that a host counting its tx_done
  *          calls can add them back: the two together are the frames
  *          that went out.

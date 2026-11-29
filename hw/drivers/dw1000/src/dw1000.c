@@ -958,6 +958,11 @@ void _dw1000_radio_tuning(dw1000_t *dw) {
     // => Request "TX start" and "TRX off" at the same time
     _dw1000_reg_write8 (dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TRXOFF);
+    // The TRXOFF stops a listening receiver: a state still reading RX
+    // would have the rx_keep_on reconcile see it up, start nothing, and
+    // the next frame would be lost
+    if (_dw1000_rx_up(dw))
+	dw->state = DW1000_STATE_IDLE;
 }
 
 
@@ -3072,12 +3077,16 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 
     // Not over a transmission on the air: recorded, and honoured at the
     // end of the completion's dw1000_process_events(). A pending send
-    // that is over, or that never began, is cleared here first.
+    // that is over, or that never began, is cleared here first. A
+    // completion standing unprocessed is taken over, as a send takes it
+    // (_dw1000_tx_release()): released and counted, or no tx_done and no
+    // dw1000_tx_get_consumed() would account for that frame.
     if (_dw1000_tx_pending(dw)) {
 	const uint32_t status =
 	    _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-	if (! (status & DW1000_FLG_SYS_STATUS_TXFRS) &&
-	    ! _dw1000_tx_dropped(dw, status)) {
+	if (status & DW1000_FLG_SYS_STATUS_TXFRS) {
+	    _dw1000_tx_release(dw);
+	} else if (! _dw1000_tx_dropped(dw, status)) {
 	    if (host)
 		dw->rx_want = wanted ? DW1000_RX_WANT_KEEP
 				     : DW1000_RX_WANT_ONCE;

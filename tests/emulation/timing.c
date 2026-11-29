@@ -5127,6 +5127,122 @@ step_medium_vanishes(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* rx_keep_on: dw1000_configure() turns the transceiver off (the SFD
+ * hotfix's TRXOFF), and the next event pass must bring the receiver
+ * back as it does after any other stop. A driver whose state still
+ * reads RX after that TRXOFF sees a receiver already up, starts
+ * nothing, and the next frame is lost.
+ */
+static const char *
+step_reconfigure_while_listening(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+
+    cfgp->rx_keep_on = 1;
+    rearm = false;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    /* A frame for the medium to loop back later. */
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the frame was refused";
+	goto done;
+    }
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+	why = "the frame did not complete";
+	goto done;
+    }
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if (dw1000_configure(dw, &radio) != 0) {
+	why = "dw1000_configure refused the radio";
+	goto done;
+    }
+
+    /* Only a receiver the pass brings back up gets the frame. */
+    pthread_mutex_lock(&s->lock);
+    s->deliver = true;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_process_events(dw);
+    if (!wait_for(dw, &evt.rx_ok, IRQ_TIMEOUT_MS))
+	why = REASON("no frame after the reconfiguration (PMSC %u): the"
+		     " pass did not restart the receiver under rx_keep_on",
+		     sys_state_pmsc(dw));
+
+done:
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+    cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+/* A dw1000_rx_start() over a standing, unprocessed completion takes the
+ * transmitter over as a send does: no tx_done comes for that frame, so
+ * dw1000_tx_get_consumed() must count it, or a host adding the two
+ * counts up misses a frame that went out. A second send follows before
+ * any pass, so that the first one's completion has no pass of its own
+ * to be reported by.
+ */
+static const char *
+step_completion_overtaken_by_rx_start(dw1000_t *dw, struct stub *s)
+{
+    const char *why      = NULL;
+    uint32_t    consumed = dw1000_tx_get_consumed(dw);
+    uint32_t    taken;
+
+    cfgp->rx_keep_on = 0;
+    rearm = false;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the send was refused";
+	goto done;
+    }
+    if (!wait_line(IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for the send's completion";
+	goto done;
+    }
+    /* The completion stands, unprocessed. */
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the second send was refused";
+	goto done;
+    }
+    (void)wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
+
+    taken = dw1000_tx_get_consumed(dw) - consumed;
+    if (taken + (evt.tx_done ? 1u : 0u) != 2)
+	why = REASON("%" PRIu32 " completions counted as taken over and"
+		     " %d tx_done for the two frames that went out",
+		     taken, evt.tx_done ? 1 : 0);
+
+done:
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* Harness                                                              */
@@ -5316,6 +5432,14 @@ main(void)
     step("a raw start into a listening receiver is dropped and found out", step_raw_start_into_listening_dropped(&dw, &stub));
     step("create/destroy cycles",step_lifecycle(&dw, &stub));
     step("medium vanishes",      step_medium_vanishes(&dw, &stub));
+    {
+	step("a reconfiguration while listening keeps listening",
+	     step_reconfigure_while_listening(&dw, &stub));
+    }
+    {
+	step("a completion overtaken by rx_start is counted",
+	     step_completion_overtaken_by_rx_start(&dw, &stub));
+    }
 
     dw1000_txrx_off(&dw);
 
