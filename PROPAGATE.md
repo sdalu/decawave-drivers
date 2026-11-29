@@ -469,6 +469,39 @@ and frame `:clock_tracking`.
   `~/Thesis/dev/hardware` is the older copy and still calls the
   removed `tribe-control`.
 
+## 9. A host clock in the port contract; the probe owns the chip from one thread
+
+Two contract changes reach every consumer that brings its own pieces.
+
+**A port says whether it has a host clock** (`a5b978a`, `5e88c7d`).
+`<dw1000/dw1000_time.h>` declares `dw1000_now()`, and a port that
+defines it sets `DW1000_HOST_CLOCK` to 1 in its `<dw1000/osal.h>`. Left
+undefined it means 0: the driver's dropped-send check then runs on the
+chip's clock, one `SYS_TIME` read per look and a bound of one 17.2 s
+period, and builds unchanged. The probe needs `dw1000_now()` whatever
+the setting, so a probe built on a port without one fails at link
+time. Every port in this tree now says, and no surveyed consumer
+ships an `<dw1000/osal.h>` of its own: spank, rpi-redskin, mynewt-redskin,
+both zephyr-redskin trees, ruby-dw1000 and the bench all take the
+driver's ports. A consumer that does owes the definition, or the
+probe stays out of its build.
+
+**The bus lock and the event thread are out of the probe's contract**
+(`fed986d`). The thread running a role owns the chip: it waits on
+`dw1000_wait()` and runs `dw1000_process_events()` itself, so no other
+thread may touch the chip while a role runs, and the probe's OSAL no
+longer has a lock or an event thread to supply.
+
+- **zephyr-redskin, in `~/ZephyrProjects`** (`5da1881`, the flashed
+  tree): already on it; the bench's images are built from it against
+  `70b4040`.
+- **zephyr-redskin, in `~/Repos`** (`1190dda`): `probe/src/main.c:173`
+  still defines `probe_bus_lock`, its event thread (`main.c:466-476`)
+  waits on `dw1000_probe_port_wait()`, which is gone, and takes the
+  lock around `dw1000_process_events()`; `shell.c:52` takes it too. It
+  does not build against `fed986d`. Owed only if this tree is to build
+  again; the flashed one is the other.
+
 ## What was checked and found already right
 
 Worth recording, so it is not re-surveyed: the IDLE-before-send
