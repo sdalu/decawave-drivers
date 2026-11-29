@@ -2199,6 +2199,73 @@ done:
     return why;
 }
 
+/* dw1000_now(), through the link's --wrap (tests/tests-emulation.sh):
+ * the port's clock, or a reading a step froze. Only the main thread
+ * calls the driver, so only it reads the frozen value. */
+dw1000_time_t __real_dw1000_now(void);
+dw1000_time_t __wrap_dw1000_now(void);
+
+static dw1000_time_t now_frozen;        /* 0: the clock runs */
+
+dw1000_time_t
+__wrap_dw1000_now(void)
+{
+    return now_frozen != 0 ? now_frozen : __real_dw1000_now();
+}
+
+/* A second look at a dropped send within the same microsecond of the
+ * host clock: no time has passed since the first look suspected it, so
+ * the send is still busy, not dropped. The frozen reading is even, the
+ * case a stamp that sets its low bit would read as an elapsed time
+ * below zero. Without a host clock the dropped-send check dates on the
+ * chip's clock and the freeze has no effect; the two looks still come
+ * well within the bound.
+ */
+static const char *
+step_second_sighting_same_usec(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    int         rc;
+
+    cfgp->rx_keep_on = 0;                       /* manual policy */
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_idle(dw);
+    evt_reset();
+    dw1000_emulation_drop_next_start(emup);
+    rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			DW1000_TX_IMMEDIATE);
+    if (rc != 0) {
+	why = REASON("the send to be dropped answered %d, not 0", rc);
+	goto done;
+    }
+
+    now_frozen = (__real_dw1000_now() & ~(dw1000_time_t)1) + 2;
+    rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			DW1000_TX_IMMEDIATE);
+    if ((rc != DW1000_TX_ERR_BUSY) || evt.tx_dropped) {
+	why = REASON("the first look answered %d (dropped: %d), not"
+		     " DW1000_TX_ERR_BUSY: it should only suspect the send",
+		     rc, (int)evt.tx_dropped);
+	goto done;
+    }
+    rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			DW1000_TX_IMMEDIATE);
+    if ((rc != DW1000_TX_ERR_BUSY) || evt.tx_dropped)
+	why = REASON("the second look, in the same microsecond, answered"
+		     " %d (dropped: %d), not DW1000_TX_ERR_BUSY: no time has"
+		     " passed since the suspicion", rc, (int)evt.tx_dropped);
+
+done:
+    now_frozen = 0;
+    dw1000_txrx_off(dw);
+    dw1000_process_events(dw);
+    return why;
+}
+
 /* A real send held on the air by the medium's tx_done_delay_ms must not
  * be mistaken for a dropped one, however long the diagnosis is given to
  * keep looking.
@@ -5140,6 +5207,8 @@ main(void)
     step("keep-on stops at txrx_off", step_rx_keep_on_stops_at_txrx_off(&dw, &stub));
     step("dropped send is found out", step_dropped_send_found_out(&dw, &stub));
     step("a real send is not called dropped", step_real_send_not_dropped(&dw, &stub));
+    step("a second sighting in the same microsecond only suspects",
+	 step_second_sighting_same_usec(&dw, &stub));
     step("a dropped start after a consumed completion",
 	 step_dropped_start_after_a_consumed_completion(&dw, &stub));
     step("a dropped delayed send, sighted ten seconds on",

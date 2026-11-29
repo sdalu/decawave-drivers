@@ -1894,6 +1894,14 @@ void _dw1000_rx_overrun_recover(dw1000_t *dw, uint32_t status) {
  * many times over. */
 #define _TX_DROPPED_MARGIN      ((uint32_t)(DW1000_TIME_CLOCK_HZ / 1000))
 
+/* Set in tx_suspect beside the reading that stamped it, so that 0 stays
+ * "no suspicion" while the stamp keeps the exact reading: a stamp nudged
+ * off 0 would read later than a second look in the same tick, and the
+ * elapsed time from it would wrap to its maximum and call a live send
+ * dropped. No reading reaches the bit: the chip's clock has 40 bits, and
+ * the host clock's microseconds would take 292000 years. */
+#define _TX_SUSPECT_SET         (UINT64_C(1) << 63)
+
 #if DW1000_HOST_CLOCK
 /* Device ticks as host microseconds, rounded up, so that a wait or a
  * bound measured on the host clock is never shorter than the chip's.
@@ -1959,10 +1967,11 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
 	return false;
     }
     if (dw->tx_suspect == 0) {
-	dw->tx_suspect = now | 1;           // never 0, which means none
+	dw->tx_suspect = now | _TX_SUSPECT_SET;
 	return false;
     }
-    if (now - dw->tx_suspect <
+    // Monotonic: never before the stamp, so never below zero
+    if (now - (dw->tx_suspect & ~_TX_SUSPECT_SET) <
 	_dw1000_tx_ticks_to_usec(dw->tx_airtime + _TX_DROPPED_MARGIN))
 	return false;
 #else
@@ -1993,13 +2002,14 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
 	}
     }
     if (dw->tx_suspect == 0) {
-	dw->tx_suspect = now | 1;           // never 0, which means none
+	dw->tx_suspect = now | _TX_SUSPECT_SET;
 	return false;
     }
     // Modulo the period as well: a pair of sightings straddling a wrap
     // reads short and answers "not yet" once, the suspicion standing,
     // and the next sighting answers right
-    const uint64_t elapsed = (now - dw->tx_suspect) & mask;
+    const uint64_t elapsed = (now - (dw->tx_suspect & ~_TX_SUSPECT_SET))
+			     & mask;
     if (elapsed < dw->tx_airtime + _TX_DROPPED_MARGIN)
 	return false;
 #endif

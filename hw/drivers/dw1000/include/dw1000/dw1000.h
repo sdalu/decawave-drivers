@@ -820,8 +820,9 @@ struct dw1000 {
     uint64_t tx_suspect;    // Time at which a send in progress was first
                             //  seen absent from the chip (no TX flag,
                             //  transceiver not in TX), host time with a
-                            //  host clock, system time without; 0
-                            //  otherwise. Past the airtime it is a
+                            //  host clock, system time without, with
+                            //  bit 63 set beside it; 0 otherwise.
+                            //  Past the airtime it is a
                             //  dropped send.
     uint32_t tx_consumed;   // Completions a send took over unreported:
                             //  a TXFRS standing when the next send

@@ -79,6 +79,11 @@ for t in $tests; do
     *)		       file=$t
 		       extra= ;;
     esac
+    # timing.c defines __wrap_dw1000_now() to freeze the host clock and
+    # calls __real_dw1000_now(), which only this flag resolves
+    case $file in
+    timing) extra="$extra -Wl,--wrap=dw1000_now" ;;
+    esac
 
     if ! $cc $cflags $extra $inc -DDW1000_VERSION_GIT="\"$gitver\"" \
 	    -pthread -o "$tmp/$t" "$top/tests/emulation/$file.c" $src \
