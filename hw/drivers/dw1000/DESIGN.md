@@ -419,11 +419,30 @@ them says what the transceiver is doing.
 | `dw1000_txrx_stop()`     | IDLE                | IDLE                           | abort; IDLE                            |
 | end of the pass          | `rx_want` is ONCE or KEEP: RXENAB, RX; ONCE spent | nothing | nothing                    |
 
+The table is in the code as well. Nothing writes `dw->state` but the
+transitions beside its definition in `dw1000.h`, one function per
+cause: `_dw1000_state_off()` (a TRXOFF, a reset, a send that never
+began), `_dw1000_state_tx_started()`, `_dw1000_state_tx_done()`,
+`_dw1000_state_rx_started()`, `_dw1000_state_rx_expects()` (a
+WAIT4RESP receiver the driver restarted), and the three a good frame
+causes: `_dw1000_state_rx_answered()` (RX_W4R to RX),
+`_dw1000_state_rx_frame_in()` (single buffered, the chip idle once the
+frame is in) and `_dw1000_state_rx_retake()` (a frame beside a
+completion, the receiver the driver's to put back). A transition
+asserts its source state where every caller establishes it, and the
+two that a completion in the same pass changes take that as an
+argument. `dw1000_process_events()` itself is the order of the events:
+the good frame is `_dw1000_event_rx_frame()`, the completion
+`_dw1000_event_tx_done()`, and an error, a timeout and an overrun
+share `_dw1000_rx_down()`. "Is a send still on the air" has one
+answer for a send, a raw start and a receiver start,
+`_dw1000_tx_on_air()`.
+
 A completion is booked into the state before any branch reads it.
 `dw1000_process_events()` reads `SYS_STATUS` once, and a `TXFRS` in that
 word means the chip left TX before the pass began: the first thing the
 pass does, after the dropped-send check, is apply that send's state
-transition (`_dw1000_tx_done_state()`, and the suspicion it carried
+transition (`_dw1000_state_tx_done()`, and the suspicion it carried
 dropped). What the completion owes the chip and the host stays in the
 `TXFRS` branch, in the order it always had: the `TX` status group
 cleared, the forced TX clock released, the two hotfixes, the receiver

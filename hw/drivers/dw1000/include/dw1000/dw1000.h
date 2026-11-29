@@ -914,14 +914,76 @@ static inline bool _dw1000_rx_up(const dw1000_t *dw) {
 static inline bool _dw1000_w4r(const dw1000_t *dw) {
     return (dw->state == DW1000_STATE_TX_W4R) || (dw->state == DW1000_STATE_RX_W4R);
 }
+
+/*
+ * The transitions: the only code that writes dw->state, one function
+ * per cause, each the row of the table in DESIGN.md ("One state, one
+ * table") it is named after. A source state is asserted where every
+ * caller establishes it; where the chip may report an event in any
+ * state, the transition says what it leaves alone.
+ */
+
+/** @internal The transceiver is off: a TRXOFF, a soft reset, or a send
+ *  found never to have begun. IDLE, from anywhere. */
+static inline void _dw1000_state_off(dw1000_t *dw) {
+    dw->state = DW1000_STATE_IDLE;
+}
+/** @internal A send was started: TX, or TX_W4R when it will leave the
+ *  receiver up. Never over a send in progress, which its callers have
+ *  settled first (_dw1000_tx_on_air()). */
+static inline void _dw1000_state_tx_started(dw1000_t *dw, bool w4r) {
+    DW1000_ASSERT(! _dw1000_tx_pending(dw), "send over a send");
+    dw->state = w4r ? DW1000_STATE_TX_W4R : DW1000_STATE_TX;
+}
 /** @internal The send is over: IDLE, or the receiver WAIT4RESP put up.
  *  A state the good-frame branch of the same pass has already moved on
  *  (RX or RX_W4R, the receiver being up by then) is left where it is. */
-static inline void _dw1000_tx_done_state(dw1000_t *dw) {
+static inline void _dw1000_state_tx_done(dw1000_t *dw) {
     if (dw->state == DW1000_STATE_TX)
 	dw->state = DW1000_STATE_IDLE;
     else if (dw->state == DW1000_STATE_TX_W4R)
 	dw->state = DW1000_STATE_RX_W4R;
+}
+/** @internal The receiver was enabled, by the host or by the driver:
+ *  RX. Never over a send in progress: an RXENAB is not written on top
+ *  of a frame on the air. */
+static inline void _dw1000_state_rx_started(dw1000_t *dw) {
+    DW1000_ASSERT(! _dw1000_tx_pending(dw), "receiver over a send");
+    dw->state = DW1000_STATE_RX;
+}
+/** @internal The receiver the driver has just restarted stands in for
+ *  the one WAIT4RESP had put up, the response still expected: RX_W4R,
+ *  from the RX that restart left. */
+static inline void _dw1000_state_rx_expects(dw1000_t *dw) {
+    DW1000_ASSERT(dw->state == DW1000_STATE_RX, "no receiver restarted");
+    dw->state = DW1000_STATE_RX_W4R;
+}
+/** @internal A good frame came through the receiver WAIT4RESP had put
+ *  up, so nothing is waited for any more: RX_W4R to RX. Not beside the
+ *  completion of this same pass (@p beside_completion): the RX_W4R is
+ *  then the one that completion has just booked, for a receiver that
+ *  went up after this frame, and it stays. */
+static inline void _dw1000_state_rx_answered(dw1000_t *dw,
+					     bool beside_completion) {
+    if (! beside_completion && (dw->state == DW1000_STATE_RX_W4R))
+	dw->state = DW1000_STATE_RX;
+}
+/** @internal Single buffered, the chip is idle once a good frame is in:
+ *  IDLE. Not over a send still on the air, and not the RX_W4R the
+ *  completion of this same pass has just booked (@p beside_completion),
+ *  whose receiver the chip has up. */
+static inline void _dw1000_state_rx_frame_in(dw1000_t *dw,
+					     bool beside_completion) {
+    if (! _dw1000_tx_pending(dw) &&
+	! (beside_completion && (dw->state == DW1000_STATE_RX_W4R)))
+	dw->state = DW1000_STATE_IDLE;
+}
+/** @internal A frame reported beside a send's own completion is taken
+ *  for the response that send expected, and the receiver is the
+ *  driver's to put back: IDLE, so that the end of the pass starts it
+ *  afresh (_dw1000_rx_reconcile()). */
+static inline void _dw1000_state_rx_retake(dw1000_t *dw) {
+    dw->state = DW1000_STATE_IDLE;
 }
 
 
@@ -2050,7 +2112,7 @@ dw1000_tx_clear_status_done(dw1000_t *dw)
     // the next frame, for a host that polls instead of calling
     // dw1000_process_events(). Without this a polling host would see
     // every send after its first refused.
-    _dw1000_tx_done_state(dw);
+    _dw1000_state_tx_done(dw);
 
     // Trigger clearing of the TX events by setting them to 1
     // UM §7.2.17: System Event Status Register

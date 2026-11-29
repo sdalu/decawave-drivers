@@ -591,7 +591,7 @@ void _dw1000_softreset(dw1000_t *dw) {
 			0xF0);
     
     // Reset internal flags
-    dw->state         = DW1000_STATE_IDLE;
+    _dw1000_state_off(dw);
     dw->tx_clk_forced = 0;
     dw->rx_reset_due  = 0;
     dw->rx_want       = DW1000_RX_WANT_NONE;
@@ -955,7 +955,7 @@ void _dw1000_radio_tuning(dw1000_t *dw) {
     // would have the rx_keep_on reconcile see it up, start nothing, and
     // the next frame would be lost
     if (_dw1000_rx_up(dw))
-	dw->state = DW1000_STATE_IDLE;
+	_dw1000_state_off(dw);
 }
 
 
@@ -1952,7 +1952,7 @@ void _dw1000_tx_release(dw1000_t *dw) {
     // them, as it does in that branch.
     _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
 			DW1000_MSK_SYS_STATUS_ALL_TX);
-    _dw1000_tx_done_state(dw);          // IDLE, or the receiver WAIT4RESP put up
+    _dw1000_state_tx_done(dw);          // IDLE, or the receiver WAIT4RESP put up
     dw->tx_suspect = 0;
     dw->tx_consumed++;
     _dw1000_tx_clock_release(dw);
@@ -2037,7 +2037,7 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
 #endif
 
     // Dropped: the transmitter is free, and nothing is on the air
-    dw->state      = DW1000_STATE_IDLE;
+    _dw1000_state_off(dw);
     dw->tx_suspect = 0;
     _dw1000_tx_clock_release(dw);
     if (dw->config->cb.tx_dropped)
@@ -2260,13 +2260,13 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    // driver's. This is where the completion booked at the top
 	    // of the pass ends up as well, the state being written
 	    // after it rather than before.
-	    dw->state = DW1000_STATE_IDLE;
+	    _dw1000_state_rx_retake(dw);
 	    if (dw->rx_want != DW1000_RX_WANT_KEEP)
 		dw->rx_want = DW1000_RX_WANT_ONCE;
 	} else if (! _dw1000_tx_pending(dw)) {
 	    _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 				DW1000_FLG_SYS_CTRL_RXENAB);
-	    dw->state = DW1000_STATE_RX;
+	    _dw1000_state_rx_started(dw);
 	}
 
 	// From here to the toggle below the host side buffer belongs
@@ -2318,8 +2318,7 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    // TXFRS branch below still owes a reset (UM §4.1.6), and
 	    // the AAT this clears belongs to the frame reported here,
 	    // not to it.
-	    if (! tx_completed && (dw->state == DW1000_STATE_RX_W4R))
-		dw->state = DW1000_STATE_RX;
+	    _dw1000_state_rx_answered(dw, tx_completed);
 	}
     }
 
@@ -2337,8 +2336,7 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     // expects (dw1000_tx_is_expecting_response(), and the owed
     // receiver reset of UM §4.1.6). HEAD read TX_W4R here and
     // left it alone for the same reason.
-    if (! tx_completed && (dw->state == DW1000_STATE_RX_W4R))
-	dw->state = DW1000_STATE_RX;
+    _dw1000_state_rx_answered(dw, tx_completed);
 
     // Effectively clearing status
     //   In double buffered mode the bits being cleared are part of
@@ -2372,9 +2370,8 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     // is not the exception: the line above has already turned it into
     // RX. (The double buffered branch settles the same case its own
     // way.)
-    if (! cfg->dblbuff && ! _dw1000_tx_pending(dw) &&
-	! (tx_completed && (dw->state == DW1000_STATE_RX_W4R)))
-	dw->state = DW1000_STATE_IDLE;
+    if (! cfg->dblbuff)
+	_dw1000_state_rx_frame_in(dw, tx_completed);
 
     // Call the corresponding callback if present
     if (cfg->cb.rx_ok) {
@@ -2477,7 +2474,7 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
     if (dw->rx_reset_due && (dw->state == DW1000_STATE_RX_W4R)) {
 	_dw1000_txrx_off(dw, 0);
 	_dw1000_rx_start(dw, DW1000_RX_IMMEDIATE, false);
-	dw->state = DW1000_STATE_RX_W4R;    // still the chip's own receive
+	_dw1000_state_rx_expects(dw);       // still the chip's own receive
     }
 
     // Call the corresponding callback if present
@@ -2498,7 +2495,7 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
 	(status & DW1000_FLG_SYS_STATUS_RXFCG) &&
 	(dw->state == DW1000_STATE_RX_W4R) &&
 	(dw->rx_want == DW1000_RX_WANT_KEEP))
-	dw->state = DW1000_STATE_IDLE;
+	_dw1000_state_rx_retake(dw);
 }
 
 
@@ -2538,7 +2535,7 @@ bool dw1000_process_events(dw1000_t *dw) {
     const bool tx_completed = _dw1000_tx_pending(dw) &&
 	                      (status & DW1000_FLG_SYS_STATUS_TXFRS);
     if (tx_completed) {
-	_dw1000_tx_done_state(dw);      // IDLE, or RX_W4R: the chip's own
+	_dw1000_state_tx_done(dw);      // IDLE, or RX_W4R: the chip's own
 	dw->tx_suspect = 0;
     }
 
@@ -2774,7 +2771,7 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
     // Reset internal flags
     //   The transceiver is off, so whatever was being transmitted is
     //   over one way or the other and the next send may go ahead.
-    dw->state      = DW1000_STATE_IDLE;
+    _dw1000_state_off(dw);
     dw->tx_suspect = 0;
 
     // A delayed send may have been armed and is being cancelled here, so
@@ -3016,8 +3013,8 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 
     // Write to SYS_CTRL register, which will trigger transmit
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL, sys_ctrl);
-    dw->state      = (tx_mode & DW1000_TX_RESPONSE_EXPECTED)
-		   ? DW1000_STATE_TX_W4R : DW1000_STATE_TX;
+    _dw1000_state_tx_started(dw,
+			     (tx_mode & DW1000_TX_RESPONSE_EXPECTED) != 0);
     dw->tx_suspect = 0;
     dw->tx_delayed = (tx_mode & DW1000_TX_DELAYED_START) ? 1 : 0;
     // A bound, not a timestamp: dropped-send detection adds a
@@ -3056,7 +3053,7 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 	// as well other flags
 	_dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 			   DW1000_FLG_SYS_CTRL_TRXOFF);
-	dw->state      = DW1000_STATE_IDLE;
+	_dw1000_state_off(dw);
 #if DW1000_WITH_PROFILING
 	// Where the latency sample of a refused attempt ends: right after
 	// the TRXOFF write that cancels it, so a refused sample holds that
@@ -3182,7 +3179,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
         sys_ctrl |= DW1000_FLG_SYS_CTRL_RXDLYE ;
     }
     _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE, sys_ctrl);
-    dw->state = DW1000_STATE_RX;
+    _dw1000_state_rx_started(dw);
 
     // Check for errors if delayed start was requested
     if (rx_mode & DW1000_RX_DELAYED_START) {
@@ -3205,7 +3202,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	    // Fallback to immediate start
 	    _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 				DW1000_FLG_SYS_CTRL_RXENAB);
-	    dw->state = DW1000_STATE_RX;
+	    _dw1000_state_rx_started(dw);
 	    if (wanted)
 		dw->rx_want = DW1000_RX_WANT_KEEP;
 	    return 1;

@@ -3004,7 +3004,7 @@ done:
  * response-expected send's own completion must not cost the send its
  * TX_W4R. Single buffered, the good-frame branch takes the transceiver
  * to IDLE once the transmitter is off the air, and it used to do so over
- * TX_W4R, leaving _dw1000_tx_done_state() nothing to turn into RX_W4R:
+ * TX_W4R, leaving _dw1000_state_tx_done() nothing to turn into RX_W4R:
  * the state read IDLE with the chip's own WAIT4RESP receiver up, and the
  * send that followed went into it and was dropped.
  */
