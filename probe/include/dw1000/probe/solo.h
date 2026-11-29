@@ -158,6 +158,13 @@ struct dw1000_probe_tx_result {
                                  they were reported (no tx_done for them,
                                  dw1000_tx_get_consumed()): with
                                  @p completed, the frames that went out    */
+    uint32_t consumed_in_send; /**< of @p consumed, those a send itself
+                                 took over (a completion standing
+                                 unreported at the send); the rest
+                                 were taken over by a receiver started
+                                 while one stood (dw1000_rx_start(),
+                                 the re-arm of
+                                 DW1000_PROBE_IO_REARM)                  */
     uint32_t behind;        /**< frames that came to their send more
                                  than @p behind_slack_us after their
                                  slot: late enough that the next frame,

@@ -254,12 +254,15 @@ sampler_end(struct sampler *s)
  * emitting TEMP lines as they fall due. The deadline is tested first, so
  * that a sample falling due exactly at the end of a run is left to the
  * closing one rather than taken twice. A deadline that is a slot
- * (@p before_send) is not the end of a run: there a due sample is taken
- * before returning even when the deadline has passed, or a run behind
- * its slots, reaching every one late, would emit no sample between its
- * opening and closing ones. A sample put off by a pending send waits for
- * that send to be over, its completion's interrupt ending the wait
- * sooner.
+ * (@p before_send) returns without a sample too: one due there is the
+ * slot's send's to take after it (sampler_after_send()), since a read
+ * before the send makes it late by the read. A sample put off by a
+ * pending send waits for that send to be over, its completion's
+ * interrupt ending the wait sooner.
+ *
+ * A slot already overdue at the top runs the pass while a send is
+ * pending, as the timeout below does: the next send would otherwise
+ * find the completion standing unreported and take it over.
  *
  * With @p before_send, the wait that ends at @p deadline itself runs the
  * pass only when the latch woke it, so that the send due there is not
@@ -285,12 +288,11 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
             /* A run whose slots are all overdue never reaches the waits
              * below: the tick still bounds how long a completion or an
              * edge goes unnoticed. */
-            if (before_send && now - s->passed >= SOLO_TICK_US) {
+            if (before_send && (dw1000_tx_is_pending(s->dw) ||
+                                now - s->passed >= SOLO_TICK_US)) {
                 _dw1000_probe_events_pass(s->dw);
                 s->passed = dw1000_now();
             }
-            if (before_send && sampler_due(s, &at, &temp, &vbat))
-                sample_emit(s, at, temp, vbat);
             return;
         }
         if (sampler_due(s, &at, &temp, &vbat)) {
@@ -318,6 +320,30 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
             s->passed = dw1000_now();
         }
     }
+}
+
+/* After a slot's send: a sample due takes its reading now, once the
+ * send is over, so that a run behind its slots, coming to every slot
+ * late, still samples between its opening and closing lines. Waiting
+ * for the send costs the next one nothing: until it is over, the next
+ * send would be refused as busy, or take its completion over. A sample
+ * still put off (a send not yet sighted over) stays due for the next
+ * wait. */
+static void
+sampler_after_send(struct sampler *s)
+{
+    dw1000_time_t at;
+    int16_t       temp;
+    uint16_t      vbat;
+
+    if (dw1000_now() < s->next)
+        return;
+    while (dw1000_tx_is_pending(s->dw) && dw1000_now() < s->send_over) {
+        _dw1000_probe_events_wait(s->dw, s->send_over);
+        s->passed = dw1000_now();
+    }
+    if (sampler_due(s, &at, &temp, &vbat))
+        sample_emit(s, at, temp, vbat);
 }
 
 
@@ -660,8 +686,14 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
             result.behind_max_us =
                 behind < UINT32_MAX ? (uint32_t)behind : UINT32_MAX;
 
-        /* Every attempt lands in exactly one of the four. */
-        switch (tx_send(dw, lead_us)) {
+        /* Every attempt lands in exactly one of the four. The
+         * completions the send itself takes over are counted apart from
+         * those a receiver start takes over (the re-arm's), so that a
+         * run tells the two apart. */
+        const uint32_t consumed_at = dw1000_tx_get_consumed(dw);
+        const int      sent        = tx_send(dw, lead_us);
+        result.consumed_in_send += dw1000_tx_get_consumed(dw) - consumed_at;
+        switch (sent) {
         case 0:
             result.started++;
             s.send_over = at + tx_retry_us(lead_us) + air_us;
@@ -679,6 +711,8 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
         case DW1000_TX_ERR_BUSY:      result.busy++;    break;
         default:                      result.refused++; break;
         }
+
+        sampler_after_send(&s);
     }
 
     /* The last completions, before the closing sample and the count: the

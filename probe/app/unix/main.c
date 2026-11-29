@@ -1084,6 +1084,10 @@ main(int argc, char *argv[])
                      result.completed, result.consumed,
                      realtime ? ", rt" : "");
         }
+        /* Apart, so that a run says which path took them over. */
+        INFO("tx: %" PRIu32 " consumed by a send, %" PRIu32
+             " by a receiver start", result.consumed_in_send,
+             result.consumed - result.consumed_in_send);
         INFO("tx: %" PRIu32 " frame%s more than %" PRIu32 " us behind"
              " the slot, the furthest %" PRIu32 " us", result.behind,
              result.behind == 1 ? "" : "s", result.behind_slack_us,

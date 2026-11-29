@@ -542,6 +542,7 @@ static struct {
     bool     armed;
     unsigned skip;
     uint32_t hold_us;
+    uint64_t ended_us;  /* host_us() when the hold ended */
 } stall;
 
 /* Returns at once: what is checked is that the thread can be had. */
@@ -603,6 +604,7 @@ cb_tx_done(dw1000_t *d, uint32_t status)
 	} else {
 	    stall.armed = false;
 	    usleep(stall.hold_us);
+	    stall.ended_us = host_us();
 	}
     }
 }
@@ -1354,6 +1356,99 @@ step_tx_behind_samples(struct stub *s)
 	return REASON("%u TEMP lines over %ld ms sampled every %" PRIu32
 		      " ms, wanted more than the opening and closing ones",
 		      nlines, ran_ms, interval_ms);
+    return NULL;
+}
+
+/* What the medium had been asked to send when each line was emitted,
+ * and when, for the step that orders a sample against the sends. */
+#define ORDER_MAX 64
+
+static struct stub *order_stub;
+static unsigned     order_ntx[ORDER_MAX];
+static uint64_t     order_at[ORDER_MAX];
+static unsigned     norder;
+
+static void
+collect_order(const char *line)
+{
+    if (norder < ORDER_MAX) {
+	pthread_mutex_lock(&order_stub->lock);
+	order_ntx[norder] = order_stub->ntx;
+	pthread_mutex_unlock(&order_stub->lock);
+	order_at[norder] = host_us();
+    }
+    norder++;
+    collect(line);
+}
+
+/* A sample due at a slot is taken after that slot's send, not before
+ * it: a read there would make the send late by the read. Ten frames 20
+ * ms apart, sampled every 30 ms; the fifth completion is held 45 ms, so
+ * the wait for the sixth frame's slot comes out of the hold past that
+ * slot with a sample due. The first line emitted after the hold must
+ * find the medium already asked for the sixth frame. */
+static const char *
+step_tx_sample_after_send(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    const unsigned n = 10;
+    unsigned       i;
+
+    pthread_mutex_lock(&s->lock);
+    s->ntx = 0;
+    pthread_mutex_unlock(&s->lock);
+    order_stub     = s;
+    norder         = 0;
+    nlines         = 0;
+    stall.skip     = 4;
+    stall.hold_us  = 45000;
+    stall.ended_us = 0;
+    stall.armed    = true;
+    r = dw1000_probe_tx_run(&dw, n, 20000, 0, 30, "T1", collect_order);
+    stall.armed = false;
+    if (r.failed || r.attempted != n || stall.ended_us == 0)
+	return REASON("failed=%d attempted=%u held=%d, wanted %u attempted"
+		      " and the hold taken", (int)r.failed,
+		      (unsigned)r.attempted, stall.ended_us != 0, n);
+    for (i = 0; i < norder && i < ORDER_MAX; i++)
+	if (order_at[i] >= stall.ended_us)
+	    break;
+    if (i == norder || i == ORDER_MAX)
+	return "no line emitted after the hold";
+    if (order_ntx[i] < 6)
+	return REASON("the first line after the hold came with %u sends"
+		      " made: a sample was read between the sixth slot and"
+		      " its send", order_ntx[i]);
+    return NULL;
+}
+
+/* A slot already overdue when its wait begins still has the previous
+ * send's completion taken before its send. At gap 0 every slot is
+ * overdue, and each completion is over on the medium by the next send:
+ * a send made without a pass first takes it over unreported, and the
+ * run counts nearly every frame consumed. With the pass, a completion
+ * is consumed only when it lands between the pass and the send, a race
+ * the medium's own timing decides: fewer than one in ten. */
+static const char *
+step_tx_overdue_completes(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    const unsigned n = 200;
+
+    (void)s;
+    nlines = 0;
+    r = dw1000_probe_tx_run(&dw, n, 0, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+			    "T1", collect);
+    if (r.failed || r.attempted != n)
+	return REASON("failed=%d attempted=%u, wanted %u attempted",
+		      (int)r.failed, (unsigned)r.attempted, n);
+    if (r.started == 0 || r.consumed * 10 >= r.started ||
+	r.completed + r.consumed != r.started)
+	return REASON("started=%u completed=%u consumed=%u busy=%u, wanted"
+		      " every started frame completed or consumed, fewer"
+		      " than one in ten consumed",
+		      (unsigned)r.started, (unsigned)r.completed,
+		      (unsigned)r.consumed, (unsigned)r.busy);
     return NULL;
 }
 
@@ -2296,6 +2391,10 @@ main(void)
 	 step_tx_behind_samples(&stub));
     step("a completion whose edge was lost is taken before the next send",
 	 step_tx_edge_lost(&stub));
+    step("a sample due at a slot is taken after its send",
+	 step_tx_sample_after_send(&stub));
+    step("an overdue slot takes the last completion before its send",
+	 step_tx_overdue_completes(&stub));
     step("a send behind a frame on the air is refused as busy",
 	 step_tx_on_air(&stub));
     step("tx delayed, and late",      step_tx_delayed(&stub));
