@@ -35,6 +35,11 @@
 #             rather than skip it quietly.
 #             The real-time half wants root and is checked as root only.
 #
+# The exchange test is built twice: plain, and with DW1000_WITH_PROFILING,
+# the configuration probe/app/unix/build.sh ships. Every build here gets the
+# gate's CFLAGS, the Linux variant of the osal test included, so WERROR=yes
+# reaches all of them.
+#
 # The second is why exchange.c being linked in is no longer merely a
 # link check. It overrides the two POLL budgets, because a gate cannot
 # prove a wait ends by waiting out a sixty-second one; the defaults are
@@ -73,8 +78,9 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # 0.4 s for the first POLL and 0.2 s for each one after it, against 60 s
 # and 2 s in the field. Both responder steps of the exchange test spend
 # their whole budget by construction (nothing ever answers), about a
-# second and a half; the solo steps run on their own clocks, about four
-# more. The test's own alarm(20) is the backstop.
+# second and a half; the solo steps run on their own clocks, the rest of
+# a run of about nine and a half seconds at idle priority. The test's
+# own alarm(20) is the backstop.
 budgets='-DPROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US=400000
 	 -DPROBE_EXCHANGE_POLL_TIMEOUT_US=200000'
 
@@ -82,17 +88,21 @@ budgets='-DPROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US=400000
 # a build step that discovers its own inputs is what check-manifest.sh
 # exists to punish.
 status=0
-for t in format exchange; do
+for t in format exchange exchange_profiling; do
     case $t in
-    exchange) extra=$budgets ;;
-    *)        extra=         ;;
+    exchange)           file=exchange
+			extra=$budgets ;;
+    exchange_profiling) file=exchange
+			extra="$budgets -DDW1000_WITH_PROFILING=1" ;;
+    *)                  file=$t
+			extra=         ;;
     esac
 
     echo "probe: building the $t test, port/emulation, exchange.c, $cc"
 
     if ! $cc $cflags $inc $extra -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
 	    -o "$tmp/$t" \
-	    "$top/tests/probe/$t.c" $src $libs \
+	    "$top/tests/probe/$file.c" $src $libs \
 	    > "$tmp/build.log" 2>&1; then
 	sed 's/^/  /' "$tmp/build.log"
 	echo "probe: the $t test does not build"
@@ -161,18 +171,18 @@ if [ "$system" = FreeBSD ]; then
 	if env -i PATH=/compat/linux/bin:/compat/linux/usr/bin \
 	       /compat/linux/bin/sh -c '
 		d=`mktemp -d` || exit 2
-		oi=$1; ei=$2; libs=$3; t=$4; o=$5; shift 5
+		cf=$1; oi=$2; ei=$3; libs=$4; t=$5; o=$6; shift 6
 		objs=
 		for s in "$@"; do
 		    b="$d/`basename "$s" .c`.o"
-		    gcc -Wall -Wextra $ei -c -o "$b" "$s" ||
+		    gcc $cf $ei -c -o "$b" "$s" ||
 			{ rm -rf "$d"; exit 1; }
 		    objs="$objs $b"
 		done
-		gcc -Wall -Wextra $oi -pthread -o "$d/osal" "$t" "$o" \
+		gcc $cf $oi -pthread -o "$d/osal" "$t" "$o" \
 		    $objs $libs && "$d/osal"
 		rc=$?; rm -rf "$d"; exit $rc' \
-	       sh "$osalinc_abs" "$emuinc_abs" "$libs" \
+	       sh "$cflags" "$osalinc_abs" "$emuinc_abs" "$libs" \
 	       "$abstop/tests/probe/osal.c" "$abstop/$osalsrc" $emusrc_abs \
 	       > "$tmp/run.log" 2>&1; then
 	    echo "probe: osal test passed (Linux, $lxgcc)"

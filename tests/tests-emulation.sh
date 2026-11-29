@@ -21,8 +21,12 @@
 # which the 127 byte standard frame cannot reach, so the second build
 # turns proprietary long frames on and the file compiles one extra step.
 # timing is built a third time with DW1000_WITH_PROFILING, whose latency
-# histogram its too-late and lead steps then check as well, and a fourth
-# with DW1000_HOST_CLOCK=0, so the driver runs as on a port without a
+# histogram its too-late and lead steps then check as well. Only that
+# build covers the "tx latency line" and "tx latency saturates" steps
+# and the latency agreement checks inside the too-late and lead steps;
+# every other step it runs again as the plain build ran it, so the
+# build stays for those and is not a spare. A fourth is built with
+# DW1000_HOST_CLOCK=0, so the driver runs as on a port without a
 # host clock: the dropped-send check then dates on the chip's clock.
 #
 # Here: one summary line per test, and the test's own lines kept when

@@ -11,9 +11,11 @@
 # Only -fsyntax-only: this is about the options being coherent, not about
 # codegen, and 2048 real compiles would cost more than the answer is worth.
 # Even syntax-only it is minutes one at a time, the matrix being 2^n in
-# the option count, so the compiles run one per processor (JOBS).
+# the option count, so the compiles run in parallel batches: JOBS at a
+# time (one per processor unless JOBS says otherwise), each batch waited
+# for and its results read back in counter order. The matrix stays full.
 # If that ever has to come down, note that EVENT_COUNTERS, ACCUMULATOR and
-# TEMP_COMPENSATION touch no code the other seven touch, so crossing them
+# TEMP_COMPENSATION touch no code the other eight touch, so crossing them
 # with everything buys less than the count suggests.
 #
 # POSIX sh and awk only.
