@@ -983,6 +983,15 @@ main(int argc, char *argv[])
                 WARN("tx: --cpu could not pin the sender to its processor,"
                      " so the stress would not run beside it");
                 break;
+            case DW1000_PROBE_TX_REFUSED_STRESS_CLOCK:
+                if (result.stress_step_us == 0)
+                    WARN("tx: --cpu needs a host clock that moves, and it"
+                         " did not");
+                else
+                    WARN("tx: --cpu wants a period of at least two steps"
+                         " of the host clock, %" PRIu32 " us each",
+                         result.stress_step_us);
+                break;
             case DW1000_PROBE_TX_REFUSED_IO_START:
                 WARN("tx: --io could not start the receiver");
                 break;
@@ -1014,6 +1023,10 @@ main(int argc, char *argv[])
                  result.started, count, result.late, result.busy,
                  result.refused, result.completed, result.consumed,
                  delayed.lead_us, load, realtime ? ", rt" : "");
+            if (delayed.cpu_busy_us)
+                INFO("tx: %" PRIu32 " stress period%s missed",
+                     result.stress_missed,
+                     result.stress_missed == 1 ? "" : "s");
             if (delayed.io)
                 INFO("tx: %" PRIu32 " frame%s heard between the sends",
                      result.received, result.received == 1 ? "" : "s");

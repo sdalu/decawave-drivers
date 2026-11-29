@@ -102,6 +102,10 @@ enum dw1000_probe_tx_refusal {
                                              priority                   */
     DW1000_PROBE_TX_REFUSED_IO_START,   /**< the receiver the io load
                                              listens with did not start */
+    DW1000_PROBE_TX_REFUSED_STRESS_CLOCK, /**< a stress period below two
+                                             steps of the host clock
+                                             (@p stress_step_us), or a
+                                             clock that did not move    */
 };
 
 /**
@@ -150,6 +154,15 @@ struct dw1000_probe_tx_result {
                                  jitter                                    */
     uint32_t behind_max_us; /**< the furthest any frame came to its send
                                  after its slot                            */
+    uint32_t stress_missed; /**< stress periods whose start had passed
+                                 when the busy spell before them ended
+                                 (the host held the stress off), each
+                                 restarting the schedule from then; 0
+                                 without a stress                          */
+    uint32_t stress_step_us; /**< the host clock's step, microseconds,
+                                 when @p refusal is
+                                 DW1000_PROBE_TX_REFUSED_STRESS_CLOCK; 0
+                                 there when the clock did not move         */
 };
 
 /**
