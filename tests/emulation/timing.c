@@ -5736,6 +5736,130 @@ done:
     return why;
 }
 
+/* A delayed receive requested over an immediate send on the air keeps
+ * its mode and its deadline: once the send completes the receiver waits
+ * for DX_TIME (PMSC 3, RX_WAIT) instead of listening at once (PMSC 5),
+ * and it comes up at that time. The stub holds the completion, so that
+ * the request finds the send on the air.
+ */
+static const char *
+step_delayed_rx_over_send_keeps_deadline(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    uint64_t    dx;
+    unsigned    pmsc;
+    int         rc;
+
+    cfgp->rx_keep_on = 0;
+    rearm = false;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 100;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_idle(dw);
+    evt_reset();
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the send was refused";
+	goto done;
+    }
+
+    /* Well past the held completion, with room for a loaded machine. */
+    dx = (dw1000_get_system_time(dw) + MSEC(400)) &
+	 ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    dw1000_txrx_set_time(dw, dx);
+    rc = dw1000_rx_start(dw, DW1000_RX_DELAYED_START);
+    if (rc != 0) {
+	why = REASON("a delayed rx_start over a send on the air answered"
+		     " %d, not 0", rc);
+	goto done;
+    }
+
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+	why = "no completion for the send";
+	goto done;
+    }
+    pmsc = sys_state_pmsc(dw);
+    if (pmsc != 3) {
+	why = REASON("PMSC reads %u after the send's completion, not 3"
+		     " (RX_WAIT): the receiver did not wait for DX_TIME",
+		     pmsc);
+	goto done;
+    }
+
+    usleep(600000);
+    pmsc = sys_state_pmsc(dw);
+    if (pmsc != 5)
+	why = REASON("PMSC reads %u past DX_TIME, not 5 (RX)", pmsc);
+
+done:
+    pthread_mutex_lock(&s->lock);
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+/* rx_keep_on, the receiver up: a delayed receive programmed in the
+ * past and refused with DW1000_RX_ERR_TOO_LATE under
+ * DW1000_RX_IDLE_ON_DELAY_ERROR leaves the receiver down, and the next
+ * pass must not bring it back for a policy the refusal ended.
+ */
+static const char *
+step_refused_delayed_start_ends_keep_on(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    uint64_t    dx;
+    unsigned    pmsc;
+    int         rc;
+
+    cfgp->rx_keep_on = 1;
+    rearm = false;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+
+    dx = (dw1000_get_system_time(dw) - MSEC(5)) &
+	 ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    dw1000_txrx_set_time(dw, dx);
+    rc = dw1000_rx_start(dw, DW1000_RX_DELAYED_START |
+			     DW1000_RX_IDLE_ON_DELAY_ERROR);
+    if (rc != DW1000_RX_ERR_TOO_LATE) {
+	why = REASON("a late delayed receive with"
+		     " DW1000_RX_IDLE_ON_DELAY_ERROR answered %d, not"
+		     " DW1000_RX_ERR_TOO_LATE (%d)", rc,
+		     DW1000_RX_ERR_TOO_LATE);
+	goto done;
+    }
+
+    dw1000_process_events(dw);
+    pmsc = sys_state_pmsc(dw);
+    if (pmsc != 1)
+	why = REASON("PMSC reads %u after a pass with nothing pending, not"
+		     " 1 (IDLE): the refused start was still wanted", pmsc);
+    else if (dw->rx_want != DW1000_RX_WANT_NONE)
+	why = "dw->rx_want is set after a start refused with"
+	      " DW1000_RX_ERR_TOO_LATE";
+
+done:
+    cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* Harness                                                              */
@@ -5960,6 +6084,14 @@ main(void)
     {
 	step("keep-on without tx_done is woken by the completion",
 	     step_keep_on_without_tx_done_wakes(&dw, &stub));
+    }
+    {
+	step("a delayed receive over a send keeps its deadline",
+	     step_delayed_rx_over_send_keeps_deadline(&dw, &stub));
+    }
+    {
+	step("a refused delayed start ends the keep-on policy",
+	     step_refused_delayed_start_ends_keep_on(&dw, &stub));
     }
 
     dw1000_txrx_off(&dw);

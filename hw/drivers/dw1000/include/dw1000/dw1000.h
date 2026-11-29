@@ -779,7 +779,13 @@ struct dw1000 {
                             //  completion's pass) or KEEP (rx_keep_on,
                             //  the host having asked to listen and not
                             //  to stop: dw1000_txrx_off)
-    uint16_t tx_length;     // Frame length of the send in progress, CRC
+    int8_t   rx_want_mode;  // The rx_mode of a dw1000_rx_start() that
+                            //  came over a send on the air, for the
+                            //  enable rx_want then owes: without it a
+                            //  delayed start would listen at once
+    uint64_t rx_want_dx;    // DX_TIME as that start found it, written
+                            //  back for its enable when it is delayed
+    uint16_t tx_length;    // Frame length of the send in progress, CRC
                             //  included, for its airtime
     uint64_t tx_airtime;    // Airtime of the send in progress, ticks
     uint8_t  tx_delayed;    // The send in progress waits for DX_TIME
@@ -870,7 +876,9 @@ enum dw1000_state {
  * nothing asked for; ONCE a single start, recorded over a send on the
  * air and spent when the receiver goes back up; KEEP the rx_keep_on
  * policy's standing ask, which no enable consumes and which only
- * dw1000_txrx_off() (or a soft reset) ends.
+ * dw1000_txrx_off() (or a soft reset) ends, or a delayed start refused
+ * under DW1000_RX_IDLE_ON_DELAY_ERROR, the host having asked for the
+ * receiver to stay down then.
  */
 enum dw1000_rx_want {
     DW1000_RX_WANT_NONE = 0,
@@ -1747,7 +1755,8 @@ dw1000_txrx_stop(dw1000_t *dw, int flags)
     if (! (flags & DW1000_TXRX_KEEP_EVENTS)) {
 	// rx_keep_on: the host stops listening, and a start it recorded
 	// over a send goes with it
-	dw->rx_want = DW1000_RX_WANT_NONE;
+	dw->rx_want      = DW1000_RX_WANT_NONE;
+	dw->rx_want_mode = DW1000_RX_IMMEDIATE;
     }
     _dw1000_txrx_off(dw, (flags & DW1000_TXRX_KEEP_EVENTS) ? 0 :
 			 (DW1000_MSK_SYS_STATUS_ALL_TX     |
@@ -2222,7 +2231,14 @@ void dw1000_rx_set_frame_filtering(dw1000_t *dw, uint16_t bitmask);
  * @retval  0        Reception started; or, with a transmission on the
  *                   air, recorded: the receiver comes up at the
  *                   completion's dw1000_process_events(), nothing
- *                   written now, whatever the policy.
+ *                   written now, whatever the policy. A recorded
+ *                   @p DW1000_RX_DELAYED_START keeps its mode and the
+ *                   DX_TIME it found, written back for that enable: the
+ *                   receiver waits for that time. Should it have passed
+ *                   by then, the delayed-start error is handled as here
+ *                   (an immediate start, or none with
+ *                   @p DW1000_RX_IDLE_ON_DELAY_ERROR), and nothing
+ *                   reports it, this call having returned already.
  * @retval <0        Refused, one of @ref RxError:
  *                   @p DW1000_RX_ERR_TOO_LATE when
  *                   @p DW1000_RX_DELAYED_START and

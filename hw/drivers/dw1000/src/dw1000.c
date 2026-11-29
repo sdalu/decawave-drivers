@@ -595,6 +595,7 @@ void _dw1000_softreset(dw1000_t *dw) {
     dw->tx_clk_forced = 0;
     dw->rx_reset_due  = 0;
     dw->rx_want       = DW1000_RX_WANT_NONE;
+    dw->rx_want_mode  = DW1000_RX_IMMEDIATE;
     dw->tx_suspect    = 0;
     dw->tx_consumed   = 0;
 #if DW1000_WITH_DEBUG
@@ -2073,13 +2074,24 @@ static inline bool _dw1000_rx_lde_pending(uint32_t status) {
  * @param[in]  dw       driver context
  */
 static void _dw1000_rx_reconcile(dw1000_t *dw) {
-    if ((dw->rx_want == DW1000_RX_WANT_ONCE) && _dw1000_rx_up(dw))
-	dw->rx_want = DW1000_RX_WANT_NONE;  // up already, WAIT4RESP's doing
+    if ((dw->rx_want != DW1000_RX_WANT_NONE) && _dw1000_rx_up(dw)) {
+	// Up already, WAIT4RESP's doing: a recorded start is spent, and
+	// its delay with it, or a later enable would wait for a stale time
+	dw->rx_want_mode = DW1000_RX_IMMEDIATE;
+	if (dw->rx_want == DW1000_RX_WANT_ONCE)
+	    dw->rx_want = DW1000_RX_WANT_NONE;
+    }
     if ((dw->state == DW1000_STATE_IDLE) &&
 	(dw->rx_want != DW1000_RX_WANT_NONE)) {
+	const int8_t mode = dw->rx_want_mode;
+	dw->rx_want_mode = DW1000_RX_IMMEDIATE;  // the first enable only
 	if (dw->rx_want == DW1000_RX_WANT_ONCE)
 	    dw->rx_want = DW1000_RX_WANT_NONE;  // spent; KEEP stands
-	_dw1000_rx_start(dw, DW1000_RX_IMMEDIATE, false);
+	// A delayed start recorded over the send waits for the time it
+	// was asked for, not the DX_TIME the host may have set since
+	if (mode & DW1000_RX_DELAYED_START)
+	    dw1000_txrx_set_time(dw, dw->rx_want_dx);
+	_dw1000_rx_start(dw, mode, false);
     }
 }
 
@@ -3109,9 +3121,20 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	if (status & DW1000_FLG_SYS_STATUS_TXFRS) {
 	    _dw1000_tx_release(dw);
 	} else if (! _dw1000_tx_dropped(dw, status)) {
+	    // Recorded with its delay and its DX_TIME, or the enable at
+	    // the completion would listen at once. The buffer sync stays
+	    // the enable's own, which a recorded start never changed.
 	    if (host) {
 		dw->rx_want = wanted ? DW1000_RX_WANT_KEEP
 				     : DW1000_RX_WANT_ONCE;
+		dw->rx_want_mode = rx_mode & (DW1000_RX_DELAYED_START |
+					      DW1000_RX_IDLE_ON_DELAY_ERROR);
+		if (rx_mode & DW1000_RX_DELAYED_START) {
+		    uint64_t dx = 0;
+		    _dw1000_reg_read(dw, DW1000_REG_DX_TIME, DW1000_OFF_NONE,
+				     (uint8_t *)&dx, DW1000_LEN_DX_TIME);
+		    dw->rx_want_dx = dw1000_le64_to_cpu(dx);
+		}
 		_dw1000_tx_wake_owed(dw);
 	    }
 	    return 0;
@@ -3120,9 +3143,11 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     // A start the host makes now supersedes one it recorded over a send.
     // The policy's standing ask is not a recorded start and survives it,
     // unless the policy itself is off, in which case nothing reads it.
-    if (host)
+    if (host) {
 	dw->rx_want = (wanted && (dw->rx_want == DW1000_RX_WANT_KEEP))
 	    ? DW1000_RX_WANT_KEEP : DW1000_RX_WANT_NONE;
+	dw->rx_want_mode = DW1000_RX_IMMEDIATE;
+    }
 
     // A receiver reset owed from an error or timeout handled while a
     // transmission was in flight (UM §4.1.6): applied now that the
@@ -3159,9 +3184,13 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 			         DW1000_MSK_SYS_STATUS_ALL_RX_ERR  |
 			         DW1000_MSK_SYS_STATUS_ALL_RX_TO);
 	    // Stay idle if asked: the host did not want the receiver
-	    // on at any other time, so it is not wanted either
-            if (rx_mode & DW1000_RX_IDLE_ON_DELAY_ERROR)
+	    // on at any other time, so it is not wanted either, and a
+	    // standing KEEP would reopen it at the next pass
+            if (rx_mode & DW1000_RX_IDLE_ON_DELAY_ERROR) {
+		dw->rx_want      = DW1000_RX_WANT_NONE;
+		dw->rx_want_mode = DW1000_RX_IMMEDIATE;
 		return DW1000_RX_ERR_TOO_LATE;
+	    }
 	    // Fallback to immediate start
 	    _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 				DW1000_FLG_SYS_CTRL_RXENAB);
