@@ -334,7 +334,8 @@
 #define DW1000_TX_ERR_MODE          (-5)
 /** The embedded timestamp does not fit inside the frame */
 #define DW1000_TX_ERR_TIMESTAMP     (-6)
-/** Errata 1.4 §3.2 (RX-1): too long while a received frame is held */
+/** Errata 1.4 §3.2 (RX-1): too long while a received frame is held or
+ *  stands unread in the other buffer */
 #define DW1000_TX_ERR_BUFFER_HELD   (-7)
 /** @} */
 

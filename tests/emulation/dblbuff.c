@@ -2128,6 +2128,40 @@ step_errata_rx1(dw1000_t *dw, struct stub *s)
 		      rx_probe.rx1_short_rc);
     return NULL;
 }
+
+/* Errata 1.4 3.2 (RX-1), before the pass: a frame has landed and no
+ * dw1000_process_events() has reported it, so the driver holds nothing
+ * (rx_held is the pass's own) while the chip holds a frame the host has
+ * not read. A 200 octet send then reaches TX index 128 just the same,
+ * and must be refused just the same. The model does not corrupt the
+ * buffer as the chip would, so the refusal is what is checked.
+ */
+static const char *
+step_errata_rx1_unreported(dw1000_t *dw, struct stub *s)
+{
+    static uint8_t big[200];
+    const char *why;
+    uint32_t    st;
+
+    if ((why = restart(dw)) != NULL)
+	return why;
+
+    deliver(dw, s, 1);
+    if (! ((st = sys_status(dw)) & DW1000_FLG_SYS_STATUS_RXFCG))
+	return REASON("no frame stands before the send (SYS_STATUS"
+		      " 0x%08" PRIx32 ")", st);
+    if (dw->rx_held)
+	return "rx_held is set with no pass run: not the unreported case";
+
+    memset(big, 0x33, sizeof(big));
+    const int rc = dw1000_tx_send(dw, big, sizeof(big), DW1000_TX_IMMEDIATE);
+    if (rc != DW1000_TX_ERR_BUFFER_HELD)
+	return REASON("a 200 byte payload with an unreported frame standing"
+		      " answered %d, not DW1000_TX_ERR_BUFFER_HELD (%d):"
+		      " that write reaches TX index 128",
+		      rc, DW1000_TX_ERR_BUFFER_HELD);
+    return NULL;
+}
 #endif
 
 
@@ -2393,6 +2427,8 @@ main(void)
     step("dblbuff needs rx_error",  step_dblbuff_needs_rx_error(&dw, &stub));
 #if DW1000_WITH_PROPRIETARY_LONG_FRAME
     step("errata RX-1 long send",   step_errata_rx1(&dw, &stub));
+    step("errata RX-1 long send before the pass",
+                                    step_errata_rx1_unreported(&dw, &stub));
 #endif
     step("frame held across txrx_off",
                                     step_hold_survives_txrx_off(&dw, &stub));

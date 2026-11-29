@@ -66,6 +66,26 @@ _dw1000_tx_idle(dw1000_t *dw)
     return true;
 }
 
+/* Whether the chip holds a received frame the host has not read out.
+ *
+ * Double buffered only. An RXFCG or RXDFR standing is a frame completed
+ * and not yet processed; the two pointers apart (ICRBP != HSRBP) is the
+ * host's buffer holding one the chip has moved on from, and with both
+ * buffers full they agree again but RXFCG stands. One SPI read, paid
+ * only by a send long enough for Errata RX-1 to matter.
+ */
+static inline bool
+_dw1000_rx_unread(dw1000_t *dw)
+{
+    const uint32_t status =
+	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    const bool ic   = status & DW1000_FLG_SYS_STATUS_ICRBP;
+    const bool host = status & DW1000_FLG_SYS_STATUS_HSRBP;
+
+    return (status & (DW1000_FLG_SYS_STATUS_RXFCG |
+		      DW1000_FLG_SYS_STATUS_RXDFR)) || (ic != host);
+}
+
 static inline size_t
 _dw1000_tx_prepare_data_sendv(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt)
@@ -113,14 +133,15 @@ _dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
      * needs its own build.
      *
      * Conservative in one direction, deliberately: the erratum names the
-     * second buffer, HSRBP = 1, and this does not test HSRBP. Tracking
-     * it would mean shadowing a pointer the overrun path toggles
-     * unconditionally, or an SPI read on every send, to halve the
-     * refusals of a case the erratum tells you not to build. dw->rx_held
-     * is the window where a frame is reported and not yet released,
-     * which is what "before reading the received frame" means here.
+     * second buffer, HSRBP = 1, and this does not test which buffer the
+     * host is on, to halve the refusals of a case the erratum tells you
+     * not to build. "Before reading the received frame" is two windows,
+     * and either refuses: dw->rx_held, a frame reported and not yet
+     * released, and _dw1000_rx_unread(), a frame landed that no pass has
+     * reported yet, which rx_held cannot see.
      */
-    if (dw->config->dblbuff && dw->rx_held && (length > 128))
+    if (dw->config->dblbuff && (length > 128) &&
+	(dw->rx_held || _dw1000_rx_unread(dw)))
 	return DW1000_TX_ERR_BUFFER_HELD;
 
     // Adjust data length if CRC is automatically appended
