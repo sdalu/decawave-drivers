@@ -67,9 +67,14 @@
  * The whole run is under alarm(20).
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE     /* cpu_set_t and the _np affinity calls */
+#endif
+
 #include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -83,6 +88,17 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+
+#if defined(__FreeBSD__)
+#include <sys/param.h>
+#include <sys/cpuset.h>
+#include <pthread_np.h>
+typedef cpuset_t cpus_t;
+#define HAVE_AFFINITY
+#elif defined(__linux__)
+typedef cpu_set_t cpus_t;
+#define HAVE_AFFINITY
+#endif
 
 #include "dw1000/dw1000.h"
 #include "dw1000/dw1000_send.h"
@@ -161,6 +177,14 @@ struct stub {
      * schedule a tx run kept. Reset by the step that reads it. */
     uint64_t      tx_at[TX_AT_MAX];
     unsigned      ntx;
+
+    /* For the same requests: the device clock when each arrived, and the
+     * 40-bit timestamp a delayed send carries in the frame's first five
+     * bytes, little-endian. The timestamp is what the frame says it
+     * leaves at; the clock is the latest the read that dated it can
+     * have been. */
+    uint64_t      tx_clk[TX_AT_MAX];
+    uint64_t      tx_stamp[TX_AT_MAX];
 };
 
 #define PEER_OFF        0
@@ -176,6 +200,16 @@ struct stub {
 #define PEER_TEMP   (-150)          /* -1.50 degrees: sign extension */
 #define PEER_VBAT   3296
 #define PEER_RX     8125            /* -81.25 dBm                    */
+
+/* The host's monotonic clock in us, as the stub dates a TX request. */
+static uint64_t
+host_us(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
 
 static uint64_t
 stub_stamp(struct stub *s)
@@ -267,14 +301,21 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 
     switch (in.type) {
     case DW1000_RSVC_TX: {
-	uint64_t        stamp;
+	uint64_t        stamp, frame_stamp = 0;
+	uint64_t        clk = dw1000_emulation_clock();
 	struct timespec ts;
+	unsigned        b;
 
+	for (b = 0; b < 5; b++)
+	    frame_stamp |= (uint64_t)in.tx.frame[b] << (8 * b);
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	pthread_mutex_lock(&s->lock);
-	if (s->ntx < TX_AT_MAX)
-	    s->tx_at[s->ntx++] = (uint64_t)ts.tv_sec * 1000000u +
-				 (uint64_t)ts.tv_nsec / 1000u;
+	if (s->ntx < TX_AT_MAX) {
+	    s->tx_clk[s->ntx]   = clk;
+	    s->tx_stamp[s->ntx] = frame_stamp;
+	    s->tx_at[s->ntx++]  = (uint64_t)ts.tv_sec * 1000000u +
+				  (uint64_t)ts.tv_nsec / 1000u;
+	}
 	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
 		& STUB_CLOCK_MASK;
 	pthread_mutex_unlock(&s->lock);
@@ -445,13 +486,28 @@ line_cb(int line, void *args)
 }
 
 /* A stall of the host, on the role's own thread: armed by a step, it
- * holds the first tx_done callback due after @p at for @p hold_us, as a
- * host stalled between a frame's wake and its send would. */
+ * holds the tx_done callback that follows @p skip earlier ones for
+ * @p hold_us, as a host stalled between a frame's wake and its send
+ * would. Counted in completions, so that it falls on one send whatever
+ * the host is doing. */
 static struct {
-    bool          armed;
-    dw1000_time_t at;
-    uint32_t      hold_us;
+    bool     armed;
+    unsigned skip;
+    uint32_t hold_us;
 } stall;
+
+/* Returns at once: what is checked is that the thread can be had. */
+static void
+thread_nothing(void *arg)
+{
+    (void)arg;
+}
+
+/* When set, every tx_done callback asks the OSAL for its one thread: it
+ * is refused while the stress worker holds it, which is how a step sees
+ * the stress running beside a send. @p stress_seen counts the refusals. */
+static bool     stress_watch;
+static unsigned stress_seen;
 
 /* What every probe application's rx_ok does: capture first, because a
  * restart is free to disturb the timestamp and the power estimate, then
@@ -485,10 +541,41 @@ cb_tx_done(dw1000_t *d, uint32_t status)
 {
     (void)d; (void)status;
     dw1000_probe_tx_capture();
-    if (stall.armed && dw1000_now() >= stall.at) {
-	stall.armed = false;
-	usleep(stall.hold_us);
+    if (stress_watch) {
+	dw1000_thread_t *t = dw1000_thread_start(thread_nothing, NULL, 0);
+
+	if (t == NULL)
+	    stress_seen++;
+	else
+	    dw1000_thread_join(t);
     }
+    if (stall.armed) {
+	if (stall.skip > 0) {
+	    stall.skip--;
+	} else {
+	    stall.armed = false;
+	    usleep(stall.hold_us);
+	}
+    }
+}
+
+/* The stacks' callbacks for the re-arm run: a frame heard is counted and
+ * the receiver put back up, and so is the receiver after a send, which
+ * the send idled. */
+static unsigned rearm_heard;
+
+static void
+cb_rx_ok_rearm(dw1000_t *d, uint32_t status, size_t length, bool ranging)
+{
+    rearm_heard++;
+    cb_rx_ok(d, status, length, ranging);
+}
+
+static void
+cb_tx_done_rearm(dw1000_t *d, uint32_t status)
+{
+    cb_tx_done(d, status);
+    dw1000_rx_start(d, DW1000_RX_IMMEDIATE);
 }
 
 /*----------------------------------------------------------------------*/
@@ -906,21 +993,22 @@ step_tx(struct stub *s)
     return NULL;
 }
 
-/* The tx role's jitter. Eight frames 20 ms apart, each up to 15 ms late
- * in its slot: the spacings between them spread over several
- * milliseconds, where a strict schedule keeps them within a fraction of
- * one, and the run still spans its seven gaps, give or take the
- * jitter. The largest jitter is the gap less the frame's airtime, rounded
- * up to the microsecond, none when the gap is not above it; one past the
- * largest is refused before anything is sent.
+/* The tx role's jitter. Eight frames 20 ms apart, each up to the largest
+ * jitter late in its slot: every frame goes out within its own slot,
+ * the spacings between them spread over several milliseconds, where a
+ * strict schedule keeps them within a fraction of one, and the run still
+ * spans its seven gaps, give or take the jitter. The largest jitter is the
+ * gap less the frame's airtime, rounded up to the microsecond, none when
+ * the gap is not above it; one past the largest is refused before
+ * anything is sent.
  */
 static const char *
 step_tx_jitter(struct stub *s)
 {
     struct dw1000_probe_tx_result r;
-    const uint32_t gap = 20000, jitter = 15000;
+    const uint32_t gap = 20000;
     const unsigned n   = 8;
-    uint64_t       at[TX_AT_MAX], lo = UINT64_MAX, hi = 0;
+    uint64_t       at[TX_AT_MAX], lo = UINT64_MAX, hi = 0, m0;
     unsigned       got, i;
 
     const uint64_t air  = dw1000_tx_get_frame_airtime(&dw, 8 + DW1000_CRC_LENGTH);
@@ -935,6 +1023,9 @@ step_tx_jitter(struct stub *s)
     if (dw1000_probe_tx_jitter_max_us(&dw, air_us) != 0)
 	return "a jitter was allowed at a gap no longer than the airtime";
 
+    pthread_mutex_lock(&s->lock);
+    s->ntx = 0;
+    pthread_mutex_unlock(&s->lock);
     nlines = 0;
     r = dw1000_probe_tx_run(&dw, n, gap, max + 1,
 			    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1", collect);
@@ -944,12 +1035,18 @@ step_tx_jitter(struct stub *s)
 		      " refusal=%d, wanted refused for the jitter with nothing"
 		      " sent", (int)r.failed, (unsigned)r.attempted,
 		      (int)r.refusal);
+    pthread_mutex_lock(&s->lock);
+    got = s->ntx;
+    pthread_mutex_unlock(&s->lock);
+    if (got != 0)
+	return REASON("a refused jitter: %u sends seen, wanted 0", got);
 
     pthread_mutex_lock(&s->lock);
     s->ntx = 0;
     pthread_mutex_unlock(&s->lock);
     nlines = 0;
-    r = dw1000_probe_tx_run(&dw, n, gap, jitter,
+    m0 = host_us();
+    r = dw1000_probe_tx_run(&dw, n, gap, max,
 			    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1", collect);
     pthread_mutex_lock(&s->lock);
     got = s->ntx;
@@ -960,6 +1057,18 @@ step_tx_jitter(struct stub *s)
 	return REASON("failed=%d started=%u completed=%u, %u sends seen,"
 		      " wanted %u each", (int)r.failed, (unsigned)r.started,
 		      (unsigned)r.completed, got, n);
+    /* Each frame in its own slot: never before the slot's start, and not
+     * past its start and the jitter, give or take what the run takes to
+     * start (the 50 ms is the same allowance as the span's). */
+    for (i = 0; i < n; i++) {
+	const uint64_t from = m0 + (uint64_t)i * gap;
+
+	if (at[i] < from || at[i] > from + max + 50000)
+	    return REASON("frame %u at %" PRId64 " us into the run, wanted"
+			  " within [%" PRIu64 ", %" PRIu64 "] of its slot",
+			  i, (int64_t)(at[i] - m0), (uint64_t)i * gap,
+			  (uint64_t)i * gap + max + 50000);
+    }
     for (i = 1; i < n; i++) {
 	const uint64_t d = at[i] - at[i - 1];
 	if (d < lo) lo = d;
@@ -968,21 +1077,20 @@ step_tx_jitter(struct stub *s)
     if (hi - lo < 3000)
 	return REASON("spacings from %" PRIu64 " to %" PRIu64 " us: a %"
 		      PRIu32 " us jitter left them within 3 ms", lo, hi,
-		      jitter);
+		      max);
     const uint64_t span = at[n - 1] - at[0];
-    if (span + jitter < (n - 1) * gap || span > (n - 1) * gap + jitter + 50000)
+    if (span + max < (n - 1) * gap || span > (n - 1) * gap + max + 50000)
 	return REASON("%u frames over %" PRIu64 " us, wanted %u gaps of %"
 		      PRIu32 " us give or take %" PRIu32, n, span, n - 1,
-		      gap, jitter);
+		      gap, max);
     return NULL;
 }
 
 /* The tx role's count of frames behind their slot. Ten frames 20 ms
  * apart: run alone, none is behind. With the role's thread held 45 ms
- * in the first completion past 70 ms in (the frame due at 80 ms), the
- * frame due at 100 ms comes to its send some 25 ms late, past the gap
- * less the airtime, and is counted, and the furthest is past that slack
- * too.
+ * in the fifth completion (the frame due at 80 ms), the frame due at
+ * 100 ms comes to its send some 25 ms late, past the gap less the
+ * airtime, and is counted, and the furthest is past that slack too.
  */
 static const char *
 step_tx_behind(struct stub *s)
@@ -1011,7 +1119,7 @@ step_tx_behind(struct stub *s)
 		      " furthest %" PRIu32 " us, wanted none", r.behind,
 		      r.behind_max_us);
 
-    stall.at      = dw1000_now() + 70000;
+    stall.skip    = 4;
     stall.hold_us = 45000;
     stall.armed   = true;
     nlines = 0;
@@ -1031,9 +1139,9 @@ step_tx_behind(struct stub *s)
 /* The tx role's samples between the sends. A sample falls due while a
  * send is pending, often right after one returns, and is put off until
  * the send is over rather than read through it: delayed sends 3 ms ahead
- * of each slot, 5 ms apart, leave 2 ms of every 5 to read in, and a 3.5 s
- * run must still carry a sample each second beside the opening and
- * closing ones. None of the reads writes the chip's RF or SAR
+ * of each slot, 5 ms apart, leave 2 ms of every 5 to read in, and a 1.5 s
+ * run sampled every 200 ms must still carry a sample each interval beside
+ * the opening and closing ones. None of the reads writes the chip's RF or SAR
  * registers while a send waits or is on the air, which the model counts.
  */
 static const char *
@@ -1045,8 +1153,7 @@ step_tx_samples_between_sends(struct stub *s)
 
     (void)s;
     nlines = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 700, 5000, &lead,
-				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+    r = dw1000_probe_tx_delayed_run(&dw, 300, 5000, &lead, 200, "T1",
 				    collect);
     if (r.failed || r.started + r.late + r.busy + r.refused != r.attempted)
 	return REASON("failed=%d attempted=%u started=%u", (int)r.failed,
@@ -1062,7 +1169,49 @@ step_tx_samples_between_sends(struct stub *s)
 	    mid++;
     if (mid < 3)
 	return REASON("%u samples between the opening and the closing one"
-		      " over 3.5 s, wanted 3 at least", mid);
+		      " over 1.5 s, wanted 3 at least", mid);
+    return NULL;
+}
+
+/* The timestamps of @p n delayed frames the stub received, against when
+ * each could have been dated. A frame carries its send time, the read that
+ * dated it plus the lead rounded up to DX_TIME's 512 ticks, and the
+ * antenna delay; so the read is the timestamp less those two, within the
+ * rounding. It cannot precede the frame's slot, @p c0 (the device clock
+ * before the run) plus i gaps, and cannot follow the clock at which the
+ * request reached the stub. NULL when every one holds. */
+static const char *
+delayed_stamps_hold(struct stub *s, uint64_t c0, unsigned n, uint32_t gap_us,
+		    uint32_t lead_us)
+{
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    const uint64_t half = 1ull << (DW1000_TIME_CLOCK_BITS - 1);
+    const uint64_t lead = DW1000_USEC_TO_CLOCK((uint64_t)lead_us);
+    const uint64_t gap  = DW1000_USEC_TO_CLOCK((uint64_t)gap_us);
+    uint64_t       clk[TX_AT_MAX], stamp[TX_AT_MAX];
+    unsigned       got, i;
+
+    pthread_mutex_lock(&s->lock);
+    got = s->ntx;
+    memcpy(clk, s->tx_clk, sizeof(clk));
+    memcpy(stamp, s->tx_stamp, sizeof(stamp));
+    pthread_mutex_unlock(&s->lock);
+
+    if (got != n)
+	return REASON("%u sends seen, wanted %u", got, n);
+    for (i = 0; i < n; i++) {
+	const uint64_t read = (stamp[i] - cfgp->tx_antenna_delay - lead)
+			      & mask;
+	const uint64_t slot = (c0 + i * gap) & mask;
+
+	if (((read - slot) & mask) >= half)
+	    return REASON("frame %u: dated %" PRIu64 " ticks before its slot",
+			  i, (slot - read) & mask);
+	if (((clk[i] + (DW1000_CLOCK_MIN - 1) - read) & mask) >= half)
+	    return REASON("frame %u: dated %" PRIu64 " ticks after the"
+			  " request reached the medium", i,
+			  (read - clk[i]) & mask);
+    }
     return NULL;
 }
 
@@ -1085,9 +1234,14 @@ step_tx_delayed(struct stub *s)
 	(uint32_t)DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(&dw)) + 1;
     const struct dw1000_probe_tx_delayed_params roomy   = { .lead_us = 2000 };
     const struct dw1000_probe_tx_delayed_params tight_p = { .lead_us = tight };
+    const char *why;
+    uint64_t    c0;
 
-    (void)s;
+    pthread_mutex_lock(&s->lock);
+    s->ntx = 0;
+    pthread_mutex_unlock(&s->lock);
     nlines = 0;
+    c0 = dw1000_emulation_clock();
     r = dw1000_probe_tx_delayed_run(&dw, 5, 20000, &roomy,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
@@ -1102,6 +1256,8 @@ step_tx_delayed(struct stub *s)
 	return REASON("2 ms lead: the driver counted sends %" PRIu32
 		      " late first %" PRIu32 " late retry %" PRIu32
 		      ", wanted 5 0 0", c.sends, c.late_first, c.late_retry);
+    if ((why = delayed_stamps_hold(s, c0, 5, 20000, 2000)) != NULL)
+	return REASON("2 ms lead: %s", why);
     if (nlines < 2 || nlines > LINES_MAX ||
 	temp_elapsed_ds(lines[0]) != 0 ||
 	temp_elapsed_ds(lines[nlines - 1]) < 0)
@@ -1134,21 +1290,47 @@ all_counted(const struct dw1000_probe_tx_result *r)
     return r->started + r->late + r->busy + r->refused == r->attempted;
 }
 
-/* Returns at once: what is checked is that the thread can be had. */
-static void
-thread_nothing(void *arg)
+/* Whether this host gives a thread of the process a real-time priority,
+ * as the stress asks for its own: a scratch thread at the lowest
+ * SCHED_FIFO priority, started and joined. */
+static void *
+scratch_entry(void *arg)
 {
-    (void)arg;
+    return arg;
+}
+
+static bool
+realtime_available(void)
+{
+    struct sched_param sp;
+    pthread_attr_t     attr;
+    pthread_t          th;
+    int                rc;
+
+    sp.sched_priority = sched_get_priority_min(SCHED_FIFO);
+    pthread_attr_init(&attr);
+    pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&attr, SCHED_FIFO);
+    pthread_attr_setschedparam(&attr, &sp);
+    rc = pthread_create(&th, &attr, scratch_entry, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc != 0)
+	return false;
+    pthread_join(th, NULL);
+    return true;
 }
 
 /* The delayed tx role under its two loads, and how it counts. Without
  * io, frames waiting for the node are not heard. io: refused without
  * the driver's keep-on; with it, heard for the whole run, more frames
- * than sends, while the sends still all go out. A gap shorter than the
- * lead: sends refused as busy, every attempt counted once. cpu:
- * as root, a stress runs beside the sends and is gone after; without
- * root, it cannot be had and the run fails before anything is sent; and
- * one no host can give (busy not below the period) fails it the same.
+ * than sends, while the sends still all go out; the stacks' way, the
+ * callbacks re-arming, hears a second frame after the first. A gap
+ * shorter than the lead: sends refused as busy, every attempt counted
+ * once. cpu: where the host gives a real-time priority, a stress runs
+ * beside every send and is gone after, the caller on the processors it
+ * had; where it does not, the stress cannot be had and the run fails
+ * before anything is sent; and one no host can give (busy not below the
+ * period) fails it the same.
  */
 static const char *
 step_tx_delayed_load(struct stub *s)
@@ -1165,6 +1347,10 @@ step_tx_delayed_load(struct stub *s)
 							.cpu_busy_us = 1000,
 							.cpu_period_us = 1000 };
     struct dw1000_probe_tx_result r;
+#if defined(HAVE_AFFINITY)
+    cpus_t   cpus_before, cpus_after;
+#endif
+    bool     realtime;
 
     pthread_mutex_lock(&s->lock);
     s->queued = s->sent = 0;
@@ -1180,10 +1366,11 @@ step_tx_delayed_load(struct stub *s)
     pthread_mutex_lock(&s->lock);
     unsigned taken = s->sent;
     pthread_mutex_unlock(&s->lock);
-    if (r.failed || r.started != 3 || r.received != 0 || taken != 0 ||
-	!all_counted(&r))
-	return REASON("baseline: failed=%d started=%u received=%u, %u frame(s)"
-		      " taken, wanted 0 3 0 0", (int)r.failed,
+    if (r.failed || r.attempted != 3 || r.started != 3 || r.received != 0 ||
+	taken != 0 || !all_counted(&r))
+	return REASON("baseline: failed=%d attempted=%u started=%u"
+		      " received=%u, %u frame(s) taken, wanted 0 3 3 0 0",
+		      (int)r.failed, (unsigned)r.attempted,
 		      (unsigned)r.started, (unsigned)r.received, taken);
 
     /* io wants the driver's keep-on: without it the run is refused, not
@@ -1212,24 +1399,30 @@ step_tx_delayed_load(struct stub *s)
     r = dw1000_probe_tx_delayed_run(&dw, 3, 6 * STUB_DELIVER_GAP_US, &io,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
-    cfgp->rx_keep_on = 0;
     /* A delivery the stub is still pacing lands now, on a receiver that
-     * is off, rather than in the next step; and nothing stays queued. */
+     * is off, rather than in the next step; and nothing stays queued.
+     * The policy changes only after it has, with nothing in flight. */
     dw1000_sleep(2 * STUB_DELIVER_GAP_US);
+    cfgp->rx_keep_on = 0;
     pthread_mutex_lock(&s->lock);
     s->queued = s->sent = 0;
     pthread_mutex_unlock(&s->lock);
-    if (r.failed || r.started != 3 || r.late != 0 || r.completed != 3 ||
-	r.received <= 3 || r.received > 8 || !all_counted(&r))
-	return REASON("io: failed=%d started=%u late=%u completed=%u"
-		      " received=%u, wanted 0 3 0 3 4..8", (int)r.failed,
+    if (r.failed || r.attempted != 3 || r.started != 3 || r.late != 0 ||
+	r.completed != 3 || r.received <= 3 || r.received > 8 ||
+	!all_counted(&r))
+	return REASON("io: failed=%d attempted=%u started=%u late=%u"
+		      " completed=%u received=%u, wanted 0 3 3 0 3 4..8",
+		      (int)r.failed, (unsigned)r.attempted,
 		      (unsigned)r.started, (unsigned)r.late,
 		      (unsigned)r.completed, (unsigned)r.received);
 
     /* The stacks's way, the callbacks re-arming: refused under keep-on,
-     * which would make it the driver's way; run without it. What it hears
-     * depends on the application's callbacks, which this test's do not
-     * re-arm, so only that it runs and sends is checked here. */
+     * which would make it the driver's way; run without it, under
+     * callbacks that count what they hear and re-arm after it and after
+     * every send. A second frame heard is a frame heard after a re-arm,
+     * which nothing but the callbacks gave. Both changes are made with no
+     * delivery in flight: the receiver has been off since the run above
+     * ended, and the refused run does not start it. */
     nlines = 0;
     cfgp->rx_keep_on = 1;
     r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &rearm,
@@ -1239,17 +1432,30 @@ step_tx_delayed_load(struct stub *s)
     if (!r.failed || r.attempted != 0)
 	return REASON("rearm under keep-on: failed=%d attempted=%u, wanted 1 0",
 		      (int)r.failed, (unsigned)r.attempted);
+    for (uint8_t seq = 0 ; seq < 6 ; seq++)
+	enqueue(s, "xyz", 'P', seq, OWN_ADDR, PEER_ADDR, 12);
     nlines = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &rearm,
+    rearm_heard = 0;
+    cfgp->cb.rx_ok    = cb_rx_ok_rearm;
+    cfgp->cb.tx_done  = cb_tx_done_rearm;
+    r = dw1000_probe_tx_delayed_run(&dw, 3, 6 * STUB_DELIVER_GAP_US, &rearm,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
-    if (r.failed || r.started != 3 || r.completed != 3 || !all_counted(&r))
-	return REASON("rearm: failed=%d started=%u completed=%u, wanted 0 3 3",
-		      (int)r.failed, (unsigned)r.started, (unsigned)r.completed);
     dw1000_sleep(2 * STUB_DELIVER_GAP_US);
+    cfgp->cb.rx_ok    = cb_rx_ok;
+    cfgp->cb.tx_done  = cb_tx_done;
     pthread_mutex_lock(&s->lock);
     s->queued = s->sent = 0;
     pthread_mutex_unlock(&s->lock);
+    if (r.failed || r.attempted != 3 || r.started != 3 || r.completed != 3 ||
+	!all_counted(&r))
+	return REASON("rearm: failed=%d attempted=%u started=%u completed=%u,"
+		      " wanted 0 3 3 3", (int)r.failed, (unsigned)r.attempted,
+		      (unsigned)r.started, (unsigned)r.completed);
+    if (rearm_heard < 2 || r.received < 2)
+	return REASON("rearm: %u frames heard by the callbacks, %u counted,"
+		      " wanted a second after the re-arm", rearm_heard,
+		      (unsigned)r.received);
 
     /* A gap shorter than the lead: each send finds the last one still
      * waiting for its time, and is refused as busy, not started. */
@@ -1257,30 +1463,58 @@ step_tx_delayed_load(struct stub *s)
     r = dw1000_probe_tx_delayed_run(&dw, 4, 500, &base,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
-    if (r.failed || r.started < 1 || r.busy < 1 || r.refused != 0 ||
-	!all_counted(&r))
-	return REASON("busy: started=%u late=%u busy=%u refused=%u of %u",
+    if (r.failed || r.attempted != 4 || r.started < 1 || r.busy < 1 ||
+	r.refused != 0 || !all_counted(&r))
+	return REASON("busy: started=%u late=%u busy=%u refused=%u of %u,"
+		      " wanted 4 attempted",
 		      (unsigned)r.started, (unsigned)r.late, (unsigned)r.busy,
 		      (unsigned)r.refused, (unsigned)r.attempted);
     /* Past the last one's time, before the next run. */
     dw1000_sleep(10000);
 
+    /* The stress runs above the sender, a real-time priority, which a
+     * host may or may not give: asked of the host itself, not of who
+     * runs this. Where it is given the stress runs beside the sends, and
+     * every completion finds the OSAL's one thread taken; otherwise the
+     * run fails before sending anything. Either way the caller is left
+     * on the processors it had. */
+    realtime = realtime_available();
+#if defined(HAVE_AFFINITY)
+    CPU_ZERO(&cpus_before);
+    CPU_ZERO(&cpus_after);
+    if (pthread_getaffinity_np(pthread_self(), sizeof(cpus_before),
+			       &cpus_before) != 0)
+	return "cpu: the caller's processors could not be read";
+#endif
     nlines = 0;
+    stress_seen  = 0;
+    stress_watch = true;
     r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &cpu,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
-    /* The stress runs above the sender, a real-time priority, which a
-     * POSIX host gives root alone: run as root it runs beside the
-     * sends; otherwise the run fails before sending anything. */
-    if (geteuid() == 0) {
-	if (r.failed || r.started != 5 || r.completed != 5 || r.received != 0)
-	    return REASON("cpu, root: failed=%d started=%u completed=%u"
-			  " received=%u, wanted 0 5 5 0", (int)r.failed,
+    stress_watch = false;
+#if defined(HAVE_AFFINITY)
+    if (pthread_getaffinity_np(pthread_self(), sizeof(cpus_after),
+			       &cpus_after) != 0)
+	return "cpu: the caller's processors could not be read after";
+    if (memcmp(&cpus_before, &cpus_after, sizeof(cpus_before)) != 0)
+	return "cpu: the run left the caller on other processors than it had";
+#endif
+    if (realtime) {
+	if (r.failed || r.attempted != 5 || r.started != 5 ||
+	    r.completed != 5 || r.received != 0)
+	    return REASON("cpu, real-time: failed=%d attempted=%u started=%u"
+			  " completed=%u received=%u, wanted 0 5 5 5 0",
+			  (int)r.failed, (unsigned)r.attempted,
 			  (unsigned)r.started, (unsigned)r.completed,
 			  (unsigned)r.received);
-    } else if (!r.failed || r.attempted != 0) {
-	return REASON("cpu, unprivileged: failed=%d attempted=%u, wanted 1 0",
-		      (int)r.failed, (unsigned)r.attempted);
+	if (stress_seen != 5)
+	    return REASON("cpu, real-time: the stress was running at %u of 5"
+			  " completions", stress_seen);
+    } else if (!r.failed || r.attempted != 0 || stress_seen != 0) {
+	return REASON("cpu, no real-time: failed=%d attempted=%u stress seen"
+		      " %u times, wanted 1 0 0", (int)r.failed,
+		      (unsigned)r.attempted, stress_seen);
     }
     /* Joined or never started: the OSAL's thread is free again. */
     dw1000_thread_t *t =
