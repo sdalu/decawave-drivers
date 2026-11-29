@@ -26,15 +26,17 @@ extern "C" {
 	       (((x) & 0x00FF0000UL) >>  8UL) |				\
 	       (((x) & 0x0000FF00UL) <<  8UL) |				\
 	       (((x) & 0x000000FFUL) << 24UL))
+/* The operand is widened first: a narrower one, a 32-bit long on ILP32
+ * or a plain constant, would be shifted past its width. */
 #define DW1000_BSWAP_64(x)						\
-    (uint64_t)((((x) & 0xFF00000000000000UL) >> 56UL) |			\
-	       (((x) & 0x00FF000000000000UL) >> 40UL) |			\
-	       (((x) & 0x0000FF0000000000UL) >> 24UL) |			\
-	       (((x) & 0x000000FF00000000UL) >>  8UL) |			\
-	       (((x) & 0x00000000FF000000UL) <<  8UL) |			\
-	       (((x) & 0x0000000000FF0000UL) << 24UL) |			\
-	       (((x) & 0x000000000000FF00UL) << 40UL) |			\
-	       (((x) & 0x00000000000000FFUL) << 56UL))
+    (uint64_t)((((uint64_t)(x) & 0xFF00000000000000ULL) >> 56) |	\
+	       (((uint64_t)(x) & 0x00FF000000000000ULL) >> 40) |	\
+	       (((uint64_t)(x) & 0x0000FF0000000000ULL) >> 24) |	\
+	       (((uint64_t)(x) & 0x000000FF00000000ULL) >>  8) |	\
+	       (((uint64_t)(x) & 0x00000000FF000000ULL) <<  8) |	\
+	       (((uint64_t)(x) & 0x0000000000FF0000ULL) << 24) |	\
+	       (((uint64_t)(x) & 0x000000000000FF00ULL) << 40) |	\
+	       (((uint64_t)(x) & 0x00000000000000FFULL) << 56))
 
     
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__

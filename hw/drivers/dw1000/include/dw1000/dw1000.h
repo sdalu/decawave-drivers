@@ -210,15 +210,24 @@
 
 /**
  * @brief Round up the clock value to be used in delayed transmit/receive
+ * @details Computed on 64 bits whatever the argument's type, so that a
+ *          32-bit one near its maximum does not wrap to 0.
  * @see DW1000_CLOCK_MIN
  */
-#define DW1000_CLOCK_ROUNDUP(x) (((x) + 511) & (~0x1FF))
+#define DW1000_CLOCK_ROUNDUP(x)					\
+    (((uint64_t)(x) + 511) & ~(uint64_t)0x1FF)
 
 /**
- * @brief Convert µsec to DW1000 clock unit (rounded)
+ * @brief Convert µsec to DW1000 clock unit (rounded up)
+ * @details By whole seconds and the microseconds left, so that the
+ *          product with the clock stays inside 64 bits for any span
+ *          whose ticks do: a single product passes 2^64 above 288 s.
+ *          Evaluates @p x twice.
  */
 #define DW1000_USEC_TO_CLOCK(x)					\
-    ((((x) * DW1000_TIME_CLOCK_HZ) + (1000000-1)) / 1000000)
+    ((((uint64_t)(x) / 1000000) * DW1000_TIME_CLOCK_HZ) +		\
+     ((((uint64_t)(x) % 1000000) * DW1000_TIME_CLOCK_HZ) +		\
+      (1000000-1)) / 1000000)
 
 /**
  * @brief Convert DW1000 clock unit to µsec

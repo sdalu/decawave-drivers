@@ -23,12 +23,20 @@
 
 #if DW1000_WITH_EXTENDED_SEND
 
+/* The allowance is narrowed to 32 bits of ticks, which hold 67 ms: a
+ * larger one would wrap into a short lead. */
+#if ((DW1000_TX_LEAD_ALLOWANCE_US) * DW1000_TIME_CLOCK_HZ) / 1000000 > \
+    0xFFFFFFFFull
+#error "DW1000_TX_LEAD_ALLOWANCE_US does not fit 32 bits of ticks"
+#endif
+
 /* Nearest rank: the smallest sample with at least q percent of the n
- * samples at or below it. n is at least 1. */
+ * samples at or below it. n is at least 1. By hundreds and the rest, as
+ * n * q wraps a 32-bit size_t from 43 million samples. */
 static inline size_t
 _dw1000_tx_lead_rank(size_t n, unsigned q)
 {
-    const size_t rank = (n * q + 99) / 100;
+    const size_t rank = (n / 100) * q + ((n % 100) * q + 99) / 100;
     return (rank == 0) ? 0 : (rank - 1);
 }
 
@@ -71,6 +79,13 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
     const uint64_t mask    = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
     const uint32_t guard   =
 	(uint32_t)DW1000_USEC_TO_CLOCK(DW1000_TX_LEAD_TRIAL_GUARD_US);
+#if DW1000_HOST_CLOCK
+    // Half the 40-bit period, in host microseconds: a trial the host
+    // clock times below it is timed right by the chip's clock too
+    const dw1000_time_t half_us =
+	(((uint64_t)1 << (DW1000_TIME_CLOCK_BITS - 1)) * 1000000u)
+	/ DW1000_TIME_CLOCK_HZ;
+#endif
     const uint32_t airtime = dw1000_tx_get_preamble_airtime(dw);
     // Never late: the preamble is due a whole guard after the dating
     // read, which leaves the trial that long to be stopped
@@ -99,6 +114,9 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
 
     for (size_t i = 0 ; i < trials ; i++) {
 	uint8_t frame[8] = { 0 };  // room for a 64-bit timestamp
+#if DW1000_HOST_CLOCK
+	const dw1000_time_t h0 = dw1000_now();
+#endif
 
 	// A send as a host makes one, an unusable encoding refused by it
 	rc = dw1000_tx_extended_send(dw, frame, sizeof(frame), mode,
@@ -115,6 +133,9 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
 	// TRXOFF bounds when the TRXOFF happened.
 	dw1000_txrx_off(dw);
 	const uint64_t t2 = dw1000_get_system_time(dw);
+#if DW1000_HOST_CLOCK
+	const dw1000_time_t h2 = dw1000_now();
+#endif
 
 	// The send left its timestamp in the frame: DX_TIME plus the
 	// antenna delay, DX_TIME being the dating read plus the delay,
@@ -130,7 +151,16 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
 	// before that, the transmitter never started and nothing went on
 	// the air. Past it the host was held up too long, as it is when
 	// the chip refuses the trial's time, and the answer is the same.
-	if (((t2 - t0) & mask) >= guard) {
+	// The chip's clock wraps: a host held up a whole period of it,
+	// about 17 s, would find t2 back inside the guard. The host clock,
+	// read before the dating read and after t2, does not wrap, and
+	// says when that may be. Without one nothing does: a host held up
+	// that long is taken for one stopped in time.
+	bool late = (((t2 - t0) & mask) >= guard);
+#if DW1000_HOST_CLOCK
+	late = late || ((h2 - h0) >= half_us);
+#endif
+	if (late) {
 	    rc = DW1000_TX_ERR_TOO_LATE;
 	    break;
 	}
@@ -148,10 +178,12 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
     // Truncated to ticks, as dw1000_tx_lead_fixed() converts
     const uint64_t allowance =
 	((uint64_t)DW1000_TX_LEAD_ALLOWANCE_US * DW1000_TIME_CLOCK_HZ) / 1000000;
-    // Fits 32 bits: every sample is below the trial guard, a few
-    // milliseconds, and the airtime and the allowance are of that order
-    // too, where 2^32 ticks are 67 ms
+    // Every sample is below the trial guard, a few milliseconds, and the
+    // airtime is of that order too, but an allowance near the 67 ms that
+    // 2^32 ticks hold would wrap the sum into a short lead
     const uint64_t sum = (uint64_t)airtime + lead->host_p99 + allowance;
+    if (sum > UINT32_MAX)
+	return DW1000_TX_ERR_LEAD;
 
     lead->source    = DW1000_TX_LEAD_MEASURED;
     lead->airtime   = airtime;

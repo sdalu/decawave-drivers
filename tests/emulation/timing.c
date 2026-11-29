@@ -2313,11 +2313,16 @@ dw1000_time_t __real_dw1000_now(void);
 dw1000_time_t __wrap_dw1000_now(void);
 
 static dw1000_time_t now_frozen;        /* 0: the clock runs */
+static dw1000_time_t now_stride;        /* added at each reading */
+static dw1000_time_t now_offset;        /* the strides added so far */
 
 dw1000_time_t
 __wrap_dw1000_now(void)
 {
-    return now_frozen != 0 ? now_frozen : __real_dw1000_now();
+    if (now_frozen != 0)
+	return now_frozen;
+    now_offset += now_stride;
+    return __real_dw1000_now() + now_offset;
 }
 
 /* A second look at a dropped send within the same microsecond of the
@@ -3471,6 +3476,75 @@ step_tx_frame_too_long(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* Payload lengths that wrap a size_t: one whose CRC would bring it to 0,
+ * and two segments whose sum is a short frame. Both are refused, and
+ * nothing reaches the medium. With double buffering the first may be
+ * refused for Errata RX-1 instead, a frame standing unread: either is a
+ * refusal. */
+static const char *
+step_tx_frame_length_wraps(dw1000_t *dw, struct stub *s)
+{
+    static uint8_t big[1024];   /* what the chip's buffer write reads */
+    struct iovec   iov[2]  = {
+	{ .iov_base = big, .iov_len = 200 },
+	{ .iov_base = big, .iov_len = SIZE_MAX - 150 },
+    };
+    unsigned       before, after;
+    int            rc;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    before     = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+
+    rc = dw1000_tx_send(dw, big, SIZE_MAX - 1, DW1000_TX_IMMEDIATE);
+    if ((rc != DW1000_TX_ERR_FRAME_SIZE) && (rc != DW1000_TX_ERR_BUFFER_HELD))
+	return REASON("a SIZE_MAX - 1 byte payload answered %d, not"
+		      " DW1000_TX_ERR_FRAME_SIZE", rc);
+    rc = dw1000_tx_sendv(dw, iov, 2, DW1000_TX_IMMEDIATE);
+    if (rc != DW1000_TX_ERR_FRAME_SIZE)
+	return REASON("segments of 200 and SIZE_MAX - 150 bytes answered"
+		      " %d, not DW1000_TX_ERR_FRAME_SIZE", rc);
+
+    usleep(20000);
+    pthread_mutex_lock(&s->lock);
+    after = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+    if (after != before)
+	return REASON("%u refused frame(s) went out anyway", after - before);
+    return NULL;
+}
+
+/* The driver's macros at the edges of their arguments: a field set over
+ * one already there, a 32-bit time rounded up past 2^32, and spans whose
+ * product with the clock passes 2^64. */
+static const char *
+step_macro_edges(void)
+{
+    uint32_t       v = UINT32_MAX;
+    const uint32_t t = 0xffffff01u;
+
+    DW1000_SET_VAL(v, RX_FINFO_RXFLE_RXFLEN, 5u);
+    if ((DW1000_GET_VAL(v, RX_FINFO_RXFLE_RXFLEN) != 5u) ||
+	((v | DW1000_MSK_RX_FINFO_RXFLE_RXFLEN) != UINT32_MAX))
+	return REASON("a field of all ones set to 5 reads %#" PRIx32, v);
+    if (DW1000_CLOCK_ROUNDUP(t) != UINT64_C(0x100000000))
+	return REASON("0xffffff01 rounds up to %#" PRIx64 ", not 0x100000000",
+		      (uint64_t)DW1000_CLOCK_ROUNDUP(t));
+    if ((DW1000_USEC_TO_CLOCK(UINT64_C(300000000)) !=
+	 UINT64_C(19169280000000)) ||
+	(DW1000_USEC_TO_CLOCK(UINT64_C(300000001)) !=
+	 UINT64_C(19169280063898)) ||
+	(DW1000_USEC_TO_CLOCK(1) != 63898u))
+	return REASON("300 s, 300 s and 1 us, and 1 us are %" PRIu64 ", %"
+		      PRIu64 " and %" PRIu64 " ticks, not 19169280000000,"
+		      " 19169280063898 and 63898",
+		      (uint64_t)DW1000_USEC_TO_CLOCK(UINT64_C(300000000)),
+		      (uint64_t)DW1000_USEC_TO_CLOCK(UINT64_C(300000001)),
+		      (uint64_t)DW1000_USEC_TO_CLOCK(1));
+    return NULL;
+}
+
 /* The embedded transmit timestamp, and the frame it has to fit in.
  *
  * DW1000_TX_DELAYED_EMBED_TIMESTAMP writes the programmed send time into
@@ -4159,6 +4233,41 @@ step_tx_lead_measure_busy(dw1000_t *dw, struct stub *s)
 
     return NULL;
 }
+
+#if DW1000_HOST_CLOCK
+/* A host held up a whole period of the chip's 40-bit clock during a
+ * trial finds the chip's clock back where it was, the trial apparently
+ * stopped inside its guard: only the host clock tells it was not. Here
+ * every reading of the host clock is one period past the last, and the
+ * measurement is refused as too late.
+ */
+static const char *
+step_tx_lead_measure_whole_period(dw1000_t *dw, struct stub *s)
+{
+    const dw1000_time_t period =
+	(((uint64_t)1 << DW1000_TIME_CLOCK_BITS) * 1000000u +
+	 (DW1000_TIME_CLOCK_HZ - 1)) / DW1000_TIME_CLOCK_HZ;
+    uint32_t            samples[4];
+    dw1000_tx_lead_t    lead;
+    unsigned            before;
+    int                 rc;
+
+    evt_reset();
+    now_stride = period;
+    rc = dw1000_tx_measure_lead(dw, samples, 4,
+				DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
+				DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN,
+				&lead);
+    now_stride = 0;
+    now_offset = 0;
+    lead_run_settle(dw, s, &before);
+    if (rc != DW1000_TX_ERR_TOO_LATE)
+	return REASON("trials each held up a whole %" PRIu64 " us period of"
+		      " the chip's clock answered %d, not"
+		      " DW1000_TX_ERR_TOO_LATE", (uint64_t)period, rc);
+    return NULL;
+}
+#endif
 
 /* The late counters after a send: sends, late first attempts and late
  * retries as the step expects them, and with profiling the latency
@@ -6141,6 +6250,10 @@ main(void)
     step("tx lead statistics",   step_tx_lead_stats(&dw, &stub));
     step("tx lead measurement",  step_tx_lead_measure(&dw, &stub));
     step("tx lead measure, busy",step_tx_lead_measure_busy(&dw, &stub));
+#if DW1000_HOST_CLOCK
+    step("tx lead measure, a whole period held up",
+	 step_tx_lead_measure_whole_period(&dw, &stub));
+#endif
     step("tx lead, fixed and its lines", step_tx_lead_fixed(&dw, &stub));
     step("tx frame airtime",     step_tx_frame_airtime(&dw, &stub));
     step("tx too-late counters", step_tx_late_counters(&dw, &stub));
@@ -6149,7 +6262,9 @@ main(void)
     step("tx latency line",      step_tx_latency_format());
     step("tx latency saturates", step_tx_latency_saturates(&dw, &stub));
 #endif
+    step("tx frame length wraps", step_tx_frame_length_wraps(&dw, &stub));
     step("tx frame too long",    step_tx_frame_too_long(&dw, &stub));
+    step("macros at their edges", step_macro_edges());
     step("rx frame wait timeout",step_rx_frame_wait_timeout(&dw, &stub));
     step("rx preamble timeout",  step_rx_preamble_timeout(&dw, &stub));
     step("rx frame beats timeout", step_rx_frame_beats_timeout(&dw, &stub));

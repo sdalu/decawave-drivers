@@ -11,9 +11,12 @@
 #define DW1000_GET_VAL(v, type)						\
     (((v) & (DW1000_MSK_##type)) >> (DW1000_SFT_##type))
 
+/* The field is cleared first: OR-ing alone would keep the bits a value
+ * already there has set. */
 #define DW1000_SET_VAL(v, type, val)					\
     do {								\
-	(v) |= ((val) << (DW1000_SFT_##type)) & (DW1000_MSK_##type);	\
+	(v) = ((v) & ~(DW1000_MSK_##type)) |				\
+	      (((val) << (DW1000_SFT_##type)) & (DW1000_MSK_##type));	\
     } while(0)
 
 #define DW1000_GET_FLG(v, type)						\

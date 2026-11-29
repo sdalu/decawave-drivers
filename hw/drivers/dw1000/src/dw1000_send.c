@@ -86,13 +86,20 @@ _dw1000_rx_unread(dw1000_t *dw)
 		      DW1000_FLG_SYS_STATUS_RXDFR)) || (ic != host);
 }
 
+/* The frame's length, or one past what the frame can carry at the first
+ * segment that does not fit, that segment and the rest left unwritten:
+ * summed unchecked, segments whose lengths wrap a size_t would add up to
+ * a short frame and be sent. */
 static inline size_t
 _dw1000_tx_prepare_data_sendv(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt)
 {
-    size_t length = 0;
+    const size_t capacity = dw1000_tx_get_frame_maxsize(dw);
+    size_t       length   = 0;
 
     for ( ; iovcnt > 0 ; iovec++, iovcnt--) {
+	if (iovec->iov_len > capacity - length)
+	    return capacity + 1;
 	dw1000_tx_write_frame_data(dw, iovec->iov_base, iovec->iov_len, length);
 	length += iovec->iov_len;
     }
@@ -144,10 +151,6 @@ _dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
 	(dw->rx_held || _dw1000_rx_unread(dw)))
 	return DW1000_TX_ERR_BUFFER_HELD;
 
-    // Adjust data length if CRC is automatically appended
-    if (! (tx_mode & DW1000_TX_NO_AUTO_CRC))
-	length += DW1000_CRC_LENGTH;
-
     // Refuse a frame the chip cannot carry, rather than let
     // dw1000_tx_fctrl() clamp it. That clamp is the right behaviour for
     // a caller writing TX_FCTRL itself, which has already decided what
@@ -155,10 +158,16 @@ _dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
     // clamping silently drops its last bytes. The assert beside the
     // clamp does not help: it is compiled out on four of the five ports.
     // The frame the chip appends the CRC to is the one that must fit, so
-    // the test is on the padded length, which is why it is here and not
-    // before the padding above.
-    if (length > dw1000_tx_get_frame_maxsize(dw))
+    // the payload is held to the maximum less the CRC, and is compared
+    // before the CRC is added: a length within the CRC of SIZE_MAX would
+    // wrap to a short frame and be accepted.
+    const size_t crc = (tx_mode & DW1000_TX_NO_AUTO_CRC)
+	             ? 0 : DW1000_CRC_LENGTH;
+    if (length > dw1000_tx_get_frame_maxsize(dw) - crc)
 	return DW1000_TX_ERR_FRAME_SIZE;
+
+    // Adjust data length if CRC is automatically appended
+    length += crc;
 
     // Set frame control parameters
     dw1000_tx_fctrl(dw, length, 0, tx_mode);
