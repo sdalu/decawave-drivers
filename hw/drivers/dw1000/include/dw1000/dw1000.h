@@ -1681,6 +1681,23 @@ void _dw1000_tx_release(dw1000_t *dw);
 
 /**
  * @internal
+ * @brief Whether a send is still on the air, settling one that is not
+ *
+ * @details The question every operation that needs the transmitter asks
+ *          before it goes on. A free transmitter costs no SPI. A pending
+ *          send is asked of the chip, one read of SYS_STATUS: a
+ *          completion standing there is over and taken over unreported
+ *          (_dw1000_tx_release()), a send with no flag may never have
+ *          begun (_dw1000_tx_dropped()), and only a frame on the air
+ *          answers true.
+ *
+ * @param[in]  dw       driver context
+ * @return true when a frame is on the air or waiting for its DX_TIME
+ */
+bool _dw1000_tx_on_air(dw1000_t *dw);
+
+/**
+ * @internal
  * @brief  Return the transmitter clock to sequencing if this driver
  *         forced it on for a delayed send (Errata 1.4 §3.1, TX-1)
  *
