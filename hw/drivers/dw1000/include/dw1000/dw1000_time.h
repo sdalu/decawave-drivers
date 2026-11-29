@@ -57,8 +57,15 @@ typedef uint64_t dw1000_time_t;
  * @brief Now, in host time.
  *
  * @details Provided by a port that defines DW1000_HOST_CLOCK to 1.
- *          Monotonic, and safe in every context the port's SPI calls
- *          may run in.
+ *          Monotonic.
+ *
+ *          Callable from a thread and from an interrupt handler the OS
+ *          manages, the chip's interrupt handler included: it never
+ *          blocks or sleeps. Not from an interrupt above the kernel's priority (a
+ *          zero-latency or fast interrupt), since a port may read its
+ *          clock under the kernel's lock (Zephyr's uptime, ChibiOS's
+ *          32-bit time stamp). A port says in its own source when the
+ *          clock needs starting first (cf2: dw1000_initialise()).
  *
  * @return microseconds since the port's epoch
  */
