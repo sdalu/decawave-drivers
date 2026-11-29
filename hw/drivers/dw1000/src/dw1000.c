@@ -2792,7 +2792,6 @@ void dw1000_tx_fctrl(dw1000_t *dw, size_t length, size_t offset,
      */
     const size_t max_length = dw1000_tx_get_frame_maxsize(dw);
     DW1000_ASSERT(length <= max_length, "bad frame length");
-    dw->tx_length = (uint16_t)length;
 
     // TXBOFFS is a 10-bit field; a larger offset would corrupt the
     // neighbouring TX_FCTRL bits
@@ -2810,6 +2809,11 @@ void dw1000_tx_fctrl(dw1000_t *dw, size_t length, size_t offset,
     // buffer write this length describes.
     if (length > max_length) length = max_length;
     if (offset > max_offset) offset = max_offset;
+
+    // Cached once clamped: the dropped-send check waits the airtime of
+    // this length, and an unclamped one would make it wait for a frame
+    // longer than the one TX_FCTRL describes.
+    dw->tx_length = (uint16_t)length;
 
     uint32_t tx_fctrl = dw->reg.tx_fctrl;
     if (tx_mode & DW1000_TX_RANGING)

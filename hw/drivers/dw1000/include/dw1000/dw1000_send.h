@@ -611,6 +611,10 @@ int dw1000_tx_sendv(dw1000_t *dw,
  *                           DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN,
  *                           DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT,
  *                           DW1000_TX_DELAYED_EMBED_TIMESTAMP_64BIT.
+ *         One byte order and one size must be given, or the send is
+ *         refused with @p DW1000_TX_ERR_MODE. So is an embedded
+ *         timestamp with @p DW1000_TX_NO_AUTO_CRC: the timestamp would
+ *         rewrite bytes the caller's FCS covers.
  *         If specified @p DW1000_TX_DELAYED_DELAY and
  *         @p DW1000_TX_DELAYED_RETRY_DELAY additional
  *         parameter are used to set the necessary delay to perform
@@ -671,7 +675,9 @@ int dw1000_tx_sendv(dw1000_t *dw,
  *                   @p DW1000_TX_ERR_LEAD (no lead configured, or one at
  *                   or below the preamble and SFD airtime that
  *                   @p dw1000_tx_get_preamble_airtime() reports),
- *                   @p DW1000_TX_ERR_MODE and
+ *                   @p DW1000_TX_ERR_MODE (no byte order or no size for
+ *                   the timestamp, or a timestamp with
+ *                   @p DW1000_TX_NO_AUTO_CRC) and
  *                   @p DW1000_TX_ERR_TIMESTAMP. Only
  *                   @p DW1000_TX_ERR_TOO_LATE is retried internally,
  *                   being the only one more lead time can cure.

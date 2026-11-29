@@ -329,7 +329,8 @@
 #define DW1000_TX_ERR_FRAME_SIZE    (-3)
 /** No lead is configured, or the one given is at or below the airtime */
 #define DW1000_TX_ERR_LEAD          (-4)
-/** @p tx_mode names no usable timestamp encoding */
+/** @p tx_mode names no usable timestamp encoding, or asks to embed one
+ *  in a frame whose FCS the caller computed (NO_AUTO_CRC) */
 #define DW1000_TX_ERR_MODE          (-5)
 /** The embedded timestamp does not fit inside the frame */
 #define DW1000_TX_ERR_TIMESTAMP     (-6)

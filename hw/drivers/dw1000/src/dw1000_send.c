@@ -216,23 +216,12 @@ _dw1000_tx_prepare_delayed_embed_timestamp(
 	size_t offset, size_t length, uint32_t delay, int tx_mode,
 	dw1000_tx_dated_t *dated)
 {
-    // Sanity check
-    DW1000_ASSERT(((tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_ENDIAN_MASK)
-		   == DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN   ) ||
-		  ((tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_ENDIAN_MASK)
-		   == DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN),
-		  "invalid tx_mode for timestamp endianess");
-    DW1000_ASSERT(((tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_SIZE_MASK)
-		   == DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT        ) ||
-		  ((tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_SIZE_MASK)
-		   == DW1000_TX_DELAYED_EMBED_TIMESTAMP_64BIT        ),
-		  "invalid tx_mode for timestamp size");
-
-    /* The asserts above are compiled out on four of the five ports, so
-     * both fields are checked here as well, and before anything is
-     * written to the chip: an unused value used to leave `size` at 0 or
-     * `data` unfilled, and the frame went out without its timestamp,
-     * silently, since the caller's copy was left unfilled too.
+    /* The mode is the caller's, so both fields are validated with a
+     * return, and before anything is written to the chip: an assertion
+     * would abort the host on a port where DW1000_ASSERT is assert(),
+     * and be compiled out on the others, leaving `size` at 0 or `data`
+     * unfilled and the frame sent without its timestamp, silently,
+     * since the caller's copy would be left unfilled too.
      */
     size_t size;
     switch(tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_SIZE_MASK) {
@@ -246,6 +235,13 @@ _dw1000_tx_prepare_delayed_embed_timestamp(
 	break;
     default: return DW1000_TX_ERR_MODE;
     }
+
+    // With DW1000_TX_NO_AUTO_CRC the FCS is the caller's, computed over
+    // the frame it wrote: the timestamp would rewrite bytes that FCS
+    // covers, and the frame would go out with an FCS no receiver
+    // accepts.
+    if (tx_mode & DW1000_TX_NO_AUTO_CRC)
+	return DW1000_TX_ERR_MODE;
 
     /* The timestamp has to fit inside the frame the caller described.
      * Neither write below says otherwise if it does not:

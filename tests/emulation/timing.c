@@ -3266,6 +3266,85 @@ done:
     return why;
 }
 
+/* An extended send the driver refuses on its tx_mode alone: answered
+ * with want, the caller's frame left as it was, and nothing handed to
+ * the chip to send. NULL when all three hold.
+ */
+static const char *
+embed_refused(dw1000_t *dw, struct stub *s, int mode, int want,
+	      const char *what)
+{
+    uint8_t  frame[PAYLOAD_LEN], untouched[PAYLOAD_LEN];
+    unsigned before, after;
+    int      rc;
+
+    memcpy(frame,     payload, PAYLOAD_LEN);
+    memcpy(untouched, payload, PAYLOAD_LEN);
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    before     = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode,
+				 (size_t)4, (uint32_t)MSEC(5));
+    if (rc != want) {
+	/* An accepted send is let complete, so the next step starts
+	 * with the transmitter free.
+	 */
+	if (rc == 0)
+	    (void)wait_irq(dw, IRQ_TIMEOUT_MS);
+	return REASON("%s answered %d, not %d", what, rc, want);
+    }
+    if (memcmp(frame, untouched, PAYLOAD_LEN) != 0)
+	return REASON("%s was refused but wrote into the caller's frame",
+		      what);
+
+    pthread_mutex_lock(&s->lock);
+    after = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+    if (after != before)
+	return REASON("%s was refused but %u frame(s) went out", what,
+		      after - before);
+    return NULL;
+}
+
+/* Embedding over DW1000_TX_NO_AUTO_CRC is refused.
+ *
+ * With NO_AUTO_CRC the caller supplies the FCS, computed over the frame
+ * it wrote; the embedded timestamp then rewrites bytes that FCS covers,
+ * and the frame goes out with an FCS no receiver accepts.
+ */
+static const char *
+step_embed_no_auto_crc_refused(dw1000_t *dw, struct stub *s)
+{
+    const int mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP               |
+		     DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT         |
+		     DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
+		     DW1000_TX_DELAYED_DELAY | DW1000_TX_NO_AUTO_CRC;
+
+    return embed_refused(dw, s, mode, DW1000_TX_ERR_MODE,
+			 "an embedded timestamp with NO_AUTO_CRC");
+}
+
+/* An embedded send with no byte order is refused, not asserted.
+ *
+ * The mode comes from the caller, so it is validated with a return:
+ * on a port where DW1000_ASSERT is assert() an assertion on it aborts
+ * the host instead of answering DW1000_TX_ERR_MODE.
+ */
+static const char *
+step_embed_no_byte_order_refused(dw1000_t *dw, struct stub *s)
+{
+    const int mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP       |
+		     DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
+		     DW1000_TX_DELAYED_DELAY;
+
+    return embed_refused(dw, s, mode, DW1000_TX_ERR_MODE,
+			 "an embedded timestamp with no byte order");
+}
+
 /* A frame the chip cannot carry is refused, not truncated.
  *
  * dw1000_tx_fctrl() clamps an over-long length, which is right for a
@@ -5555,6 +5634,14 @@ main(void)
     step("a refused delayed start is not wanted", step_refused_delayed_start_not_wanted(&dw, &stub));
     step("stop with no flags stops the policy", step_stop_no_flags_stops_policy(&dw, &stub));
     step("a raw start into a listening receiver is dropped and found out", step_raw_start_into_listening_dropped(&dw, &stub));
+    {
+	step("embedding over NO_AUTO_CRC is refused",
+	     step_embed_no_auto_crc_refused(&dw, &stub));
+    }
+    {
+	step("an embedded send with no byte order is refused, not asserted",
+	     step_embed_no_byte_order_refused(&dw, &stub));
+    }
     step("create/destroy cycles",step_lifecycle(&dw, &stub));
     step("medium vanishes",      step_medium_vanishes(&dw, &stub));
     {
