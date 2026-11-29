@@ -135,11 +135,21 @@ dissect_load(const char *spec)
 	return -ENOSPC;
     }
 
-    /* PATH:args, split at the LAST colon, so that an absolute path on a
-     * system that permits colons in file names still works when no args
-     * are given. A path that really contains a colon and wants args is
-     * not supported, and says so rather than guessing. */
+    /* PATH:args, split at the LAST colon, and only when that colon
+     * follows the file's extension (a '.' in the last component before
+     * it), so that a path with a colon in a directory or file name
+     * still works when no args are given: "/mnt/a:b/x.so" is all path,
+     * "/mnt/a:b/x.so:k=v" is that path and "k=v". Args holding a colon
+     * of their own are not supported. */
     colon = strrchr(spec, ':');
+    if (colon != NULL) {
+	const char *base = colon;
+
+	while ((base > spec) && (base[-1] != '/'))
+	    base--;
+	if (memchr(base, '.', (size_t)(colon - base)) == NULL)
+	    colon = NULL;
+    }
     if (colon != NULL) {
 	size_t plen = (size_t)(colon - spec);
 	if (plen >= sizeof(path)) {

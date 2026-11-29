@@ -51,6 +51,10 @@ int pcapng_open(const char *path, uint32_t snaplen);
  * true, and a dissector's reading of the bytes comes second. A frame
  * with neither metadata nor a note gets no option list at all.
  *
+ * When the output is stdout or a pipe, each block is flushed as it is
+ * written, so a live reader sees the frame at once; a regular file is
+ * left to stdio's buffering.
+ *
  * @param[in] frame  the frame to write; must not be NULL
  * @param[in] note   extra text for the packet comment, or NULL
  * @return 0 on success, a negative errno on failure

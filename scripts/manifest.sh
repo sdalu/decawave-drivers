@@ -180,7 +180,10 @@ vars)
     lead=`cmvarin DW1000_SOURCES_LEAD "$d"`
     inc=$d/`cmvar DW1000_INCLUDE_DIR`
     oinc=$d/`portvar "$port" INCLUDE_DIR`
-    osrc=$d/`portvar "$port" SOURCES`
+    # A port's source list may hold several files (emulation's does), so
+    # it goes through cmvarin like the core's, never "$d/`portvar ...`".
+    up=`echo "$port" | tr 'a-z' 'A-Z'`
+    osrc=`cmvarin "DW1000_OSAL_${up}_SOURCES" "$d"`
     libs=
     for l in `cmvar DW1000_LIBS`; do libs="$libs -l$l"; done
     libs=`echo $libs`

@@ -453,12 +453,6 @@ int loop(void) {
 int main(int argc, const char* argv[]) {
     uint8_t hwaddr[ETH_HWADDR_SIZE];
 
-    /* Lookup for default ethernet interface
-     */
-    if (eth_get_first_interface(config.ifname_default) < 0) {
-	DIE("No valid ethernet interface available");
-    }
-
     /* Parse command line
      */
     if (cmdline_parse(&config, argc, argv) < 0) {
@@ -547,6 +541,15 @@ int main(int argc, const char* argv[]) {
      * `uwb-sniffer -w - | wireshark -k -i -` a one-host affair.
      */
     if (config.dst_valid) {
+	/* The default interface is looked up only here, once a
+	 * destination wants one and no -i named it (an -i leaves ifname
+	 * pointing at its own copy): looked up any earlier, a host with no
+	 * wired interface up could not even run -w -, -V or --help.
+	 */
+	if ((config.ifname == config.ifname_default) &&
+	    (eth_get_first_interface(config.ifname_default) < 0)) {
+	    DIE("No valid ethernet interface available");
+	}
 	if (eth_init(config.ifname, config.proto, hwaddr) < 0) {
 	    DIE_ERRNO("failed to initialize ethernet interface");
 	}

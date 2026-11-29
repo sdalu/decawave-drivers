@@ -35,9 +35,11 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "capture.h"
 #include "pcapng.h"
@@ -46,6 +48,11 @@
  * static struct: nothing here is reentrant, and nothing in this
  * program needs it to be. NULL means "not open". */
 static FILE *pcapng_file;
+
+/* Whether every block is flushed as soon as it is written: true for
+ * stdout and for a pipe, where a live reader (wireshark -k -i -) would
+ * otherwise see nothing until stdio's buffer filled or the run ended. */
+static bool pcapng_live;
 
 /* Round n up to the next multiple of 4: pcapng pads every option value
  * and every packet's data to that boundary, so both writers below share
@@ -395,11 +402,26 @@ write_epb(const struct capture_frame *frame, const char *note)
     return wr_u32(total);
 }
 
+/* Hand what the blocks just written left in stdio's buffer to the
+ * file, when its reader may be reading live (pcapng_live). */
+static int
+flush_live(void)
+{
+    if (!pcapng_live)
+	return 0;
+
+    errno = 0;
+    if (fflush(pcapng_file) != 0)
+	return errno ? -errno : -EIO;
+    return 0;
+}
+
 int
 pcapng_open(const char *path, uint32_t snaplen)
 {
-    FILE *f;
-    int   rc;
+    FILE        *f;
+    struct stat  st;
+    int          rc;
 
     if (pcapng_file != NULL)
 	return -EBUSY;
@@ -413,11 +435,16 @@ pcapng_open(const char *path, uint32_t snaplen)
     }
 
     pcapng_file = f;
+    pcapng_live = f == stdout ||
+	(fstat(fileno(f), &st) == 0 && S_ISFIFO(st.st_mode));
 
     rc = write_shb();
     if (rc < 0)
 	goto fail;
     rc = write_idb(snaplen);
+    if (rc < 0)
+	goto fail;
+    rc = flush_live();
     if (rc < 0)
 	goto fail;
 
@@ -433,10 +460,15 @@ pcapng_open(const char *path, uint32_t snaplen)
 int
 pcapng_write(const struct capture_frame *frame, const char *note)
 {
+    int rc;
+
     if (pcapng_file == NULL)
 	return -EBADF;
 
-    return write_epb(frame, note);
+    rc = write_epb(frame, note);
+    if (rc < 0)
+	return rc;
+    return flush_live();
 }
 
 int

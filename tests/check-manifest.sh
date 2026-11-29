@@ -120,6 +120,22 @@ for p in $ports; do
     done
 done
 
+# --- and `make sources` names every port source absolutely -------------
+# A consumer builds from its own directory, so a relative word in
+# DW1000_OSAL_SOURCES names a file that is not there: every word of
+# every port's list must carry the tree's directory, not only the first.
+abs=`cd "$top" && pwd`
+for p in $ports; do
+    s=`$m vars "$p" "$abs" | sed -n "s/^DW1000_OSAL_SOURCES='\(.*\)'\$/\1/p"`
+    [ -n "$s" ] || { echo "  port $p: vars gives no DW1000_OSAL_SOURCES"; bad=1; }
+    for f in $s; do
+	case $f in
+	"$abs"/*) [ -f "$f" ] || { echo "  port $p: vars names nothing: $f"; bad=1; } ;;
+	*)        echo "  port $p: vars gives a relative source: $f"; bad=1 ;;
+	esac
+    done
+done
+
 # --- nothing keeps its own copy ---------------------------------------
 # zephyr/CMakeLists.txt used to name the same five paths a second time,
 # and the Makefile used to hold the whole list. Both read the manifest

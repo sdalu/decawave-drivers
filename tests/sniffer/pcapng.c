@@ -38,18 +38,23 @@
  *    nanoseconds kept as two separate fields all show up here;
  *  - a three-packet file, left on disk (its path is printed) for
  *    tcpdump -r to read outside this program, which is the one check
- *    this file cannot make of itself.
+ *    this file cannot make of itself;
+ *  - a block written to a pipe, stdout's or a named one, is readable
+ *    from it as soon as pcapng_write() returns, with nothing left for
+ *    pcapng_close() to deliver: a live reader shows the frame at once.
  *
- * One line per case; a failing case says why on its own line. Not run
- * by any tests/check-*.sh or tests/tests-*.sh yet: that wiring is
- * tests-sniffer.sh's, not this file's.
+ * One line per case; a failing case says why on its own line.
+ * tests/tests-sniffer.sh builds and runs it.
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "capture.h"
@@ -964,7 +969,105 @@ case_three_packets(void)
 
 
 /*----------------------------------------------------------------------*/
-/* Plumbing                                                               */
+/* 8. A pipe gets each block as it is written, not at close              */
+/*----------------------------------------------------------------------*/
+
+/* Everything readable on @p fd right now, which must be non-blocking:
+ * the count of bytes read before the pipe ran dry or reached its end,
+ * or -1 on a read error. */
+static long
+drain(int fd)
+{
+    uint8_t buf[4096];
+    long    total = 0;
+    ssize_t n;
+
+    while ((n = read(fd, buf, sizeof(buf))) > 0)
+	total += n;
+    if (n < 0 && errno != EAGAIN)
+	return -1;
+    return total;
+}
+
+/* One frame written to @p path ("-" for stdout): how many bytes @p rfd
+ * could read once pcapng_write() returned, into @p *before. The file is
+ * closed again before this returns. NULL, or what failed. */
+static const char *
+pipe_write_one(const char *path, int rfd, long *before)
+{
+    struct capture_frame fr;
+    int                  rc;
+
+    if ((rc = pcapng_open(path, 2000)) != 0)
+	return REASON("pcapng_open(%s): %d", path, rc);
+    frame_init(&fr, 30, 30);
+    if ((rc = pcapng_write(&fr, NULL)) != 0) {
+	(void)pcapng_close();
+	return REASON("pcapng_write(%s): %d", path, rc);
+    }
+    *before = drain(rfd);
+    if ((rc = pcapng_close()) != 0)
+	return REASON("pcapng_close(%s): %d", path, rc);
+    return NULL;
+}
+
+/* A live reader of a pipe (wireshark -k -i -) sees nothing a writer
+ * leaves in stdio's buffer, so every block must be in the pipe once
+ * pcapng_write() returns, with nothing left over for close to deliver.
+ * stdout is made a pipe under its FILE, as `-w - | wireshark` makes it,
+ * so the FILE keeps the full buffering it chose for the run's log. */
+static const char *
+case_pipe_at_once(void)
+{
+    char        path[256];
+    int         p[2], saved, rfd;
+    long        before = -1, after;
+    const char *why;
+
+    if (fflush(stdout) != 0 || pipe(p) != 0)
+	return "cannot set up a pipe";
+    if (fcntl(p[0], F_SETFL, O_NONBLOCK) != 0 || (saved = dup(1)) < 0)
+	return "cannot set up a pipe";
+    if (dup2(p[1], 1) < 0)
+	return "cannot put the pipe under stdout";
+    close(p[1]);
+    why = pipe_write_one("-", p[0], &before);
+    (void)fflush(stdout);
+    dup2(saved, 1);
+    close(saved);
+    after = drain(p[0]);
+    close(p[0]);
+    if (why != NULL)
+	return why;
+    if (before <= 0 || after != 0)
+	return REASON("stdout pipe: %ld bytes after the write, %ld more"
+		      " only at close", before, after);
+
+    test_path(path, sizeof(path), "fifo");
+    unlink(path);
+    if (mkfifo(path, 0600) != 0)
+	return REASON("mkfifo(%s) failed", path);
+    rfd = open(path, O_RDONLY | O_NONBLOCK);
+    if (rfd < 0) {
+	unlink(path);
+	return REASON("open(%s) failed", path);
+    }
+    before = -1;
+    why = pipe_write_one(path, rfd, &before);
+    after = drain(rfd);
+    close(rfd);
+    unlink(path);
+    if (why != NULL)
+	return why;
+    if (before <= 0 || after != 0)
+	return REASON("named pipe: %ld bytes after the write, %ld more"
+		      " only at close", before, after);
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* Plumbing                                                             */
 /*----------------------------------------------------------------------*/
 
 int
@@ -983,6 +1086,8 @@ main(void)
     step("EPB note: a dissector line joins the comment",
 					     case_epb_note());
     step("three-packet file for tcpdump -r",         case_three_packets());
+    step("a block written to a pipe reaches it at once",
+					     case_pipe_at_once());
 
     return failures == 0 ? 0 : 1;
 }

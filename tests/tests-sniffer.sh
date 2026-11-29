@@ -15,7 +15,8 @@
 #             wire.c's header byte by byte at its documented offsets, and
 #             the flattening of a captured frame for a dissector
 #   pcapng    the pcapng writer: the three block types, their lengths and
-#             their padding, and a file handed to tcpdump(1) at the end
+#             their padding, each block reaching a pipe as it is written,
+#             and a file handed to tcpdump(1) at the end
 #   dissect   the dissector registry and the shared-object loader: what
 #             registration refuses, which hook wins, and what the loader
 #             makes of a bare name, a missing file and a non-dissector
