@@ -940,7 +940,8 @@ main(int argc, char *argv[])
             dw1000_probe_twr_init_run(&dw0, count, ss, warmup, own_addr,
                                       peer_addr, node_name, line_buf_append);
         line_buf_dump();
-        INFO("twr_init: %u/%u resolved (warmup=%ld, not counted)",
+        INFO("twr_init: %" PRIu32 "/%" PRIu32
+             " resolved (warmup=%ld, not counted)",
             result.resolved, result.attempted, warmup);
         break;
     }

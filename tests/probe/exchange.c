@@ -1041,6 +1041,30 @@ step_init_nobody(struct stub *s)
     return NULL;
 }
 
+/* The initiator's two counts hold a run past 65535 exchanges, as the
+ * responder's do, so that the STATS line is the one place they saturate:
+ * a narrower count wraps, and a run of 65536 would report none of them.
+ * A run that long takes over twenty minutes at the role's fixed 20 ms
+ * gap, so the result's fields are counted directly, as the run counts
+ * them, one increment an exchange. */
+static const char *
+step_init_count_wide(void)
+{
+    struct dw1000_probe_twr_init_result r = { 0 };
+    uint32_t n = 65536u;
+    uint32_t i;
+
+    for (i = 0; i < n; i++) {
+	r.attempted++;
+	r.resolved++;
+    }
+    if (r.attempted != n || r.resolved != n)
+	return REASON("attempted=%lu resolved=%lu after %" PRIu32
+		      " exchanges", (unsigned long)r.attempted,
+		      (unsigned long)r.resolved, n);
+    return NULL;
+}
+
 /*----------------------------------------------------------------------*/
 /* The roles a node runs alone                                          */
 /*----------------------------------------------------------------------*/
@@ -1243,6 +1267,39 @@ step_tx_behind(struct stub *s)
 	return REASON("stalled: %" PRIu32 " frames behind, the furthest %"
 		      PRIu32 " us, wanted at least one past the %" PRIu32
 		      " us slack", r.behind, r.behind_max_us, r.behind_slack_us);
+    return NULL;
+}
+
+/* A tx run behind its slots still samples. At gap 0 every slot has
+ * passed when the run reaches it, so a wait that gave up at a past
+ * deadline before looking for a due sample would emit the opening and
+ * the closing TEMP lines only. 20000 frames sampled every 5 ms run for
+ * far more than three intervals, and must carry more than two lines. */
+static const char *
+step_tx_behind_samples(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    const uint32_t  interval_ms = 5;
+    struct timespec t0, t1;
+
+    (void)s;
+    nlines = 0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    r = dw1000_probe_tx_run(&dw, 20000, 0, 0, interval_ms, "T1", collect);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+
+    const long ran_ms = (long)(t1.tv_sec - t0.tv_sec) * 1000 +
+			(t1.tv_nsec - t0.tv_nsec) / 1000000;
+    if (r.failed || r.attempted != 20000)
+	return REASON("failed=%d attempted=%u, wanted 20000 attempted",
+		      (int)r.failed, (unsigned)r.attempted);
+    if (ran_ms <= 3 * (long)interval_ms)
+	return REASON("ran %ld ms, not past three %" PRIu32 " ms intervals",
+		      ran_ms, interval_ms);
+    if (nlines <= 2)
+	return REASON("%u TEMP lines over %ld ms sampled every %" PRIu32
+		      " ms, wanted more than the opening and closing ones",
+		      nlines, ran_ms, interval_ms);
     return NULL;
 }
 
@@ -2007,9 +2064,12 @@ main(void)
     step("initiator: single-sided",   step_init_ss(&stub));
     step("initiator: REPORT lost",    step_init_no_report(&stub));
     step("initiator: nobody answers", step_init_nobody(&stub));
+    step("initiator: a count past 65535", step_init_count_wide());
     step("tx sends and is told",      step_tx(&stub));
     step("tx jitter, within its slot", step_tx_jitter(&stub));
     step("tx behind its slot",        step_tx_behind(&stub));
+    step("a tx run behind its slots still samples",
+	 step_tx_behind_samples(&stub));
     step("tx delayed, and late",      step_tx_delayed(&stub));
     step("tx samples between sends",  step_tx_samples_between_sends(&stub));
     step("tx delayed under load",     step_tx_delayed_load(&stub));

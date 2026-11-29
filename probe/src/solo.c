@@ -229,9 +229,13 @@ sampler_end(struct sampler *s)
 /* Wait until @p deadline, taking the chip's events as they come and
  * emitting TEMP lines as they fall due. The deadline is tested first, so
  * that a sample falling due exactly at the end of a run is left to the
- * closing one rather than taken twice. A sample put off by a pending
- * send waits for that send to be over, its completion's interrupt ending
- * the wait sooner.
+ * closing one rather than taken twice. A deadline that is a slot
+ * (@p before_send) is not the end of a run: there a due sample is taken
+ * before returning even when the deadline has passed, or a run behind
+ * its slots, reaching every one late, would emit no sample between its
+ * opening and closing ones. A sample put off by a pending send waits for
+ * that send to be over, its completion's interrupt ending the wait
+ * sooner.
  *
  * With @p before_send, the wait that ends at @p deadline itself runs the
  * pass only when the latch woke it, so that the send due there is not
@@ -250,8 +254,11 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
         int16_t  temp;
         uint16_t vbat;
 
-        if (now >= deadline)
+        if (now >= deadline) {
+            if (before_send && sampler_due(s, &at, &temp, &vbat))
+                sample_emit(s, at, temp, vbat);
             return;
+        }
         if (sampler_due(s, &at, &temp, &vbat)) {
             sample_emit(s, at, temp, vbat);
             now = dw1000_now();

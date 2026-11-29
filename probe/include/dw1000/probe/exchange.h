@@ -51,8 +51,8 @@
  * application reports, in whatever form it reports anything.
  */
 struct dw1000_probe_twr_init_result {
-    uint16_t attempted;     /**< counted exchanges only; warm-up excluded */
-    uint16_t resolved;      /**< of @p attempted, how many reached
+    uint32_t attempted;     /**< counted exchanges only; warm-up excluded */
+    uint32_t resolved;      /**< of @p attempted, how many reached
                                  DW1000_PROBE_STATUS_OK               */
 };
 
