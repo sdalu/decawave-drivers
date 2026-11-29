@@ -5910,6 +5910,97 @@ step_tx_power_off_sentinel(void)
     return NULL;
 }
 
+/* With lde_loading off the driver clears LDERUNE, and the chip then
+ * posts every good frame with RXFCG and the detect bits but never
+ * LDEDONE. That word is also the mark of a frame whose LDE run a TRXOFF
+ * cut, and a driver that tests for the cut without asking whether the
+ * LDE runs at all reports every frame such a node receives through
+ * rx_error, and none through rx_ok.
+ */
+static const char *
+step_lde_off_good_frame(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    uint32_t    status;
+
+    cfgp->rx_keep_on  = 0;
+    cfgp->lde_loading = 0;
+    rearm = false;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_hardreset(dw);
+    if (dw1000_initialise(dw) != 0) {
+	why = "dw1000_initialise failed with LDE loading off";
+	goto done;
+    }
+    if (dw1000_configure(dw, &radio) != 0) {
+	why = "dw1000_configure failed with LDE loading off";
+	goto done;
+    }
+
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the frame was refused";
+	goto done;
+    }
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+	why = "the frame did not complete";
+	goto done;
+    }
+
+    /* Get it back, and look at the word before the pass does. */
+    pthread_mutex_lock(&s->lock);
+    s->deliver = true;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if (!wait_line(IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for the good frame";
+	goto done;
+    }
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXFCG) ||
+	(status & DW1000_FLG_SYS_STATUS_LDEDONE)) {
+	why = REASON("status 0x%08" PRIx32 " after the good frame, want"
+		     " RXFCG set and LDEDONE clear with LDERUNE clear",
+		     status);
+	goto done;
+    }
+
+    dw1000_process_events(dw);
+    if (!evt.rx_ok || evt.rx_error)
+	why = REASON("rx_ok %d and rx_error %d for a good frame received"
+		     " with LDE loading off (status 0x%08" PRIx32 ")",
+		     evt.rx_ok ? 1 : 0, evt.rx_error ? 1 : 0, status);
+
+done:
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_txrx_off(dw);
+
+    /* Back to the configuration main() set up. */
+    cfgp->lde_loading = 1;
+    dw1000_hardreset(dw);
+    if ((dw1000_initialise(dw) != 0 || dw1000_configure(dw, &radio) != 0)
+	&& (why == NULL))
+	why = "the node could not be set up again with LDE loading on";
+    return why;
+}
+
 int
 main(void)
 {
@@ -6117,6 +6208,10 @@ main(void)
     {
 	step("an output-off TX_POWER word decodes to the sentinel",
 	     step_tx_power_off_sentinel());
+    }
+    {
+	step("with LDE loading off a good frame reaches rx_ok",
+	     step_lde_off_good_frame(&dw, &stub));
     }
 
     dw1000_txrx_off(&dw);

@@ -584,6 +584,10 @@ typedef struct dw1000_config {
     uint8_t    dblbuff:1;
     /**
      * @brief Loading of Leading Edge detection code
+     *
+     * Off, the LDE does not run (LDERUNE cleared) and no frame gets
+     * LDEDONE; a good frame is still reported through rx_ok, since
+     * without the run the missing LDEDONE is not the mark of a cut run.
      */
     uint8_t    lde_loading:1;
     /**
@@ -824,7 +828,8 @@ struct dw1000 {
     uint32_t dbg_lde_cuts;  // How many frames dw1000_process_events()
                             //  reported through rx_error for having had
                             //  their LDE run cut by a TRXOFF (RXFCG set,
-                            //  LDEDONE clear): the bench counts them
+                            //  LDEDONE clear, LDE loaded): the bench
+                            //  counts them
                             //  against the soak's deliveries
 #endif
     uint64_t tx_suspect;    // Time at which a send in progress was first

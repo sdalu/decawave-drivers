@@ -1262,7 +1262,7 @@ dw1000_emulation_create(rsvc_t *rsvc,
     E_REG_ATTACH(e, AON,         SINGLE); // ignored
     E_REG_ATTACH(e, OTP_IF,      SINGLE); // ignored
     E_REG_ATTACH(e, LDE_IF,      SINGLE);
-    E_REG_ATTACH(e, PMSC,        SINGLE); // ignored
+    E_REG_ATTACH(e, PMSC,        SINGLE); // PMSC_CTRL1 LDERUNE only
 
     E_REG_ATTACH(e, EUI,         TODO);
     E_REG_ATTACH(e, PANADR,      TODO);
@@ -1453,6 +1453,13 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
 	(DW1000_VAL_GPIO_7_SYNC << DW1000_SFT_GPIO_MSGP7) |
 	(DW1000_VAL_GPIO_8_IRQ  << DW1000_SFT_GPIO_MSGP8) ;
     E_REG_IC_WRITE32_KEY(e, gpio_ctrl, GPIO_CTRL);
+
+    /* LDERUNE is the one PMSC_CTRL1 bit the model reads, and it comes
+     * up set: the driver sets it nowhere, so a node that loads the LDE
+     * gets LDEDONE only because the reset left the run enabled. Left
+     * at zero here, every frame would be received as with the LDE off.
+     */
+    E_REG_IC_WRITE32_KEY(e, DW1000_FLG_PMSC_CTRL1_LDERUNE, PMSC, PMSC_CTRL1);
 
 
     uint32_t sys_status = 0;
@@ -2501,9 +2508,23 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	 * happens, which is the cut of DW1000.md, "A TRXOFF between
 	 * RXFCG and LDEDONE leaves the frame without its timestamp, and
 	 * the IC pointer where it was".
+	 *
+	 * With LDERUNE clear (UM 7.2.50.2) there is no run at all, and
+	 * so no LDEDONE: the bench reads RXFCG and the three detect bits
+	 * with LDEDONE clear on every good frame of such a node. Nothing
+	 * else is known of what the chip leaves in RX_TIME then, so the
+	 * registers are written as for a run, and a good frame moves
+	 * ICRBP at once, as UM 4.3.2 says it does: with no run to wait
+	 * for, no phase is armed.
 	 */
-	if (e->lde_delay == 0) {
-	    DW1000_SET_FLG(sys_status, SYS_STATUS_LDEDONE);
+	const bool lde_run =
+	    (E_REG_IC_READ32_KEY(e, PMSC, PMSC_CTRL1) &
+	     DW1000_FLG_PMSC_CTRL1_LDERUNE) != 0;
+	if (!lde_run || (e->lde_delay == 0)) {
+	    if (lde_run)
+		DW1000_SET_FLG(sys_status, SYS_STATUS_LDEDONE);
+	    else
+		DW1000_CLR_FLG(sys_status, SYS_STATUS_LDEDONE);
 	    E_REG_IC_WRITE32_KEY(e, rx_ttcki, RX_TTCKI);
 	    E_REG_IC_WRITE40_KEY(e, rx_ttcko, RX_TTCKO);
 	    E_REG_IC_WRITE40_KEY(e, rx_stamp, RX_TIME, RX_TIME_RX_STAMP);
@@ -2534,7 +2555,7 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	 * does so after the interrupt has been worked out below. With an
 	 * LDE phase outstanding the move belongs to that phase, not here.
 	 */
-	taken = crc_ok && (e->lde_delay == 0);
+	taken = crc_ok && (!lde_run || (e->lde_delay == 0));
 
 	/* UM 5.3.2: with RXAUTR the receiver turns itself back on for
 	 * the next frame, and UM 7.2.14 restarts the frame wait

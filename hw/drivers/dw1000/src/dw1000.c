@@ -2033,6 +2033,10 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
  *          aligned"), which carries RXFCG without LDEDONE too and is no
  *          frame at all.
  *
+ *          The word means a cut only while the LDE runs: with LDERUNE
+ *          clear every good frame carries it, so the caller asks
+ *          whether the LDE was loaded before it asks this.
+ *
  * @param[in]  status   a SYS_STATUS word
  */
 static inline bool _dw1000_rx_lde_pending(uint32_t status) {
@@ -2194,7 +2198,14 @@ bool dw1000_process_events(dw1000_t *dw) {
     //   host, silently. A node that only listens never sees one: the
     //   cut is this node's own TRXOFF (DESIGN.md, "The frame whose LDE
     //   run was cut").
-    const bool lde_cut = _dw1000_rx_lde_pending(status);
+    //
+    //   Only with the LDE loaded: lde_loading off clears LDERUNE, and
+    //   the chip then posts every good frame with RXFCG and the detect
+    //   bits and never LDEDONE, so the same word is every frame such a
+    //   node receives, and tested here it would send each one to
+    //   rx_error and none to rx_ok.
+    const bool lde_cut = cfg->lde_loading &&
+			 _dw1000_rx_lde_pending(status);
 
     // The word the host is handed for it, kept before the strip below:
     // RXFCG set with LDEDONE clear and a detect bit is what tells this
