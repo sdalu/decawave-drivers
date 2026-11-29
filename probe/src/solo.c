@@ -239,10 +239,13 @@ sampler_end(struct sampler *s)
  *
  * With @p before_send, the wait that ends at @p deadline itself runs the
  * pass only when the latch woke it, so that the send due there is not
- * held up by a pass with nothing to take. A timeout still runs it once
- * SOLO_TICK_US has gone by since this sampler's last pass: a pass on a
- * timeout is what covers an interrupt whose edge was missed, and the
- * tick bounds how long one can go unnoticed even when every wait is
+ * held up by a pass with nothing to take. A timeout still runs it while
+ * a send is pending: a completion whose edge was missed would otherwise
+ * stand unreported at the slot, and the send due there would take it
+ * over or be refused as busy. With nothing pending, a timeout runs it
+ * once SOLO_TICK_US has gone by since this sampler's last pass: a pass
+ * on a timeout is what covers an interrupt whose edge was missed, and
+ * the tick bounds how long one can go unnoticed even when every wait is
  * shorter than the tick. */
 static void
 sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
@@ -278,7 +281,8 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
 
         const bool woke = _dw1000_probe_latch_wait(deadline);
         now = dw1000_now();
-        if (woke || now - s->passed >= SOLO_TICK_US) {
+        if (woke || dw1000_tx_is_pending(s->dw) ||
+            now - s->passed >= SOLO_TICK_US) {
             _dw1000_probe_events_pass(s->dw);
             s->passed = dw1000_now();
         }

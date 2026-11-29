@@ -76,6 +76,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -495,6 +496,12 @@ static dw1000_config_t *cfgp;
 /* The model, for the one step that gives it a carrier integrator. */
 static struct dw1000_emulation *g_emulation;
 
+/* When set by a step, every edge of the interrupt line is lost before
+ * the latch, as an edge the host's GPIO missed is: the role sees an
+ * event only by a pass of its own. Atomic, the step's thread setting
+ * what the reader thread reads. */
+static atomic_bool edges_lost;
+
 /* On the rsvc reader thread, inside the model's own mutex: it may only
  * say that something happened, which is the probe OSAL's latch. The
  * role waiting on it takes the events itself. */
@@ -504,6 +511,8 @@ line_cb(int line, void *args)
     (void)args;
 
     if (line != DW1000_IOLINE_IRQ)
+	return;
+    if (atomic_load(&edges_lost))
 	return;
 
     dw1000_wake();
@@ -1303,6 +1312,37 @@ step_tx_behind_samples(struct stub *s)
     return NULL;
 }
 
+/* A completion whose edge was lost is taken before the next send. With
+ * no edge at all, the wait for each slot ends on its timeout, a few
+ * milliseconds after the last pass: the previous send, over on the
+ * chip, is still pending in the driver's record until a pass sights
+ * it, and a send made without that pass takes its completion over or
+ * is refused as busy. Every frame is then started and completed, none
+ * consumed. */
+static const char *
+step_tx_edge_lost(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    const unsigned n = 10;
+
+    (void)s;
+    nlines = 0;
+    atomic_store(&edges_lost, true);
+    r = dw1000_probe_tx_run(&dw, n, 5000, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+			    "T1", collect);
+    atomic_store(&edges_lost, false);
+    if (r.failed || r.attempted != n)
+	return REASON("failed=%d attempted=%u, wanted %u attempted",
+		      (int)r.failed, (unsigned)r.attempted, n);
+    if (r.started != n || r.completed != r.started || r.consumed != 0 ||
+	r.busy != 0)
+	return REASON("started=%u completed=%u consumed=%u busy=%u, wanted"
+		      " %u started and completed, none consumed or busy",
+		      (unsigned)r.started, (unsigned)r.completed,
+		      (unsigned)r.consumed, (unsigned)r.busy, n);
+    return NULL;
+}
+
 /* The tx role's samples between the sends. A sample falls due while a
  * send is pending, often right after one returns, and is put off until
  * the send is over rather than read through it: delayed sends 3 ms ahead
@@ -2070,6 +2110,8 @@ main(void)
     step("tx behind its slot",        step_tx_behind(&stub));
     step("a tx run behind its slots still samples",
 	 step_tx_behind_samples(&stub));
+    step("a completion whose edge was lost is taken before the next send",
+	 step_tx_edge_lost(&stub));
     step("tx delayed, and late",      step_tx_delayed(&stub));
     step("tx samples between sends",  step_tx_samples_between_sends(&stub));
     step("tx delayed under load",     step_tx_delayed_load(&stub));

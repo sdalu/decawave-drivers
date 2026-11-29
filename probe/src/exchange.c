@@ -317,8 +317,10 @@ _dw1000_probe_events_pass(dw1000_t *dw)
 
 /* The pass runs on a timeout too: it costs a few SPI transactions, and
  * it covers an interrupt whose edge was missed. A wait with a send due
- * at its end cannot afford those transactions on every timeout, and
- * bounds the coverage by time instead (solo.c, sampler_wait_until()). */
+ * at its end cannot afford those transactions on every timeout: it runs
+ * the pass while a send is still pending, a completion's edge being the
+ * one a send cannot do without, and otherwise once a tick has gone by
+ * (solo.c, sampler_wait_until()). */
 bool
 _dw1000_probe_latch_wait(dw1000_time_t deadline)
 {
