@@ -171,8 +171,10 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
  * why this must run before dw1000_rx_start().
  *
  * The application's callback owns everything else about handling an
- * rx_ok (counting it for its own purposes, re-arming the receiver),
- * this call is only the part the exchange roles need.
+ * rx_ok (counting it for its own purposes, re-arming the receiver
+ * outside the exchange roles); this call is only the part the exchange
+ * roles need. Single buffered, those roles re-arm the receiver
+ * themselves after a frame they drop, so the callback need not.
  *
  * @param dw      the driver instance the frame arrived on
  * @param length  the callback's own length parameter (already read by

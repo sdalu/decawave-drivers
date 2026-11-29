@@ -509,16 +509,16 @@ thread_nothing(void *arg)
 static bool     stress_watch;
 static unsigned stress_seen;
 
-/* What every probe application's rx_ok does: capture first, because a
- * restart is free to disturb the timestamp and the power estimate, then
- * re-arm. frame_wait() never re-arms; this is the only thing that does. */
+/* What a probe application's rx_ok does under every role but tx
+ * --io=rearm: capture, and nothing more. Single buffered the receiver is
+ * then off after every frame, and putting it back up is the role's own
+ * job; a callback that re-armed here would hide a role that does not. */
 static void
 cb_rx_ok(dw1000_t *d, uint32_t status, size_t length, bool ranging)
 {
     (void)status; (void)ranging;
 
     dw1000_probe_rx_capture(d, length);
-    dw1000_rx_start(d, DW1000_RX_IMMEDIATE);
 }
 
 static void
@@ -569,6 +569,9 @@ cb_rx_ok_rearm(dw1000_t *d, uint32_t status, size_t length, bool ranging)
 {
     rearm_heard++;
     cb_rx_ok(d, status, length, ranging);
+    /* Double buffered, the driver has the receiver up again already. */
+    if (!d->config->dblbuff)
+	dw1000_rx_start(d, DW1000_RX_IMMEDIATE);
 }
 
 static void
@@ -765,6 +768,43 @@ step_account(struct stub *s)
 	    return REASON("%s=%ld, wanted %ld: %s",
 			  expect[i].key, got, expect[i].want, lines[0]);
     }
+
+    return NULL;
+}
+
+/* Single buffered, a frame that is not ours leaves the receiver off: the
+ * application's rx_ok captures it and re-arms nothing. A responder that
+ * relied on the callback would hear the foreign frame and then nothing,
+ * the POLL behind it never delivered. */
+static const char *
+step_resp_after_foreign(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result r;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer   = PEER_OFF;
+    pthread_mutex_unlock(&s->lock);
+
+    enqueue(s, "xyz", 'P', 0, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "dwp", 'P', 0, OWN_ADDR, PEER_ADDR, 12);
+
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, 1, true, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    if (nlines != 1 || strncmp(lines[0], "STATS ", 6) != 0)
+	return REASON("%u lines, wanted a STATS line alone", nlines);
+    if (r.polled != 1 || r.answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1: %s",
+		      (unsigned)r.polled, (unsigned)r.answered, lines[0]);
+    if (field(lines[0], "heard") != 2 ||
+	field(lines[0], "drop_foreign") != 1)
+	return REASON("wanted heard=2 drop_foreign=1: %s", lines[0]);
 
     return NULL;
 }
@@ -1828,8 +1868,8 @@ main(void)
 	.leds             = 0,
 	.lde_loading      = 1,
 	.dblbuff          = 0,
-	.rxauto           = 0,   /* the callbacks above re-arm, as a probe
-				  * application's do */
+	.rxauto           = 0,   /* the timeout and error callbacks above
+				  * re-arm, as a probe application's do */
 	.tx_antenna_delay = 16436,
 	.rx_antenna_delay = 16436,
 	.cb.tx_done       = cb_tx_done,
@@ -1889,6 +1929,8 @@ main(void)
 
     step("a run nobody answers ends", step_silence(&stub));
     step("and says what it heard",    step_account(&stub));
+    step("a single-buffered responder answers after a foreign frame",
+	 step_resp_after_foreign(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
     step("initiator: single-sided",   step_init_ss(&stub));
     step("initiator: REPORT lost",    step_init_no_report(&stub));

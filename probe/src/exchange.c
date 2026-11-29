@@ -468,6 +468,13 @@ static struct {
 static uint32_t heard_start;    /* rx_frame_seq when the run began       */
 static uint32_t heard_upto;     /* how far the account has followed it   */
 
+/* rx_frame_seq when this file last put the receiver up (rx_arm(), a send
+ * expecting a reply, frame_wait()'s own re-arm). A frame counted past it
+ * is one the receiver took since, so single buffered the receiver is off
+ * again; one counted before it is not, and restarting a receiver that is
+ * already listening would cut short whatever it is in the middle of. */
+static uint32_t rx_armed_seq;
+
 /* Saturating, because a count that has wrapped is worse than useless and
  * 65535 frames rejected already says everything a larger number would. */
 static void
@@ -518,6 +525,7 @@ rx_arm(dw1000_t *dw, uint32_t timeout_us)
     _dw1000_probe_events_poll(dw);
     dw1000_txrx_off(dw);
     dw1000_rx_set_timeout(dw, (uint16_t)bounded);
+    rx_armed_seq = rx_frame_seq;
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
@@ -544,6 +552,9 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
     _dw1000_probe_events_poll(dw);
     tx_done_before = tx_done_seq;
     dw1000_txrx_off(dw);
+    /* WAIT4RESP puts the receiver up with no call from here: a frame
+     * counted from now on was taken by it. */
+    rx_armed_seq = rx_frame_seq;
     dw1000_tx_write_frame_data(dw, txbuf, len, 0);
     /* When a reply is expected the CHIP arms the receiver at the end of
      * this transmission (WAIT4RESP), with the frame timeout set here,
@@ -581,12 +592,14 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
 /* Wait for one frame of type @p want_type, matching @p expected_seq (or
  * FRAME_SEQ_ANY) and addressed to @p own_addr, until @p deadline
  * (dw1000_now()-based, the host-side backstop). Anything
- * else captured meanwhile is not ours and the wait continues: the
- * application's rx_ok/rx_timeout/rx_error callbacks already re-arm the
- * receiver on every event, including a filtered-out frame or an
- * on-chip timeout, so this loop only waits on the interrupt latch, runs
- * the pass that calls those callbacks, and examines the capture
- * buffer; it never re-enables the receiver itself.
+ * else captured meanwhile is not ours and the wait continues. The
+ * application's rx_timeout and rx_error callbacks re-arm the receiver
+ * after an on-chip timeout or a rejected frame; its rx_ok only captures.
+ * Double buffered the driver keeps the receiver up after a frame; single
+ * buffered nothing does, so a frame this wait drops would leave the
+ * receiver off and the wait deaf to the frame it is waiting for: this
+ * loop re-arms it then, itself, when that frame is the latest the
+ * receiver took since it was last put up (see rx_armed_seq).
  */
 static bool
 frame_wait(dw1000_t *dw, char want_type, int expected_seq, uint16_t own_addr,
@@ -643,6 +656,11 @@ frame_wait(dw1000_t *dw, char want_type, int expected_seq, uint16_t own_addr,
                 break;
             }
             heard_bump(&heard.drop[verdict], 1);
+            if (!dw->config->dblbuff && heard_upto == rx_frame_seq &&
+                rx_frame_seq != rx_armed_seq) {
+                rx_armed_seq = rx_frame_seq;
+                (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+            }
             continue;
         }
         if (dw1000_now() >= deadline)
