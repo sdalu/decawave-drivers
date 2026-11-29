@@ -434,6 +434,23 @@ evt_reset(void)
     evt.tx_dropped = false;
 }
 
+/* Whether the line has risen since it was last waited for, and in *at,
+ * when given, the model's clock as it last rose: line_cb() writes both
+ * under evt.lock from another thread, so they are read under it. */
+static bool
+line_state(uint64_t *at)
+{
+    bool raised;
+
+    pthread_mutex_lock(&evt.lock);
+    raised = evt.irq;
+    if (at != NULL)
+	*at = evt.irq_at;
+    pthread_mutex_unlock(&evt.lock);
+
+    return raised;
+}
+
 /* Wait for the interrupt line, and leave whatever raised it unprocessed. */
 static bool
 wait_line(unsigned timeout_ms)
@@ -470,6 +487,32 @@ wait_irq(dw1000_t *dw, unsigned timeout_ms)
 	dw1000_process_events(dw);
 
     return got;
+}
+
+/* The monotonic clock, in milliseconds. */
+static uint64_t
+monotonic_ms(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
+/* Process every interrupt for up to timeout_ms, and stop early only once
+ * *flag is set: an edge of something else, a frame of the receiver's
+ * re-enable or a completion, is processed and the wait goes on. Whether
+ * *flag was set. */
+static bool
+wait_for(dw1000_t *dw, const bool *flag, unsigned timeout_ms)
+{
+    const uint64_t end = monotonic_ms() + timeout_ms;
+    uint64_t       now;
+
+    while (!*flag && ((now = monotonic_ms()) < end))
+	wait_irq(dw, (unsigned)(end - now));
+
+    return *flag;
 }
 
 
@@ -1128,22 +1171,39 @@ sys_state_pmsc(dw1000_t *dw)
  * The start is written to SYS_CTRL by hand: dw1000_tx_start() clears
  * the four itself before a delayed start, so through it the model's
  * own timing would never show. A send left unprocessed provides the
- * standing TXFRS; the stub holds the delayed frame's TX_DONE for
- * 100 ms, so that between the instant and the completion the frame is
- * on the air with TXFRB set and TXFRS clear.
+ * four set; TXFRB is then cleared by hand, so that the instant moves
+ * all four, TXFRB one way and the completion's three the other. The
+ * stub holds the delayed frame's TX_DONE for TX_FLAGS_HOLD_MS, so that
+ * between the instant and the completion the frame is on the air with
+ * TXFRB set and the three clear.
+ *
+ * Each read is placed by the clock as well as by the sleeps: one meant
+ * for the wait that the clock puts at or past the instant, or one meant
+ * for the time on the air that comes after the stub let the completion
+ * go, is a window the host missed, not a reading of the model, and the
+ * attempt is made once more.
  */
 #define TX_FLAGS_LEAD_MS	20	/* the wait the flags are read in */
+#define TX_FLAGS_HOLD_MS	100	/* the stub's hold of the completion */
 
+/* One attempt of step_tx_delayed_flags_at_instant(). *missed says that a
+ * read fell outside its window, and the attempt judged nothing past it.
+ */
 static const char *
-step_tx_delayed_flags_at_instant(dw1000_t *dw, struct stub *s)
+flags_at_instant_once(dw1000_t *dw, struct stub *s, bool *missed)
 {
-    const uint32_t txfrb = DW1000_FLG_SYS_STATUS_TXFRB;
-    const uint32_t txfrs = DW1000_FLG_SYS_STATUS_TXFRS;
-    const char    *why   = NULL;
+    const uint32_t txfrb    = DW1000_FLG_SYS_STATUS_TXFRB;
+    const uint32_t done     = DW1000_FLG_SYS_STATUS_TXPRS |
+			      DW1000_FLG_SYS_STATUS_TXPHS |
+			      DW1000_FLG_SYS_STATUS_TXFRS;
+    const uint32_t tx_flags = txfrb | done;
+    const char    *why      = NULL;
     uint32_t       st;
-    unsigned       pmsc;
-    uint64_t       dx;
+    unsigned       pmsc, before;
+    uint64_t       dx, now, seen_at;
+    bool           sent;
 
+    *missed = false;
     cfgp->rx_keep_on = 0;
     pthread_mutex_lock(&s->lock);
     s->deliver          = false;
@@ -1162,13 +1222,16 @@ step_tx_delayed_flags_at_instant(dw1000_t *dw, struct stub *s)
 	goto done;
     }
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-    if ((st & txfrs) == 0) {
-	why = "no standing TXFRS after the first send";
+    if ((st & tx_flags) != tx_flags) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " after the first send: want"
+		     " the four transmit flags set", st);
 	goto done;
     }
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE, txfrb);
 
     pthread_mutex_lock(&s->lock);
-    s->tx_done_delay_ms = 100;
+    s->tx_done_delay_ms = TX_FLAGS_HOLD_MS;
+    before              = s->tx_count;
     pthread_mutex_unlock(&s->lock);
 
     dx = (dw1000_get_system_time(dw) + MSEC(TX_FLAGS_LEAD_MS))
@@ -1179,55 +1242,85 @@ step_tx_delayed_flags_at_instant(dw1000_t *dw, struct stub *s)
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TXDLYS);
 
-    /* At the command and halfway through the wait: the previous send's
-     * flags. The state is read after the status, so a TX_WAIT here
-     * says the status was read inside the wait. */
+    /* At the command and halfway through the wait: TXFRB clear and the
+     * completion's three standing. The state is read after the status,
+     * and the clock after both, so a clock short of the instant says
+     * both were read inside the wait. */
     for (int i = 0; i < 2; i++) {
 	if (i == 1)
 	    usleep(TX_FLAGS_LEAD_MS * 1000 / 2);
 	st   = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
 	pmsc = sys_state_pmsc(dw);
+	now  = dw1000_get_system_time(dw);
+	if (delta(dx, now) >= 0) {
+	    *missed = true;
+	    goto drain;
+	}
 	if (pmsc != 2) {
 	    why = REASON("PMSC reads %u %s, not 2 (TX_WAIT)", pmsc,
 			 i ? "halfway through the wait" : "at the command");
 	    goto done;
 	}
-	if ((st & (txfrb | txfrs)) != (txfrb | txfrs)) {
-	    why = REASON("SYS_STATUS 0x%08" PRIx32 " %s: TXFRB and TXFRS"
-			 " must keep the previous send's values until the"
+	if ((st & tx_flags) != done) {
+	    why = REASON("SYS_STATUS 0x%08" PRIx32 " %s: TXFRB clear and"
+			 " TXPRS, TXPHS and TXFRS set must hold until the"
 			 " programmed instant", st,
 			 i ? "halfway through the wait" : "at the command");
 	    goto done;
 	}
     }
 
-    /* Past the instant, inside the 100 ms the stub holds TX_DONE back:
-     * the enable has cleared the four and the frame has begun. */
+    /* Past the instant, a whole wait after a read inside it, and before
+     * the stub lets the completion go: the enable has set TXFRB, cleared
+     * the three, and the frame has begun. */
     usleep(TX_FLAGS_LEAD_MS * 1000);
     st   = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
     pmsc = sys_state_pmsc(dw);
+    now  = dw1000_emulation_clock();
+    pthread_mutex_lock(&s->lock);
+    sent    = s->tx_count != before;
+    seen_at = s->tx_seen_at;
+    pthread_mutex_unlock(&s->lock);
+    if (sent && (delta(seen_at, now) >= (int64_t)MSEC(TX_FLAGS_HOLD_MS))) {
+	*missed = true;
+	goto drain;
+    }
     if (pmsc != 4) {
 	why = REASON("PMSC reads %u past the programmed instant, not 4 (TX)",
 		     pmsc);
 	goto done;
     }
-    if ((st & (txfrb | txfrs)) != txfrb) {
+    if ((st & tx_flags) != txfrb) {
 	why = REASON("SYS_STATUS 0x%08" PRIx32 " past the programmed"
-		     " instant: want TXFRB set and TXFRS clear", st);
+		     " instant: want TXFRB set and TXPRS, TXPHS and TXFRS"
+		     " clear", st);
 	goto done;
     }
 
+drain:
     /* The completion is a rising edge of its own. */
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS))
 	why = "no completion for the delayed send";
-	goto done;
-    }
 
 done:
     pthread_mutex_lock(&s->lock);
     s->tx_done_delay_ms = 0;
     pthread_mutex_unlock(&s->lock);
     dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_tx_delayed_flags_at_instant(dw1000_t *dw, struct stub *s)
+{
+    bool        missed;
+    const char *why = flags_at_instant_once(dw, s, &missed);
+
+    if ((why == NULL) && missed)
+	why = flags_at_instant_once(dw, s, &missed);
+    if ((why == NULL) && missed)
+	why = "a read fell outside its window twice: the host was held up"
+	      " too long for the step to tell anything";
     return why;
 }
 
@@ -3333,20 +3426,52 @@ latency_agrees(dw1000_t *dw)
 }
 #endif
 
+/* After a measurement refused as too late: a trial held up past its
+ * RMARKER may have reached the medium before its TRXOFF, so the run is
+ * let settle past it, the transmit flags it may have left are cleared,
+ * and *before, the medium's count the trials are judged against, is
+ * taken again. */
+static void
+lead_run_settle(dw1000_t *dw, struct stub *s, unsigned *before)
+{
+    usleep((DW1000_TX_LEAD_TRIAL_GUARD_US + 20000) +
+	   (unsigned)(DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(dw))));
+    dw1000_txrx_off(dw);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+			DW1000_FLG_SYS_STATUS_TXFRB |
+			DW1000_FLG_SYS_STATUS_TXPRS |
+			DW1000_FLG_SYS_STATUS_TXPHS |
+			DW1000_FLG_SYS_STATUS_TXFRS);
+    evt_reset();
+    pthread_mutex_lock(&s->lock);
+    *before = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+}
+
 /* One measurement of 50 trials in @p mode, judged on its own outputs:
  * the samples and the summary are seeded with values no measurement
  * leaves, so a run that writes nothing cannot pass on an earlier one's.
- * Every sample inside the guard, sorted, and the summary theirs. */
+ * Every sample inside the guard, sorted, and the summary theirs. A
+ * measurement refused as too late is a host held up past a trial's
+ * guard, not a reading of the driver, and is made once more. */
 static const char *
-lead_run_checked(dw1000_t *dw, int mode, const char *what,
-		 uint32_t *samples, dw1000_tx_lead_t *lead, uint32_t guard)
+lead_run_checked(dw1000_t *dw, struct stub *s, unsigned *before, int mode,
+		 const char *what, dw1000_tx_lead_t *lead)
 {
-    int rc;
+    const uint32_t guard = (uint32_t)USEC(DW1000_TX_LEAD_TRIAL_GUARD_US);
+    uint32_t       samples[50];
+    int            rc;
 
-    for (size_t i = 0 ; i < 50 ; i++)
-	samples[i] = UINT32_MAX;
-    memset(lead, 0xff, sizeof(*lead));
-    if ((rc = dw1000_tx_measure_lead(dw, samples, 50, mode, lead)) != 0)
+    for (int attempt = 0 ; ; attempt++) {
+	for (size_t i = 0 ; i < 50 ; i++)
+	    samples[i] = UINT32_MAX;
+	memset(lead, 0xff, sizeof(*lead));
+	rc = dw1000_tx_measure_lead(dw, samples, 50, mode, lead);
+	if ((rc != DW1000_TX_ERR_TOO_LATE) || (attempt > 0))
+	    break;
+	lead_run_settle(dw, s, before);
+    }
+    if (rc != 0)
 	return REASON("%s: 50 trials failed (%d)", what, rc);
     if (lead->trials != 50)
 	return REASON("%s: %zu trials reported, not 50", what, lead->trials);
@@ -3375,7 +3500,7 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
     const int        mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
 			    DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN;
     const uint32_t   guard = (uint32_t)USEC(DW1000_TX_LEAD_TRIAL_GUARD_US);
-    uint32_t         samples[50];
+    uint32_t         samples[1];
     dw1000_tx_lead_t lead;
     dw1000_tx_late_counters_t before_late, after_late;
 #if DW1000_WITH_PROFILING
@@ -3410,13 +3535,13 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
     {
 	const char *why;
 
-	if ((why = lead_run_checked(dw,
+	if ((why = lead_run_checked(dw, s, &before,
 			DW1000_TX_DELAYED_EMBED_TIMESTAMP_64BIT |
 			DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN,
-			"64 bit little endian", samples, &lead, guard)) != NULL)
+			"64 bit little endian", &lead)) != NULL)
 	    return why;
-	if ((why = lead_run_checked(dw, mode, "40 bit big endian", samples,
-				     &lead, guard)) != NULL)
+	if ((why = lead_run_checked(dw, s, &before, mode,
+				     "40 bit big endian", &lead)) != NULL)
 	    return why;
     }
 
@@ -3436,7 +3561,7 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
     if (after != before)
 	return REASON("%u frame(s) reached the medium during the trials",
 		      after - before);
-    if (evt.irq || evt.tx_done)
+    if (line_state(NULL) || evt.tx_done)
 	return "the trials raised an interrupt or a completion";
 
     if (lead.airtime != dw1000_tx_get_preamble_airtime(dw))
@@ -3481,6 +3606,71 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* A whole frame's airtime, at each bit rate, against figures worked out
+ * by hand from the chip counts, the preamble included: 128 ticks a
+ * chip; the preamble 128 symbols of 508 chips at 64 MHz PRF, and the
+ * SFD 8 more (64 at 110 kbps); the header 21 bits of 512 chips (4096 at
+ * 110 kbps), the data 64, 512 or 4096 chips a bit, and 48 parity bits
+ * for each block of up to 330 data bits. A 10 octet frame is 80 bits,
+ * one block, 128 coded; 42 octets are 336 bits, two blocks; 165 octets
+ * are 1320 bits, exactly four, where a count that adds a block for a
+ * full one would give five. A long frame at 110 kbps is past what 32
+ * bits of ticks hold, and is reported whole: 1023 octets are 8184 bits,
+ * 25 blocks, 9384 coded, more than 2^32 ticks of data alone. The radio
+ * is configured at each bit rate, so the preamble airtime the driver
+ * keeps from the configuration moves with it, and is put back after.
+ */
+#define AIR_PRE(sfd)    (((128 + (sfd)) * 508) * 128ull)
+
+static const char *
+step_tx_frame_airtime(dw1000_t *dw, struct stub *s)
+{
+    static const struct {
+	uint8_t  bitrate;
+	size_t   length;
+	uint64_t ticks;         /* the whole frame, preamble and SFD too */
+    } cases[] = {
+	{ DW1000_BITRATE_6800KBPS,   10,
+	  AIR_PRE(8)  + (21 *  512 +  128 *   64) * 128ull },
+	{ DW1000_BITRATE_6800KBPS,   42,
+	  AIR_PRE(8)  + (21 *  512 +  432 *   64) * 128ull },
+	{ DW1000_BITRATE_6800KBPS,  165,
+	  AIR_PRE(8)  + (21 *  512 + 1512 *   64) * 128ull },
+	{ DW1000_BITRATE_850KBPS,    10,
+	  AIR_PRE(8)  + (21 *  512 +  128 *  512) * 128ull },
+	{ DW1000_BITRATE_110KBPS,    10,
+	  AIR_PRE(64) + (21 * 4096 +  128 * 4096) * 128ull },
+	{ DW1000_BITRATE_110KBPS, 1023,
+	  AIR_PRE(64) + (21 * 4096 + 9384 * 4096) * 128ull },
+    };
+    struct dw1000_radio r   = radio;
+    const char         *why = NULL;
+
+    (void)s;
+    for (size_t i = 0 ; i < sizeof(cases) / sizeof(cases[0]) ; i++) {
+	r.bitrate = cases[i].bitrate;
+	if (dw1000_configure(dw, &r) != 0) {
+	    why = REASON("bit rate %u refused by dw1000_configure",
+			 cases[i].bitrate);
+	    goto out;
+	}
+	const uint64_t got = dw1000_tx_get_frame_airtime(dw, cases[i].length);
+	if (got != cases[i].ticks) {
+	    why = REASON("bit rate %u, %zu octets: %" PRIu64 " ticks, want %"
+			 PRIu64, cases[i].bitrate, cases[i].length, got,
+			 cases[i].ticks);
+	    goto out;
+	}
+    }
+
+out:
+    if ((dw1000_configure(dw, &radio) != 0) && (why == NULL))
+	why = "the step's radio refused by dw1000_configure on the way out";
+    return why;
+}
+
+#define LEAD_US(us)  ((uint32_t)((DW1000_TIME_CLOCK_HZ * (us)) / 1000000))
+
 /* A lead given by hand, and the two lines that report a lead, byte for
  * byte: the bytes every stack prints. The airtime is the step's to set,
  * 100 us, and is put back after; the ticks of a whole number of
@@ -3490,67 +3680,12 @@ step_tx_lead_measure(dw1000_t *dw, struct stub *s)
  * value past what 32 bits of ticks hold. The check reads the radio as it
  * is when asked, and a refused lead leaves the default as it was.
  */
-/* A whole frame's airtime, at each bit rate, against figures worked out
- * by hand from the chip counts: 128 ticks a chip, the header 21 bits of
- * 512 chips (4096 at 110 kbps), the data 64, 512 or 4096 chips a bit,
- * and 48 parity bits for each block of up to 330 data bits. A 10 octet
- * frame is 80 bits, one block, 128 coded; 42 octets are 336 bits, two
- * blocks; 165 octets are 1320 bits, exactly four, where a count that
- * adds a block for a full one would give five. A long frame at 110 kbps
- * is past what 32 bits of ticks hold, and is reported whole: 1023 octets
- * are 8184 bits, 25 blocks, 9384 coded, more than 2^32 ticks of data
- * alone. The bit rate is the step's to set, and is put back after.
- */
-static const char *
-step_tx_frame_airtime(dw1000_t *dw, struct stub *s)
-{
-    static const struct {
-	uint8_t  bitrate;
-	size_t   length;
-	uint64_t ticks;         /* beyond the preamble and SFD */
-    } cases[] = {
-	{ DW1000_BITRATE_6800KBPS,  10, (21 *  512 +  128 *   64) * 128ull },
-	{ DW1000_BITRATE_6800KBPS,  42, (21 *  512 +  432 *   64) * 128ull },
-	{ DW1000_BITRATE_6800KBPS, 165, (21 *  512 + 1512 *   64) * 128ull },
-	{ DW1000_BITRATE_850KBPS,   10, (21 *  512 +  128 *  512) * 128ull },
-	{ DW1000_BITRATE_110KBPS,   10, (21 * 4096 +  128 * 4096) * 128ull },
-    };
-    const uint8_t bitrate = dw->radio.bitrate;
-    const char   *why     = NULL;
-
-    (void)s;
-    for (size_t i = 0 ; i < sizeof(cases) / sizeof(cases[0]) ; i++) {
-	dw->radio.bitrate = cases[i].bitrate;
-	const uint64_t want = dw1000_tx_get_preamble_airtime(dw) +
-			      cases[i].ticks;
-	const uint64_t got  = dw1000_tx_get_frame_airtime(dw,
-							  cases[i].length);
-	if (got != want) {
-	    why = REASON("bit rate %u, %zu octets: %" PRIu64 " ticks, want %"
-			 PRIu64, cases[i].bitrate, cases[i].length, got, want);
-	    goto out;
-	}
-    }
-
-    dw->radio.bitrate = DW1000_BITRATE_110KBPS;
-    const uint64_t longest = dw1000_tx_get_frame_airtime(dw, 1023);
-    if (longest <= (1ull << 32))
-	why = REASON("a 1023 octet frame at 110 kbps: %" PRIu64 " ticks, not"
-		     " past 2^32", longest);
-
-out:
-    dw->radio.bitrate = bitrate;
-    return why;
-}
-
-#define LEAD_US(us)  ((uint32_t)((DW1000_TIME_CLOCK_HZ * (us)) / 1000000))
-
 static const char *
 step_tx_lead_fixed(dw1000_t *dw, struct stub *s)
 {
     const uint32_t   ton = dw->tx_ton;
     const uint32_t   delay = dw->tx_delay, retry = dw->tx_retry_delay;
-    dw1000_tx_lead_t l;
+    dw1000_tx_lead_t l = { 0 };
     char             line[160], small[16];
     const char      *why = NULL;
     int              rc;
@@ -3559,12 +3694,15 @@ step_tx_lead_fixed(dw1000_t *dw, struct stub *s)
     dw->tx_ton = LEAD_US(100);
 
     if ((rc = dw1000_tx_lead_fixed(dw, 400, DW1000_TX_LEAD_RETRY_DEFAULT,
-				   &l)) != 0 ||
-	(l.source != DW1000_TX_LEAD_FIXED) || (l.lead != LEAD_US(400)) ||
+				   &l)) != 0) {
+	why = REASON("400 us, default retry: rc %d", rc);
+	goto out;
+    }
+    if ((l.source != DW1000_TX_LEAD_FIXED) || (l.lead != LEAD_US(400)) ||
 	(l.retry != LEAD_US(600)) || (l.airtime != LEAD_US(100)) ||
 	(l.trials != 0) || (l.host_p99 != 0) || (l.allowance != 0)) {
-	why = REASON("400 us, default retry: rc %d source %d lead %" PRIu32
-		     " retry %" PRIu32 " airtime %" PRIu32, rc, (int)l.source,
+	why = REASON("400 us, default retry: source %d lead %" PRIu32
+		     " retry %" PRIu32 " airtime %" PRIu32, (int)l.source,
 		     l.lead, l.retry, l.airtime);
 	goto out;
     }
@@ -3711,8 +3849,11 @@ out:
 
 /* A measurement asked for while a send of the host's own is pending is
  * refused as DW1000_TX_ERR_BUSY, and the refusal leaves that send alone:
- * it goes out and completes.
+ * it goes out, completes, and the medium sees its bytes, the timestamp
+ * the send embedded in the caller's frame included.
  */
+#define BUSY_LEAD_MS    50      /* below the 67 ms 32 bits of ticks hold */
+
 static const char *
 step_tx_lead_measure_busy(dw1000_t *dw, struct stub *s)
 {
@@ -3720,10 +3861,11 @@ step_tx_lead_measure_busy(dw1000_t *dw, struct stub *s)
 		     DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT       |
 		     DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
 		     DW1000_TX_DELAYED_DELAY;
-    uint8_t          frame[PAYLOAD_LEN];
+    uint8_t          frame[PAYLOAD_LEN], seen[DW1000_FRAME_MAXSIZE];
     uint32_t         samples[4];
     dw1000_tx_lead_t lead;
     unsigned         before, after;
+    size_t           seenlen;
     int              rc;
 
     memcpy(frame, payload, PAYLOAD_LEN);
@@ -3733,11 +3875,12 @@ step_tx_lead_measure_busy(dw1000_t *dw, struct stub *s)
     before     = s->tx_count;
     pthread_mutex_unlock(&s->lock);
 
-    /* Far enough ahead to be still waiting when the measurement asks. */
+    /* Far enough ahead to be still waiting when the measurement asks,
+     * whatever the host's load between the two calls. */
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
-				 (uint32_t)MSEC(20));
+				 (uint32_t)MSEC(BUSY_LEAD_MS));
     if (rc != 0)
-	return REASON("a 20 ms lead was refused (%d)", rc);
+	return REASON("a %d ms lead was refused (%d)", BUSY_LEAD_MS, rc);
 
     rc = dw1000_tx_measure_lead(dw, samples, 4,
 				DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
@@ -3750,34 +3893,69 @@ step_tx_lead_measure_busy(dw1000_t *dw, struct stub *s)
     if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
 	return "the refused measurement cancelled the pending send";
     pthread_mutex_lock(&s->lock);
-    after = s->tx_count;
+    after   = s->tx_count;
+    seenlen = s->framelen;
+    memcpy(seen, s->frame, seenlen);
     pthread_mutex_unlock(&s->lock);
     if (after != before + 1)
 	return REASON("%u frame(s) reached the medium, 1 sent",
 		      after - before);
+    if ((seenlen != FRAME_LEN) || (memcmp(seen, frame, PAYLOAD_LEN) != 0))
+	return REASON("the medium saw %zu bytes, not the %d of the pending"
+		      " send's frame and its FCS", seenlen, FRAME_LEN);
 
     return NULL;
 }
 
-/* The too-late counters: a lead of one tick past the airtime is too late
- * whatever the host, and so is its retry at the same lead; then a send
- * with room to spare. Three sends handed over, one late first attempt,
- * one late retry; and the reset zeroes them.
+/* The late counters after a send: sends, late first attempts and late
+ * retries as the step expects them, and with profiling the latency
+ * histogram agreeing. NULL when they do; @p after names the send. */
+static const char *
+late_counts_are(dw1000_t *dw, const char *after, uint32_t sends,
+		uint32_t first, uint32_t retry)
+{
+    dw1000_tx_late_counters_t c;
+
+    dw1000_tx_get_late_counters(dw, &c);
+    if ((c.sends != sends) || (c.late_first != first) ||
+	(c.late_retry != retry))
+	return REASON("after %s: sends %" PRIu32 " late first %" PRIu32
+		      " late retry %" PRIu32 ", want %" PRIu32 " %" PRIu32
+		      " %" PRIu32, after, c.sends, c.late_first, c.late_retry,
+		      sends, first, retry);
+#if DW1000_WITH_PROFILING
+    return latency_agrees(dw);
+#else
+    return NULL;
+#endif
+}
+
+/* The too-late counters, read after every send. A lead of one tick past
+ * the airtime is too late whatever the host, and so is its retry at the
+ * same lead; a lead equal to the airtime is refused before the chip and
+ * is no send; then a send with room to spare, and one on the default
+ * lead. Then a late send with its lead alone, whose retry is derived
+ * from that lead and not taken from the default: the airtime the driver
+ * checks a lead against is set to one tick for it, so that a 40 us lead
+ * and its 60 us retry both pass the check and both fall short of the
+ * model's own preamble, too late whatever the host, where the default's
+ * retry would have gone out. The reset zeroes the counters. The default
+ * and the airtime are put back.
  */
 static const char *
 step_tx_late_counters(dw1000_t *dw, struct stub *s)
 {
-#if DW1000_WITH_PROFILING
-    const char *why;
-#endif
     const uint32_t short_lead = dw1000_tx_get_preamble_airtime(dw) + 1;
+    const uint32_t ton        = dw->tx_ton;
+    const uint32_t delay      = dw->tx_delay, retry = dw->tx_retry_delay;
+    const uint32_t lead_5ms   = (uint32_t)MSEC(5);
     const int      mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP             |
 			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT       |
 			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
 			  DW1000_TX_DELAYED_DELAY;
-    uint8_t   frame[PAYLOAD_LEN];
-    dw1000_tx_late_counters_t c;
-    int       rc;
+    uint8_t     frame[PAYLOAD_LEN];
+    const char *why;
+    int         rc;
 
     memcpy(frame, payload, PAYLOAD_LEN);
     pthread_mutex_lock(&s->lock);
@@ -3785,69 +3963,105 @@ step_tx_late_counters(dw1000_t *dw, struct stub *s)
     pthread_mutex_unlock(&s->lock);
 
     dw1000_tx_reset_late_counters(dw);
-    dw1000_tx_get_late_counters(dw, &c);
-    if ((c.sends != 0) || (c.late_first != 0) || (c.late_retry != 0))
-	return "the reset left a counter standing";
-#if DW1000_WITH_PROFILING
-    if ((why = latency_agrees(dw)) != NULL)
-	return why;
-#endif
+    if ((why = late_counts_are(dw, "the reset", 0, 0, 0)) != NULL)
+	goto out;
 
+    /* Sampled, and its retry not. */
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN,
 				 mode | DW1000_TX_DELAYED_RETRY_DELAY,
 				 (size_t)4, short_lead, short_lead);
-    if (rc != DW1000_TX_ERR_TOO_LATE)
-	return REASON("a lead one tick past the airtime answered %d, not"
-		      " DW1000_TX_ERR_TOO_LATE", rc);
-#if DW1000_WITH_PROFILING
-    /* Sampled, and its retry not. */
-    if ((why = latency_agrees(dw)) != NULL)
-	return why;
-#endif
+    if (rc != DW1000_TX_ERR_TOO_LATE) {
+	why = REASON("a lead one tick past the airtime answered %d, not"
+		     " DW1000_TX_ERR_TOO_LATE", rc);
+	goto out;
+    }
+    if ((why = late_counts_are(dw, "a late send and its late retry",
+			       1, 1, 1)) != NULL)
+	goto out;
 
-    /* Refused before the chip: not a send. */
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
 				 dw1000_tx_get_preamble_airtime(dw));
-    if (rc != DW1000_TX_ERR_LEAD)
-	return REASON("a lead equal to the airtime answered %d, not"
-		      " DW1000_TX_ERR_LEAD", rc);
+    if (rc != DW1000_TX_ERR_LEAD) {
+	why = REASON("a lead equal to the airtime answered %d, not"
+		     " DW1000_TX_ERR_LEAD", rc);
+	goto out;
+    }
+    if ((why = late_counts_are(dw, "a lead refused before the chip",
+			       1, 1, 1)) != NULL)
+	goto out;
 
     evt_reset();
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
-				 (uint32_t)MSEC(5));
-    if (rc != 0)
-	return REASON("a 5 ms lead was refused (%d)", rc);
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
-	return "no completion for the 5 ms send";
+				 lead_5ms);
+    if (rc != 0) {
+	why = REASON("a 5 ms lead was refused (%d)", rc);
+	goto out;
+    }
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+	why = "no completion for the 5 ms send";
+	goto out;
+    }
+    if ((why = late_counts_are(dw, "the 5 ms send", 2, 1, 1)) != NULL)
+	goto out;
 
-    dw1000_tx_get_late_counters(dw, &c);
-    if ((c.sends != 2) || (c.late_first != 1) || (c.late_retry != 1))
-	return REASON("counted sends %" PRIu32 " late first %" PRIu32
-		      " late retry %" PRIu32 ", want 2 1 1",
-		      c.sends, c.late_first, c.late_retry);
-#if DW1000_WITH_PROFILING
-    if ((why = latency_agrees(dw)) != NULL)
-	return why;
-#endif
+    if (dw1000_tx_set_default_delay(dw, lead_5ms,
+				    dw1000_tx_retry_lead(lead_5ms)) != 0) {
+	why = "a default of 5 ms and its retry was refused";
+	goto out;
+    }
+    evt_reset();
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN,
+				 mode & ~DW1000_TX_DELAYED_DELAY, (size_t)4);
+    if (rc != 0) {
+	why = REASON("a send on the 5 ms default lead was refused (%d)", rc);
+	goto out;
+    }
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+	why = "no completion for the send on the default lead";
+	goto out;
+    }
+    if ((why = late_counts_are(dw, "the send on the default lead",
+			       3, 1, 1)) != NULL)
+	goto out;
+
+    evt_reset();
+    dw->tx_ton = 1;
+    rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
+				 (uint32_t)USEC(40));
+    dw->tx_ton = ton;
+    if (rc == 0) {
+	wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
+	why = "a 40 us lead, short of the preamble, went out: its retry"
+	      " was not one derived from it";
+	goto out;
+    }
+    if (rc != DW1000_TX_ERR_TOO_LATE) {
+	why = REASON("a 40 us lead with its retry derived answered %d, not"
+		     " DW1000_TX_ERR_TOO_LATE", rc);
+	goto out;
+    }
+    if ((why = late_counts_are(dw, "a late send and its derived retry",
+			       4, 2, 2)) != NULL)
+	goto out;
 
     dw1000_tx_reset_late_counters(dw);
-    dw1000_tx_get_late_counters(dw, &c);
-    if ((c.sends != 0) || (c.late_first != 0) || (c.late_retry != 0))
-	return "the reset left a counter standing";
-#if DW1000_WITH_PROFILING
-    if ((why = latency_agrees(dw)) != NULL)
-	return why;
-#endif
+    why = late_counts_are(dw, "the second reset", 0, 0, 0);
 
-    return NULL;
+out:
+    dw->tx_ton         = ton;
+    dw->tx_delay       = delay;
+    dw->tx_retry_delay = retry;
+    return why;
 }
 
 #if DW1000_WITH_PROFILING
 /* The latency line, byte for byte: every stack prints it and the logs
  * are compared across them. No sample; one sample, whose percentiles
  * are clamped to the exact max; one rank in the overflow, which reads
- * the max; and a hundred samples over two buckets and the overflow.
- * A bucket is 2^18 ticks, 4.103 us, and an edge is rounded up.
+ * the max; and a hundred samples over three buckets and the overflow,
+ * ranks 95 and 99 in different buckets, so that a p95 printed in the
+ * place of p99, or the other way, shows. A bucket is 2^18 ticks,
+ * 4.103 us, and an edge is rounded up.
  */
 static const char *
 step_tx_latency_format(void)
@@ -3859,7 +4073,7 @@ step_tx_latency_format(void)
 	" (N=1, over 1050 us: 0), sends 1, late first 0, late retry 0",
 	"Delayed send latency: host p50/p95/p99/max 5/2101/2101/2101 us"
 	" (N=2, over 1050 us: 1), sends 2, late first 1, late retry 0",
-	"Delayed send latency: host p50/p95/p99/max 5/13/13/2101 us"
+	"Delayed send latency: host p50/p95/p99/max 5/13/21/2101 us"
 	" (N=100, over 1050 us: 1), sends 100, late first 3, late retry 1",
     };
     dw1000_tx_latency_t       l[4];
@@ -3878,7 +4092,8 @@ step_tx_latency_format(void)
     l[3] = (dw1000_tx_latency_t){ .samples = 100, .min = 1000,
 				  .max = 1u << 27, .overflow = 1 };
     l[3].bucket[0] = 90;
-    l[3].bucket[2] = 9;
+    l[3].bucket[2] = 5;
+    l[3].bucket[4] = 4;
 
     for (size_t i = 0 ; i < 4 ; i++) {
 	int n = dw1000_tx_latency_format(line, sizeof(line), &l[i], &c[i]);
@@ -3897,36 +4112,46 @@ step_tx_latency_format(void)
 /* A retry of 0 disables the retry: a first attempt the chip found too
  * late is then reported as that, DW1000_TX_ERR_TOO_LATE, and counted as
  * one late first attempt with no retry behind it. DW1000_TX_ERR_LEAD
- * would tell the host to fix a lead that is not what failed.
+ * would tell the host to fix a lead that is not what failed. First the
+ * default's 0, then the caller's own, under a default whose retry is
+ * not 0: there the caller's zero has to win over the retry the lead
+ * would otherwise derive, which a disabled default could not show. The
+ * counters are read after each send, and the default is put back.
  */
 static const char *
 step_tx_late_no_retry(dw1000_t *dw, struct stub *s)
 {
     const uint32_t short_lead = dw1000_tx_get_preamble_airtime(dw) + 1;
+    const uint32_t delay      = dw->tx_delay, retry = dw->tx_retry_delay;
+    const uint32_t lead_5ms   = (uint32_t)MSEC(5);
     const int      mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP             |
 			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT       |
 			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
 			  DW1000_TX_DELAYED_DELAY;
-    uint8_t   frame[PAYLOAD_LEN];
-    dw1000_tx_late_counters_t c;
-    int       rc;
+    uint8_t     frame[PAYLOAD_LEN];
+    const char *why = NULL;
+    int         rc;
 
     memcpy(frame, payload, PAYLOAD_LEN);
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
     pthread_mutex_unlock(&s->lock);
 
-    if (dw1000_tx_set_default_delay(dw, 0, 0) != 0)
-	return "a default with no lead and no retry was refused";
+    if (dw1000_tx_set_default_delay(dw, 0, 0) != 0) {
+	why = "a default with no lead and no retry was refused";
+	goto out;
+    }
     dw1000_tx_reset_late_counters(dw);
 
     /* The caller's own lead, no retry of its own: the disabled default
      * retry stands. */
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
 				 short_lead);
-    if (rc != DW1000_TX_ERR_TOO_LATE)
-	return REASON("a late first attempt with the retry disabled"
-		      " answered %d, not DW1000_TX_ERR_TOO_LATE", rc);
+    if (rc != DW1000_TX_ERR_TOO_LATE) {
+	why = REASON("a late first attempt with the retry disabled"
+		     " answered %d, not DW1000_TX_ERR_TOO_LATE", rc);
+	goto out;
+    }
 #if DW1000_WITH_PROFILING
     /* Its one sample ends at the read made right after the TRXOFF that
      * cancels it: not after the TX clock release, nor at a read of the
@@ -3945,35 +4170,51 @@ step_tx_late_no_retry(dw1000_t *dw, struct stub *s)
 
 	dw1000_tx_get_latency(dw, &l);
 	if ((l.samples != 1) || (l.min != l.max) ||
-	    (l.min < low) || (l.min > low + 511))
-	    return REASON("a refused attempt sampled n %" PRIu32 " min %"
-			  PRIu32 " max %" PRIu32 ", want 1 sample of %"
-			  PRIu64 " to %" PRIu64 " ticks, ending after the"
-			  " TRXOFF", l.samples, l.min, l.max, low, low + 511);
+	    (l.min < low) || (l.min > low + 511)) {
+	    why = REASON("a refused attempt sampled n %" PRIu32 " min %"
+			 PRIu32 " max %" PRIu32 ", want 1 sample of %"
+			 PRIu64 " to %" PRIu64 " ticks, ending after the"
+			 " TRXOFF", l.samples, l.min, l.max, low, low + 511);
+	    goto out;
+	}
     }
 #endif
+    if ((why = late_counts_are(dw, "a late send, the default's retry off",
+			       1, 1, 0)) != NULL)
+	goto out;
 
-    /* The same with the retry disabled by the caller, explicitly. */
+    /* The same with the retry disabled by the caller, explicitly, over a
+     * default that has one. */
+    if (dw1000_tx_set_default_delay(dw, lead_5ms,
+				    dw1000_tx_retry_lead(lead_5ms)) != 0) {
+	why = "a default of 5 ms and its retry was refused";
+	goto out;
+    }
+    evt_reset();
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN,
 				 mode | DW1000_TX_DELAYED_RETRY_DELAY,
 				 (size_t)4, short_lead, (uint32_t)0);
-    if (rc != DW1000_TX_ERR_TOO_LATE)
-	return REASON("a late first attempt with a retry delay of 0"
-		      " answered %d, not DW1000_TX_ERR_TOO_LATE", rc);
+    if (rc == 0) {
+	wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
+	why = "a late first attempt with a retry delay of 0 went out: it"
+	      " was retried";
+	goto out;
+    }
+    if (rc != DW1000_TX_ERR_TOO_LATE) {
+	why = REASON("a late first attempt with a retry delay of 0"
+		     " answered %d, not DW1000_TX_ERR_TOO_LATE", rc);
+	goto out;
+    }
+    if ((why = late_counts_are(dw, "a late send, the caller's retry off",
+			       2, 2, 0)) != NULL)
+	goto out;
 
-    dw1000_tx_get_late_counters(dw, &c);
-    if ((c.sends != 2) || (c.late_first != 2) || (c.late_retry != 0))
-	return REASON("counted sends %" PRIu32 " late first %" PRIu32
-		      " late retry %" PRIu32 ", want 2 2 0",
-		      c.sends, c.late_first, c.late_retry);
-#if DW1000_WITH_PROFILING
-    const char *why = latency_agrees(dw);
-    if (why != NULL)
-	return why;
-#endif
     dw1000_tx_reset_late_counters(dw);
 
-    return NULL;
+out:
+    dw->tx_delay       = delay;
+    dw->tx_retry_delay = retry;
+    return why;
 }
 
 #if DW1000_WITH_PROFILING
@@ -4047,7 +4288,7 @@ step_tx_latency_saturates(dw1000_t *dw, struct stub *s)
 static const char *
 step_rx_frame_wait_timeout(dw1000_t *dw, struct stub *s)
 {
-    uint64_t started;
+    uint64_t started, rose;
     int64_t  elapsed;
 
     pthread_mutex_lock(&s->lock);
@@ -4062,22 +4303,20 @@ step_rx_frame_wait_timeout(dw1000_t *dw, struct stub *s)
      * inside two seconds would pass a model that raised the timeout the
      * instant the receiver was enabled, which is the failure most worth
      * catching here: the arithmetic of the period is the thing being
-     * tested, and 19500 units of 65536 ticks is 20 ms.
+     * tested, and 19500 units of 65536 ticks is 20 ms. Timed to the edge
+     * the model raised, on its own clock, and not to when this thread
+     * woke: a late wake must not stand in for a timeout raised early.
      */
     started = dw1000_get_system_time(dw);
 
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
 
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!wait_line(IRQ_TIMEOUT_MS))
 	return "no interrupt for the frame wait timeout";
+    line_state(&rose);
+    dw1000_process_events(dw);
 
-    elapsed = delta(started, dw1000_get_system_time(dw));
-    if (elapsed < (int64_t)MSEC(18))
-	return REASON("RXRFTO came after %" PRId64 " ticks, the line rising"
-		      " after %" PRId64 ", and 19500 units of 65536 ticks"
-		      " is %" PRIu64, elapsed, delta(started, evt.irq_at),
-		      (uint64_t)19500 * 65536);
     if (!evt.rx_timeout)
 	return "the rx_timeout callback was not called";
     if (!(evt.rx_timeout_status & DW1000_FLG_SYS_STATUS_RXRFTO))
@@ -4085,6 +4324,11 @@ step_rx_frame_wait_timeout(dw1000_t *dw, struct stub *s)
 		      evt.rx_timeout_status);
     if (evt.rx_ok || evt.rx_error)
 	return "a frame was reported as well as the timeout";
+    elapsed = delta(started, rose);
+    if (elapsed < (int64_t)MSEC(18))
+	return REASON("RXRFTO raised the line after %" PRId64 " ticks, and"
+		      " 19500 units of 65536 ticks is %" PRIu64, elapsed,
+		      (uint64_t)19500 * 65536);
 
     dw1000_rx_set_timeout(dw, 0);
     return NULL;
@@ -4097,7 +4341,7 @@ step_rx_frame_wait_timeout(dw1000_t *dw, struct stub *s)
 static const char *
 step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
 {
-    uint64_t started;
+    uint64_t started, rose;
     int64_t  elapsed;
 
     pthread_mutex_lock(&s->lock);
@@ -4118,32 +4362,38 @@ step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
 
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!wait_line(IRQ_TIMEOUT_MS))
 	return "no interrupt for the preamble detection timeout";
+    line_state(&rose);
+    dw1000_process_events(dw);
 
-    elapsed = delta(started, dw1000_get_system_time(dw));
-    /* Timed to when the step sees it, so a late wake of this thread
-     * counts as well; the failure says when the line rose too, which
-     * tells the model's lateness from this thread's. */
-    if (elapsed < (int64_t)MSEC(18) || elapsed > (int64_t)MSEC(30))
-	return REASON("RXPTO came after %" PRId64 " ticks, the line rising"
-		      " after %" PRId64 "; (2456+1) PACs of 8 symbols is %"
-		      PRIu64, elapsed, delta(started, evt.irq_at),
-		      (uint64_t)2457 * 8 * 508 * 128);
     if (!evt.rx_timeout)
 	return "the rx_timeout callback was not called";
     if (!(evt.rx_timeout_status & DW1000_FLG_SYS_STATUS_RXPTO))
 	return REASON("RXPTO not in the status (0x%08" PRIx32 ")",
 		      evt.rx_timeout_status);
+    /* Timed to the edge the model raised, on its own clock: how late this
+     * thread then woke is the host's, not the model's. */
+    elapsed = delta(started, rose);
+    if (elapsed < (int64_t)MSEC(18) || elapsed > (int64_t)MSEC(30))
+	return REASON("RXPTO raised the line after %" PRId64 " ticks;"
+		      " (2456+1) PACs of 8 symbols is %" PRIu64, elapsed,
+		      (uint64_t)2457 * 8 * 508 * 128);
 
     dw1000_rx_set_timeout_preamble(dw, 0);
     return NULL;
 }
 
-/* UM 7.2.14(b): a frame arriving stops the counter, so no RXRFTO. */
+/* UM 7.2.14(b): a frame arriving stops the counter, so no RXRFTO. The
+ * frame is waited for until it is reported, whatever else raises the
+ * line first, and the window after it is watched whole for a timeout,
+ * the frames of a receiver the good-frame branch re-enabled processed
+ * as they come. */
 static const char *
 step_rx_frame_beats_timeout(dw1000_t *dw, struct stub *s)
 {
+    const char *why = NULL;
+
     pthread_mutex_lock(&s->lock);
     s->deliver = true;                  /* the frame held from step_tx */
     pthread_mutex_unlock(&s->lock);
@@ -4152,21 +4402,26 @@ step_rx_frame_beats_timeout(dw1000_t *dw, struct stub *s)
     dw1000_rx_set_timeout_preamble(dw, 0);
     dw1000_rx_set_timeout(dw, 19500);           /* ~20 ms */
 
-    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
-	return "dw1000_rx_start did not start the reception";
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
 
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
-	return "no interrupt for the received frame";
-    if (!evt.rx_ok)
-	return "the rx_ok callback was not called";
-    if (evt.rx_timeout)
-	return "the timeout fired even though a frame arrived";
+    if (!wait_for(dw, &evt.rx_ok, IRQ_TIMEOUT_MS)) {
+	why = evt.rx_timeout ? "the timeout fired, and no frame was reported"
+			     : "the rx_ok callback was not called";
+	goto done;
+    }
+    if (evt.rx_timeout) {
+	why = "the timeout fired even though a frame arrived";
+	goto done;
+    }
 
     /* And it must not fire late either, after the frame was taken. */
-    evt_reset();
-    if (wait_irq(dw, 60) && evt.rx_timeout)
-	return "the timeout fired after the frame had been received";
+    if (wait_for(dw, &evt.rx_timeout, 60))
+	why = "the timeout fired after the frame had been received";
 
+done:
     dw1000_rx_set_timeout(dw, 0);
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
@@ -4179,9 +4434,10 @@ step_rx_frame_beats_timeout(dw1000_t *dw, struct stub *s)
      * medium's datagrams are handled in order, so once it returns the
      * frame has landed, and the TRXOFF drops it. Without the round trip a
      * late one lands in the next step's receiver. */
-    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    if ((dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) && (why == NULL))
+	why = "the round trip's dw1000_rx_start was refused";
     dw1000_txrx_off(dw);
-    return NULL;
+    return why;
 }
 
 /* How long the stub holds back the frame of step_late_frame_round_trip:
@@ -4192,11 +4448,17 @@ step_rx_frame_beats_timeout(dw1000_t *dw, struct stub *s)
 /* One pass of step_late_frame_round_trip: a reception whose frame comes
  * only after the start's reply, then the receiver turned off, with or
  * without the round trip first, then the next reception as the next
- * step would start it. *heard says whether that one was handed a frame.
+ * step would start it. *heard says whether that one was handed a frame,
+ * waited for until it is reported or the wait is over, whatever else
+ * raises the line meanwhile. The stub's knobs are put back on every
+ * way out.
  */
 static const char *
 late_frame_pass(dw1000_t *dw, struct stub *s, bool round_trip, bool *heard)
 {
+    const char *why = NULL;
+
+    *heard = false;
     pthread_mutex_lock(&s->lock);
     if (!s->have_frame) {
 	pthread_mutex_unlock(&s->lock);
@@ -4209,24 +4471,36 @@ late_frame_pass(dw1000_t *dw, struct stub *s, bool round_trip, bool *heard)
     evt_reset();
     dw1000_rx_set_timeout(dw, 0);
     dw1000_rx_set_timeout_preamble(dw, 0);
-    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
-	return "dw1000_rx_start did not start the reception";
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
 
     /* The start has its reply and the frame is still in the medium. */
     pthread_mutex_lock(&s->lock);
     s->deliver           = false;
     s->rx_frame_delay_ms = 0;
     pthread_mutex_unlock(&s->lock);
-    if (round_trip)
-	dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    if (round_trip && (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)) {
+	why = "the round trip's dw1000_rx_start was refused";
+	goto done;
+    }
     dw1000_txrx_off(dw);
 
     evt_reset();
-    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
-	return "dw1000_rx_start did not start the next reception";
-    *heard = wait_irq(dw, 3 * LATE_FRAME_MS) && evt.rx_ok;
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the next reception";
+	goto done;
+    }
+    *heard = wait_for(dw, &evt.rx_ok, 3 * LATE_FRAME_MS);
+
+done:
+    pthread_mutex_lock(&s->lock);
+    s->deliver           = false;
+    s->rx_frame_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
     dw1000_txrx_off(dw);
-    return NULL;
+    return why;
 }
 
 /* The round trip step_rx_frame_beats_timeout makes before its TRXOFF.
