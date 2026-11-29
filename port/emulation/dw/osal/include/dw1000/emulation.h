@@ -168,6 +168,44 @@ void dw1000_emulation_carrier_integrator(struct dw1000_emulation *e,
  */
 void dw1000_emulation_lde_delay(struct dw1000_emulation *e, uint32_t ticks);
 
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/**
+ * Hold the model's thread in the gap between taking a due deadline off
+ * its slot and running its action.
+ *
+ * The thread runs every action with the mutex dropped, so a host can
+ * cancel an operation whose action is already on its way, and the
+ * action has to find out for itself that it no longer applies. That gap
+ * is a few instructions wide and no test could otherwise land a TRXOFF
+ * in it. With @p hold set, the next deadline that comes due is taken
+ * and then waits, with the mutex released, until the hold is cleared;
+ * the host can do anything meanwhile. Clearing the hold lets the action
+ * run, and dw1000_emulation_stop() lets it go as well.
+ *
+ * Compiled only when DW1000_EMULATION_TEST_HOOKS is defined, which the
+ * suite does and no consumer should; off until set, and not touched by
+ * a reset.
+ *
+ * @param e		the emulation
+ * @param hold		true to hold the next due deadline, false to
+ *			release it
+ */
+void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold);
+
+/**
+ * Wait for the model's thread to be holding a deadline it has taken
+ * (dw1000_emulation_timer_hold()).
+ *
+ * @param e		the emulation
+ * @param timeout_ms	how long to wait at most
+ *
+ * @return true once a deadline is held, false if none was within
+ *         @p timeout_ms
+ */
+bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
+				      uint32_t timeout_ms);
+#endif
+
 /**
  * Stop the model's own thread.
  *

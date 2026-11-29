@@ -15,7 +15,8 @@
 #   dblbuff the double receive buffer: the swinging set, HRBPT, overrun,
 #           the chip's own flags when the two pointers are aligned, and
 #           the frame whose LDE run a TRXOFF cut, reported through
-#           rx_error with no payload and no toggle
+#           rx_error with no payload and no toggle, and the cut that
+#           falls after the model's thread has taken the run
 #
 # dblbuff is built twice. Errata 1.4 RX-1 needs a TX write past index 127,
 # which the 127 byte standard frame cannot reach, so the second build
@@ -87,6 +88,10 @@ for t in $tests; do
     # calls __real_dw1000_now(), which only this flag resolves
     case $file in
     timing) extra="$extra -Wl,--wrap=dw1000_now" ;;
+    # dblbuff.c holds the model's thread between taking a deadline and
+    # running it (dw1000_emulation_timer_hold()), which only this flag
+    # compiles in
+    dblbuff) extra="$extra -DDW1000_EMULATION_TEST_HOOKS=1" ;;
     esac
 
     if ! $cc $cflags $extra $inc -DDW1000_VERSION_GIT="\"$gitver\"" \

@@ -2002,6 +2002,86 @@ step_lde_cut_frame_is_an_error(dw1000_t *dw, struct stub *s)
     return why;
 }
 
+/* A TRXOFF that lands after the model's thread has taken the LDE run
+ * off its slot and before the run's action has the mutex.
+ *
+ * The thread runs every action with the mutex dropped, so the cut of
+ * the step above has two places to fall: before the run comes due,
+ * where disarming the slot is enough, and in that gap, where the slot
+ * is already empty and only the stamp the action carries can say the
+ * run was cancelled. dw1000_emulation_timer_hold() keeps the gap open
+ * so the TRXOFF lands in it every time. A run that completes anyway
+ * writes LDEDONE, the frame's RX_TIME and moves ICRBP after the cut,
+ * and a host is then shown a timestamp for a frame the chip dropped.
+ */
+#define LDE_RUN_SHORT_US        1000
+#define HOLD_WAIT_MS            2000
+#define ACTION_RUN_US           50000
+
+static const char *
+step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct stub *s)
+{
+    int         host, ic, host_before, ic_before;
+    uint32_t    st_frame, st_after;
+    const char *why;
+
+    if ((why = restart(dw)) != NULL)
+	return why;
+
+    dw1000_emulation_lde_delay(g_emulation,
+			       DW1000_TX_DELAYED_US(LDE_RUN_SHORT_US));
+    dw1000_emulation_timer_hold(g_emulation, true);
+
+    if (! deliver_and_catch(dw, s, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
+	return REASON("no RXFCG for the frame within the poll"
+		      " (status 0x%08" PRIx32 ")", st_frame);
+    if (! dw1000_emulation_timer_wait_held(g_emulation, HOLD_WAIT_MS))
+	return REASON("the model's thread took no deadline within %d ms"
+		      " of RXFCG: the LDE run never came due", HOLD_WAIT_MS);
+
+    /* The run is taken and waiting: nothing of it is written yet. */
+    st_frame = sys_status(dw);
+    buffer_pointers(dw, &host_before, &ic_before);
+    printf("    status, run held           : 0x%08" PRIx32
+	   " (HSRBP %d, ICRBP %d)\n", st_frame, host_before, ic_before);
+    if (st_frame & DW1000_FLG_SYS_STATUS_LDEDONE)
+	return REASON("LDEDONE is set while the run is held (0x%08" PRIx32
+		      "): the hold is not in the gap", st_frame);
+
+    /* The cut, as in the step above, then the run let go. */
+    dw1000_txrx_idle(dw);
+    dw1000_emulation_timer_hold(g_emulation, false);
+    usleep(ACTION_RUN_US);
+
+    st_after = sys_status(dw);
+    buffer_pointers(dw, &host, &ic);
+    printf("    status, run let go         : 0x%08" PRIx32
+	   " (HSRBP %d, ICRBP %d)\n", st_after, host, ic);
+    if (st_after & DW1000_FLG_SYS_STATUS_LDEDONE)
+	return REASON("LDEDONE came up after the TRXOFF (0x%08" PRIx32 "):"
+		      " a run already on its way was not cancelled",
+		      st_after);
+    if ((host != host_before) || (ic != ic_before))
+	return REASON("HSRBP %d and ICRBP %d after the run was let go, and"
+		      " they were %d and %d before the TRXOFF: the cut run"
+		      " moved the IC pointer", host, ic, host_before,
+		      ic_before);
+    return NULL;
+}
+
+static const char *
+step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct stub *s)
+{
+    g_config->rxauto = 0;
+    const char *why = step_trxoff_cancels_lde_on_its_way_body(dw, s);
+    g_config->rxauto = 1;
+
+    dw1000_emulation_timer_hold(g_emulation, false);
+    dw1000_emulation_lde_delay(g_emulation, 0);
+
+    return why;
+}
+
 
 #if DW1000_WITH_PROPRIETARY_LONG_FRAME
 /* Errata 1.4 3.2 (RX-1): a long transmit while a frame is held.
@@ -2326,6 +2406,8 @@ main(void)
                                     step_stale_frame_told_apart(&dw, &stub));
     step("a cut LDE run is an error",
                                     step_lde_cut_frame_is_an_error(&dw, &stub));
+    step("a TRXOFF cancels an LDE run already on its way",
+                                    step_trxoff_cancels_lde_on_its_way(&dw, &stub));
     step("the carrier integrator is the frame's",
                                     step_carrier_integrator_is_the_frames(&dw, &stub));
 

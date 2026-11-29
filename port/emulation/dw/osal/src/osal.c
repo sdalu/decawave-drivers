@@ -40,6 +40,7 @@
 
 
 #include <assert.h>
+#include <errno.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -222,6 +223,15 @@ struct dw1000_emulation {
     bool		timer_stop;
     struct e_deadline	deadline[E_DEADLINE_COUNT];
     uint64_t		deadline_seq;
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    /* dw1000_emulation_timer_hold(), guarded by the mutex. The thread
+     * waits on timer_cond while it holds; timer_held_cond is the
+     * test's, to learn that a deadline is held.
+     */
+    bool		timer_hold;
+    bool		timer_held;
+    pthread_cond_t	timer_held_cond;
+#endif
 
     /* A delayed send, held between the TXDLYS command and the moment it
      * goes out. The frame is taken from TX_BUFFER when the command is
@@ -876,9 +886,9 @@ static void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
 				 uint64_t flag);
 
 /* Is the deadline this action was dequeued from still the one that is
- * current? False if the slot has been re-armed since, which means the
- * host cancelled and started again while the action was on its way. The
- * mutex must be held.
+ * current? False if the slot has been cancelled or re-armed since,
+ * which means the host cancelled the operation (and perhaps started
+ * another) while the action was on its way. The mutex must be held.
  */
 static bool e_deadline_current(struct dw1000_emulation *e, int which,
 			       uint64_t seq) {
@@ -899,25 +909,32 @@ static void e_deadline_arm(struct dw1000_emulation *e, int which,
     pthread_cond_signal(&e->timer_cond);
 }
 
+/* Cancel a deadline. The mutex must be held.
+ *
+ * The stamp is bumped as well as the flag cleared: the timer thread
+ * takes a due deadline out of its slot and runs the action with the
+ * mutex dropped, so a slot can be cancelled while its action is on its
+ * way, and only the stamp can say so. An LDE run is exactly that case
+ * (the TRXOFF that cuts it is what the driver issues before its own
+ * send), and a cut that let the run finish anyway would not be a cut;
+ * a receive timeout taken just as a frame stops it, or as TRXOFF ends
+ * the session, would otherwise fire into the next one. The timer
+ * thread's own take clears the flag alone, since its action carries
+ * the stamp it took.
+ */
 static void e_deadline_disarm(struct dw1000_emulation *e, int which) {
     DW1000_ASSERT(which >= 0 && which < E_DEADLINE_COUNT,
 		  "deadline index in range");
     e->deadline[which].armed = false;
+    e->deadline[which].seq   = ++e->deadline_seq;
 }
 
-/* Everything programmed is off the books: what TRXOFF and the reset do.
- *
- * The stamp is bumped as well as the flag cleared, and that is the
- * difference with e_deadline_disarm() above: the timer thread takes a
- * due deadline out of its slot and runs the action with the mutex
- * dropped, so a slot can be disarmed while its action is on its way,
- * and only the stamp can say so. An LDE run is exactly that case (the
- * TRXOFF that cuts it is what the driver issues before its own send),
- * and a cut that let the run finish anyway would not be a cut.
+/* Everything programmed is off the books: what TRXOFF and the reset do,
+ * each slot cancelled as e_deadline_disarm() does it.
  */
 static void e_deadline_disarm_all(struct dw1000_emulation *e) {
     for (int i = 0 ; i < E_DEADLINE_COUNT ; i++) {
-	e->deadline[i].armed = false;
+	e_deadline_disarm(e, i);
     }
 }
 
@@ -981,6 +998,24 @@ static int e_deadline_next(struct dw1000_emulation *e, uint64_t now_full) {
     return best;
 }
 
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/* The gap between taking a due deadline and running its action, kept
+ * open for as long as dw1000_emulation_timer_hold() asks. The mutex
+ * must be held; the wait releases it, as the action does, so the host
+ * may cancel the operation in the gap.
+ */
+static void e_timer_hold_gap(struct dw1000_emulation *e) {
+    if (!e->timer_hold)
+	return;
+
+    e->timer_held = true;
+    pthread_cond_broadcast(&e->timer_held_cond);
+    while (e->timer_hold && !e->timer_stop)
+	pthread_cond_wait(&e->timer_cond, &e->mutex);
+    e->timer_held = false;
+}
+#endif
+
 /* The thread. It owns nothing: it waits for the earliest armed deadline,
  * disarms it, and runs its action with the mutex dropped.
  */
@@ -1031,7 +1066,12 @@ static void *e_timer_thread(void *args) {
 	 */
 	uint64_t arg = e->deadline[next].arg;
 	uint64_t seq = e->deadline[next].seq;
-	e_deadline_disarm(e, next);
+	/* Taken, not cancelled: the flag alone, so the stamp carried to
+	 * the action stays current until something cancels the slot. */
+	e->deadline[next].armed = false;
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+	e_timer_hold_gap(e);
+#endif
 
 	pthread_mutex_unlock(&e->mutex);
 	switch (next) {
@@ -1224,6 +1264,9 @@ dw1000_emulation_create(rsvc_t *rsvc,
 
     pthread_mutex_init(&e->mutex, NULL);
     pthread_cond_init(&e->timer_cond, NULL);
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    pthread_cond_init(&e->timer_held_cond, NULL);
+#endif
 
     e->rsvc      = rsvc;
     e->line_cb   = line_cb;
@@ -1324,6 +1367,9 @@ void dw1000_emulation_destroy(struct dw1000_emulation *e) {
     dw1000_emulation_stop(e);
 
     pthread_cond_destroy(&e->timer_cond);
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    pthread_cond_destroy(&e->timer_held_cond);
+#endif
     pthread_mutex_destroy(&e->mutex);
     free(e);
 }
@@ -1359,6 +1405,40 @@ void dw1000_emulation_lde_delay(struct dw1000_emulation *e, uint32_t ticks) {
     e->lde_delay = ticks;
     pthread_mutex_unlock(&e->mutex);
 }
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold) {
+    pthread_mutex_lock(&e->mutex);
+    e->timer_hold = hold;
+    pthread_cond_signal(&e->timer_cond);
+    pthread_mutex_unlock(&e->mutex);
+}
+
+bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
+				      uint32_t timeout_ms) {
+    struct timespec until;
+    bool            held;
+
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec  += (time_t)(timeout_ms / 1000u);
+    until.tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) {
+	until.tv_nsec -= 1000000000L;
+	until.tv_sec  += 1;
+    }
+
+    pthread_mutex_lock(&e->mutex);
+    while (!e->timer_held) {
+	if (pthread_cond_timedwait(&e->timer_held_cond, &e->mutex,
+				   &until) == ETIMEDOUT)
+	    break;
+    }
+    held = e->timer_held;
+    pthread_mutex_unlock(&e->mutex);
+
+    return held;
+}
+#endif
 
 void dw1000_emulation_reset(struct dw1000_emulation *e) {
     /* Under the mutex, like every other writer of this state. A host can
