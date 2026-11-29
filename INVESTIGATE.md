@@ -298,6 +298,33 @@ forms, to see whether the time goes on the wire or between the end of
 the clock and the driver's return. If it is off the wire, read
 `spi_nrfx_spim.c` for what waits. Cost: an hour with one board.
 
+## 9. The instant a delayed send clears the transmit flags
+
+**Seen.** A delayed send armed over a standing `TXFRS` keeps it, and
+`TXFRB`, through the wait and has them set again once the frame is
+out (`DW1000.md`, "The transmit event flags clear at the next
+transmitter enable, which for a delayed send is the programmed
+instant"). The readings were at 2 and 4.5 ms into a 5 ms wait and
+at 9 ms, so they place the clear somewhere in the last half
+millisecond of the wait or after it, nothing finer.
+
+**Why it matters.** The transmitter starts one preamble and SFD before
+the `DX_TIME` instant, which stamps the RMARKER. If the clear is at
+that start, a status word read in the last preamble airtime of the
+wait shows no transmit flag at all until `TXFRB`, and only what `_dw1000_tx_dropped()` reads after the
+flags, `SYS_STATE` (TX, or the undocumented TX_WAIT) and the deadline
+the arming recorded, tells that send from a dropped one. If the clear is at the RMARKER, the previous
+send's flags stand through that window instead. The check is written
+for both; which one the chip does is not measured, and the window is
+long only at long preambles (about 4 ms at 4096 symbols).
+
+**Next.** At a 4096-symbol preamble, arm a delayed send over a
+standing `TXFRS` and read `SYS_STATUS` and `SYS_STATE` at fixed
+offsets swept across the last preamble airtime before `DX_TIME`, a
+few tens of microseconds apart, and record the first offset at which
+`TXFRS` reads clear and the state reads TX. Cost: an hour on two
+nodes, one to send and one to confirm the frame.
+
 ## Housekeeping, not investigation
 
 - The shelf in `docs/` is behind Qorvo's current revisions for seven
