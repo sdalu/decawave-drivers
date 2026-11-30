@@ -59,6 +59,11 @@
  *  dissector must not read them. Mirrors capture.h's CAPTURE_F_METADATA. */
 #define DISSECT_F_METADATA	(1u << 1)
 #define DISSECT_F_RANGING	(1u << 2)
+/** The frame failed its CRC: the bytes are as the chip kept them, FCS
+ *  included, and none of them can be trusted. Mirrors capture.h's
+ *  CAPTURE_F_BAD_FCS. A flag bit in an existing field, so DISSECT_ABI
+ *  stays; a dissector that ignores it takes a bad frame for a good one. */
+#define DISSECT_F_BAD_FCS	(1u << 3)
 /** @} */
 
 /**

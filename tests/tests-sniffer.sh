@@ -8,7 +8,7 @@
 # wants libpopt: a sniffer is a Linux program for a Pi, and this script
 # is run wherever the tree is. So six of its nine translation units
 # are built here (capture.c, wire.c, pcapng.c, dissect.c and forward.c need
-# none of that; cmdline.c needs only libpopt), by seven tests:
+# none of that; cmdline.c needs only libpopt), by eight tests:
 #
 #   capture   the frame ring on one thread: the read-out seam,
 #             oldest-first delivery, the overrun accounting, truncation,
@@ -45,6 +45,13 @@
 #             leaving the defaults in force, and that --dissect-filter
 #             takes exactly one non-empty name. Not run, and said so, where
 #             libpopt is not installed
+#
+#   badcrc    the ring against the emulated chip: the driver, port/emulation
+#             and a medium thread that delivers a good frame and one whose
+#             FCS is damaged; that the driver's rx_ok and rx_bad_frame
+#             callbacks put both into the ring in order, the bad one
+#             flagged with its bytes as sent, and that the two are counted
+#             apart. Built like the emulation tests, from the manifest
 #
 # and then two checks on sniffer/wireshark/uwbs.lua, which is not C and
 # not compiled: tests/check-wireshark.sh compares its offsets against
@@ -86,6 +93,16 @@ m="sh $top/scripts/manifest.sh"
 inc="-I$top/`$m incdir` -I$top/`$m inc emulation` -I$top/sniffer/app/unix"
 
 app="$top/sniffer/app/unix"
+
+# The driver and the emulation model, for the badcrc test alone, listed as
+# tests-emulation.sh lists them.
+sfdopt=-DDW1000_WITH_PROPRIETARY_SFD=1
+drv=
+for f in `$m sources` `$m lead` `$m src emulation`; do
+    drv="$drv $top/$f"
+done
+drvlibs=`$m libs`
+gitver=`sh "$top/scripts/gitversion.sh"`
 
 tmp=`mktemp -d`
 trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -150,7 +167,7 @@ elif $cc -I/usr/local/include -o "$tmp/popt" "$tmp/popt.c" \
 fi
 
 status=0
-for t in capture ring pcapng dissect forward drain cmdline; do
+for t in capture ring pcapng dissect forward drain badcrc cmdline; do
     args=
     xcflags=
     xlibs=
@@ -164,6 +181,9 @@ for t in capture ring pcapng dissect forward drain cmdline; do
     forward) src="$app/forward.c $app/capture.c $app/dissect.c"
 	     xlibs=-pthread ;;
     drain)   src=                             ;;
+    badcrc)  src="$app/capture.c $drv"
+	     xcflags="$sfdopt"
+	     xlibs="-pthread $drvlibs" ;;
     cmdline)
 	# cmdline.c includes config.h, which includes bitters/rpi.h for
 	# macros only uwb_dw1000.c expands, so an empty one stands in.
@@ -187,6 +207,7 @@ for t in capture ring pcapng dissect forward drain cmdline; do
     # says so rather than failing to compile.
     # shellcheck disable=SC2086
     if ! $cc $cflags $inc $xcflags -DVERSION='"uwb-sniffer (test build)"' \
+	    -DDW1000_VERSION_GIT="\"$gitver\"" \
 	    -o "$tmp/$t" \
 	    "$top/tests/sniffer/$t.c" $src $xlibs \
 	    > "$tmp/build.log" 2>&1; then

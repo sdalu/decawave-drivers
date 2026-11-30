@@ -23,6 +23,15 @@ struct uwb_config {
     void (*frame_delivery)(uint32_t status, size_t length, bool ranging);
 
     /**
+     * A frame that failed its CRC, from the driver's rx_bad_frame
+     * callback: @p length is the chip's RXFLEN with the FCS counted, as
+     * for frame_delivery, and the read-out has to happen inside the call
+     * for the same reason. There is no ranging bit with it. rx_error
+     * follows, as for any receive error, and counts the failure.
+     */
+    void (*bad_frame_delivery)(uint32_t status, size_t length);
+
+    /**
      * Double buffered receive (UM §4.3.3), on unless told otherwise.
      *
      * Turning it off is what `--no-dblbuff` is for, and it is a fallback

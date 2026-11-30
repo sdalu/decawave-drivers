@@ -83,6 +83,18 @@ _rx_ok(uint32_t status, size_t length, bool ranging) {
 }
 
 
+/* The same, for a frame that failed its CRC: taken off the chip here and
+ * flagged, and not counted with the good ones. Always registered: there
+ * is no option to leave bad frames out, because what the sniffer cannot
+ * verify is still what was on the air. */
+static void
+_rx_bad_frame(uint32_t status, size_t length) {
+    (void)status;
+
+    capture_put_bad(length);
+}
+
+
 /* The one stop flag, set by SIGINT and SIGTERM and by the forwarder
  * (--count reached, no output left), read by the reader's loop().
  *
@@ -193,6 +205,7 @@ static struct dw1000_radio dw1000_radio = {
 static struct uwb_config uwb_config = {
     .antenna        = { .tx_delay = -1, .rx_delay = -1 },
     .frame_delivery = _rx_ok,
+    .bad_frame_delivery = _rx_bad_frame,
     .dblbuff        = true,
     .rxauto         = true,
 };
@@ -229,8 +242,9 @@ _report_frame(const struct capture_frame *frame, const char *note)
 	}
     }
 
-    INFO("rx seq=%" PRIu32 " len=%zu/%zu%s%s%s%s%s",
+    INFO("rx seq=%" PRIu32 " len=%zu/%zu%s%s%s%s%s%s",
 	 frame->seq, frame->length, frame->reported,
+	 (frame->flags & CAPTURE_F_BAD_FCS)   ? " BAD-FCS"   : "",
 	 (frame->flags & CAPTURE_F_TRUNCATED) ? " TRUNCATED" : "",
 	 (frame->flags & CAPTURE_F_RANGING)   ? " ranging"   : "",
 	 meta,
@@ -303,8 +317,9 @@ _report_stats(const char *what)
     const struct capture_forwarded *fw = &cs.fwd;
     const struct uwb_rx_errors     *re = uwb_rx_errors();
 
-    WARN("%s: captured %lu, forwarded %lu, ring high-water %lu/%u",
-	 what, cs.captured, cs.consumed, cs.high_water,
+    WARN("%s: captured %lu good and %lu bad (FCS failed), forwarded %lu,"
+	 " ring high-water %lu/%u",
+	 what, cs.captured, cs.captured_bad, cs.consumed, cs.high_water,
 	 CAPTURE_RING_DEPTH);
 
     WARN("%s: delivered %lu", what, fw->delivered);

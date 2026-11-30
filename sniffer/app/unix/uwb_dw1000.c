@@ -28,6 +28,7 @@
 /*======================================================================*/
 
 static void _rx_ok(dw1000_t *drv, uint32_t status, size_t length, bool ranging);
+static void _rx_bad_frame(dw1000_t *drv, uint32_t status, size_t length);
 static void _rx_error(dw1000_t *drv, uint32_t status);
 static void _read_frame_data(uint8_t *data, size_t length, size_t offset);
 static void _read_meta(struct capture_meta *meta);
@@ -43,6 +44,8 @@ static void _read_meta(struct capture_meta *meta);
  */
 static void (*uwb_cb_rx_ok)(
 	    uint32_t status, size_t length, bool ranging) = NULL;
+static void (*uwb_cb_rx_bad_frame)(
+	    uint32_t status, size_t length) = NULL;
 
 /* The receive error account, kept here because this is where the status
  * word arrives and nowhere else sees it.
@@ -153,6 +156,28 @@ _rx_ok(dw1000_t *drv, uint32_t status, size_t length, bool ranging)
 	return;
 
     uwb_cb_rx_ok(status, length, ranging);
+}
+
+
+/* A frame that failed its CRC, handed over by the driver before the error
+ * path of that pass resets the receiver: the chip still holds it as it
+ * received it, so the read-out happens here, inside the callback, exactly
+ * as for a good frame (the buffers swing the same way). Registered
+ * whenever the caller supplies a delivery, and the sniffer always does: a
+ * sniffer that drops the frames it could not verify cannot say what was
+ * on the air. The status
+ * word carries no ranging bit, so the frame has none. rx_error runs
+ * after this and counts the failure under fcs, as before.
+ */
+static void
+_rx_bad_frame(dw1000_t *drv, uint32_t status, size_t length)
+{
+    (void)drv;
+
+    if (uwb_cb_rx_bad_frame == NULL)
+	return;
+
+    uwb_cb_rx_bad_frame(status, length);
 }
 
 
@@ -352,6 +377,10 @@ uwb_init(struct uwb_config *uwb_cfg)
 	if (uwb_cfg->frame_delivery) {
 	    uwb_cb_rx_ok  = uwb_cfg->frame_delivery;
 	    cfg->cb.rx_ok = _rx_ok;
+	}
+	if (uwb_cfg->bad_frame_delivery) {
+	    uwb_cb_rx_bad_frame  = uwb_cfg->bad_frame_delivery;
+	    cfg->cb.rx_bad_frame = _rx_bad_frame;
 	}
 
 	if (uwb_cfg->antenna.tx_delay >= 0)

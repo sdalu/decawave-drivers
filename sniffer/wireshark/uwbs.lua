@@ -51,7 +51,7 @@
 --
 
 local WIRE_MAGIC        = "UWBS"
-local WIRE_VERSION      = 2
+local WIRE_VERSION      = 3
 local WIRE_HDR_SIZE     = 32
 local WIRE_META_SIZE    = 40
 local WIRE_POWER_NONE   = -2147483648   -- INT32_MIN
@@ -74,6 +74,8 @@ local f = {
                                    16, nil, 0x0002),
     ranging    = ProtoField.bool  ("uwbs.ranging",    "Ranging",
                                    16, nil, 0x0004),
+    bad_fcs    = ProtoField.bool  ("uwbs.bad_fcs",    "FCS failed",
+                                   16, nil, 0x0008),
     seq        = ProtoField.uint32("uwbs.seq",      "Sequence", base.DEC),
     reported   = ProtoField.uint16("uwbs.reported_len",
                                    "Reported length", base.DEC),
@@ -123,7 +125,7 @@ local f = {
 
 p_uwbs.fields = {
     f.magic, f.version, f.hdr_len, f.flags, f.truncated, f.metadata,
-    f.ranging, f.seq, f.reported, f.captured, f.lost_ring, f.lost_chip,
+    f.ranging, f.bad_fcs, f.seq, f.reported, f.captured, f.lost_ring, f.lost_chip,
     f.wall, f.wall_ns,
     f.rx_time, f.ck_offset, f.ck_interval, f.drift, f.p_signal, f.p_first,
     f.first_path, f.std_noise, f.max_noise, f.car_int, f.car_drift,
@@ -140,7 +142,11 @@ local e_version = ProtoExpert.new("uwbs.expert.version",
     "Header version this dissector was not written for",
     expert.group.PROTOCOL, expert.severity.WARN)
 
-p_uwbs.experts = { e_truncated, e_version }
+local e_bad_fcs = ProtoExpert.new("uwbs.expert.bad_fcs",
+    "FCS failed at the sniffer",
+    expert.group.CHECKSUM, expert.severity.WARN)
+
+p_uwbs.experts = { e_truncated, e_version, e_bad_fcs }
 
 p_uwbs.prefs.ethertype = Pref.uint("Ethertype", DEFAULT_ETHERTYPE,
     "The sniffer's --prototype value for this capture (default 9999)")
@@ -209,6 +215,7 @@ function p_uwbs.dissector(tvb, pinfo, tree)
     ft:add_le(f.truncated, tvb(6, 2))
     ft:add_le(f.metadata,  tvb(6, 2))
     ft:add_le(f.ranging,   tvb(6, 2))
+    ft:add_le(f.bad_fcs,   tvb(6, 2))
 
     t:add_le(f.seq,       tvb(8, 4))
     t:add_le(f.reported,  tvb(12, 2))
@@ -229,6 +236,10 @@ function p_uwbs.dissector(tvb, pinfo, tree)
         t:add_proto_expert_info(e_truncated,
             string.format("%d bytes captured of %d received",
                           captured, reported))
+    end
+
+    if (flags & 0x0008) ~= 0 then
+        t:add_proto_expert_info(e_bad_fcs)
     end
 
     if has_meta and hdr_len >= (WIRE_HDR_SIZE + WIRE_META_SIZE) then
@@ -272,9 +283,11 @@ function p_uwbs.dissector(tvb, pinfo, tree)
     end
 
     pinfo.cols.protocol = "UWBS"
-    pinfo.cols.info = string.format("seq %d, %d bytes%s", seq, captured,
+    pinfo.cols.info = string.format("seq %d, %d bytes%s%s", seq, captured,
                                     ((flags & 0x0001) ~= 0)
-                                        and " (truncated)" or "")
+                                        and " (truncated)" or "",
+                                    ((flags & 0x0008) ~= 0)
+                                        and " (FCS failed)" or "")
 
     -- The captured frame itself. captured_len and not the rest of the
     -- ethernet payload: a frame shorter than 46 bytes was padded to

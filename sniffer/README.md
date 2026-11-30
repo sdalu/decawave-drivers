@@ -100,6 +100,19 @@ a whole one), and the two loss counts below. A receiver checks the
 magic and the version byte, and refuses a version it does not read.
 `wire.h` is the header's byte-for-byte layout.
 
+Frames that failed their CRC are captured too, always: there is no option
+to leave them out. Such a frame is flagged, not dropped: its bytes are as
+the chip kept them, FCS included, and none of them can be trusted. The
+header's flags carry a bad-FCS bit (bit 3); in Wireshark `uwbs.bad_fcs`
+shows it (filter on `uwbs.bad_fcs`), the frame raises the expert warning
+"FCS failed at the sniffer", and the Info column says `(FCS failed)`. In
+a pcapng file the packet's first comment begins `fcs=bad`, and the packet
+carries the `epb_flags` option with bit 24 set (link-layer-dependent
+error, CRC error). That bit assignment is recalled from the pcapng draft,
+not checked against its current text, and how a reader displays it has
+not been checked either.
+A bad frame has no ranging bit. With `-v` the line says `BAD-FCS`.
+
 `-w FILE` (or `-w -` for stdout) writes the same captured frames as a
 pcapng file instead of, or as well as, sending them over ethernet:
 wireshark or `tcpdump -r` read it with no dissector needed, unlike the
@@ -169,7 +182,8 @@ otherwise.
 Ctrl-C (or a `TERM`) stops the reader rather than killing the program
 outright; the forwarder then sends what the ring still holds, and the
 run prints its reception account on the way out:
-how many frames were captured and forwarded, how deep the ring ever
+how many frames were captured (good and bad-FCS counted apart) and
+forwarded, how deep the ring ever
 got, how many were lost to the ring falling behind or to the chip
 overrunning, and how many receive errors the chip reported, broken
 down by cause. Those two loss counts are kept apart because they are
@@ -251,6 +265,11 @@ metadata read-out. Without it they are all 0 and a dissector must not
 read them. `DISSECT_POWER_NONE` and `DISSECT_DRIFT_NONE` remain as values
 inside a reading: no usable power estimate, no clock interval to measure
 a drift over.
+
+A frame that failed its CRC has `DISSECT_F_BAD_FCS`. It reaches the
+dissector filter and `describe()` like any other frame, so a dissector
+that does not look at the flag takes a bad frame for a good one; one that
+parses addresses out of it is reading bytes that cannot be trusted.
 
 `sniffer/dissectors/ieee802154` is a worked example, useful in its own
 right (every frame here is 802.15.4-shaped) and the reference for

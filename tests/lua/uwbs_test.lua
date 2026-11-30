@@ -407,6 +407,53 @@ local function case_truncated()
     return nil
 end
 
+-- A frame that failed its CRC: the flag bit is a field of its own, the
+-- other bits are undisturbed, the expert info says so, and a good frame
+-- (the meta fixture) raises none of it.
+local function case_bad_fcs()
+    local t = emit("badfcs")
+    local tree = run(t)
+
+    if num(t, "bad_fcs") ~= 1 then
+        return "the badfcs fixture is not flagged bad_fcs"
+    end
+
+    local e = want(tree, "uwbs.bad_fcs", true, "badfcs")
+    if e then return e end
+    e = want(tree, "uwbs.metadata", true, "badfcs")
+    if e then return e end
+    e = want(tree, "uwbs.ranging", false, "badfcs")
+    if e then return e end
+    e = want(tree, "uwbs.truncated", false, "badfcs")
+    if e then return e end
+
+    local found = nil
+    for _, x in ipairs(tree.experts) do
+        if x.expert.abbr == "uwbs.expert.bad_fcs" then
+            found = x.expert
+        end
+    end
+    if found == nil then
+        return "a bad-FCS frame raised no expert info"
+    end
+    if found.text ~= "FCS failed at the sniffer" then
+        return "the bad-FCS expert text is '" .. found.text .. "'"
+    end
+
+    -- A good frame: the bit is shown clear and no expert info appears.
+    local good = emit("meta")
+    local gtree = run(good)
+    e = want(gtree, "uwbs.bad_fcs", false, "meta")
+    if e then return e end
+    for _, x in ipairs(gtree.experts) do
+        if x.expert.abbr == "uwbs.expert.bad_fcs" then
+            return "a good frame raised the bad-FCS expert info"
+        end
+    end
+
+    return nil
+end
+
 local function case_payload()
     local t = emit("meta")
     local tree = run(t)
@@ -562,6 +609,10 @@ local function case_version_one()
     return refused(1)
 end
 
+local function case_version_two()
+    return refused(2)
+end
+
 --=======================================================================
 
 step("registers on ethertype 9999",            case_registration())
@@ -571,10 +622,12 @@ step("metadata set, ranging clear: the bits apart",
 					     case_metadata_without_ranging())
 step("a header with no metadata block",        case_no_metadata())
 step("a truncated frame, flag and expert",     case_truncated())
+step("a bad-FCS frame, flag and expert",       case_bad_fcs())
 step("the frame reaches the 802.15.4 dissector", case_payload())
 step("ethernet padding is not handed on",      case_padding())
 step("declines what is not its own",           case_declines())
 step("a future header version is refused",     case_version())
 step("header version 1 is refused",            case_version_one())
+step("header version 2 is refused",            case_version_two())
 
 os.exit(failures == 0 and 0 or 1)

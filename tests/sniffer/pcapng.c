@@ -28,6 +28,10 @@
  *    first; every frame, with or without the flag, ends its comments
  *    with PCAPNG_UWBS_PREFIX and the hex of what wire_encode() writes
  *    for the same frame, compared byte for byte;
+ *  - a frame with CAPTURE_F_BAD_FCS carries one epb_flags option (code
+ *    2, length 4, no padding) holding 0x01000000, a readable comment
+ *    that begins "fcs=bad" (the metadata line follows it when there is
+ *    one) and the UWBS comment last; a good frame has none of them;
  *  - the two comment sentinels: a power of CAPTURE_POWER_NONE prints
  *    "n/a" in place of a number (signal and firstpath alike), and a
  *    clock_interval of 0 prints "drift_ppm=n/a" rather than dividing by
@@ -50,6 +54,7 @@
  */
 
 #include <errno.h>
+#include <stdbool.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdint.h>
@@ -266,6 +271,8 @@ open_past_headers(const char *path, FILE **fp, struct block *b)
 #define OPTS_MAX 4
 
 struct opts {
+    bool           has_flags;	/* an epb_flags option (code 2) was seen */
+    uint32_t       flags;
     size_t         n;
     const uint8_t *txt[OPTS_MAX];
     size_t         len[OPTS_MAX];
@@ -277,6 +284,7 @@ walk_options(const struct block *b, size_t length, struct opts *o)
     size_t off = 20 + ((length + 3u) & ~(size_t)3u);
 
     o->n = 0;
+    o->has_flags = false;
     for (;;) {
 	uint16_t code, len;
 
@@ -290,8 +298,23 @@ walk_options(const struct block *b, size_t length, struct opts *o)
 		return "opt_endofopt has a length";
 	    break;
 	}
+	if (code == 2) {
+	    /* epb_flags: one 32-bit word, so no padding, in host byte order
+	     * like the rest of the file. At most one. */
+	    if (len != 4)
+		return REASON("epb_flags length %u, want 4", len);
+	    if (o->has_flags)
+		return "EPB carries two epb_flags options";
+	    if (off + 4 > b->body_len)
+		return "EPB option runs past the block";
+	    o->has_flags = true;
+	    o->flags     = get_u32(&b->body[off]);
+	    off += 4;
+	    continue;
+	}
 	if (code != 1)
-	    return REASON("EPB option code %u, want 1 (opt_comment)", code);
+	    return REASON("EPB option code %u, want 1 (opt_comment) or 2"
+			  " (epb_flags)", code);
 	if (o->n == OPTS_MAX)
 	    return "EPB carries too many options";
 	if (off + ((len + 3u) & ~3u) > b->body_len)
@@ -696,6 +719,113 @@ case_epb_without_metadata(void)
 	return why;
 
     return check_metadata_file(path, &fr, 0);
+}
+
+
+/*----------------------------------------------------------------------*/
+/* 4b. A frame that failed its CRC					 */
+/*----------------------------------------------------------------------*/
+
+/* Written alone, read back: epb_flags present exactly once with bit 24
+ * (and nothing else) set, the readable comment starting "fcs=bad", the
+ * UWBS comment last with the flag in its header, and the option walk
+ * landing on opt_endofopt at the end of the body (which proves the
+ * option's padding and the block's total length). With metadata the
+ * readable comment is "fcs=bad " and then the metadata line.
+ */
+static const char *
+bad_fcs_one(int with_meta)
+{
+    char                 path[256];
+    struct capture_frame fr;
+    FILE                *f;
+    struct block         b;
+    struct opts          o;
+    const char          *why;
+    int                  rc;
+    char                 expected[224];
+    size_t               elen;
+
+    test_path(path, sizeof(path), "epb-badfcs.pcapng");
+    frame_init(&fr, 13, 13);	/* not a multiple of 4: padding as well */
+    fr.flags = CAPTURE_F_BAD_FCS;
+    if (with_meta) {
+	fr.flags |= CAPTURE_F_METADATA;
+	fr.meta.rx_time         = 42;
+	fr.meta.power_signal    = -75000;
+	fr.meta.power_firstpath = -77500;
+	fr.meta.clock_offset    = 100;
+	fr.meta.clock_interval  = 1000000;
+    }
+
+    if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
+	return why;
+    if ((why = open_past_headers(path, &f, &b)) != NULL)
+	return why;
+    rc = read_block(f, &b, &why);
+    fclose(f);
+    unlink(path);
+    if (rc != 1)
+	return rc == 0 ? "EPB missing" : REASON("EPB: %s", why);
+    if ((why = walk_options(&b, fr.length, &o)) != NULL)
+	return why;
+
+    if (!o.has_flags)
+	return "a bad-FCS frame carries no epb_flags option";
+    if (o.flags != (UINT32_C(1) << 24))
+	return REASON("epb_flags 0x%08" PRIx32 ", want 0x01000000", o.flags);
+
+    if (o.n != 2)
+	return REASON("EPB carries %zu comments, want 2", o.n);
+    elen = snprintf(expected, sizeof(expected), "fcs=bad");
+    if (with_meta) {
+	expected[elen++] = ' ';
+	elen += expected_comment(expected + elen, sizeof(expected) - elen,
+				 &fr.meta);
+    }
+    if (o.len[0] != elen || memcmp(o.txt[0], expected, elen) != 0)
+	return REASON("EPB comment '%.*s' != '%.*s'", (int)o.len[0],
+		      (const char *)o.txt[0], (int)elen, expected);
+
+    return check_uwbs_comment(&o, &fr);
+}
+
+static const char *
+case_epb_bad_fcs(void)
+{
+    const char          *why;
+    char                 path[256];
+    struct capture_frame fr;
+    FILE                *f;
+    struct block         b;
+    struct opts          o;
+    int                  rc;
+
+    if ((why = bad_fcs_one(0)) != NULL)
+	return REASON("without metadata: %s", why);
+    if ((why = bad_fcs_one(1)) != NULL)
+	return REASON("with metadata: %s", why);
+
+    /* A good frame has neither the option nor the comment. */
+    test_path(path, sizeof(path), "epb-goodfcs.pcapng");
+    frame_init(&fr, 13, 13);
+    if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
+	return why;
+    if ((why = open_past_headers(path, &f, &b)) != NULL)
+	return why;
+    rc = read_block(f, &b, &why);
+    fclose(f);
+    unlink(path);
+    if (rc != 1)
+	return rc == 0 ? "EPB missing" : REASON("EPB: %s", why);
+    if ((why = walk_options(&b, fr.length, &o)) != NULL)
+	return why;
+    if (o.has_flags)
+	return "a good frame carries an epb_flags option";
+    if (o.n != 1)
+	return REASON("a good frame carries %zu comments, want 1", o.n);
+
+    return NULL;
 }
 
 
@@ -1210,7 +1340,10 @@ case_three_packets(void)
     if (rc != 0)
 	return REASON("pcapng_write #2: %d", rc);
 
+    /* the third is a frame that failed its CRC, so the file tcpdump -r
+     * reads carries an epb_flags option too */
     frame_init(&fr, 127, 127);
+    fr.flags = CAPTURE_F_BAD_FCS;
     rc = pcapng_write(&fr, NULL);
     if (rc != 0)
 	return REASON("pcapng_write #3: %d", rc);
@@ -1358,6 +1491,8 @@ main(void)
 					     case_epb_truncated());
     step("EPB with metadata: one opt_comment",       case_epb_with_metadata());
     step("EPB without metadata: the UWBS comment only",case_epb_without_metadata());
+    step("EPB of a bad-FCS frame: epb_flags bit 24 and fcs=bad",
+					       case_epb_bad_fcs());
     step("comment sentinels: n/a for power and drift",
 					     case_comment_sentinels());
     step("EPB timestamp: one 64-bit ns count, not two 32-bit halves",

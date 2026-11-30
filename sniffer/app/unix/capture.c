@@ -175,8 +175,11 @@ capture_note_chip_loss(void)
     pthread_mutex_unlock(&rx_lock);
 }
 
-void
-capture_put(size_t length, bool ranging)
+/* The one read-out, for the good frame and the bad one alike: the two
+ * callbacks differ in the flags they start from and in the counter they
+ * move, and in nothing the ring or the chip can see. */
+static void
+_put(size_t length, uint32_t flags)
 {
     /* The claim: the slot this frame goes into, and the chip loss count
      * it carries, sampled here so it says what the chip had lost by the
@@ -199,7 +202,7 @@ capture_put(size_t length, bool ranging)
      * capture, comes from read_meta() below. */
     clock_gettime(CLOCK_REALTIME, &slot->wall);
 
-    slot->flags     = ranging ? CAPTURE_F_RANGING : 0;
+    slot->flags     = flags;
     slot->reported  = length;
     slot->seq       = (uint32_t)seq;
     slot->lost_chip = lost_chip;
@@ -237,7 +240,10 @@ capture_put(size_t length, bool ranging)
     pthread_mutex_lock(&rx_lock);
     rx_frame_seq++;
     rx_claimed = false;
-    stats.captured++;
+    if (slot->flags & CAPTURE_F_BAD_FCS)
+	stats.captured_bad++;
+    else
+	stats.captured++;
     if (slot->flags & CAPTURE_F_TRUNCATED)
 	stats.truncated++;
 
@@ -253,6 +259,18 @@ capture_put(size_t length, bool ranging)
 
     pthread_cond_signal(&rx_cond);
     pthread_mutex_unlock(&rx_lock);
+}
+
+void
+capture_put(size_t length, bool ranging)
+{
+    _put(length, ranging ? CAPTURE_F_RANGING : 0);
+}
+
+void
+capture_put_bad(size_t length)
+{
+    _put(length, CAPTURE_F_BAD_FCS);
 }
 
 bool
@@ -378,6 +396,7 @@ capture_to_dissect(struct dissect_frame *out, const struct capture_frame *in)
     if (in->flags & CAPTURE_F_TRUNCATED) out->flags |= DISSECT_F_TRUNCATED;
     if (in->flags & CAPTURE_F_METADATA ) out->flags |= DISSECT_F_METADATA;
     if (in->flags & CAPTURE_F_RANGING  ) out->flags |= DISSECT_F_RANGING;
+    if (in->flags & CAPTURE_F_BAD_FCS  ) out->flags |= DISSECT_F_BAD_FCS;
 
     /* Every radio field is zeroed first, so that a frame without
      * DISSECT_F_METADATA carries zeros and never what the slot held. */

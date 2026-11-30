@@ -149,6 +149,14 @@ wr_endofopt(void)
 #define PCAPNG_OPT_SHB_USERAPPL	4u
 #define PCAPNG_OPT_IF_TSRESOL	9u
 #define PCAPNG_OPT_COMMENT	1u
+#define PCAPNG_OPT_EPB_FLAGS	2u
+
+/* The EPB flags word of a frame that failed its CRC: bit 24, the first
+ * of the link-layer-dependent errors, "CRC error" in the pcapng draft's
+ * table of epb_flags bits. That assignment is recalled from the draft as
+ * quoted on the Wireshark developers list, not checked against the
+ * current draft. */
+#define PCAPNG_EPB_FLAGS_CRC_ERROR	(UINT32_C(1) << 24)
 
 /* LINKTYPE_IEEE802_15_4_WITH_FCS, not the _NOFCS one (230): capture.h's
  * note on the CRC says a captured frame is forwarded whole, CRC
@@ -467,6 +475,7 @@ const struct capture_frame *frame, const char *note)
     size_t   comment_len = 0;
     int      have_comment;
     int      rc;
+    const bool bad_fcs = (frame->flags & CAPTURE_F_BAD_FCS) != 0;
 
     ns = frame_timestamp(frame);
 
@@ -483,8 +492,21 @@ const struct capture_frame *frame, const char *note)
     comment[0]   = '\0';
     have_comment = 0;
 
+    /* A frame that failed its CRC says so first, ahead of everything a
+     * reader would otherwise take as a reading of a good frame. */
+    if (bad_fcs) {
+	comment_len  = (size_t)snprintf(comment, sizeof(comment), "fcs=bad");
+	have_comment = 1;
+    }
+
     if (frame->flags & CAPTURE_F_METADATA) {
-	comment_len  = format_meta_comment(comment, sizeof(comment),
+	size_t room = sizeof(comment) - comment_len;
+
+	if (comment_len > 0) {
+	    comment[comment_len++] = ' ';
+	    room--;
+	}
+	comment_len += format_meta_comment(comment + comment_len, room,
 					   &frame->meta);
 	have_comment = 1;
     }
@@ -512,6 +534,8 @@ const struct capture_frame *frame, const char *note)
 	    + (uint32_t)(4u + round4(uwbs_len)) + 4u;
     if (have_comment)
 	total += (uint32_t)(4u + round4(comment_len));
+    if (bad_fcs)
+	total += 4u + 4u;	/* epb_flags: option header and 32 bits */
 
     rc = wr_u32(PCAPNG_BLOCKTYPE_EPB);
     if (rc < 0)
@@ -542,6 +566,14 @@ const struct capture_frame *frame, const char *note)
     if (rc < 0)
 	return rc;
 
+    if (bad_fcs) {
+	/* Host byte order, like every other word this writer emits. */
+	const uint32_t flagsval = PCAPNG_EPB_FLAGS_CRC_ERROR;
+
+	rc = wr_option(PCAPNG_OPT_EPB_FLAGS, &flagsval, sizeof(flagsval));
+	if (rc < 0)
+	    return rc;
+    }
     if (have_comment) {
 	rc = wr_option(PCAPNG_OPT_COMMENT, comment, comment_len);
 	if (rc < 0)

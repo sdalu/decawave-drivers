@@ -57,7 +57,11 @@
  *  - CAPTURE_POWER_NONE and a negative clock_offset survive the round
  *    trip through their unsigned encoding;
  *  - a truncated frame comes out with reported_len > captured_len in
- *    the header.
+ *    the header;
+ *  - a frame put with capture_put_bad() carries CAPTURE_F_BAD_FCS and no
+ *    ranging bit, moves captured_bad and not captured, keeps its place in
+ *    the order, and sets WIRE_F_BAD_FCS and DISSECT_F_BAD_FCS, which a
+ *    good frame beside it does not.
  *
  * One line per case; a failing case says why on its own line. Run by
  * tests/tests-sniffer.sh.
@@ -950,6 +954,86 @@ case_wait_finish(void)
 }
 
 
+/*----------------------------------------------------------------------*/
+/* A frame that failed its CRC: capture_put_bad()			*/
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_bad_fcs(void)
+{
+    struct capture_frame f;
+    struct capture_stats st;
+    struct dissect_frame d;
+    uint8_t buf[WIRE_MAX_SIZE];
+    size_t  n;
+
+    capture_init(&ops_with_meta);
+
+    /* good, bad, good: order kept, only the middle one flagged */
+    capture_put(20, true);
+    capture_put_bad(24);
+    capture_put(20, false);
+
+    st = capture_stats();
+    if (st.captured != 2)
+	return REASON("captured = %lu, want 2 (good frames only)", st.captured);
+    if (st.captured_bad != 1)
+	return REASON("captured_bad = %lu, want 1", st.captured_bad);
+
+    if (!capture_get(&f) || (f.flags & CAPTURE_F_BAD_FCS))
+	return "the first, good, frame is missing or flagged bad";
+
+    if (!capture_get(&f))
+	return "the bad frame never came out of the ring";
+    if (!(f.flags & CAPTURE_F_BAD_FCS))
+	return "CAPTURE_F_BAD_FCS not set on a bad put";
+    if (f.flags & CAPTURE_F_RANGING)
+	return "a bad frame carries CAPTURE_F_RANGING";
+    if (!(f.flags & CAPTURE_F_METADATA))
+	return "a bad frame was read without its metadata";
+    if (f.length != 24 || f.reported != 24 || f.seq != 1)
+	return REASON("bad frame length=%zu reported=%zu seq=%u",
+		      f.length, f.reported, f.seq);
+    if (!payload_matches(f.data, f.length))
+	return "the bad frame's payload was not read out";
+
+    /* the wire header carries the bit */
+    n = wire_encode(buf, sizeof(buf), &f);
+    if (n == 0)
+	return "wire_encode() refused a bad frame";
+    if (!(rd16(buf + 6) & WIRE_F_BAD_FCS))
+	return "WIRE_F_BAD_FCS not set for a bad frame";
+    if (rd16(buf + 6) != (WIRE_F_BAD_FCS | WIRE_F_METADATA))
+	return REASON("wire flags 0x%x, want bad_fcs|metadata", rd16(buf + 6));
+    if (WIRE_F_BAD_FCS != 8u)
+	return "WIRE_F_BAD_FCS is not bit 3";
+
+    /* and the flat form for a dissector */
+    capture_to_dissect(&d, &f);
+    if (!(d.flags & DISSECT_F_BAD_FCS))
+	return "DISSECT_F_BAD_FCS not set on a bad frame";
+
+    if (!capture_get(&f))
+	return "the last, good, frame is missing";
+    if (f.flags & CAPTURE_F_BAD_FCS)
+	return "a good frame after a bad one is flagged bad";
+    n = wire_encode(buf, sizeof(buf), &f);
+    if (n == 0 || (rd16(buf + 6) & WIRE_F_BAD_FCS))
+	return "WIRE_F_BAD_FCS set for a good frame";
+    capture_to_dissect(&d, &f);
+    if (d.flags & DISSECT_F_BAD_FCS)
+	return "DISSECT_F_BAD_FCS set on a good frame";
+
+    /* capture_init() zeroes the bad count too */
+    capture_init(&ops_no_meta);
+    st = capture_stats();
+    if (st.captured_bad != 0)
+	return "capture_init() did not zero captured_bad";
+
+    return NULL;
+}
+
+
 int
 main(void)
 {
@@ -970,6 +1054,8 @@ main(void)
     step("wire: header and metadata block",	   case_wire_header_metadata());
     step("wire: bufsz too small writes nothing",   case_wire_bufsz_too_small());
     step("wire: truncated reported_len/captured_len", case_wire_truncated());
+    step("a frame that failed its CRC: flag, count, wire, dissect",
+					     case_bad_fcs());
     step("capture_to_dissect: the flat form for a dissector",
 					     case_to_dissect());
 

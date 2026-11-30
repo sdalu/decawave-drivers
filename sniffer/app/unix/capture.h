@@ -23,12 +23,16 @@
  * holds, so @p length is short of @p reported; @p CAPTURE_F_METADATA
  * says @p meta was filled in (it is not when the metadata read-out is
  * turned off); @p CAPTURE_F_RANGING is the chip's ranging bit for the
- * frame.
+ * frame; @p CAPTURE_F_BAD_FCS says the frame failed its CRC: the bytes
+ * are as the chip kept them, FCS included, and none of them can be
+ * trusted. A bad frame never carries @p CAPTURE_F_RANGING: the ranging
+ * bit comes with the good-frame report and a bad one has none.
  * @{
  */
 #define CAPTURE_F_TRUNCATED	(1u << 0)
 #define CAPTURE_F_METADATA	(1u << 1)
 #define CAPTURE_F_RANGING	(1u << 2)
+#define CAPTURE_F_BAD_FCS	(1u << 3)
 /** @} */
 
 /**
@@ -167,7 +171,10 @@ struct capture_forwarded {
  * the traffic, which @p overrun then confirms.
  */
 struct capture_stats {
-    unsigned long captured;	/**< frames read off the chip           */
+    unsigned long captured;	/**< good frames read off the chip      */
+    unsigned long captured_bad;	/**< frames read off the chip that failed
+				     their CRC, counted apart: not in
+				     @p captured                          */
     unsigned long consumed;	/**< frames handed to the consumer      */
     unsigned long overrun;	/**< frames overwritten before that     */
     unsigned long truncated;	/**< frames longer than a slot          */
@@ -235,6 +242,20 @@ int capture_init(const struct capture_ops *ops);
  * @param[in] ranging	the frame's ranging bit
  */
 void capture_put(size_t length, bool ranging);
+
+/**
+ * Take a frame that failed its CRC off the chip and into the ring.
+ *
+ * The sibling of capture_put() for the driver's rx_bad_frame callback,
+ * with the same contract: MUST be called from inside that callback, reads
+ * the payload and the metadata there and nowhere else, never fails and
+ * never waits. The frame carries @p CAPTURE_F_BAD_FCS, is counted in
+ * @p capture_stats::captured_bad and not in @p captured, and has no
+ * ranging bit.
+ *
+ * @param[in] length	frame length as the driver reported it, FCS counted
+ */
+void capture_put_bad(size_t length);
 
 /**
  * Record that the chip lost a frame to a receive overrun (RXOVRR).

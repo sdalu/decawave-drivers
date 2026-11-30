@@ -34,7 +34,7 @@ them:
 
 | Thread | Priority | Runs | Touches |
 | --- | --- | --- | --- |
-| reader (the main thread) | `SCHED_FIFO`, from `bitters_reduced_latency()` | `poll(2)` on the interrupt, `drain_events()`, the `rx_ok` and `rx_error` callbacks, `capture_put()` | the chip, bitters, the ring's producer half |
+| reader (the main thread) | `SCHED_FIFO`, from `bitters_reduced_latency()` | `poll(2)` on the interrupt, `drain_events()`, the `rx_ok`, `rx_bad_frame` and `rx_error` callbacks, `capture_put()`, `capture_put_bad()` | the chip, bitters, the ring's producer half |
 | forwarder (`_forwarder()` in `main.c`, around `forward_run()` in `forward.c`) | `SCHED_OTHER`, set by itself at its start | `capture_wait()`, `capture_get()`, `forward_frame()`: the dissectors and the sinks | the ring's consumer half, the dissectors, the outputs; never the driver or bitters |
 
 The forwarder is created after all the setup, with the process already
@@ -167,6 +167,11 @@ float; an integer sentinel (`CAPTURE_POWER_NONE`, distinguishing "no
 usable estimate" from a genuine reading of zero) needs no such
 agreement.
 
+The flags word carries one bit for a frame that failed its CRC. A
+receiver that did not know the bit would take such a frame for a good
+one, which is why adding it moved the version byte: the reader refuses
+the versions that lack it rather than showing a bad frame as good.
+
 Nothing about this format is a one-way door. The magic is what lets a
 receiver tell this stream from other traffic, and the version byte is
 what lets a field be added later without the magic having to change. A
@@ -226,7 +231,7 @@ Linux: none of the five calls into the driver, into bitters, or onto an
 `AF_PACKET` socket. They do reach `<dw1000/dw1000.h>`, by way of
 `capture.h`, for `DW1000_FRAME_MAXSIZE` and nothing else, which is why
 `tests/tests-sniffer.sh` passes the driver's include directory and the
-emulation port's while linking not one driver source file. `drain.h`,
+emulation port's while linking no driver source file into the tests of those five. `drain.h`,
 the receive loop's bounded drain, is a header and is portable for the
 same reason. `cmdline.c` is the sixth: it needs only `libpopt`, so
 `tests/tests-sniffer.sh` builds it where that is installed and says so
@@ -242,8 +247,9 @@ drives the dissector registry and loads the shared objects it builds for
 the purpose; `tests/sniffer/forward.c` drives the forwarding policy and
 the forwarding thread's loop with fake sinks that record their calls;
 `tests/sniffer/drain.c` drives the bounded drain against stubs for the
-chip; `tests/sniffer/cmdline.c` drives the real option parser. All seven
-are run by `tests/tests-sniffer.sh`, itself run by `make tests`'s
+chip; `tests/sniffer/badcrc.c` links the driver and the emulation port and
+runs the ring against the emulated chip; `tests/sniffer/cmdline.c`
+drives the real option parser. All eight are run by `tests/tests-sniffer.sh`, itself run by `make tests`'s
 `tests-sniffer` target (the `tests` and `tests-sniffer` rules in the
 `Makefile`). The sniffer's logic (the ring, its overrun accounting, its
 truncation, the wire encoding, the pcapng block layout) is reachable
@@ -300,7 +306,7 @@ fixed by different things.
 | --- | --- | --- |
 | ring overrun | `capture_stats().overrun` | the forwarder (dissectors and outputs) fell behind the radio by more than the ring holds: the ring wrapped over frames not yet taken |
 | chip overrun (`RXOVRR`) | `capture_stats().lost_chip`, and `uwb_rx_errors()->overrun` | the reader fell behind the *chip*: both buffers were still held when a third frame arrived, so the chip dropped it |
-| the rest of the receive errors (`phy`, `fcs`, `sync`, `lde`, `sfd_timeout`, `rejected`) | `uwb_rx_errors()` | a frame never decoded at all; a link problem, not a host-speed one |
+| the rest of the receive errors (`phy`, `fcs`, `sync`, `lde`, `sfd_timeout`, `rejected`) | `uwb_rx_errors()` | a frame never decoded at all; a link problem, not a host-speed one. `fcs` is the exception: that frame was decoded and is in the ring too (below), and `rx_error` counts it as well |
 | `unexplained` | `uwb_rx_errors()->unexplained` | a status word matching none of the bits above; a run where this is not zero is a run to go and look at the driver for |
 
 The two overruns measure two different threads. A
@@ -734,6 +740,53 @@ anywhere, because the harness is Lua rather than a C program linked
 against liblua; writing the stub twice, once against the Lua C API, would
 buy no coverage.
 
+## Frames that failed their CRC
+
+A frame whose data failed its CRC (`RXFCE`) is captured, flagged, and
+counted apart. The driver hands it over through the optional
+`rx_bad_frame` callback, which runs before the error path resets the
+receiver, so the chip still holds the frame as it received it.
+
+Why the read-out is in that callback and not later: it is the same
+reason as for a good frame. The buffer, the stamp and the diagnostics
+swing with the double buffer pointer and the error path resets the
+receiver, so `uwb_dw1000.c`'s `_rx_bad_frame()` calls
+`capture_put_bad()` there, which reads the payload and the metadata
+through the same `capture_ops` as `capture_put()` does and publishes the
+slot the same way. The two producers share one function in `capture.c`;
+they differ in the flag they start from and in the counter they move.
+`rx_error` runs afterwards as for any receive error and still counts the
+failure under `fcs`, so the chip error account is unchanged by this.
+
+Why always on: a sniffer that drops what it could not verify cannot say
+what was on the air, a bad frame is the evidence of a marginal link, and
+a consumer that does not want them filters on the flag (`uwbs.bad_fcs`,
+`DISSECT_F_BAD_FCS`) rather than the capture deciding for it. The cost is
+one `RX_FINFO` read in the driver per failing frame, and the ring's slot
+for it.
+
+What a bad frame is: `CAPTURE_F_BAD_FCS` in the capture, bit 3 of the
+wire flags, `DISSECT_F_BAD_FCS` for dissectors (a flag bit in an existing
+field, so `DISSECT_ABI` does not move), `fcs=bad` first in the pcapng
+packet comment, and the pcapng `epb_flags` option with bit 24 (CRC
+error). It carries no ranging bit, because the status word of a failed
+pass has none. Its length is `RXFLEN` with the FCS counted, as for a good
+frame, and a corrupted frame's length can itself be wrong, so the
+truncation guard applies to it like to any other.
+
+The count is `capture_stats().captured_bad`, kept apart from `captured`
+so that `captured` still means frames that can be believed. Both are
+printed by the reception account. The bad frames are in the ring, so they
+share its overrun accounting and `seq` numbering with the good ones.
+
+How it is tested: `tests/sniffer/badcrc.c` runs the driver on the
+emulated chip with the sniffer's two producers registered as its
+callbacks, delivers a good frame and one whose last FCS byte is
+inverted, and reads both out of the ring. The pcapng, wire and Lua tests
+check the flag in each output. `uwb_dw1000.c` itself needs a Pi and is
+only syntax-checked on a development host; the test uses its own thin
+read-out through the driver for the payload and the arrival stamp.
+
 ## Deliberately out of scope
 
 **This program never transmits.** `build.sh` takes
@@ -749,15 +802,6 @@ bytes as an opaque blob to copy, count and forward. Dissection happens
 only through the interface above, in code that came from somewhere else,
 and the full decode is still the receiving wireshark's job, which is most
 of why the pcapng path exists.
-
-**It does not capture frames that failed their CRC.** The driver's
-`rx_error` callback carries only a status word
-(in `hw/drivers/dw1000/include/dw1000/dw1000.h`,
-`void (*rx_error)(dw1000_t *dw, uint32_t status)`); it
-is never handed the buffer a bad frame arrived in, so there is nothing
-here to forward for one. A count of *how many* such frames arrived is
-available (the loss-account table above); the frames themselves are
-not.
 
 **It is not a ranging instrument.** It carries no exchange protocol, no
 two-way timing, and no distance computation; `probe/` is the instrument

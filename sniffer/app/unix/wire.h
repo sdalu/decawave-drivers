@@ -42,7 +42,9 @@
  *     0     4  magic, "UWBS"
  *     4     1  version, WIRE_VERSION
  *     5     1  hdr_len, 32 or 32+40
- *     6     2  flags, WIRE_F_*
+ *     6     2  flags, WIRE_F_*: bit 0 truncated, bit 1 metadata follows,
+ *                bit 2 ranging, bit 3 the frame failed its CRC (its
+ *                bytes are as the chip kept them and cannot be trusted)
  *     8     4  seq, the capture's own frame number, 0-based
  *    12     2  reported_len, what the driver said the frame was
  *    14     2  captured_len, how many frame bytes follow the header
@@ -86,7 +88,7 @@
 #define WIRE_MAGIC2		'B'
 #define WIRE_MAGIC3		'S'
 
-#define WIRE_VERSION		2
+#define WIRE_VERSION		3
 
 #define WIRE_HDR_SIZE		32u
 #define WIRE_META_SIZE		40u
@@ -96,6 +98,7 @@
 #define WIRE_F_TRUNCATED	(1u << 0)
 #define WIRE_F_METADATA		(1u << 1)
 #define WIRE_F_RANGING		(1u << 2)
+#define WIRE_F_BAD_FCS		(1u << 3)
 /** @} */
 
 /** No usable power estimate; same sentinel capture.h uses. */

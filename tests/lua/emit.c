@@ -78,6 +78,10 @@ main(int argc, char **argv)
     } else if (strcmp(which, "trunc") == 0) {
 	f.flags   |= CAPTURE_F_METADATA | CAPTURE_F_TRUNCATED;
 	f.reported = 300;
+    } else if (strcmp(which, "badfcs") == 0) {
+	/* A frame that failed its CRC: no ranging bit, which a bad frame
+	 * never has, and the bad-FCS bit beside the metadata bit. */
+	f.flags  = CAPTURE_F_METADATA | CAPTURE_F_BAD_FCS;
     } else {
 	f.flags   |= CAPTURE_F_METADATA;
     }
@@ -128,6 +132,7 @@ main(int argc, char **argv)
     printf("truncated=%d\n",     (f.flags & CAPTURE_F_TRUNCATED) ? 1 : 0);
     printf("ranging=%d\n",       (f.flags & CAPTURE_F_RANGING)   ? 1 : 0);
     printf("has_meta=%d\n",      (f.flags & CAPTURE_F_METADATA)  ? 1 : 0);
+    printf("bad_fcs=%d\n",       (f.flags & CAPTURE_F_BAD_FCS)   ? 1 : 0);
 
     if (f.flags & CAPTURE_F_METADATA) {
 	printf("rx_time=%" PRIu64 "\n",  f.meta.rx_time);

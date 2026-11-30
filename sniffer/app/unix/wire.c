@@ -74,6 +74,7 @@ wire_encode(uint8_t *buf, size_t bufsz,
     if (frame->flags & CAPTURE_F_TRUNCATED) flags |= WIRE_F_TRUNCATED;
     if (frame->flags & CAPTURE_F_METADATA ) flags |= WIRE_F_METADATA;
     if (frame->flags & CAPTURE_F_RANGING  ) flags |= WIRE_F_RANGING;
+    if (frame->flags & CAPTURE_F_BAD_FCS  ) flags |= WIRE_F_BAD_FCS;
 
     /* The two lengths are clamped into their 16 bits rather than
      * truncated silently. DW1000_FRAME_MAXSIZE is 1023 at its largest, so
