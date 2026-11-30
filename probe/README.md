@@ -250,6 +250,13 @@ times a send only from its `SYS_TIME` read on. Under `--jitter` the
 next frame may come early in its own slot, so a frame less late than G
 can be caught as well, and K is a lower bound.
 
+On the Pi, the environment variable `PROBE_TXTEST=N` replaces the role
+with the rawest transmit there is: N frames (100 when N is not a
+positive number), each written, started and polled until it is out,
+bypassing the exchange, the receiver and the event pass. A listener
+that hears these and not the exchange points at the exchange; one that
+hears neither points at bring-up.
+
 [bitters]: https://gitlab.inria.fr/dalu/bitters
 
 ## Reading the output
