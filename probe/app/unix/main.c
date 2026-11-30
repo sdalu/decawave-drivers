@@ -968,6 +968,8 @@ main(int argc, char *argv[])
         struct dw1000_probe_twr_init_result result =
             dw1000_probe_twr_init_run(&dw0, count, ss, warmup, own_addr,
                                       peer_addr, node_name, line_buf_append);
+        if (result.failed)
+            DIE("twr_init: the warm-up was refused");
         line_buf_dump();
         INFO("twr_init: %" PRIu32 "/%" PRIu32
              " resolved (warmup=%ld, not counted)",

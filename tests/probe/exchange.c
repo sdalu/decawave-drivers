@@ -73,6 +73,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -1038,6 +1039,29 @@ step_init_account(struct stub *s)
 	return REASON("heard=%ld, the drops %ld and 2 x completed=%ld: %s",
 		      field(lines[1], "heard"), sum,
 		      field(lines[1], "completed"), lines[1]);
+    return NULL;
+}
+
+/* A negative warm-up is refused before anything is sent: the run's total
+ * is warm-up plus count, and a negative warm-up would overflow the
+ * saturation test. */
+static const char *
+step_init_negative_warmup(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+
+    peer_set(s, PEER_OFF, false);
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, 1, false, -1, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+    if (!r.failed || r.attempted != 0 || nlines != 0)
+	return REASON("warmup -1: failed=%d attempted=%u, %u lines",
+		      (int)r.failed, r.attempted, nlines);
+    r = dw1000_probe_twr_init_run(&dw, 1, false, LONG_MIN, OWN_ADDR,
+				  PEER_ADDR, "T1", collect);
+    if (!r.failed || nlines != 0)
+	return REASON("warmup LONG_MIN: failed=%d, %u lines",
+		      (int)r.failed, nlines);
     return NULL;
 }
 
@@ -2436,6 +2460,7 @@ main(void)
     step("initiator: four frames",    step_init_resolves(&stub));
     step("the reception account partitions heard",
 	 step_init_account(&stub));
+    step("initiator: negative warm-up", step_init_negative_warmup(&stub));
     step("initiator: single-sided",   step_init_ss(&stub));
     step("initiator: REPORT lost",    step_init_no_report(&stub));
     step("initiator: nobody answers", step_init_nobody(&stub));

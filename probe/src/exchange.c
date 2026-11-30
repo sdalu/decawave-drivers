@@ -880,13 +880,21 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
         .role = DW1000_PROBE_ROLE_TWR_INIT,
         .run  = NULL,
     };
-    struct dw1000_probe_twr_init_result result = { 0, 0 };
+    struct dw1000_probe_twr_init_result result = { 0, 0, false };
     char    line[DW1000_PROBE_RECORD_MAX];
     uint8_t wire_seq = 0;
+    long    total;
+    long    i;
+
+    /* Refused before the SETUP line: a negative warm-up would overflow
+     * the saturation below and run for ever. */
+    if (warmup < 0) {
+        result.failed = true;
+        return result;
+    }
     /* Saturated: a count near LONG_MAX would overflow the sum and run
      * nothing. */
-    long    total    = count > LONG_MAX - warmup ? LONG_MAX : warmup + count;
-    long    i;
+    total = count > LONG_MAX - warmup ? LONG_MAX : warmup + count;
 
     _dw1000_probe_events_start(dw);
     heard_reset();

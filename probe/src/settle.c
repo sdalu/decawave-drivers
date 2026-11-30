@@ -41,6 +41,9 @@ dw1000_probe_settle_params_valid(const struct dw1000_probe_settle_params *p)
      * samples is exact, or it would close before its seconds are up. */
     if ((uint64_t)p->window_s * 1000u % p->interval_ms != 0)
 	return false;
+    /* A window's length in readings is held in 32 bits. */
+    if ((uint64_t)p->window_s * 1000u / p->interval_ms > UINT32_MAX)
+	return false;
     /* And the give-up leaves room for the windows to be compared. */
     if ((uint64_t)p->window_s * p->windows > p->give_up_s)
 	return false;

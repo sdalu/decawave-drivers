@@ -54,6 +54,8 @@ struct dw1000_probe_twr_init_result {
     uint32_t attempted;     /**< counted exchanges only; warm-up excluded */
     uint32_t resolved;      /**< of @p attempted, how many reached
                                  DW1000_PROBE_STATUS_OK               */
+    bool     failed;        /**< the arguments were refused (a negative
+                                 warm-up): nothing was sent or emitted */
 };
 
 /**
@@ -144,7 +146,9 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
  * run and not recorded.
  *
  * @param warmup     exchanges run first and never counted, to get the
- *                   link (and the chip) into steady state
+ *                   link (and the chip) into steady state; not negative
+ *                   (refused: dw1000_probe_twr_init_result::failed, nothing
+ *                   sent or emitted)
  * @param node_name  the origin `node=` every emitted line carries
  * @param emit_line  called once per finished line (never NULL)
  */

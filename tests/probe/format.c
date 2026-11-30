@@ -916,6 +916,15 @@ case_settle_params(void)
     p = def; p.give_up_s = 120;
     if (!dw1000_probe_settle_params_valid(&p))
 	return "a give-up exactly the windows' length refused";
+
+    /* The window's length in readings is held in 32 bits: the last
+     * window that fits is accepted, the first that does not is refused. */
+    p = def; p.interval_ms = 1; p.window_s = 4294967; p.give_up_s = UINT32_MAX;
+    if (!dw1000_probe_settle_params_valid(&p))
+	return "a window of UINT32_MAX readings or fewer refused";
+    p.window_s = 4294968;
+    if (dw1000_probe_settle_params_valid(&p))
+	return "a window of more than UINT32_MAX readings accepted";
     return NULL;
 }
 
