@@ -31,7 +31,7 @@
  */
 typedef enum {
     DW1000_PROBE_ROLE_TWR_INIT = 0,    /**< initiator of the four-frame exchange  */
-    DW1000_PROBE_ROLE_TWR_RESP,        /**< responder; the end that emits records */
+    DW1000_PROBE_ROLE_TWR_RESP,        /**< responder; answers POLLs, emits TWRR  */
     DW1000_PROBE_ROLE_TX,              /**< transmit only: heats the far end      */
     DW1000_PROBE_ROLE_RX,              /**< receive only: heats this end          */
     DW1000_PROBE_ROLE_TEMPERATURE,     /**< radio stopped, sample the die         */

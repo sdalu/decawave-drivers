@@ -143,8 +143,14 @@
 /* 12-byte header + 16*5 REPORT payload, the widest frame this instrument
  * sends, plus a little slack; the 2-byte CRC the chip appends lands past
  * whatever a parser reads. 94 octets on the air, under the 127 of a
- * standard frame. */
+ * standard frame. Both frame_send()'s copy and a capture slot are this
+ * size, so a REPORT that outgrew it would overflow the one and be cut
+ * short in the other: the build refuses it instead. */
 #define FRAME_MAX 96
+
+_Static_assert(FRAME_HDR_LEN + REPORT_WORDS * FRAME_WORD_LEN
+                   + DW1000_CRC_LENGTH <= FRAME_MAX,
+               "a REPORT and its CRC must fit FRAME_MAX");
 
 /* Wildcard for frame_wait()'s expected_seq: legal only while waiting for
  * a POLL, the first frame of a new exchange, whose seq the responder
@@ -291,7 +297,7 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
  * fixed head start the harness states rather than detects (12 s on this
  * bench). It cannot detect it, because the READY line a poller would
  * look for does not reach the log until the session ends; see
- * dw1000_probe_ready_format() in <dw1000/probe/record.h>. Thirty seconds
+ * dw1000_probe_ready_format() in <dw1000/probe/record.h>. Sixty seconds
  * covers that head start with room to spare, and still ends a run that
  * nobody ever answered. */
 #if !defined(PROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US)

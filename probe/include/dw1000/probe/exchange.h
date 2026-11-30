@@ -173,9 +173,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
  * dw1000_config_t.cb.rx_ok), before the receiver is re-armed, inside
  * dw1000_process_events(), which only the running role calls, on its
  * own thread: the capture needs no lock. Reads the frame data, its
- * RMARKER time and its power estimate off the chip; a restart is free
- * to disturb all three (this driver runs without cfg->dblbuff, so
- * nothing latches them the way double buffered mode would), which is
+ * RMARKER time and its power estimate off the chip. Single buffered
+ * (cfg->dblbuff off), a restart is free to disturb all three, which is
  * why this must run before dw1000_rx_start().
  *
  * The application's callback owns everything else about handling an
