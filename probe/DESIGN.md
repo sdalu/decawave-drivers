@@ -506,6 +506,26 @@ estimate has to correct. They are read inside `rx_ok`, with the frame,
 because double buffered the integrator is the driver's per-frame sample
 only until the callback returns.
 
+Sixteen more follow them, the receive diagnostics, eight per side:
+
+```text
+    resp_rxpacc= resp_rxpacc_nosat= resp_fp_index= resp_fp_ampl1=
+    resp_fp_ampl2= resp_fp_ampl3= resp_std_noise= resp_cir_pwr=
+    init_rxpacc= init_rxpacc_nosat= init_fp_index= init_fp_ampl1=
+    init_fp_ampl2= init_fp_ampl3= init_std_noise= init_cir_pwr=
+```
+
+They are the raw register values `dw1000_rx_get_diagnostics()` reads,
+unscaled, in the User Manual's units: `RXPACC` (UM 7.2.18),
+`DRX_RXPACC_NOSAT`, `FP_INDEX` and `FP_AMPL1` (UM 7.2.23), and
+`FP_AMPL2`, `FP_AMPL3`, `STD_NOISE` and `CIR_PWR` (UM 7.2.20).
+`resp_` is the responder's reception of the POLL, `init_` the
+initiator's of the RESPONSE: the frames `resp_rx`/`resp_fp` and
+`init_rx`/`init_fp` are estimated on, and six of the eight values are
+what those estimates are computed from, so a reader can redo them, or
+compute another. Each has its own presence bit and prints `-` when its
+frame's values never reached the record.
+
 Two deliberate departures from the reference:
 
 - **A `status=` field, and a line for every attempt.** The Ruby roles

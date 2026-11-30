@@ -68,6 +68,12 @@ case_complete_record(void)
 	" resp_rx=8825 resp_fp=9012 init_rx=8790 init_fp=8955"
 	" exchange=ds ss_mm=1032.2"
 	" init_ttck_ppm=-1.234 init_carint_ppm=0.005"
+	" resp_rxpacc=1021 resp_rxpacc_nosat=1022 resp_fp_index=48000"
+	" resp_fp_ampl1=12001 resp_fp_ampl2=12002 resp_fp_ampl3=12003"
+	" resp_std_noise=61 resp_cir_pwr=23001"
+	" init_rxpacc=993 init_rxpacc_nosat=994 init_fp_index=47900"
+	" init_fp_ampl1=11001 init_fp_ampl2=11002 init_fp_ampl3=11003"
+	" init_std_noise=59 init_cir_pwr=22001"
 	" status=ok node=D4 role=twr_resp run=r1";
     struct dw1000_probe_record r = {
 	.seq = 7, .status = DW1000_PROBE_STATUS_OK, .present = DW1000_PROBE_F_ALL,
@@ -80,6 +86,14 @@ case_complete_record(void)
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
 	.init_ttck_ppb = -1234, .init_carint_ppb = 5,
+	.resp_rxpacc = 1021, .resp_rxpacc_nosat = 1022,
+	.resp_fp_index = 48000, .resp_fp_ampl1 = 12001,
+	.resp_fp_ampl2 = 12002, .resp_fp_ampl3 = 12003,
+	.resp_std_noise = 61, .resp_cir_pwr = 23001,
+	.init_rxpacc = 993, .init_rxpacc_nosat = 994,
+	.init_fp_index = 47900, .init_fp_ampl1 = 11001,
+	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
+	.init_std_noise = 59, .init_cir_pwr = 22001,
     };
     struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
@@ -136,6 +150,14 @@ case_cleared_bits(void)
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
 	.init_ttck_ppb = -1234, .init_carint_ppb = 5,
+	.resp_rxpacc = 1021, .resp_rxpacc_nosat = 1022,
+	.resp_fp_index = 48000, .resp_fp_ampl1 = 12001,
+	.resp_fp_ampl2 = 12002, .resp_fp_ampl3 = 12003,
+	.resp_std_noise = 61, .resp_cir_pwr = 23001,
+	.init_rxpacc = 993, .init_rxpacc_nosat = 994,
+	.init_fp_index = 47900, .init_fp_ampl1 = 11001,
+	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
+	.init_std_noise = 59, .init_cir_pwr = 22001,
     };
     struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
@@ -143,7 +165,7 @@ case_cleared_bits(void)
     /* One row per bit of DW1000_PROBE_F_ALL; the names are the field names
      * on the line. A name that ends another ("sym_mm" in "asym_mm") is
      * found by its leading space. */
-    static const struct { uint32_t bit; const char *name; } t[] = {
+    static const struct { uint64_t bit; const char *name; } t[] = {
 	{ DW1000_PROBE_F_T_SP,        "t_sp"            },
 	{ DW1000_PROBE_F_T_RP,        "t_rp"            },
 	{ DW1000_PROBE_F_T_SR,        "t_sr"            },
@@ -163,11 +185,27 @@ case_cleared_bits(void)
 	{ DW1000_PROBE_F_SS,          "ss_mm"           },
 	{ DW1000_PROBE_F_INIT_TTCK,   "init_ttck_ppm"   },
 	{ DW1000_PROBE_F_INIT_CARINT, "init_carint_ppm" },
+	{ DW1000_PROBE_F_RESP_RXPACC,       "resp_rxpacc"       },
+	{ DW1000_PROBE_F_RESP_RXPACC_NOSAT, "resp_rxpacc_nosat" },
+	{ DW1000_PROBE_F_RESP_FP_INDEX,     "resp_fp_index"     },
+	{ DW1000_PROBE_F_RESP_FP_AMPL1,     "resp_fp_ampl1"     },
+	{ DW1000_PROBE_F_RESP_FP_AMPL2,     "resp_fp_ampl2"     },
+	{ DW1000_PROBE_F_RESP_FP_AMPL3,     "resp_fp_ampl3"     },
+	{ DW1000_PROBE_F_RESP_STD_NOISE,    "resp_std_noise"    },
+	{ DW1000_PROBE_F_RESP_CIR_PWR,      "resp_cir_pwr"      },
+	{ DW1000_PROBE_F_INIT_RXPACC,       "init_rxpacc"       },
+	{ DW1000_PROBE_F_INIT_RXPACC_NOSAT, "init_rxpacc_nosat" },
+	{ DW1000_PROBE_F_INIT_FP_INDEX,     "init_fp_index"     },
+	{ DW1000_PROBE_F_INIT_FP_AMPL1,     "init_fp_ampl1"     },
+	{ DW1000_PROBE_F_INIT_FP_AMPL2,     "init_fp_ampl2"     },
+	{ DW1000_PROBE_F_INIT_FP_AMPL3,     "init_fp_ampl3"     },
+	{ DW1000_PROBE_F_INIT_STD_NOISE,    "init_std_noise"    },
+	{ DW1000_PROBE_F_INIT_CIR_PWR,      "init_cir_pwr"      },
     };
     char full[DW1000_PROBE_RECORD_MAX];
     char want[DW1000_PROBE_RECORD_MAX];
     char buf[DW1000_PROBE_RECORD_MAX];
-    uint32_t seen = 0;
+    uint64_t seen = 0;
     size_t i;
 
     dw1000_probe_record_format(full, sizeof(full), &base, &o);
@@ -180,12 +218,12 @@ case_cleared_bits(void)
 	r.present = DW1000_PROBE_F_ALL & ~t[i].bit;
 	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
 	if (strcmp(buf, want) != 0)
-	    return REASON("clearing 0x%x: got '%s', want '%s'",
+	    return REASON("clearing 0x%" PRIx64 ": got '%s', want '%s'",
 			  t[i].bit, buf, want);
     }
     if (seen != DW1000_PROBE_F_ALL)
-	return REASON("table covers 0x%x, DW1000_PROBE_F_ALL is 0x%x",
-		      seen, DW1000_PROBE_F_ALL);
+	return REASON("table covers 0x%" PRIx64 ", DW1000_PROBE_F_ALL is"
+		      " 0x%" PRIx64, seen, (uint64_t)DW1000_PROBE_F_ALL);
     return NULL;
 }
 
@@ -730,9 +768,9 @@ case_distances_too_far(void)
 {
     static const struct {
 	const char *label;
-	uint32_t    present;
+	uint64_t    present;
 	uint64_t    t_sp, t_rp, t_sr, t_rr, t_sf, t_rf;
-	uint32_t    want;
+	uint64_t    want;
     } t[] = {
 	{ "ss, positive", DW1000_PROBE_F_INSTANTS_SS,
 	  0, 0, 0, 100000000, 0, 0, 0 },
@@ -744,7 +782,7 @@ case_distances_too_far(void)
 	  0, 0, 0, 100000000, 100001000, 1000,
 	  DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM },
     };
-    const uint32_t bits =
+    const uint64_t bits =
 	DW1000_PROBE_F_SS | DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM;
     size_t i;
 
@@ -759,8 +797,8 @@ case_distances_too_far(void)
 	    return REASON("too far, %s: dw1000_probe_distances() returned"
 			  " false", t[i].label);
 	if ((r.present & bits) != t[i].want)
-	    return REASON("too far, %s: present 0x%" PRIx32 " of 0x%" PRIx32
-			  ", want 0x%" PRIx32 " (ss_dmm=%" PRId32 ")",
+	    return REASON("too far, %s: present 0x%" PRIx64 " of 0x%" PRIx64
+			  ", want 0x%" PRIx64 " (ss_dmm=%" PRId32 ")",
 			  t[i].label, r.present & bits, bits, t[i].want,
 			  r.ss_dmm);
     }
@@ -795,6 +833,12 @@ case_record_widest(void)
     r.resp_vbat = r.init_vbat = UINT16_MAX;
     r.resp_rx = r.resp_fp = r.init_rx = r.init_fp = UINT16_MAX;
     r.init_ttck_ppb = r.init_carint_ppb = INT32_MIN;
+    r.resp_rxpacc = r.resp_rxpacc_nosat = r.resp_fp_index = UINT16_MAX;
+    r.resp_fp_ampl1 = r.resp_fp_ampl2 = r.resp_fp_ampl3 = UINT16_MAX;
+    r.resp_std_noise = r.resp_cir_pwr = UINT16_MAX;
+    r.init_rxpacc = r.init_rxpacc_nosat = r.init_fp_index = UINT16_MAX;
+    r.init_fp_ampl1 = r.init_fp_ampl2 = r.init_fp_ampl3 = UINT16_MAX;
+    r.init_std_noise = r.init_cir_pwr = UINT16_MAX;
 
     for (role = 0; role < DW1000_PROBE_ROLE__COUNT; role++)
 	for (status = 0; status < DW1000_PROBE_STATUS__COUNT; status++) {

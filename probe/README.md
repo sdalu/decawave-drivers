@@ -260,6 +260,7 @@ to initiator. A `TWR` line per counted exchange, then one `STATS` line:
 TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     sym_mm=927.9 asym_mm=949.1 … exchange=ds ss_mm=1402.3
     init_ttck_ppm=-1.721 init_carint_ppm=-1.684
+    resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
     status=ok node=rpi-c role=twr_init run=-
 STATS role=twr_init … completed=30 of=30 heard=70 drop_unwatched=0 …
 ```
@@ -297,6 +298,26 @@ offset as a ratio: `(round1 - reply1 × (1 - e)) / 2`, where
 exchange `asym_mm` is the reference to judge that against, being
 insensitive to the offset in the first place, and the two come from the
 same instants. The numbers in the example line above are illustrative.
+
+And each side's receive diagnostics, the raw register values the
+driver's `dw1000_rx_get_diagnostics()` reads, eight per side: `resp_`
+for the responder's reception of the POLL, `init_` for the initiator's
+of the RESPONSE. Integers as the chip reported them, unscaled; the
+User Manual section gives each one's units:
+
+| Field (`resp_`, `init_`) | Register             | UM     |
+| :----------------------- | :------------------- | :----- |
+| `rxpacc`                 | `RX_FINFO.RXPACC`    | 7.2.18 |
+| `rxpacc_nosat`           | `DRX_RXPACC_NOSAT`   |        |
+| `fp_index`               | `RX_TIME.FP_INDEX`   | 7.2.23 |
+| `fp_ampl1`               | `RX_TIME.FP_AMPL1`   | 7.2.23 |
+| `fp_ampl2`               | `RX_FQUAL.FP_AMPL2`  | 7.2.20 |
+| `fp_ampl3`               | `RX_FQUAL.FP_AMPL3`  | 7.2.20 |
+| `std_noise`              | `RX_FQUAL.STD_NOISE` | 7.2.20 |
+| `cir_pwr`                | `RX_FQUAL.CIR_PWR`   | 7.2.20 |
+
+`rxpacc` is before the SFD adjustment the power estimate applies, so
+`X_rx` and `X_fp` can be recomputed from the six they rest on.
 Every role's first line is `SETUP`, the radio the run had, read back
 off the chip, so that runs at different settings stay apart in a
 capture:

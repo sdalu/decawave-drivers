@@ -139,36 +139,62 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  * Temperature and voltage have no failure path (the driver's read is a
  * void function), so the initiator's pair, the recording end's, is
  * present in every record.
+ *
+ * The sixteen receive diagnostics have no failure path either (the read
+ * is a void function too), so one is absent only for the first reason:
+ * it never travelled. Each has its own bit all the same, so that a
+ * field is absent in the one way every other field is.
  */
-#define DW1000_PROBE_F_T_SP        (1u <<  0)
-#define DW1000_PROBE_F_T_RP        (1u <<  1)
-#define DW1000_PROBE_F_T_SR        (1u <<  2)
-#define DW1000_PROBE_F_T_RR        (1u <<  3)
-#define DW1000_PROBE_F_T_SF        (1u <<  4)
-#define DW1000_PROBE_F_T_RF        (1u <<  5)
-#define DW1000_PROBE_F_SYM         (1u <<  6)
-#define DW1000_PROBE_F_ASYM        (1u <<  7)
-#define DW1000_PROBE_F_RESP_TEMP   (1u <<  8)
-#define DW1000_PROBE_F_RESP_VBAT   (1u <<  9)
-#define DW1000_PROBE_F_INIT_TEMP   (1u << 10)
-#define DW1000_PROBE_F_INIT_VBAT   (1u << 11)
-#define DW1000_PROBE_F_RESP_RX     (1u << 12)
-#define DW1000_PROBE_F_RESP_FP     (1u << 13)
-#define DW1000_PROBE_F_INIT_RX     (1u << 14)
-#define DW1000_PROBE_F_INIT_FP     (1u << 15)
-#define DW1000_PROBE_F_SS          (1u << 16)
-#define DW1000_PROBE_F_INIT_TTCK   (1u << 17)
-#define DW1000_PROBE_F_INIT_CARINT (1u << 18)
+#define DW1000_PROBE_F_T_SP              (UINT64_C(1) <<  0)
+#define DW1000_PROBE_F_T_RP              (UINT64_C(1) <<  1)
+#define DW1000_PROBE_F_T_SR              (UINT64_C(1) <<  2)
+#define DW1000_PROBE_F_T_RR              (UINT64_C(1) <<  3)
+#define DW1000_PROBE_F_T_SF              (UINT64_C(1) <<  4)
+#define DW1000_PROBE_F_T_RF              (UINT64_C(1) <<  5)
+#define DW1000_PROBE_F_SYM               (UINT64_C(1) <<  6)
+#define DW1000_PROBE_F_ASYM              (UINT64_C(1) <<  7)
+#define DW1000_PROBE_F_RESP_TEMP         (UINT64_C(1) <<  8)
+#define DW1000_PROBE_F_RESP_VBAT         (UINT64_C(1) <<  9)
+#define DW1000_PROBE_F_INIT_TEMP         (UINT64_C(1) << 10)
+#define DW1000_PROBE_F_INIT_VBAT         (UINT64_C(1) << 11)
+#define DW1000_PROBE_F_RESP_RX           (UINT64_C(1) << 12)
+#define DW1000_PROBE_F_RESP_FP           (UINT64_C(1) << 13)
+#define DW1000_PROBE_F_INIT_RX           (UINT64_C(1) << 14)
+#define DW1000_PROBE_F_INIT_FP           (UINT64_C(1) << 15)
+#define DW1000_PROBE_F_SS                (UINT64_C(1) << 16)
+#define DW1000_PROBE_F_INIT_TTCK         (UINT64_C(1) << 17)
+#define DW1000_PROBE_F_INIT_CARINT       (UINT64_C(1) << 18)
+#define DW1000_PROBE_F_RESP_RXPACC       (UINT64_C(1) << 19)
+#define DW1000_PROBE_F_RESP_RXPACC_NOSAT (UINT64_C(1) << 20)
+#define DW1000_PROBE_F_RESP_FP_INDEX     (UINT64_C(1) << 21)
+#define DW1000_PROBE_F_RESP_FP_AMPL1     (UINT64_C(1) << 22)
+#define DW1000_PROBE_F_RESP_FP_AMPL2     (UINT64_C(1) << 23)
+#define DW1000_PROBE_F_RESP_FP_AMPL3     (UINT64_C(1) << 24)
+#define DW1000_PROBE_F_RESP_STD_NOISE    (UINT64_C(1) << 25)
+#define DW1000_PROBE_F_RESP_CIR_PWR      (UINT64_C(1) << 26)
+#define DW1000_PROBE_F_INIT_RXPACC       (UINT64_C(1) << 27)
+#define DW1000_PROBE_F_INIT_RXPACC_NOSAT (UINT64_C(1) << 28)
+#define DW1000_PROBE_F_INIT_FP_INDEX     (UINT64_C(1) << 29)
+#define DW1000_PROBE_F_INIT_FP_AMPL1     (UINT64_C(1) << 30)
+#define DW1000_PROBE_F_INIT_FP_AMPL2     (UINT64_C(1) << 31)
+#define DW1000_PROBE_F_INIT_FP_AMPL3     (UINT64_C(1) << 32)
+#define DW1000_PROBE_F_INIT_STD_NOISE    (UINT64_C(1) << 33)
+#define DW1000_PROBE_F_INIT_CIR_PWR      (UINT64_C(1) << 34)
 
 /** @brief The four instants a single-sided exchange yields: t_sp, t_rp,
  *         t_sr, t_rr. */
-#define DW1000_PROBE_F_INSTANTS_SS 0x000fu
+#define DW1000_PROBE_F_INSTANTS_SS UINT64_C(0x000f)
 /** @brief All six a four-frame exchange yields. */
-#define DW1000_PROBE_F_INSTANTS    0x003fu
+#define DW1000_PROBE_F_INSTANTS    UINT64_C(0x003f)
 /** @brief Every estimate. */
-#define DW1000_PROBE_F_DISTANCES   0x100c0u
+#define DW1000_PROBE_F_DISTANCES   UINT64_C(0x100c0)
+/** @brief The responder's eight receive diagnostics, resp_rxpacc to
+ *         resp_cir_pwr. */
+#define DW1000_PROBE_F_RESP_DIAG   UINT64_C(0x007f80000)
+/** @brief The initiator's eight, init_rxpacc to init_cir_pwr. */
+#define DW1000_PROBE_F_INIT_DIAG   UINT64_C(0x7f8000000)
 /** @brief Everything a complete four-frame exchange yields. */
-#define DW1000_PROBE_F_ALL         0x7ffffu
+#define DW1000_PROBE_F_ALL         UINT64_C(0x7ffffffff)
 
 /*===========================================================================*/
 /* The record                                                                */
@@ -215,6 +241,27 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  * be read (dw1000_rx_get_carrier_drift() is NAN then); otherwise it is
  * present whenever the RESPONSE was.
  *
+ * The sixteen receive diagnostics are raw register values, printed as
+ * the integers the chip reported, in the User Manual's units; the
+ * driver's dw1000_rx_get_diagnostics() reads them and
+ * <dw1000/dw1000.h>'s dw1000_rxdiag_t names each field's register and
+ * section. `resp_` are the responder's, read on the POLL, `init_` the
+ * initiator's, read on the RESPONSE, both in the capture the frame's
+ * timestamp is taken in:
+ *
+ *  - `X_rxpacc`        RX_FINFO.RXPACC (UM 7.2.18), without the SFD
+ *                      adjustment the power estimate applies
+ *  - `X_rxpacc_nosat`  DRX_RXPACC_NOSAT
+ *  - `X_fp_index`      RX_TIME.FP_INDEX (UM 7.2.23)
+ *  - `X_fp_ampl1`      RX_TIME.FP_AMPL1 (UM 7.2.23)
+ *  - `X_fp_ampl2`, `X_fp_ampl3`, `X_std_noise`, `X_cir_pwr`
+ *                      RX_FQUAL (UM 7.2.20)
+ *
+ * They are what `X_rx` and `X_fp` are computed from (all but
+ * `X_fp_index` and `X_std_noise`), kept beside them so that a reader can
+ * redo the estimate, or another one. Neither side's is the reference
+ * instrument's; all sixteen are appended.
+ *
  * Two places where the wire is narrower than the field, both of them the
  * reference instrument's doing and neither worth copying:
  *
@@ -228,7 +275,7 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
 struct dw1000_probe_record {
     uint32_t       seq;         /**< exchange number within the run      */
     dw1000_probe_status_t status;      /**< how it ended                        */
-    uint32_t       present;     /**< DW1000_PROBE_F_* for the fields below      */
+    uint64_t       present;     /**< DW1000_PROBE_F_* for the fields below      */
 
     uint64_t t_sp;              /**< initiator sent POLL       (local)     */
     uint64_t t_rp;              /**< responder received POLL   (in REPORT) */
@@ -254,6 +301,25 @@ struct dw1000_probe_record {
     int32_t  init_ttck_ppb;     /**< responder's clock offset, timing
                                      tracking, parts per billion          */
     int32_t  init_carint_ppb;   /**< ... and carrier integrator, likewise */
+
+    /* The receive diagnostics, raw: the responder's on the POLL, the
+     * initiator's on the RESPONSE. */
+    uint16_t resp_rxpacc;
+    uint16_t resp_rxpacc_nosat;
+    uint16_t resp_fp_index;
+    uint16_t resp_fp_ampl1;
+    uint16_t resp_fp_ampl2;
+    uint16_t resp_fp_ampl3;
+    uint16_t resp_std_noise;
+    uint16_t resp_cir_pwr;
+    uint16_t init_rxpacc;
+    uint16_t init_rxpacc_nosat;
+    uint16_t init_fp_index;
+    uint16_t init_fp_ampl1;
+    uint16_t init_fp_ampl2;
+    uint16_t init_fp_ampl3;
+    uint16_t init_std_noise;
+    uint16_t init_cir_pwr;
 };
 
 /**
@@ -361,13 +427,13 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  *        origin's `node` and `run` are each at most 64 bytes.
  *
  * Every numeric field at its widest plus slack: the widest line is a
- * TWR one, 558 bytes with its NUL left out, under the role and status
+ * TWR one, 882 bytes with its NUL left out, under the role and status
  * names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and
  * truncation is visible in the return value.
  */
-#define DW1000_PROBE_RECORD_MAX 576
+#define DW1000_PROBE_RECORD_MAX 896
 
 /**
  * @brief What a whole run amounted to.
