@@ -21,6 +21,9 @@
  * reaches the sinks can be run on any host.
  */
 struct forward_sink {
+    const char *name;	/**< for the account, e.g. "pcapng"            */
+    bool        output;	/**< false for the -v line, which cannot fail
+			     *   and does not keep a run alive           */
     void *ctx;		/**< opaque, handed back to both functions   */
 
     /**
@@ -32,7 +35,9 @@ struct forward_sink {
      * @param[in] lost_ring	frames the ring overwrote so far
      * @param[in] lost_chip	frames the chip overran so far
      * @return		0, or negative if the frame was not delivered
-     *			(the sink has already said why)
+     *			(the sink has already said why). A failure is
+     *			final: forward_frame() closes the sink and never
+     *			calls it again.
      */
     int (*write)(void *ctx, const struct capture_frame *frame,
 		 const char *note,
@@ -45,6 +50,19 @@ struct forward_sink {
      *			already said why)
      */
     int (*close)(void *ctx);
+
+    /* State kept by forward.c; main.c leaves it zeroed. */
+    bool          failed;	/**< a write failed; the sink is closed      */
+    bool          closed;	/**< close() has run                         */
+    bool          close_failed;	/**< close() returned negative          */
+    unsigned long written;	/**< frames this sink accepted               */
+};
+
+/** What became of one frame. */
+enum forward_result {
+    FORWARD_FILTERED,		/**< the dissect filter dropped it          */
+    FORWARD_DELIVERED,		/**< every open sink accepted it            */
+    FORWARD_NOT_DELIVERED,	/**< at least one sink failed on it         */
 };
 
 /** What forward_frame() needs to know of the command line. */
@@ -54,30 +72,38 @@ struct forward_opts {
 };
 
 /**
- * Run one frame through the dissectors and hand it to every sink.
+ * Run one frame through the dissectors and hand it to every open sink.
  *
  * With dissectors registered and @p opts->filter set, a frame that
- * dissect_accept() refuses reaches no sink. Otherwise every sink is
- * called, in array order, and a failing sink does not stop the ones
- * after it. The dissector's line is looked up only when
- * @p opts->want_line is set and a dissector is registered.
+ * dissect_accept() refuses reaches no sink. Otherwise every sink that
+ * has not failed is called, in array order, and a failing sink does not
+ * stop the ones after it. A sink that fails is marked failed and closed
+ * at once, and is never written again, so a dead output costs one
+ * failure and not one per frame. The dissector's line is looked up only
+ * when @p opts->want_line is set and a dissector is registered.
  *
- * @param[out] passed	whether the frame went past the filter, which is
- *			what --count counts
- * @return		0, or -1 when any sink failed
+ * @return	FORWARD_FILTERED, FORWARD_DELIVERED, or
+ *		FORWARD_NOT_DELIVERED when a sink failed on this frame
  */
-int forward_frame(const struct forward_opts *opts,
-		  const struct forward_sink *sinks, size_t nsinks,
-		  const struct capture_frame *frame,
-		  unsigned long lost_ring, unsigned long lost_chip,
-		  bool *passed);
+enum forward_result
+forward_frame(const struct forward_opts *opts,
+	      struct forward_sink *sinks, size_t nsinks,
+	      const struct capture_frame *frame,
+	      unsigned long lost_ring, unsigned long lost_chip);
 
 /**
- * Close every sink, in array order, whatever one of them returns.
- *
- * @return		0, or -1 when any close failed
+ * How many output sinks (not the -v line) have not failed.
  */
-int forward_close(const struct forward_sink *sinks, size_t nsinks);
+size_t forward_outputs_open(const struct forward_sink *sinks, size_t nsinks);
+
+/**
+ * Close every sink not already closed, in array order, whatever one of
+ * them returns.
+ *
+ * @return		0, or -1 when any close failed, this one's or an
+ *			earlier one made when the sink failed
+ */
+int forward_close(struct forward_sink *sinks, size_t nsinks);
 
 #endif
 

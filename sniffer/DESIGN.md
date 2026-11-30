@@ -233,6 +233,28 @@ sink, not a callback, so that `forward.c` names nothing of `main.c`'s
 reporting. The options it needs (filter on or off, whether a line is
 wanted) arrive in a `struct forward_opts`, never from the global config.
 
+## When an output fails
+
+The reception account is the run's product, so a dead output ends the
+run cleanly instead of killing it. `SIGPIPE` is ignored, which turns a
+closed pipe into `EPIPE` from `write(2)`, reported by the sink. The
+policy lives in `forward.c` so the host tests reach it: each sink is open
+or failed; on a sink's first write failure `forward_frame()` marks it
+failed and closes it, and a failed sink is never written again, so a dead
+output costs one warning and not one per frame. `forward_frame()` returns
+one of three outcomes, `FORWARD_FILTERED`, `FORWARD_DELIVERED` (every
+sink open at the call accepted it) or `FORWARD_NOT_DELIVERED` (a sink
+failed on it), and `--count` counts delivered frames only, so a count
+means frames that reached their outputs. The `-v` line is a sink flagged
+as not an output: it cannot fail and does not keep a run alive.
+`forward_outputs_open()` says how many outputs are left, and `loop()`
+stops, with one warning, when it reaches zero. The ethernet sink
+treats `ENOBUFS`, `EAGAIN` and `EINTR` as a busy link, not a failure: the
+frame is counted as dropped for that sink and the sink stays open.
+After the account is printed, `main()` returns `EXIT_ERROR` when any
+sink failed or `forward_close()` failed, so a script can tell a capture
+that lost an output from a clean one.
+
 ## Two loss accounts, kept separate
 
 A run reports two counts of lost frames, not one, because they are

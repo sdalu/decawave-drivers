@@ -12,14 +12,18 @@
  *
  * Covers:
  *  - with no dissector registered every sink is called, in array order,
- *    with no line, and the frame counts as passed, even with the filter
+ *    with no line, and the frame counts as delivered, even with the filter
  *    on;
- *  - a frame the filter refuses reaches no sink and is not passed, and
+ *  - a frame the filter refuses reaches no sink and is filtered, and
  *    the same frame goes through when the filter is off;
  *  - a dissector's line reaches every sink when a line is wanted, and
  *    not at all when none is (describe() is then not even called);
- *  - a sink that fails makes forward_frame() return -1 while the sinks
- *    after it are still called, and the frame still counts as passed;
+ *  - a sink that fails makes the frame not delivered while the sinks
+ *    after it are still called; the failed sink is closed once and never
+ *    written again, the others go on;
+ *  - forward_outputs_open() counts output sinks that have not failed, and
+ *    reaches 0 when the only output fails while the -v sink remains;
+ *  - a filtered frame is neither delivered nor failed;
  *  - the loss counts reach each sink unchanged;
  *  - forward_close() closes every sink that has a close, returns -1 when
  *    one fails and still closes the rest.
@@ -54,6 +58,9 @@ struct rec {
     int           closed;
     int           close_result;
 };
+
+/* Sinks 0 and 1 are outputs; sink 2 stands for the -v line. */
+static const char *names[NSINKS] = { "a", "b", "v" };
 
 static struct rec recs[NSINKS];
 static int        order;	/* calls made so far, all sinks */
@@ -91,6 +98,9 @@ _reset(void)
     memset(recs, 0, sizeof(recs));
     order = 0;
     for (int i = 0; i < NSINKS; i++) {
+	memset(&sinks[i], 0, sizeof(sinks[i]));
+	sinks[i].name   = names[i];
+	sinks[i].output = (i < 2);
 	sinks[i].ctx   = &recs[i];
 	sinks[i].write = _write;
 	sinks[i].close = _close;
@@ -153,16 +163,13 @@ no_dissectors(void)
 {
     struct forward_opts o = { .filter = true, .want_line = true };
     struct capture_frame f = _frame(9);
-    bool passed = false;
     const char *why;
-    int rc;
+    enum forward_result rc;
 
     _reset();
-    rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0, &passed);
-    if (rc != 0)
-	return REASON("returned %d, wanted 0", rc);
-    if (!passed)
-	return "not passed with no dissector registered";
+    rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    if (rc != FORWARD_DELIVERED)
+	return REASON("returned %d, wanted delivered", rc);
     if ((why = _all_called(1)) != NULL)
 	return why;
     for (int i = 0; i < NSINKS; i++) {
@@ -179,16 +186,15 @@ filter_drops(void)
 {
     struct forward_opts o = { .filter = true, .want_line = true };
     struct capture_frame f = _frame(2);
-    bool passed = true;
-    int rc;
+    enum forward_result rc;
 
     _reset();
     accept_calls = describe_calls = 0;
-    rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0, &passed);
-    if (rc != 0)
-	return REASON("returned %d, wanted 0", rc);
-    if (passed)
-	return "a refused frame is reported as passed";
+    rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    if (rc != FORWARD_FILTERED)
+	return REASON("returned %d, wanted filtered", rc);
+    if (forward_outputs_open(sinks, NSINKS) != 2)
+	return "a refused frame counted as a failure";
     if (_all_called(0) != NULL)
 	return "a sink was called for a refused frame";
     if (accept_calls != 1)
@@ -203,14 +209,12 @@ filter_off_passes(void)
 {
     struct forward_opts o = { .filter = false, .want_line = false };
     struct capture_frame f = _frame(2);
-    bool passed = false;
     const char *why;
 
     _reset();
     accept_calls = describe_calls = 0;
-    forward_frame(&o, sinks, NSINKS, &f, 0, 0, &passed);
-    if (!passed)
-	return "not passed with the filter off";
+    if (forward_frame(&o, sinks, NSINKS, &f, 0, 0) != FORWARD_DELIVERED)
+	return "not delivered with the filter off";
     if ((why = _all_called(1)) != NULL)
 	return why;
     if (accept_calls != 0)
@@ -223,12 +227,10 @@ accepted_frame_passes(void)
 {
     struct forward_opts o = { .filter = true, .want_line = false };
     struct capture_frame f = _frame(1);
-    bool passed = false;
 
     _reset();
-    forward_frame(&o, sinks, NSINKS, &f, 0, 0, &passed);
-    if (!passed)
-	return "an accepted frame is not passed";
+    if (forward_frame(&o, sinks, NSINKS, &f, 0, 0) != FORWARD_DELIVERED)
+	return "an accepted frame is not delivered";
     return _all_called(1);
 }
 
@@ -237,10 +239,9 @@ line_reaches_sinks(void)
 {
     struct forward_opts o = { .filter = false, .want_line = true };
     struct capture_frame f = _frame(1);
-    bool passed = false;
 
     _reset();
-    forward_frame(&o, sinks, NSINKS, &f, 0, 0, &passed);
+    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
     for (int i = 0; i < NSINKS; i++) {
 	if (!recs[i].had_note)
 	    return REASON("sink %d got no line", i);
@@ -255,11 +256,10 @@ no_line_unless_wanted(void)
 {
     struct forward_opts o = { .filter = false, .want_line = false };
     struct capture_frame f = _frame(1);
-    bool passed = false;
 
     _reset();
     describe_calls = 0;
-    forward_frame(&o, sinks, NSINKS, &f, 0, 0, &passed);
+    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
     if (describe_calls != 0)
 	return "describe() ran though no line was wanted";
     for (int i = 0; i < NSINKS; i++)
@@ -273,17 +273,94 @@ failing_sink(void)
 {
     struct forward_opts o = { .filter = false, .want_line = false };
     struct capture_frame f = _frame(1);
-    bool passed = false;
-    int rc;
+    enum forward_result rc;
 
     _reset();
     recs[0].result = -5;
-    rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0, &passed);
-    if (rc != -1)
-	return REASON("returned %d, wanted -1", rc);
-    if (!passed)
-	return "a failing sink made the frame not count as passed";
+    rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    if (rc != FORWARD_NOT_DELIVERED)
+	return REASON("returned %d, wanted not delivered", rc);
+    if (!sinks[0].failed || sinks[1].failed)
+	return "the wrong sinks are marked failed";
     return _all_called(1);
+}
+
+/* A sink failing on frame 2 of 4: closed once, not written for frames 3
+ * and 4, while the others are. */
+static const char *
+fail_midway(void)
+{
+    struct forward_opts o = { .filter = false, .want_line = false };
+    struct capture_frame f = _frame(1);
+    static const enum forward_result want[4] = {
+	FORWARD_DELIVERED, FORWARD_NOT_DELIVERED,
+	FORWARD_DELIVERED, FORWARD_DELIVERED };
+
+    _reset();
+    for (int n = 0; n < 4; n++) {
+	enum forward_result rc;
+
+	recs[0].result = (n == 1) ? -5 : 0;
+	rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+	if (rc != want[n])
+	    return REASON("frame %d: returned %d, wanted %d", n + 1, rc,
+			  want[n]);
+    }
+    if (recs[0].calls != 2)
+	return REASON("the failed sink was called %d times, wanted 2",
+		      recs[0].calls);
+    if (recs[0].closed != 1)
+	return REASON("the failed sink was closed %d times", recs[0].closed);
+    if ((recs[1].calls != 4) || (recs[2].calls != 4))
+	return "a healthy sink missed a frame";
+    if (sinks[0].written != 1)
+	return REASON("written counts %lu, wanted 1", sinks[0].written);
+    if (sinks[1].written != 4)
+	return "a healthy sink's written count is wrong";
+    if (forward_close(sinks, NSINKS) != 0)
+	return "close reported a failure";
+    if (recs[0].closed != 1)
+	return "forward_close() closed a failed sink again";
+    if ((recs[1].closed != 1) || (recs[2].closed != 1))
+	return "forward_close() skipped an open sink";
+    return NULL;
+}
+
+static const char *
+outputs_open(void)
+{
+    struct forward_opts o = { .filter = false, .want_line = false };
+    struct capture_frame f = _frame(1);
+
+    _reset();
+    if (forward_outputs_open(sinks, NSINKS) != 2)
+	return "two outputs are not counted as two";
+    recs[0].result = -5;
+    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    if (forward_outputs_open(sinks, NSINKS) != 1)
+	return "one failed output is not counted out";
+    recs[1].result = -5;
+    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    if (forward_outputs_open(sinks, NSINKS) != 0)
+	return "the -v sink kept the outputs count above 0";
+    if (sinks[2].failed)
+	return "the -v sink failed";
+    return NULL;
+}
+
+static const char *
+close_failure_reported(void)
+{
+    struct forward_opts o = { .filter = false, .want_line = false };
+    struct capture_frame f = _frame(1);
+
+    _reset();
+    recs[0].result = -5;
+    recs[0].close_result = -1;
+    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    if (forward_close(sinks, NSINKS) != -1)
+	return "a close failure made when the sink failed is lost";
+    return NULL;
 }
 
 static const char *
@@ -291,10 +368,9 @@ loss_counts(void)
 {
     struct forward_opts o = { .filter = false, .want_line = false };
     struct capture_frame f = _frame(1);
-    bool passed = false;
 
     _reset();
-    forward_frame(&o, sinks, NSINKS, &f, 7, 11, &passed);
+    forward_frame(&o, sinks, NSINKS, &f, 7, 11);
     for (int i = 0; i < NSINKS; i++)
 	if ((recs[i].ring != 7) || (recs[i].chip != 11))
 	    return REASON("sink %d got ring %lu chip %lu",
@@ -338,12 +414,18 @@ main(void)
 	return 1;
     }
 
-    step("the filter drops a frame: no sink, not passed", filter_drops());
+    step("the filter drops a frame: no sink, filtered", filter_drops());
     step("filter off: the same frame goes through", filter_off_passes());
-    step("filter on, frame accepted: passed", accepted_frame_passes());
+    step("filter on, frame accepted: delivered", accepted_frame_passes());
     step("a dissector line reaches every sink", line_reaches_sinks());
     step("no line is made when none is wanted", no_line_unless_wanted());
-    step("a failing sink: -1, the others still called", failing_sink());
+    step("a failing sink: not delivered, the others still called",
+	 failing_sink());
+    step("a sink failing on frame 2 of 4 is closed once, not written again",
+	 fail_midway());
+    step("output sinks open reaches 0 beside a -v sink", outputs_open());
+    step("a close failure at failure time reaches forward_close()",
+	 close_failure_reported());
     step("the loss counts reach each sink", loss_counts());
     step("forward_close() closes all, reports a failure", close_all());
 

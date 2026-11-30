@@ -137,9 +137,21 @@ driver, once it has taken the frame's readings, so the receiver is
 down for the host's reaction time after every frame instead of not at
 all, and a frame that starts in that window is missed.
 
---count N stops the run after N frames have been forwarded; --stats N
+--count N stops the run after N frames have been delivered (past the
+dissect filter and accepted by every output still open); --stats N
 prints the reception account below every N seconds without stopping.
 Both are unset (no limit, no periodic report) unless given.
+
+When the reader of an output goes away (wireshark closed on the end of
+`-w - | wireshark -k -i -`, the file's disk full), the program does not
+die on `SIGPIPE`: that output is reported once, closed, and not written
+again, and the other outputs go on. When no output is left the run
+ends with a warning saying so, and prints the reception account, which
+lists per output the frames written and whether it failed. A busy
+ethernet link (a full queue or an interrupted send) is not a failure:
+those frames are dropped and counted in the account. The exit status is
+2 when any output failed during the run or closing one failed, and 0
+otherwise.
 
 Ctrl-C (or a `TERM`) stops the loop rather than killing the program
 outright, and the run prints its reception account on the way out:

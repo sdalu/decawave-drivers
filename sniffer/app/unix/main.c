@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
@@ -224,6 +225,37 @@ _report_frame(const struct capture_frame *frame, const char *note)
 }
 
 
+/*======================================================================*/
+/* The loop                                                             */
+/*======================================================================*/
+
+/* The sinks forward.c hands each frame to, in the order they run: the
+ * -v line, the pcapng file, the ethernet link. Built by _sinks_init()
+ * from the command line, once, before the loop starts. The -v line is a
+ * sink rather than a callback so that forward.c needs no
+ * knowledge of this file's reporting and stays portable. */
+#define SINKS_MAX	3
+
+static struct forward_sink sinks[SINKS_MAX];
+static size_t              nsinks;
+
+/* The ethernet sink's context: where to send, and whether to leave the
+ * sniffer header off. */
+struct eth_sink {
+    const uint8_t *dst;
+    bool           raw;
+    unsigned long  dropped;	/* frames the link refused for now */
+};
+
+/* Context of the ethernet sink, kept at file scope so the account can
+ * report its transient drops. */
+static struct eth_sink     eth_ctx;
+
+/* The run's frame counts, file scope so the account after loop() sees
+ * them whichever way loop() ended. */
+static unsigned long       filtered;	/* dropped by the dissect filter */
+static unsigned long       delivered;	/* accepted by every open sink   */
+
 /* The reception account, on the way out and on --stats.
  *
  * Both halves of it, which is the point: the ring's overrun is the host
@@ -240,6 +272,16 @@ _report_stats(const char *what)
 
     WARN("%s: captured %lu, forwarded %lu, ring high-water %lu",
 	 what, cs->captured, cs->consumed, cs->high_water);
+
+    WARN("%s: filtered %lu, delivered %lu", what, filtered, delivered);
+
+    for (size_t i = 0; i < nsinks; i++) {
+	if (sinks[i].output)
+	    WARN("%s: %s: %lu written%s", what, sinks[i].name,
+		 sinks[i].written, sinks[i].failed ? ", FAILED" : "");
+    }
+    if (eth_ctx.dropped)
+	WARN("%s: ethernet: %lu dropped (link busy)", what, eth_ctx.dropped);
 
     if (cs->overrun || cs->truncated)
 	WARN("%s: lost %lu to the ring (forwarding fell behind),"
@@ -267,29 +309,6 @@ _report_stats(const char *what)
 	     re->sfd_timeout, re->rejected, re->unexplained);
 }
 
-
-
-
-/*======================================================================*/
-/* The loop                                                             */
-/*======================================================================*/
-
-/* The sinks forward.c hands each frame to, in the order they run: the
- * -v line, the pcapng file, the ethernet link. Built by _sinks_init()
- * from the command line, once, before the loop starts. The -v line is a
- * sink rather than a callback so that forward.c needs no
- * knowledge of this file's reporting and stays portable. */
-#define SINKS_MAX	3
-
-static struct forward_sink sinks[SINKS_MAX];
-static size_t              nsinks;
-
-/* The ethernet sink's context: where to send, and whether to leave the
- * sniffer header off. */
-struct eth_sink {
-    const uint8_t *dst;
-    bool           raw;
-};
 
 static int
 _sink_report(void *ctx, const struct capture_frame *frame, const char *note,
@@ -332,7 +351,7 @@ static int
 _sink_eth(void *ctx, const struct capture_frame *frame, const char *note,
 	  unsigned long lost_ring, unsigned long lost_chip)
 {
-    const struct eth_sink *es = ctx;
+    struct eth_sink *es = ctx;
     uint8_t hdr[WIRE_MAX_SIZE];
     size_t  hdrlen = 0;
 
@@ -357,6 +376,14 @@ _sink_eth(void *ctx, const struct capture_frame *frame, const char *note,
     }
 
     int serr = eth_send(es->dst, hdr, hdrlen, frame->data, frame->length);
+    if ((serr == -ENOBUFS) || (serr == -EAGAIN) || (serr == -EINTR)) {
+	/* A full queue or an interrupted call passes; the sink stays
+	 * open and the frame is only counted as dropped. */
+	if (es->dropped++ == 0)
+	    WARN("ethernet link busy (%s): dropping frames (counted)",
+		 strerror(-serr));
+	return 0;
+    }
     if (serr < 0) {
 	WARN("failed sending ethernet frame (%s)", strerror(-serr));
 	return -1;
@@ -367,24 +394,27 @@ _sink_eth(void *ctx, const struct capture_frame *frame, const char *note,
 static void
 _sinks_init(void)
 {
-    static struct eth_sink es;
+    struct eth_sink *es = &eth_ctx;
 
     nsinks = 0;
 
     if (config.verbose)
 	sinks[nsinks++] = (struct forward_sink){
+	    .name = "verbose", .output = false,
 	    .ctx = NULL, .write = _sink_report, .close = NULL };
 
     if (config.pcapng != NULL)
 	sinks[nsinks++] = (struct forward_sink){
+	    .name = "pcapng", .output = true,
 	    .ctx = config.pcapng, .write = _sink_pcapng,
 	    .close = _sink_pcapng_close };
 
     if (config.dst_valid) {
-	es.dst = config.dst_addr;
-	es.raw = config.raw ? true : false;
+	es->dst = config.dst_addr;
+	es->raw = config.raw ? true : false;
 	sinks[nsinks++] = (struct forward_sink){
-	    .ctx = &es, .write = _sink_eth, .close = NULL };
+	    .name = "ethernet", .output = true,
+	    .ctx = es, .write = _sink_eth, .close = NULL };
     }
 }
 
@@ -404,7 +434,6 @@ int loop(void) {
      */
     uwb_rx_start();
 
-    unsigned long forwarded = 0;	/* frames past the dissect filter */
     const struct forward_opts fopts = {
 	.filter    = config.dissect_filter ? true : false,
 	.want_line = config.verbose || (config.pcapng != NULL),
@@ -442,19 +471,34 @@ int loop(void) {
 
 	struct capture_frame frame;
 	while (capture_get(&frame)) {
-	    bool passed;
-	    forward_frame(&fopts, sinks, nsinks, &frame,
-			  cs->overrun, uwb_rx_errors()->overrun, &passed);
-	    if (passed)
-		forwarded++;
+	    switch (forward_frame(&fopts, sinks, nsinks, &frame,
+				  cs->overrun, uwb_rx_errors()->overrun)) {
+	    case FORWARD_FILTERED:
+		filtered++;
+		break;
+	    case FORWARD_DELIVERED:
+		delivered++;
+		break;
+	    case FORWARD_NOT_DELIVERED:
+		break;
+	    }
+
+	    /* The account is the run's product, so a run with nowhere
+	     * left to send frames ends here, cleanly, rather than
+	     * capturing for nobody. */
+	    if (forward_outputs_open(sinks, nsinks) == 0) {
+		WARN("every output has failed: ending the run");
+		stop_requested = 1;
+		break;
+	    }
 
 	    /* Compared unsigned, with config.count known positive by the
-	     * test before it: casting the count of frames forwarded down
+	     * test before it: casting the count of frames delivered down
 	     * to a signed long would go negative on a 32-bit host after
 	     * two billion frames, which is a long capture but not an
 	     * impossible one. */
 	    if ((config.count > 0) &&
-		(forwarded >= (unsigned long)config.count)) {
+		(delivered >= (unsigned long)config.count)) {
 		stop_requested = 1;
 		break;
 	    }
@@ -681,6 +725,15 @@ int main(int argc, const char* argv[]) {
     sigaction(SIGINT,  &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+    /* A reader that went away (`-w - | wireshark`, then wireshark
+     * closed) must surface as EPIPE from write(2), which the pcapng sink
+     * reports and the run survives, not kill the process before the
+     * account is printed. */
+    struct sigaction ign;
+    memset(&ign, 0, sizeof(ign));
+    ign.sa_handler = SIG_IGN;
+    sigaction(SIGPIPE, &ign, NULL);
+
     /*
      */
     if (config.dst_valid) {
@@ -701,14 +754,19 @@ int main(int argc, const char* argv[]) {
      */
     _report_stats("total");
 
-    forward_close(sinks, nsinks);
+    bool failed = (forward_close(sinks, nsinks) < 0);
+
+    for (size_t i = 0; i < nsinks; i++) {
+	if (sinks[i].failed)
+	    failed = true;
+    }
 
     dissect_close_all();
 
     if (rc < 0)
 	DIE("failed to run");
 
-    return 0;
+    return failed ? EXIT_ERROR : EXIT_OK;
 }
 
 

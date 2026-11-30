@@ -17,16 +17,28 @@
  * dissector's job here is one line, not a decode tree. */
 #define DISSECT_LINE_MAX	128
 
-int
-forward_frame(const struct forward_opts *opts,
-	      const struct forward_sink *sinks, size_t nsinks,
-	      const struct capture_frame *frame,
-	      unsigned long lost_ring, unsigned long lost_chip,
-	      bool *passed)
+/* Marks a sink failed and releases it. The sink's own write has already
+ * said why it failed, so nothing is reported here. */
+static void
+_fail(struct forward_sink *s)
 {
-    int         rc   = 0;
-    const char *note = NULL;
-    char        line[DISSECT_LINE_MAX];
+    s->failed = true;
+    if (!s->closed) {
+	s->closed = true;
+	if ((s->close != NULL) && (s->close(s->ctx) < 0))
+	    s->close_failed = true;
+    }
+}
+
+enum forward_result
+forward_frame(const struct forward_opts *opts,
+	      struct forward_sink *sinks, size_t nsinks,
+	      const struct capture_frame *frame,
+	      unsigned long lost_ring, unsigned long lost_chip)
+{
+    enum forward_result res  = FORWARD_DELIVERED;
+    const char         *note = NULL;
+    char                line[DISSECT_LINE_MAX];
 
     /* The dissectors, and the only place they run: on the forwarding
      * loop's thread, never in the receive callback. A dissector is
@@ -43,34 +55,56 @@ forward_frame(const struct forward_opts *opts,
 
 	capture_to_dissect(&df, frame);
 
-	if (opts->filter && !dissect_accept(&df)) {
-	    *passed = false;
-	    return 0;
-	}
+	if (opts->filter && !dissect_accept(&df))
+	    return FORWARD_FILTERED;
 
 	if (opts->want_line &&
 	    (dissect_describe(&df, line, sizeof(line)) > 0))
 	    note = line;
     }
 
-    *passed = true;
-
     for (size_t i = 0; i < nsinks; i++) {
-	if (sinks[i].write(sinks[i].ctx, frame, note,
-			   lost_ring, lost_chip) < 0)
-	    rc = -1;
+	struct forward_sink *s = &sinks[i];
+
+	if (s->failed)
+	    continue;
+	if (s->write(s->ctx, frame, note, lost_ring, lost_chip) < 0) {
+	    _fail(s);
+	    res = FORWARD_NOT_DELIVERED;
+	} else {
+	    s->written++;
+	}
     }
 
-    return rc;
+    return res;
+}
+
+size_t
+forward_outputs_open(const struct forward_sink *sinks, size_t nsinks)
+{
+    size_t n = 0;
+
+    for (size_t i = 0; i < nsinks; i++) {
+	if (sinks[i].output && !sinks[i].failed)
+	    n++;
+    }
+    return n;
 }
 
 int
-forward_close(const struct forward_sink *sinks, size_t nsinks)
+forward_close(struct forward_sink *sinks, size_t nsinks)
 {
     int rc = 0;
 
     for (size_t i = 0; i < nsinks; i++) {
-	if ((sinks[i].close != NULL) && (sinks[i].close(sinks[i].ctx) < 0))
+	struct forward_sink *s = &sinks[i];
+
+	if (!s->closed) {
+	    s->closed = true;
+	    if ((s->close != NULL) && (s->close(s->ctx) < 0))
+		s->close_failed = true;
+	}
+	if (s->close_failed)
 	    rc = -1;
     }
 

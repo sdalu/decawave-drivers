@@ -24,8 +24,8 @@
 #             their calls: that a frame the filter refuses reaches no
 #             sink, that with no dissector every sink is called in order,
 #             that a dissector's line reaches the sinks only when one is
-#             wanted, and that a failing sink fails the forward without
-#             stopping the sinks after it
+#             wanted, and that a failing sink is closed once and
+#             not written again while the others go on
 #   drain     drain.h, loop()'s one wake-up of the chip's events, run
 #             against a stub uwb_wait_events() and uwb_process_events():
 #             that a poll(2) timeout drains what an edge left pending
