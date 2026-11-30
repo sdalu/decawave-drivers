@@ -26,13 +26,23 @@
  *  - a filtered frame is neither delivered nor failed;
  *  - the loss counts reach each sink unchanged;
  *  - forward_close() closes every sink that has a close, returns -1 when
- *    one fails and still closes the rest.
+ *    one fails and still closes the rest;
+ *  - forward_run(), against a ring filled before it is called: after
+ *    capture_finish() it forwards everything left and ends drained, even
+ *    with the stop flag already set (a signal), and leaves a clear flag
+ *    clear; --count ends it at that many delivered frames, sets the flag
+ *    and leaves the rest in the ring; with every output failed it ends at
+ *    once and sets the flag; and it publishes, before any frame and after
+ *    each, the filtered and delivered counts, each sink's written,
+ *    failed and dropped, and the dissectors' stats.
  *
  * One line per case; a failing case says why on its own line. Run by
  * tests/tests-sniffer.sh.
  */
 
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -66,8 +76,7 @@ static struct rec recs[NSINKS];
 static int        order;	/* calls made so far, all sinks */
 
 static int
-_write(void *ctx, const struct capture_frame *f, const char *note,
-       unsigned long ring)
+_write(void *ctx, const struct capture_frame *f, const char *note)
 {
     struct rec *r = ctx;
 
@@ -75,7 +84,7 @@ _write(void *ctx, const struct capture_frame *f, const char *note,
     r->order = ++order;
     r->had_note = (note != NULL);
     snprintf(r->note, sizeof(r->note), "%s", note != NULL ? note : "");
-    r->ring = ring;
+    r->ring = f->lost_ring;
     r->chip = f->lost_chip;
     return r->result;
 }
@@ -166,7 +175,7 @@ no_dissectors(void)
     enum forward_result rc;
 
     _reset();
-    rc = forward_frame(&o, sinks, NSINKS, &f, 0);
+    rc = forward_frame(&o, sinks, NSINKS, &f);
     if (rc != FORWARD_DELIVERED)
 	return REASON("returned %d, wanted delivered", rc);
     if ((why = _all_called(1)) != NULL)
@@ -189,7 +198,7 @@ filter_drops(void)
 
     _reset();
     accept_calls = describe_calls = 0;
-    rc = forward_frame(&o, sinks, NSINKS, &f, 0);
+    rc = forward_frame(&o, sinks, NSINKS, &f);
     if (rc != FORWARD_FILTERED)
 	return REASON("returned %d, wanted filtered", rc);
     if (forward_outputs_open(sinks, NSINKS) != 2)
@@ -212,7 +221,7 @@ filter_off_passes(void)
 
     _reset();
     accept_calls = describe_calls = 0;
-    if (forward_frame(&o, sinks, NSINKS, &f, 0) != FORWARD_DELIVERED)
+    if (forward_frame(&o, sinks, NSINKS, &f) != FORWARD_DELIVERED)
 	return "not delivered with the filter off";
     if ((why = _all_called(1)) != NULL)
 	return why;
@@ -228,7 +237,7 @@ accepted_frame_passes(void)
     struct capture_frame f = _frame(1);
 
     _reset();
-    if (forward_frame(&o, sinks, NSINKS, &f, 0) != FORWARD_DELIVERED)
+    if (forward_frame(&o, sinks, NSINKS, &f) != FORWARD_DELIVERED)
 	return "an accepted frame is not delivered";
     return _all_called(1);
 }
@@ -240,7 +249,7 @@ line_reaches_sinks(void)
     struct capture_frame f = _frame(1);
 
     _reset();
-    forward_frame(&o, sinks, NSINKS, &f, 0);
+    forward_frame(&o, sinks, NSINKS, &f);
     for (int i = 0; i < NSINKS; i++) {
 	if (!recs[i].had_note)
 	    return REASON("sink %d got no line", i);
@@ -258,7 +267,7 @@ no_line_unless_wanted(void)
 
     _reset();
     describe_calls = 0;
-    forward_frame(&o, sinks, NSINKS, &f, 0);
+    forward_frame(&o, sinks, NSINKS, &f);
     if (describe_calls != 0)
 	return "describe() ran though no line was wanted";
     for (int i = 0; i < NSINKS; i++)
@@ -276,7 +285,7 @@ failing_sink(void)
 
     _reset();
     recs[0].result = -5;
-    rc = forward_frame(&o, sinks, NSINKS, &f, 0);
+    rc = forward_frame(&o, sinks, NSINKS, &f);
     if (rc != FORWARD_NOT_DELIVERED)
 	return REASON("returned %d, wanted not delivered", rc);
     if (!sinks[0].failed || sinks[1].failed)
@@ -300,7 +309,7 @@ fail_midway(void)
 	enum forward_result rc;
 
 	recs[0].result = (n == 1) ? -5 : 0;
-	rc = forward_frame(&o, sinks, NSINKS, &f, 0);
+	rc = forward_frame(&o, sinks, NSINKS, &f);
 	if (rc != want[n])
 	    return REASON("frame %d: returned %d, wanted %d", n + 1, rc,
 			  want[n]);
@@ -335,11 +344,11 @@ outputs_open(void)
     if (forward_outputs_open(sinks, NSINKS) != 2)
 	return "two outputs are not counted as two";
     recs[0].result = -5;
-    forward_frame(&o, sinks, NSINKS, &f, 0);
+    forward_frame(&o, sinks, NSINKS, &f);
     if (forward_outputs_open(sinks, NSINKS) != 1)
 	return "one failed output is not counted out";
     recs[1].result = -5;
-    forward_frame(&o, sinks, NSINKS, &f, 0);
+    forward_frame(&o, sinks, NSINKS, &f);
     if (forward_outputs_open(sinks, NSINKS) != 0)
 	return "the -v sink kept the outputs count above 0";
     if (sinks[2].failed)
@@ -356,7 +365,7 @@ close_failure_reported(void)
     _reset();
     recs[0].result = -5;
     recs[0].close_result = -1;
-    forward_frame(&o, sinks, NSINKS, &f, 0);
+    forward_frame(&o, sinks, NSINKS, &f);
     if (forward_close(sinks, NSINKS) != -1)
 	return "a close failure made when the sink failed is lost";
     return NULL;
@@ -370,7 +379,8 @@ loss_counts(void)
 
     _reset();
     f.lost_chip = 11;
-    forward_frame(&o, sinks, NSINKS, &f, 7);
+    f.lost_ring = 7;
+    forward_frame(&o, sinks, NSINKS, &f);
     for (int i = 0; i < NSINKS; i++)
 	if ((recs[i].ring != 7) || (recs[i].chip != 11))
 	    return REASON("sink %d got ring %lu chip %lu",
@@ -402,6 +412,194 @@ close_all(void)
 }
 
 
+/*----------------------------------------------------------------------*/
+/* forward_run(), against a ring filled beforehand			*/
+/*----------------------------------------------------------------------*/
+
+/* The fake chip: the frame's first byte 2, which the test dissector
+ * refuses, so a filter left on would show as frames not delivered. */
+static void
+_read_frame_data(uint8_t *data, size_t length, size_t offset)
+{
+    (void)offset;
+    memset(data, 2, length);
+}
+
+static const struct capture_ops ops = {
+    .read_frame_data = _read_frame_data,
+    .read_meta       = NULL,
+};
+
+/* n frames put in a fresh ring. */
+static const char *
+_fill(unsigned n)
+{
+    if (capture_init(&ops) != 0)
+	return "capture_init() failed";
+    for (unsigned i = 0; i < n; i++)
+	capture_put(8, false);
+    return NULL;
+}
+
+static const char *
+run_drains_on_finish(void)
+{
+    struct forward_opts      o = { .filter = false, .want_line = false };
+    struct capture_forwarded c;
+    struct capture_frame     f;
+    atomic_bool              stop;
+    const char              *why;
+
+    /* A signal sets the flag, then the reader finishes the ring: what
+     * is left must still go out, the flag notwithstanding. */
+    _reset();
+    if ((why = _fill(5)) != NULL)
+	return why;
+    atomic_init(&stop, true);
+    capture_finish();
+
+    if (forward_run(&o, sinks, NSINKS, 0, &stop) != FORWARD_END_DRAINED)
+	return "did not end as drained after capture_finish()";
+    c = capture_stats().fwd;
+    if (c.delivered != 5)
+	return REASON("delivered %lu of 5", c.delivered);
+    if ((why = _all_called(5)) != NULL)
+	return why;
+    if (capture_get(&f))
+	return "the ring was not emptied";
+    if (!atomic_load(&stop))
+	return "the flag was cleared";
+
+    /* And a drained ending is not one this side caused: the flag it
+     * found clear stays clear. */
+    _reset();
+    if ((why = _fill(2)) != NULL)
+	return why;
+    atomic_init(&stop, false);
+    capture_finish();
+    if (forward_run(&o, sinks, NSINKS, 0, &stop) != FORWARD_END_DRAINED)
+	return "did not end as drained (flag clear)";
+    if (atomic_load(&stop))
+	return "set the flag on a drained ending";
+    return NULL;
+}
+
+static const char *
+run_honours_count(void)
+{
+    struct forward_opts      o = { .filter = false, .want_line = false };
+    struct capture_forwarded c;
+    struct capture_frame     f;
+    atomic_bool              stop;
+    const char              *why;
+
+    _reset();
+    if ((why = _fill(5)) != NULL)
+	return why;
+    atomic_init(&stop, false);
+
+    if (forward_run(&o, sinks, NSINKS, 3, &stop) != FORWARD_END_COUNT)
+	return "did not end on the count";
+    c = capture_stats().fwd;
+    if (c.delivered != 3)
+	return REASON("delivered %lu, wanted 3", c.delivered);
+    if (!atomic_load(&stop))
+	return "the count did not set the stop flag";
+    if (!capture_get(&f) || (f.seq != 3))
+	return "returned without leaving the rest in the ring";
+    return NULL;
+}
+
+static const char *
+run_stops_with_no_output(void)
+{
+    struct forward_opts      o = { .filter = false, .want_line = false };
+    struct capture_forwarded c;
+    atomic_bool              stop;
+    const char              *why;
+
+    _reset();
+    recs[0].result = -1;
+    recs[1].result = -1;
+    if ((why = _fill(3)) != NULL)
+	return why;
+    atomic_init(&stop, false);
+
+    if (forward_run(&o, sinks, NSINKS, 0, &stop) !=
+	FORWARD_END_NO_OUTPUT)
+	return "did not end with every output failed";
+    c = capture_stats().fwd;
+    if (!atomic_load(&stop))
+	return "no output left did not set the stop flag";
+    if ((c.delivered != 0) || (recs[2].calls != 1))
+	return REASON("delivered %lu, -v sink called %d times; wanted 0, 1",
+		      c.delivered, recs[2].calls);
+    return NULL;
+}
+
+
+static const char *
+run_publishes(void)
+{
+    struct forward_opts      o = { .filter = false, .want_line = false };
+    struct capture_forwarded c;
+    atomic_bool              stop;
+    unsigned long            busy = 4;
+    const char              *why;
+
+    /* Nothing forwarded: every sink is still accounted, at zero. */
+    _reset();
+    if ((why = _fill(0)) != NULL)
+	return why;
+    atomic_init(&stop, false);
+    capture_finish();
+    forward_run(&o, sinks, NSINKS, 0, &stop);
+    c = capture_stats().fwd;
+    if (c.nsinks != NSINKS)
+	return REASON("published %zu sinks before any frame, want %d",
+		      c.nsinks, NSINKS);
+
+    /* Sink 1 fails, sink 0 has let four frames pass: both reach the
+     * publish, with the written counts. */
+    _reset();
+    recs[1].result = -1;
+    sinks[0].dropped = &busy;
+    if ((why = _fill(2)) != NULL)
+	return why;
+    capture_finish();
+    forward_run(&o, sinks, NSINKS, 0, &stop);
+    c = capture_stats().fwd;
+    if ((c.sink[0].written != 2) || c.sink[0].failed ||
+	(c.sink[0].dropped != 4))
+	return REASON("sink 0: written %lu failed %d dropped %lu;"
+		      " want 2, 0, 4", c.sink[0].written,
+		      c.sink[0].failed, c.sink[0].dropped);
+    if (!c.sink[1].failed || (c.sink[1].written != 0))
+	return "sink 1's failure did not reach the publish";
+    /* Frame 1 is not delivered (sink 1 failed on it); frame 2 is, by
+     * every sink still open. */
+    if ((c.delivered != 1) || (c.filtered != 0))
+	return REASON("delivered %lu filtered %lu, want 1, 0",
+		      c.delivered, c.filtered);
+
+    /* The filter on: the test dissector refuses the fake chip's frames,
+     * and its own count of them reaches the publish. */
+    _reset();
+    o.filter = true;
+    if ((why = _fill(3)) != NULL)
+	return why;
+    capture_finish();
+    forward_run(&o, sinks, NSINKS, 0, &stop);
+    c = capture_stats().fwd;
+    if (c.filtered != 3)
+	return REASON("filtered %lu, want 3", c.filtered);
+    if (c.dissect.dropped != dissect_stats()->dropped)
+	return REASON("dissect dropped %lu published, %lu in dissect.c",
+		      c.dissect.dropped, dissect_stats()->dropped);
+    return NULL;
+}
+
+
 int
 main(void)
 {
@@ -428,6 +626,14 @@ main(void)
 	 close_failure_reported());
     step("the loss counts reach each sink", loss_counts());
     step("forward_close() closes all, reports a failure", close_all());
+    step("run: a finished ring is drained, a set flag notwithstanding",
+	 run_drains_on_finish());
+    step("run: --count ends the run and sets the flag",
+	 run_honours_count());
+    step("run: no output left ends the run and sets the flag",
+	 run_stops_with_no_output());
+    step("run: its counts, each sink's and the dissectors' are published",
+	 run_publishes());
 
     dissect_close_all();
     return failures != 0;

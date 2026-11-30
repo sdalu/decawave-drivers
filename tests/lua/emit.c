@@ -99,7 +99,8 @@ main(int argc, char **argv)
     }
 
     f.lost_chip = lost_chip;
-    n = wire_encode(buf, sizeof(buf), &f, lost_ring);
+    f.lost_ring = lost_ring;
+    n = wire_encode(buf, sizeof(buf), &f);
     if (n == 0) {
 	fprintf(stderr, "emit: wire_encode refused\n");
 	return 1;

@@ -116,14 +116,13 @@
  *
  * @param[out] buf	at least @p WIRE_MAX_SIZE bytes
  * @param[in]  bufsz	how much @p buf holds
- * @param[in]  frame	the captured frame
- * @param[in]  lost_ring  cumulative frames lost to ring overrun; the chip's
- *			    count is taken from @p frame
+ * @param[in]  frame	the captured frame; both loss counts are read
+ *			from it, as capture_put() and capture_get()
+ *			stamped them
  * @return		bytes written, or 0 if @p bufsz is too small
  */
 size_t wire_encode(uint8_t *buf, size_t bufsz,
-		   const struct capture_frame *frame,
-		   unsigned long lost_ring);
+		   const struct capture_frame *frame);
 
 #endif
 

@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <assert.h>
+#include <errno.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -16,6 +19,12 @@
  * pcapng.c's 224 bytes, so this is deliberately the smaller half: a
  * dissector's job here is one line, not a decode tree. */
 #define DISSECT_LINE_MAX	128
+
+/* How long forward_run() sleeps in capture_wait() before looking again.
+ * Every real wake-up is a frame or capture_finish() signalling the
+ * condition variable; this bounds only how long a lost wake-up could
+ * go unnoticed, the role POLL_TIMEOUT_MS plays for the reader. */
+#define FORWARD_WAIT_MS		1000
 
 /* Marks a sink failed and releases it. The sink's own write has already
  * said why it failed, so nothing is reported here. */
@@ -33,8 +42,7 @@ _fail(struct forward_sink *s)
 enum forward_result
 forward_frame(const struct forward_opts *opts,
 	      struct forward_sink *sinks, size_t nsinks,
-	      const struct capture_frame *frame,
-	      unsigned long lost_ring)
+	      const struct capture_frame *frame)
 {
     enum forward_result res  = FORWARD_DELIVERED;
     const char         *note = NULL;
@@ -68,7 +76,7 @@ forward_frame(const struct forward_opts *opts,
 
 	if (s->failed)
 	    continue;
-	if (s->write(s->ctx, frame, note, lost_ring) < 0) {
+	if (s->write(s->ctx, frame, note) < 0) {
 	    _fail(s);
 	    res = FORWARD_NOT_DELIVERED;
 	} else {
@@ -109,6 +117,75 @@ forward_close(struct forward_sink *sinks, size_t nsinks)
     }
 
     return rc;
+}
+
+/* The counts as they stand, into capture.c, where the reader can take
+ * them while this thread is blocked in a sink. */
+static void
+_publish(struct capture_forwarded *fw,
+	 const struct forward_sink *sinks, size_t nsinks)
+{
+    fw->nsinks = nsinks;
+    for (size_t i = 0; i < nsinks; i++) {
+	fw->sink[i].written = sinks[i].written;
+	fw->sink[i].dropped =
+	    (sinks[i].dropped != NULL) ? *sinks[i].dropped : 0;
+	fw->sink[i].failed  = sinks[i].failed;
+    }
+    fw->dissect = *dissect_stats();
+
+    capture_forwarded(fw);
+}
+
+enum forward_end
+forward_run(const struct forward_opts *opts,
+	    struct forward_sink *sinks, size_t nsinks,
+	    unsigned long count, atomic_bool *stop)
+{
+    struct capture_frame     frame;
+    struct capture_forwarded fw = { 0 };
+
+    /* A caller contract, not input: main.c's sink table is fixed. */
+    assert(nsinks <= CAPTURE_SINKS_MAX);
+
+    /* Once before any frame, so a run that forwards nothing still
+     * accounts for every sink, at zero. */
+    _publish(&fw, sinks, nsinks);
+
+    for (;;) {
+	int rc = capture_wait(FORWARD_WAIT_MS);
+	if (rc == -ESHUTDOWN)
+	    return FORWARD_END_DRAINED;
+	if (rc < 0)
+	    continue;			/* a timeout: wait again */
+
+	while (capture_get(&frame)) {
+	    switch (forward_frame(opts, sinks, nsinks, &frame)) {
+	    case FORWARD_FILTERED:
+		fw.filtered++;
+		break;
+	    case FORWARD_DELIVERED:
+		fw.delivered++;
+		break;
+	    case FORWARD_NOT_DELIVERED:
+		break;
+	    }
+	    _publish(&fw, sinks, nsinks);
+
+	    /* The account is the run's product, so a run with nowhere
+	     * left to send frames ends here, cleanly, rather than
+	     * capturing for nobody. */
+	    if (forward_outputs_open(sinks, nsinks) == 0) {
+		atomic_store(stop, true);
+		return FORWARD_END_NO_OUTPUT;
+	    }
+
+	    if ((count > 0) && (fw.delivered >= count)) {
+		atomic_store(stop, true);
+		return FORWARD_END_COUNT;
+	    }
+	}
+    }
 }
 
 /*

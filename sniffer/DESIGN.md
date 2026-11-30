@@ -14,8 +14,8 @@ day of being written, because the driver moved underneath them.
 ## Why a ring, not a slot
 
 Frames are held in a ring (`capture.c`, sixteen entries) rather than in
-one slot, and are forwarded from the ring by the loop in `main.c`,
-never from the callback that received them.
+one slot, put there by the callback that received them and taken out by
+a second thread that forwards them.
 
 The design is `probe/src/exchange.c`'s, which arrived at it the hard
 way (commit `c3483f3`, "probe/exchange: hold received frames in a
@@ -23,36 +23,61 @@ ring, not one slot"): a monotonic count of frames captured, the slot
 being that count modulo the ring's depth, and a producer that never
 refuses. The sniffer's reason for wanting it is not probe's (probe had
 gaps between waits in which a peer's answer could be discarded); it is
-that forwarding costs far more than receiving. `eth_send()` is a
-blocking `sendmsg(2)` and `pcapng_write()` a `write(2)`; a single slot
-would mean the frame arriving while either of those is in flight
-overwrites the one not yet sent. A ring of sixteen absorbs that instead
-of losing it, and only falls behind when forwarding is more than
-sixteen frames slower than the radio.
+that forwarding costs far more than receiving, and costs an amount
+nobody bounds. `eth_send()` is a blocking `sendmsg(2)`,
+`pcapng_write()` a `write(2)` to a file or a pipe whose reader may
+stall, and a dissector runs whatever code its author wrote. Neither
+can be allowed to delay the next read-out off the chip.
 
-Unlike probe's ring, this one needs no lock. Probe's producer runs on
-its port's event thread while a role thread consumes, so it takes the
-bus lock around both ends. Here, producer and consumer are the same
-thread: `capture_put()` runs inside the `rx_ok` callback, itself called
-from `dw1000_process_events()`, and `capture_get()` runs from the loop
-in `main.c` that called `dw1000_process_events()` and has returned from
-it. bitters does run a GPIO IRQ thread, but it only dispatches
-registered callbacks, and this program registers none: it polls the
-interrupt's file descriptor itself. Were that ever to change,
-`capture.c` is where the lock would go.
+So the program runs two threads, and the ring is what lies between
+them:
 
-The ring's depth of sixteen was, until this change, a guess with no way
-to check it: the TODO this document replaces said so outright. It no
-longer is. `capture_stats()` reports `high_water`, the deepest the ring
-was ever seen to be, alongside `overrun`, the count of frames the ring
-lost by wrapping over them unread. A run whose high-water mark never
-passes two has fourteen entries to spare; a run that overran knows by
-how much. Sixteen is chosen to absorb "a scheduling hiccup on the
-forwarding side", not tuned to a measured worst case, and deeper than
-probe's four because the two rings absorb different things: probe
-covers the one or two frames a two-node exchange makes in a gap, this
-covers however many frames arrive while the host is inside `sendmsg(2)`
-or `write(2)`, with every frame on the channel wanted.
+| Thread | Priority | Runs | Touches |
+| --- | --- | --- | --- |
+| reader (the main thread) | `SCHED_FIFO`, from `bitters_reduced_latency()` | `poll(2)` on the interrupt, `drain_events()`, the `rx_ok` and `rx_error` callbacks, `capture_put()` | the chip, bitters, the ring's producer half |
+| forwarder (`_forwarder()` in `main.c`, around `forward_run()` in `forward.c`) | `SCHED_OTHER`, set by itself at its start | `capture_wait()`, `capture_get()`, `forward_frame()`: the dissectors and the sinks | the ring's consumer half, the dissectors, the outputs; never the driver or bitters |
+
+The forwarder is created after all the setup, with the process already
+real-time and its memory locked, so it starts at the reader's priority
+and lowers itself first thing; a failure to lower is a warning, not a
+reason to stop. bitters' own GPIO IRQ thread stays unused: the reader
+polls the interrupt's file descriptor itself.
+
+The ring's synchronisation lives in `capture.c` and nowhere else. One
+mutex guards the sequence counters, the stats, the chip loss count and
+the counts the forwarder publishes (see the receive loop below);
+one condition variable is what the forwarder sleeps on, signalled by
+each frame published and by `capture_finish()`. `capture_put()` takes
+the mutex twice, to claim a slot and to publish it, and does the
+read-out from the chip between the two, without it. That is safe
+because of one invariant, stated where it is enforced: the forwarder
+copies only frames whose sequence is between the oldest still whole
+and the newest published, and the oldest counts the claimed slot as
+already written over. The slot being filled is therefore never one the
+forwarder may copy. `capture_get()` copies a frame out under the mutex,
+and `capture_stats()` hands back a snapshot copied under it, never a
+pointer into live state.
+
+The producer never waits for the consumer. A full ring drops its oldest
+entry and counts it; it does not hold the callback until the forwarder
+catches up, which would turn a slow output back into a chip overrun.
+The only wait the reader can meet is the mutex, held by the forwarder
+for one frame's copy at most, and the mutex inherits priority, so a
+forwarder preempted while holding it is run at the reader's priority
+until it lets go.
+
+The depth of sixteen is measured rather than guessed. `capture_stats()`
+reports `high_water`, the deepest the ring was ever seen to be (at most
+sixteen), alongside `overrun`, the count of frames the ring lost by
+wrapping over them unread. A run whose mark stays low has room to
+spare. A run whose mark reaches sixteen has a dissector or an output too
+slow for the traffic, and `overrun` then says how many frames that
+cost. Sixteen is chosen to absorb a stall on the forwarding side, not
+tuned to a measured worst case, and is deeper than probe's four because
+the two rings absorb different things: probe covers the one or two
+frames a two-node exchange makes in a gap, this covers however many
+frames arrive while the forwarder is inside a dissector, `sendmsg(2)` or
+`write(2)`, with every frame on the channel wanted.
 
 ## Why the read-out is in the callback, and the output is not
 
@@ -77,9 +102,9 @@ The output is the opposite case: `eth_send()` and `pcapng_write()` are
 blocking calls into the kernel, and doing either inside `rx_ok` would
 hold the callback open across that call while the next frame is already
 landing in the other buffer. So the callback does only the read-outs and
-returns; the loop in `main.c` drains the ring afterwards, outside the
-callback, where a blocking call costs the forwarding path time and
-nothing else.
+returns; the forwarding thread takes frames out of the ring, outside the
+callback and on a thread of its own, where a blocking call costs the
+forwarding path time and nothing else.
 
 ```text
         DW1000, double buffered receiver
@@ -88,18 +113,19 @@ nothing else.
                   ▾
         ┌───────────────────┐
         │   capture_put()   │
-        └───────────────────┘  inside the callback; must not block
+        └───────────────────┘  reader thread, inside the callback;
+                                   never waits for the forwarder
                   │
                   ▾
         ┌───────────────────┐
         │    rx_ring[16]    │
         └───────────────────┘  capture.c
                   │
-                  │  capture_get(), oldest first
+                  │  capture_wait(), capture_get(), oldest first
                   ▾
         ┌───────────────────┐
-        │ loop()  (main.c)  │
-        └─────────┬─────────┘
+        │ forward_run()     │
+        └─────────┬─────────┘  forwarder thread, normal priority
                   │  forward_frame(), forward.c
                   │
             ┌─────┴──────┐
@@ -205,8 +231,11 @@ wire encoder with its own fake `capture_ops` pair; `tests/sniffer/pcapng.c`
 drives the pcapng writer with frames built by hand;
 `tests/sniffer/dissect.c` drives the dissector registry and loads two
 shared objects it builds for the purpose; `tests/sniffer/forward.c`
-drives the forwarding policy with fake sinks that record their calls; all
-four are run by
+drives the forwarding policy and the forwarding thread's loop with fake
+sinks that record their calls; `tests/sniffer/ring.c` runs the ring
+across two threads, a producer with a fake chip against a slow and a
+fast consumer, and is the one worth building with `-fsanitize=thread`;
+all five are run by
 `tests/tests-sniffer.sh`, itself run by `make tests`'s `tests-sniffer`
 target (the `tests` and `tests-sniffer` rules in the `Makefile`). The sniffer's only real logic (the
 ring, its overrun accounting, its truncation, the wire encoding, the
@@ -247,8 +276,8 @@ sink open at the call accepted it) or `FORWARD_NOT_DELIVERED` (a sink
 failed on it), and `--count` counts delivered frames only, so a count
 means frames that reached their outputs. The `-v` line is a sink flagged
 as not an output: it cannot fail and does not keep a run alive.
-`forward_outputs_open()` says how many outputs are left, and `loop()`
-stops, with one warning, when it reaches zero. The ethernet sink
+`forward_outputs_open()` says how many outputs are left, and
+`forward_run()` ends the run, with one warning, when it reaches zero. The ethernet sink
 treats `ENOBUFS`, `EAGAIN` and `EINTR` as a busy link, not a failure: the
 frame is counted as dropped for that sink and the sink stays open.
 After the account is printed, `main()` returns `EXIT_ERROR` when any
@@ -262,33 +291,33 @@ fixed by different things.
 
 | Count | Kept in | What it means |
 | --- | --- | --- |
-| ring overrun | `capture_stats()->overrun` | forwarding (this program) fell behind the radio: the ring wrapped over frames not yet sent |
-| chip overrun (`RXOVRR`) | `uwb_rx_errors()->overrun` | the host fell behind the *chip*: both buffers were still held when a third frame arrived, so the chip dropped it |
+| ring overrun | `capture_stats().overrun` | the forwarder (dissectors and outputs) fell behind the radio by more than the ring holds: the ring wrapped over frames not yet taken |
+| chip overrun (`RXOVRR`) | `capture_stats().lost_chip`, and `uwb_rx_errors()->overrun` | the reader fell behind the *chip*: both buffers were still held when a third frame arrived, so the chip dropped it |
 | the rest of the receive errors (`phy`, `fcs`, `sync`, `lde`, `sfd_timeout`, `rejected`) | `uwb_rx_errors()` | a frame never decoded at all; a link problem, not a host-speed one |
 | `unexplained` | `uwb_rx_errors()->unexplained` | a status word matching none of the bits above; a run where this is not zero is a run to go and look at the driver for |
 
-A ring loss is the host being too slow to *forward*; a chip overrun is
-the host being too slow to *read out*. They are fixed by different
-things, so a sniffer that folded them into one count would be asking to
-be trusted about the frames it did not report without saying why they
-went missing.
+The two overruns measure two different threads. A
+ring loss is the forwarder too slow to *forward*: a dissector, the
+pcapng reader or the ethernet link. A chip overrun is the reader too
+slow to *read out*, which a slow output no longer causes, since the
+reader never waits for one. A sniffer that folded them into one count
+would be asking to be trusted about the frames it did not report
+without saying why they went missing.
 
-The chip's count is taken at capture time. `_rx_error()` calls
+Both counts ride on each frame, stamped where they are accounted. The
+chip's is stamped at capture time: `_rx_error()` calls
 `capture_note_chip_loss()` when `RXOVRR` is set, and `capture_put()`
-stamps the running total on the frame (`capture_frame.lost_chip`), so
-each frame carries the chip losses that happened before it was
-captured and the forwarding code reads nothing from the chip. A
-receiver sees which frame a chip loss preceded: the field steps between
-two frames exactly where the chip dropped frames. The ring's count is
-the other way round: `capture_get()` accounts it, so it is read after
-the get, per frame.
+stamps the running total on the frame (`capture_frame.lost_chip`). The
+ring's is stamped at get time: `capture_get()` accounts the overrun and
+stamps the running total on the frame it hands back
+(`capture_frame.lost_ring`). Either field steps between two frames
+exactly where frames were lost between them, so a receiver sees which
+frame a loss preceded. `wire_encode()` and the sinks read both from the
+frame; nothing on the forwarding side reads a counter of its own.
 
-The receive-error status word used to be discarded
-outright in the `rx_error` callback; classifying it
-(`app/unix/uwb_dw1000.c`'s `_rx_error()`) is what makes the second half of this
-table possible at all. `capture_stats()->high_water`, alongside
-`overrun`, is the same idea applied to the ring: together they turn
-"is sixteen deep enough" from a guess into a measurement.
+Classifying the receive-error status word (`app/unix/uwb_dw1000.c`'s
+`_rx_error()`) is what makes the second half of this table possible at
+all.
 
 ## pcapng, not classic pcap
 
@@ -344,36 +373,63 @@ never land inside one.
 
 ## The receive loop: bounded draining and a clean stop
 
+The reader's loop (`loop()` in `main.c`) waits in `poll(2)` and, on
+every wake-up, calls `drain_events()` (`drain.h`). It forwards nothing:
+the frames its callbacks put in the ring leave on the forwarding
+thread.
+
 `dw1000_process_events()` takes one snapshot of the status register and
 handles at most one frame from it, returning whether it did
-(`dw1000_process_events()` in `hw/drivers/dw1000/src/dw1000_txrx.c`). The
-loop
-used to call it once
-per wake-up and discard that return value; with two frames sitting in
-the two buffers, one of them would wait for the next interrupt. It is
-now called until it returns false, bounded at `DRAIN_MAX` (16)
-iterations. Bounded, not a bare `while`, because the condition being
-waited on is a bit in a register on the other end of an SPI bus: a
-status bit nothing here knows how to clear would turn an unbounded loop
-into a program that never returns to `poll(2)`. Sixteen is chosen
-because it is the ring's own depth, so one wake-up can never drain more
-than the ring could hold regardless.
+(`dw1000_process_events()` in `hw/drivers/dw1000/src/dw1000_txrx.c`).
+With two frames sitting in the two buffers, one call leaves one of them
+waiting, so it is called until it returns false, bounded at `DRAIN_MAX`
+(16) iterations. Bounded, not a bare `while`, because the condition
+being waited on is a bit in a register on the other end of an SPI bus:
+a status bit nothing here knows how to clear would turn an unbounded
+loop into a program that never returns to `poll(2)`. Sixteen is the
+ring's own depth, so one wake-up never puts more frames in the ring
+than it holds.
 
-The `poll(2)` timeout went from infinite to one second
-(`POLL_TIMEOUT_MS`), the same figure and the same reasoning as
-`probe/app/unix/main.c`'s `PROBE_EVENT_WAIT_TIMEOUT_US`
-(`PROBE_EVENT_WAIT_TIMEOUT_US` in `probe/app/unix/main.c`, one second). It is not how a wake-up is
-expected to arrive; every real one arrives on the interrupt's file
-descriptor. It is a bound on how long a missed edge could go unnoticed.
+The `poll(2)` timeout is one second (`POLL_TIMEOUT_MS`), the same
+figure and the same reasoning as `probe/app/unix/main.c`'s
+`PROBE_EVENT_WAIT_TIMEOUT_US`. It is not how a wake-up is expected to
+arrive; every real one arrives on the interrupt's file descriptor. It
+bounds how long a missed edge could go unnoticed, and how long the
+reader takes to see a stop the forwarder asked for.
 
-`SIGINT` and `SIGTERM` now set a flag the loop reads (`_on_signal()`,
-without `SA_RESTART` so that `poll(2)`'s `EINTR` return is how the loop
-notices promptly), rather than killing the process outright. Ctrl-C
-used to discard the whole reception account with the process; now the
-run prints it on the way out regardless of how it stopped. `--count N`
-stops the loop itself after `N` frames have been forwarded; `--stats N`
-prints the same account periodically, on a count moving rather than on
-every frame, so a burst of losses does not itself cost the loop time.
+One flag, `stop_requested`, ends the run, whoever asks. It is a C11
+`atomic_bool`, checked at compile time to be lock-free, because it is
+written from a signal handler and read and written by two threads: a
+`volatile sig_atomic_t` is atomic against a handler only, not between
+threads, and the handler cannot take the ring's mutex. There are two
+ways a run ends:
+
+- `SIGINT` or `SIGTERM`. `_on_signal()` sets the flag; it is installed
+  without `SA_RESTART`, and the forwarder is created with both signals
+  blocked, so the signal lands on the reader and its `poll(2)` returns
+  `EINTR`. The reader leaves its loop, the receiver is left as it is,
+  and `capture_finish()` tells the forwarder nothing more is coming. The
+  forwarder forwards everything still in the ring, sees `-ESHUTDOWN`
+  from `capture_wait()`, and returns.
+- `--count N` reached, or no output left. The forwarder sets the flag
+  and returns at once, leaving whatever is in the ring. The reader sees
+  the flag at its next wake-up, within the poll timeout.
+
+Either way `main()` joins the forwarder before printing the final
+account and closing the outputs. `SIGPIPE` stays ignored for the whole
+process.
+
+The account is printed by the reader, periodically under `--stats N`
+and once at the end, and both read the same thing: one
+`capture_stats()` snapshot, plus `uwb_rx_errors()`, which only the
+reader writes and reads. The forwarder publishes its own counts into
+that snapshot through `capture_forwarded()` after every frame (frames
+filtered and delivered, each output's written, dropped and failed, and
+the dissectors' stats), under the ring's mutex. So a forwarder blocked
+in an output still has its account printed, by the thread that is not
+blocked, and the periodic line and the total cannot disagree. Losses
+are warned about when a count moves rather than on every frame, so a
+burst of losses does not itself cost the reader time.
 
 ## Frame filtering: off, and no switch to turn it on
 
@@ -476,18 +532,20 @@ up first.
 
 ### Where a dissector runs, and what it costs
 
-In `forward_frame()`, on the forwarding loop's thread, and nowhere else. Never
-in the receive callback: a dissector is exactly the unbounded work the
-ring exists to keep out of `rx_ok` while the next frame lands in the other
-buffer. `accept()` runs first, so a frame nothing wants costs neither a
-`describe()` nor a syscall, and `describe()` runs only when its line has
-somewhere to go.
+In `forward_frame()`, on the forwarding thread, at normal priority, and
+nowhere else. Never in the receive callback: a dissector is exactly the
+unbounded work the ring exists to keep out of `rx_ok` while the next
+frame lands in the other buffer, and on its own thread it cannot delay
+the reader at all. `accept()` runs first, so a frame nothing wants costs
+neither a `describe()` nor a syscall, and `describe()` runs only when
+its line has somewhere to go.
 
-A slow dissector is therefore measurable rather than mysterious: it shows
-up as the ring's high-water mark climbing toward sixteen, and then as the
-overrun count moving. That is the number to decide by, and it is the
-reason `--dissect-filter` is off by default. Filtering trades dissector
-time for the `sendmsg(2)` it avoids, and which way that trade goes depends
+A slow dissector is therefore measurable rather than mysterious: it
+shows up as the ring's high-water mark climbing toward sixteen, and then
+as the ring's overrun count moving, while the chip's count stays where
+it was. That is the number to decide by, and it is the reason
+`--dissect-filter` is off by default. Filtering trades dissector time
+for the `sendmsg(2)` it avoids, and which way that trade goes depends
 on the traffic; the counters are how a bench answers it rather than a
 guess written here.
 

@@ -5,7 +5,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <assert.h>
 #include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
@@ -62,10 +66,11 @@ extern void SNIFFER_DISSECT_INIT(void);
  *
  * Under double buffering this runs with the receiver already armed and the
  * next frame landing in the other buffer, so it does the one thing that
- * cannot wait (the read-outs, inside capture_put()) and returns. What
- * used to be here, a per-frame printf and a blocking sendmsg(2), now
- * happens in loop() below, on what the ring holds. It must not re-enable
- * the receiver: the driver already did. See capture.c.
+ * cannot wait (the read-outs, inside capture_put()) and returns. The
+ * per-frame line and the blocking sendmsg(2) and write(2) happen on the
+ * forwarding thread (_forwarder() below), on what the ring holds. It
+ * must not re-enable the receiver: the driver already did. See
+ * capture.c.
  *
  * The ranging bit is passed on rather than dropped: it is one bit the
  * chip knows about the frame and a consumer cannot recover.
@@ -78,20 +83,29 @@ _rx_ok(uint32_t status, size_t length, bool ranging) {
 }
 
 
-/* Set by SIGINT and SIGTERM, read by loop().
+/* The one stop flag, set by SIGINT and SIGTERM and by the forwarder
+ * (--count reached, no output left), read by the reader's loop().
  *
- * Ctrl-C used to kill the program outright, which threw away the whole
- * reception account: how many frames were captured, how many were lost
- * where, and how close the ring came to overflowing. Those numbers are
- * the answer to "is this capture complete?", so the one keystroke every
- * run ends with had better not be the one that discards them.
+ * A signal must not kill the program outright: that would throw away the
+ * whole reception account, how many frames were captured, how many were
+ * lost where, and how close the ring came to overflowing. Those numbers
+ * are the answer to "is this capture complete?", so the one keystroke
+ * every run ends with must not be the one that discards them.
+ *
+ * A C11 atomic rather than a volatile sig_atomic_t, because it is shared
+ * by two threads as well as written from a signal handler: sig_atomic_t
+ * is atomic against a handler only, not between threads, and the handler
+ * cannot take a mutex. A lock-free atomic is the one kind of object both
+ * a handler and another thread may touch, hence the assertion.
  */
-static volatile sig_atomic_t stop_requested;
+static_assert(ATOMIC_BOOL_LOCK_FREE == 2,
+	      "the stop flag is written from a signal handler");
+static atomic_bool stop_requested;
 
 static void
 _on_signal(int sig) {
     (void)sig;
-    stop_requested = 1;
+    atomic_store(&stop_requested, true);
 }
 
 
@@ -247,57 +261,79 @@ struct eth_sink {
     unsigned long  dropped;	/* frames the link refused for now */
 };
 
-/* Context of the ethernet sink, kept at file scope so the account can
- * report its transient drops. */
+/* Context of the ethernet sink. Its drop count reaches the account
+ * through the sink's dropped pointer, read on the forwarding thread. */
 static struct eth_sink     eth_ctx;
 
-/* The run's frame counts, file scope so the account after loop() sees
- * them whichever way loop() ended. */
-static unsigned long       filtered;	/* dropped by the dissect filter */
-static unsigned long       delivered;	/* accepted by every open sink   */
+/* The forwarding thread's arguments. What it counts it publishes into
+ * capture.c (forward_run()), and the account reads it from there. */
+struct forwarder {
+    struct forward_opts opts;
+    unsigned long       count;	/* --count, 0 for no limit */
+};
+
+static struct forwarder    fwd;
+
+static_assert(SINKS_MAX <= CAPTURE_SINKS_MAX,
+	      "capture_forwarded() carries every sink's counts");
 
 /* The reception account, on the way out and on --stats.
  *
- * Both halves of it, which is the point: the ring's overrun is the host
- * failing to forward fast enough, the chip's is the host failing to read
+ * Both halves of it, which is the point: the ring's overrun is the
+ * forwarder failing to keep up, the chip's is the reader failing to read
  * out fast enough, and they are fixed by different things. high_water
- * against the ring's depth is what says whether the depth needs raising
- * at all, which the TODO that asked for this had no way to answer.
+ * against the ring's depth is what says whether a dissector or an output
+ * is too slow for the traffic.
+ *
+ * Called from the reader thread only, during the run and after the join
+ * alike, so the periodic line and the total cannot disagree. Everything
+ * but the chip's error counts comes from one snapshot taken under the
+ * ring's lock, the forwarder's last published counts included: a
+ * forwarder blocked in an output still gets its account printed. The
+ * chip's error counts are written and read by this thread alone. The
+ * sinks' names and output flags, and the dissector count, are set before
+ * the forwarder starts and never change.
  */
 static void
 _report_stats(const char *what)
 {
-    const struct capture_stats  *cs = capture_stats();
-    const struct uwb_rx_errors  *re = uwb_rx_errors();
+    const struct capture_stats      cs = capture_stats();
+    const struct capture_forwarded *fw = &cs.fwd;
+    const struct uwb_rx_errors     *re = uwb_rx_errors();
 
-    WARN("%s: captured %lu, forwarded %lu, ring high-water %lu",
-	 what, cs->captured, cs->consumed, cs->high_water);
+    WARN("%s: captured %lu, forwarded %lu, ring high-water %lu/%u",
+	 what, cs.captured, cs.consumed, cs.high_water,
+	 CAPTURE_RING_DEPTH);
 
-    WARN("%s: filtered %lu, delivered %lu", what, filtered, delivered);
+    WARN("%s: filtered %lu, delivered %lu", what,
+	 fw->filtered, fw->delivered);
 
-    for (size_t i = 0; i < nsinks; i++) {
+    /* fw->nsinks is 0 only before the forwarder's first publish. */
+    for (size_t i = 0; i < fw->nsinks; i++) {
+	const struct capture_sink_stats *ss = &fw->sink[i];
+
 	if (sinks[i].output)
 	    WARN("%s: %s: %lu written%s", what, sinks[i].name,
-		 sinks[i].written, sinks[i].failed ? ", FAILED" : "");
+		 ss->written, ss->failed ? ", FAILED" : "");
+	if (ss->dropped)
+	    WARN("%s: %s: %lu dropped (link busy)", what, sinks[i].name,
+		 ss->dropped);
     }
-    if (eth_ctx.dropped)
-	WARN("%s: ethernet: %lu dropped (link busy)", what, eth_ctx.dropped);
 
-    if (cs->overrun || cs->truncated)
+    if (cs.overrun || cs.truncated)
 	WARN("%s: lost %lu to the ring (forwarding fell behind),"
 	     " truncated %lu",
-	     what, cs->overrun, cs->truncated);
+	     what, cs.overrun, cs.truncated);
 
     if (dissect_count() > 0) {
-	const struct dissect_stats *ds = dissect_stats();
-
 	/* described and unrecognised only move when a line was actually
 	 * wanted (that is, under -v or -w): a run with neither never asks
 	 * a dissector to describe anything, so they stay at zero while
 	 * dropped still counts. dissect.h says the same from the other
 	 * side. */
 	WARN("%s: dissected %lu, unrecognised %lu, dropped by filter %lu",
-	     what, ds->described, ds->unrecognised, ds->dropped);
+	     what, fw->dissect.described, fw->dissect.unrecognised,
+	     fw->dissect.dropped);
     }
 
     if (re->total)
@@ -311,23 +347,19 @@ _report_stats(const char *what)
 
 
 static int
-_sink_report(void *ctx, const struct capture_frame *frame, const char *note,
-	     unsigned long lost_ring)
+_sink_report(void *ctx, const struct capture_frame *frame, const char *note)
 {
     (void)ctx;
-    (void)lost_ring;
     _report_frame(frame, note);
     return 0;
 }
 
 static int
-_sink_pcapng(void *ctx, const struct capture_frame *frame, const char *note,
-	     unsigned long lost_ring)
+_sink_pcapng(void *ctx, const struct capture_frame *frame, const char *note)
 {
     const char *path = ctx;
     int         werr = pcapng_write(frame, note);
 
-    (void)lost_ring;
     if (werr < 0) {
 	WARN("failed writing to %s (%s)", path, strerror(-werr));
 	return -1;
@@ -346,8 +378,7 @@ _sink_pcapng_close(void *ctx)
 }
 
 static int
-_sink_eth(void *ctx, const struct capture_frame *frame, const char *note,
-	  unsigned long lost_ring)
+_sink_eth(void *ctx, const struct capture_frame *frame, const char *note)
 {
     struct eth_sink *es = ctx;
     uint8_t hdr[WIRE_MAX_SIZE];
@@ -362,7 +393,7 @@ _sink_eth(void *ctx, const struct capture_frame *frame, const char *note,
      * which it is being handed.
      */
     if (!es->raw) {
-	hdrlen = wire_encode(hdr, sizeof(hdr), frame, lost_ring);
+	hdrlen = wire_encode(hdr, sizeof(hdr), frame);
 	if (hdrlen == 0) {
 	    /* Cannot happen: hdr is WIRE_MAX_SIZE, which is the
 	     * largest header there is. Reported rather than ignored
@@ -412,11 +443,48 @@ _sinks_init(void)
 	es->raw = config.raw ? true : false;
 	sinks[nsinks++] = (struct forward_sink){
 	    .name = "ethernet", .output = true,
-	    .ctx = es, .write = _sink_eth, .close = NULL };
+	    .ctx = es, .write = _sink_eth, .close = NULL,
+	    .dropped = &es->dropped };
     }
 }
 
 
+/* The forwarding thread: forward.c's loop, at normal priority.
+ *
+ * It inherits SCHED_FIFO from the process bitters_reduced_latency() made
+ * real-time, and drops it first thing: the dissectors, write(2) and
+ * sendmsg(2) it runs are exactly the work that must not compete with the
+ * reader for the CPU. Failing to drop it is reported and survived, since
+ * the run still works, only with the forwarder at the reader's priority.
+ * It never calls into the driver or bitters.
+ */
+static void *
+_forwarder(void *arg)
+{
+    struct forwarder  *fw = arg;
+    struct sched_param sp = { .sched_priority = 0 };
+
+    int err = pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+    if (err != 0)
+	WARN("forwarder: unable to leave real-time scheduling (%s)",
+	     strerror(err));
+
+    if (forward_run(&fw->opts, sinks, nsinks, fw->count,
+		    &stop_requested) == FORWARD_END_NO_OUTPUT)
+	WARN("every output has failed: ending the run");
+
+    return NULL;
+}
+
+
+/* The reader: the main thread, at the real-time priority, runs the chip.
+ *
+ * Each wake-up drains the chip's events, whose rx_ok callback puts frames
+ * in the ring, and does nothing else that could take long: the frames
+ * leave the program on the forwarding thread. It ends when the stop flag
+ * is set, by a signal or by the forwarder, at the next wake-up, which
+ * POLL_TIMEOUT_MS bounds.
+ */
 int loop(void) {
     struct pollfd pollfd[1];
     uwb_fill_pollfd(&pollfd[0]);
@@ -424,18 +492,12 @@ int loop(void) {
     /* Armed once, here, and not again per iteration. Under double
      * buffering the driver re-enables the receiver itself in the
      * good-frame path, and errors re-arm from _rx_error() in
-     * uwb_dw1000.c, so there is nothing left for this loop to arm. The
-     * re-arm that used to sit at the bottom of it is the mistake probe
-     * removed in "probe: receive double-buffered, and stop arming the
-     * receiver off": an unconditional re-arm around a wait turns the
-     * receiver off for exactly the window a frame arrives in.
+     * uwb_dw1000.c, so there is nothing left for this loop to arm. An
+     * unconditional re-arm around the wait would turn the receiver off
+     * for exactly the window a frame arrives in.
      */
     uwb_rx_start();
 
-    const struct forward_opts fopts = {
-	.filter    = config.dissect_filter ? true : false,
-	.want_line = config.verbose || (config.pcapng != NULL),
-    };
     unsigned long reported_lost_ring = 0;
     unsigned long reported_lost_chip = 0;
     struct timespec next_stats;
@@ -443,7 +505,7 @@ int loop(void) {
     clock_gettime(CLOCK_MONOTONIC, &next_stats);
     next_stats.tv_sec += config.stats;
 
-    while (!stop_requested) {
+    while (!atomic_load(&stop_requested)) {
 	int n = poll(pollfd, __arraycount(pollfd), POLL_TIMEOUT_MS);
 	if (n < 0) {
 	    if (errno == EINTR)
@@ -455,71 +517,24 @@ int loop(void) {
 	/* On a timeout too, not only on an edge. See drain.h. */
 	drain_events((n > 0) && pollfd[0].revents);
 
-	/* Drain what the callbacks captured. This is where the frame
-	 * leaves the program, deliberately outside the callback that
-	 * received it: eth_send() is a blocking sendmsg(2) and
-	 * pcapng_write() a write(2).
-	 *
-	 * The loss counts go on each frame's header. The ring's is read
-	 * per frame, after capture_get(): the ring's overrun is accounted
-	 * by the read itself, so a count taken before the loop would tell
-	 * a receiver about every gap except the one it is looking at. The
-	 * chip's is not read here at all: it rides on the frame, stamped
-	 * when the frame was captured.
-	 */
-	const struct capture_stats *cs = capture_stats();
-
-	struct capture_frame frame;
-	while (capture_get(&frame)) {
-	    switch (forward_frame(&fopts, sinks, nsinks, &frame,
-				  cs->overrun)) {
-	    case FORWARD_FILTERED:
-		filtered++;
-		break;
-	    case FORWARD_DELIVERED:
-		delivered++;
-		break;
-	    case FORWARD_NOT_DELIVERED:
-		break;
-	    }
-
-	    /* The account is the run's product, so a run with nowhere
-	     * left to send frames ends here, cleanly, rather than
-	     * capturing for nobody. */
-	    if (forward_outputs_open(sinks, nsinks) == 0) {
-		WARN("every output has failed: ending the run");
-		stop_requested = 1;
-		break;
-	    }
-
-	    /* Compared unsigned, with config.count known positive by the
-	     * test before it: casting the count of frames delivered down
-	     * to a signed long would go negative on a 32-bit host after
-	     * two billion frames, which is a long capture but not an
-	     * impossible one. */
-	    if ((config.count > 0) &&
-		(delivered >= (unsigned long)config.count)) {
-		stop_requested = 1;
-		break;
-	    }
-	}
-
 	/* Frames lost, reported when a count moves rather than per frame,
 	 * so a burst of losses does not itself cost time in this loop.
 	 * Two counts, because they mean different things: the ring
 	 * overran because forwarding fell behind the radio, the chip
-	 * overran because the read-out fell behind it.
+	 * overran because the read-out fell behind it. Both come from one
+	 * snapshot of the ring's counters, taken under its lock.
 	 */
-	if (cs->overrun != reported_lost_ring) {
+	struct capture_stats cs = capture_stats();
+
+	if (cs.overrun != reported_lost_ring) {
 	    WARN("lost %lu frame(s): forwarding fell behind the radio",
-		 cs->overrun - reported_lost_ring);
-	    reported_lost_ring = cs->overrun;
+		 cs.overrun - reported_lost_ring);
+	    reported_lost_ring = cs.overrun;
 	}
-	unsigned long chip = uwb_rx_errors()->overrun;
-	if (chip != reported_lost_chip) {
+	if (cs.lost_chip != reported_lost_chip) {
 	    WARN("lost %lu frame(s): the chip overran (both buffers held)",
-		 chip - reported_lost_chip);
-	    reported_lost_chip = chip;
+		 cs.lost_chip - reported_lost_chip);
+	    reported_lost_chip = cs.lost_chip;
 	}
 
 	if (config.stats > 0) {
@@ -670,7 +685,11 @@ int main(int argc, const char* argv[]) {
      * clock tracking and two for the quality figures), for a capture
      * that then cannot say when anything arrived or how strongly.
      */
-    capture_init(uwb_capture_ops(config.no_metadata ? false : true));
+    int cerr = capture_init(uwb_capture_ops(config.no_metadata ? false
+								: true));
+    if (cerr < 0) {
+	DIE("failed to create the frame ring's lock (%s)", strerror(-cerr));
+    }
 
     if (uwb_config_dw1000_radio(&dw1000_radio) < 0) {
 	DIE("selected UWB configuration is invalid");
@@ -744,12 +763,57 @@ int main(int argc, const char* argv[]) {
 	     hwaddr[0], hwaddr[1], hwaddr[2], hwaddr[3], hwaddr[4], hwaddr[5]);
     }
 
-    /* Loop for incoming packets
+    /* The forwarding thread, created with SIGINT and SIGTERM blocked so
+     * that it inherits a mask without them: a signal is then delivered
+     * to the reader, whose poll(2) returning EINTR is how it notices.
+     * SIGPIPE, ignored above, stays ignored in both threads, since a
+     * disposition is the process's.
+     */
+    fwd.opts = (struct forward_opts){
+	.filter    = config.dissect_filter ? true : false,
+	.want_line = config.verbose || (config.pcapng != NULL),
+    };
+    fwd.count = (config.count > 0) ? (unsigned long)config.count : 0;
+
+    sigset_t stop_signals, prev_mask;
+    sigemptyset(&stop_signals);
+    sigaddset(&stop_signals, SIGINT);
+    sigaddset(&stop_signals, SIGTERM);
+
+    int terr = pthread_sigmask(SIG_BLOCK, &stop_signals, &prev_mask);
+    if (terr != 0) {
+	DIE("failed to block signals for the forwarder (%s)",
+	    strerror(terr));
+    }
+
+    pthread_t forwarder;
+    terr = pthread_create(&forwarder, NULL, _forwarder, &fwd);
+    if (terr != 0) {
+	DIE("failed to start the forwarding thread (%s)", strerror(terr));
+    }
+
+    terr = pthread_sigmask(SIG_SETMASK, &prev_mask, NULL);
+    if (terr != 0) {
+	DIE("failed to unblock signals for the reader (%s)",
+	    strerror(terr));
+    }
+
+    /* This thread becomes the reader. Whichever way its loop ends, the
+     * forwarder is told nothing more is coming, empties the ring (or has
+     * already returned, when it ended the run itself), and is joined
+     * before the total, so the total carries its last publish and
+     * forward_close() below runs with no other thread in the sinks.
      */
     int rc = loop();
 
-    /* What the run saw, which is the thing that used to be thrown away
-     * with the process. On stderr, so that `-w -` piping pcapng into
+    capture_finish();
+
+    terr = pthread_join(forwarder, NULL);
+    if (terr != 0) {
+	DIE("failed to join the forwarding thread (%s)", strerror(terr));
+    }
+
+    /* What the run saw. On stderr, so that `-w -` piping pcapng into
      * wireshark is unaffected by it.
      */
     _report_stats("total");

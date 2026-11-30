@@ -153,8 +153,9 @@ those frames are dropped and counted in the account. The exit status is
 2 when any output failed during the run or closing one failed, and 0
 otherwise.
 
-Ctrl-C (or a `TERM`) stops the loop rather than killing the program
-outright, and the run prints its reception account on the way out:
+Ctrl-C (or a `TERM`) stops the reader rather than killing the program
+outright; the forwarder then sends what the ring still holds, and the
+run prints its reception account on the way out:
 how many frames were captured and forwarded, how deep the ring ever
 got, how many were lost to the ring falling behind or to the chip
 overrunning, and how many receive errors the chip reported, broken
@@ -284,17 +285,21 @@ before the callback returns, because `RX_BUFFER` swings with the
 pointer.
 
 That second obligation is what the ring is for. `eth_send()` is a
-blocking `sendmsg(2)`; doing it inside the callback would hold the
-callback open across the kernel's network path while the next frame is
-already arriving. So the callback copies the frame into a ring slot and
-returns, and the loop forwards what the ring holds afterwards.
-`capture.c` carries the detail, including why it needs no lock where
-probe's equivalent does.
+blocking `sendmsg(2)` and the pcapng output a `write(2)`; doing either
+inside the callback would hold the callback open across the kernel while
+the next frame is already arriving. So the program runs two threads.
+The reader, at the real-time priority the program asks for at start-up,
+waits on the chip's interrupt, and its callback copies each frame into a
+ring slot and returns. The forwarder, at normal priority, takes frames
+out of the ring and runs the dissectors and the outputs. The ring is
+the only thing they share, behind one lock in `capture.c`, and the
+reader never waits for the forwarder to make room: a slow output costs
+ring entries, not the chip's attention.
 
-A frame that reached the host can still be lost, in one place: if
-forwarding falls more than the ring's depth (16) behind the radio, the
-oldest entries are overwritten. That is counted, and the loop says so on
-stderr when the count moves: `lost N frame(s): forwarding fell behind
+A frame that reached the host can still be lost, in one place: if the
+forwarder falls more than the ring's depth (16) behind the radio, the
+oldest entries are overwritten. That is counted, and the reader says so
+on stderr when the count moves: `lost N frame(s): forwarding fell behind
 the radio`. An overrun on the *chip* (both buffers held and a third
 frame arriving) loses frames too, but earlier and for a different
 reason, so it is counted and reported separately: the driver recovers it
@@ -302,11 +307,12 @@ and reports it through the `rx_error` callback, which re-arms. That
 callback is not optional under double buffering, as
 `dw1000_initialise()` refuses `dblbuff` without one.
 
-Whether the ring's depth of 16 is enough for a given run is no longer a
-guess: the reception account (`--stats N`, or when the run ends) reports
-the high-water mark alongside the overrun count, so a run that never
-passed 2 has 14 entries to spare and a run that overran knows by how
-much.
+Whether the ring's depth of 16 is enough for a given run is measured,
+not guessed: the reception account (`--stats N`, or when the run ends)
+reports the high-water mark out of 16 alongside the overrun count. A
+mark that stays low has room to spare; a mark that reaches 16 means a
+dissector or an output is too slow for the traffic, and the overrun
+count then says how many frames that cost.
 
 ## Example
 

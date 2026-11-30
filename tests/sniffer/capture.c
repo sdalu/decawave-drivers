@@ -21,9 +21,10 @@
  *  - seq counts from 0, never repeats, and gets come out oldest first;
  *  - a get on an empty ring returns false;
  *  - overrun: 17 puts lose exactly the oldest 1 (overrun == 1, the next
- *    get hands back seq 1), and 40 puts with no gets lose the oldest 24
- *    (overrun == 40 - 16, the next get hands back seq 24); in both cases
- *    consumed + overrun accounts for every frame capture_put() took;
+ *    get hands back seq 1 stamped lost_ring 1), and 40 puts with no gets
+ *    lose the oldest 24 (overrun == 40 - 16, the next get hands back seq
+ *    24 stamped lost_ring 24); in both cases consumed + overrun accounts
+ *    for every frame capture_put() took;
  *  - truncation: a reported length past DW1000_FRAME_MAXSIZE is copied
  *    only up to DW1000_FRAME_MAXSIZE, flagged CAPTURE_F_TRUNCATED,
  *    counted in stats.truncated, and frame->reported keeps the full
@@ -38,7 +39,11 @@
  *  - chip loss: losses noted between two puts appear on the second frame
  *    and not the first, frames with no loss between them carry the same
  *    count, the count is cumulative and capture_init() resets it, all
- *    read out after the last loss so a count sampled at get time fails.
+ *    read out after the last loss so a count sampled at get time fails;
+ *  - capture_wait(): -ETIMEDOUT on an empty ring, 0 with a frame
+ *    waiting, 0 still after capture_finish() while a frame is left,
+ *    -ESHUTDOWN once it is taken, and capture_init() clears the finish.
+ *    The two-thread behaviour is tests/sniffer/ring_threads.c's.
  *
  * Covers, in the wire encoder (wire.c):
  *  - 32 bytes written with no metadata, 64 with;
@@ -58,6 +63,7 @@
  * tests/tests-sniffer.sh.
  */
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -134,7 +140,7 @@ static const char *
 case_init_resets(void)
 {
     struct capture_frame f;
-    const struct capture_stats *st;
+    struct capture_stats st;
 
     capture_init(&ops_no_meta);
     capture_put(20, false);
@@ -143,12 +149,12 @@ case_init_resets(void)
 
     capture_init(&ops_no_meta);
     st = capture_stats();
-    if (st->captured || st->consumed || st->overrun ||
-	st->truncated || st->high_water)
+    if (st.captured || st.consumed || st.overrun ||
+	st.truncated || st.high_water || st.lost_chip)
 	return REASON("stats not zeroed: captured=%lu consumed=%lu"
 		      " overrun=%lu truncated=%lu high_water=%lu",
-		      st->captured, st->consumed, st->overrun,
-		      st->truncated, st->high_water);
+		      st.captured, st.consumed, st.overrun,
+		      st.truncated, st.high_water);
     if (capture_get(&f))
 	return "ring not empty after re-init";
 
@@ -256,7 +262,7 @@ static const char *
 case_overrun_one(void)
 {
     struct capture_frame f;
-    const struct capture_stats *st;
+    struct capture_stats st;
     unsigned i, n;
 
     capture_init(&ops_no_meta);
@@ -267,10 +273,13 @@ case_overrun_one(void)
 	return "ring reported empty after 17 puts";
     if (f.seq != 1)
 	return REASON("first seq after 17 puts is %u, want 1", f.seq);
+    if (f.lost_ring != 1)
+	return REASON("first frame after 17 puts lost_ring = %lu, want 1",
+		      f.lost_ring);
 
     st = capture_stats();
-    if (st->overrun != 1)
-	return REASON("overrun=%lu after 17 puts, want 1", st->overrun);
+    if (st.overrun != 1)
+	return REASON("overrun=%lu after 17 puts, want 1", st.overrun);
 
     n = 1; /* the get above */
     while (capture_get(&f))
@@ -279,11 +288,11 @@ case_overrun_one(void)
 	return REASON("drained %u frames after 17 puts, want 16", n);
 
     st = capture_stats();
-    if (st->captured != 17)
-	return REASON("captured=%lu, want 17", st->captured);
-    if (st->consumed + st->overrun != st->captured)
+    if (st.captured != 17)
+	return REASON("captured=%lu, want 17", st.captured);
+    if (st.consumed + st.overrun != st.captured)
 	return REASON("consumed(%lu) + overrun(%lu) != captured(%lu)",
-		      st->consumed, st->overrun, st->captured);
+		      st.consumed, st.overrun, st.captured);
 
     return NULL;
 }
@@ -297,7 +306,7 @@ static const char *
 case_overrun_deep(void)
 {
     struct capture_frame f;
-    const struct capture_stats *st;
+    struct capture_stats st;
     unsigned i, n;
 
     capture_init(&ops_no_meta);
@@ -308,11 +317,14 @@ case_overrun_deep(void)
 	return "ring reported empty after 40 puts";
     if (f.seq != 24)
 	return REASON("first seq after 40 puts is %u, want 24", f.seq);
+    if (f.lost_ring != 24)
+	return REASON("first frame after 40 puts lost_ring = %lu, want 24",
+		      f.lost_ring);
 
     st = capture_stats();
-    if (st->overrun != 40 - 16)
+    if (st.overrun != 40 - 16)
 	return REASON("overrun=%lu after 40 puts, want %d",
-		      st->overrun, 40 - 16);
+		      st.overrun, 40 - 16);
 
     n = 1;
     while (capture_get(&f))
@@ -321,11 +333,11 @@ case_overrun_deep(void)
 	return REASON("drained %u frames after 40 puts, want 16", n);
 
     st = capture_stats();
-    if (st->captured != 40)
-	return REASON("captured=%lu, want 40", st->captured);
-    if (st->consumed + st->overrun != st->captured)
+    if (st.captured != 40)
+	return REASON("captured=%lu, want 40", st.captured);
+    if (st.consumed + st.overrun != st.captured)
 	return REASON("consumed(%lu) + overrun(%lu) != captured(%lu)",
-		      st->consumed, st->overrun, st->captured);
+		      st.consumed, st.overrun, st.captured);
 
     return NULL;
 }
@@ -339,7 +351,7 @@ static const char *
 case_truncation(void)
 {
     struct capture_frame f;
-    const struct capture_stats *st;
+    struct capture_stats st;
     size_t reported = DW1000_FRAME_MAXSIZE + 37;
 
     capture_init(&ops_no_meta);
@@ -358,8 +370,8 @@ case_truncation(void)
 	return "truncated payload bytes do not match the offset pattern";
 
     st = capture_stats();
-    if (st->truncated != 1)
-	return REASON("stats.truncated=%lu, want 1", st->truncated);
+    if (st.truncated != 1)
+	return REASON("stats.truncated=%lu, want 1", st.truncated);
 
     return NULL;
 }
@@ -373,7 +385,7 @@ static const char *
 case_high_water_one_at_a_time(void)
 {
     struct capture_frame f;
-    const struct capture_stats *st;
+    struct capture_stats st;
     unsigned i;
 
     capture_init(&ops_no_meta);
@@ -384,8 +396,8 @@ case_high_water_one_at_a_time(void)
     }
 
     st = capture_stats();
-    if (st->high_water != 1)
-	return REASON("high_water=%lu, want 1", st->high_water);
+    if (st.high_water != 1)
+	return REASON("high_water=%lu, want 1", st.high_water);
 
     return NULL;
 }
@@ -393,7 +405,7 @@ case_high_water_one_at_a_time(void)
 static const char *
 case_high_water_burst(void)
 {
-    const struct capture_stats *st;
+    struct capture_stats st;
     unsigned i;
 
     capture_init(&ops_no_meta);
@@ -401,9 +413,9 @@ case_high_water_burst(void)
 	capture_put(20, false);
 
     st = capture_stats();
-    if (st->high_water != 5)
+    if (st.high_water != 5)
 	return REASON("high_water=%lu after 5 puts with no gets, want 5",
-		      st->high_water);
+		      st.high_water);
 
     return NULL;
 }
@@ -572,7 +584,8 @@ case_wire_header_no_metadata(void)
     f.lost_chip = 222;
 
     memset(buf, 0xAA, sizeof(buf));
-    n = wire_encode(buf, sizeof(buf), &f, 111);
+    f.lost_ring = 111;
+    n = wire_encode(buf, sizeof(buf), &f);
 
     if (n != WIRE_HDR_SIZE)
 	return REASON("wire_encode() returned %zu, want %u (no metadata)",
@@ -646,7 +659,7 @@ case_wire_header_metadata(void)
     f.meta.carrier_drift      = 1000098;
 
     memset(buf, 0xAA, sizeof(buf));
-    n = wire_encode(buf, sizeof(buf), &f, 0);
+    n = wire_encode(buf, sizeof(buf), &f);
 
     if (n != WIRE_HDR_SIZE + WIRE_META_SIZE)
 	return REASON("wire_encode() returned %zu, want %u (with metadata)",
@@ -713,7 +726,7 @@ case_wire_bufsz_too_small(void)
     base_frame(&f);
     memset(buf, 0x5A, sizeof(buf));
     memcpy(before, buf, sizeof(buf));
-    n = wire_encode(buf, WIRE_HDR_SIZE - 1, &f, 0);
+    n = wire_encode(buf, WIRE_HDR_SIZE - 1, &f);
     if (n != 0)
 	return REASON("no-metadata, bufsz too small: returned %zu, want 0", n);
     if (memcmp(buf, before, sizeof(buf)) != 0)
@@ -722,7 +735,7 @@ case_wire_bufsz_too_small(void)
     f.flags = CAPTURE_F_METADATA;
     memset(buf, 0x5A, sizeof(buf));
     memcpy(before, buf, sizeof(buf));
-    n = wire_encode(buf, WIRE_HDR_SIZE + WIRE_META_SIZE - 1, &f, 0);
+    n = wire_encode(buf, WIRE_HDR_SIZE + WIRE_META_SIZE - 1, &f);
     if (n != 0)
 	return REASON("with-metadata, bufsz too small: returned %zu, want 0", n);
     if (memcmp(buf, before, sizeof(buf)) != 0)
@@ -748,7 +761,7 @@ case_wire_truncated(void)
     f.reported = 200;
     f.flags    = CAPTURE_F_TRUNCATED;
 
-    n = wire_encode(buf, sizeof(buf), &f, 0);
+    n = wire_encode(buf, sizeof(buf), &f);
     if (n != WIRE_HDR_SIZE)
 	return REASON("wire_encode() returned %zu, want %u", n, WIRE_HDR_SIZE);
     if (!(rd16(buf + 6) & WIRE_F_TRUNCATED))
@@ -893,6 +906,45 @@ case_to_dissect(void)
 }
 
 
+/*----------------------------------------------------------------------*/
+/* capture_wait() and capture_finish(), on one thread			*/
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_wait_finish(void)
+{
+    struct capture_frame f;
+    int rc;
+
+    if ((rc = capture_init(&ops_no_meta)) != 0)
+	return REASON("capture_init() = %d, want 0", rc);
+
+    if ((rc = capture_wait(10)) != -ETIMEDOUT)
+	return REASON("wait on an empty ring = %d, want -ETIMEDOUT", rc);
+
+    capture_put(10, false);
+    if ((rc = capture_wait(10)) != 0)
+	return REASON("wait with a frame waiting = %d, want 0", rc);
+
+    /* A frame left in the ring outlives the finish: the consumer is told
+     * it is over only once it has emptied the ring. */
+    capture_finish();
+    if ((rc = capture_wait(10)) != 0)
+	return REASON("wait after finish, frame left = %d, want 0", rc);
+    if (!capture_get(&f))
+	return "capture_get() ran dry after a successful wait";
+    if ((rc = capture_wait(10)) != -ESHUTDOWN)
+	return REASON("wait after finish, ring empty = %d, want -ESHUTDOWN",
+		      rc);
+
+    capture_init(&ops_no_meta);
+    if ((rc = capture_wait(10)) != -ETIMEDOUT)
+	return REASON("capture_init() left the ring finished (%d)", rc);
+
+    return NULL;
+}
+
+
 int
 main(void)
 {
@@ -908,6 +960,7 @@ main(void)
     step("metadata absent (read_meta == NULL)",	   case_metadata_absent());
     step("metadata present, unchanged",		   case_metadata_present());
     step("chip loss stamped at capture time",	   case_chip_loss_stamp());
+    step("wait and finish, one thread",		   case_wait_finish());
     step("wire: header, no metadata",		   case_wire_header_no_metadata());
     step("wire: header and metadata block",	   case_wire_header_metadata());
     step("wire: bufsz too small writes nothing",   case_wire_bufsz_too_small());

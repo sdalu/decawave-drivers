@@ -8,12 +8,17 @@
 # wants libpopt: a sniffer is a Linux program for a Pi, and this script
 # is run wherever the tree is. So six of its nine translation units
 # are built here (capture.c, wire.c, pcapng.c, dissect.c and forward.c need
-# none of that; cmdline.c needs only libpopt), by six tests:
+# none of that; cmdline.c needs only libpopt), by seven tests:
 #
-#   capture   the frame ring: the read-out seam, oldest-first delivery,
-#             the overrun accounting, truncation, the high-water mark,
-#             wire.c's header byte by byte at its documented offsets, and
-#             the flattening of a captured frame for a dissector
+#   capture   the frame ring on one thread: the read-out seam,
+#             oldest-first delivery, the overrun accounting, truncation,
+#             the high-water mark, the wait and the finish, wire.c's
+#             header byte by byte at its documented offsets, and the
+#             flattening of a captured frame for a dissector
+#   ring      the frame ring across two threads, as the reader and the
+#             forwarder run it: a slow consumer overruns with every frame
+#             it gets whole and its ring loss stamped, a fast one loses
+#             nothing. Run under ThreadSanitizer when CFLAGS asks for it
 #   pcapng    the pcapng writer: the three block types, their lengths and
 #             their padding, each block reaching a pipe as it is written,
 #             and a file handed to tcpdump(1) at the end
@@ -25,7 +30,9 @@
 #             sink, that with no dissector every sink is called in order,
 #             that a dissector's line reaches the sinks only when one is
 #             wanted, and that a failing sink is closed once and
-#             not written again while the others go on
+#             not written again while the others go on; and forward_run(),
+#             the forwarding thread's loop: drained after the finish,
+#             ended by --count and by no output left
 #   drain     drain.h, loop()'s one wake-up of the chip's events, run
 #             against a stub uwb_wait_events() and uwb_process_events():
 #             that a poll(2) timeout drains what an edge left pending
@@ -129,15 +136,19 @@ elif $cc -I/usr/local/include -o "$tmp/popt" "$tmp/popt.c" \
 fi
 
 status=0
-for t in capture pcapng dissect forward drain cmdline; do
+for t in capture ring pcapng dissect forward drain cmdline; do
     args=
     xcflags=
     xlibs=
     case $t in
-    capture) src="$app/capture.c $app/wire.c" ;;
+    # capture.c guards its ring with a pthread mutex, so every test that
+    # links it is built with -pthread, as build.sh builds the program.
+    capture) src="$app/capture.c $app/wire.c"; xlibs=-pthread ;;
+    ring)    src="$app/capture.c";             xlibs=-pthread ;;
     pcapng)  src="$app/pcapng.c"              ;;
     dissect) src="$app/dissect.c"; args=$fixtures ;;
-    forward) src="$app/forward.c $app/capture.c $app/dissect.c" ;;
+    forward) src="$app/forward.c $app/capture.c $app/dissect.c"
+	     xlibs=-pthread ;;
     drain)   src=                             ;;
     cmdline)
 	# cmdline.c includes config.h, which includes bitters/rpi.h for

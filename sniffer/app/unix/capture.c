@@ -39,18 +39,33 @@
  * of them, and it is a separate call so that a run that wants the highest
  * frame rate can leave it out and spend no SPI time on it.
  *
- * There is no lock here, and unlike probe there does not need to be one.
- * probe's producer runs on its port's event thread while a role thread
- * consumes, so it takes the bus lock around both ends. In this program
- * producer and consumer are the same thread: capture_put() is reached
- * from the rx_ok callback inside dw1000_process_events(), and
- * capture_get() is called from the loop in main.c that called
- * dw1000_process_events() and has returned from it. bitters does run a
- * GPIO IRQ thread, but it only dispatches registered callbacks and this
- * program registers none: it polls the interrupt's file descriptor
- * itself. Nothing here is reachable from two threads at once. Were that
- * to change, this file is where the lock would go, and the comment in
- * probe/src/exchange.c explains why a mutex rather than atomics.
+ * The ring is shared by two threads, and this file is the only place
+ * that knows it. capture_put() runs on the reader thread, inside the
+ * rx_ok callback that dw1000_process_events() calls, at the real-time
+ * priority bitters_reduced_latency() gave the process.
+ * capture_get() runs on the forwarding thread, at normal priority,
+ * which spends its time in the dissectors, write(2) and sendmsg(2).
+ * The two are decoupled by the ring alone: the reader never waits for
+ * the forwarder to free a slot, and a forwarder that falls more than
+ * the ring's depth behind loses the oldest frames, counted as overrun,
+ * instead of holding the reader back until the chip overruns.
+ *
+ * One mutex, rx_lock, guards the sequence counters, the stats, the chip
+ * loss count, the forwarder's published counts and the finished flag; one condition variable, rx_cond,
+ * is what the forwarder sleeps on. A mutex rather than atomics for the
+ * reason probe/src/exchange.c gives: the state is several words that
+ * have to move together. The mutex inherits priority, so a forwarder
+ * holding it is run at the reader's priority until it lets go, and the
+ * reader's wait is one frame's copy and no longer.
+ *
+ * The read-out from the chip, which is the slow part of capture_put(),
+ * happens without the lock, into a slot the forwarder cannot be reading.
+ * The invariant that makes that safe: the forwarder copies only frames
+ * whose sequence is in [oldest, rx_frame_seq), where oldest counts the
+ * claimed slot (rx_claimed) as already written over, and it copies them
+ * under the lock. The slot being filled is frame rx_frame_seq's, which
+ * is outside that range, and it is the slot of frame
+ * rx_frame_seq - RX_RING, which the claim has just put outside it too.
  *
  * Nothing in this file touches the chip, or any header that does. That is
  * deliberate and it is new: the read-out goes through capture_ops, so the
@@ -59,6 +74,8 @@
  * does and what there was previously no way to do.
  */
 
+#include <errno.h>
+#include <pthread.h>
 #include <string.h>
 #include <time.h>
 
@@ -68,44 +85,112 @@
  * about 2.5 kB in standard mode. Deeper than probe's four because the two
  * are absorbing different things: probe covers the one or two frames a
  * two-node exchange makes in a gap, whereas this covers however many
- * frames arrive while the host is inside sendmsg(2), with no upper bound
- * on the traffic and every frame on the channel wanted.
+ * frames arrive while the forwarder is inside a dissector, write(2) or
+ * sendmsg(2), with no upper bound on the traffic and every frame on the
+ * channel wanted.
  *
- * Still not a tuned number, but no longer an unmeasurable one: it is
- * "enough that a scheduling hiccup on the forwarding side does not cost
- * frames", and capture_stats() now reports both whether it was exceeded
- * (overrun) and how close a run came to exceeding it (high_water), so a
- * bench run says which. */
-#define RX_RING 16u
+ * Not a tuned number, but a measured one: capture_stats() reports both
+ * whether it was exceeded (overrun) and how close a run came to
+ * exceeding it (high_water), so a bench run says whether it is enough. */
+#define RX_RING CAPTURE_RING_DEPTH
 
-static const struct capture_ops *rx_ops;
+static const struct capture_ops *rx_ops;	/* set before the threads */
 
 static struct capture_frame rx_ring[RX_RING];
-static unsigned long        rx_frame_seq;	/* frames captured, monotonic */
-static unsigned long        rx_read_upto;	/* frames consumed, monotonic */
-static unsigned long        rx_chip_lost;	/* chip overruns, cumulative  */
+
+static pthread_once_t  rx_once = PTHREAD_ONCE_INIT;
+static int             rx_once_rc;		/* creating the two below */
+static pthread_mutex_t rx_lock;
+static pthread_cond_t  rx_cond;			/* a frame, or finished    */
+
+/* All guarded by rx_lock. */
+static unsigned long        rx_frame_seq;	/* frames published        */
+static bool                 rx_claimed;		/* slot rx_frame_seq taken */
+static unsigned long        rx_read_upto;	/* frames consumed         */
+static bool                 rx_finished;	/* no more puts            */
 static struct capture_stats stats;
 
-void
+/* The lock inherits priority because its two holders run at different
+ * ones: without it, a forwarder preempted by any normal task while it
+ * holds the lock would keep the real-time reader waiting. The condition
+ * variable runs on CLOCK_MONOTONIC so a wall clock step cannot stretch
+ * or cut capture_wait()'s timeout. */
+static void
+_sync_create(void)
+{
+    pthread_mutexattr_t ma;
+    pthread_condattr_t  ca;
+    int                 err;
+
+    if ((err = pthread_mutexattr_init(&ma)) != 0)
+	goto out;
+    err = pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT);
+    if (err == 0)
+	err = pthread_mutex_init(&rx_lock, &ma);
+    pthread_mutexattr_destroy(&ma);
+    if (err != 0)
+	goto out;
+
+    if ((err = pthread_condattr_init(&ca)) != 0)
+	goto out_mutex;
+    err = pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    if (err == 0)
+	err = pthread_cond_init(&rx_cond, &ca);
+    pthread_condattr_destroy(&ca);
+    if (err == 0)
+	goto out;
+
+out_mutex:
+    pthread_mutex_destroy(&rx_lock);
+out:
+    rx_once_rc = -err;
+}
+
+int
 capture_init(const struct capture_ops *ops)
 {
-    rx_ops       = ops;
+    int err = pthread_once(&rx_once, _sync_create);
+    if (err != 0)
+	return -err;
+    if (rx_once_rc < 0)
+	return rx_once_rc;
+
+    rx_ops = ops;
+
+    pthread_mutex_lock(&rx_lock);
     rx_frame_seq = 0;
+    rx_claimed   = false;
     rx_read_upto = 0;
-    rx_chip_lost = 0;
+    rx_finished  = false;
     memset(&stats, 0, sizeof(stats));
+    pthread_mutex_unlock(&rx_lock);
+
+    return 0;
 }
 
 void
 capture_note_chip_loss(void)
 {
-    rx_chip_lost++;
+    pthread_mutex_lock(&rx_lock);
+    stats.lost_chip++;
+    pthread_mutex_unlock(&rx_lock);
 }
 
 void
 capture_put(size_t length, bool ranging)
 {
-    struct capture_frame *slot = &rx_ring[rx_frame_seq % RX_RING];
+    /* The claim: the slot this frame goes into, and the chip loss count
+     * it carries, sampled here so it says what the chip had lost by the
+     * time this frame was taken and not by the time it is forwarded.
+     * From here until the publish below the forwarder treats the slot as
+     * written over (see the invariant at the top of this file). */
+    pthread_mutex_lock(&rx_lock);
+    unsigned long seq       = rx_frame_seq;
+    unsigned long lost_chip = stats.lost_chip;
+    rx_claimed = true;
+    pthread_mutex_unlock(&rx_lock);
+
+    struct capture_frame *slot = &rx_ring[seq % RX_RING];
 
     /* First, before any SPI traffic. This is the host's idea of when the
      * frame arrived, and it is what a pcapng timestamp is made of, so it
@@ -115,28 +200,23 @@ capture_put(size_t length, bool ranging)
      * capture, comes from read_meta() below. */
     clock_gettime(CLOCK_REALTIME, &slot->wall);
 
-    slot->flags    = ranging ? CAPTURE_F_RANGING : 0;
-    slot->reported = length;
-    slot->seq      = (uint32_t)rx_frame_seq;
-
-    /* Sampled here, in the callback, so the count says what the chip had
-     * lost by the time this frame was taken and not by the time it is
-     * forwarded. */
-    slot->lost_chip = rx_chip_lost;
+    slot->flags     = ranging ? CAPTURE_F_RANGING : 0;
+    slot->reported  = length;
+    slot->seq       = (uint32_t)seq;
+    slot->lost_chip = lost_chip;
 
     /* The reported length is not trusted into a fixed slot. In standard
      * mode the chip cannot report more than DW1000_FRAME_MAXSIZE, so this
      * is a guard rather than an expected path, but it is the guard that
      * keeps a build with proprietary long frames turned on from writing
-     * 1023 bytes into a 127 byte slot. It is flagged as well as counted
-     * now: the counter says a run truncated something, the flag says
-     * which frame, and a receiver handed only the short length could
-     * otherwise not tell a short frame from a mangled one. */
+     * 1023 bytes into a 127 byte slot. It is flagged as well as counted:
+     * the counter says a run truncated something, the flag says which
+     * frame, and a receiver handed only the short length could otherwise
+     * not tell a short frame from a mangled one. */
     size_t copy_len = length;
     if (copy_len > sizeof(slot->data)) {
 	copy_len     = sizeof(slot->data);
 	slot->flags |= CAPTURE_F_TRUNCATED;
-	stats.truncated++;
     }
 
     /* The read-outs themselves: this is the part that cannot be deferred,
@@ -152,31 +232,47 @@ capture_put(size_t length, bool ranging)
 	slot->flags |= CAPTURE_F_METADATA;
     }
 
-    /* Published last, so the count that indexes the slot only advances
-     * once the slot is whole. */
+    /* The publish: the count that indexes the slot advances only once
+     * the slot is whole, and under the lock, so the forwarder's copy
+     * sees every byte written above. */
+    pthread_mutex_lock(&rx_lock);
     rx_frame_seq++;
+    rx_claimed = false;
     stats.captured++;
+    if (slot->flags & CAPTURE_F_TRUNCATED)
+	stats.truncated++;
 
     /* How full the ring got, which is the measurement the ring depth
-     * never had. Taken here rather than in capture_get() because this is
-     * the only place the depth grows; the consumer only ever shrinks it. */
+     * never had. Taken here because this is the only place the depth
+     * grows. Capped at the depth: a forwarder further behind than that
+     * has already lost the difference, which overrun counts. */
     unsigned long depth = rx_frame_seq - rx_read_upto;
+    if (depth > RX_RING)
+	depth = RX_RING;
     if (depth > stats.high_water)
 	stats.high_water = depth;
+
+    pthread_cond_signal(&rx_cond);
+    pthread_mutex_unlock(&rx_lock);
 }
 
 bool
 capture_get(struct capture_frame *out)
 {
-    if (rx_read_upto == rx_frame_seq)
-	return false;
+    pthread_mutex_lock(&rx_lock);
 
-    /* Anything the producer has already written over is gone: the ring is
-     * RX_RING deep, so a consumer further behind than that has lost the
-     * oldest entries, and this is the only way a frame received by this
-     * program is lost. Same accounting as probe's frame_wait(). */
-    unsigned long oldest =
-	rx_frame_seq > RX_RING ? rx_frame_seq - RX_RING : 0;
+    if (rx_read_upto == rx_frame_seq) {
+	pthread_mutex_unlock(&rx_lock);
+	return false;
+    }
+
+    /* Anything the producer has already written over, or has claimed and
+     * is writing over now, is gone: the ring is RX_RING deep, so a
+     * consumer further behind than that has lost the oldest entries,
+     * and this is the only way a frame received by this program is lost.
+     * Same accounting as probe's frame_wait(). */
+    unsigned long front  = rx_frame_seq + (rx_claimed ? 1 : 0);
+    unsigned long oldest = front > RX_RING ? front - RX_RING : 0;
     if (rx_read_upto < oldest) {
 	stats.overrun += oldest - rx_read_upto;
 	rx_read_upto   = oldest;
@@ -188,32 +284,83 @@ capture_get(struct capture_frame *out)
      * it, which is long enough for the slot to be wanted again.
      *
      * Field by field, with only the bytes the frame actually has, rather
-     * than one struct assignment. In standard mode that saves a hundred
-     * bytes a frame and is not worth writing this way; in a build with
-     * proprietary long frames the slot is 1 kB and almost all of it is
-     * usually unused, and this loop runs once per frame forwarded. */
+     * than one struct assignment: this copy is what the producer may be
+     * waiting on, and in a build with proprietary long frames the slot is
+     * 1 kB and almost all of it is usually unused. */
     const struct capture_frame *slot = &rx_ring[rx_read_upto % RX_RING];
 
     memcpy(out->data, slot->data, slot->length);
-    out->length   = slot->length;
-    out->reported = slot->reported;
-    out->seq      = slot->seq;
-    out->flags    = slot->flags;
+    out->length    = slot->length;
+    out->reported  = slot->reported;
+    out->seq       = slot->seq;
+    out->flags     = slot->flags;
     out->lost_chip = slot->lost_chip;
-    out->wall     = slot->wall;
+    out->wall      = slot->wall;
     if (slot->flags & CAPTURE_F_METADATA)
 	out->meta = slot->meta;
 
     rx_read_upto++;
     stats.consumed++;
+    out->lost_ring = stats.overrun;
 
+    pthread_mutex_unlock(&rx_lock);
     return true;
 }
 
-const struct capture_stats *
+int
+capture_wait(int timeout_ms)
+{
+    struct timespec deadline;
+
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec  += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+	deadline.tv_sec++;
+	deadline.tv_nsec -= 1000000000L;
+    }
+
+    int err = 0;
+
+    pthread_mutex_lock(&rx_lock);
+    while ((rx_read_upto == rx_frame_seq) && !rx_finished && (err == 0))
+	err = pthread_cond_timedwait(&rx_cond, &rx_lock, &deadline);
+
+    /* A frame wins over a timeout or a finish that came with it: the
+     * forwarder empties the ring before it believes it is over. */
+    int rc = (rx_read_upto != rx_frame_seq) ? 0
+	   : rx_finished                    ? -ESHUTDOWN
+	   :                                  -err;
+    pthread_mutex_unlock(&rx_lock);
+
+    return rc;
+}
+
+void
+capture_finish(void)
+{
+    pthread_mutex_lock(&rx_lock);
+    rx_finished = true;
+    pthread_cond_broadcast(&rx_cond);
+    pthread_mutex_unlock(&rx_lock);
+}
+
+void
+capture_forwarded(const struct capture_forwarded *fwd)
+{
+    pthread_mutex_lock(&rx_lock);
+    stats.fwd = *fwd;
+    pthread_mutex_unlock(&rx_lock);
+}
+
+struct capture_stats
 capture_stats(void)
 {
-    return &stats;
+    pthread_mutex_lock(&rx_lock);
+    struct capture_stats snap = stats;
+    pthread_mutex_unlock(&rx_lock);
+
+    return snap;
 }
 
 void

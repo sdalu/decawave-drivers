@@ -8,6 +8,7 @@
 #ifndef SNIFFER_FORWARD_H
 #define SNIFFER_FORWARD_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -32,14 +33,13 @@ struct forward_sink {
      * @param[in] ctx	this sink's context
      * @param[in] frame	the captured frame
      * @param[in] note	the dissector's line for it, or NULL
-     * @param[in] lost_ring	frames the ring overwrote so far
      * @return		0, or negative if the frame was not delivered
      *			(the sink has already said why). A failure is
      *			final: forward_frame() closes the sink and never
      *			calls it again.
      */
     int (*write)(void *ctx, const struct capture_frame *frame,
-		 const char *note, unsigned long lost_ring);
+		 const char *note);
 
     /**
      * Release the sink. NULL when there is nothing to release.
@@ -48,6 +48,11 @@ struct forward_sink {
      *			already said why)
      */
     int (*close)(void *ctx);
+
+    /** A count the sink keeps of frames it let pass without failing
+     *  (the ethernet link's busy drops), or NULL. Read by forward_run()
+     *  on the forwarding thread, the thread the sink's write runs on. */
+    const unsigned long *dropped;
 
     /* State kept by forward.c; main.c leaves it zeroed. */
     bool          failed;	/**< a write failed; the sink is closed      */
@@ -86,8 +91,7 @@ struct forward_opts {
 enum forward_result
 forward_frame(const struct forward_opts *opts,
 	      struct forward_sink *sinks, size_t nsinks,
-	      const struct capture_frame *frame,
-	      unsigned long lost_ring);
+	      const struct capture_frame *frame);
 
 /**
  * How many output sinks (not the -v line) have not failed.
@@ -102,6 +106,49 @@ size_t forward_outputs_open(const struct forward_sink *sinks, size_t nsinks);
  *			earlier one made when the sink failed
  */
 int forward_close(struct forward_sink *sinks, size_t nsinks);
+
+/** Why forward_run() returned. */
+enum forward_end {
+    FORWARD_END_DRAINED,	/**< capture_finish(), and the ring is empty  */
+    FORWARD_END_COUNT,		/**< @p count frames were delivered          */
+    FORWARD_END_NO_OUTPUT,	/**< every output sink has failed            */
+};
+
+/**
+ * The forwarding thread's whole life: take frames out of the ring as
+ * they arrive and run each through forward_frame(), until there is
+ * nothing more to do.
+ *
+ * It ends one of three ways. When the producer has called
+ * capture_finish(), it forwards everything still in the ring and returns
+ * FORWARD_END_DRAINED: that is how a signal ends a run, and a @p stop
+ * already set by the signal does not cut the drain short. When @p count
+ * is not 0 and that many frames were delivered, or when no output sink
+ * is left open, it sets @p stop, so the producer leaves its loop at its
+ * next wake-up, and returns at once, leaving the rest in the ring.
+ *
+ * After every frame it publishes its counts through capture_forwarded():
+ * frames filtered and delivered, each sink's written, dropped and failed,
+ * and the dissectors' stats. That publish is the only place they are
+ * read from, during the run and after it.
+ *
+ * Reaches neither the chip nor bitters: only capture.c's consumer half,
+ * the dissectors and the sinks. Blocks in capture_wait() and in the
+ * sinks.
+ *
+ * @param[in]     opts		as for forward_frame()
+ * @param[in,out] sinks		as for forward_frame()
+ * @param[in]     nsinks	how many there are, at most
+ *				CAPTURE_SINKS_MAX
+ * @param[in]     count		--count: delivered frames to stop at, 0
+ *				for no limit
+ * @param[out]    stop		set when this side ends the run
+ * @return			why it returned
+ */
+enum forward_end
+forward_run(const struct forward_opts *opts,
+	    struct forward_sink *sinks, size_t nsinks,
+	    unsigned long count, atomic_bool *stop);
 
 #endif
 

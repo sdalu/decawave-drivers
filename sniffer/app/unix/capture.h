@@ -97,6 +97,13 @@ struct capture_meta {
  * receiver sees which frame a chip loss preceded, instead of one figure
  * repeated across a whole batch.
  *
+ * @p lost_ring is the number of frames the ring has lost by wrapping
+ * over them unread, cumulative, as it stood when this frame was taken
+ * out of the ring. It is stamped by capture_get(), because that is where
+ * the ring's loss is accounted: two frames carry different values exactly
+ * when the ring lost frames between them, the same reading as
+ * @p lost_chip.
+ *
  * @p wall is the host clock at read-out, not the chip's: it is what a
  * pcapng timestamp and a far-side reassembly need, and @p meta.rx_time
  * is the precise one to use for anything between two frames of the same
@@ -109,23 +116,53 @@ struct capture_frame {
     uint32_t seq;		/**< 0-based, monotonic, never reused    */
     uint32_t flags;		/**< CAPTURE_F_*                         */
     unsigned long lost_chip;	/**< chip losses before it, cumulative   */
+    unsigned long lost_ring;	/**< ring losses before it, cumulative   */
     struct timespec wall;	/**< CLOCK_REALTIME at read-out          */
     struct capture_meta meta;	/**< valid iff CAPTURE_F_METADATA        */
 };
 
+/** How many sinks capture_forwarded() can carry; main.c has three. */
+#define CAPTURE_SINKS_MAX	4
+
+/** One sink's figures, as the forwarder last published them. */
+struct capture_sink_stats {
+    unsigned long written;	/**< frames the sink accepted           */
+    unsigned long dropped;	/**< frames it let pass (a busy link)   */
+    bool          failed;	/**< it failed and was closed           */
+};
+
 /**
- * What the ring did, for the report on the way out.
+ * What the forwarder did with the frames, published by it through
+ * capture_forwarded() after every frame so that the reader can print
+ * the whole account while the forwarder is blocked in an output. Kept
+ * here, under the ring's lock, because that is the one lock both
+ * threads already share.
+ */
+struct capture_forwarded {
+    unsigned long filtered;	/**< dropped by the dissect filter      */
+    unsigned long delivered;	/**< accepted by every open sink        */
+    size_t        nsinks;	/**< entries used in @p sink            */
+    struct capture_sink_stats sink[CAPTURE_SINKS_MAX]; /**< in sink order */
+    struct dissect_stats      dissect; /**< dissect_stats(), copied     */
+};
+
+/**
+ * What the ring did, for the report on the way out and on --stats.
  *
  * @p overrun is the only way a frame this program received is lost here,
  * exactly as it is in probe/src/exchange.c: the producer never refuses a
  * frame, so a consumer that falls more than the ring's depth behind
- * loses the oldest entries and finds out on its next read. A frame lost
- * on the *chip* is a different count, kept by uwb_dw1000.c and reported
- * beside this one.
+ * loses the oldest entries and finds out on its next read. The consumer
+ * is the forwarding thread, so this counts frames the outputs and the
+ * dissectors were too slow to take.
  *
- * @p high_water is the deepest the ring was ever seen to be, which is
- * what turns its depth from the guess the TODO called it into a
- * measurement: a run that never passes 2 has 14 entries to spare.
+ * @p lost_chip is the chip's count, kept here because capture_put()
+ * stamps it on each frame; the reasons behind it are uwb_dw1000.c's.
+ *
+ * @p high_water is the deepest the ring was ever seen to be, at most the
+ * ring's depth: a run whose mark stays low has room to spare, and one
+ * whose mark reaches the depth has a dissector or an output too slow for
+ * the traffic, which @p overrun then confirms.
  */
 struct capture_stats {
     unsigned long captured;	/**< frames read off the chip           */
@@ -133,7 +170,12 @@ struct capture_stats {
     unsigned long overrun;	/**< frames overwritten before that     */
     unsigned long truncated;	/**< frames longer than a slot          */
     unsigned long high_water;	/**< deepest the ring has been          */
+    unsigned long lost_chip;	/**< chip overruns noted so far         */
+    struct capture_forwarded fwd; /**< the forwarder's last publish     */
 };
+
+/** The ring's depth, which high_water is measured against. */
+#define CAPTURE_RING_DEPTH	16u
 
 /**
  * How the ring reaches the chip.
@@ -158,13 +200,18 @@ struct capture_ops {
 /**
  * Point the ring at the chip, and reset it.
  *
- * MUST be called before the receiver is armed. @p ops is kept by
- * reference and must outlive the ring; @p ops->read_frame_data must not
- * be NULL.
+ * MUST be called before the receiver is armed and before the consumer
+ * thread is created: @p ops is set without the lock, and is read by the
+ * producer alone. @p ops is kept by reference and must outlive the ring;
+ * @p ops->read_frame_data must not be NULL.
+ *
+ * The first call also creates the ring's lock and condition variable,
+ * which is the only way this can fail.
  *
  * @param[in] ops	how to reach the chip, and whether to read metadata
+ * @return		0, or a negative errno value from creating the lock
  */
-void capture_init(const struct capture_ops *ops);
+int capture_init(const struct capture_ops *ops);
 
 /**
  * Take the reported frame off the chip and into the ring.
@@ -175,7 +222,12 @@ void capture_init(const struct capture_ops *ops);
  * with it. This is the whole reason the ring exists: the read-out
  * happens now, the forwarding happens later.
  *
- * Never fails and never blocks: a full ring drops its oldest entry.
+ * Never fails, and never waits for the consumer: a full ring drops its
+ * oldest entry. It takes the ring's lock twice, to claim a slot and to
+ * publish it, and the read-out from the chip happens between the two,
+ * without the lock. The consumer holds the lock only to copy one frame
+ * out, and the lock inherits priority, so the wait for it is bounded by
+ * one copy.
  *
  * @param[in] length	frame length as the driver reported it
  * @param[in] ranging	the frame's ranging bit
@@ -195,6 +247,9 @@ void capture_note_chip_loss(void);
 /**
  * Take the oldest frame not yet consumed.
  *
+ * Never blocks beyond the ring's lock. Accounts the ring's overrun
+ * first, and stamps the cumulative count on @p out->lost_ring.
+ *
  * @param[out] out	the frame, copied out of the ring
  * @return true		a frame was copied into @p out
  * @return false	the ring is empty
@@ -202,9 +257,43 @@ void capture_note_chip_loss(void);
 bool capture_get(struct capture_frame *out);
 
 /**
- * The counters, for reporting. Never NULL.
+ * Wait until the ring holds a frame, or the producer has finished.
+ *
+ * For the consumer thread. A frame published before the call returns at
+ * once.
+ *
+ * @param[in] timeout_ms	how long to wait, in milliseconds
+ * @return 0		a frame is waiting for capture_get()
+ * @return -ETIMEDOUT	nothing arrived within @p timeout_ms
+ * @return -ESHUTDOWN	capture_finish() was called and the ring is empty:
+ *			nothing more will arrive
  */
-const struct capture_stats *capture_stats(void);
+int capture_wait(int timeout_ms);
+
+/**
+ * Say the producer has stopped: no capture_put() follows.
+ *
+ * Wakes the consumer, which then empties the ring and sees -ESHUTDOWN
+ * from capture_wait(). capture_init() clears it.
+ */
+void capture_finish(void);
+
+/**
+ * Publish the forwarder's counts, for capture_stats() to hand out.
+ *
+ * Called by the forwarder after each frame; replaces what was published
+ * before. capture_init() zeroes it.
+ *
+ * @param[in] fwd	the counts as they stand
+ */
+void capture_forwarded(const struct capture_forwarded *fwd);
+
+/**
+ * The counters, the forwarder's last publish included, copied under the
+ * ring's lock, so the snapshot is
+ * consistent with itself and safe to take from either thread.
+ */
+struct capture_stats capture_stats(void);
 
 /**
  * Flatten a captured frame into the shape a dissector sees.

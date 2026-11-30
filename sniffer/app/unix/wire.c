@@ -57,8 +57,7 @@ _put64(uint8_t *p, uint64_t v)
 
 size_t
 wire_encode(uint8_t *buf, size_t bufsz,
-	    const struct capture_frame *frame,
-	    unsigned long lost_ring)
+	    const struct capture_frame *frame)
 {
     const bool   meta = (frame->flags & CAPTURE_F_METADATA) != 0;
     const size_t len  = WIRE_HDR_SIZE + (meta ? WIRE_META_SIZE : 0);
@@ -90,8 +89,8 @@ wire_encode(uint8_t *buf, size_t bufsz,
      * receiver reading a loss count that went backwards would conclude
      * frames had been un-lost. A run that loses four billion frames has
      * other things to report. */
-    uint32_t ring32 = (uint64_t)lost_ring > 0xffffffffu
-	            ? 0xffffffffu : (uint32_t)lost_ring;
+    uint32_t ring32 = (uint64_t)frame->lost_ring > 0xffffffffu
+	            ? 0xffffffffu : (uint32_t)frame->lost_ring;
     uint32_t chip32 = (uint64_t)frame->lost_chip > 0xffffffffu
 	            ? 0xffffffffu : (uint32_t)frame->lost_chip;
 
