@@ -70,15 +70,16 @@ enum forward_result {
 
 /** What forward_frame() needs to know of the command line. */
 struct forward_opts {
-    bool filter;	/**< --dissect-filter: drop what no dissector accepts */
+    bool filter;	/**< --dissect-filter: drop what the selected one refuses */
     bool want_line;	/**< some sink uses the dissector's line            */
 };
 
 /**
  * Run one frame through the dissectors and hand it to every open sink.
  *
- * With dissectors registered and @p opts->filter set, a frame that
- * dissect_accept() refuses reaches no sink. Otherwise every sink that
+ * With @p opts->filter set (which needs dissect_filter_select() to have
+ * named a dissector), a frame that dissect_accept() refuses reaches no
+ * sink. Otherwise every sink that
  * has not failed is called, in array order, and a failing sink does not
  * stop the ones after it. A sink that fails is marked failed and closed
  * at once, and is never written again, so a dead output costs one
@@ -128,7 +129,7 @@ enum forward_end {
  * next wake-up, and returns at once, leaving the rest in the ring.
  *
  * After every frame it publishes its counts through capture_forwarded():
- * frames filtered and delivered, each sink's written, dropped and failed,
+ * frames delivered, each sink's written, dropped and failed,
  * and the dissectors' stats. That publish is the only place they are
  * read from, during the run and after it.
  *

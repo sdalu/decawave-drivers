@@ -161,8 +161,7 @@ forward_run(const struct forward_opts *opts,
 
 	while (capture_get(&frame)) {
 	    switch (forward_frame(opts, sinks, nsinks, &frame)) {
-	    case FORWARD_FILTERED:
-		fw.filtered++;
+	    case FORWARD_FILTERED:		/* counted by dissect.c */
 		break;
 	    case FORWARD_DELIVERED:
 		fw.delivered++;

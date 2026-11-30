@@ -142,7 +142,6 @@ struct capture_sink_stats {
  * threads already share.
  */
 struct capture_forwarded {
-    unsigned long filtered;	/**< dropped by the dissect filter      */
     unsigned long delivered;	/**< accepted by every open sink        */
     size_t        nsinks;	/**< entries used in @p sink            */
     struct capture_sink_stats sink[CAPTURE_SINKS_MAX]; /**< in sink order */

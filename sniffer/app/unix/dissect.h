@@ -50,7 +50,7 @@
  * single mechanism covers both routes and one message tells the author
  * what to do: rebuild against this header.
  */
-#define DISSECT_ABI		2
+#define DISSECT_ABI		3
 
 /** @name Per-frame flags, the subset of capture.h's that a dissector needs
  * @{ */
@@ -124,6 +124,15 @@ struct dissect_frame {
  *
  * All of these run on the forwarding loop's thread, never in the receive
  * callback, and never concurrently with each other.
+ *
+ * A name identifies a dissector: two compiled-in ones, or two loaded
+ * ones, with one name are refused. A loaded dissector whose name equals
+ * a compiled-in one's SHADOWS it: the registry consults the compiled-in
+ * one for nothing (not accept(), not describe(), not `--dissect-filter`
+ * name resolution), and the loaded one is the dissector that name
+ * stands for. The shadowed one is still opened and closed by the
+ * registry, and the loaded one receives it in open() so that it can
+ * defer to it.
  */
 struct dissector {
     uint32_t    abi;
@@ -133,14 +142,25 @@ struct dissector {
     /**
      * Called once before the receiver is armed. @p args is whatever
      * followed a colon in `--dissector=PATH:args`, or NULL.
+     *
+     * @p shadowed is the compiled-in dissector this one shadows (a loaded
+     * dissector of the same name), already opened, or NULL when there is
+     * none. It stays valid until this dissector's close() has returned:
+     * the registry opens it first and closes it last. This dissector may
+     * call shadowed->accept and shadowed->describe (each may be NULL)
+     * from its own hooks, on the forwarding thread, to defer to it. The
+     * executable exports no symbols, so a pointer handed over here is
+     * the only way a plugin reaches it.
+     *
      * @return 0 to accept, negative to refuse registration
      */
-    int  (*open)(const char *args);
+    int  (*open)(const char *args, const struct dissector *shadowed);
 
     /**
-     * Should this frame be forwarded? Only consulted when the capture was
-     * started with `--dissect-filter`; without it every frame is
-     * forwarded and this is never called.
+     * Should this frame be forwarded? Only consulted when this dissector
+     * was named by `--dissect-filter=NAME`, and then it alone decides;
+     * without that option every frame is forwarded and this is never
+     * called.
      */
     bool (*accept)(const struct dissect_frame *frame);
 
@@ -189,63 +209,96 @@ typedef const struct dissector *(*dissect_plugin_fn)(void);
 struct dissect_stats {
     unsigned long described;	/**< frames some dissector recognised   */
     unsigned long unrecognised;	/**< frames no dissector claimed        */
-    unsigned long dropped;	/**< frames accept() refused to forward */
+    unsigned long dropped;	/**< frames the selected accept() refused */
 };
 
 
 /**
- * Register a dissector. The compile-time route's entry point: a tree
- * named by `DISSECTORS=` exports one function that calls this once per
- * dissector it provides.
+ * Register a compiled-in dissector. The compile-time route's entry
+ * point: a tree named by `DISSECTORS=` exports one function that calls
+ * this once per dissector it provides.
  *
  * @p d is kept by reference and must outlive the program.
  *
- * @return 0 registered, negative refused (bad ABI, no hooks, table full)
+ * @return 0 registered, negative refused (bad ABI, no hooks, table full,
+ *         or the name is already registered by another compiled-in one)
  */
 int dissect_register(const struct dissector *d);
 
 /**
- * Load a dissector from a shared object.
+ * Load a dissector from a shared object. It shadows the compiled-in
+ * dissector of the same name, if there is one (see struct dissector).
  *
  * @param[in] spec	PATH, or PATH:args
- * @return 0 loaded, negative on failure (the reason is reported)
+ * @return 0 loaded, negative on failure (the reason is reported; a name
+ *         another loaded dissector already holds is a failure)
  */
 int dissect_load(const char *spec);
 
 /**
  * Run every registered dissector's open(). MUST be called once, after
- * all registration and before the receiver is armed.
+ * all registration and before the receiver is armed. The compiled-in
+ * ones open first, so that a shadowed one is open before the loaded
+ * dissector that receives it.
  *
  * @return 0 if all opened, negative if any refused
  */
 int dissect_open_all(void);
 
-/** Run every registered dissector's close(), and unload what was dlopen'd. */
+/** Run every registered dissector's close() (the loaded ones first, so a
+ *  shadowed one outlives the dissector holding it), unload what was
+ *  dlopen'd, and clear the filter selection. */
 void dissect_close_all(void);
 
-/** How many dissectors are registered, and the name of one. @p i indexes
- *  the consultation order (loaded ones first), not registration order;
- *  open and close still run in registration order. */
+/**
+ * Name the one dissector that decides under `--dissect-filter`. Call it
+ * after all registration and loading. A shadowed compiled-in dissector
+ * cannot be named: its name stands for the loaded one.
+ *
+ * @return 0 selected, -ENOENT no dissector has that name, -ENOTSUP it
+ *         has no accept() hook and cannot filter
+ */
+int dissect_filter_select(const char *name);
+
+/**
+ * How many dissectors are registered (shadowed ones included), and the
+ * name and version of one. @p i indexes the listing order: those loaded
+ * with `--dissector` first, then the compiled-in ones, shadowed ones
+ * last, each group in registration order. open() runs on the compiled-in
+ * ones first and close() on the loaded ones first, each in registration
+ * order.
+ */
 unsigned dissect_count(void);
 const char *dissect_name(unsigned i);
 const char *dissect_version(unsigned i);
 
+/** What `--list-dissectors` prints about one dissector. */
+struct dissect_info {
+    const char *name;
+    const char *version;	/**< never NULL */
+    bool        loaded;		/**< from --dissector, else compiled in */
+    bool        accept;		/**< has an accept() hook               */
+    bool        describe;	/**< has a describe() hook              */
+    bool        filter;		/**< the one --dissect-filter selected  */
+    const char *shadowed_by;	/**< name of the loaded dissector that
+				 *   shadows it, else NULL              */
+};
+
+/** Fill @p out for entry @p i of the listing order.
+ *  @return false when @p i is out of range */
+bool dissect_info(unsigned i, struct dissect_info *out);
+
 /**
- * Should this frame be forwarded?
- *
- * Dissectors are consulted in the order dissect_name() lists them: those
- * loaded with `--dissector` first, then the compiled-in ones, each group
- * in registration order.
- *
- * True when no registered dissector has an @p accept hook, so turning
- * filtering on with dissectors that do not filter is harmless rather
- * than silent death. A frame is forwarded if ANY dissector accepts it.
+ * Should this frame be forwarded? Asks the dissector
+ * dissect_filter_select() chose, and no other; a frame it refuses is
+ * counted in dropped. Only called with a selection made, which is when
+ * forward.c's `opts->filter` is true.
  */
 bool dissect_accept(const struct dissect_frame *frame);
 
 /**
  * First dissector that claims the frame writes its line into @p out, in
- * the consultation order dissect_accept() describes.
+ * the listing order, shadowed ones left out.
  *
  * @return the length written, or 0 if nothing claimed it
  */

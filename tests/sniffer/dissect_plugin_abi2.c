@@ -8,7 +8,7 @@
 /*
  * A fixture for tests/sniffer/dissect.c: a shared object that exports
  * the right entry point and returns a dissector built against an older
- * interface (abi 1). dissect_load() must refuse it, naming both numbers.
+ * interface (abi 2). dissect_load() must refuse it, naming both numbers.
  */
 
 #include "dissect.h"
@@ -22,9 +22,9 @@ _describe(const struct dissect_frame *frame, char *out, size_t outsz)
     return 0;
 }
 
-static const struct dissector plugin_abi1 = {
-    .abi      = 1,
-    .name     = "plugin-abi1",
+static const struct dissector plugin_abi2 = {
+    .abi      = 2,
+    .name     = "plugin-abi2",
     .version  = "fixture",
     .describe = _describe,
 };
@@ -34,5 +34,5 @@ DISSECT_EXPORT const struct dissector *uwb_dissector(void);
 DISSECT_EXPORT const struct dissector *
 uwb_dissector(void)
 {
-    return &plugin_abi1;
+    return &plugin_abi2;
 }

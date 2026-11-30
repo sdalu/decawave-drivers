@@ -31,10 +31,10 @@
  * poptFreeContext(): a value still reads correctly afterwards even with
  * the allocator poisoning what it frees. But popt(3) does not say so,
  * and the example it gives reads its string before freeing the context
- * rather than after, so it settles nothing. Three fields in `config`
- * outlive that call (the interface, the capture file and every
- * --dissector), and a copy costs a few bytes once and removes the
- * question.
+ * rather than after, so it settles nothing. Four fields in `config`
+ * outlive that call (the interface, the capture file, the
+ * --dissect-filter name and every --dissector), and a copy costs a few
+ * bytes once and removes the question.
  */
 static char *
 _keep(const char *s)
@@ -118,9 +118,9 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	{ "dissector",        0 , POPT_ARG_STRING,
 	  &config->dissector_arg, 'D',
 	  "load a dissector from FILE[:args] (repeatable)", NULL },
-	{ "dissect-filter",   0 , POPT_ARG_NONE,
-	  &config->dissect_filter, 0,
-	  "forward only frames a dissector accepts", NULL },
+	{ "dissect-filter",   0 , POPT_ARG_STRING,
+	  &config->dissect_filter_arg, 'F',
+	  "forward only the frames the dissector NAME accepts", "NAME" },
 	{ "list-dissectors",  0 , POPT_ARG_NONE,
 	  &config->list_dissectors, 0,
 	  "print the dissectors and exit", NULL },
@@ -194,6 +194,18 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	    }
 	    config->dissector[config->dissectors++] =
 		_keep(config->dissector_arg);
+	    break;
+
+	/* Not a repeatable option: popt would overwrite the first value
+	 * with the second without a word, so the second is caught here. */
+	case 'F':
+	    if (config->dissect_filter_arg[0] == '\0') {
+		DIE("empty --dissect-filter");
+	    }
+	    if (config->dissect_filter != NULL) {
+		DIE("--dissect-filter given twice: one dissector decides");
+	    }
+	    config->dissect_filter = _keep(config->dissect_filter_arg);
 	    break;
 
 	case 'V':

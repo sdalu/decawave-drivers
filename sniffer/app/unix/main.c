@@ -271,6 +271,11 @@ struct forwarder {
 
 static struct forwarder    fwd;
 
+/* The dissector --dissect-filter named, for the account: set once in
+ * main() after it is selected, valid until dissect_close_all(). */
+static struct dissect_info filter_info;
+static bool                filter_set;
+
 static_assert(SINKS_MAX <= CAPTURE_SINKS_MAX,
 	      "capture_forwarded() carries every sink's counts");
 
@@ -302,8 +307,13 @@ _report_stats(const char *what)
 	 what, cs.captured, cs.consumed, cs.high_water,
 	 CAPTURE_RING_DEPTH);
 
-    WARN("%s: filtered %lu, delivered %lu", what,
-	 fw->filtered, fw->delivered);
+    WARN("%s: delivered %lu", what, fw->delivered);
+
+    /* The one place the filter's drops are counted: dissect.c's. */
+    if (filter_set)
+	WARN("%s: filter '%s' (%s): dropped %lu", what, filter_info.name,
+	     filter_info.loaded ? "loaded" : "compiled-in",
+	     fw->dissect.dropped);
 
     /* fw->nsinks is 0 only before the forwarder's first publish. */
     for (size_t i = 0; i < fw->nsinks; i++) {
@@ -325,12 +335,9 @@ _report_stats(const char *what)
     if (dissect_count() > 0) {
 	/* described and unrecognised only move when a line was actually
 	 * wanted (that is, under -v or -w): a run with neither never asks
-	 * a dissector to describe anything, so they stay at zero while
-	 * dropped still counts. dissect.h says the same from the other
-	 * side. */
-	WARN("%s: dissected %lu, unrecognised %lu, dropped by filter %lu",
-	     what, fw->dissect.described, fw->dissect.unrecognised,
-	     fw->dissect.dropped);
+	 * a dissector to describe anything, so they stay at zero. */
+	WARN("%s: dissected %lu, unrecognised %lu",
+	     what, fw->dissect.described, fw->dissect.unrecognised);
     }
 
     if (re->total)
@@ -584,22 +591,54 @@ int main(int argc, const char* argv[]) {
 	}
     }
 
-    if (config.list_dissectors) {
-	unsigned n = dissect_count();
-
-	if (n == 0) {
-	    INFO("no dissectors");
-	} else {
-	    for (unsigned i = 0; i < n; i++) {
-		INFO("%-24s %s", dissect_name(i), dissect_version(i));
+    /* The filter's dissector, named by the operator. After loading, so a
+     * loaded dissector can be named, and before the listing, so that it
+     * can say which one is selected. With --no-dissect nothing is
+     * registered and every name is unknown. */
+    if (config.dissect_filter != NULL) {
+	switch (dissect_filter_select(config.dissect_filter)) {
+	case 0:
+	    break;
+	case -ENOTSUP:
+	    DIE("'%s' has no accept() and cannot filter", config.dissect_filter);
+	default:
+	    DIE("no dissector named '%s' (see --list-dissectors)",
+		config.dissect_filter);
+	}
+	for (unsigned i = 0; dissect_info(i, &filter_info); i++) {
+	    if (filter_info.filter) {
+		filter_set = true;
+		break;
 	    }
+	}
+    }
+
+    if (config.list_dissectors) {
+	struct dissect_info di;
+
+	if (dissect_count() == 0) {
+	    INFO("no dissectors");
+	}
+	for (unsigned i = 0; dissect_info(i, &di); i++) {
+	    char marks[96] = "";
+
+	    if (di.filter)
+		snprintf(marks, sizeof(marks), "  filter");
+	    else if (di.shadowed_by != NULL)
+		snprintf(marks, sizeof(marks), "  shadowed by %s",
+			 di.shadowed_by);
+	    INFO("%-24s %-10s %-11s %s%s%s%s", di.name, di.version,
+		 di.loaded ? "loaded" : "compiled-in",
+		 di.accept ? "accept" : "",
+		 (di.accept && di.describe) ? "," : "",
+		 di.describe ? "describe" : "", marks);
 	}
 	return EXIT_OK;
     }
 
-    if (config.dissect_filter && (dissect_count() == 0)) {
-	WARN("--dissect-filter with no dissector loaded: nothing will be"
-	     " filtered");
+    if (filter_set) {
+	INFO("only the frames the %s dissector '%s' accepts are forwarded",
+	     filter_info.loaded ? "loaded" : "compiled-in", filter_info.name);
     }
 
     /* The radio, before anything is brought up. Each field was checked,
@@ -757,7 +796,7 @@ int main(int argc, const char* argv[]) {
      * disposition is the process's.
      */
     fwd.opts = (struct forward_opts){
-	.filter    = config.dissect_filter ? true : false,
+	.filter    = (config.dissect_filter != NULL),
 	.want_line = config.verbose || (config.pcapng != NULL),
     };
     fwd.count = (config.count > 0) ? (unsigned long)config.count : 0;

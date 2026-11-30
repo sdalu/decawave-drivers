@@ -23,10 +23,12 @@
 #             their padding, each block reaching a pipe as it is written,
 #             and a file handed to tcpdump(1) at the end
 #   dissect   the dissector registry and the shared-object loader: what
-#             registration refuses, which hook wins, and what the loader
+#             registration refuses, which dissector the filter names and
+#             which describes, how a loaded dissector shadows a
+#             compiled-in one and defers to it, and what the loader
 #             makes of a bare name, a missing file and a non-dissector
 #   forward   forward.c's forwarding policy, against fake sinks that record
-#             their calls: that a frame the filter refuses reaches no
+#             their calls: that a frame the selected filter refuses reaches no
 #             sink, that with no dissector every sink is called in order,
 #             that a dissector's line reaches the sinks only when one is
 #             wanted, and that a failing sink is closed once and
@@ -40,7 +42,8 @@
 #             dw1000_validate.c against libpopt: that an option popt does
 #             not know, a value it cannot read and an option missing its
 #             value each end the run naming the offender, rather than
-#             leaving the defaults in force. Not run, and said so, where
+#             leaving the defaults in force, and that --dissect-filter
+#             takes exactly one non-empty name. Not run, and said so, where
 #             libpopt is not installed
 #
 # and then two checks on sniffer/wireshark/uwbs.lua, which is not C and
@@ -58,7 +61,7 @@
 # refusals are worth checking somewhere other than on a Pi with
 # somebody's plugin.
 #
-# The dissect test needs four shared objects to try loading. They are
+# The dissect test needs five shared objects to try loading. They are
 # built here into the temporary directory, and if this host cannot build
 # a shared object at all the test is still run, without them: it skips
 # its loader cases and says so, rather than failing for something
@@ -102,7 +105,8 @@ export TMPDIR
 # The dissect test's fixtures. -fvisibility=hidden on the first, to prove
 # that DISSECT_EXPORT really is what keeps the entry point visible; the
 # second deliberately exports no entry point at all, the third returns a
-# dissector of abi 1, and the fourth exports only uwb_dissector_v1.
+# dissector of abi 2, the fourth exports only uwb_dissector_v1, and the
+# fifth defers to the compiled-in dissector it shadows.
 fixtures=
 if $cc -shared -fPIC -fvisibility=hidden $inc \
 	-o "$tmp/dissect_plugin_ok.so" \
@@ -111,8 +115,11 @@ if $cc -shared -fPIC -fvisibility=hidden $inc \
 	-o "$tmp/dissect_plugin_nosym.so" \
 	"$top/tests/sniffer/dissect_plugin_nosym.c" >> "$tmp/fx.log" 2>&1 &&
    $cc -shared -fPIC $inc \
-	-o "$tmp/dissect_plugin_abi1.so" \
-	"$top/tests/sniffer/dissect_plugin_abi1.c" >> "$tmp/fx.log" 2>&1 &&
+	-o "$tmp/dissect_plugin_abi2.so" \
+	"$top/tests/sniffer/dissect_plugin_abi2.c" >> "$tmp/fx.log" 2>&1 &&
+   $cc -shared -fPIC $inc \
+	-o "$tmp/dissect_plugin_defer.so" \
+	"$top/tests/sniffer/dissect_plugin_defer.c" >> "$tmp/fx.log" 2>&1 &&
    $cc -shared -fPIC $inc \
 	-o "$tmp/dissect_plugin_v1sym.so" \
 	"$top/tests/sniffer/dissect_plugin_v1sym.c" >> "$tmp/fx.log" 2>&1

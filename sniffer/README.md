@@ -42,7 +42,7 @@ Usage: uwb-sniffer [OPTIONS]* [<dst_macaddr>]
       --count=LONG           stop after N frames (default: no limit)
       --stats=INT            report counters every N seconds (default: off)
       --dissector=STRING     load a dissector from FILE[:args] (repeatable)
-      --dissect-filter       forward only frames a dissector accepts
+      --dissect-filter=NAME  forward only the frames the dissector NAME accepts
       --list-dissectors      print the dissectors and exit
       --no-dissect           ignore every dissector
   -v, --verbose              verbose mode
@@ -187,7 +187,8 @@ make the sniffer deaf to everything, silently.
 A dissector turns a frame's bytes into one line of text, and can say
 whether a frame should be forwarded at all. It affects three things: the
 `-v` line, the pcapng packet comment, and (only with
-`--dissect-filter`) whether the frame goes out. It cannot change what is
+`--dissect-filter=NAME`, and only the one named) whether the frame goes
+out. It cannot change what is
 captured or written.
 
 Two ways to supply one. Compiled in, from a tree named at build time:
@@ -210,18 +211,38 @@ colon: `--dissector=./ieee802154.so:types=data,ack`. The path must
 contain a `/`; a bare name is refused rather than looked for on the
 library path, since this program normally runs privileged.
 `--list-dissectors` prints what is registered and exits without touching
-the radio.
+the radio. Each line gives the dissector's name, its version, its route
+(`loaded` or `compiled-in`), its hooks (`accept`, `describe`) and, where
+they apply, a mark: `filter` on the one `--dissect-filter` selected (so
+give both to see which), `shadowed by NAME` on a compiled-in dissector a
+loaded one replaces.
 
 A shared object exports one function, `uwb_dissector`, returning its
 `struct dissector`; the struct's `abi` must equal `DISSECT_ABI` in
 `dissect.h` or the dissector is refused with both numbers. A plugin
 built against another header is rebuilt, not accommodated.
 
-Dissectors loaded with `--dissector` are consulted before compiled-in
-ones, for `--dissect-filter` and for the line alike; within each group
-the order is registration order, and `--list-dissectors` prints them in
-the order they are consulted. So a specialist named on the command line
-takes the frames it claims, and the compiled-in dissector gets the rest.
+A name identifies one dissector per route: two compiled-in dissectors,
+or two loaded ones, with the same name are refused. A loaded dissector
+whose name equals a compiled-in one's *shadows* it. The sniffer then
+consults the compiled-in one for nothing (not `accept()`, not
+`describe()`, and `--dissect-filter=NAME` names the loaded one), and it
+is reachable only through the loaded one.
+
+For the line, dissectors loaded with `--dissector` are asked before
+compiled-in ones; within each group the order is registration order, and
+`--list-dissectors` prints them in that order, shadowed ones last. So a
+specialist named on the command line takes the frames it claims, and the
+compiled-in dissector gets the rest.
+
+A plugin that shadows a compiled-in dissector is handed it:
+`open(args, shadowed)` receives the compiled-in `struct dissector` it
+shadows, already opened, or `NULL` when there is none. The plugin may call
+`shadowed->accept` and `shadowed->describe` (each may be `NULL`) from its
+own hooks, on the forwarding thread, to defer to the dissector it
+replaces for the frames it does not handle itself. The pointer stays valid
+until the plugin's own `close()`. A dissector with nothing to defer to
+ignores the argument.
 
 A frame's radio fields (receive time, clock offset, carrier, powers,
 first-path and noise figures) are readings only when the frame has
@@ -240,13 +261,17 @@ that protocol's own repository, so that it includes the layout's real
 definition instead of keeping a second copy; `sniffer/DESIGN.md` says
 why the interface is shaped to allow that.
 
-`--dissect-filter` is off by default. Dropping a frame before the
-`sendmsg(2)` that would have carried it is the one thing a dissector can
-do that wireshark on the far side cannot, but whether it pays depends on
-the traffic: it spends dissector time to save a syscall. The reception
-account is how to decide, not this paragraph. With `--dissect-filter` and
-dissectors that do not filter, every frame is forwarded, so turning it on
-by mistake costs nothing.
+`--dissect-filter=NAME` is off by default, and takes one name, once: the
+dissector `NAME` alone decides which frames are forwarded, and no other
+`accept()` is called. The name must be one `--list-dissectors` shows, and
+that dissector must have an `accept()` hook; otherwise the sniffer stops
+before the capture starts, as it does for `--no-dissect`, which leaves no
+name to give. Dropping a frame before the `sendmsg(2)` that would have
+carried it is the one thing a dissector can do that wireshark on the far
+side cannot, but whether it pays depends on the traffic: it spends
+dissector time to save a syscall. The reception account is how to decide,
+not this paragraph: it counts what the filter dropped in a line of its
+own, `filter 'NAME' (loaded): dropped N`.
 
 ## Reading the ethernet output in wireshark
 

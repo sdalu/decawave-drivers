@@ -110,7 +110,8 @@ struct config {
     char   *dissector[SNIFFER_DISSECT_MAX];	/* --dissector=PATH[:args]  */
     int     dissectors;		/* how many of the above are set        */
     char   *dissector_arg;	/* where popt lands one, before it is kept */
-    int     dissect_filter;	/* --dissect-filter                     */
+    char   *dissect_filter_arg;	/* where popt lands it, before it is kept */
+    char   *dissect_filter;	/* --dissect-filter=NAME, NULL if absent */
     int     list_dissectors;	/* --list-dissectors                    */
     int     no_dissect;		/* --no-dissect                         */
 }; 

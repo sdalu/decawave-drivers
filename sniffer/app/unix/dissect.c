@@ -31,6 +31,7 @@
  */
 
 #include <dlfcn.h>
+#include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -54,23 +55,62 @@ struct entry {
 static struct entry        table[DISSECT_MAX];
 static unsigned            count;
 static struct dissect_stats stats;
+static const struct entry *selected;	/* --dissect-filter's one, or NULL */
 
-/* The consultation order: dissectors loaded with --dissector (those
- * holding a dlopen handle) before the compiled-in ones, each group in
- * registration order. A specialist named on the command line is the
- * operator's intent, and the compiled-in generalist (it accepts and
- * describes every frame it can parse) would otherwise always win.
- * The table itself stays in registration order, which is the order open()
- * and close() run in. Entry @p k of the consultation order, or NULL. */
+static bool
+_loaded(const struct entry *e)
+{
+    return e->handle != NULL;
+}
+
+/* The loaded entry that shadows compiled-in entry @p e, or NULL. */
+static const struct entry *
+_shadowing(const struct entry *e)
+{
+    if (_loaded(e))
+	return NULL;
+    for (unsigned i = 0; i < count; i++) {
+	if (_loaded(&table[i]) && (strcmp(table[i].d->name, e->d->name) == 0))
+	    return &table[i];
+    }
+    return NULL;
+}
+
+/* The compiled-in entry that loaded entry @p e shadows, or NULL. */
+static const struct entry *
+_shadowed(const struct entry *e)
+{
+    if (!_loaded(e))
+	return NULL;
+    for (unsigned i = 0; i < count; i++) {
+	if (!_loaded(&table[i]) && (strcmp(table[i].d->name, e->d->name) == 0))
+	    return &table[i];
+    }
+    return NULL;
+}
+
+/* The listing order: dissectors loaded with --dissector (those holding a
+ * dlopen handle) first, then the compiled-in ones, those a loaded one
+ * shadows last, each group in registration order. A specialist named on
+ * the command line is the operator's intent, so it is asked before the
+ * compiled-in generalist (which describes every frame it can parse). The
+ * table itself stays in registration order. Entry @p k of the order, or
+ * NULL. */
 static const struct entry *
 _consulted(unsigned k)
 {
-    for (int pass = 0; pass < 2; pass++) {
+    for (int pass = 0; pass < 3; pass++) {
 	for (unsigned i = 0; i < count; i++) {
-	    if ((table[i].handle != NULL) != (pass == 0))
+	    const struct entry *e = &table[i];
+
+	    if (pass == 0) {
+		if (!_loaded(e))
+		    continue;
+	    } else if (_loaded(e) || ((_shadowing(e) != NULL) != (pass == 2))) {
 		continue;
+	    }
 	    if (k-- == 0)
-		return &table[i];
+		return e;
 	}
     }
     return NULL;
@@ -91,8 +131,11 @@ _warn(const char *fmt, ...)
     fputc('\n', stderr);
 }
 
-int
-dissect_register(const struct dissector *d)
+/* The one place an entry is added, for both routes. @p loaded says which
+ * route, and so which names it may not repeat. Returns the slot used, or
+ * negative. */
+static int
+_add(const struct dissector *d, bool loaded)
 {
     if (d == NULL)
 	return -EINVAL;
@@ -122,6 +165,18 @@ dissect_register(const struct dissector *d)
 	return -EINVAL;
     }
 
+    /* A name stands for one dissector per route: --dissect-filter names
+     * it, and a loaded one shadowing a compiled-in one is the only
+     * sharing there is. */
+    for (unsigned i = 0; i < count; i++) {
+	if ((_loaded(&table[i]) == loaded) &&
+	    (strcmp(table[i].d->name, d->name) == 0)) {
+	    _warn("refusing '%s': a %s dissector of that name is already"
+		  " registered", d->name, loaded ? "loaded" : "compiled-in");
+	    return -EEXIST;
+	}
+    }
+
     if (count >= DISSECT_MAX) {
 	_warn("refusing '%s': already holding %u dissectors",
 	      d->name, DISSECT_MAX);
@@ -131,9 +186,16 @@ dissect_register(const struct dissector *d)
     table[count].d      = d;
     table[count].handle = NULL;
     table[count].args   = NULL;
-    count++;
 
-    return 0;
+    return (int)count++;
+}
+
+int
+dissect_register(const struct dissector *d)
+{
+    int rc = _add(d, false);
+
+    return (rc < 0) ? rc : 0;
 }
 
 int
@@ -145,7 +207,7 @@ dissect_load(const char *spec)
     void             *handle;
     dissect_plugin_fn entry;
     const struct dissector *d;
-    unsigned          slot;
+    int               slot;
 
     if ((spec == NULL) || (spec[0] == '\0'))
 	return -EINVAL;
@@ -238,13 +300,13 @@ dissect_load(const char *spec)
 	return -ENOEXEC;
     }
 
-    slot = count;
-    if (dissect_register(d) < 0) {
+    slot = _add(d, true);
+    if (slot < 0) {
 	dlclose(handle);
 	return -EPROTO;
     }
 
-    /* The handle goes on the entry dissect_register() just made, so that
+    /* The handle goes on the entry _add() just made, so that
      * dissect_close_all() unloads exactly what was loaded. Copied rather
      * than pointed at: `spec` is argv memory in the program but need not
      * be in a test. */
@@ -262,12 +324,23 @@ dissect_open_all(void)
 {
     int rc = 0;
 
-    for (unsigned i = 0; i < count; i++) {
-	if (table[i].d->open == NULL)
-	    continue;
-	if (table[i].d->open(table[i].args) < 0) {
-	    _warn("'%s' refused to open", table[i].d->name);
-	    rc = -1;
+    /* Compiled-in first, then loaded: a loaded dissector is handed the
+     * compiled-in one it shadows, which must be open by then. Registration
+     * order within each group. */
+    for (int pass = 0; pass < 2; pass++) {
+	for (unsigned i = 0; i < count; i++) {
+	    const struct entry *e = &table[i];
+	    const struct entry *sh;
+
+	    if (_loaded(e) != (pass == 1))
+		continue;
+	    if (e->d->open == NULL)
+		continue;
+	    sh = _shadowed(e);
+	    if (e->d->open(e->args, (sh != NULL) ? sh->d : NULL) < 0) {
+		_warn("'%s' refused to open", e->d->name);
+		rc = -1;
+	    }
 	}
     }
 
@@ -277,9 +350,14 @@ dissect_open_all(void)
 void
 dissect_close_all(void)
 {
-    for (unsigned i = 0; i < count; i++) {
-	if (table[i].d->close != NULL)
-	    table[i].d->close();
+    /* The loaded ones first, so that a compiled-in dissector handed to
+     * one of them in open() outlives that one's close(). */
+    for (int pass = 0; pass < 2; pass++) {
+	for (unsigned i = 0; i < count; i++) {
+	    if ((_loaded(&table[i]) == (pass == 0)) &&
+		(table[i].d->close != NULL))
+		table[i].d->close();
+	}
     }
 
     /* Unloaded in a second pass, after every close() has run: a dlclose()
@@ -293,6 +371,29 @@ dissect_close_all(void)
 
     memset(table, 0, sizeof(table));
     count = 0;
+    selected = NULL;
+}
+
+int
+dissect_filter_select(const char *name)
+{
+    if ((name == NULL) || (name[0] == '\0'))
+	return -EINVAL;
+
+    for (unsigned i = 0; i < count; i++) {
+	const struct entry *e = &table[i];
+
+	/* A shadowed dissector is not reachable by name: the name stands
+	 * for the loaded one. */
+	if ((_shadowing(e) != NULL) || (strcmp(e->d->name, name) != 0))
+	    continue;
+	if (e->d->accept == NULL)
+	    return -ENOTSUP;
+	selected = e;
+	return 0;
+    }
+
+    return -ENOENT;
 }
 
 unsigned
@@ -320,24 +421,36 @@ dissect_version(unsigned i)
 }
 
 bool
+dissect_info(unsigned i, struct dissect_info *out)
+{
+    const struct entry *e = _consulted(i);
+    const struct entry *by;
+
+    if (e == NULL)
+	return false;
+    by = _shadowing(e);
+    *out = (struct dissect_info){
+	.name        = e->d->name,
+	.version     = e->d->version ? e->d->version : "",
+	.loaded      = _loaded(e),
+	.accept      = (e->d->accept != NULL),
+	.describe    = (e->d->describe != NULL),
+	.filter      = (e == selected),
+	.shadowed_by = (by != NULL) ? by->d->name : NULL,
+    };
+    return true;
+}
+
+bool
 dissect_accept(const struct dissect_frame *frame)
 {
-    bool asked = false;
+    /* A caller contract, not input: forward.c asks only when the filter
+     * is on, and main.c turns it on only with a selection made. */
+    assert(selected != NULL);
+    if (selected == NULL)
+	return true;
 
-    for (unsigned k = 0; k < count; k++) {
-	const struct entry *e = _consulted(k);
-
-	if (e->d->accept == NULL)
-	    continue;
-	asked = true;
-	if (e->d->accept(frame))
-	    return true;
-    }
-
-    /* Nobody was in a position to judge, so the frame goes out. Turning
-     * --dissect-filter on with dissectors that do not filter is then
-     * harmless, rather than a capture that silently forwards nothing. */
-    if (!asked)
+    if (selected->d->accept(frame))
 	return true;
 
     stats.dropped++;
@@ -352,16 +465,16 @@ dissect_describe(const struct dissect_frame *frame, char *out, size_t outsz)
 
     out[0] = '\0';
 
-    /* First to claim it wins, in the consultation order, and the rest are
-     * not called. Frames are
-     * one protocol at a time and this runs once per frame forwarded, so
-     * gathering every dissector's opinion would cost real time to
-     * produce a line nobody asked for. */
+    /* First to claim it wins, in the listing order, and the rest are
+     * not called. Frames are one protocol at a time and this runs once
+     * per frame forwarded, so gathering every dissector's opinion would
+     * cost real time to produce a line nobody asked for. A shadowed
+     * dissector is not asked: only the dissector shadowing it may. */
     for (unsigned k = 0; k < count; k++) {
 	const struct entry *e = _consulted(k);
 	size_t n;
 
-	if (e->d->describe == NULL)
+	if ((e->d->describe == NULL) || (_shadowing(e) != NULL))
 	    continue;
 
 	n = e->d->describe(frame, out, outsz);

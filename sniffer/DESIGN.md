@@ -467,7 +467,7 @@ and once at the end, and both read the same thing: one
 `capture_stats()` snapshot, plus `uwb_rx_errors()`, which only the
 reader writes and reads. The forwarder publishes its own counts into
 that snapshot through `capture_forwarded()` after every frame (frames
-filtered and delivered, each output's written, dropped and failed, and
+delivered, each output's written, dropped and failed, and
 the dissectors' stats), under the ring's mutex. So a forwarder blocked
 in an output still has its account printed, by the thread that is not
 blocked, and the periodic line and the total cannot disagree. Losses
@@ -576,7 +576,7 @@ invitation to load whatever a search path turns up first.
 ### One version check, and why it is the struct's
 
 `struct dissector.abi` is compared with `DISSECT_ABI` in
-`dissect_register()`, which both routes pass through, so one check covers
+`dissect_register()` and the loader, which both routes pass through, so one check covers
 a compiled-in dissector and a shared object, and its message names both
 numbers. The entry point's name (`uwb_dissector`) and the frame struct
 carry no version of their own: a second mechanism would be a second place
@@ -584,19 +584,52 @@ for the two to disagree, and a plugin built against another header is rebuilt
 rather than detected by the length of a struct it reads. A shared object
 exporting only `uwb_dissector_v1` is refused as not a dissector.
 
-### Why loaded dissectors are consulted first
+### Why loaded dissectors describe first
 
-`dissect_accept()` and `dissect_describe()` take the first dissector that
-accepts or claims a frame. The compiled-in IEEE 802.15.4 dissector
-accepts and describes every frame it can parse, so in registration order
-it would always win and a specialist loaded with `--dissector` would have
-no effect. Dissectors with a `dlopen` handle are therefore consulted
-before compiled-in ones, each group in registration order: a specialist
-named on the command line is the operator's intent, and the generalist
-still gets every frame the specialist declines. The order is applied in
-`dissect.c` when consulting, not by reordering registration, so `open()`
-and `close()` still run in registration order, and `--list-dissectors`
-prints the consultation order.
+`dissect_describe()` takes the first dissector that claims a frame. The
+compiled-in IEEE 802.15.4 dissector describes every frame it can parse,
+so in registration order it would always win and a specialist loaded with
+`--dissector` would have no effect. Dissectors with a `dlopen` handle are
+therefore asked before compiled-in ones, each group in registration
+order: a specialist named on the command line is the operator's intent,
+and the generalist still gets every frame the specialist declines. The
+order is applied in `dissect.c` when consulting, not by reordering
+registration, and `--list-dissectors` prints it, shadowed dissectors
+last.
+
+### Why one named dissector filters
+
+`--dissect-filter=NAME` makes one dissector decide, and the others are
+not asked. The three alternatives each fail in a way a capture tool
+cannot afford. Forward a frame if ANY `accept()` takes it: the
+compiled-in 802.15.4 dissector accepts every frame it can parse, so a
+specialist could never drop a frame beside it. Let the loaded dissectors
+decide and the compiled-in ones not: the rule changes meaning with how a
+dissector was supplied, and a build with only compiled-in dissectors
+would have nobody to ask. A tri-state `accept()` (accept, refuse, no
+opinion): every plugin must then state an opinion on every frame, a
+plugin that predates it reads as refusing everything, and the combining
+rule between several opinions has to be invented. Naming the dissector
+costs the operator one word and leaves nothing to combine. A name that
+is unknown, or belongs to a dissector with no `accept()`, ends the run
+before the capture starts rather than filtering nothing, and a second
+`--dissect-filter` is refused for the same reason.
+
+### Why a loaded dissector shadows a compiled-in one, and is handed it
+
+A name stands for one dissector, so that `--dissect-filter=NAME` is
+unambiguous: two dissectors of one route with the same name are refused.
+A loaded dissector may take the name of a compiled-in one, which is how
+an operator replaces the generalist with an improved build of it: the
+compiled-in one is then consulted for nothing, and only the loaded one
+can reach it. It is handed over in `open()` instead of being offered
+through a host callback, because the executable exports no symbols (it is
+not linked `-rdynamic`, and a plugin referencing one would fail to
+load with `RTLD_NOW`), so a pointer in an argument is the only thing a
+plugin can be given. That keeps the interface one way: the sniffer calls
+the dissector, and the dissector may call the one it was handed. The
+shadowed dissector is opened before the loaded one and closed after it,
+so the pointer is valid for the loaded dissector's whole life.
 
 ### Where a dissector runs, and what it costs
 
@@ -617,10 +650,9 @@ for the `sendmsg(2)` it avoids, and which way that trade goes depends
 on the traffic; the counters are how a bench answers it rather than a
 guess written here.
 
-With `--dissect-filter` and dissectors that have no `accept()` hook, every
-frame is forwarded. That is deliberate: the alternative reading, "nobody
-accepted it, so drop it", turns a capture into silence for a
-misconfiguration, and silence is the worst failure a capture tool has.
+The account counts what the filter dropped once, in `dissect_stats()`,
+and prints it with the filter's name and route; the forwarder keeps no
+count of its own.
 
 ## The wireshark dissector, and what it is not
 

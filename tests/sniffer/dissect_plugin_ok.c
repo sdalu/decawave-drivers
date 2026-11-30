@@ -23,12 +23,13 @@
 #include "dissect.h"
 
 static int
-_open(const char *args)
+_open(const char *args, const struct dissector *shadowed)
 {
     /* Echoed back through describe() below, so the test can check that
      * --dissector=PATH:args really reaches the plugin. */
     static char seen[64];
 
+    (void)shadowed;
     snprintf(seen, sizeof(seen), "%s", (args != NULL) ? args : "(none)");
     return 0;
 }
@@ -48,8 +49,9 @@ _describe(const struct dissect_frame *frame, char *out, size_t outsz)
     return (n < 0) ? 0 : (size_t)n;
 }
 
-/* Accepts the same frames it claims, so the test can check that a loaded
- * dissector is asked before a compiled-in one that takes everything. */
+/* Accepts the same frames it claims, so the test can check that, selected
+ * with --dissect-filter, it alone decides beside a compiled-in one that
+ * takes everything. */
 static bool
 _accept(const struct dissect_frame *frame)
 {

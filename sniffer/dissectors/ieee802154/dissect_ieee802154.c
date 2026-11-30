@@ -242,7 +242,7 @@ _addr_str(char *out, size_t outsz, const uint8_t *addr, unsigned mode)
  * gets, since there is no command line to carry args.
  */
 static int
-_open(const char *args)
+_open(const char *args, const struct dissector *shadowed)
 {
     static const struct {
 	const char *name;
@@ -254,6 +254,8 @@ _open(const char *args)
 	{ "cmd",    TYPE_CMD    },
     };
     const char *p;
+
+    (void)shadowed;	/* nothing to defer to: this is the generalist */
 
     if ((args == NULL) || (args[0] == '\0'))
 	return 0;

@@ -20,7 +20,9 @@
  *  - --raw, which is not an option, is refused and named;
  *  - a value popt cannot read ends it the same way, naming the value;
  *  - an option after a bad one is not what the run goes on with;
- *  - a negative --prototype ends the run, and 0 and 0x0800 do not.
+ *  - a negative --prototype ends the run, and 0 and 0x0800 do not;
+ *  - --dissect-filter takes one non-empty name: bare, empty and given
+ *    twice are each refused and named, and one name is kept.
  *
  * One line per case; a failing case says why on its own line. Run by
  * tests/tests-sniffer.sh, which does not run this when libpopt is not
@@ -225,6 +227,52 @@ case_negative_prototype(void)
     return NULL;
 }
 
+static const char *
+case_dissect_filter(void)
+{
+    char err[512];
+    int  st;
+
+    const char *bare[] = { "uwb-sniffer", "-w", "out.pcapng",
+			   "--dissect-filter" };
+    st = RUN(bare, st, err);
+    if (st != EXIT_ERROR)
+	return REASON("a bare --dissect-filter ended with status %d, want %d",
+		      st, EXIT_ERROR);
+    if (strstr(err, "dissect-filter") == NULL)
+	return REASON("the message does not name the option: %s", err);
+
+    const char *empty[] = { "uwb-sniffer", "-w", "out.pcapng",
+			    "--dissect-filter=" };
+    st = RUN(empty, st, err);
+    if (st != EXIT_ERROR)
+	return REASON("an empty --dissect-filter ended with status %d, "
+		      "want %d", st, EXIT_ERROR);
+    if (strstr(err, "dissect-filter") == NULL)
+	return REASON("the message does not name the option: %s", err);
+
+    const char *twice[] = { "uwb-sniffer", "-w", "out.pcapng",
+			    "--dissect-filter=a", "--dissect-filter=b" };
+    st = RUN(twice, st, err);
+    if (st != EXIT_ERROR)
+	return REASON("--dissect-filter twice ended with status %d, want %d",
+		      st, EXIT_ERROR);
+    if (strstr(err, "twice") == NULL)
+	return REASON("the message does not say twice: %s", err);
+
+    const char *one[] = { "uwb-sniffer", "-w", "out.pcapng",
+			  "--dissect-filter=ieee802154", "-v" };
+    defaults();
+    if (cmdline_parse(&config, 5, one) != 0)
+	return "one --dissect-filter was refused";
+    if ((config.dissect_filter == NULL) ||
+	(strcmp(config.dissect_filter, "ieee802154") != 0))
+	return "the --dissect-filter name was not kept";
+    if (!config.verbose)
+	return "-v after --dissect-filter was dropped";
+    return NULL;
+}
+
 
 int
 main(void)
@@ -238,6 +286,8 @@ main(void)
     step("an option missing its value ends the run and is named",
 	 case_missing_value());
     step("a negative prototype ends the run", case_negative_prototype());
+    step("--dissect-filter takes one non-empty name",
+	 case_dissect_filter());
 
     return failures == 0 ? 0 : 1;
 }

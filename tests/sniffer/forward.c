@@ -33,7 +33,7 @@
  *    clear; --count ends it at that many delivered frames, sets the flag
  *    and leaves the rest in the ring; with every output failed it ends at
  *    once and sets the flag; and it publishes, before any frame and after
- *    each, the filtered and delivered counts, each sink's written,
+ *    each, the delivered count, each sink's written,
  *    failed and dropped, and the dissectors' stats.
  *
  * One line per case; a failing case says why on its own line. Run by
@@ -545,6 +545,7 @@ run_publishes(void)
     struct capture_forwarded c;
     atomic_bool              stop;
     unsigned long            busy = 4;
+    unsigned long            before_dropped;
     const char              *why;
 
     /* Nothing forwarded: every sink is still accounted, at zero. */
@@ -578,24 +579,27 @@ run_publishes(void)
 	return "sink 1's failure did not reach the publish";
     /* Frame 1 is not delivered (sink 1 failed on it); frame 2 is, by
      * every sink still open. */
-    if ((c.delivered != 1) || (c.filtered != 0))
-	return REASON("delivered %lu filtered %lu, want 1, 0",
-		      c.delivered, c.filtered);
+    if (c.delivered != 1)
+	return REASON("delivered %lu, want 1", c.delivered);
 
     /* The filter on: the test dissector refuses the fake chip's frames,
      * and its own count of them reaches the publish. */
     _reset();
     o.filter = true;
+    before_dropped = dissect_stats()->dropped;
     if ((why = _fill(3)) != NULL)
 	return why;
     capture_finish();
     forward_run(&o, sinks, NSINKS, 0, &stop);
     c = capture_stats().fwd;
-    if (c.filtered != 3)
-	return REASON("filtered %lu, want 3", c.filtered);
+    if (c.delivered != 0)
+	return REASON("delivered %lu with every frame filtered", c.delivered);
     if (c.dissect.dropped != dissect_stats()->dropped)
 	return REASON("dissect dropped %lu published, %lu in dissect.c",
 		      c.dissect.dropped, dissect_stats()->dropped);
+    if (c.dissect.dropped != before_dropped + 3)
+	return REASON("dissect dropped %lu, want %lu",
+		      c.dissect.dropped, before_dropped + 3);
     return NULL;
 }
 
@@ -609,6 +613,12 @@ main(void)
 
     if (dissect_register(&dis) < 0) {
 	printf("FAIL: the test dissector did not register\n");
+	return 1;
+    }
+    /* What --dissect-filter=fwd-test does in the program; the cases
+     * that set opts.filter rely on it. */
+    if (dissect_filter_select("fwd-test") != 0) {
+	printf("FAIL: the test dissector could not be selected\n");
 	return 1;
     }
 
