@@ -157,6 +157,16 @@ struct stub {
      * abandoned for another. The stub clears it as it holds one.
      */
     bool     hold_tx_done;
+
+    /* When set, the completion of the next send is held the same way,
+     * but released only by stub_release_tx_done(), from the step, and
+     * not by the next send. The stub clears it as it holds one.
+     */
+    bool     hold_for_step;
+    bool     held_by_step;              /* the held one waits for it */
+    struct sockaddr_un held_peer;       /* where it goes, when released */
+    socklen_t held_peerlen;
+
     bool     held;                      /* a completion is held */
     struct dw1000_driver_iopkt held_out;
     uint64_t held_time;                 /* what the held one carries */
@@ -211,8 +221,8 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	s->tx_done_time = stamp;
 	delay_ms        = s->tx_done_delay_ms;
 	answer          = s->answer_tx;
-	hold            = s->hold_tx_done && !s->held;
-	release         = s->held;
+	hold            = (s->hold_tx_done || s->hold_for_step) && !s->held;
+	release         = s->held && !s->held_by_step;
 	pthread_mutex_unlock(&s->lock);
 
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
@@ -231,7 +241,11 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    s->held_out     = out;
 	    s->held_time    = stamp;
 	    s->held         = true;
+	    s->held_by_step = s->hold_for_step;
+	    s->held_peer    = *peer;
+	    s->held_peerlen = peerlen;
 	    s->hold_tx_done = false;
+	    s->hold_for_step = false;
 	    pthread_mutex_unlock(&s->lock);
 	    break;
 	}
@@ -615,6 +629,91 @@ wait_for(dw1000_t *dw, const bool *flag, unsigned timeout_ms)
 
 
 /*----------------------------------------------------------------------*/
+/* Steps on the frozen clock                                            */
+/*----------------------------------------------------------------------*/
+
+/* A step converted to the test clock freezes it, drives the driver,
+ * waits for the stub, and then moves the clock to each armed deadline in
+ * turn, settling after each, so that what it asserts is an exact tick
+ * count and no wait of its own can be outrun by the model. It thaws
+ * before it returns, every way out.
+ */
+#define SETTLE_TIMEOUT_MS 2000
+
+/* Moves the frozen clock on by @p ticks and waits for the model to be
+ * done with whatever that made due. */
+static const char *
+advance(uint64_t ticks)
+{
+    dw1000_emulation_clock_advance(ticks);
+    if (!dw1000_emulation_settle(emup, SETTLE_TIMEOUT_MS))
+	return REASON("the model did not settle within %d ms of an advance"
+		      " of %" PRIu64 " ticks", SETTLE_TIMEOUT_MS, ticks);
+    return NULL;
+}
+
+/* Runs @p fn with the clock frozen. */
+static const char *
+frozen(const char *(*fn)(dw1000_t *, struct stub *),
+       dw1000_t *dw, struct stub *s)
+{
+    const char *why;
+
+    dw1000_emulation_clock_freeze();
+    why = fn(dw, s);
+    dw1000_emulation_clock_thaw();
+    return why;
+}
+
+/* Waits for the stub to hold a completion for the step (hold_for_step):
+ * it holds it on its own thread, after it has answered the send. */
+static bool
+stub_wait_held(struct stub *s, unsigned timeout_ms)
+{
+    const uint64_t end = monotonic_ms() + timeout_ms;
+    bool           held;
+
+    for (;;) {
+	pthread_mutex_lock(&s->lock);
+	held = s->held && s->held_by_step;
+	pthread_mutex_unlock(&s->lock);
+	if (held || (monotonic_ms() >= end))
+	    return held;
+	usleep(1000);
+    }
+}
+
+/* Sends the completion held for the step, if one is. Whether one was. */
+static bool
+stub_release_tx_done(struct stub *s)
+{
+    struct dw1000_driver_iopkt late;
+    struct sockaddr_un         peer;
+    socklen_t                  peerlen;
+
+    pthread_mutex_lock(&s->lock);
+    if (!s->held || !s->held_by_step) {
+	s->hold_for_step = false;
+	pthread_mutex_unlock(&s->lock);
+	return false;
+    }
+    late            = s->held_out;
+    peer            = s->held_peer;
+    peerlen         = s->held_peerlen;
+    s->held         = false;
+    s->held_by_step = false;
+    s->held_sent++;
+    pthread_mutex_unlock(&s->lock);
+
+    stub_send(s->fd, &peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &late,
+	      offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
+	      sizeof(late.tx_done.seq));
+    return true;
+}
+
+
+/*----------------------------------------------------------------------*/
 /* Steps                                                                */
 /*----------------------------------------------------------------------*/
 
@@ -721,16 +820,21 @@ step_sys_time(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
-/* A delayed send. The frame must leave near the programmed time, and
- * TX_RAWST must be that time exactly: UM 3.3 makes the RMARKER the
- * programmed value by construction, so there is nothing to round.
+/* A delayed send, on the frozen clock. The frame must leave at the
+ * programmed time to the tick, and TX_RAWST must be that time exactly:
+ * UM 3.3 makes the RMARKER the programmed value by construction, so
+ * there is nothing to round. One tick short of it nothing has gone out
+ * and the line is low; at it, the medium has seen the request, stamped
+ * with that very tick.
  */
 static const char *
-step_tx_delayed(dw1000_t *dw, struct stub *s)
+tx_delayed_frozen(dw1000_t *dw, struct stub *s)
 {
-    uint64_t dx, want_raw, raw, stamp, seen;
-    unsigned before;
-    uint16_t antd = 16436;
+    uint64_t    now, dx, want_raw, raw, stamp, seen;
+    int64_t     ahead;
+    unsigned    before, count;
+    uint16_t    antd = 16436;
+    const char *why;
 
     evt_reset();
     pthread_mutex_lock(&s->lock);
@@ -738,12 +842,14 @@ step_tx_delayed(dw1000_t *dw, struct stub *s)
     before     = s->tx_count;
     pthread_mutex_unlock(&s->lock);
 
-    /* 5 ms ahead: far enough that neither HPDWARN (which needs the start
-     * time to be behind us) nor TXPUTE (which needs it within a few
-     * microseconds) should be raised.
+    /* 5 ms ahead: neither HPDWARN (the start time behind us) nor TXPUTE
+     * (within a few microseconds) applies, and the clock does not move
+     * until the step moves it.
      */
-    dx = (dw1000_get_system_time(dw) + MSEC(5)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    now = dw1000_get_system_time(dw);
+    dx  = (now + MSEC(5)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
     want_raw = dx & ~0x1FFull;
+    ahead    = delta(now, want_raw);
 
     dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
     dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
@@ -752,21 +858,32 @@ step_tx_delayed(dw1000_t *dw, struct stub *s)
     if (dw1000_tx_start(dw, DW1000_TX_DELAYED_START) != 0)
 	return "dw1000_tx_start refused a send programmed 5 ms ahead";
 
-    /* Nothing should have gone out yet. */
+    if ((why = advance((uint64_t)ahead - 1)) != NULL)
+	return why;
     pthread_mutex_lock(&s->lock);
-    seen = s->tx_count;
+    count = s->tx_count;
     pthread_mutex_unlock(&s->lock);
-    if (seen != before)
-	return "the frame went out before its programmed time";
+    if (count != before)
+	return "the frame went out a tick before its programmed time";
+    if (line_state(NULL))
+	return "the line rose a tick before the programmed time";
 
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
-	return "no interrupt for the delayed transmission";
-    if (!evt.tx_done)
+    if ((why = advance(1)) != NULL)
+	return why;
+    pthread_mutex_lock(&s->lock);
+    count = s->tx_count;
+    seen  = s->tx_seen_at;
+    pthread_mutex_unlock(&s->lock);
+    if (count != before + 1)
+	return REASON("the medium saw %u sends at the programmed time,"
+		      " want 1", count - before);
+    if (seen != want_raw)
+	return REASON("the medium saw the frame at 0x%010" PRIx64 ", want"
+		      " the programmed 0x%010" PRIx64, seen, want_raw);
+
+    /* The completion is a datagram the medium sent after its reply. */
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS))
 	return "the tx_done callback was not called";
-
-    pthread_mutex_lock(&s->lock);
-    seen = s->tx_seen_at;
-    pthread_mutex_unlock(&s->lock);
 
     raw   = tx_get_rawst(dw);
     stamp = dw1000_tx_get_rmarker_time(dw);
@@ -778,34 +895,13 @@ step_tx_delayed(dw1000_t *dw, struct stub *s)
 	return REASON("TX_STAMP is 0x%010" PRIx64 ", want raw + antenna"
 		      " delay 0x%010" PRIx64, stamp, want_raw + antd);
 
-    /* And it really was held: the medium saw the request no earlier than
-     * the programmed time.
-     *
-     * Only the lower bound is asserted, and it is the one that says
-     * something about the model: a model that ignored DX_TIME and sent
-     * at once would trip it by 5 ms. There is no upper bound, because
-     * there is nothing honest to put in it: how long after the deadline
-     * the frame actually reaches the medium is how long the host took to
-     * schedule the model's deadline thread and push a datagram, which is
-     * a property of the machine and its load, not of the register model.
-     * An earlier version of this step allowed 2 ms and failed about one
-     * run in twenty on a loaded box, measuring the scheduler and calling
-     * it a defect.
-     *
-     * What would have been caught by an upper bound (a deadline armed
-     * on the wrong lap of the 40-bit counter, which is 17.2 s out) is
-     * already caught by wait_irq() above timing out, and the exact
-     * TX_RAWST check is what proves the model computed the right moment
-     * whatever the scheduler then did with it.
-     *
-     * The half-millisecond of slack is for the ordering of two clock
-     * reads on different threads, not for lateness.
-     */
-    if (delta(want_raw, seen) < -(int64_t)USEC(500))
-	return REASON("the medium saw the frame %" PRId64 " ticks BEFORE"
-		      " the programmed time", delta(seen, want_raw));
-
     return NULL;
+}
+
+static const char *
+step_tx_delayed(dw1000_t *dw, struct stub *s)
+{
+    return frozen(tx_delayed_frozen, dw, s);
 }
 
 /* A delayed send programmed for a time already gone by. UM 3.3 raises
@@ -1269,25 +1365,39 @@ sys_state_pmsc(dw1000_t *dw)
  * the four itself before a delayed start, so through it the model's
  * own timing would never show. A send left unprocessed provides the
  * four set; TXFRB is then cleared by hand, so that the instant moves
- * all four, TXFRB one way and the completion's three the other. The
- * stub holds the delayed frame's TX_DONE for TX_FLAGS_HOLD_MS, so that
- * between the instant and the completion the frame is on the air with
- * TXFRB set and the three clear.
+ * all four, TXFRB one way and the completion's three the other.
  *
- * Each read is placed by the clock as well as by the sleeps: one meant
- * for the wait that the clock puts at or past the instant, or one meant
- * for the time on the air that comes after the stub let the completion
- * go, is a window the host missed, not a reading of the model, and the
- * attempt is made once more.
+ * On the frozen clock: read at the command, halfway through the wait,
+ * and one tick short of the instant, TXFRB clear and the three standing
+ * in TX_WAIT; at the instant, TXFRB set and the three clear in TX. The
+ * stub holds the delayed frame's completion until the step releases it,
+ * so at the instant the frame is on the air and nothing else has moved.
  */
 #define TX_FLAGS_LEAD_MS	20	/* the wait the flags are read in */
 #define TX_FLAGS_HOLD_MS	100	/* the stub's hold of the completion */
 
-/* One attempt of step_tx_delayed_flags_at_instant(). *missed says that a
- * read fell outside its window, and the attempt judged nothing past it.
- */
+/* The flags and the state, one read each, against what @p when wants. */
 static const char *
-flags_at_instant_once(dw1000_t *dw, struct stub *s, bool *missed)
+flags_are(dw1000_t *dw, uint32_t want, unsigned want_pmsc, const char *when)
+{
+    const uint32_t tx_flags = DW1000_FLG_SYS_STATUS_TXFRB |
+			      DW1000_FLG_SYS_STATUS_TXPRS |
+			      DW1000_FLG_SYS_STATUS_TXPHS |
+			      DW1000_FLG_SYS_STATUS_TXFRS;
+    uint32_t st   = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+				       DW1000_OFF_NONE);
+    unsigned pmsc = sys_state_pmsc(dw);
+
+    if (pmsc != want_pmsc)
+	return REASON("PMSC reads %u %s, not %u", pmsc, when, want_pmsc);
+    if ((st & tx_flags) != want)
+	return REASON("SYS_STATUS 0x%08" PRIx32 " %s: want the transmit"
+		      " flags 0x%08" PRIx32, st, when, want);
+    return NULL;
+}
+
+static const char *
+flags_at_instant_frozen(dw1000_t *dw, struct stub *s)
 {
     const uint32_t txfrb    = DW1000_FLG_SYS_STATUS_TXFRB;
     const uint32_t done     = DW1000_FLG_SYS_STATUS_TXPRS |
@@ -1296,11 +1406,10 @@ flags_at_instant_once(dw1000_t *dw, struct stub *s, bool *missed)
     const uint32_t tx_flags = txfrb | done;
     const char    *why      = NULL;
     uint32_t       st;
-    unsigned       pmsc, before;
-    uint64_t       dx, now, seen_at;
-    bool           sent;
+    unsigned       before, count;
+    uint64_t       now, dx;
+    int64_t        ahead;
 
-    *missed = false;
     cfgp->rx_keep_on = 0;
     pthread_mutex_lock(&s->lock);
     s->deliver          = false;
@@ -1327,82 +1436,57 @@ flags_at_instant_once(dw1000_t *dw, struct stub *s, bool *missed)
     _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE, txfrb);
 
     pthread_mutex_lock(&s->lock);
-    s->tx_done_delay_ms = TX_FLAGS_HOLD_MS;
-    before              = s->tx_count;
+    s->hold_for_step = true;
+    before           = s->tx_count;
     pthread_mutex_unlock(&s->lock);
 
-    dx = (dw1000_get_system_time(dw) + MSEC(TX_FLAGS_LEAD_MS))
-       & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    now   = dw1000_get_system_time(dw);
+    dx    = (now + MSEC(TX_FLAGS_LEAD_MS))
+	  & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    ahead = delta(now, dx & ~0x1FFull);
     dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
     dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
     dw1000_txrx_set_time(dw, dx);
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TXDLYS);
 
-    /* At the command and halfway through the wait: TXFRB clear and the
-     * completion's three standing. The state is read after the status,
-     * and the clock after both, so a clock short of the instant says
-     * both were read inside the wait. */
-    for (int i = 0; i < 2; i++) {
-	if (i == 1)
-	    usleep(TX_FLAGS_LEAD_MS * 1000 / 2);
-	st   = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-	pmsc = sys_state_pmsc(dw);
-	now  = dw1000_get_system_time(dw);
-	if (delta(dx, now) >= 0) {
-	    *missed = true;
-	    goto drain;
-	}
-	if (pmsc != 2) {
-	    why = REASON("PMSC reads %u %s, not 2 (TX_WAIT)", pmsc,
-			 i ? "halfway through the wait" : "at the command");
-	    goto done;
-	}
-	if ((st & tx_flags) != done) {
-	    why = REASON("SYS_STATUS 0x%08" PRIx32 " %s: TXFRB clear and"
-			 " TXPRS, TXPHS and TXFRS set must hold until the"
-			 " programmed instant", st,
-			 i ? "halfway through the wait" : "at the command");
-	    goto done;
-	}
-    }
+    if ((why = flags_are(dw, done, 2, "at the command")) != NULL)
+	goto done;
+    if ((why = advance((uint64_t)ahead / 2)) != NULL)
+	goto done;
+    if ((why = flags_are(dw, done, 2, "halfway through the wait")) != NULL)
+	goto done;
+    if ((why = advance((uint64_t)ahead - (uint64_t)ahead / 2 - 1)) != NULL)
+	goto done;
+    if ((why = flags_are(dw, done, 2, "a tick before the instant")) != NULL)
+	goto done;
 
-    /* Past the instant, a whole wait after a read inside it, and before
-     * the stub lets the completion go: the enable has set TXFRB, cleared
-     * the three, and the frame has begun. */
-    usleep(TX_FLAGS_LEAD_MS * 1000);
-    st   = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-    pmsc = sys_state_pmsc(dw);
-    now  = dw1000_emulation_clock();
+    if ((why = advance(1)) != NULL)
+	goto done;
     pthread_mutex_lock(&s->lock);
-    sent    = s->tx_count != before;
-    seen_at = s->tx_seen_at;
+    count = s->tx_count;
     pthread_mutex_unlock(&s->lock);
-    if (sent && (delta(seen_at, now) >= (int64_t)MSEC(TX_FLAGS_HOLD_MS))) {
-	*missed = true;
-	goto drain;
-    }
-    if (pmsc != 4) {
-	why = REASON("PMSC reads %u past the programmed instant, not 4 (TX)",
-		     pmsc);
+    if (count != before + 1) {
+	why = REASON("the medium saw %u sends at the instant, want 1",
+		     count - before);
 	goto done;
     }
-    if ((st & tx_flags) != txfrb) {
-	why = REASON("SYS_STATUS 0x%08" PRIx32 " past the programmed"
-		     " instant: want TXFRB set and TXPRS, TXPHS and TXFRS"
-		     " clear", st);
+    if ((why = flags_are(dw, txfrb, 4, "at the instant")) != NULL)
 	goto done;
-    }
 
-drain:
-    /* The completion is a rising edge of its own. */
+    /* The completion, released, is a rising edge of its own. */
+    if (!stub_wait_held(s, IRQ_TIMEOUT_MS)) {
+	why = "the stub holds no completion for the delayed send";
+	goto done;
+    }
+    stub_release_tx_done(s);
     if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS))
 	why = "no completion for the delayed send";
 
 done:
-    pthread_mutex_lock(&s->lock);
-    s->tx_done_delay_ms = 0;
-    pthread_mutex_unlock(&s->lock);
+    /* A completion still held is let go: landing before the TRXOFF it
+     * completes the send, after it the model drops it. */
+    stub_release_tx_done(s);
     dw1000_txrx_off(dw);
     return why;
 }
@@ -1410,15 +1494,7 @@ done:
 static const char *
 step_tx_delayed_flags_at_instant(dw1000_t *dw, struct stub *s)
 {
-    bool        missed;
-    const char *why = flags_at_instant_once(dw, s, &missed);
-
-    if ((why == NULL) && missed)
-	why = flags_at_instant_once(dw, s, &missed);
-    if ((why == NULL) && missed)
-	why = "a read fell outside its window twice: the host was held up"
-	      " too long for the step to tell anything";
-    return why;
+    return frozen(flags_at_instant_frozen, dw, s);
 }
 
 /* TXFRB raises the line for a host that has unmasked it. UM 7.2.16 gives
@@ -1437,7 +1513,7 @@ step_tx_delayed_flags_at_instant(dw1000_t *dw, struct stub *s)
  * model that raised TXFRB together with the completion shows TXFRS
  * there. A read that the clock puts at or past the end of the hold is a
  * window the host missed, not a reading of the model, and the attempt
- * is made once more, as flags_at_instant_once() does.
+ * is made once more.
  */
 static const char *
 tx_delayed_txfrb_interrupt_once(dw1000_t *dw, struct stub *s, bool *missed)
@@ -2052,7 +2128,7 @@ done:
 }
 
 /* dropped_delayed_then_send_once(), made once more when this thread was
- * held up, as flags_at_instant_once() is. */
+ * held up, as tx_delayed_txfrb_interrupt_once() is. */
 static const char *
 dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
 			  void (*age)(dw1000_t *dw, uint64_t dx), bool embed)
@@ -2470,7 +2546,7 @@ __wrap_dw1000_now(void)
  * dropped send to the second look's return, a span the bound of the
  * airtime and its millisecond's margin can be reached in, and the
  * attempt judged nothing and is made once more, as
- * flags_at_instant_once() does.
+ * tx_delayed_txfrb_interrupt_once() does.
  */
 #define SIGHTING_SPAN_MAX       MSEC(1)
 
@@ -4615,7 +4691,7 @@ late_counts_are(dw1000_t *dw, const char *after, uint32_t sends,
  * The two sends with room to spare have 5 ms of it, and a send call that
  * took that long on the model's clock was held up past its own lead: it
  * may be counted late, rightly. *missed says so, and the attempt is made
- * once more, as flags_at_instant_once() does.
+ * once more, as tx_delayed_txfrb_interrupt_once() does.
  */
 
 /* Whether a send that began at @p from on the model's clock has taken
@@ -5055,13 +5131,23 @@ step_rx_frame_wait_timeout(dw1000_t *dw, struct stub *s)
 /* The preamble detection timeout. DRX_PRETOC counts PACs: PAC8 at 64 MHz
  * PRF is 8 * 508 * 128 ticks, about 8.14 us, and the counter adds one to
  * what is programmed (UM 7.2.40.9).
+ *
+ * (2456 + 1) PACs of 8 symbols at 508*128 ticks is 20.0 ms, and the
+ * point of timing it is the +1 and the PAC size: a model that used the
+ * programmed value raw, or took the PAC as 16 symbols, would still raise
+ * RXPTO and would still pass an untimed check. On the frozen clock it is
+ * timed to the tick: nothing one tick short of the period, RXPTO and the
+ * line at it.
  */
+#define RXPTO_PRETOC    2456
+#define RXPTO_TICKS     ((uint64_t)(RXPTO_PRETOC + 1) * 8 * 508 * 128)
+
 static const char *
-step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
+rx_preamble_timeout_frozen(dw1000_t *dw, struct stub *s)
 {
-    uint64_t started, rose, seen;
-    int64_t  elapsed;
-    bool     sighted;
+    const char *why;
+    uint64_t    started, rose;
+    uint32_t    st;
 
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
@@ -5069,72 +5155,67 @@ step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
 
     evt_reset();
     dw1000_rx_set_timeout(dw, 0);               /* RXRFTO out of the way */
-    dw1000_rx_set_timeout_preamble(dw, 2456);   /* ~20 ms */
+    dw1000_rx_set_timeout_preamble(dw, RXPTO_PRETOC);
 
-    /* (2456 + 1) PACs of 8 symbols at 508*128 ticks is 20.0 ms, and the
-     * point of timing it is the +1 and the PAC size: a model that used
-     * the programmed value raw, or took the PAC as 16 symbols, would
-     * still raise RXPTO and would still pass an untimed check.
-     */
     started = dw1000_get_system_time(dw);
-
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
 
-    /* Two witnesses of when the model raised it, each on the model's
-     * clock and neither earlier than the raise: the line's edge, stamped
-     * by the callback on the IRQ thread that delivered it, and this thread's
-     * first read of SYS_STATUS that shows RXPTO, stamped after the read.
-     * Either can be held up, which only makes it late, so the earlier
-     * of the two is the one judged: a model raising RXPTO late is late
-     * to both, a stalled thread to one.
-     */
-    seen    = 0;
-    sighted = false;
-    for (int i = 0 ; i < IRQ_TIMEOUT_MS * 5 && !sighted ; i++) {
-	uint32_t st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
-					 DW1000_OFF_NONE);
-	if (st & DW1000_FLG_SYS_STATUS_RXPTO) {
-	    seen    = dw1000_emulation_clock();
-	    sighted = true;
-	} else {
-	    usleep(200);
-	}
-    }
+    if ((why = advance(RXPTO_TICKS - 1)) != NULL)
+	return why;
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (st & DW1000_FLG_SYS_STATUS_RXPTO)
+	return REASON("RXPTO set a tick before (2456+1) PACs of 8 symbols,"
+		      " %" PRIu64 " ticks", RXPTO_TICKS);
+    if (line_state(NULL))
+	return "the line rose a tick before the preamble detection timeout";
 
-    if (!wait_line(IRQ_TIMEOUT_MS))
+    if ((why = advance(1)) != NULL)
+	return why;
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(st & DW1000_FLG_SYS_STATUS_RXPTO))
+	return REASON("RXPTO not set after (2456+1) PACs of 8 symbols,"
+		      " %" PRIu64 " ticks (SYS_STATUS 0x%08" PRIx32 ")",
+		      RXPTO_TICKS, st);
+    if (!line_state(&rose))
 	return "no interrupt for the preamble detection timeout";
-    line_state(&rose);
-    if (sighted && (delta(started, seen) < delta(started, rose)))
-	rose = seen;
-    dw1000_process_events(dw);
+    if (delta(started, rose) != (int64_t)RXPTO_TICKS)
+	return REASON("RXPTO raised the line after %" PRId64 " ticks, want"
+		      " %" PRIu64, delta(started, rose), RXPTO_TICKS);
 
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+	return "no interrupt for the preamble detection timeout";
     if (!evt.rx_timeout)
 	return "the rx_timeout callback was not called";
     if (!(evt.rx_timeout_status & DW1000_FLG_SYS_STATUS_RXPTO))
 	return REASON("RXPTO not in the status (0x%08" PRIx32 ")",
 		      evt.rx_timeout_status);
-    /* Timed to the earlier witness, on the model's clock: how late this
-     * thread then woke is the host's, not the model's. */
-    elapsed = delta(started, rose);
-    if (elapsed < (int64_t)MSEC(18) || elapsed > (int64_t)MSEC(30))
-	return REASON("RXPTO raised the line after %" PRId64 " ticks;"
-		      " (2456+1) PACs of 8 symbols is %" PRIu64, elapsed,
-		      (uint64_t)2457 * 8 * 508 * 128);
 
     dw1000_rx_set_timeout_preamble(dw, 0);
     return NULL;
 }
 
-/* UM 7.2.14(b): a frame arriving stops the counter, so no RXRFTO. The
- * frame is waited for until it is reported, whatever else raises the
- * line first, and the window after it is watched whole for a timeout,
- * the frames of a receiver the good-frame branch re-enabled processed
- * as they come. */
 static const char *
-step_rx_frame_beats_timeout(dw1000_t *dw, struct stub *s)
+step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
+{
+    return frozen(rx_preamble_timeout_frozen, dw, s);
+}
+
+/* UM 7.2.14(b): a frame arriving stops the counter, so no RXRFTO. On the
+ * frozen clock the timeout cannot race the frame: the frame lands at the
+ * start's own tick, the clock is then moved to the timeout's, and
+ * nothing may have been raised. The frame is processed only after, so
+ * that a receiver the good-frame branch re-enables counts its own
+ * timeout from there, not from the start.
+ */
+#define FWTO_UNITS      19500
+#define FWTO_TICKS      ((uint64_t)FWTO_UNITS * 512 * 128)
+
+static const char *
+rx_frame_beats_timeout_frozen(dw1000_t *dw, struct stub *s)
 {
     const char *why = NULL;
+    uint32_t    st;
 
     pthread_mutex_lock(&s->lock);
     s->deliver = true;                  /* the frame held from step_tx */
@@ -5142,44 +5223,56 @@ step_rx_frame_beats_timeout(dw1000_t *dw, struct stub *s)
 
     evt_reset();
     dw1000_rx_set_timeout_preamble(dw, 0);
-    dw1000_rx_set_timeout(dw, 19500);           /* ~20 ms */
+    dw1000_rx_set_timeout(dw, FWTO_UNITS);      /* ~20 ms */
 
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
 	why = "dw1000_rx_start did not start the reception";
 	goto done;
     }
 
-    if (!wait_for(dw, &evt.rx_ok, IRQ_TIMEOUT_MS)) {
-	why = evt.rx_timeout ? "the timeout fired, and no frame was reported"
-			     : "the rx_ok callback was not called";
+    /* The frame is a datagram the medium sent after its reply: its edge
+     * is the only one there can be, the clock standing still. Nothing
+     * else is delivered from here, so a re-enabled receiver hears
+     * nothing. */
+    if (!wait_line(IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for the frame";
 	goto done;
     }
-    if (evt.rx_timeout) {
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+
+    if ((why = advance(FWTO_TICKS)) != NULL)
+	goto done;
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (st & DW1000_FLG_SYS_STATUS_RXRFTO) {
 	why = "the timeout fired even though a frame arrived";
 	goto done;
     }
+    if (line_state(NULL)) {
+	why = "the line rose again by the timeout's tick";
+	goto done;
+    }
 
-    /* And it must not fire late either, after the frame was taken. */
-    if (wait_for(dw, &evt.rx_timeout, 60))
-	why = "the timeout fired after the frame had been received";
+    dw1000_process_events(dw);
+    if (!evt.rx_ok)
+	why = "the rx_ok callback was not called";
+    else if (evt.rx_timeout)
+	why = "the timeout was reported even though a frame arrived";
 
 done:
     dw1000_rx_set_timeout(dw, 0);
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
     pthread_mutex_unlock(&s->lock);
-    /* The good-frame branch re-enabled the receiver, so another frame
-     * came behind the one reported; dw1000_rx_start() keeps such a frame
-     * rather than discarding it, so the step drops it here instead of
-     * leaving it to the next. It may still be in the medium's queue: a
-     * start, now that nothing is delivered, is a round trip, and the
-     * medium's datagrams are handled in order, so once it returns the
-     * frame has landed, and the TRXOFF drops it. Without the round trip a
-     * late one lands in the next step's receiver. */
-    if ((dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) && (why == NULL))
-	why = "the round trip's dw1000_rx_start was refused";
     dw1000_txrx_off(dw);
     return why;
+}
+
+static const char *
+step_rx_frame_beats_timeout(dw1000_t *dw, struct stub *s)
+{
+    return frozen(rx_frame_beats_timeout_frozen, dw, s);
 }
 
 /* How long the stub holds back the frame of step_late_frame_round_trip:
@@ -5245,9 +5338,8 @@ done:
     return why;
 }
 
-/* The round trip step_rx_frame_beats_timeout makes before its TRXOFF.
- * There a frame comes late only when the reader thread is starved, now
- * and then; here the stub holds one back past the start's reply, so it
+/* A round trip before a TRXOFF, for a frame that may still be in the
+ * medium. Here the stub holds one back past the start's reply, so it
  * is late on every run. Without the round trip, the next reception must
  * be handed that frame: this is what shows it was late. With it, the
  * start returns only once the frame has landed, the medium's datagrams
@@ -7109,6 +7201,10 @@ main(void)
 	fprintf(stderr, "timing: rsvc_open failed\n");
 	return 1;
     }
+
+    /* Before any model exists, which is when a clock may be installed.
+     * It runs as real time does until a step freezes it. */
+    dw1000_emulation_clock_set(dw1000_emulation_clock_test());
 
     g_rsvc    = rsvc;
     emulation = dw1000_emulation_create(rsvc, line_cb, NULL);

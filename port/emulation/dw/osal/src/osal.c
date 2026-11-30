@@ -268,6 +268,11 @@ struct dw1000_emulation {
      * and broadcast on timer_held_cond.
      */
     unsigned		timer_actions;
+    /* Deadlines taken out of their slot, guarded by the mutex: an action
+     * is in flight, its hold gap included, while this is ahead of
+     * timer_actions. For dw1000_emulation_settle().
+     */
+    unsigned		timer_taken;
 #endif
 
     /* A delayed send, held between the TXDLYS command and the moment it
@@ -628,6 +633,191 @@ static uint64_t e_clock_full(void) {
 uint64_t dw1000_emulation_clock(void) {
     return e_clock_full() & E_CLOCK_MASK;
 }
+
+/* A real-time bound @p timeout_ms from now, on CLOCK_REALTIME, the clock
+ * pthread_cond_timedwait() counts by default.
+ */
+static void e_until_ms(uint32_t timeout_ms, struct timespec *until) {
+    clock_gettime(CLOCK_REALTIME, until);
+    until->tv_sec  += (time_t)(timeout_ms / 1000u);
+    until->tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
+    if (until->tv_nsec >= 1000000000L) {
+	until->tv_nsec -= 1000000000L;
+	until->tv_sec  += 1;
+    }
+}
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/*-- The test clock ----------------------------------------------------*/
+
+/* Real time until frozen; frozen, it moves only by advance. Thawed again,
+ * it runs on from where it stood, so it stays behind real time by what
+ * the freeze held back less what was advanced: `behind`, kept modulo
+ * 2^64 like every other tick count here.
+ *
+ * A model's deadline thread waits on its own condition variable under
+ * its own mutex, and a frozen clock has no timeout to end that wait: so
+ * each wait is registered for its duration, and advance and thaw wake
+ * every registered one. The wake takes the waiter's mutex, which the
+ * waiter holds from reading the time until its wait releases it, so a
+ * change of time cannot fall between the two and be missed.
+ *
+ * Lock order: a model's mutex, then e_test.lock. Advance and thaw drop
+ * e_test.lock before taking a model's, so they copy the waiters out
+ * first: at most one per model, since only the deadline thread waits.
+ */
+#define E_TEST_WAITERS_MAX	16
+
+struct e_test_waiter {
+    pthread_cond_t	 *cond;
+    pthread_mutex_t	 *mutex;
+    struct e_test_waiter *next;
+};
+
+static struct {
+    pthread_mutex_t	  lock;
+    bool		  frozen;
+    uint64_t		  at;		/* the time, while frozen */
+    uint64_t		  behind;	/* real less this clock, running */
+    struct e_test_waiter *waiters;	/* on the waiters' stacks */
+} e_test = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+};
+
+struct e_test_wake {
+    pthread_cond_t	*cond;
+    pthread_mutex_t	*mutex;
+};
+
+/* e_test.lock must be held. */
+static uint64_t e_test_now_locked(void) {
+    return e_test.frozen ? e_test.at : e_real_now(NULL) - e_test.behind;
+}
+
+static uint64_t e_test_now(void *arg) {
+    uint64_t now;
+
+    (void)arg;
+    pthread_mutex_lock(&e_test.lock);
+    now = e_test_now_locked();
+    pthread_mutex_unlock(&e_test.lock);
+    return now;
+}
+
+static int e_test_wait_until(void *arg, pthread_cond_t *cond,
+			     pthread_mutex_t *mutex, uint64_t at) {
+    struct e_test_waiter self = { .cond = cond, .mutex = mutex };
+    bool                 frozen;
+    uint64_t             now, behind;
+    int                  rc;
+
+    pthread_mutex_lock(&e_test.lock);
+    frozen         = e_test.frozen;
+    now            = e_test_now_locked();
+    behind         = e_test.behind;
+    self.next      = e_test.waiters;
+    e_test.waiters = &self;
+    pthread_mutex_unlock(&e_test.lock);
+
+    if ((int64_t)(at - now) <= 0)
+	rc = ETIMEDOUT;
+    else if (frozen)
+	rc = pthread_cond_wait(cond, mutex);
+    else
+	rc = e_real_wait_until(arg, cond, mutex, at + behind);
+
+    pthread_mutex_lock(&e_test.lock);
+    for (struct e_test_waiter **w = &e_test.waiters; *w != NULL;
+	 w = &(*w)->next) {
+	if (*w == &self) {
+	    *w = self.next;
+	    break;
+	}
+    }
+    pthread_mutex_unlock(&e_test.lock);
+
+    return rc;
+}
+
+static const struct dw1000_emulation_clock e_test_clock = {
+    .now        = e_test_now,
+    .wait_until = e_test_wait_until,
+    .arg        = NULL,
+};
+
+const struct dw1000_emulation_clock *dw1000_emulation_clock_test(void) {
+    return &e_test_clock;
+}
+
+/* Takes e_test.lock, and refuses a call that would do nothing: the test
+ * clock not installed, or not in the state @p frozen names.
+ */
+static void e_test_enter(bool frozen, const char *what) {
+    if (e_clock != &e_test_clock)
+	EMU_FATAL("%s: the test clock is not installed", what);
+    pthread_mutex_lock(&e_test.lock);
+    if (e_test.frozen != frozen)
+	EMU_FATAL("%s: the test clock is %s", what,
+		  e_test.frozen ? "frozen" : "running");
+}
+
+/* Copies the waiters out; e_test.lock must be held. */
+static size_t e_test_waiters(struct e_test_wake *wake) {
+    size_t n = 0;
+
+    for (struct e_test_waiter *w = e_test.waiters; w != NULL; w = w->next) {
+	if (n == E_TEST_WAITERS_MAX)
+	    EMU_FATAL("more than %d threads wait on the test clock",
+		      E_TEST_WAITERS_MAX);
+	wake[n].cond  = w->cond;
+	wake[n].mutex = w->mutex;
+	n++;
+    }
+    return n;
+}
+
+/* Wakes what e_test_waiters() copied; e_test.lock must not be held. */
+static void e_test_wake_all(const struct e_test_wake *wake, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+	pthread_mutex_lock(wake[i].mutex);
+	pthread_cond_broadcast(wake[i].cond);
+	pthread_mutex_unlock(wake[i].mutex);
+    }
+}
+
+void dw1000_emulation_clock_freeze(void) {
+    e_test_enter(false, "freeze");
+    e_test.at     = e_test_now_locked();
+    e_test.frozen = true;
+    pthread_mutex_unlock(&e_test.lock);
+}
+
+void dw1000_emulation_clock_advance(uint64_t ticks) {
+    struct e_test_wake wake[E_TEST_WAITERS_MAX];
+    size_t             n;
+
+    e_test_enter(true, "advance");
+    e_test.at += ticks;
+    n = e_test_waiters(wake);
+    pthread_mutex_unlock(&e_test.lock);
+
+    e_test_wake_all(wake, n);
+}
+
+void dw1000_emulation_clock_thaw(void) {
+    struct e_test_wake wake[E_TEST_WAITERS_MAX];
+    size_t             n;
+
+    e_test_enter(true, "thaw");
+    e_test.behind = e_real_now(NULL) - e_test.at;
+    e_test.frozen = false;
+    n = e_test_waiters(wake);
+    pthread_mutex_unlock(&e_test.lock);
+
+    /* An untimed wait begun while frozen goes back to a timed one. */
+    e_test_wake_all(wake, n);
+}
+#endif
 
 /* The next moment at which the 40-bit counter will read @p at, as a
  * 64-bit tick count.
@@ -1154,6 +1344,7 @@ static void *e_timer_thread(void *args) {
 	 * the action stays current until something cancels the slot. */
 	e->deadline[next].armed = false;
 #if defined(DW1000_EMULATION_TEST_HOOKS)
+	e->timer_taken++;
 	e_timer_hold_gap(e);
 #endif
 
@@ -1487,23 +1678,15 @@ void dw1000_emulation_destroy(struct dw1000_emulation *e) {
     atomic_fetch_sub(&e_models, 1);
 }
 
-bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
-				uint32_t timeout_ms) {
-    struct timespec until;
-    bool            drained;
-
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec  += (time_t)(timeout_ms / 1000u);
-    until.tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
-    if (until.tv_nsec >= 1000000000L) {
-	until.tv_nsec -= 1000000000L;
-	until.tv_sec  += 1;
-    }
+/* dw1000_emulation_irq_drain(), bounded by @p until (CLOCK_REALTIME). */
+static bool e_irq_drain_until(struct dw1000_emulation *e,
+			      const struct timespec *until) {
+    bool drained;
 
     pthread_mutex_lock(&e->irq_mutex);
     while (!e->irq_stop && (e->irq_busy || (e->irq_pending > 0))) {
 	if (pthread_cond_timedwait(&e->irq_drained, &e->irq_mutex,
-				   &until) == ETIMEDOUT)
+				   until) == ETIMEDOUT)
 	    break;
     }
     drained = e->irq_stop || (!e->irq_busy && (e->irq_pending == 0));
@@ -1511,6 +1694,95 @@ bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
 
     return drained;
 }
+
+bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
+				uint32_t timeout_ms) {
+    struct timespec until;
+
+    e_until_ms(timeout_ms, &until);
+    return e_irq_drain_until(e, &until);
+}
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/* Whether the deadline thread has nothing to do: no action taken and not
+ * yet run to its end, and no armed deadline at or before now. It is then
+ * parked, or about to park having found nothing due; either way it is
+ * not inside rsvc_i(), which only an action calls from it. The mutex
+ * must be held.
+ */
+static bool e_timer_quiet(struct dw1000_emulation *e) {
+    if (!e->timer_running || e->timer_stop)
+	return true;
+    if (e->timer_taken != e->timer_actions)
+	return false;
+
+    uint64_t now = e_clock_full();
+    for (int i = 0 ; i < E_DEADLINE_COUNT ; i++) {
+	if (e->deadline[i].armed && ((int64_t)(e->deadline[i].at - now) <= 0))
+	    return false;
+    }
+    return true;
+}
+
+/* e_timer_quiet(), waited for until @p until (CLOCK_REALTIME): the
+ * thread broadcasts timer_held_cond at the end of every action.
+ */
+static bool e_timer_quiet_until(struct dw1000_emulation *e,
+				const struct timespec *until) {
+    bool quiet;
+
+    pthread_mutex_lock(&e->mutex);
+    while (!(quiet = e_timer_quiet(e))) {
+	if (pthread_cond_timedwait(&e->timer_held_cond, &e->mutex,
+				   until) == ETIMEDOUT) {
+	    quiet = e_timer_quiet(e);
+	    break;
+	}
+    }
+    pthread_mutex_unlock(&e->mutex);
+
+    return quiet;
+}
+
+bool dw1000_emulation_settle(struct dw1000_emulation *e,
+			     uint32_t timeout_ms) {
+    struct timespec until;
+
+    e_until_ms(timeout_ms, &until);
+    for (;;) {
+	if (!e_timer_quiet_until(e, &until))
+	    return false;
+	if (!e_irq_drain_until(e, &until))
+	    return false;
+
+	/* The line callback may have run the driver, and the driver may
+	 * have armed a deadline: both again, until one pass finds them
+	 * quiet together. Taken one after the other, never nested, as
+	 * the two locks always are.
+	 */
+	pthread_mutex_lock(&e->mutex);
+	bool timer_quiet = e_timer_quiet(e);
+	pthread_mutex_unlock(&e->mutex);
+
+	pthread_mutex_lock(&e->irq_mutex);
+	bool irq_quiet = e->irq_stop ||
+			 (!e->irq_busy && (e->irq_pending == 0));
+	pthread_mutex_unlock(&e->irq_mutex);
+
+	if (timer_quiet && irq_quiet)
+	    return true;
+
+	/* A model kept busy pass after pass is not settling: the bound
+	 * holds over the passes, not only inside each wait.
+	 */
+	struct timespec now;
+	clock_gettime(CLOCK_REALTIME, &now);
+	if ((now.tv_sec > until.tv_sec) ||
+	    ((now.tv_sec == until.tv_sec) && (now.tv_nsec >= until.tv_nsec)))
+	    return false;
+    }
+}
+#endif
 
 void dw1000_emulation_drop_next_start(struct dw1000_emulation *e) {
     pthread_mutex_lock(&e->mutex);

@@ -92,9 +92,11 @@ for t in $tests; do
 		       extra= ;;
     esac
     # timing.c defines __wrap_dw1000_now() to freeze the host clock and
-    # calls __real_dw1000_now(), which only this flag resolves
+    # calls __real_dw1000_now(), which only the --wrap flag resolves; it
+    # also runs steps on the frozen test clock, which the test hooks
+    # compile in
     case $file in
-    timing) extra="$extra -Wl,--wrap=dw1000_now" ;;
+    timing) extra="$extra -Wl,--wrap=dw1000_now -DDW1000_EMULATION_TEST_HOOKS=1" ;;
     # dblbuff.c holds the model's thread between taking a deadline and
     # running it (dw1000_emulation_timer_hold()), which only this flag
     # compiles in

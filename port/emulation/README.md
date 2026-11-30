@@ -297,6 +297,43 @@ threads read the clock without a lock. The test-hook holds
 they bound a wait for a thread, not model time. `dw1000_now()`, the host
 clock, is not part of the seam.
 
+#### The test clock and settle
+
+Built with `DW1000_EMULATION_TEST_HOOKS` only, for the suite.
+`dw1000_emulation_clock_test()` is a clock to install with
+`dw1000_emulation_clock_set()`; it counts real time, as the default
+does, until frozen.
+
+- `dw1000_emulation_clock_freeze()` stops it at its current value. A
+  model waiting for a deadline then waits without a real-time timeout.
+- `dw1000_emulation_clock_advance(ticks)`, only while frozen, adds the
+  ticks and wakes every model waiting on the clock. The deadlines it
+  reaches run on the model's threads, after the call returns.
+- `dw1000_emulation_clock_thaw()` lets it run again from the frozen
+  value, with no jump; it then stays behind real time by what the freeze
+  held back less what was advanced.
+
+`dw1000_emulation_settle(e, timeout_ms)` waits, bounded in real time,
+until the model is quiescent: its deadline thread parked with nothing
+due, no deadline action in flight (and so no call to the medium from
+it), and every interrupt edge delivered. It does not cover datagrams in
+flight: a frame or a completion the medium has sent and the model not
+yet read. A step expecting one waits for the medium's own counters, and
+for the effect.
+
+A converted step, with one deadline D armed by the driver:
+
+```
+real time  -------------------------------------------------------->
+test       freeze  drive  stub  advance(D-T-1) settle  advance(1) settle  thaw
+clock      T ------ T ---- T -- D-1 ----------- D-1 --- D --------- D --- runs on
+model                  arms D        (nothing due)       fires D
+asserts                              not yet             exactly at D
+```
+
+Each assertion is on an exact tick count: between the freeze and the
+thaw no model time passes that the step did not add.
+
 ### Delayed send and receive
 
 `DX_TIME` works, for both `TXDLYS` and `RXDLYE`, with `HPDWARN` and
