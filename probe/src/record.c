@@ -15,12 +15,29 @@
 
 #include <inttypes.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
 
 #include "fmt.h"
+
+/* The group masks are written as their bits in record.h; these pin each
+ * to its value, so a bit moved, or left out of a group, fails the build. */
+_Static_assert(DW1000_PROBE_F_INSTANTS_SS == UINT64_C(0x000f),
+	       "DW1000_PROBE_F_INSTANTS_SS");
+_Static_assert(DW1000_PROBE_F_INSTANTS    == UINT64_C(0x003f),
+	       "DW1000_PROBE_F_INSTANTS");
+_Static_assert(DW1000_PROBE_F_DISTANCES   == UINT64_C(0x100c0),
+	       "DW1000_PROBE_F_DISTANCES");
+_Static_assert(DW1000_PROBE_F_RESP_DIAG   == UINT64_C(0x007f80000),
+	       "DW1000_PROBE_F_RESP_DIAG");
+_Static_assert(DW1000_PROBE_F_INIT_DIAG   == UINT64_C(0x7f8000000),
+	       "DW1000_PROBE_F_INIT_DIAG");
+_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0x7ffffffff),
+	       "DW1000_PROBE_F_ALL");
 
 /*===========================================================================*/
 /* Status                                                                    */
@@ -208,32 +225,12 @@ fmt_absent(uint64_t present, uint64_t bit)
 }
 
 static const char *
-fmt_u64(char *buf, size_t len, uint64_t present, uint64_t bit, uint64_t v)
-{
-    const char *absent = fmt_absent(present, bit);
-    if (absent != NULL)
-	return absent;
-    snprintf(buf, len, "%" PRIu64, v);
-    return buf;
-}
-
-static const char *
 fmt_u16(char *buf, size_t len, uint64_t present, uint64_t bit, uint16_t v)
 {
     const char *absent = fmt_absent(present, bit);
     if (absent != NULL)
 	return absent;
     snprintf(buf, len, "%u", (unsigned)v);
-    return buf;
-}
-
-static const char *
-fmt_i16(char *buf, size_t len, uint64_t present, uint64_t bit, int16_t v)
-{
-    const char *absent = fmt_absent(present, bit);
-    if (absent != NULL)
-	return absent;
-    snprintf(buf, len, "%d", (int)v);
     return buf;
 }
 
@@ -250,30 +247,15 @@ fmt_tenths_core(char *buf, size_t len, int64_t v_x10)
 	     v_x10 < 0 ? "-" : "", mag / 10, mag % 10);
 }
 
-static const char *
-fmt_tenths(char *buf, size_t len, uint64_t present, uint64_t bit, int32_t v)
-{
-    const char *absent = fmt_absent(present, bit);
-    if (absent != NULL)
-	return absent;
-    fmt_tenths_core(buf, len, v);
-    return buf;
-}
-
 /* Three decimals, thousandths taken as a signed magnitude, for the same
  * reason as tenths above: -1234 is "-1.234" and -5 is "-0.005".
  */
-static const char *
-fmt_thousandths(char *buf, size_t len, uint64_t present, uint64_t bit,
-		int32_t v)
+static void
+fmt_thousandths_core(char *buf, size_t len, int64_t v_x1000)
 {
-    const char *absent = fmt_absent(present, bit);
-    if (absent != NULL)
-	return absent;
-    int64_t mag = v < 0 ? -(int64_t)v : (int64_t)v;
+    int64_t mag = v_x1000 < 0 ? -v_x1000 : v_x1000;
     snprintf(buf, len, "%s%" PRId64 ".%03" PRId64,
-	     v < 0 ? "-" : "", mag / 1000, mag % 1000);
-    return buf;
+	     v_x1000 < 0 ? "-" : "", mag / 1000, mag % 1000);
 }
 
 /* tx_power_db_x10: a read-back applied value, always present. -1 is the
@@ -305,101 +287,215 @@ fmt_tx_power_req(char *buf, size_t len, int16_t v)
 /* The lines                                                                 */
 /*===========================================================================*/
 
-/* One receive diagnostic, a uint16_t, into a scratch buffer of its own
- * size: sixteen of them at DW1000_PROBE_FIELD_BUFSZ would be a stack
- * cost a small host feels. Uses the `p` and `record` of the function
- * below. */
-#define DW1000_PROBE_U16_BUFSZ 8        /* "65535" and its NUL, with slack */
-#define FMT_DIAG(b, bit, field)						\
-    fmt_u16((b), sizeof(b), p, (bit), record->field)
+/* How a row of the table below prints its member. */
+typedef enum {
+    FIELD_U32,          /* uint32_t, decimal                          */
+    FIELD_U64,          /* uint64_t, decimal                          */
+    FIELD_U16,          /* uint16_t, decimal                          */
+    FIELD_I16,          /* int16_t, decimal                           */
+    FIELD_TENTHS,       /* int32_t, one decimal: fmt_tenths_core()    */
+    FIELD_THOUSANDTHS,  /* int32_t, three decimals                    */
+    FIELD_EXCHANGE,     /* dw1000_probe_exchange_t, by its name       */
+    FIELD_STATUS,       /* dw1000_probe_status_t, by its name         */
+} field_kind_t;
+
+/* One printed field of the TWR line: `key=` and its value, or `key=-`
+ * when @p bit is clear in the record's `present`. A @p bit of 0 is a
+ * field every record carries. */
+struct field {
+    const char   *key;
+    field_kind_t  kind;
+    uint64_t      bit;
+    size_t        offset;   /* of the member in struct dw1000_probe_record */
+};
+
+#define FIELD(key, kind, bit, member)					\
+    { (key), (kind), (bit), offsetof(struct dw1000_probe_record, member) }
+
+/* The TWR line, in its order; the origin's three keys follow it. */
+static const struct field twr_fields[] = {
+    FIELD("seq",               FIELD_U32,
+	  0, seq),
+    FIELD("t_sp",              FIELD_U64,
+	  DW1000_PROBE_F_T_SP, t_sp),
+    FIELD("t_rp",              FIELD_U64,
+	  DW1000_PROBE_F_T_RP, t_rp),
+    FIELD("t_sr",              FIELD_U64,
+	  DW1000_PROBE_F_T_SR, t_sr),
+    FIELD("t_rr",              FIELD_U64,
+	  DW1000_PROBE_F_T_RR, t_rr),
+    FIELD("t_sf",              FIELD_U64,
+	  DW1000_PROBE_F_T_SF, t_sf),
+    FIELD("t_rf",              FIELD_U64,
+	  DW1000_PROBE_F_T_RF, t_rf),
+    FIELD("sym_mm",            FIELD_TENTHS,
+	  DW1000_PROBE_F_SYM, sym_dmm),
+    FIELD("asym_mm",           FIELD_TENTHS,
+	  DW1000_PROBE_F_ASYM, asym_dmm),
+    FIELD("resp_temp",         FIELD_I16,
+	  DW1000_PROBE_F_RESP_TEMP, resp_temp),
+    FIELD("resp_vbat",         FIELD_U16,
+	  DW1000_PROBE_F_RESP_VBAT, resp_vbat),
+    FIELD("init_temp",         FIELD_I16,
+	  DW1000_PROBE_F_INIT_TEMP, init_temp),
+    FIELD("init_vbat",         FIELD_U16,
+	  DW1000_PROBE_F_INIT_VBAT, init_vbat),
+    FIELD("resp_rx",           FIELD_U16,
+	  DW1000_PROBE_F_RESP_RX, resp_rx),
+    FIELD("resp_fp",           FIELD_U16,
+	  DW1000_PROBE_F_RESP_FP, resp_fp),
+    FIELD("init_rx",           FIELD_U16,
+	  DW1000_PROBE_F_INIT_RX, init_rx),
+    FIELD("init_fp",           FIELD_U16,
+	  DW1000_PROBE_F_INIT_FP, init_fp),
+    FIELD("exchange",          FIELD_EXCHANGE,
+	  0, exchange),
+    FIELD("ss_mm",             FIELD_TENTHS,
+	  DW1000_PROBE_F_SS, ss_dmm),
+    FIELD("init_ttck_ppm",     FIELD_THOUSANDTHS,
+	  DW1000_PROBE_F_INIT_TTCK, init_ttck_ppb),
+    FIELD("init_carint_ppm",   FIELD_THOUSANDTHS,
+	  DW1000_PROBE_F_INIT_CARINT, init_carint_ppb),
+    FIELD("resp_rxpacc",       FIELD_U16,
+	  DW1000_PROBE_F_RESP_RXPACC, resp_rxpacc),
+    FIELD("resp_rxpacc_nosat", FIELD_U16,
+	  DW1000_PROBE_F_RESP_RXPACC_NOSAT, resp_rxpacc_nosat),
+    FIELD("resp_fp_index",     FIELD_U16,
+	  DW1000_PROBE_F_RESP_FP_INDEX, resp_fp_index),
+    FIELD("resp_fp_ampl1",     FIELD_U16,
+	  DW1000_PROBE_F_RESP_FP_AMPL1, resp_fp_ampl1),
+    FIELD("resp_fp_ampl2",     FIELD_U16,
+	  DW1000_PROBE_F_RESP_FP_AMPL2, resp_fp_ampl2),
+    FIELD("resp_fp_ampl3",     FIELD_U16,
+	  DW1000_PROBE_F_RESP_FP_AMPL3, resp_fp_ampl3),
+    FIELD("resp_std_noise",    FIELD_U16,
+	  DW1000_PROBE_F_RESP_STD_NOISE, resp_std_noise),
+    FIELD("resp_cir_pwr",      FIELD_U16,
+	  DW1000_PROBE_F_RESP_CIR_PWR, resp_cir_pwr),
+    FIELD("init_rxpacc",       FIELD_U16,
+	  DW1000_PROBE_F_INIT_RXPACC, init_rxpacc),
+    FIELD("init_rxpacc_nosat", FIELD_U16,
+	  DW1000_PROBE_F_INIT_RXPACC_NOSAT, init_rxpacc_nosat),
+    FIELD("init_fp_index",     FIELD_U16,
+	  DW1000_PROBE_F_INIT_FP_INDEX, init_fp_index),
+    FIELD("init_fp_ampl1",     FIELD_U16,
+	  DW1000_PROBE_F_INIT_FP_AMPL1, init_fp_ampl1),
+    FIELD("init_fp_ampl2",     FIELD_U16,
+	  DW1000_PROBE_F_INIT_FP_AMPL2, init_fp_ampl2),
+    FIELD("init_fp_ampl3",     FIELD_U16,
+	  DW1000_PROBE_F_INIT_FP_AMPL3, init_fp_ampl3),
+    FIELD("init_std_noise",    FIELD_U16,
+	  DW1000_PROBE_F_INIT_STD_NOISE, init_std_noise),
+    FIELD("init_cir_pwr",      FIELD_U16,
+	  DW1000_PROBE_F_INIT_CIR_PWR, init_cir_pwr),
+    FIELD("xseq",              FIELD_U32,
+	  0, xseq),
+    FIELD("status",            FIELD_STATUS,
+	  0, status),
+};
+
+#undef FIELD
+
+/* One row's value, rendered into @p buf or as a literal. The member is
+ * copied out rather than read through a cast pointer, which would break
+ * the aliasing rules. */
+static const char *
+field_value(const struct field *f, const struct dw1000_probe_record *record,
+	    char *buf, size_t len)
+{
+    const unsigned char *m = (const unsigned char *)record + f->offset;
+    uint64_t                u64;
+    uint32_t                u32;
+    uint16_t                u16;
+    int16_t                 i16;
+    int32_t                 i32;
+    dw1000_probe_exchange_t exchange;
+    dw1000_probe_status_t   status;
+
+    if (f->bit != 0 && (record->present & f->bit) == 0)
+	return "-";
+
+    switch (f->kind) {
+    case FIELD_U32:
+	memcpy(&u32, m, sizeof(u32));
+	snprintf(buf, len, "%" PRIu32, u32);
+	return buf;
+    case FIELD_U64:
+	memcpy(&u64, m, sizeof(u64));
+	snprintf(buf, len, "%" PRIu64, u64);
+	return buf;
+    case FIELD_U16:
+	memcpy(&u16, m, sizeof(u16));
+	snprintf(buf, len, "%u", (unsigned)u16);
+	return buf;
+    case FIELD_I16:
+	memcpy(&i16, m, sizeof(i16));
+	snprintf(buf, len, "%d", (int)i16);
+	return buf;
+    case FIELD_TENTHS:
+	memcpy(&i32, m, sizeof(i32));
+	fmt_tenths_core(buf, len, i32);
+	return buf;
+    case FIELD_THOUSANDTHS:
+	memcpy(&i32, m, sizeof(i32));
+	fmt_thousandths_core(buf, len, i32);
+	return buf;
+    case FIELD_EXCHANGE:
+	memcpy(&exchange, m, sizeof(exchange));
+	return dw1000_probe_exchange_name(exchange);
+    case FIELD_STATUS:
+	memcpy(&status, m, sizeof(status));
+	return dw1000_probe_status_name(status);
+    }
+    return "invalid";
+}
+
+/* A line written piece by piece with snprintf()'s contract for the
+ * whole: at most @p len bytes, NUL included, and @p pos counting every
+ * byte the line would have had. */
+struct line {
+    char   *buf;
+    size_t  len;
+    size_t  pos;
+};
+
+static void
+line_put(struct line *l, const char *key, const char *value)
+{
+    char  *at   = l->pos < l->len ? l->buf + l->pos : NULL;
+    size_t room = l->pos < l->len ? l->len - l->pos : 0;
+    int    n    = snprintf(at, room, " %s=%s", key, value);
+
+    /* "%s" of a string can fail only past INT_MAX bytes, which no field
+     * or origin string the line's bound allows comes near. */
+    if (n > 0)
+	l->pos += (size_t)n;
+}
 
 size_t
 dw1000_probe_record_format(char *buf, size_t len,
 		    const struct dw1000_probe_record *record,
 		    const struct dw1000_probe_origin *origin)
 {
-    uint64_t p = record->present;
+    struct line l = { buf, len, 0 };
+    char        v[DW1000_PROBE_FIELD_BUFSZ];
+    size_t      i;
+    int         n = snprintf(buf, len, "TWR");
 
-    char b_t_sp[DW1000_PROBE_FIELD_BUFSZ], b_t_rp[DW1000_PROBE_FIELD_BUFSZ];
-    char b_t_sr[DW1000_PROBE_FIELD_BUFSZ], b_t_rr[DW1000_PROBE_FIELD_BUFSZ];
-    char b_t_sf[DW1000_PROBE_FIELD_BUFSZ], b_t_rf[DW1000_PROBE_FIELD_BUFSZ];
-    char b_sym[DW1000_PROBE_FIELD_BUFSZ], b_asym[DW1000_PROBE_FIELD_BUFSZ];
-    char b_resp_temp[DW1000_PROBE_FIELD_BUFSZ], b_resp_vbat[DW1000_PROBE_FIELD_BUFSZ];
-    char b_init_temp[DW1000_PROBE_FIELD_BUFSZ], b_init_vbat[DW1000_PROBE_FIELD_BUFSZ];
-    char b_resp_rx[DW1000_PROBE_FIELD_BUFSZ], b_resp_fp[DW1000_PROBE_FIELD_BUFSZ];
-    char b_init_rx[DW1000_PROBE_FIELD_BUFSZ], b_init_fp[DW1000_PROBE_FIELD_BUFSZ];
-    char b_ss[DW1000_PROBE_FIELD_BUFSZ];
-    char b_ttck[DW1000_PROBE_FIELD_BUFSZ], b_carint[DW1000_PROBE_FIELD_BUFSZ];
-    /* The sixteen diagnostics, by side, in the line's order */
-    char b_rd[8][DW1000_PROBE_U16_BUFSZ], b_id[8][DW1000_PROBE_U16_BUFSZ];
-
-    return (size_t)snprintf(buf, len,
-	"TWR seq=%lu"
-	" t_sp=%s t_rp=%s t_sr=%s t_rr=%s t_sf=%s t_rf=%s"
-	" sym_mm=%s asym_mm=%s"
-	" resp_temp=%s resp_vbat=%s init_temp=%s init_vbat=%s"
-	" resp_rx=%s resp_fp=%s init_rx=%s init_fp=%s"
-	" exchange=%s ss_mm=%s"
-	" init_ttck_ppm=%s init_carint_ppm=%s"
-	" resp_rxpacc=%s resp_rxpacc_nosat=%s resp_fp_index=%s"
-	" resp_fp_ampl1=%s resp_fp_ampl2=%s resp_fp_ampl3=%s"
-	" resp_std_noise=%s resp_cir_pwr=%s"
-	" init_rxpacc=%s init_rxpacc_nosat=%s init_fp_index=%s"
-	" init_fp_ampl1=%s init_fp_ampl2=%s init_fp_ampl3=%s"
-	" init_std_noise=%s init_cir_pwr=%s"
-	" xseq=%lu"
-	" status=%s node=%s role=%s run=%s",
-	(unsigned long)record->seq,
-	fmt_u64(b_t_sp, sizeof(b_t_sp), p, DW1000_PROBE_F_T_SP, record->t_sp),
-	fmt_u64(b_t_rp, sizeof(b_t_rp), p, DW1000_PROBE_F_T_RP, record->t_rp),
-	fmt_u64(b_t_sr, sizeof(b_t_sr), p, DW1000_PROBE_F_T_SR, record->t_sr),
-	fmt_u64(b_t_rr, sizeof(b_t_rr), p, DW1000_PROBE_F_T_RR, record->t_rr),
-	fmt_u64(b_t_sf, sizeof(b_t_sf), p, DW1000_PROBE_F_T_SF, record->t_sf),
-	fmt_u64(b_t_rf, sizeof(b_t_rf), p, DW1000_PROBE_F_T_RF, record->t_rf),
-	fmt_tenths(b_sym,  sizeof(b_sym),  p, DW1000_PROBE_F_SYM,  record->sym_dmm),
-	fmt_tenths(b_asym, sizeof(b_asym), p, DW1000_PROBE_F_ASYM, record->asym_dmm),
-	fmt_i16(b_resp_temp, sizeof(b_resp_temp),
-		p, DW1000_PROBE_F_RESP_TEMP, record->resp_temp),
-	fmt_u16(b_resp_vbat, sizeof(b_resp_vbat),
-		p, DW1000_PROBE_F_RESP_VBAT, record->resp_vbat),
-	fmt_i16(b_init_temp, sizeof(b_init_temp),
-		p, DW1000_PROBE_F_INIT_TEMP, record->init_temp),
-	fmt_u16(b_init_vbat, sizeof(b_init_vbat),
-		p, DW1000_PROBE_F_INIT_VBAT, record->init_vbat),
-	fmt_u16(b_resp_rx, sizeof(b_resp_rx), p, DW1000_PROBE_F_RESP_RX, record->resp_rx),
-	fmt_u16(b_resp_fp, sizeof(b_resp_fp), p, DW1000_PROBE_F_RESP_FP, record->resp_fp),
-	fmt_u16(b_init_rx, sizeof(b_init_rx), p, DW1000_PROBE_F_INIT_RX, record->init_rx),
-	fmt_u16(b_init_fp, sizeof(b_init_fp), p, DW1000_PROBE_F_INIT_FP, record->init_fp),
-	dw1000_probe_exchange_name(record->exchange),
-	fmt_tenths(b_ss, sizeof(b_ss), p, DW1000_PROBE_F_SS, record->ss_dmm),
-	fmt_thousandths(b_ttck, sizeof(b_ttck),
-			p, DW1000_PROBE_F_INIT_TTCK, record->init_ttck_ppb),
-	fmt_thousandths(b_carint, sizeof(b_carint),
-			p, DW1000_PROBE_F_INIT_CARINT, record->init_carint_ppb),
-	FMT_DIAG(b_rd[0], DW1000_PROBE_F_RESP_RXPACC,       resp_rxpacc),
-	FMT_DIAG(b_rd[1], DW1000_PROBE_F_RESP_RXPACC_NOSAT, resp_rxpacc_nosat),
-	FMT_DIAG(b_rd[2], DW1000_PROBE_F_RESP_FP_INDEX,     resp_fp_index),
-	FMT_DIAG(b_rd[3], DW1000_PROBE_F_RESP_FP_AMPL1,     resp_fp_ampl1),
-	FMT_DIAG(b_rd[4], DW1000_PROBE_F_RESP_FP_AMPL2,     resp_fp_ampl2),
-	FMT_DIAG(b_rd[5], DW1000_PROBE_F_RESP_FP_AMPL3,     resp_fp_ampl3),
-	FMT_DIAG(b_rd[6], DW1000_PROBE_F_RESP_STD_NOISE,    resp_std_noise),
-	FMT_DIAG(b_rd[7], DW1000_PROBE_F_RESP_CIR_PWR,      resp_cir_pwr),
-	FMT_DIAG(b_id[0], DW1000_PROBE_F_INIT_RXPACC,       init_rxpacc),
-	FMT_DIAG(b_id[1], DW1000_PROBE_F_INIT_RXPACC_NOSAT, init_rxpacc_nosat),
-	FMT_DIAG(b_id[2], DW1000_PROBE_F_INIT_FP_INDEX,     init_fp_index),
-	FMT_DIAG(b_id[3], DW1000_PROBE_F_INIT_FP_AMPL1,     init_fp_ampl1),
-	FMT_DIAG(b_id[4], DW1000_PROBE_F_INIT_FP_AMPL2,     init_fp_ampl2),
-	FMT_DIAG(b_id[5], DW1000_PROBE_F_INIT_FP_AMPL3,     init_fp_ampl3),
-	FMT_DIAG(b_id[6], DW1000_PROBE_F_INIT_STD_NOISE,    init_std_noise),
-	FMT_DIAG(b_id[7], DW1000_PROBE_F_INIT_CIR_PWR,      init_cir_pwr),
-	(unsigned long)record->xseq,
-	dw1000_probe_status_name(record->status),
-	fmt_str(origin->node),
-	dw1000_probe_role_name(origin->role),
-	fmt_str(origin->run));
+    l.pos = n > 0 ? (size_t)n : 0;
+    for (i = 0; i < sizeof(twr_fields) / sizeof(twr_fields[0]); i++)
+	line_put(&l, twr_fields[i].key,
+		 field_value(&twr_fields[i], record, v, sizeof(v)));
+    line_put(&l, "node", fmt_str(origin->node));
+    line_put(&l, "role", dw1000_probe_role_name(origin->role));
+    line_put(&l, "run",  fmt_str(origin->run));
+    return l.pos;
 }
 
-#undef FMT_DIAG
+/* One receive diagnostic, a uint16_t, into a scratch buffer of its own
+ * size: eight of them at DW1000_PROBE_FIELD_BUFSZ would be a stack cost
+ * a small host feels. */
+#define DW1000_PROBE_U16_BUFSZ 8        /* "65535" and its NUL, with slack */
 
 const char *
 dw1000_probe_twrr_heard_name(dw1000_probe_twrr_heard_t heard)

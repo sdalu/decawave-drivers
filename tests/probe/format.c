@@ -13,6 +13,8 @@
  *
  *  - the complete TWR line, byte for byte, against the jig in the brief;
  *  - that a cleared DW1000_PROBE_F_* bit prints '-' and nothing else moves;
+ *  - that each field alone prints its own value under its own key, and
+ *    every other optional field '-';
  *  - the sign/magnitude split for negative tenths-of-a-mm distances;
  *  - NULL and empty origin strings, both printing '-';
  *  - every status and role name, canonical and out of range;
@@ -116,10 +118,11 @@ case_complete_record(void)
 /* 2. A cleared bit prints '-'                                          */
 /*----------------------------------------------------------------------*/
 
-/* The line with the one field `name` replaced by '-': the whole line a
- * cleared bit must produce. Returns false when the field is not there. */
+/* The line with the value of the one field `name` replaced by `value`.
+ * Returns false when the field is not there. */
 static bool
-line_with_dash(char *dst, size_t cap, const char *full, const char *name)
+line_with_value(char *dst, size_t cap, const char *full, const char *name,
+		const char *value)
 {
     char key[40];
     const char *at, *end;
@@ -134,8 +137,16 @@ line_with_dash(char *dst, size_t cap, const char *full, const char *name)
     end = strchr(at, ' ');
     if (end == NULL)
 	return false;
-    return snprintf(dst, cap, "%.*s-%s", (int)(at - full), full, end)
+    return snprintf(dst, cap, "%.*s%s%s", (int)(at - full), full, value, end)
 	    < (int)cap;
+}
+
+/* The line with the one field `name` replaced by '-': the whole line a
+ * cleared bit must produce. */
+static bool
+line_with_dash(char *dst, size_t cap, const char *full, const char *name)
+{
+    return line_with_value(dst, cap, full, name, "-");
 }
 
 static const char *
@@ -222,6 +233,120 @@ case_cleared_bits(void)
 	if (strcmp(buf, want) != 0)
 	    return REASON("clearing 0x%" PRIx64 ": got '%s', want '%s'",
 			  t[i].bit, buf, want);
+    }
+    if (seen != DW1000_PROBE_F_ALL)
+	return REASON("table covers 0x%" PRIx64 ", DW1000_PROBE_F_ALL is"
+		      " 0x%" PRIx64, seen, (uint64_t)DW1000_PROBE_F_ALL);
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* 2b. Each field alone                                                 */
+/*----------------------------------------------------------------------*/
+
+/* Every member holds a value no other member holds, so a row of the
+ * formatter's table with the wrong bit or the wrong member prints a
+ * value, or a '-', somewhere this case does not expect it. */
+static const char *
+case_each_field_alone(void)
+{
+    static const char none[] =
+	"TWR seq=7 t_sp=- t_rp=- t_sr=- t_rr=- t_sf=- t_rf=-"
+	" sym_mm=- asym_mm=-"
+	" resp_temp=- resp_vbat=- init_temp=- init_vbat=-"
+	" resp_rx=- resp_fp=- init_rx=- init_fp=-"
+	" exchange=ds ss_mm=-"
+	" init_ttck_ppm=- init_carint_ppm=-"
+	" resp_rxpacc=- resp_rxpacc_nosat=- resp_fp_index=-"
+	" resp_fp_ampl1=- resp_fp_ampl2=- resp_fp_ampl3=-"
+	" resp_std_noise=- resp_cir_pwr=-"
+	" init_rxpacc=- init_rxpacc_nosat=- init_fp_index=-"
+	" init_fp_ampl1=- init_fp_ampl2=- init_fp_ampl3=-"
+	" init_std_noise=- init_cir_pwr=-"
+	" xseq=4100"
+	" status=no-final node=D4 role=twr_init run=r1";
+    const struct dw1000_probe_record base = {
+	.seq = 7, .status = DW1000_PROBE_STATUS_NO_FINAL,
+	.t_sp = 1000001, .t_rp = 2000002, .t_sr = 3000003,
+	.t_rr = 4000004, .t_sf = 5000005, .t_rf = 6000006,
+	.exchange = DW1000_PROBE_EXCHANGE_DS,
+	.ss_dmm = 10322, .sym_dmm = 3625, .asym_dmm = -125,
+	.resp_temp = 2537, .resp_vbat = 3300,
+	.init_temp = -150, .init_vbat = 3280,
+	.resp_rx = 8825, .resp_fp = 9012,
+	.init_rx = 8790, .init_fp = 8955,
+	.init_ttck_ppb = -1234, .init_carint_ppb = 5,
+	.resp_rxpacc = 1021, .resp_rxpacc_nosat = 1022,
+	.resp_fp_index = 48000, .resp_fp_ampl1 = 12001,
+	.resp_fp_ampl2 = 12002, .resp_fp_ampl3 = 12003,
+	.resp_std_noise = 61, .resp_cir_pwr = 23001,
+	.init_rxpacc = 993, .init_rxpacc_nosat = 994,
+	.init_fp_index = 47900, .init_fp_ampl1 = 11001,
+	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
+	.init_std_noise = 59, .init_cir_pwr = 22001,
+	.xseq = 4100,
+    };
+    const struct dw1000_probe_origin o = {
+	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_INIT, .run = "r1",
+    };
+    static const struct {
+	uint64_t bit; const char *name; const char *value;
+    } t[] = {
+	{ DW1000_PROBE_F_T_SP,              "t_sp",              "1000001" },
+	{ DW1000_PROBE_F_T_RP,              "t_rp",              "2000002" },
+	{ DW1000_PROBE_F_T_SR,              "t_sr",              "3000003" },
+	{ DW1000_PROBE_F_T_RR,              "t_rr",              "4000004" },
+	{ DW1000_PROBE_F_T_SF,              "t_sf",              "5000005" },
+	{ DW1000_PROBE_F_T_RF,              "t_rf",              "6000006" },
+	{ DW1000_PROBE_F_SYM,               "sym_mm",            "362.5"   },
+	{ DW1000_PROBE_F_ASYM,              "asym_mm",           "-12.5"   },
+	{ DW1000_PROBE_F_RESP_TEMP,         "resp_temp",         "2537"    },
+	{ DW1000_PROBE_F_RESP_VBAT,         "resp_vbat",         "3300"    },
+	{ DW1000_PROBE_F_INIT_TEMP,         "init_temp",         "-150"    },
+	{ DW1000_PROBE_F_INIT_VBAT,         "init_vbat",         "3280"    },
+	{ DW1000_PROBE_F_RESP_RX,           "resp_rx",           "8825"    },
+	{ DW1000_PROBE_F_RESP_FP,           "resp_fp",           "9012"    },
+	{ DW1000_PROBE_F_INIT_RX,           "init_rx",           "8790"    },
+	{ DW1000_PROBE_F_INIT_FP,           "init_fp",           "8955"    },
+	{ DW1000_PROBE_F_SS,                "ss_mm",             "1032.2"  },
+	{ DW1000_PROBE_F_INIT_TTCK,         "init_ttck_ppm",     "-1.234"  },
+	{ DW1000_PROBE_F_INIT_CARINT,       "init_carint_ppm",   "0.005"   },
+	{ DW1000_PROBE_F_RESP_RXPACC,       "resp_rxpacc",       "1021"    },
+	{ DW1000_PROBE_F_RESP_RXPACC_NOSAT, "resp_rxpacc_nosat", "1022"    },
+	{ DW1000_PROBE_F_RESP_FP_INDEX,     "resp_fp_index",     "48000"   },
+	{ DW1000_PROBE_F_RESP_FP_AMPL1,     "resp_fp_ampl1",     "12001"   },
+	{ DW1000_PROBE_F_RESP_FP_AMPL2,     "resp_fp_ampl2",     "12002"   },
+	{ DW1000_PROBE_F_RESP_FP_AMPL3,     "resp_fp_ampl3",     "12003"   },
+	{ DW1000_PROBE_F_RESP_STD_NOISE,    "resp_std_noise",    "61"      },
+	{ DW1000_PROBE_F_RESP_CIR_PWR,      "resp_cir_pwr",      "23001"   },
+	{ DW1000_PROBE_F_INIT_RXPACC,       "init_rxpacc",       "993"     },
+	{ DW1000_PROBE_F_INIT_RXPACC_NOSAT, "init_rxpacc_nosat", "994"     },
+	{ DW1000_PROBE_F_INIT_FP_INDEX,     "init_fp_index",     "47900"   },
+	{ DW1000_PROBE_F_INIT_FP_AMPL1,     "init_fp_ampl1",     "11001"   },
+	{ DW1000_PROBE_F_INIT_FP_AMPL2,     "init_fp_ampl2",     "11002"   },
+	{ DW1000_PROBE_F_INIT_FP_AMPL3,     "init_fp_ampl3",     "11003"   },
+	{ DW1000_PROBE_F_INIT_STD_NOISE,    "init_std_noise",    "59"      },
+	{ DW1000_PROBE_F_INIT_CIR_PWR,      "init_cir_pwr",      "22001"   },
+    };
+    char want[DW1000_PROBE_RECORD_MAX];
+    char buf[DW1000_PROBE_RECORD_MAX];
+    struct dw1000_probe_record r = base;
+    uint64_t seen = 0;
+    size_t i;
+
+    r.present = 0;
+    dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+    if (strcmp(buf, none) != 0)
+	return REASON("nothing present: got '%s'", buf);
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	seen |= t[i].bit;
+	if (!line_with_value(want, sizeof(want), none, t[i].name, t[i].value))
+	    return REASON("field '%s' not in the line", t[i].name);
+	r.present = t[i].bit;
+	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+	if (strcmp(buf, want) != 0)
+	    return REASON("%s alone: got '%s'", t[i].name, buf);
     }
     if (seen != DW1000_PROBE_F_ALL)
 	return REASON("table covers 0x%" PRIx64 ", DW1000_PROBE_F_ALL is"
@@ -1344,6 +1469,7 @@ main(void)
 {
     step("complete record",            case_complete_record());
     step("cleared bit prints -",       case_cleared_bits());
+    step("each field alone",           case_each_field_alone());
     step("negative distances",         case_negative_distances());
     step("clock offsets",              case_clock_offsets());
     step("NULL/empty node and run",    case_null_and_empty_origin());

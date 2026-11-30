@@ -184,18 +184,38 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
 
 /** @brief The four instants a single-sided exchange yields: t_sp, t_rp,
  *         t_sr, t_rr. */
-#define DW1000_PROBE_F_INSTANTS_SS UINT64_C(0x000f)
+#define DW1000_PROBE_F_INSTANTS_SS                                       \
+    (DW1000_PROBE_F_T_SP | DW1000_PROBE_F_T_RP |                         \
+     DW1000_PROBE_F_T_SR | DW1000_PROBE_F_T_RR)
 /** @brief All six a four-frame exchange yields. */
-#define DW1000_PROBE_F_INSTANTS    UINT64_C(0x003f)
+#define DW1000_PROBE_F_INSTANTS                                          \
+    (DW1000_PROBE_F_INSTANTS_SS |                                        \
+     DW1000_PROBE_F_T_SF | DW1000_PROBE_F_T_RF)
 /** @brief Every estimate. */
-#define DW1000_PROBE_F_DISTANCES   UINT64_C(0x100c0)
+#define DW1000_PROBE_F_DISTANCES                                         \
+    (DW1000_PROBE_F_SS | DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM)
 /** @brief The responder's eight receive diagnostics, resp_rxpacc to
  *         resp_cir_pwr. */
-#define DW1000_PROBE_F_RESP_DIAG   UINT64_C(0x007f80000)
+#define DW1000_PROBE_F_RESP_DIAG                                         \
+    (DW1000_PROBE_F_RESP_RXPACC    | DW1000_PROBE_F_RESP_RXPACC_NOSAT |  \
+     DW1000_PROBE_F_RESP_FP_INDEX  | DW1000_PROBE_F_RESP_FP_AMPL1     |  \
+     DW1000_PROBE_F_RESP_FP_AMPL2  | DW1000_PROBE_F_RESP_FP_AMPL3     |  \
+     DW1000_PROBE_F_RESP_STD_NOISE | DW1000_PROBE_F_RESP_CIR_PWR)
 /** @brief The initiator's eight, init_rxpacc to init_cir_pwr. */
-#define DW1000_PROBE_F_INIT_DIAG   UINT64_C(0x7f8000000)
+#define DW1000_PROBE_F_INIT_DIAG                                         \
+    (DW1000_PROBE_F_INIT_RXPACC    | DW1000_PROBE_F_INIT_RXPACC_NOSAT |  \
+     DW1000_PROBE_F_INIT_FP_INDEX  | DW1000_PROBE_F_INIT_FP_AMPL1     |  \
+     DW1000_PROBE_F_INIT_FP_AMPL2  | DW1000_PROBE_F_INIT_FP_AMPL3     |  \
+     DW1000_PROBE_F_INIT_STD_NOISE | DW1000_PROBE_F_INIT_CIR_PWR)
 /** @brief Everything a complete four-frame exchange yields. */
-#define DW1000_PROBE_F_ALL         UINT64_C(0x7ffffffff)
+#define DW1000_PROBE_F_ALL                                               \
+    (DW1000_PROBE_F_INSTANTS | DW1000_PROBE_F_DISTANCES |                \
+     DW1000_PROBE_F_RESP_TEMP | DW1000_PROBE_F_RESP_VBAT |               \
+     DW1000_PROBE_F_INIT_TEMP | DW1000_PROBE_F_INIT_VBAT |               \
+     DW1000_PROBE_F_RESP_RX | DW1000_PROBE_F_RESP_FP |                   \
+     DW1000_PROBE_F_INIT_RX | DW1000_PROBE_F_INIT_FP |                   \
+     DW1000_PROBE_F_INIT_TTCK | DW1000_PROBE_F_INIT_CARINT |             \
+     DW1000_PROBE_F_RESP_DIAG | DW1000_PROBE_F_INIT_DIAG)
 
 /*===========================================================================*/
 /* The record                                                                */
