@@ -29,6 +29,8 @@ endif()
 zephyr_include_directories(${DW1000_INCLUDE_DIR})
 zephyr_include_directories(${DW1000_OSAL_ZEPHYR_INCLUDE_DIR})
 
+zephyr_library()
+
 zephyr_library_sources(${DW1000_SOURCES})
 zephyr_library_sources(${DW1000_OSAL_ZEPHYR_SOURCES})
 

@@ -57,7 +57,7 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
         { "prototype",       'P', POPT_ARG_INT | POPT_ARGFLAG_SHOW_DEFAULT,
 	  &config->proto,    'P', "ethernet prototype", NULL },
         { "interface",       'i', POPT_ARG_STRING | POPT_ARGFLAG_SHOW_DEFAULT,
-	  &config->ifname,   'i', "ethernet interface", NULL },
+	  &config->ifname,   'i', "ethernet interface (without -i: the first wired one up, not loopback)", NULL },
 
 	// Radio configuration: the probe's spelling and units, option for
 	// option (probe/include/dw1000/probe/radio.h), which
@@ -171,8 +171,9 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	    break;
 
 	case 'P':
-	    if (((config->proto > 0) && (config->proto <= 0x05DC)) ||
- 		(config->proto > 0xFFFF)) {
+	    if ((config->proto < 0) ||
+		((config->proto > 0) && (config->proto <= 0x05DC)) ||
+		(config->proto > 0xFFFF)) {
 		DIE("prototype value must be 0 or 0x05DD..0xFFFF");
 	    }
 	    break;

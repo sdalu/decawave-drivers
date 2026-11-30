@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -278,9 +279,12 @@ _report_stats(const char *what)
 /* The loop                                                             */
 /*======================================================================*/
 
+/* @p passed is set to whether the frame went past the dissect filter,
+ * which is what --count counts: a frame the filter drops is consumed
+ * from the ring but not forwarded. */
 static int
 _forward(const struct capture_frame *frame,
-	 unsigned long lost_ring, unsigned long lost_chip)
+	 unsigned long lost_ring, unsigned long lost_chip, bool *passed)
 {
     int         rc   = 0;
     const char *note = NULL;
@@ -301,20 +305,25 @@ _forward(const struct capture_frame *frame,
 
 	capture_to_dissect(&df, frame);
 
-	if (config.dissect_filter && !dissect_accept(&df))
+	if (config.dissect_filter && !dissect_accept(&df)) {
+	    *passed = false;
 	    return 0;
+	}
 
 	if ((config.verbose || (config.pcapng != NULL)) &&
 	    (dissect_describe(&df, line, sizeof(line)) > 0))
 	    note = line;
     }
 
+    *passed = true;
+
     if (config.verbose)
 	_report_frame(frame, note);
 
     if (config.pcapng != NULL) {
-	if (pcapng_write(frame, note) < 0) {
-	    WARN_ERRNO("failed writing to %s", config.pcapng);
+	int werr = pcapng_write(frame, note);
+	if (werr < 0) {
+	    WARN("failed writing to %s (%s)", config.pcapng, strerror(-werr));
 	    rc = -1;
 	}
     }
@@ -342,9 +351,10 @@ _forward(const struct capture_frame *frame,
 	    }
 	}
 
-	if (eth_send(config.dst_addr, hdr, hdrlen,
-		     frame->data, frame->length) < 0) {
-	    WARN_ERRNO("failed sending ethernet frame");
+	int serr = eth_send(config.dst_addr, hdr, hdrlen,
+			    frame->data, frame->length);
+	if (serr < 0) {
+	    WARN("failed sending ethernet frame (%s)", strerror(-serr));
 	    rc = -1;
 	}
     }
@@ -368,6 +378,7 @@ int loop(void) {
      */
     uwb_rx_start();
 
+    unsigned long forwarded = 0;	/* frames past the dissect filter */
     unsigned long reported_lost_ring = 0;
     unsigned long reported_lost_chip = 0;
     struct timespec next_stats;
@@ -401,7 +412,10 @@ int loop(void) {
 
 	struct capture_frame frame;
 	while (capture_get(&frame)) {
-	    _forward(&frame, cs->overrun, uwb_rx_errors()->overrun);
+	    bool passed;
+	    _forward(&frame, cs->overrun, uwb_rx_errors()->overrun, &passed);
+	    if (passed)
+		forwarded++;
 
 	    /* Compared unsigned, with config.count known positive by the
 	     * test before it: casting the count of frames forwarded down
@@ -409,7 +423,7 @@ int loop(void) {
 	     * two billion frames, which is a long capture but not an
 	     * impossible one. */
 	    if ((config.count > 0) &&
-		(capture_stats()->consumed >= (unsigned long)config.count)) {
+		(forwarded >= (unsigned long)config.count)) {
 		stop_requested = 1;
 		break;
 	    }

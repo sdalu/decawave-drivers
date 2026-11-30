@@ -77,6 +77,7 @@ config DW1000_SFD_TIMEOUT
 
 config DW1000_SFD_TIMEOUT_DEFAULT
         int "Use specified SFD timeout, or computed one if set to 0"
+	range 0 65535
 	help
 	  Value can be between 1 and 65535, but useful values
           are usually between 120 and 4161. Use computed value if set to 0.

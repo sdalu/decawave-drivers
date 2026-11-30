@@ -18,7 +18,8 @@
  *  - an option popt does not know ends the run with EXIT_ERROR and names
  *    the option, rather than running with the defaults;
  *  - a value popt cannot read ends it the same way, naming the value;
- *  - an option after a bad one is not what the run goes on with.
+ *  - an option after a bad one is not what the run goes on with;
+ *  - a negative --prototype ends the run, and 0 and 0x0800 do not.
  *
  * One line per case; a failing case says why on its own line. Run by
  * tests/tests-sniffer.sh, which does not run this when libpopt is not
@@ -186,6 +187,29 @@ case_missing_value(void)
     return NULL;
 }
 
+static const char *
+case_negative_prototype(void)
+{
+    const char *av[] = { "uwb-sniffer", "-w", "out.pcapng", "-P", "-1" };
+    char err[512];
+
+    int st = RUN(av, st, err);
+    if (st != EXIT_ERROR)
+	return REASON("a negative prototype ended with status %d, want %d",
+		      st, EXIT_ERROR);
+
+    const char *ok0[] = { "uwb-sniffer", "-w", "out.pcapng", "-P", "0" };
+    st = RUN(ok0, st, err);
+    if (st != 0)
+	return REASON("prototype 0 ended with status %d: %s", st, err);
+
+    const char *ok1[] = { "uwb-sniffer", "-w", "out.pcapng", "-P", "2048" };
+    st = RUN(ok1, st, err);
+    if (st != 0)
+	return REASON("prototype 0x0800 ended with status %d: %s", st, err);
+    return NULL;
+}
+
 
 int
 main(void)
@@ -197,6 +221,7 @@ main(void)
 	 case_bad_value());
     step("an option missing its value ends the run and is named",
 	 case_missing_value());
+    step("a negative prototype ends the run", case_negative_prototype());
 
     return failures == 0 ? 0 : 1;
 }
