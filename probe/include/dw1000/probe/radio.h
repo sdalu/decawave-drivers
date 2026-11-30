@@ -68,8 +68,8 @@ struct dw1000_probe_radio {
 /**
  * @brief This instrument's radio, with the platform's antenna delays.
  *
- * The Decawave SFD is the default only where the driver is built with
- * DW1000_WITH_PROPRIETARY_SFD=1, the standard one where it is not.
+ * The standard SFD, in every build: the Decawave one is selected only by
+ * --sfd=decawave, in a build with DW1000_WITH_PROPRIETARY_SFD=1.
  */
 void dw1000_probe_radio_default(struct dw1000_probe_radio *radio,
                                 uint16_t tx_antenna_delay,

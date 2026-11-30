@@ -113,6 +113,9 @@ done
     set -- "$@" -DDW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH=1
     set -- "$@" -DDW1000_WITH_PROPRIETARY_LONG_FRAME=0
     set -- "$@" -DDW1000_WITH_SFD_TIMEOUT=0
+    # The Decawave SFD compiled in, so that --sfd=decawave is there to
+    # ask for; the run's default stays the standard one (src/radio.c).
+    set -- "$@" -DDW1000_WITH_PROPRIETARY_SFD=1
     # An instrument, so the delayed tx role reports the host latency
     # (tx --lead); no other role makes a delayed send, so none pays for it.
     set -- "$@" -DDW1000_WITH_PROFILING=1

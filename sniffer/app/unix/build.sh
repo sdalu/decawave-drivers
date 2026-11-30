@@ -151,6 +151,9 @@ mkdir -p -- "$(dirname -- "$out")" || die "cannot create $(dirname -- "$out")"
     set -- "$@" -DDW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH=1
     set -- "$@" -DDW1000_WITH_PROPRIETARY_LONG_FRAME=0
     set -- "$@" -DDW1000_WITH_SFD_TIMEOUT=0
+    # The Decawave SFD compiled in, so that --sfd=decawave is there to
+    # ask for; the default stays the standard one (main.c's config).
+    set -- "$@" -DDW1000_WITH_PROPRIETARY_SFD=1
 
     # Kept from the build.sh this replaces, and deliberately more than
     # the probe asks for: the asserts check every SPI transfer and GPIO

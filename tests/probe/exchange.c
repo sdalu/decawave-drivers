@@ -2302,6 +2302,15 @@ step_radio_options(struct stub *s)
     if (!dw1000_probe_radio_resolve(&r, DW1000_TX_POWER_AUTO, &out, &why))
 	return REASON("the defaults are refused: %s", why);
 
+    /* The standard SFD by default, in this build too, which has the
+     * Decawave one compiled in: that one only on --sfd=decawave. */
+    if (r.sfd_decawave)
+	return "the default SFD is the Decawave one";
+    if (dw1000_probe_radio_option(&r, "--sfd=decawave", NULL) !=
+	DW1000_PROBE_RADIO_OPTION_SET || !r.sfd_decawave)
+	return "--sfd=decawave did not select the Decawave SFD";
+    dw1000_probe_radio_default(&r, 16436, 16436);
+
     /* Antenna delays one at a time, or both. */
     dw1000_probe_radio_option(&r, "--tx-antenna-delay=100", NULL);
     if (r.tx_antenna_delay != 100 || r.rx_antenna_delay != 16436)

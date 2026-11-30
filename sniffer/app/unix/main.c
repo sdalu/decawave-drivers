@@ -115,7 +115,7 @@ struct config config = {
     .rx_pcode       = 10,
     .tx_plen        = 128,
     .rx_pac         = 8,
-    .sfd_decawave   = DW1000_WITH_PROPRIETARY_SFD ? 1 : 0,
+    .sfd_decawave   = 0,	/* the Decawave SFD only on --sfd=decawave */
     .pcapng         = NULL,
     .count          = 0,
     .stats          = 0,
@@ -168,7 +168,7 @@ static struct dw1000_radio dw1000_radio = {
        .long_frames  = 0,
 #endif
 #if DW1000_WITH_PROPRIETARY_SFD
-       .sfd          = 1,
+       .sfd          = 0,
 #endif
     },
 #endif
