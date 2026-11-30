@@ -33,15 +33,13 @@ struct forward_sink {
      * @param[in] frame	the captured frame
      * @param[in] note	the dissector's line for it, or NULL
      * @param[in] lost_ring	frames the ring overwrote so far
-     * @param[in] lost_chip	frames the chip overran so far
      * @return		0, or negative if the frame was not delivered
      *			(the sink has already said why). A failure is
      *			final: forward_frame() closes the sink and never
      *			calls it again.
      */
     int (*write)(void *ctx, const struct capture_frame *frame,
-		 const char *note,
-		 unsigned long lost_ring, unsigned long lost_chip);
+		 const char *note, unsigned long lost_ring);
 
     /**
      * Release the sink. NULL when there is nothing to release.
@@ -89,7 +87,7 @@ enum forward_result
 forward_frame(const struct forward_opts *opts,
 	      struct forward_sink *sinks, size_t nsinks,
 	      const struct capture_frame *frame,
-	      unsigned long lost_ring, unsigned long lost_chip);
+	      unsigned long lost_ring);
 
 /**
  * How many output sinks (not the -v line) have not failed.

@@ -67,17 +67,16 @@ static int        order;	/* calls made so far, all sinks */
 
 static int
 _write(void *ctx, const struct capture_frame *f, const char *note,
-       unsigned long ring, unsigned long chip)
+       unsigned long ring)
 {
     struct rec *r = ctx;
 
-    (void)f;
     r->calls++;
     r->order = ++order;
     r->had_note = (note != NULL);
     snprintf(r->note, sizeof(r->note), "%s", note != NULL ? note : "");
     r->ring = ring;
-    r->chip = chip;
+    r->chip = f->lost_chip;
     return r->result;
 }
 
@@ -167,7 +166,7 @@ no_dissectors(void)
     enum forward_result rc;
 
     _reset();
-    rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    rc = forward_frame(&o, sinks, NSINKS, &f, 0);
     if (rc != FORWARD_DELIVERED)
 	return REASON("returned %d, wanted delivered", rc);
     if ((why = _all_called(1)) != NULL)
@@ -190,7 +189,7 @@ filter_drops(void)
 
     _reset();
     accept_calls = describe_calls = 0;
-    rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    rc = forward_frame(&o, sinks, NSINKS, &f, 0);
     if (rc != FORWARD_FILTERED)
 	return REASON("returned %d, wanted filtered", rc);
     if (forward_outputs_open(sinks, NSINKS) != 2)
@@ -213,7 +212,7 @@ filter_off_passes(void)
 
     _reset();
     accept_calls = describe_calls = 0;
-    if (forward_frame(&o, sinks, NSINKS, &f, 0, 0) != FORWARD_DELIVERED)
+    if (forward_frame(&o, sinks, NSINKS, &f, 0) != FORWARD_DELIVERED)
 	return "not delivered with the filter off";
     if ((why = _all_called(1)) != NULL)
 	return why;
@@ -229,7 +228,7 @@ accepted_frame_passes(void)
     struct capture_frame f = _frame(1);
 
     _reset();
-    if (forward_frame(&o, sinks, NSINKS, &f, 0, 0) != FORWARD_DELIVERED)
+    if (forward_frame(&o, sinks, NSINKS, &f, 0) != FORWARD_DELIVERED)
 	return "an accepted frame is not delivered";
     return _all_called(1);
 }
@@ -241,7 +240,7 @@ line_reaches_sinks(void)
     struct capture_frame f = _frame(1);
 
     _reset();
-    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    forward_frame(&o, sinks, NSINKS, &f, 0);
     for (int i = 0; i < NSINKS; i++) {
 	if (!recs[i].had_note)
 	    return REASON("sink %d got no line", i);
@@ -259,7 +258,7 @@ no_line_unless_wanted(void)
 
     _reset();
     describe_calls = 0;
-    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    forward_frame(&o, sinks, NSINKS, &f, 0);
     if (describe_calls != 0)
 	return "describe() ran though no line was wanted";
     for (int i = 0; i < NSINKS; i++)
@@ -277,7 +276,7 @@ failing_sink(void)
 
     _reset();
     recs[0].result = -5;
-    rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    rc = forward_frame(&o, sinks, NSINKS, &f, 0);
     if (rc != FORWARD_NOT_DELIVERED)
 	return REASON("returned %d, wanted not delivered", rc);
     if (!sinks[0].failed || sinks[1].failed)
@@ -301,7 +300,7 @@ fail_midway(void)
 	enum forward_result rc;
 
 	recs[0].result = (n == 1) ? -5 : 0;
-	rc = forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+	rc = forward_frame(&o, sinks, NSINKS, &f, 0);
 	if (rc != want[n])
 	    return REASON("frame %d: returned %d, wanted %d", n + 1, rc,
 			  want[n]);
@@ -336,11 +335,11 @@ outputs_open(void)
     if (forward_outputs_open(sinks, NSINKS) != 2)
 	return "two outputs are not counted as two";
     recs[0].result = -5;
-    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    forward_frame(&o, sinks, NSINKS, &f, 0);
     if (forward_outputs_open(sinks, NSINKS) != 1)
 	return "one failed output is not counted out";
     recs[1].result = -5;
-    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    forward_frame(&o, sinks, NSINKS, &f, 0);
     if (forward_outputs_open(sinks, NSINKS) != 0)
 	return "the -v sink kept the outputs count above 0";
     if (sinks[2].failed)
@@ -357,7 +356,7 @@ close_failure_reported(void)
     _reset();
     recs[0].result = -5;
     recs[0].close_result = -1;
-    forward_frame(&o, sinks, NSINKS, &f, 0, 0);
+    forward_frame(&o, sinks, NSINKS, &f, 0);
     if (forward_close(sinks, NSINKS) != -1)
 	return "a close failure made when the sink failed is lost";
     return NULL;
@@ -370,7 +369,8 @@ loss_counts(void)
     struct capture_frame f = _frame(1);
 
     _reset();
-    forward_frame(&o, sinks, NSINKS, &f, 7, 11);
+    f.lost_chip = 11;
+    forward_frame(&o, sinks, NSINKS, &f, 7);
     for (int i = 0; i < NSINKS; i++)
 	if ((recs[i].ring != 7) || (recs[i].chip != 11))
 	    return REASON("sink %d got ring %lu chip %lu",

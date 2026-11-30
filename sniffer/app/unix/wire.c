@@ -58,7 +58,7 @@ _put64(uint8_t *p, uint64_t v)
 size_t
 wire_encode(uint8_t *buf, size_t bufsz,
 	    const struct capture_frame *frame,
-	    unsigned long lost_ring, unsigned long lost_chip)
+	    unsigned long lost_ring)
 {
     const bool   meta = (frame->flags & CAPTURE_F_METADATA) != 0;
     const size_t len  = WIRE_HDR_SIZE + (meta ? WIRE_META_SIZE : 0);
@@ -92,8 +92,8 @@ wire_encode(uint8_t *buf, size_t bufsz,
      * other things to report. */
     uint32_t ring32 = (uint64_t)lost_ring > 0xffffffffu
 	            ? 0xffffffffu : (uint32_t)lost_ring;
-    uint32_t chip32 = (uint64_t)lost_chip > 0xffffffffu
-	            ? 0xffffffffu : (uint32_t)lost_chip;
+    uint32_t chip32 = (uint64_t)frame->lost_chip > 0xffffffffu
+	            ? 0xffffffffu : (uint32_t)frame->lost_chip;
 
     _put8 (buf +  0, WIRE_MAGIC0);
     _put8 (buf +  1, WIRE_MAGIC1);

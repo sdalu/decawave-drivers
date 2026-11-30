@@ -271,7 +271,19 @@ A ring loss is the host being too slow to *forward*; a chip overrun is
 the host being too slow to *read out*. They are fixed by different
 things, so a sniffer that folded them into one count would be asking to
 be trusted about the frames it did not report without saying why they
-went missing. The receive-error status word used to be discarded
+went missing.
+
+The chip's count is taken at capture time. `_rx_error()` calls
+`capture_note_chip_loss()` when `RXOVRR` is set, and `capture_put()`
+stamps the running total on the frame (`capture_frame.lost_chip`), so
+each frame carries the chip losses that happened before it was
+captured and the forwarding code reads nothing from the chip. A
+receiver sees which frame a chip loss preceded: the field steps between
+two frames exactly where the chip dropped frames. The ring's count is
+the other way round: `capture_get()` accounts it, so it is read after
+the get, per frame.
+
+The receive-error status word used to be discarded
 outright in the `rx_error` callback; classifying it
 (`app/unix/uwb_dw1000.c`'s `_rx_error()`) is what makes the second half of this
 table possible at all. `capture_stats()->high_water`, alongside

@@ -34,7 +34,11 @@
  *  - high_water: never above 1 when drained one at a time, 5 after 5
  *    puts with no gets in between;
  *  - metadata: absent (no CAPTURE_F_METADATA) when capture_ops.read_meta
- *    is NULL, present and byte-for-byte unchanged when it is supplied.
+ *    is NULL, present and byte-for-byte unchanged when it is supplied;
+ *  - chip loss: losses noted between two puts appear on the second frame
+ *    and not the first, frames with no loss between them carry the same
+ *    count, the count is cumulative and capture_init() resets it, all
+ *    read out after the last loss so a count sampled at get time fails.
  *
  * Covers, in the wire encoder (wire.c):
  *  - 32 bytes written with no metadata, 64 with;
@@ -508,6 +512,50 @@ base_frame(struct capture_frame *f)
 
 
 /*----------------------------------------------------------------------*/
+/* Chip losses are stamped at capture time				*/
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_chip_loss_stamp(void)
+{
+    struct capture_frame a, b, c, d;
+
+    capture_init(&ops_no_meta);
+    capture_put(10, false);
+    capture_note_chip_loss();
+    capture_note_chip_loss();
+    capture_put(10, false);
+    capture_put(10, false);
+    capture_note_chip_loss();
+    capture_put(10, false);
+
+    /* Read out only now, after every loss: a count sampled at get time
+     * would put 3 on all four. */
+    if (!capture_get(&a) || !capture_get(&b) ||
+	!capture_get(&c) || !capture_get(&d))
+	return "capture_get() ran dry";
+
+    if (a.lost_chip != 0)
+	return REASON("first frame lost_chip = %lu, want 0", a.lost_chip);
+    if (b.lost_chip != 2)
+	return REASON("frame after two losses lost_chip = %lu, want 2",
+		      b.lost_chip);
+    if (c.lost_chip != b.lost_chip)
+	return REASON("no loss between frames, but %lu then %lu",
+		      b.lost_chip, c.lost_chip);
+    if (d.lost_chip != 3)
+	return REASON("cumulative lost_chip = %lu, want 3", d.lost_chip);
+
+    capture_init(&ops_no_meta);
+    capture_put(10, false);
+    if (!capture_get(&a) || (a.lost_chip != 0))
+	return "capture_init() did not reset the chip loss count";
+
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
 /* 10. wire_encode(): header, no metadata				*/
 /*----------------------------------------------------------------------*/
 
@@ -521,9 +569,10 @@ case_wire_header_no_metadata(void)
 
     base_frame(&f);
     f.flags = CAPTURE_F_RANGING;
+    f.lost_chip = 222;
 
     memset(buf, 0xAA, sizeof(buf));
-    n = wire_encode(buf, sizeof(buf), &f, 111, 222);
+    n = wire_encode(buf, sizeof(buf), &f, 111);
 
     if (n != WIRE_HDR_SIZE)
 	return REASON("wire_encode() returned %zu, want %u (no metadata)",
@@ -597,7 +646,7 @@ case_wire_header_metadata(void)
     f.meta.carrier_drift      = 1000098;
 
     memset(buf, 0xAA, sizeof(buf));
-    n = wire_encode(buf, sizeof(buf), &f, 0, 0);
+    n = wire_encode(buf, sizeof(buf), &f, 0);
 
     if (n != WIRE_HDR_SIZE + WIRE_META_SIZE)
 	return REASON("wire_encode() returned %zu, want %u (with metadata)",
@@ -664,7 +713,7 @@ case_wire_bufsz_too_small(void)
     base_frame(&f);
     memset(buf, 0x5A, sizeof(buf));
     memcpy(before, buf, sizeof(buf));
-    n = wire_encode(buf, WIRE_HDR_SIZE - 1, &f, 0, 0);
+    n = wire_encode(buf, WIRE_HDR_SIZE - 1, &f, 0);
     if (n != 0)
 	return REASON("no-metadata, bufsz too small: returned %zu, want 0", n);
     if (memcmp(buf, before, sizeof(buf)) != 0)
@@ -673,7 +722,7 @@ case_wire_bufsz_too_small(void)
     f.flags = CAPTURE_F_METADATA;
     memset(buf, 0x5A, sizeof(buf));
     memcpy(before, buf, sizeof(buf));
-    n = wire_encode(buf, WIRE_HDR_SIZE + WIRE_META_SIZE - 1, &f, 0, 0);
+    n = wire_encode(buf, WIRE_HDR_SIZE + WIRE_META_SIZE - 1, &f, 0);
     if (n != 0)
 	return REASON("with-metadata, bufsz too small: returned %zu, want 0", n);
     if (memcmp(buf, before, sizeof(buf)) != 0)
@@ -699,7 +748,7 @@ case_wire_truncated(void)
     f.reported = 200;
     f.flags    = CAPTURE_F_TRUNCATED;
 
-    n = wire_encode(buf, sizeof(buf), &f, 0, 0);
+    n = wire_encode(buf, sizeof(buf), &f, 0);
     if (n != WIRE_HDR_SIZE)
 	return REASON("wire_encode() returned %zu, want %u", n, WIRE_HDR_SIZE);
     if (!(rd16(buf + 6) & WIRE_F_TRUNCATED))
@@ -858,6 +907,7 @@ main(void)
     step("high_water: 5 puts before any get",	   case_high_water_burst());
     step("metadata absent (read_meta == NULL)",	   case_metadata_absent());
     step("metadata present, unchanged",		   case_metadata_present());
+    step("chip loss stamped at capture time",	   case_chip_loss_stamp());
     step("wire: header, no metadata",		   case_wire_header_no_metadata());
     step("wire: header and metadata block",	   case_wire_header_metadata());
     step("wire: bufsz too small writes nothing",   case_wire_bufsz_too_small());

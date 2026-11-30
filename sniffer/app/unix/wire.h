@@ -47,7 +47,8 @@
  *    12     2  reported_len, what the driver said the frame was
  *    14     2  captured_len, how many frame bytes follow the header
  *    16     4  lost_ring, cumulative, forwarding fell behind
- *    20     4  lost_chip, cumulative, both buffers held (RXOVRR)
+ *    20     4  lost_chip, cumulative, both buffers held (RXOVRR), as it
+ *                stood when this frame was captured
  *    24     8  wall_ns, CLOCK_REALTIME at read-out, ns since the epoch
  *
  * then, iff WIRE_F_METADATA:
@@ -116,13 +117,13 @@
  * @param[out] buf	at least @p WIRE_MAX_SIZE bytes
  * @param[in]  bufsz	how much @p buf holds
  * @param[in]  frame	the captured frame
- * @param[in]  lost_ring  cumulative frames lost to ring overrun
- * @param[in]  lost_chip  cumulative frames lost to chip overrun
+ * @param[in]  lost_ring  cumulative frames lost to ring overrun; the chip's
+ *			    count is taken from @p frame
  * @return		bytes written, or 0 if @p bufsz is too small
  */
 size_t wire_encode(uint8_t *buf, size_t bufsz,
 		   const struct capture_frame *frame,
-		   unsigned long lost_ring, unsigned long lost_chip);
+		   unsigned long lost_ring);
 
 #endif
 

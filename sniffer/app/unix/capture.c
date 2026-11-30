@@ -83,6 +83,7 @@ static const struct capture_ops *rx_ops;
 static struct capture_frame rx_ring[RX_RING];
 static unsigned long        rx_frame_seq;	/* frames captured, monotonic */
 static unsigned long        rx_read_upto;	/* frames consumed, monotonic */
+static unsigned long        rx_chip_lost;	/* chip overruns, cumulative  */
 static struct capture_stats stats;
 
 void
@@ -91,7 +92,14 @@ capture_init(const struct capture_ops *ops)
     rx_ops       = ops;
     rx_frame_seq = 0;
     rx_read_upto = 0;
+    rx_chip_lost = 0;
     memset(&stats, 0, sizeof(stats));
+}
+
+void
+capture_note_chip_loss(void)
+{
+    rx_chip_lost++;
 }
 
 void
@@ -110,6 +118,11 @@ capture_put(size_t length, bool ranging)
     slot->flags    = ranging ? CAPTURE_F_RANGING : 0;
     slot->reported = length;
     slot->seq      = (uint32_t)rx_frame_seq;
+
+    /* Sampled here, in the callback, so the count says what the chip had
+     * lost by the time this frame was taken and not by the time it is
+     * forwarded. */
+    slot->lost_chip = rx_chip_lost;
 
     /* The reported length is not trusted into a fixed slot. In standard
      * mode the chip cannot report more than DW1000_FRAME_MAXSIZE, so this
@@ -186,6 +199,7 @@ capture_get(struct capture_frame *out)
     out->reported = slot->reported;
     out->seq      = slot->seq;
     out->flags    = slot->flags;
+    out->lost_chip = slot->lost_chip;
     out->wall     = slot->wall;
     if (slot->flags & CAPTURE_F_METADATA)
 	out->meta = slot->meta;

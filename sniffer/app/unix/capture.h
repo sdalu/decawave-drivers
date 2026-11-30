@@ -90,6 +90,13 @@ struct capture_meta {
  * so nothing is subtracted here, and that is also why the pcapng link
  * type is the with-FCS one.
  *
+ * @p lost_chip is the number of frames the chip has lost to a receive
+ * overrun, cumulative, as it stood when this frame was captured. It is
+ * sampled at capture time, not at forwarding time, so two frames carry
+ * different values exactly when the chip lost frames between them: a
+ * receiver sees which frame a chip loss preceded, instead of one figure
+ * repeated across a whole batch.
+ *
  * @p wall is the host clock at read-out, not the chip's: it is what a
  * pcapng timestamp and a far-side reassembly need, and @p meta.rx_time
  * is the precise one to use for anything between two frames of the same
@@ -101,6 +108,7 @@ struct capture_frame {
     size_t   reported;		/**< bytes the driver reported           */
     uint32_t seq;		/**< 0-based, monotonic, never reused    */
     uint32_t flags;		/**< CAPTURE_F_*                         */
+    unsigned long lost_chip;	/**< chip losses before it, cumulative   */
     struct timespec wall;	/**< CLOCK_REALTIME at read-out          */
     struct capture_meta meta;	/**< valid iff CAPTURE_F_METADATA        */
 };
@@ -173,6 +181,16 @@ void capture_init(const struct capture_ops *ops);
  * @param[in] ranging	the frame's ranging bit
  */
 void capture_put(size_t length, bool ranging);
+
+/**
+ * Record that the chip lost a frame to a receive overrun (RXOVRR).
+ *
+ * Called from the receive-error callback each time the overrun bit is
+ * set. The count it keeps is stamped on every frame capture_put() takes
+ * afterwards, so a frame carries the losses that happened before it.
+ * capture_init() resets it.
+ */
+void capture_note_chip_loss(void);
 
 /**
  * Take the oldest frame not yet consumed.

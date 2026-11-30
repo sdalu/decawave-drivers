@@ -312,24 +312,22 @@ _report_stats(const char *what)
 
 static int
 _sink_report(void *ctx, const struct capture_frame *frame, const char *note,
-	     unsigned long lost_ring, unsigned long lost_chip)
+	     unsigned long lost_ring)
 {
     (void)ctx;
     (void)lost_ring;
-    (void)lost_chip;
     _report_frame(frame, note);
     return 0;
 }
 
 static int
 _sink_pcapng(void *ctx, const struct capture_frame *frame, const char *note,
-	     unsigned long lost_ring, unsigned long lost_chip)
+	     unsigned long lost_ring)
 {
     const char *path = ctx;
     int         werr = pcapng_write(frame, note);
 
     (void)lost_ring;
-    (void)lost_chip;
     if (werr < 0) {
 	WARN("failed writing to %s (%s)", path, strerror(-werr));
 	return -1;
@@ -349,7 +347,7 @@ _sink_pcapng_close(void *ctx)
 
 static int
 _sink_eth(void *ctx, const struct capture_frame *frame, const char *note,
-	  unsigned long lost_ring, unsigned long lost_chip)
+	  unsigned long lost_ring)
 {
     struct eth_sink *es = ctx;
     uint8_t hdr[WIRE_MAX_SIZE];
@@ -364,7 +362,7 @@ _sink_eth(void *ctx, const struct capture_frame *frame, const char *note,
      * which it is being handed.
      */
     if (!es->raw) {
-	hdrlen = wire_encode(hdr, sizeof(hdr), frame, lost_ring, lost_chip);
+	hdrlen = wire_encode(hdr, sizeof(hdr), frame, lost_ring);
 	if (hdrlen == 0) {
 	    /* Cannot happen: hdr is WIRE_MAX_SIZE, which is the
 	     * largest header there is. Reported rather than ignored
@@ -462,17 +460,19 @@ int loop(void) {
 	 * received it: eth_send() is a blocking sendmsg(2) and
 	 * pcapng_write() a write(2).
 	 *
-	 * The loss counts go on each frame's header, and they are read
+	 * The loss counts go on each frame's header. The ring's is read
 	 * per frame, after capture_get(): the ring's overrun is accounted
 	 * by the read itself, so a count taken before the loop would tell
-	 * a receiver about every gap except the one it is looking at.
+	 * a receiver about every gap except the one it is looking at. The
+	 * chip's is not read here at all: it rides on the frame, stamped
+	 * when the frame was captured.
 	 */
 	const struct capture_stats *cs = capture_stats();
 
 	struct capture_frame frame;
 	while (capture_get(&frame)) {
 	    switch (forward_frame(&fopts, sinks, nsinks, &frame,
-				  cs->overrun, uwb_rx_errors()->overrun)) {
+				  cs->overrun)) {
 	    case FORWARD_FILTERED:
 		filtered++;
 		break;

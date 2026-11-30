@@ -98,7 +98,8 @@ main(int argc, char **argv)
 	f.meta.carrier_drift      = 1000098;
     }
 
-    n = wire_encode(buf, sizeof(buf), &f, lost_ring, lost_chip);
+    f.lost_chip = lost_chip;
+    n = wire_encode(buf, sizeof(buf), &f, lost_ring);
     if (n == 0) {
 	fprintf(stderr, "emit: wire_encode refused\n");
 	return 1;

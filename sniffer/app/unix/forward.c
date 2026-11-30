@@ -34,7 +34,7 @@ enum forward_result
 forward_frame(const struct forward_opts *opts,
 	      struct forward_sink *sinks, size_t nsinks,
 	      const struct capture_frame *frame,
-	      unsigned long lost_ring, unsigned long lost_chip)
+	      unsigned long lost_ring)
 {
     enum forward_result res  = FORWARD_DELIVERED;
     const char         *note = NULL;
@@ -68,7 +68,7 @@ forward_frame(const struct forward_opts *opts,
 
 	if (s->failed)
 	    continue;
-	if (s->write(s->ctx, frame, note, lost_ring, lost_chip) < 0) {
+	if (s->write(s->ctx, frame, note, lost_ring) < 0) {
 	    _fail(s);
 	    res = FORWARD_NOT_DELIVERED;
 	} else {

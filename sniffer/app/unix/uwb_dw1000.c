@@ -179,7 +179,10 @@ _rx_error(dw1000_t *drv, uint32_t status)
      * separate thing that happened. So the counts sum to more than
      * total, deliberately.
      */
-    if (status & DW1000_FLG_SYS_STATUS_RXOVRR ) rx_errors.overrun++;
+    if (status & DW1000_FLG_SYS_STATUS_RXOVRR) {
+	rx_errors.overrun++;
+	capture_note_chip_loss();	/* stamped on the next frame taken */
+    }
     if (status & DW1000_FLG_SYS_STATUS_RXPHE  ) rx_errors.phy++;
     if (status & DW1000_FLG_SYS_STATUS_RXFCE  ) rx_errors.fcs++;
     if (status & DW1000_FLG_SYS_STATUS_RXRFSL ) rx_errors.sync++;
