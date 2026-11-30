@@ -365,10 +365,12 @@ struct  __attribute__((packed,aligned(1))) dw1000_driver_iopkt {
 	struct  {
 	    uint8_t  flags;
 	    uint16_t antenna_delay;
+	    uint32_t seq;		/* echoed in TX_DONE */
 	    uint8_t  frame[DW1000_FRAME_MAXSIZE];
 	} __attribute__((packed)) tx ;
 	struct {
 	    uint64_t timestamp;
+	    uint32_t seq;		/* the TX's, echoed */
 	} __attribute__((packed)) tx_done;
 	struct {
 	    uint8_t  flags;

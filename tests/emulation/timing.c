@@ -154,6 +154,17 @@ struct stub {
      */
     bool     answer_tx;
 
+    /* When set, the completion of the next send is held back until the
+     * send after it has been answered, and is then sent ahead of that
+     * send's own: the late completion of a send the host has since
+     * abandoned for another. The stub clears it as it holds one.
+     */
+    bool     hold_tx_done;
+    bool     held;                      /* a completion is held */
+    struct dw1000_driver_iopkt held_out;
+    uint64_t held_time;                 /* what the held one carries */
+    unsigned held_sent;                 /* held completions released */
+
     /* Written by the stub thread, read by a step once it has finished. */
     uint8_t  frame[DW1000_FRAME_MAXSIZE];
     size_t   framelen;
@@ -182,6 +193,8 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	uint64_t stamp;
 	unsigned delay_ms;
 	bool     answer;
+	bool     hold;
+	bool     release;
 
 	pthread_mutex_lock(&s->lock);
 	memcpy(s->frame, in.tx.frame, framelen);
@@ -201,6 +214,8 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	s->tx_done_time = stamp;
 	delay_ms        = s->tx_done_delay_ms;
 	answer          = s->answer_tx;
+	hold            = s->hold_tx_done && !s->held;
+	release         = s->held;
 	pthread_mutex_unlock(&s->lock);
 
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
@@ -212,10 +227,35 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	out.drvid             = in.drvid;
 	out.type              = DW1000_RSVC_TX_DONE;
 	out.tx_done.timestamp = stamp;
+	out.tx_done.seq       = in.tx.seq;
+
+	if (hold) {
+	    pthread_mutex_lock(&s->lock);
+	    s->held_out     = out;
+	    s->held_time    = stamp;
+	    s->held         = true;
+	    s->hold_tx_done = false;
+	    pthread_mutex_unlock(&s->lock);
+	    break;
+	}
+	if (release) {
+	    struct dw1000_driver_iopkt late;
+
+	    pthread_mutex_lock(&s->lock);
+	    late    = s->held_out;
+	    s->held = false;
+	    s->held_sent++;
+	    pthread_mutex_unlock(&s->lock);
+	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+		      RSVC_HDR_FLG_INTERRUPT, &late,
+		      offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
+		      sizeof(late.tx_done.seq));
+	}
+
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
 		  RSVC_HDR_FLG_INTERRUPT, &out,
-		  offsetof(struct dw1000_driver_iopkt, tx_done.timestamp) +
-		  sizeof(out.tx_done.timestamp));
+		  offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
+		  sizeof(out.tx_done.seq));
 
 	if (answer) {
 	    memset(&out, 0, sizeof(out));
@@ -6937,6 +6977,73 @@ done:
     return why;
 }
 
+/* The late completion of an abandoned send does not complete the next.
+ *
+ * Send A is answered and its completion held by the stub; the host
+ * turns the transceiver off and starts send B, and only once B has been
+ * answered does the stub send A's completion, then B's. A TRXOFF aborts
+ * a send, so A's completion is owed to nobody: TXFRS and TX_TIME must
+ * come from B's alone, or B ends early with A's timestamp.
+ */
+static const char *
+step_late_completion_not_the_next_send(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    uint64_t    a_time, b_time, reported;
+    unsigned    released;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    s->hold_tx_done     = true;
+    s->held_sent        = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "send A was refused";
+	goto done;
+    }
+    dw1000_txrx_off(dw);
+
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "send B was refused after the TRXOFF";
+	goto done;
+    }
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+	why = "no completion for send B";
+	goto done;
+    }
+
+    pthread_mutex_lock(&s->lock);
+    a_time   = s->held_time;
+    b_time   = s->tx_done_time;
+    released = s->held_sent;
+    pthread_mutex_unlock(&s->lock);
+
+    if (released != 1) {
+	why = REASON("the stub released %u held completions, want 1",
+		     released);
+	goto done;
+    }
+    reported = dw1000_tx_get_rmarker_time(dw);
+    if (reported != b_time)
+	why = REASON("TX_STAMP is 0x%010" PRIx64 " after send B, want B's"
+		     " 0x%010" PRIx64 " (A's late completion carried"
+		     " 0x%010" PRIx64 ")", reported, b_time, a_time);
+
+done:
+    pthread_mutex_lock(&s->lock);
+    s->hold_tx_done = false;
+    s->held         = false;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 int
 main(void)
 {
@@ -7184,6 +7291,8 @@ main(void)
 	     step_lde_off_good_frame(&dw, &stub));
 	step("a read crossing into the next register segment stays in bounds",
 	     step_reg_read_crosses_segment(&dw, &stub));
+	step("a late completion does not complete the next send",
+	     step_late_completion_not_the_next_send(&dw, &stub));
     }
 
     dw1000_txrx_off(&dw);

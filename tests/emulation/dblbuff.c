@@ -158,10 +158,11 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	out.drvid             = in.drvid;
 	out.type              = DW1000_RSVC_TX_DONE;
 	out.tx_done.timestamp = stamp;
+	out.tx_done.seq       = in.tx.seq;
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
 		  RSVC_HDR_FLG_INTERRUPT, &out,
-		  offsetof(struct dw1000_driver_iopkt, tx_done.timestamp) +
-		  sizeof(out.tx_done.timestamp));
+		  offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
+		  sizeof(out.tx_done.seq));
 	break;
     }
 

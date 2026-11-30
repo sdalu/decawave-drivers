@@ -140,10 +140,12 @@ struct __attribute__((packed,aligned(1))) dw1000_driver_iopkt {
         struct {
             uint8_t  flags;
             uint16_t antenna_delay;
+            uint32_t seq;
             uint8_t  frame[DW1000_FRAME_MAXSIZE];
         } __attribute__((packed)) tx;
         struct {
             uint64_t timestamp;
+            uint32_t seq;
         } __attribute__((packed)) tx_done;
         struct {
             uint8_t  flags;
@@ -164,10 +166,12 @@ struct __attribute__((packed,aligned(1))) dw1000_driver_iopkt {
 #define DW1000_RSVC_FLG_RANGING 0x02
 ```
 
-`drvid` is the node's own pointer to its `struct dw1000_emulation`,
-native word size and byte order; the server only threads it back
-through on a `TX_DONE` reply (the `RX` interrupt always carries
-`drvid = 0`, since the server has no node-local pointer to give).
+`drvid` identifies the device, so that several devices can share one
+connection: the node puts its pointer to its `struct
+dw1000_emulation` there, native word size and byte order, and the
+server threads it back through on a `TX_DONE` reply. The `RX`
+interrupt carries `drvid = 0`, since the server has no node-local
+pointer to give, so the node takes `RX` for its one device.
 `DW1000_FRAME_MAXSIZE` is 127, or 1023 with
 `DW1000_WITH_PROPRIETARY_LONG_FRAME=1`; only as many `frame` bytes as
 the actual frame length are put on the wire, the rest of the array is
@@ -177,10 +181,10 @@ byte-swapped for the wire: native order throughout.
 **TX** (node -> server, request). `flags` bit `0x02`
 (`DW1000_RSVC_FLG_RANGING`) is set when the frame's `TX_FCTRL.TR` bit
 was set. `antenna_delay` is the node's `TX_ANTD` register, verbatim,
-in device clock ticks (see Timestamp convention below). `frame` is
-the 802.15.4 frame, FCS included. The reply is a synchronous status 0
-with no data; completion is reported later, asynchronously, as a
-`TX_DONE` interrupt.
+in device clock ticks (see Timestamp convention below). `seq` numbers
+the device's sends. `frame` is the 802.15.4 frame, FCS included. The
+reply is a synchronous status 0 with no data; completion is reported
+later, asynchronously, as a `TX_DONE` interrupt.
 
 **RX_CONFIG** (node -> server, request). One `flags` byte, always
 sent as 0 by this port (`dw1000_emulation_recv()`); the reference
@@ -196,6 +200,9 @@ transmitted it.
 **TX_DONE** (server -> node, `FLG_INTERRUPT`). `timestamp` is an
 8-byte field, low 40 bits meaningful: the node's own send instant,
 already including the antenna delay it supplied in its `TX` request.
+`seq` is the `TX` request's, echoed: the node applies a `TX_DONE` only
+when its `seq` names the send in progress, so the late completion of
+a send a TRXOFF abandoned does not end the next one.
 
 
 ## Timestamp convention

@@ -249,6 +249,12 @@ struct dw1000_emulation {
     struct dw1000_driver_iopkt	tx_pkt;
     size_t			tx_pktlen;
     bool			tx_delayed;
+
+    /* The number of the last send built, put in its TX request; the
+     * server echoes it in the TX_DONE, which is applied only when it
+     * names this send. Guarded by the mutex.
+     */
+    uint32_t			tx_seq;
     uint64_t			tx_rawst;	/* RMARKER, from DX_TIME  */
     uint64_t			tx_start;	/* ... less Ton, 64 bits  */
     
@@ -2160,6 +2166,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
     iopkt->type             = DW1000_RSVC_TX;
     iopkt->tx.flags         = flags;
     iopkt->tx.antenna_delay = E_REG_IC_READ16_KEY(e, TX_ANTD);
+    iopkt->tx.seq           = ++e->tx_seq;
 
     // Deal with CRC
     DW1000_ASSERT(len >= 2, "frame long enough to hold the FCS");
@@ -2536,9 +2543,9 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	break;
     case DW1000_RSVC_TX_DONE:
 	if (iopktlen < offsetof(struct dw1000_driver_iopkt,
-				tx_done.timestamp) +
-	               sizeof(iopkt->tx_done.timestamp)) {
-	    EMU_WARNING("TX_DONE datagram too short for its timestamp"
+				tx_done.seq) +
+	               sizeof(iopkt->tx_done.seq)) {
+	    EMU_WARNING("TX_DONE datagram too short for its sequence"
 			" (%zu bytes), dropped", iopktlen);
 	    return;
 	}
@@ -2824,8 +2831,9 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
     }
 	
     case DW1000_RSVC_TX_DONE: {
-	EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ")",
-		  (uint64_t)iopkt->tx_done.timestamp);
+	EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ", seq=%" PRIu32 ")",
+		  (uint64_t)iopkt->tx_done.timestamp,
+		  (uint32_t)iopkt->tx_done.seq);
 
 	/* Only if a transmission is actually in progress. A TRXOFF while
 	 * the frame was on its way to the server aborts it, and the chip
@@ -2837,6 +2845,17 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	if (! E_IS_STATE(e, TX)) {
 	    EMU_WARNING("transmit completion ignored (state=%s)",
 			E_GET_STATE_STR(e));
+	    goto done;
+	}
+	/* The same, when the host has started another send since: the
+	 * model is in TX again, but for that send. The late completion
+	 * of the abandoned one would end it early with the wrong TXFRS
+	 * and timestamp.
+	 */
+	if (iopkt->tx_done.seq != e->tx_seq) {
+	    EMU_WARNING("transmit completion ignored (send %" PRIu32
+			", current %" PRIu32 ")",
+			(uint32_t)iopkt->tx_done.seq, e->tx_seq);
 	    goto done;
 	}
 
