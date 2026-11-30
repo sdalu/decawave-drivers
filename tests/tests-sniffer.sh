@@ -145,7 +145,7 @@ for t in capture ring pcapng dissect forward drain cmdline; do
     # links it is built with -pthread, as build.sh builds the program.
     capture) src="$app/capture.c $app/wire.c"; xlibs=-pthread ;;
     ring)    src="$app/capture.c";             xlibs=-pthread ;;
-    pcapng)  src="$app/pcapng.c"              ;;
+    pcapng)  src="$app/pcapng.c $app/wire.c"  ;;
     dissect) src="$app/dissect.c"; args=$fixtures ;;
     forward) src="$app/forward.c $app/capture.c $app/dissect.c"
 	     xlibs=-pthread ;;

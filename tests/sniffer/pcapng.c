@@ -23,9 +23,11 @@
  *    of 4, so the padding after packet_data is exercised;
  *  - a truncated frame, whose original_len comes out larger than its
  *    captured_len;
- *  - a frame with CAPTURE_F_METADATA carries exactly one opt_comment,
+ *  - a frame with CAPTURE_F_METADATA carries the opt_comment,
  *    code 1, with the length and text format_meta_comment() specifies,
- *    and a frame without the flag carries no option list at all;
+ *    first; every frame, with or without the flag, ends its comments
+ *    with PCAPNG_UWBS_PREFIX and the hex of what wire_encode() writes
+ *    for the same frame, compared byte for byte;
  *  - the two comment sentinels: a power of CAPTURE_POWER_NONE prints
  *    "n/a" in place of a number (signal and firstpath alike), and a
  *    clock_interval of 0 prints "drift_ppm=n/a" rather than dividing by
@@ -59,6 +61,7 @@
 
 #include "capture.h"
 #include "pcapng.h"
+#include "wire.h"
 
 #include "../common/check.h"
 
@@ -257,6 +260,82 @@ open_past_headers(const char *path, FILE **fp, struct block *b)
     return NULL;
 }
 
+/* The options of an EPB whose body is @p b, for a frame of @p length
+ * bytes: every opt_comment found, in order, then opt_endofopt, then the
+ * end of the body (so each length and each padding is proved). */
+#define OPTS_MAX 4
+
+struct opts {
+    size_t         n;
+    const uint8_t *txt[OPTS_MAX];
+    size_t         len[OPTS_MAX];
+};
+
+static const char *
+walk_options(const struct block *b, size_t length, struct opts *o)
+{
+    size_t off = 20 + ((length + 3u) & ~(size_t)3u);
+
+    o->n = 0;
+    for (;;) {
+	uint16_t code, len;
+
+	if (off + 4 > b->body_len)
+	    return "EPB options run past the block";
+	code = get_u16(&b->body[off]);
+	len  = get_u16(&b->body[off + 2]);
+	off += 4;
+	if (code == 0) {
+	    if (len != 0)
+		return "opt_endofopt has a length";
+	    break;
+	}
+	if (code != 1)
+	    return REASON("EPB option code %u, want 1 (opt_comment)", code);
+	if (o->n == OPTS_MAX)
+	    return "EPB carries too many options";
+	if (off + ((len + 3u) & ~3u) > b->body_len)
+	    return "EPB option runs past the block";
+	o->txt[o->n] = &b->body[off];
+	o->len[o->n] = len;
+	o->n++;
+	off += (len + 3u) & ~3u;
+    }
+    if (off != b->body_len)
+	return "EPB has bytes past opt_endofopt";
+    return NULL;
+}
+
+/* The last comment of @p o is the UWBS header of @p fr: the prefix, then
+ * wire_encode()'s bytes for the same frame as lowercase hex. */
+static const char *
+check_uwbs_comment(const struct opts *o, const struct capture_frame *fr)
+{
+    static const char digits[] = "0123456789abcdef";
+    uint8_t       hdr[WIRE_MAX_SIZE];
+    char          want[sizeof(PCAPNG_UWBS_PREFIX) + 2 * WIRE_MAX_SIZE];
+    size_t        n, i, pos = strlen(PCAPNG_UWBS_PREFIX);
+
+    if (o->n == 0)
+	return "EPB carries no comment, want the UWBS header";
+    n = wire_encode(hdr, sizeof(hdr), fr);
+    if (n == 0)
+	return "wire_encode() wrote nothing";
+    memcpy(want, PCAPNG_UWBS_PREFIX, pos);
+    for (i = 0; i < n; i++) {
+	want[pos++] = digits[hdr[i] >> 4];
+	want[pos++] = digits[hdr[i] & 0xfu];
+    }
+    if (o->len[o->n - 1] != pos)
+	return REASON("UWBS comment length %zu, want %zu",
+		      o->len[o->n - 1], pos);
+    if (memcmp(o->txt[o->n - 1], want, pos) != 0)
+	return REASON("UWBS comment '%.*s' != '%.*s'", (int)pos,
+		      (const char *)o->txt[o->n - 1], (int)pos, want);
+    return NULL;
+}
+
+
 /*----------------------------------------------------------------------*/
 /* 1. Section Header Block and Interface Description Block, field by     */
 /*    field                                                               */
@@ -425,14 +504,21 @@ case_epb_padding(void)
 
     /* body layout: interface_id(4) ts_high(4) ts_low(4) captured_len(4)
      * original_len(4) = 20, then 7 bytes of packet data padded to 8,
-     * then nothing else (no metadata: no option list at all). */
+     * then the options (the UWBS comment alone: no metadata). */
     if (memcmp(&b.body[20], fr.data, 7) != 0)
 	return "EPB packet data does not match the frame";
     if (b.body[20 + 7] != 0)
 	return "EPB padding byte is not zero";
-    if (b.body_len != 20 + 8)
-	return REASON("EPB body_len %zu, want %d (no options)",
-		      b.body_len, 20 + 8);
+    {
+	struct opts o;
+
+	if ((why = walk_options(&b, fr.length, &o)) != NULL)
+	    return why;
+	if (o.n != 1)
+	    return REASON("EPB carries %zu comments, want 1", o.n);
+	if ((why = check_uwbs_comment(&o, &fr)) != NULL)
+	    return why;
+    }
 
     return NULL;
 }
@@ -529,9 +615,9 @@ check_metadata_file(const char *path, const struct capture_frame *fr,
 {
     FILE        *f;
     struct block b;
+    struct opts  o;
     const char  *why;
     int          rc;
-    size_t       data_off, opt_off;
 
     if ((why = open_past_headers(path, &f, &b)) != NULL)
 	return why;
@@ -541,42 +627,31 @@ check_metadata_file(const char *path, const struct capture_frame *fr,
     if (rc != 1)
 	return rc == 0 ? "EPB missing" : REASON("EPB: %s", why);
 
-    data_off = 20;
-    opt_off  = data_off + ((fr->length + 3u) & ~(size_t)3u);
+    if ((why = walk_options(&b, fr->length, &o)) != NULL)
+	return why;
 
     if (!want_comment) {
-	if (opt_off != b.body_len)
-	    return "EPB carries options although CAPTURE_F_METADATA is clear";
-	return NULL;
+	if (o.n != 1)
+	    return REASON("EPB carries %zu comments although"
+			  " CAPTURE_F_METADATA is clear, want only the"
+			  " UWBS one", o.n);
+	return check_uwbs_comment(&o, fr);
     }
 
-    if (opt_off == b.body_len)
-	return "EPB has no option list although CAPTURE_F_METADATA is set";
-
+    if (o.n != 2)
+	return REASON("EPB carries %zu comments, want 2", o.n);
     {
 	char     expected[192];
 	size_t   elen = expected_comment(expected, sizeof(expected), &fr->meta);
-	uint16_t code  = get_u16(&b.body[opt_off]);
-	uint16_t len   = get_u16(&b.body[opt_off + 2]);
 
-	if (code != 1)
-	    return REASON("EPB comment option code %u, want 1", code);
-	if (len != elen)
-	    return REASON("EPB comment length %u, want %zu", len, elen);
-	if (memcmp(&b.body[opt_off + 4], expected, elen) != 0)
-	    return REASON("EPB comment '%.*s' != '%s'", (int)len,
-			  (const char *)&b.body[opt_off + 4], expected);
-
-	opt_off += 4 + ((elen + 3u) & ~(size_t)3u);
-	if (get_u16(&b.body[opt_off]) != 0 ||
-	    get_u16(&b.body[opt_off + 2]) != 0)
-	    return "EPB missing opt_endofopt after the comment";
-	opt_off += 4;
-	if (opt_off != b.body_len)
-	    return "EPB has bytes past opt_endofopt";
+	if (o.len[0] != elen)
+	    return REASON("EPB comment length %zu, want %zu", o.len[0], elen);
+	if (memcmp(o.txt[0], expected, elen) != 0)
+	    return REASON("EPB comment '%.*s' != '%s'", (int)o.len[0],
+			  (const char *)o.txt[0], expected);
     }
 
-    return NULL;
+    return check_uwbs_comment(&o, fr);
 }
 
 static const char *
@@ -743,25 +818,26 @@ case_epb_timestamp(void)
  * reading of the frame goes. Three things have to hold and none of them
  * is obvious from the other cases: a note joins the radio metadata after
  * a bar rather than replacing it; a note on a frame with no metadata is a
- * comment all by itself, so the option list appears where it otherwise
- * would not; and a note too long for the buffer must leave the option's
+ * readable comment all by itself, where it otherwise has only the UWBS
+ * one; and a note too long for the buffer must leave the option's
  * length agreeing with what was actually written, because snprintf()
  * reports what it WOULD have written and counting that would run the
  * option past the end of the comment.
  */
 
-/* Read the one comment option out of a file's single EPB. Returns the
- * option's length through @p len_out and points @p txt_out at its bytes
- * inside @p b, or a reason. A file whose EPB carries no option list at
- * all reports length 0. */
+/* Read the readable comment out of a file's single EPB, checking the
+ * UWBS comment that ends the options on the way. Returns the readable
+ * comment's length through @p len_out and points @p txt_out at its bytes
+ * inside @p b; a frame with neither metadata nor a note has none, and
+ * reports length 0 and a NULL @p txt_out. */
 static const char *
 read_epb_comment(const char *path, const struct capture_frame *fr,
 		 struct block *b, const uint8_t **txt_out, size_t *len_out)
 {
     FILE       *f;
     const char *why;
+    struct opts o;
     int         rc;
-    size_t      opt_off;
 
     if ((why = open_past_headers(path, &f, b)) != NULL)
 	return why;
@@ -771,19 +847,19 @@ read_epb_comment(const char *path, const struct capture_frame *fr,
     if (rc != 1)
 	return rc == 0 ? "EPB missing" : REASON("EPB: %s", why);
 
-    opt_off = 20 + ((fr->length + 3u) & ~(size_t)3u);
-    if (opt_off == b->body_len) {
-	*txt_out = NULL;
-	*len_out = 0;
-	return NULL;
+    if ((why = walk_options(b, fr->length, &o)) != NULL)
+	return why;
+    if ((why = check_uwbs_comment(&o, fr)) != NULL)
+	return why;
+
+    *txt_out = NULL;
+    *len_out = 0;
+    if (o.n == 2) {
+	*txt_out = o.txt[0];
+	*len_out = o.len[0];
+    } else if (o.n != 1) {
+	return REASON("EPB carries %zu comments, want 1 or 2", o.n);
     }
-
-    if (get_u16(&b->body[opt_off]) != 1)
-	return REASON("first option code %u, want 1 (opt_comment)",
-		      get_u16(&b->body[opt_off]));
-
-    *len_out = get_u16(&b->body[opt_off + 2]);
-    *txt_out = &b->body[opt_off + 4];
     return NULL;
 }
 
@@ -825,8 +901,8 @@ case_epb_note(void)
 			  (const char *)txt, expected);
     }
 
-    /* (b) a note on a frame with NO metadata: the note alone, and an
-     * option list where case 5 proved there is none without one. */
+    /* (b) a note on a frame with NO metadata: the note alone as the
+     * readable comment, where case 5 proved there is none without one. */
     test_path(path, sizeof(path), "epb-note-only.pcapng");
     frame_init(&fr, 4, 4);
     fr.flags = 0;
@@ -844,7 +920,7 @@ case_epb_note(void)
 	return REASON("note-only comment '%.*s' != 'bare note'",
 		      (int)len, (const char *)txt);
 
-    /* (c) an empty note is not a note: no option list, exactly as NULL. */
+    /* (c) an empty note is not a note: no readable comment, as for NULL. */
     test_path(path, sizeof(path), "epb-note-empty.pcapng");
     frame_init(&fr, 4, 4);
     fr.flags = 0;
@@ -855,11 +931,11 @@ case_epb_note(void)
     err = read_epb_comment(path, &fr, &b, &txt, &len);
     if (err != NULL)
 	return err;
-    /* txt, not len: a zero-length opt_comment and no option list at all
-     * both give len 0, and they are not the same block. read_epb_comment()
-     * leaves txt NULL only for the second. */
+    /* txt, not len: a zero-length readable comment and none at all both
+     * give len 0, and they are not the same block. read_epb_comment()
+     * leaves txt NULL only for the second: the UWBS comment alone. */
     if (txt != NULL)
-	return REASON("an empty note produced an option list (%zu bytes)", len);
+	return REASON("an empty note produced a comment (%zu bytes)", len);
 
     /* (d) a note far longer than the comment buffer: whatever survives,
      * the option's length must describe bytes that are really there, and
@@ -1078,7 +1154,7 @@ main(void)
     step("EPB truncated: original_len > captured_len",
 					     case_epb_truncated());
     step("EPB with metadata: one opt_comment",       case_epb_with_metadata());
-    step("EPB without metadata: no option list",     case_epb_without_metadata());
+    step("EPB without metadata: the UWBS comment only",case_epb_without_metadata());
     step("comment sentinels: n/a for power and drift",
 					     case_comment_sentinels());
     step("EPB timestamp: one 64-bit ns count, not two 32-bit halves",

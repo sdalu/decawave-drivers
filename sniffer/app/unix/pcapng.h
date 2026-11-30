@@ -12,6 +12,12 @@
 
 #include "capture.h"
 
+/** The second packet comment of every block starts with this prefix and
+ *  continues with the UWBS header of wire.h (the bytes wire_encode()
+ *  writes), as lowercase hex, two digits per byte, so a reader decodes
+ *  it with the layout wire.h gives. */
+#define PCAPNG_UWBS_PREFIX "uwbs:"
+
 /**
  * Open a pcapng capture file and write its Section Header Block and its
  * one Interface Description Block.
@@ -42,14 +48,15 @@ int pcapng_open(const char *path, uint32_t snaplen);
  * which is larger exactly when the frame was truncated on capture (see
  * @p CAPTURE_F_TRUNCATED in capture.h). When @p frame->flags carries
  * @p CAPTURE_F_METADATA, a one-line rendering of @p frame->meta is
- * attached as the block's packet comment (option code 1); a frame
- * without that flag gets no option list at all.
+ * attached as the block's first packet comment (option code 1). Every
+ * frame, with or without metadata, then carries a last packet comment
+ * (option code 1 again) holding the UWBS header, as @p PCAPNG_UWBS_PREFIX
+ * and hex.
  *
  * @p note, when it is neither NULL nor empty, is appended to that
  * comment after a bar. It is where a dissector's line goes: the radio
  * metadata comes first because it is always the same shape and always
- * true, and a dissector's reading of the bytes comes second. A frame
- * with neither metadata nor a note gets no option list at all.
+ * true, and a dissector's reading of the bytes comes second.
  *
  * When the output is stdout or a pipe, each block is flushed as it is
  * written, so a live reader sees the frame at once; a regular file is

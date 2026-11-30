@@ -119,12 +119,22 @@ carrier integrator, raw and converted), the first-path index and the
 two noise figures. This costs about a dozen register reads a frame, on
 by default; --no-metadata turns it off for a run that wants the highest
 frame rate instead. On the wire it is the header's optional 40 bytes
-after the first 32; in a pcapng file it is the packet's comment, which
-wireshark shows alongside the frame, for example:
+after the first 32; in a pcapng file it is the packet's first comment,
+which wireshark shows alongside the frame, for example:
 
 ```text
 rx_time=317732323353 signal=-79.399dBm firstpath=-84.551dBm drift_ppm=2.763 carrier_ppm=2.009 fp=47684 noise=40/934
 ```
+
+That line is for reading: it rounds the clock offsets to ppm and leaves
+out the carrier integrator, the capture sequence number, the flags and
+both loss counts. Every packet therefore carries a second comment, last,
+holding the whole `UWBS` header the ethernet output sends, so a saved
+file keeps everything the ethernet stream carries (a frame captured with
+`--no-metadata` has this comment only). It is the text `uwbs:` followed
+by the header bytes as lowercase hex, laid out as `wire.h` describes. To
+decode one, strip the prefix and convert back, for example
+`printf %s HEX | xxd -r -p` for the hex digits `HEX`.
 
 `drift_ppm` and `carrier_ppm` are both the transmitter's clock against
 this receiver's, positive when the transmitter runs fast; the raw

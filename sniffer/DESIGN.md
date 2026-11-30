@@ -331,8 +331,16 @@ pcapng, not classic pcap, because classic pcap has no per-packet option
 space, and the metadata above would have had nowhere to go. In pcapng
 it rides in each Enhanced Packet Block's `opt_comment` (option code 1),
 which wireshark shows as the packet's comment (`pcapng.c`'s
-`format_meta_comment()` is the one line it formats); a frame with no
-metadata carries no option list at all rather than an empty one.
+`format_meta_comment()` is the one line it formats).
+
+That line is rounded and partial, so every packet carries a second
+`opt_comment`, last: `uwbs:` and the UWBS header `wire_encode()` writes,
+as lowercase hex (`PCAPNG_UWBS_PREFIX` in `pcapng.h`). It is written for
+every frame, with metadata or without, because the header's own flag says
+which. A custom option would need a Private Enterprise Number and a tool
+that knows it, and tools drop what they do not know; every tool keeps a
+comment. And the header is one format decoded one way: the ethernet
+stream and a saved file share the layout of `wire.h` and one encoder.
 
 The link type this writer declares is 195
 (`LINKTYPE_IEEE802_15_4_WITH_FCS`), not 230 (the `_NOFCS` variant),

@@ -43,6 +43,7 @@
 
 #include "capture.h"
 #include "pcapng.h"
+#include "wire.h"
 
 /* One open file at a time, exactly as eth.c keeps its socket in a
  * static struct: nothing here is reentrant, and nothing in this
@@ -311,6 +312,33 @@ format_meta_comment(char *buf, size_t bufsz, const struct capture_meta *meta)
  * widest fp/noise pair), with room to spare. */
 #define PCAPNG_COMMENT_MAX 224
 
+/* The UWBS header as the second comment: PCAPNG_UWBS_PREFIX, then the
+ * bytes wire_encode() produced as lowercase hex. Sized from
+ * WIRE_MAX_SIZE, the most wire_encode() writes. */
+#define PCAPNG_UWBS_MAX \
+    (sizeof(PCAPNG_UWBS_PREFIX) - 1u + 2u * (size_t)WIRE_MAX_SIZE)
+
+/* Fill @p out with the second comment for @p frame. Returns its length,
+ * or 0 when wire_encode() wrote nothing. */
+static size_t
+format_uwbs_comment(char *out, size_t outsz, const struct capture_frame *frame)
+{
+    static const char digits[] = "0123456789abcdef";
+    uint8_t hdr[WIRE_MAX_SIZE];
+    size_t  n, i, pos = sizeof(PCAPNG_UWBS_PREFIX) - 1u;
+
+    n = wire_encode(hdr, sizeof(hdr), frame);
+    if (n == 0 || n > sizeof(hdr) || pos + 2u * n > outsz)
+	return 0;
+
+    memcpy(out, PCAPNG_UWBS_PREFIX, pos);
+    for (i = 0; i < n; i++) {
+	out[pos++] = digits[hdr[i] >> 4];
+	out[pos++] = digits[hdr[i] & 0xfu];
+    }
+    return pos;
+}
+
 static int
 write_epb(const struct capture_frame *frame, const char *note)
 {
@@ -318,6 +346,8 @@ write_epb(const struct capture_frame *frame, const char *note)
     uint32_t captured_len, original_len, total;
     size_t   padded_data;
     char     comment[PCAPNG_COMMENT_MAX];
+    char     uwbs[PCAPNG_UWBS_MAX];
+    size_t   uwbs_len;
     size_t   comment_len = 0;
     int      have_comment;
     int      rc;
@@ -334,7 +364,7 @@ write_epb(const struct capture_frame *frame, const char *note)
      * always true, while the dissector part is whatever a plugin made of
      * the bytes, so putting the dependable half first keeps a comment
      * readable even when the other half is missing or wrong. Either half
-     * on its own is a comment; neither means no option list at all. */
+     * on its own is a comment; neither means no readable comment, only the UWBS one. */
     comment[0]   = '\0';
     have_comment = 0;
 
@@ -357,9 +387,16 @@ write_epb(const struct capture_frame *frame, const char *note)
 	have_comment = 1;
     }
 
-    total = 32u + (uint32_t)padded_data;
+    /* Written for every frame, metadata or not: the header's own flag
+     * says whether the metadata block follows. */
+    uwbs_len = format_uwbs_comment(uwbs, sizeof(uwbs), frame);
+    if (uwbs_len == 0)
+	return -EIO;
+
+    total = 32u + (uint32_t)padded_data
+	    + (uint32_t)(4u + round4(uwbs_len)) + 4u;
     if (have_comment)
-	total += (uint32_t)(4u + round4(comment_len)) + 4u;
+	total += (uint32_t)(4u + round4(comment_len));
 
     rc = wr_u32(PCAPNG_BLOCKTYPE_EPB);
     if (rc < 0)
@@ -394,10 +431,13 @@ write_epb(const struct capture_frame *frame, const char *note)
 	rc = wr_option(PCAPNG_OPT_COMMENT, comment, comment_len);
 	if (rc < 0)
 	    return rc;
-	rc = wr_endofopt();
-	if (rc < 0)
-	    return rc;
     }
+    rc = wr_option(PCAPNG_OPT_COMMENT, uwbs, uwbs_len);
+    if (rc < 0)
+	return rc;
+    rc = wr_endofopt();
+    if (rc < 0)
+	return rc;
 
     return wr_u32(total);
 }
