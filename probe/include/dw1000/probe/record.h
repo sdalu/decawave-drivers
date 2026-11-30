@@ -41,8 +41,16 @@
  *
  * The initiator is the only end that emits a record: it is the one
  * holding both ends' numbers, because the responder's arrived in REPORT,
- * so these name the step at which the initiator's attempt stopped. Each
- * names the frame that did not happen, in the order the frames go.
+ * so these name the first link that failed in the chain POLL, RESPONSE,
+ * FINAL, REPORT, the instants, the arithmetic; OK means none did. A
+ * `no-` value says a frame or an instant did not leave or arrive, a
+ * `bad-` one that everything arrived and the arithmetic failed. The enum
+ * is in that order, which is the order of precedence: the first that
+ * applies is the status.
+ *
+ * A status never says which values a record carries: the `-` marks do.
+ * The one exception is OK, which implies every distance the exchange
+ * yields is printed: `ss_mm` single-sided, all three double-sided.
  *
  * The reference instrument emits nothing at all for an attempt that did
  * not resolve. This one emits a line regardless, because the count of
@@ -56,8 +64,7 @@
  * a POLL it heard has a line, one it did not has none.
  */
 typedef enum {
-    DW1000_PROBE_STATUS_OK = 0,        /**< every frame, distances computed       */
-    DW1000_PROBE_STATUS_NO_POLL,       /**< the POLL could not be sent: no
+    DW1000_PROBE_STATUS_NO_POLL = 0,   /**< the POLL could not be sent: no
                                      transmit completion, t_sp absent      */
     DW1000_PROBE_STATUS_NO_RESPONSE,   /**< POLL sent, no RESPONSE by deadline    */
     DW1000_PROBE_STATUS_NO_FINAL,      /**< RESPONSE received, FINAL could not be
@@ -65,14 +72,19 @@ typedef enum {
     DW1000_PROBE_STATUS_NO_REPORT,     /**< FINAL sent (or, single-sided,
                                      RESPONSE received), no REPORT: no
                                      distance, every estimate needing t_sr */
-    DW1000_PROBE_STATUS_BAD_DISTANCE,  /**< six instants, intervals sum to
-                                     zero or too long for the Neirynck
-                                     products                              */
     DW1000_PROBE_STATUS_NO_T_RF,       /**< double-sided, the REPORT carried no
-                                     t_rf (the responder ran single-sided,
-                                     or its FINAL was not timestamped); the
-                                     single-sided estimate is still computed
-                                     and present                           */
+                                     t_rf: the responder ran single-sided
+                                     facing a double-sided initiator. Set
+                                     whatever ss is: ss is judged on its
+                                     own, printed if it was computed       */
+    DW1000_PROBE_STATUS_BAD_DISTANCE,  /**< every instant the exchange needs
+                                     is there, and at least one distance it
+                                     yields is not: past int32_t, or (sym
+                                     and asym) four intervals summing to
+                                     zero or a Neirynck product past
+                                     int64_t                               */
+    DW1000_PROBE_STATUS_OK,            /**< none of the above: every distance
+                                     the exchange yields is present        */
     DW1000_PROBE_STATUS__COUNT
 } dw1000_probe_status_t;
 
@@ -125,10 +137,12 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  *  - it never travelled. The responder's readings and instants ride in
  *    REPORT, so an attempt that ended earlier has the initiator's and
  *    not the responder's;
- *  - it could not be computed: both distances, when the four intervals
- *    sum to zero, or when two of them are too long for their Neirynck
- *    product to fit int64_t (DW1000_PROBE_STATUS_BAD_DISTANCE); and any
- *    one distance whose tenths of a millimetre do not fit int32_t;
+ *  - it could not be computed: both double-sided distances, when the
+ *    four intervals sum to zero, or when two of them are too long for
+ *    their Neirynck product to fit int64_t; and any one distance whose
+ *    tenths of a millimetre do not fit int32_t. With every instant
+ *    there, each of these makes the record
+ *    DW1000_PROBE_STATUS_BAD_DISTANCE;
  *  - there was no estimate: dw1000_rx_get_power_estimate() yields
  *    -INFINITY when the preamble accumulation count came out 0: a frame
  *    shorter than the SFD adjustment, or a failed read of RX_FINFO. The
@@ -386,14 +400,33 @@ struct dw1000_probe_record {
  *         t_sr, t_rr) was missing. A four-interval sum of zero is NOT
  *         that case, nor is a pair of intervals whose Neirynck product
  *         (round1*round2 or reply1*reply2) passes half of INT64_MAX,
- *         which a peer's REPORT can carry: either costs `sym` and `asym` alone (their bits stay
- *         clear and the record
- *         is DW1000_PROBE_STATUS_BAD_DISTANCE), while the single-sided
+ *         which a peer's REPORT can carry: either costs `sym` and
+ *         `asym` alone (their bits stay clear), while the single-sided
  *         estimate still stands, so the answer is still true. Nor is a
  *         distance past int32_t, the single-sided one included: its
- *         bit stays clear and the answer is true.
+ *         bit stays clear and the answer is true. Any of these, with
+ *         every instant there, makes the record
+ *         DW1000_PROBE_STATUS_BAD_DISTANCE
+ *         (dw1000_probe_report_status()).
  */
 bool dw1000_probe_distances(struct dw1000_probe_record *record);
+
+/**
+ * @brief The status of an exchange whose REPORT arrived: the last links
+ *        of the chain, in their order of precedence.
+ *
+ * DW1000_PROBE_STATUS_NO_T_RF for a double-sided record without t_rf,
+ * whatever ss is; else DW1000_PROBE_STATUS_BAD_DISTANCE when a distance
+ * the exchange yields is absent (single-sided: ss; double-sided: ss,
+ * sym and asym); else DW1000_PROBE_STATUS_OK. Pure: the exchange calls
+ * it, and the rule is proved here, with no radio.
+ *
+ * @param record its `exchange` and `present` are read, once
+ *               dw1000_probe_distances() has returned true for it, so
+ *               every instant but t_rf is there
+ */
+dw1000_probe_status_t
+dw1000_probe_report_status(const struct dw1000_probe_record *record);
 
 /**
  * @brief The reference instrument's power packing, for one value.
@@ -481,7 +514,7 @@ typedef enum {
 
 /** @brief What the responder sent of an exchange. */
 typedef enum {
-    DW1000_PROBE_TWRR_SENT_NONE = 0,   /**< nothing left: `-`                 */
+    DW1000_PROBE_TWRR_SENT_NONE = 0,   /**< nothing left: `none`              */
     DW1000_PROBE_TWRR_SENT_RESPONSE,   /**< the RESPONSE alone: `r`           */
     DW1000_PROBE_TWRR_SENT_REPORT,     /**< the RESPONSE and the REPORT: `rt` */
     DW1000_PROBE_TWRR_SENT__COUNT
@@ -491,7 +524,7 @@ typedef enum {
  *         gives "invalid". */
 const char *dw1000_probe_twrr_heard_name(dw1000_probe_twrr_heard_t heard);
 
-/** @brief `-`, `r` or `rt`, as printed in `sent=`. Never NULL; out of
+/** @brief `none`, `r` or `rt`, as printed in `sent=`. Never NULL; out of
  *         range gives "invalid". */
 const char *dw1000_probe_twrr_sent_name(dw1000_probe_twrr_sent_t sent);
 
@@ -567,24 +600,25 @@ size_t dw1000_probe_twrr_format(char *buf, size_t len,
  * from one process.
  *
  * Printed keys, fixed because a parser reads them: `role=` `tx_power_db=`
- * `tx_power_req_db=` `driver=` `completed=` `of=`, then the reception
- * account below. Both ends emit one. From the initiator, `of=` is the
- * counted attempts and `completed=` those that resolved; from the
- * responder, `of=` is the POLLs it answered (warm-up included) and
- * `completed=` the REPORTs that left. The first, fourth and fifth-through-sixth match the
- * reference; everything after them is an addition, appended rather than
+ * `tx_power_req_db=` `driver=` `ok=` `of=`, then the reception account
+ * below. Both ends emit one. From the initiator, `of=` is the counted
+ * attempts and `ok=` those of them whose record has status `ok`; from
+ * the responder, which records no status, `of=` is the POLLs it
+ * answered (warm-up included) and `ok=` the REPORTs that left. The
+ * first, fourth and fifth-through-sixth are where the reference has
+ * them; everything after them is an addition, appended rather than
  * interleaved for the reason the record line gives.
  *
- * THE RECEPTION ACCOUNT answers a question `completed=0 of=40` cannot:
+ * THE RECEPTION ACCOUNT answers a question `ok=0 of=40` cannot:
  * whether the receiver heard nothing at all, or heard frames and threw
  * every one of them away. Those are different defects with different
  * fixes, and telling them apart used to need a second run with a second
  * instrument.
  *
- * `heard=` is every frame the chip delivered to the probe's rx_ok
+ * `rx_frames=` is every frame the chip delivered to the probe's rx_ok
  * callback during the run. The eight `drop_` counts and the frames that
- * matched partition it exactly, so `heard` minus their sum is the number
- * of frames that were the one being waited for. Two of the eight are
+ * matched partition it exactly, so `rx_frames` minus their sum is the
+ * number of frames that were the one being waited for. Two of the eight are
  * about this instrument rather than the link, and are the more
  * interesting for that:
  *
@@ -625,13 +659,13 @@ struct dw1000_probe_stats {
                                           driver must be one commit         */
     uint32_t    attempted;           /**< printed `of=`; per role, see
                                           above                             */
-    uint32_t    resolved;            /**< of those, how many went through;
-                                          printed `completed=`              */
+    uint32_t    ok;                  /**< printed `ok=`; per role, see
+                                          above                             */
 
     /* The reception account. See the note above for what partitions
        what; all nine saturate at UINT32_MAX rather than wrap, because a
        count that has gone round is worse than useless. */
-    uint32_t    heard;               /**< frames delivered during the run   */
+    uint32_t    rx_frames;           /**< frames delivered during the run   */
     uint32_t    drop_unwatched;      /**< examined by no wait              */
     uint32_t    drop_overrun;        /**< overwritten before it was read    */
     uint32_t    drop_foreign;        /**< no `dwp` mark                     */

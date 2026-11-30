@@ -453,20 +453,30 @@ case_null_and_empty_origin(void)
 /* 5. Every status and role name, including out of range                */
 /*----------------------------------------------------------------------*/
 
+/* The enum in the order of precedence, first match wins: the first link
+ * of the chain that failed, then the arithmetic, then ok. Every name is
+ * ok, a no- (a frame or an instant did not leave or arrive) or a bad-
+ * (everything arrived, the arithmetic failed). */
 static const char *
 case_status_names(void)
 {
     static const char *want[] = {
-	"ok", "no-poll", "no-response", "no-final", "no-report", "bad-distance",
-	"no-t-rf",
+	"no-poll", "no-response", "no-final", "no-report", "no-t-rf",
+	"bad-distance", "ok",
     };
     size_t i;
     const char *got;
 
+    if (sizeof(want) / sizeof(want[0]) != DW1000_PROBE_STATUS__COUNT)
+	return REASON("%d statuses, want %zu", DW1000_PROBE_STATUS__COUNT,
+		      sizeof(want) / sizeof(want[0]));
     for (i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
 	got = dw1000_probe_status_name((dw1000_probe_status_t)i);
 	if (strcmp(got, want[i]) != 0)
 	    return REASON("status %zu: got '%s', want '%s'", i, got, want[i]);
+	if (strcmp(got, "ok") != 0 && strncmp(got, "no-", 3) != 0 &&
+	    strncmp(got, "bad-", 4) != 0)
+	    return REASON("status %zu: '%s' is not ok, no- or bad-", i, got);
     }
     if (strcmp(dw1000_probe_status_name(DW1000_PROBE_STATUS__COUNT), "invalid") != 0)
 	return "status __COUNT should be 'invalid'";
@@ -621,8 +631,8 @@ case_stats_ready_temp(void)
 	.tx_power_req_db_x10 = -1,
 	.driver_version      = "1.1.0",
 	.attempted           = 40,
-	.resolved            = 38,
-	.heard               = 97,
+	.ok                  = 38,
+	.rx_frames           = 97,
 	.drop_unwatched      = 2,
 	.drop_overrun        = 1,
 	.drop_foreign        = 11,
@@ -640,8 +650,8 @@ case_stats_ready_temp(void)
     dw1000_probe_stats_format(buf, sizeof(buf), &st, &o);
     if (strcmp(buf,
 	    "STATS role=twr_resp tx_power_db=7.5 tx_power_req_db=auto"
-	    " driver=1.1.0 completed=38 of=40"
-	    " heard=97 drop_unwatched=2 drop_overrun=1 drop_foreign=11"
+	    " driver=1.1.0 ok=38 of=40"
+	    " rx_frames=97 drop_unwatched=2 drop_overrun=1 drop_foreign=11"
 	    " drop_short=0 drop_type=3 drop_dst=4 drop_src=6 drop_seq=5"
 	    " node=D4 run=r1") != 0)
 	return REASON("STATS: got '%s'", buf);
@@ -665,9 +675,9 @@ case_stats_ready_temp(void)
 	unsigned dropped = (unsigned)st.drop_unwatched + st.drop_overrun +
 			   st.drop_foreign + st.drop_short + st.drop_type +
 			   st.drop_dst + st.drop_src + st.drop_seq;
-	if (dropped != 32 || st.heard - dropped != 65)
-	    return REASON("STATS account: %u dropped of %u heard",
-			  dropped, (unsigned)st.heard);
+	if (dropped != 32 || st.rx_frames - dropped != 65)
+	    return REASON("STATS account: %u dropped of %u received",
+			  dropped, (unsigned)st.rx_frames);
     }
 
     dw1000_probe_ready_format(buf, sizeof(buf), &o);
@@ -691,8 +701,8 @@ case_stats_ready_temp(void)
 	    .tx_power_req_db_x10 = 9999,
 	    .driver_version      = "1.99.99+65535.gdeadbeefdeadbeef.dirty",
 	    .attempted           = UINT32_MAX,
-	    .resolved            = UINT32_MAX,
-	    .heard               = UINT32_MAX,
+	    .ok                  = UINT32_MAX,
+	    .rx_frames           = UINT32_MAX,
 	    .drop_unwatched      = UINT32_MAX,
 	    .drop_overrun        = UINT32_MAX,
 	    .drop_foreign        = UINT32_MAX,
@@ -934,6 +944,110 @@ case_distances_too_far(void)
     return NULL;
 }
 
+/* The status of an exchange whose REPORT arrived, from its four intervals
+ * (ticks; single-sided, the first two), through dw1000_probe_distances()
+ * and the line: no-t-rf for a double-sided REPORT without t_rf, whatever
+ * ss is; else bad-distance when a distance the exchange yields is absent;
+ * else ok, every one of them printed. Each estimate is judged on its own,
+ * so one past int32_t costs that one alone and the line says so. */
+static const char *
+case_report_status(void)
+{
+    static const struct {
+	const char *label;
+	bool        ds;
+	bool        no_t_rf;
+	int64_t     round1, reply1, round2, reply2;
+	const char *want;
+	uint64_t    printed;
+    } t[] = {
+	{ "ds clean", true, false,
+	  25000440, 25000000, 25000440, 25000000,
+	  "ok", DW1000_PROBE_F_DISTANCES },
+	{ "ds, ss past int32_t", true, false,
+	  300000000, 100000000, 100000000, 299999560,
+	  "bad-distance", DW1000_PROBE_F_SYM | DW1000_PROBE_F_ASYM },
+	{ "ds, sym past int32_t", true, false,
+	  1440, 1000, 500000000, 100000000,
+	  "bad-distance", DW1000_PROBE_F_SS | DW1000_PROBE_F_ASYM },
+	{ "ds, asym past int32_t", true, false,
+	  -99999779, -100000219, 100000000, 100000000,
+	  "bad-distance", DW1000_PROBE_F_SS | DW1000_PROBE_F_SYM },
+	{ "ds, zero-sum intervals", true, false,
+	  1000, 1000, 1000, -3000,
+	  "bad-distance", DW1000_PROBE_F_SS },
+	{ "ds, Neirynck product past int64_t", true, false,
+	  128000200, 128000000, INT64_C(1) << 38, 128000000,
+	  "bad-distance", DW1000_PROBE_F_SS },
+	{ "ss clean", false, false,
+	  25000440, 25000000, 0, 0,
+	  "ok", DW1000_PROBE_F_SS },
+	{ "ss, ss past int32_t", false, false,
+	  300000000, 100000000, 0, 0,
+	  "bad-distance", 0 },
+	{ "ds, no t_rf, ss fitting", true, true,
+	  25000440, 25000000, 25000440, 25000000,
+	  "no-t-rf", DW1000_PROBE_F_SS },
+	{ "ds, no t_rf, ss past int32_t", true, true,
+	  300000000, 100000000, 100000000, 299999560,
+	  "no-t-rf", 0 },
+    };
+    static const struct {
+	uint64_t    bit;
+	const char *absent;
+    } distance[] = {
+	{ DW1000_PROBE_F_SS,   " ss_mm=- "   },
+	{ DW1000_PROBE_F_SYM,  " sym_mm=- "  },
+	{ DW1000_PROBE_F_ASYM, " asym_mm=- " },
+    };
+    const uint64_t mask = (UINT64_C(1) << 40) - 1;
+    struct dw1000_probe_origin o = {
+	.node = "N", .role = DW1000_PROBE_ROLE_TWR_INIT, .run = "r",
+    };
+    char buf[DW1000_PROBE_RECORD_MAX];
+    char want[48];
+    size_t i, k;
+
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	struct dw1000_probe_record r;
+
+	memset(&r, 0, sizeof(r));
+	r.exchange = t[i].ds ? DW1000_PROBE_EXCHANGE_DS
+			     : DW1000_PROBE_EXCHANGE_SS;
+	r.present  = t[i].ds ? DW1000_PROBE_F_INSTANTS
+			     : DW1000_PROBE_F_INSTANTS_SS;
+	if (t[i].no_t_rf)
+	    r.present &= ~DW1000_PROBE_F_T_RF;
+	r.t_sp = 1000000;
+	r.t_rr = (r.t_sp + (uint64_t)t[i].round1) & mask;
+	r.t_rp = 5000000000ull;
+	r.t_sr = (r.t_rp + (uint64_t)t[i].reply1) & mask;
+	if (t[i].ds) {
+	    r.t_rf = (r.t_sr + (uint64_t)t[i].round2) & mask;
+	    r.t_sf = (r.t_rr + (uint64_t)t[i].reply2) & mask;
+	}
+
+	if (!dw1000_probe_distances(&r))
+	    return REASON("%s: dw1000_probe_distances() returned false",
+			  t[i].label);
+	r.status = dw1000_probe_report_status(&r);
+	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+
+	snprintf(want, sizeof(want), " status=%s ", t[i].want);
+	if (strstr(buf, want) == NULL)
+	    return REASON("%s: want%s, got '%s'", t[i].label, want,
+			  dw1000_probe_status_name(r.status));
+	for (k = 0; k < sizeof(distance) / sizeof(distance[0]); k++) {
+	    const bool absent = strstr(buf, distance[k].absent) != NULL;
+
+	    if (absent == ((t[i].printed & distance[k].bit) != 0))
+		return REASON("%s:%s %s", t[i].label, distance[k].absent,
+			      absent ? "absent" : "printed");
+	}
+    }
+    return NULL;
+}
+
 /* The widest TWR line: every field present and at its widest, the
  * longest role and status names, and both origin strings at the 64
  * bytes DW1000_PROBE_RECORD_MAX states. */
@@ -1013,7 +1127,7 @@ case_twrr_complete(void)
 	" final_std_noise=61 final_cir_pwr=23001"
 	" node=D4 role=twr_resp run=r1";
     static const char poll_only[] =
-	"TWRR xseq=4100 heard=p sent=-"
+	"TWRR xseq=4100 heard=p sent=none"
 	" final_rxpacc=- final_rxpacc_nosat=- final_fp_index=-"
 	" final_fp_ampl1=- final_fp_ampl2=- final_fp_ampl3=-"
 	" final_std_noise=- final_cir_pwr=-"
@@ -1489,6 +1603,7 @@ main(void)
 	 case_distances_wide_interval());
     step("distances: past int32_t, absent",
 	 case_distances_too_far());
+    step("status after a REPORT",      case_report_status());
     step("the widest TWR line fits",   case_record_widest());
     step("TWRR line, complete",        case_twrr_complete());
     step("TWRR line, cleared bit",     case_twrr_cleared_bits());

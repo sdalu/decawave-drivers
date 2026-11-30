@@ -53,8 +53,9 @@
  */
 struct dw1000_probe_twr_init_result {
     uint32_t attempted;     /**< counted exchanges only; warm-up excluded */
-    uint32_t resolved;      /**< of @p attempted, how many reached
-                                 DW1000_PROBE_STATUS_OK               */
+    uint32_t ok;            /**< of @p attempted, how many records
+                                 have DW1000_PROBE_STATUS_OK: the
+                                 STATS line's `ok=`                   */
     bool     failed;        /**< the parameters were refused (invalid):
                                  nothing was sent or emitted          */
 };
@@ -214,8 +215,9 @@ bool dw1000_probe_twr_params_valid(
  * RESPONSE and, once FINAL is in (or at once, single-sided), a REPORT
  * after a fixed pause; and hands @p emit_line one `TWRR` line per POLL
  * it heard, once that exchange is over, then its closing `STATS` line,
- * `of=` being the POLLs it answered and `completed=` the REPORTs that
- * left.
+ * `of=` being the POLLs it answered and `ok=` the REPORTs that left:
+ * the responder records no status, so its `ok=` is not a count of
+ * `status=ok` records.
  *
  * IT DOES RETURN. The wait for a POLL is bounded, long until the first
  * POLL arrives (tens of seconds, a harness's head start) and short after
@@ -250,8 +252,8 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
  *
  * Emits `SETUP` directly, then hands @p emit_line one `TWR` line per
  * counted attempt and the closing `STATS` line, `of=` being the counted
- * attempts and `completed=` those that resolved. Warm-up attempts are
- * run and not recorded.
+ * attempts and `ok=` those whose record has status `ok`. Warm-up
+ * attempts are run and not recorded.
  *
  * @param dw         the driver instance
  * @param params     valid (dw1000_probe_twr_params_valid()); @p warmup

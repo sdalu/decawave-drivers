@@ -47,13 +47,13 @@ const char *
 dw1000_probe_status_name(dw1000_probe_status_t status)
 {
     switch (status) {
-    case DW1000_PROBE_STATUS_OK:           return "ok";
     case DW1000_PROBE_STATUS_NO_POLL:      return "no-poll";
     case DW1000_PROBE_STATUS_NO_RESPONSE:  return "no-response";
     case DW1000_PROBE_STATUS_NO_FINAL:     return "no-final";
     case DW1000_PROBE_STATUS_NO_REPORT:    return "no-report";
-    case DW1000_PROBE_STATUS_BAD_DISTANCE: return "bad-distance";
     case DW1000_PROBE_STATUS_NO_T_RF:      return "no-t-rf";
+    case DW1000_PROBE_STATUS_BAD_DISTANCE: return "bad-distance";
+    case DW1000_PROBE_STATUS_OK:           return "ok";
     case DW1000_PROBE_STATUS__COUNT:       break;
     }
     return "invalid";
@@ -181,8 +181,25 @@ dw1000_probe_distances(struct dw1000_probe_record *record)
     return true;
 }
 
+dw1000_probe_status_t
+dw1000_probe_report_status(const struct dw1000_probe_record *record)
+{
+    const bool     ss     = record->exchange == DW1000_PROBE_EXCHANGE_SS;
+    const uint64_t yields = ss ? DW1000_PROBE_F_SS : DW1000_PROBE_F_DISTANCES;
+    const bool every_distance = (record->present & yields) == yields;
+
+    /* In the order of precedence: the missing instant before the
+     * arithmetic, so a double-sided REPORT without t_rf is no-t-rf
+     * whether or not ss could be computed. */
+    if (!ss && !(record->present & DW1000_PROBE_F_T_RF))
+	return DW1000_PROBE_STATUS_NO_T_RF;
+    if (!every_distance)
+	return DW1000_PROBE_STATUS_BAD_DISTANCE;
+    return DW1000_PROBE_STATUS_OK;
+}
+
 /*===========================================================================*/
-/* Power packing                                                            */
+/* Power packing                                                          */
 /*===========================================================================*/
 
 bool
@@ -512,7 +529,7 @@ const char *
 dw1000_probe_twrr_sent_name(dw1000_probe_twrr_sent_t sent)
 {
     switch (sent) {
-    case DW1000_PROBE_TWRR_SENT_NONE:     return "-";
+    case DW1000_PROBE_TWRR_SENT_NONE:     return "none";
     case DW1000_PROBE_TWRR_SENT_RESPONSE: return "r";
     case DW1000_PROBE_TWRR_SENT_REPORT:   return "rt";
     case DW1000_PROBE_TWRR_SENT__COUNT:   break;
@@ -570,17 +587,17 @@ dw1000_probe_stats_format(char *buf, size_t len,
        set as the contract. */
     return (size_t)snprintf(buf, len,
 	"STATS role=%s tx_power_db=%s tx_power_req_db=%s driver=%s"
-	" completed=%lu of=%lu"
-	" heard=%lu drop_unwatched=%lu drop_overrun=%lu drop_foreign=%lu"
+	" ok=%lu of=%lu"
+	" rx_frames=%lu drop_unwatched=%lu drop_overrun=%lu drop_foreign=%lu"
 	" drop_short=%lu drop_type=%lu drop_dst=%lu drop_src=%lu drop_seq=%lu"
 	" node=%s run=%s",
 	dw1000_probe_role_name(origin->role),
 	fmt_tx_power_applied(b_applied, sizeof(b_applied), stats->tx_power_db_x10),
 	fmt_tx_power_req(b_req, sizeof(b_req), stats->tx_power_req_db_x10),
 	fmt_str(stats->driver_version),
-	(unsigned long)stats->resolved,
+	(unsigned long)stats->ok,
 	(unsigned long)stats->attempted,
-	(unsigned long)stats->heard,
+	(unsigned long)stats->rx_frames,
 	(unsigned long)stats->drop_unwatched,
 	(unsigned long)stats->drop_overrun,
 	(unsigned long)stats->drop_foreign,

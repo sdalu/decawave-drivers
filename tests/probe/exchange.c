@@ -18,7 +18,7 @@
  *  - IT SAYS WHAT IT HEARD. "The receiver heard nothing" and "the
  *    receiver heard frames and rejected every one of them" are different
  *    defects with different fixes, and the STATS line separates them:
- *    `heard=` against the eight `drop_` counts.
+ *    `rx_frames=` against the eight `drop_` counts.
  *
  * And the initiator, the end that records, against a stub that answers as
  * a responder would: a four-frame exchange resolves and its record
@@ -183,6 +183,8 @@ struct stub {
     bool          report_no_die; /* REPORT: the die read was refused    */
     bool          report_no_rf;  /* REPORT: no t_rf, as a single-sided
                                   * responder's has                     */
+    bool          report_far_sr; /* one-shot: the next REPORT's t_sr is
+                                  * PEER_FAR_SR early                   */
     bool          report_pending;/* single-sided: on the next RX_CONFIG  */
     uint32_t      pending_seq;
 
@@ -248,6 +250,11 @@ struct stub {
 #define PEER_T_RP   0x0102030405ull
 #define PEER_T_SR   0x0105D31415ull
 #define PEER_T_RF   0x0109A32425ull
+/* How much earlier than PEER_T_SR a far REPORT puts t_sr: reply1 then
+ * comes out some 2e8 ticks below zero, so that ss, (round1 - reply1) / 2,
+ * is past int32_t tenths of a millimetre whatever round1 the stub's clock
+ * gives, while every instant is still there. */
+#define PEER_FAR_SR (1ull << 28)
 #define PEER_TEMP   (-150)          /* -1.50 degrees: sign extension */
 #define PEER_VBAT   3296
 #define PEER_RX     8125            /* -81.25 dBm                    */
@@ -370,10 +377,17 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
 {
     uint8_t f[12 + 41];
     size_t  n = peer_header(f, 'T', seq);
+    uint64_t t_sr = PEER_T_SR;
     unsigned i;
 
+    pthread_mutex_lock(&s->lock);
+    if (s->report_far_sr)
+	t_sr -= PEER_FAR_SR;
+    s->report_far_sr = false;
+    pthread_mutex_unlock(&s->lock);
+
     put_u40le(&f[n + 0], PEER_T_RP);
-    put_u40le(&f[n + 5], PEER_T_SR);
+    put_u40le(&f[n + 5], t_sr);
     put_u40le(&f[n + 10], with_rf ? PEER_T_RF : 0);
     put_u16le(&f[n + 15], with_die ? (uint16_t)(int16_t)PEER_TEMP : 0);
     put_u16le(&f[n + 17], with_die ? PEER_VBAT : 0);
@@ -867,10 +881,10 @@ step_silence(struct stub *s)
 	return REASON("%u lines, wanted a STATS line alone", nlines);
     if (strstr(lines[0], " role=twr_resp ") == NULL)
 	return REASON("not the responder's: %s", lines[0]);
-    if (field(lines[0], "heard") != 0)
-	return REASON("heard=%ld with nothing sent: %s",
-		      field(lines[0], "heard"), lines[0]);
-    if (field(lines[0], "of") != 0 || field(lines[0], "completed") != 0)
+    if (field(lines[0], "rx_frames") != 0)
+	return REASON("rx_frames=%ld with nothing sent: %s",
+		      field(lines[0], "rx_frames"), lines[0]);
+    if (field(lines[0], "of") != 0 || field(lines[0], "ok") != 0)
 	return REASON("STATS counts wrong: %s", lines[0]);
 
     return NULL;
@@ -885,7 +899,7 @@ step_account(struct stub *s)
 	const char *key;
 	long        want;
     } expect[] = {
-	{ "heard",          4 },
+	{ "rx_frames",      4 },
 	{ "drop_foreign",   1 },
 	{ "drop_short",     1 },
 	{ "drop_type",      1 },
@@ -989,9 +1003,9 @@ step_resp_after_foreign(struct stub *s)
     if (r.polled != 1 || r.answered != 1)
 	return REASON("polled=%u answered=%u, wanted 1 and 1: %s",
 		      (unsigned)r.polled, (unsigned)r.answered, lines[1]);
-    if (field(lines[1], "heard") != 2 ||
+    if (field(lines[1], "rx_frames") != 2 ||
 	field(lines[1], "drop_foreign") != 1)
-	return REASON("wanted heard=2 drop_foreign=1: %s", lines[1]);
+	return REASON("wanted rx_frames=2 drop_foreign=1: %s", lines[1]);
 
     return NULL;
 }
@@ -1118,6 +1132,7 @@ peer_set(struct stub *s, int peer, bool ss)
     s->peer_ss        = ss;
     s->report_no_die  = false;
     s->report_no_rf   = false;
+    s->report_far_sr  = false;
     s->report_pending = false;
     s->gap_foreign    = false;
     pthread_mutex_unlock(&s->lock);
@@ -1304,9 +1319,9 @@ step_init_resolves(struct stub *s)
     dw1000_emulation_carrier_integrator(g_emulation, 0);
     dw1000_emulation_rx_diagnostics(g_emulation, NULL);
 
-    if (r.attempted != 3 || r.resolved != 3)
-	return REASON("attempted=%u resolved=%u, wanted 3 and 3",
-		      r.attempted, r.resolved);
+    if (r.attempted != 3 || r.ok != 3)
+	return REASON("attempted=%u ok=%u, wanted 3 and 3",
+		      r.attempted, r.ok);
     if (nlines != 4 || strncmp(lines[3], "STATS ", 6) != 0)
 	return REASON("%u lines, wanted 3 records and a STATS", nlines);
 
@@ -1377,7 +1392,7 @@ step_init_resolves(struct stub *s)
 	    }
 	}
     }
-    if (field(lines[3], "of") != 3 || field(lines[3], "completed") != 3 ||
+    if (field(lines[3], "of") != 3 || field(lines[3], "ok") != 3 ||
 	!has(lines[3], "role=twr_init"))
 	return REASON("STATS: %s", lines[3]);
     return NULL;
@@ -1406,10 +1421,10 @@ step_init_foreign_src(struct stub *s)
     s->resp_src = 0;
     pthread_mutex_unlock(&s->lock);
 
-    if (r.attempted != 1 || r.resolved != 1 || nlines != 2 ||
+    if (r.attempted != 1 || r.ok != 1 || nlines != 2 ||
 	strncmp(lines[1], "STATS ", 6) != 0)
-	return REASON("attempted=%u resolved=%u lines=%u",
-		      r.attempted, r.resolved, nlines);
+	return REASON("attempted=%u ok=%u lines=%u",
+		      r.attempted, r.ok, nlines);
     if (field(lines[1], "drop_src") != 1)
 	return REASON("wanted drop_src=1, the RESPONSE of another source"
 		      " dropped: %s", lines[1]);
@@ -1420,7 +1435,7 @@ step_init_foreign_src(struct stub *s)
 
 /* A foreign frame taken between two waits, in the POLL's own send, is
  * examined by the wait that follows and counted once, as the drop it
- * is: heard is the eight drops and the frames matched, two to an
+ * is: rx_frames is the eight drops and the frames matched, two to an
  * exchange that resolves (RESPONSE, REPORT). An account that also
  * called it unwatched would hear one frame more than it was sent. */
 static const char *
@@ -1443,10 +1458,10 @@ step_init_account(struct stub *s)
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
 
-    if (r.attempted != 1 || r.resolved != 1 || nlines != 2 ||
+    if (r.attempted != 1 || r.ok != 1 || nlines != 2 ||
 	strncmp(lines[1], "STATS ", 6) != 0)
-	return REASON("attempted=%u resolved=%u lines=%u",
-		      r.attempted, r.resolved, nlines);
+	return REASON("attempted=%u ok=%u lines=%u",
+		      r.attempted, r.ok, nlines);
     for (i = 0; i < sizeof(drops) / sizeof(drops[0]); i++) {
 	long got = field(lines[1], drops[i]);
 
@@ -1454,12 +1469,13 @@ step_init_account(struct stub *s)
 	    return REASON("no %s: %s", drops[i], lines[1]);
 	sum += got;
     }
-    if (field(lines[1], "heard") != 3 || field(lines[1], "drop_foreign") != 1)
-	return REASON("wanted heard=3 drop_foreign=1: %s", lines[1]);
-    if (field(lines[1], "heard") != sum + 2 * field(lines[1], "completed"))
-	return REASON("heard=%ld, the drops %ld and 2 x completed=%ld: %s",
-		      field(lines[1], "heard"), sum,
-		      field(lines[1], "completed"), lines[1]);
+    if (field(lines[1], "rx_frames") != 3 ||
+	field(lines[1], "drop_foreign") != 1)
+	return REASON("wanted rx_frames=3 drop_foreign=1: %s", lines[1]);
+    if (field(lines[1], "rx_frames") != sum + 2 * field(lines[1], "ok"))
+	return REASON("rx_frames=%ld, the drops %ld and 2 x ok=%ld: %s",
+		      field(lines[1], "rx_frames"), sum,
+		      field(lines[1], "ok"), lines[1]);
     return NULL;
 }
 
@@ -1541,9 +1557,9 @@ step_init_ss(struct stub *s)
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
 
-    if (r.attempted != 2 || r.resolved != 2)
-	return REASON("attempted=%u resolved=%u, wanted 2 and 2",
-		      r.attempted, r.resolved);
+    if (r.attempted != 2 || r.ok != 2)
+	return REASON("attempted=%u ok=%u, wanted 2 and 2",
+		      r.attempted, r.ok);
     if (nlines != 3)
 	return REASON("%u lines, wanted 2 records and a STATS", nlines);
     if (!has(lines[0], "status=ok") || !has(lines[0], "exchange=ss") ||
@@ -1566,9 +1582,9 @@ step_init_no_report(struct stub *s)
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
 
-    if (r.attempted != 1 || r.resolved != 0 || nlines != 2)
-	return REASON("attempted=%u resolved=%u lines=%u",
-		      r.attempted, r.resolved, nlines);
+    if (r.attempted != 1 || r.ok != 0 || nlines != 2)
+	return REASON("attempted=%u ok=%u lines=%u",
+		      r.attempted, r.ok, nlines);
     if (!has(lines[0], "status=no-report") || has(lines[0], "t_sp=-") ||
 	has(lines[0], "t_rr=-") || has(lines[0], "t_sf=-") ||
 	!has(lines[0], "t_sr=-") || !has(lines[0], "ss_mm=-"))
@@ -1619,6 +1635,60 @@ step_init_no_t_rf(struct stub *s)
     if (!has(lines[0], "status=no-t-rf") || !has(lines[0], "exchange=ds") ||
 	has(lines[0], "ss_mm=-") || !has(lines[0], "t_rf=-"))
 	return REASON("record: %s", lines[0]);
+
+    /* ... and no-t-rf still when ss is past int32_t as well: the missing
+     * t_rf comes first in the chain, ss being judged on its own. */
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&s->lock);
+    s->report_no_rf  = true;
+    s->report_far_sr = true;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
+				  "T1", collect);
+    peer_set(s, PEER_OFF, false);
+
+    if (r.attempted != 1 || nlines != 2)
+	return REASON("ss far: attempted=%u lines=%u", r.attempted, nlines);
+    if (!has(lines[0], "status=no-t-rf") || !has(lines[0], "ss_mm=-") ||
+	!has(lines[0], "t_rf=-"))
+	return REASON("ss far: record: %s", lines[0]);
+    return NULL;
+}
+
+/* One exchange of three whose REPORT puts ss past int32_t: every instant
+ * there and a distance absent, so bad-distance; and STATS ok= counts the
+ * records whose status is ok, which that one is not. */
+static const char *
+step_init_bad_distance(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+    long     nok = 0;
+    unsigned i;
+
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&s->lock);
+    s->report_far_sr = true;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, twr_params(3, false, 0),
+				  "T1", collect);
+    peer_set(s, PEER_OFF, false);
+
+    if (r.attempted != 3 || nlines != 4 ||
+	strncmp(lines[3], "STATS ", 6) != 0)
+	return REASON("attempted=%u lines=%u", r.attempted, nlines);
+    if (!has(lines[0], "status=bad-distance") || !has(lines[0], "ss_mm=-") ||
+	has(lines[0], "t_rf=-"))
+	return REASON("the far record: %s", lines[0]);
+    for (i = 0; i < 3; i++)
+	if (has(lines[i], "status=ok"))
+	    nok++;
+    if (nok != 2)
+	return REASON("%ld records ok, wanted 2: %s", nok, lines[1]);
+    if (field(lines[3], "ok") != nok)
+	return REASON("STATS ok=%ld, %ld records ok: %s",
+		      field(lines[3], "ok"), nok, lines[3]);
     return NULL;
 }
 
@@ -1633,9 +1703,9 @@ step_init_nobody(struct stub *s)
     r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
 
-    if (r.attempted != 1 || r.resolved != 0 || nlines != 2)
-	return REASON("attempted=%u resolved=%u lines=%u",
-		      r.attempted, r.resolved, nlines);
+    if (r.attempted != 1 || r.ok != 0 || nlines != 2)
+	return REASON("attempted=%u ok=%u lines=%u",
+		      r.attempted, r.ok, nlines);
     if (!has(lines[0], "status=no-response") || has(lines[0], "t_sp=-") ||
 	!has(lines[0], "t_rr=-"))
 	return REASON("record: %s", lines[0]);
@@ -1643,7 +1713,7 @@ step_init_nobody(struct stub *s)
 }
 
 /* A run past 65535 exchanges prints its true counts: the STATS line's
- * of=, completed= and heard= are 32-bit, so a count that has gone past
+ * of=, ok= and rx_frames= are 32-bit, so a count that has gone past
  * the old 16-bit bound is not clamped or wrapped on the way out. A run
  * that long takes over twenty minutes at the role's fixed 20 ms gap, so
  * the counts are handed to the formatter directly. */
@@ -1656,15 +1726,15 @@ step_init_count_wide(void)
     struct dw1000_probe_stats st = {
 	.driver_version = "x",
 	.attempted      = 70000u,
-	.resolved       = 69999u,
-	.heard          = 200000u,
+	.ok             = 69999u,
+	.rx_frames      = 200000u,
 	.drop_seq       = 100000u,
     };
     char out[DW1000_PROBE_RECORD_MAX];
 
     dw1000_probe_stats_format(out, sizeof(out), &st, &o);
-    if (field(out, "of") != 70000 || field(out, "completed") != 69999 ||
-	field(out, "heard") != 200000 || field(out, "drop_seq") != 100000)
+    if (field(out, "of") != 70000 || field(out, "ok") != 69999 ||
+	field(out, "rx_frames") != 200000 || field(out, "drop_seq") != 100000)
 	return REASON("counts past 65535 not printed as given: %s", out);
     return NULL;
 }
@@ -3071,7 +3141,7 @@ main(void)
     step("initiator: four frames",    step_init_resolves(&stub));
     step("initiator: a RESPONSE from another source",
 	 step_init_foreign_src(&stub));
-    step("the reception account partitions heard",
+    step("the reception account partitions rx_frames",
 	 step_init_account(&stub));
     step("initiator: negative warm-up", step_init_negative_warmup(&stub));
     step("twr parameters: each refusal", step_twr_params_valid(&stub));
@@ -3079,6 +3149,7 @@ main(void)
     step("initiator: REPORT lost",    step_init_no_report(&stub));
     step("initiator: no die in REPORT", step_init_no_die(&stub));
     step("initiator: no t_rf in REPORT", step_init_no_t_rf(&stub));
+    step("initiator: a distance past int32_t", step_init_bad_distance(&stub));
     step("initiator: nobody answers", step_init_nobody(&stub));
     step("initiator: a count past 65535", step_init_count_wide());
     step("tx sends and is told",      step_tx(&stub));

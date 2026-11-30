@@ -507,10 +507,10 @@ frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr
 /*======================================================================*/
 
 /* Stop listening, close the reception account, and hand the STATS line to
- * @p emit_line. What `completed=` and `of=` count is each role's own; see
+ * @p emit_line. What `ok=` and `of=` count is each role's own; see
  * <dw1000/probe/exchange.h>. */
 static void
-stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
+stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t ok,
            const struct dw1000_probe_origin *origin,
            void (*emit_line)(const char *line))
 {
@@ -544,9 +544,9 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
                               ? -1 : (int16_t)((requested & 0x7fu) * 5u);
     stats.driver_version      = DW1000_VERSION_FULL;
     stats.attempted           = attempted;
-    stats.resolved            = completed;
+    stats.ok                  = ok;
 
-    stats.heard          = captured;
+    stats.rx_frames      = captured;
     stats.drop_unwatched = heard.unwatched;
     stats.drop_overrun   = heard.overrun;
     stats.drop_foreign   = heard.drop[FRAME_DROP_FOREIGN];
@@ -605,10 +605,10 @@ report_encode(uint8_t *buf, uint32_t xseq, uint16_t dst, uint16_t src,
 }
 
 /* Read the payload of a REPORT capture into @p rec and set the
- * presence bits. Relies on frame_wait() having checked the frame holds
- * REPORT_LEN payload bytes. Returns the REPORT's own presence word, which the
- * caller needs to tell a missing t_rf from a bad distance. */
-static uint32_t
+ * presence bits, DW1000_PROBE_F_T_RF only when the REPORT carried t_rf.
+ * Relies on frame_wait() having checked the frame holds REPORT_LEN
+ * payload bytes. */
+static void
 report_decode(struct dw1000_probe_record *rec,
               const struct rx_capture *report)
 {
@@ -650,7 +650,6 @@ report_decode(struct dw1000_probe_record *rec,
         rec->resp_cir_pwr      = get_u16le(&d[7 * 2]);
         rec->present          |= DW1000_PROBE_F_RESP_DIAG;
     }
-    return present;
 }
 
 
@@ -904,9 +903,11 @@ record_from_response(struct dw1000_probe_record *rec,
 
 /* The exchange after a RESPONSE was heard: FINAL (four-frame), the wait
  * for REPORT, its decoding and the record's status. Relies on @p rec
- * holding the POLL's and the RESPONSE's fields (status NO_RESPONSE or
- * later); leaves the status at the last frame that got through, or at
- * OK, NO_T_RF or BAD_DISTANCE once a REPORT arrived. */
+ * holding the POLL's and the RESPONSE's fields (status NO_RESPONSE);
+ * leaves the status at the first link that failed, NO_FINAL or
+ * NO_REPORT, or, once a REPORT arrived, at what
+ * dw1000_probe_report_status() makes of it: NO_T_RF, BAD_DISTANCE or
+ * OK. */
 static void
 exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
                 uint32_t xseq, struct dw1000_probe_record *rec)
@@ -949,18 +950,10 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
         frame_wait(dw, FRAME_TYPE_REPORT, xseq, own_addr,
                    peer_addr, REPORT_LEN,
                    report_deadline, &report)) {
-        uint32_t present = report_decode(rec, &report);
+        report_decode(rec, &report);
 
-        if (dw1000_probe_distances(rec)) {
-            bool have_all = (rec->present & (ss ? DW1000_PROBE_F_SS
-                                                : DW1000_PROBE_F_SYM)) != 0;
-            if (have_all)
-                rec->status = DW1000_PROBE_STATUS_OK;
-            else if (!ss && !(present & REPORT_HAS_T_RF))
-                rec->status = DW1000_PROBE_STATUS_NO_T_RF;
-            else
-                rec->status = DW1000_PROBE_STATUS_BAD_DISTANCE;
-        }
+        if (dw1000_probe_distances(rec))
+            rec->status = dw1000_probe_report_status(rec);
     }
 }
 
@@ -1063,7 +1056,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
         if (counted) {
             result.attempted++;
             if (rec.status == DW1000_PROBE_STATUS_OK)
-                result.resolved++;
+                result.ok++;
             dw1000_probe_record_format(line, sizeof(line), &rec, &origin);
             emit_line(line);
         }
@@ -1073,6 +1066,6 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
                                        params->gap_us);
     }
 
-    stats_emit(dw, result.attempted, result.resolved, &origin, emit_line);
+    stats_emit(dw, result.attempted, result.ok, &origin, emit_line);
     return result;
 }

@@ -964,8 +964,8 @@ run_twr(const struct probe_options *o)
             DIE("twr_init: the warm-up was refused");
         line_buf_dump();
         INFO("twr_init: %" PRIu32 "/%" PRIu32
-             " resolved (warmup=%ld, not counted)",
-            result.resolved, result.attempted, o->twr.warmup);
+             " ok (warmup=%ld, not counted)",
+            result.ok, result.attempted, o->twr.warmup);
     }
     return EXIT_OK;
 }

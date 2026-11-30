@@ -274,13 +274,14 @@ TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     init_ttck_ppm=-1.721 init_carint_ppm=-1.684
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
     xseq=2 status=ok node=rpi-c role=twr_init run=-
-STATS role=twr_init … completed=30 of=30 heard=70 drop_unwatched=0 …
+STATS role=twr_init … ok=30 of=30 rx_frames=70 drop_unwatched=0 …
 ```
 
 The responder prints `READY` before it listens, one `TWRR` line per
 POLL it heard, and its own `STATS` line at the end, `of=` being the
-POLLs it answered (the warm-up included) and `completed=` the REPORTs
-it sent.
+POLLs it answered (the warm-up included) and `ok=` the REPORTs it
+sent. The initiator's `ok=` is the count of its records with
+`status=ok`.
 
 The `TWRR` line says what the responder made of an exchange, so that a
 loss can be given a direction, which the initiator's record alone
@@ -291,7 +292,7 @@ TWRR xseq=2 heard=pf sent=rt final_rxpacc=… … final_cir_pwr=… node=rpi-d r
 ```
 
 `heard` is `p` for the POLL alone and `pf` when the FINAL came too
-(single-sided, `p` always); `sent` is `-` for nothing, `r` for the
+(single-sided, `p` always); `sent` is `none` for nothing, `r` for the
 RESPONSE and `rt` for the RESPONSE and the REPORT. The eight `final_`
 values are the FINAL's receive diagnostics, as the `resp_` and `init_`
 ones of the `TWR` line, and `-` when no FINAL was heard. Each node logs
@@ -403,8 +404,9 @@ the exchange silently: `no-response` (the POLL went, nothing came
 back), `no-report` (the exchange went through FINAL and the REPORT
 never arrived, which leaves no distance at all, every estimate needing
 the responder's instants), `no-t-rf` (a double-sided exchange whose
-REPORT carried no `t_rf`, the responder having run single-sided or not
-having timestamped the FINAL; the single-sided estimate is still there).
+REPORT carried no `t_rf`, the responder having run single-sided facing
+a double-sided initiator; `ss_mm` is judged on its own and printed when
+it could be computed).
 `resp_temp` and `resp_vbat` are absent when the responder's die read was
 refused. The `drop_*` counters
 on the `STATS` line separate "not heard" from "heard and rejected", and
