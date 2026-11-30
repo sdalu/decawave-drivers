@@ -1,6 +1,6 @@
 # What is still to be investigated
 
-The open questions about the chip and the bench, as of 2026-09-18:
+The open questions about the chip and the bench:
 what was seen, what has been ruled out, what could explain it, and the
 experiment that would settle it. `DW1000.md` holds what is
 established; `AUDIT.md` what was checked against the manual. This
@@ -37,89 +37,8 @@ The transmit side is closed. Everything below is about receiving, or
 about a claim in `DW1000.md` that rests on one bench and would be
 stronger for a second.
 
-## Settled on 2026-09-18
-
-Six entries left this file that day; their answers are in
-`DW1000.md`:
-
-- the 2 of 50 on node C, and the link that seemed to favour node D: the
-  harness's start skew, not the chip and not the antennas ("The bench,
-  for scale");
-- the `SYS_STATE` readings against 2.18 §7.2.27 and APS022 §4.3–4.6:
-  all five agree, PMSC 3 is `RX_WAIT` ("SYS_STATE (0x19)");
-- errata TX-1 inside the reported region: 0 lost in 8440 delayed
-  sends, every refusal flagged, `TXPUTE` from 168 to 173.4 µs of lead
-  on node B and `HPDWARN` below ("Errata TX-1");
-- a reception delivered twice, one in 300, found the same day once the
-  traces existed: with the two buffer pointers on one buffer the
-  swinging status bits are the chip's live flags, not the buffer's;
-  the driver now tells the stale frame apart and 0 of 48 runs
-  duplicate against 13 and 11 before ("With the buffer pointers
-  aligned");
-- the frame in a hundred lost by the receiver enable sitting inside
-  the event pass, entry 1 of this file: not the chip's enable timing
-  but the pre-`273fb9d` stale pass's `HRBPT` toggle under a receiver
-  the early enable had already brought up, which skipped the
-  buffer-pointer sync the end-of-pass enable runs first; the driver
-  keeps the end-of-pass placement and keeps `cfg->rx_enable_early` as
-  a `DW1000_WITH_DEBUG` bench knob, and the firmware experiment that
-  was owed is not needed ("A buffer toggle that moves the host off the
-  chip's buffer under a live receiver"; settled by trace analysis over
-  the duplex runs' traces).
-
-## Settled on 2026-09-19
-
-One entry left this file that day; its answer is in `DW1000.md`:
-
-- the reception delivered twice with the buffer pointers apart, entry
-  6 of this file, opened the same day: a `TRXOFF` issued between a
-  frame's `RXFCG` and its `LDEDONE` cuts the LDE run, so the frame is
-  reported with an earlier frame's `RX_TIME` and `ICRBP` never moves,
-  and the unconditional `HRBPT` after `rx_ok` then lands the host on
-  the buffer the chip still owns, where the next pass reads a standing
-  latch as a frame; 5 of 4482 deliveries carried `RXFCG` without
-  `LDEDONE`, every one of them beside this node's own transmit bits,
-  and four of the five carried the stamp of an earlier delivery into
-  the same buffer. The driver reports such a frame through `rx_error`,
-  with `RXFCG` set and `LDEDONE` clear in the word it hands over, offers
-  no payload for it and toggles nothing: no consumer surveyed on
-  2026-09-19 tested the bit in its `rx_ok`, and in one portable consumer shim
-  the status word never reaches the place the timestamp is read, so a frame handed over
-  as a good one was a wrong distance or clock offset in every ranging
-  host, silently (`PROPAGATE.md`, "The frame a node's own send cut is
-  now a receive error"). It waits for the bit nowhere: two
-  further soaks of the same day spent 46 waits of up to 1 ms on exactly
-  these words and not one ever saw it come up, the frame's `RXFCG`
-  being posted only after the `TRXOFF` that cut its run ("A TRXOFF
-  between RXFCG and LDEDONE leaves the frame without its timestamp, and
-  the IC pointer where it was"; three instrumented duplex soaks, and a
-  reconstruction that pointed at the intermediate pass).
-
-## Settled on 2026-10-01
-
-One entry left this file that day; its answer is in `DW1000.md`:
-
-- the counter's gain at a delayed send, entry 2 of this file: not the
-  send at all, neither its wait nor its launch, but the sender's
-  receiver. The clock runs 2.0 to 2.6 ppm faster with the receiver off
-  than on on node B, 0.55 to 0.68 ppm on node C and 0.43 to 0.69 ppm on
-  node D; an immediate send after
-  16 ms of idle gains what a 16 ms delayed send gains, and with the
-  receiver never on neither gains more than 0.05 ppm. The 2026-09-18
-  control that put the gain at the launch compared fired sends made
-  through the bench harness's send engine, which keeps the receiver on
-  between frames, with cancelled ones made by hand, which never turned it on,
-  and is withdrawn ("The clock runs at one rate with the receiver on
-  and another with it off"; the harness's delayed-send measurement
-  with the sends made by hand, twenty-seven runs over the three chips
-  and two radio configurations, repeated the next day, and confirmed in SDS-TWR to
-  within 3 % of the bias it predicts). What the chip does to tie
-  the two is entry 7.
-
-The entries below keep the numbers they were given, so that the
-references to them elsewhere in the tree still point where they did;
-the numbering starts at 3 because entries 1 and 2 are settled above,
-and skips 6, opened on 2026-09-19 and settled the same day.
+Settled entries move to `DW1000.md`, and entry 4 is part of entry 3,
+which is why the numbering below starts at 3 and skips 4 and 6.
 
 ## 3. Antenna delays are owed a re-calibration on channel 5
 
@@ -139,24 +58,12 @@ the previous calibration used, and the values recorded with the
 with a tape measure; blocks nothing in the driver, but blocks any
 distance being quoted.
 
-## 4. Which receive mode carries the double-buffer distance bias
-
-**Seen.** With the responder double buffered, switching the initiator
-from double to single buffered moves the asymmetric estimator by
-+23 mm at 9.7 sigma, consistent across four rounds. The 6 to 10 cm
-figure remembered from earlier was not reproduced.
-
-**Unblocked, 2026-10-03.** The probe's REPORT now goes from responder
-to initiator after a pause, so every combination resolves, and the
-comparison was taken (AUDIT.md, "each end's buffering moves the
-distance, and the two add"): each end moves `asym_mm` by about 2 cm,
-the shares add, and both ends together give about 5 cm, which accounts
-for the earlier figure in order of magnitude. Both modes carry a
-shift; the question this entry asked is answered.
-
-**Next.** Which mode is closer to the truth needs a calibrated
-distance, which is entry 3. Until then, compare runs taken in the same
-mode.
+**Which receive mode is closer to the truth.** Each end's buffering
+moves the asymmetric estimator by about 2 cm, the shares add, and both
+ends together give about 5 cm (`AUDIT.md`, "each end's buffering moves
+the distance, and the two add"). Which mode is closer to the truth
+needs the calibrated distance this entry owes; until then, compare runs
+taken in the same mode.
 
 ## 5. RXAUTR's re-enable latency
 
