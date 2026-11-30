@@ -91,8 +91,8 @@ is wanted for must be read out before the callback returns, because
 `RX_BUFFER` swings with the pointer, and so, in double-buffered mode, do
 `RX_TIME`, `RX_FQUAL`, `RX_TTCKI` and `RX_TTCKO`.
 
-"Everything the frame is wanted for" used to mean only the payload. It
-now also means the metadata below, which is why `capture_ops::read_meta`
+"Everything the frame is wanted for" means the payload and also the
+metadata below, which is why `capture_ops::read_meta`
 exists as a second, separate read-out rather than being folded into
 `read_frame_data()`: a run that wants the highest frame rate can leave
 it out (`--no-metadata`) and spend no time on registers nobody asked
@@ -138,8 +138,8 @@ forwarding path time and nothing else.
 
 ## The wire format, and why it looks like that
 
-The ethernet payload used to be the captured frame and nothing else.
-That loses four things. A frame shorter than 46 bytes cannot be
+An ethernet payload that is the captured frame and nothing else loses
+four things. A frame shorter than 46 bytes cannot be
 recovered at all, because the NIC pads to `ETH_ZLEN` and nothing says
 where the frame actually stopped, which on 802.15.4-shaped traffic is
 most of the short frames. A frame the ring had to truncate goes out
@@ -147,7 +147,7 @@ looking whole. There is nowhere to put what the chip knew about the
 frame. And nothing numbers the frames, so a receiver cannot see the gap
 an overrun left.
 
-So captured frames now carry a fixed 32-byte header ahead of them,
+So captured frames carry a fixed 32-byte header ahead of them,
 little endian, with the magic `UWBS`, a version byte, and an optional
 40-byte metadata block after it (32 bytes in version 1, before the
 carrier integrator's two words) (`wire.h` gives the byte-for-byte
@@ -216,39 +216,46 @@ the first frame is demodulated), so the offset and the interval are
 carried separately instead, and dividing is left to whoever reads the
 capture.
 
-## Five portable files, four Pi-only ones
+## Six portable files, three Pi-only ones
 
 `capture.c` reaches the chip only through `struct capture_ops`, a pair
 of function pointers, rather than calling `uwb_read_frame_data()`
 directly. That seam is what makes `capture.c`, `wire.c`, `pcapng.c`,
 `dissect.c` and `forward.c` buildable and testable with no chip and no
-Linux: none of the five calls into the driver, into bitters, or onto an `AF_PACKET` socket. They
-do reach `<dw1000/dw1000.h>`, by way of `capture.h`, for
-`DW1000_FRAME_MAXSIZE` and nothing else, which is why
+Linux: none of the five calls into the driver, into bitters, or onto an
+`AF_PACKET` socket. They do reach `<dw1000/dw1000.h>`, by way of
+`capture.h`, for `DW1000_FRAME_MAXSIZE` and nothing else, which is why
 `tests/tests-sniffer.sh` passes the driver's include directory and the
-emulation port's while linking not one driver source file. `tests/sniffer/capture.c` drives the ring and the
-wire encoder with its own fake `capture_ops` pair; `tests/sniffer/pcapng.c`
-drives the pcapng writer with frames built by hand;
-`tests/sniffer/dissect.c` drives the dissector registry and loads two
-shared objects it builds for the purpose; `tests/sniffer/forward.c`
-drives the forwarding policy and the forwarding thread's loop with fake
-sinks that record their calls; `tests/sniffer/ring.c` runs the ring
-across two threads, a producer with a fake chip against a slow and a
-fast consumer, and is the one worth building with `-fsanitize=thread`;
-all five are run by
-`tests/tests-sniffer.sh`, itself run by `make tests`'s `tests-sniffer`
-target (the `tests` and `tests-sniffer` rules in the `Makefile`). The sniffer's only real logic (the
-ring, its overrun accounting, its truncation, the wire encoding, the
-pcapng block layout) used to be unreachable from any test, and now is;
-`tests/tests-emulation.sh` buys the driver the same thing, and
-`tests/probe/format.c` the probe's line format, for the same reason.
+emulation port's while linking not one driver source file. `drain.h`,
+the receive loop's bounded drain, is a header and is portable for the
+same reason. `cmdline.c` is the sixth: it needs only `libpopt`, so
+`tests/tests-sniffer.sh` builds it where that is installed and says so
+where it is not.
 
-The other four translation units (`main.c`, `cmdline.c`, `eth.c`,
-`app/unix/uwb_dw1000.c`) build only on Linux, and only make sense on a Pi:
-`eth.c` wants `AF_PACKET` and Linux's `struct ifreq`, `cmdline.c` wants
-`libpopt`, and `app/unix/uwb_dw1000.c` and `main.c` want bitters and the Linux
-GPIO and SPI character devices. `sh sniffer/app/unix/build.sh -n` shows
-the real compiler invocation; only a Raspberry Pi can run it for real.
+The tests, one per concern: `tests/sniffer/capture.c` drives the ring
+and the wire encoder with its own fake `capture_ops` pair;
+`tests/sniffer/ring.c` runs the ring across two threads, a producer with
+a fake chip against a slow and a fast consumer, and is the one worth
+building with `-fsanitize=thread`; `tests/sniffer/pcapng.c` drives the
+pcapng writer with frames built by hand; `tests/sniffer/dissect.c`
+drives the dissector registry and loads the shared objects it builds for
+the purpose; `tests/sniffer/forward.c` drives the forwarding policy and
+the forwarding thread's loop with fake sinks that record their calls;
+`tests/sniffer/drain.c` drives the bounded drain against stubs for the
+chip; `tests/sniffer/cmdline.c` drives the real option parser. All seven
+are run by `tests/tests-sniffer.sh`, itself run by `make tests`'s
+`tests-sniffer` target (the `tests` and `tests-sniffer` rules in the
+`Makefile`). The sniffer's logic (the ring, its overrun accounting, its
+truncation, the wire encoding, the pcapng block layout) is reachable
+from tests; `tests/tests-emulation.sh` buys the driver the same thing,
+and `tests/probe/format.c` the probe's line format, for the same reason.
+
+The other three translation units (`main.c`, `eth.c`,
+`app/unix/uwb_dw1000.c`) build only on Linux, and only make sense on a
+Pi: `eth.c` wants `AF_PACKET` and Linux's `struct ifreq`, and
+`app/unix/uwb_dw1000.c` and `main.c` want bitters and the Linux GPIO and
+SPI character devices. `sh sniffer/app/unix/build.sh -n` shows the real
+compiler invocation; only a Raspberry Pi can run it for real.
 
 `forward.c` holds the forwarding policy and is portable for the same
 reason: it sees the outputs only as `struct forward_sink`, a context
@@ -299,7 +306,7 @@ fixed by different things.
 The two overruns measure two different threads. A
 ring loss is the forwarder too slow to *forward*: a dissector, the
 pcapng reader or the ethernet link. A chip overrun is the reader too
-slow to *read out*, which a slow output no longer causes, since the
+slow to *read out*, which a slow output cannot cause, since the
 reader never waits for one. A sniffer that folded them into one count
 would be asking to be trusted about the frames it did not report
 without saying why they went missing.
@@ -322,9 +329,8 @@ all.
 ## pcapng, not classic pcap
 
 `-w FILE` (`-w -` for stdout) writes captured frames locally as pcapng
-instead of, or as well as, sending them over ethernet. Before this
-change the only output was an ethernet frame that no dissector
-understood; pcapng is what wireshark and `tcpdump -r` read with no
+instead of, or as well as, sending them over ethernet. The ethernet
+frame is one no dissector understands; pcapng is what wireshark and `tcpdump -r` read with no
 plugin needed.
 
 pcapng, not classic pcap, because classic pcap has no per-packet option
@@ -399,8 +405,8 @@ provable with no chip.
 Every informational line this program prints (`-v`'s per-frame line,
 the reception account, every warning, the boot-time `raspi-gpio` hint,
 the tcpdump hint) goes to stderr, never stdout; `config.h`'s `INFO` and
-`WARN` macros are both defined that way. That used to be harmless, when
-the only thing this program produced was ethernet frames; it is not
+`WARN` macros are both defined that way. That would be harmless if the
+only thing this program produced were ethernet frames; it is not
 harmless with `-w -`, where stdout *is* the pcapng stream, and one line
 of English in the middle of it makes the file unreadable from that byte
 on. This is the convention `tcpdump(1)` has always followed, for the
@@ -471,21 +477,19 @@ burst of losses does not itself cost the reader time.
 ## Frame filtering: off, and no switch to turn it on
 
 `main.c` disables hardware frame filtering explicitly
-(`uwb_rx_set_frame_filtering(0)`), where before it was simply never
-enabled, relying on the chip's own reset state. It is the one setting
+(`uwb_rx_set_frame_filtering(0)`) rather than relying on the chip's own
+reset state. It is the one setting
 that, if it were ever on, would make this program silently deaf to
 every frame not addressed to it: a sniffer that reports nothing and no
 error, which is the worst failure a capture tool can have.
 
-A `--filter` flag was written, and then removed before it shipped.
-Hardware filtering matches against the PAN id and the addresses in
+There is no `--filter` flag. Hardware filtering matches against the PAN id and the addresses in
 `PANADR` and `EUI` (UM §5.2.1), and this program never writes either,
-so the flag's only possible effect was to make the sniffer deaf.
+so a flag's only possible effect would be to make the sniffer deaf.
 
 ## The build: optimised by default
 
-`build.sh` now compiles at `-O2 -g`, where it used to compile at
-`-g -O0`. Between the SPI read-out inside `rx_ok` and the `sendmsg(2)`
+`build.sh` compiles at `-O2 -g`, not `-g -O0`. Between the SPI read-out inside `rx_ok` and the `sendmsg(2)`
 or `write(2)` that follows it there is nothing else running, and how
 much of the radio's frame rate the host keeps up with is the one number
 this program is judged on; shipping it unoptimised spends that for
@@ -624,8 +628,8 @@ misconfiguration, and silence is the worst failure a capture tool has.
 output: it reads the `UWBS` header, exposes every field as something to
 filter and sort on, and hands the frame to wireshark's own 802.15.4
 dissector. The pcapng output needs nothing of the sort, because link type
-195 is already understood; this closes the gap on the other path, which
-`README.md` used to describe as bytes nothing understood.
+195 is already understood; this closes the gap on the other path, whose
+payload would otherwise reach wireshark as bytes nothing understood.
 
 It reads the payload's own protocol no further than 802.15.4, and
 deliberately. A Lua dissector for a protocol whose layout is defined in C
@@ -710,7 +714,7 @@ is simply not in the binary. That is the receive-only case
 **It does not itself know any protocol.** Every path through this
 program (`capture.c`, `wire.c`, `pcapng.c`, `eth.c`) treats a frame's
 bytes as an opaque blob to copy, count and forward. Dissection happens
-only through the interface below, in code that came from somewhere else,
+only through the interface above, in code that came from somewhere else,
 and the full decode is still the receiving wireshark's job, which is most
 of why the pcapng path exists.
 

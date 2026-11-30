@@ -311,11 +311,10 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	    exit(EXIT_USAGE);
 	}
     } else {
-	/* Checked, which it was not: a destination that does not parse
-	 * left dst_addr as it was, all zeroes, and the program then ran
-	 * happily sending every frame to 00:00:00:00:00:00. A typo in a
-	 * MAC address is the single most likely thing to be wrong on this
-	 * command line, and it was the one thing not reported.
+	/* Checked: a destination that does not parse would leave dst_addr
+	 * all zeroes, and the program would then run happily sending every
+	 * frame to 00:00:00:00:00:00. A typo in a MAC address is the single
+	 * most likely thing to be wrong on this command line.
 	 */
 	if (eth_parse_addr(addr, config->dst_addr) < 0) {
 	    DIE("not an ethernet address: %s", addr);

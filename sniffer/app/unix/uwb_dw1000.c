@@ -160,9 +160,8 @@ _rx_ok(dw1000_t *drv, uint32_t status, size_t length, bool ranging)
  * is the host's job for all of them: the driver's overrun recovery puts
  * the chip back in order and reports, but enables nothing.
  *
- * The response is the same whatever the reason, which is why this used to
- * discard the status word. Counting it is not about the response but
- * about the report: an overrun (RXOVRR) means frames were received and
+ * The response is the same whatever the reason. Counting the status word
+ * is not about the response but about the report: an overrun (RXOVRR) means frames were received and
  * then lost on the chip because both buffers were held, which is the
  * host being too slow and is the number that says whether the ring and
  * the read-out are keeping up; the rest mean a frame never decoded,
@@ -361,7 +360,7 @@ uwb_init(struct uwb_config *uwb_cfg)
 	    cfg->rx_antenna_delay = (uint16_t)uwb_cfg->antenna.rx_delay;
 
 	/* rx_error stays registered either way: without double buffering
-	 * dw1000_initialise() no longer requires it, but every receive
+	 * dw1000_initialise() does not require it, but every receive
 	 * error still leaves the receiver off and needs re-arming, and it
 	 * is still the only place the error counts come from.
 	 */
@@ -397,13 +396,11 @@ uwb_config_dw1000_radio(struct dw1000_radio *radio)
 {
     dw1000_t *drv = &DW0;
 
-    /* The hand-written PRF/preamble-code check that used to be here is
-     * gone: dw1000_configure() runs dw1000_radio_is_valid() on every
-     * call, which checks the same rule and more (it looks at rx_pcode
-     * too, which this did not, and at the preamble length against the
-     * build's options). Its return value used to be discarded, so a
-     * configuration it refused left the chip untouched while this
-     * reported success. It is checked now.
+    /* No PRF/preamble-code check is needed here: dw1000_configure() runs
+     * dw1000_radio_is_valid() on every call, which checks that rule, the
+     * rx_pcode and the preamble length against the build's options. Its
+     * return value is checked, because a configuration it refused leaves
+     * the chip untouched and must not be reported as success.
      */
     if (dw1000_configure(drv, radio) < 0)              // Configure radio
 	return -1;

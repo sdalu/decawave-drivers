@@ -41,9 +41,9 @@
 /* A bound on how long a missed interrupt edge can go unnoticed, and
  * nothing else: every real wake-up arrives on the interrupt's file
  * descriptor. The same one second probe/app/unix/main.c uses, for the
- * same reason and with the same reasoning behind it. The loop used to
- * wait forever, which meant that if an edge were ever missed, the
- * program would sit in poll(2) with frames arriving and never look.
+ * same reason and with the same reasoning behind it. A loop that
+ * waited forever would, if an edge were ever missed, sit in poll(2)
+ * with frames arriving and never look.
  */
 #define POLL_TIMEOUT_MS		1000
 

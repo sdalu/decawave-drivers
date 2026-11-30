@@ -6,9 +6,9 @@
  */
 
 /*
- * The sniffer has never had a test, because its logic used to call
- * straight into the chip. capture.c now reaches the chip only through
- * struct capture_ops (two function pointers), so this drives the ring
+ * The sniffer's logic is testable without a chip because capture.c
+ * reaches the chip only through struct capture_ops (two function
+ * pointers), so this drives the ring
  * and the wire encoder with a fake pair instead: no chip, no radio,
  * the same trick tests/probe/format.c uses for the probe's line
  * format. Written against what capture.h and wire.h say, not against

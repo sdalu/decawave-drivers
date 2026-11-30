@@ -23,7 +23,7 @@
  * holds, so @p length is short of @p reported; @p CAPTURE_F_METADATA
  * says @p meta was filled in (it is not when the metadata read-out is
  * turned off); @p CAPTURE_F_RANGING is the chip's ranging bit for the
- * frame, which the program used to discard.
+ * frame.
  * @{
  */
 #define CAPTURE_F_TRUNCATED	(1u << 0)
@@ -38,7 +38,7 @@
  * buffer pointer (@p RX_TIME, @p RX_FQUAL, @p RX_TTCKI, @p RX_TTCKO; see
  * hw/drivers/dw1000/README.md, "Double buffered receive"), so it is read
  * in the rx_ok callback beside the payload or not at all. This is the
- * half of a capture the program used to throw away: a sniffer that
+ * half of a capture that is lost otherwise: a sniffer that
  * reports only the bytes cannot say when a frame arrived, how strong it
  * was, or how far the transmitter's clock had drifted.
  *

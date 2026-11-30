@@ -39,8 +39,8 @@
 #   cmdline   cmdline.c's real cmdline_parse(), built with the driver's
 #             dw1000_validate.c against libpopt: that an option popt does
 #             not know, a value it cannot read and an option missing its
-#             value each end the run naming the offender, where they used
-#             to leave the defaults in force. Not run, and said so, where
+#             value each end the run naming the offender, rather than
+#             leaving the defaults in force. Not run, and said so, where
 #             libpopt is not installed
 #
 # and then two checks on sniffer/wireshark/uwbs.lua, which is not C and
@@ -50,8 +50,8 @@
 #
 # That split is the point of capture.c reaching the chip through
 # capture_ops rather than calling uwb_read_frame_data() directly: the
-# sniffer's only real logic used to be unreachable from any test, which
-# is why it had none. Same reason tests/tests-probe.sh exists for the
+# sniffer's only real logic would be unreachable from any test, and
+# nothing would pin it. Same reason tests/tests-probe.sh exists for the
 # probe and tests/tests-emulation.sh for the driver. dissect.c is in the
 # portable set for the same reason and one more: the interface it
 # implements is what other people's code compiles against, so its

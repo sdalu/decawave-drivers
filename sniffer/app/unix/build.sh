@@ -62,7 +62,7 @@ top=$(CDPATH='' cd -- "$appdir/../../.." && pwd)      || exit 1
 : "${CCEXTRA:=}"
 : "${DISSECTORS:=}"
 
-# -O2, not the -O0 this used to carry. Between the SPI read-out in the
+# -O2, not -O0. Between the SPI read-out in the
 # rx_ok callback and the sendmsg(2) that follows it there is nothing else
 # running, and how much of the radio's frame rate the host can keep up
 # with is the one number this program is judged on: shipping it
@@ -166,10 +166,9 @@ mkdir -p -- "$(dirname -- "$out")" || die "cannot create $(dirname -- "$out")"
     set -- "$@" -DBITTERS_SPI_WITH_ASSERT -DBITTERS_GPIO_WITH_ASSERT
     set -- "$@" -DBITTERS_SILENCE_RPI_WARNING
 
-    # cmdline.c prints this for -V. It used to be the sniffer's own git
-    # description, from the repository it had to itself; now that it
-    # lives here, what it honestly reports is the driver it was built
-    # against: release plus whatever a between-releases build adds.
+    # cmdline.c prints this for -V. What it honestly reports is the
+    # driver it was built against: release plus whatever a
+    # between-releases build adds.
     set -- "$@" "-DVERSION=\"$DW1000_VERSION$DW1000_VERSION_GIT\""
     set -- "$@" "-DDW1000_VERSION_GIT=\"$DW1000_VERSION_GIT\""
     set -- "$@" "-DBITTERS_VERSION_GIT=\"$BITTERS_VERSION_GIT\""
@@ -197,9 +196,8 @@ mkdir -p -- "$(dirname -- "$out")" || die "cannot create $(dirname -- "$out")"
     set -- "$@" $DW1000_SOURCES_CORE $DW1000_OSAL_SOURCES
 
     # DW1000_SOURCES_VALIDATE: what turns "--channel 5" into the field
-    # dw1000_radio_t wants, with the message when it will not. This program
-    # used to carry its own copy of that table, and the copy was wrong in
-    # three places.
+    # dw1000_radio_t wants, with the message when it will not. A private
+    # copy of that table would drift from the driver's.
     #
     # It is part of DW1000_SOURCES, so most consumers get it without
     # asking, but DW1000_SOURCES carries _SEND too, and the line above

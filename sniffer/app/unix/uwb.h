@@ -57,9 +57,8 @@ struct uwb_config {
 /**
  * Frames the chip reported it could not give us, by reason.
  *
- * This is the other half of the loss account, and it used to be thrown
- * away: the rx_error callback took the status word and dropped it, so a
- * run could lose frames on the chip and say nothing. @p overrun is the
+ * This is the other half of the loss account: without it, a run could
+ * lose frames on the chip and say nothing. @p overrun is the
  * one that means frames were received and then lost (both buffers held
  * and a third frame arriving, UM §4.3.3), as opposed to the rest, which
  * mean a frame never decoded. Distinguishing them is the difference

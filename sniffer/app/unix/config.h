@@ -26,11 +26,9 @@
  * One pin map, the one wired on the bench: SPI0/CE0, reset on P1_18,
  * wakeup on P1_16, interrupt on P1_15. Identical to rpi-redskin/config.h
  * and to probe/app/unix/config.h, which took it from there, so a Pi
- * that already runs either of those runs this with nothing rewired.
- *
- * This program used to differ (wakeup on P1_22, interrupt on P1_16),
- * which meant a bench could run redskin or the sniffer but not both
- * without moving two jumpers.
+ * that already runs either of those runs this with nothing rewired. A
+ * different map would mean a bench could run redskin or the sniffer but
+ * not both without moving two jumpers.
  */
 #define RPI_DW1000_SPI		BITTERS_RPI_SPI0
 #define RPI_DW1000_WAKEUP       BITTERS_RPI_P1_16
@@ -46,8 +44,8 @@
 
 /* Everything a person reads goes to stderr, INFO included.
  *
- * INFO used to be stdout, which was harmless while the only thing this
- * program produced was ethernet frames. It is not harmless now: `-w -`
+ * INFO on stdout would be harmless if the only thing this program
+ * produced were ethernet frames. It is not: `-w -`
  * writes the pcapng capture to stdout, and one informational line in the
  * middle of it makes the file unreadable from that byte on. So stdout
  * carries capture data and nothing else, which is the convention

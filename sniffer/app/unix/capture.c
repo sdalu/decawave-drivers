@@ -28,16 +28,15 @@
  * does the things it must do now, the read-outs, and the output happens
  * afterwards, outside it.
  *
- * "The read-outs", plural, is the part that changed. The payload was
- * never the only thing in the swinging set: RX_TIME, RX_FQUAL, RX_TTCKI
- * and RX_TTCKO swing with the buffer pointer too, so the arrival
- * timestamp, the power estimates and the transmitter's clock drift are
- * readable here or nowhere. They used to be read nowhere, which meant a
- * sniffer that could say what a frame contained and nothing about how it
- * arrived. probe/src/exchange.c had already worked this out for the two
- * values it needs; capture_ops::read_meta is the same read-out, for all
- * of them, and it is a separate call so that a run that wants the highest
- * frame rate can leave it out and spend no SPI time on it.
+ * "The read-outs", plural: the payload is not the only thing in the
+ * swinging set. RX_TIME, RX_FQUAL, RX_TTCKI and RX_TTCKO swing with the
+ * buffer pointer too, so the arrival timestamp, the power estimates and
+ * the transmitter's clock drift are readable here or nowhere. Left
+ * unread, they would make a sniffer that could say what a frame
+ * contained and nothing about how it arrived. capture_ops::read_meta is
+ * that read-out, for all of them (the probe reads two of these values
+ * the same way), and it is a separate call so that a run that wants the
+ * highest frame rate can leave it out and spend no SPI time on it.
  *
  * The ring is shared by two threads, and this file is the only place
  * that knows it. capture_put() runs on the reader thread, inside the

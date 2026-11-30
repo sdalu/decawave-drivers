@@ -16,7 +16,7 @@
 /*
  * What goes in the ethernet payload, ahead of the frame.
  *
- * The payload used to be the frame and nothing else, which loses four
+ * A payload that is the frame and nothing else loses four
  * things. A frame shorter than 46 bytes cannot be recovered at all: the
  * NIC pads to ETH_ZLEN, so a 5-byte acknowledgement arrives as 60 bytes
  * of frame and garbage with no length to separate them, and on a

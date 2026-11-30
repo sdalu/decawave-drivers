@@ -60,7 +60,7 @@ holds the two to each other. The spellings this program had before
 is how to hear nodes that use the Decawave SFD:
 with it on, the receiver hears only the Decawave sequence.
 
-`<dst_macaddr>` is now optional: give it to send frames over ethernet, `-w`
+`<dst_macaddr>` is optional: give it to send frames over ethernet, `-w`
 to write pcapng, or both. At least one of the two is required, since a
 run with neither would capture and then discard every frame.
 
@@ -68,10 +68,10 @@ Every radio value is checked before the chip is touched, and a bad one
 ends the program with the reason rather than being quietly clamped. The
 accepted values are the driver's, in `<dw1000/dw1000_validate.h>`, and
 `cmdline.c` calls straight into it: nothing here keeps a second copy of
-the rules, which is what this program used to do and how it came to
-accept preamble codes the driver rejects. An antenna delay left unset
-takes the driver's own; `-V` reports the driver release this was built
-against, since that is now the version this program has.
+the rules, so it cannot accept preamble codes the driver rejects. An
+antenna delay left unset takes the driver's own; `-V` reports the
+driver release this was built against, since that is the version this
+program has.
 
 `-P` (long form --prototype) must be 0 or in 0x05DD..0xFFFF: anything at or below
 0x05DC would be read as a length by a receiving stack rather than as a
@@ -81,8 +81,8 @@ smaller.
 `-v` prints a line per frame, with a dissector's reading of it appended
 when one is loaded. Without it the program is quiet once
 running, which is what you want at any real frame rate. That print
-used to happen inside the receive callback, where it cost the radio time
-on every frame.
+happens on the forwarding thread, not inside the receive callback,
+where it would cost the radio time on every frame.
 
 Everything a person reads (`-v`'s lines, the reception account, every
 warning, the boot-time `raspi-gpio` hint and the tcpdump hint) goes to
@@ -254,7 +254,7 @@ by mistake costs nothing.
 
 The pcapng output needs nothing: link type 195 is IEEE 802.15.4 with FCS
 and wireshark dissects it already. The ethernet output is the one that
-used to arrive as bytes nothing understood, and
+would otherwise arrive as bytes nothing understood, and
 [`wireshark/uwbs.lua`](wireshark/uwbs.lua) is for that: it reads the
 `UWBS` header, makes every field filterable (`uwbs.lost_ring > 0`,
 `uwbs.power_signal < -90000`, `uwbs.truncated`), and hands the frame
@@ -274,7 +274,7 @@ It binds to ethertype 9999, which is `--prototype`'s default; a capture
 made with another value wants that number set in Preferences > Protocols
 > UWBS.
 
-`make check` does test it, in two layers.
+`make tests` (its `tests-sniffer` target) does test it, in two layers.
 `tests/check-wireshark.sh` needs nothing installed and checks that the
 script reads the header at the offsets `wire.h` documents.
 `tests/check-lua.sh` parses it with every `luac` it finds and then runs
@@ -438,6 +438,11 @@ Only the receive half of the driver is compiled in
 `hw/drivers/dw1000/src/dw1000.c` never calls into
 `hw/drivers/dw1000/src/dw1000_send.c`, and a sniffer never transmits.
 That is the receive-only case `dw1000.cmake` documents.
+
+`build.sh` builds without the driver's proprietary long frames
+(`DW1000_WITH_PROPRIETARY_LONG_FRAME=0`), so the largest frame the
+receiver takes is 127 bytes: a longer frame is not received. The
+capture ring's slots are sized to that limit.
 
 The build is optimised (`-O2 -g`) rather than debug (`-g -O0`), because
 how much of the radio's frame rate the host keeps up with is the one
