@@ -770,6 +770,116 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
 /* twr_resp                                                             */
 /*======================================================================*/
 
+/* What became of one POLL the responder heard. */
+enum resp_outcome {
+    RESP_DROPPED,        /* no RESPONSE left, or no FINAL came: no REPORT  */
+    RESP_ANSWERED,       /* the REPORT left                                */
+    RESP_REPORT_FAILED,  /* the REPORT could not be sent                   */
+};
+
+/* Answer one POLL: the RESPONSE, then (four-frame) the FINAL, then the
+ * REPORT. @p twrr arrives holding what the POLL alone says and leaves
+ * holding what was heard and sent, for the line the caller emits once
+ * this returns: nothing is written inside the exchange. */
+static enum resp_outcome
+resp_serve(dw1000_t *dw, bool ss, uint16_t own_addr,
+           const struct rx_capture *poll, struct dw1000_probe_twrr *twrr)
+{
+    /* The die at the attempt, for REPORT. No send of this end is
+     * pending here, the poll just received; should the read still be
+     * refused, the frame carries zeros rather than stack contents and
+     * REPORT_HAS_DIE stays clear. */
+    int16_t  temp = 0;
+    uint16_t vbat = 0;
+    bool     have_die = dw1000_read_temp_vbat(dw, &temp, &vbat);
+
+    uint32_t xseq = twrr->xseq;
+    uint16_t poll_src = get_u16le(&poll->data[7]);
+
+    /* RESPONSE, addressed back to whoever sent the POLL. Four-frame,
+     * the chip puts the receiver up for FINAL itself (WAIT4RESP). */
+    uint8_t resp_buf[FRAME_HDR_LEN];
+    frame_build_header(resp_buf, FRAME_TYPE_RESPONSE, xseq,
+                       poll_src, own_addr);
+
+    uint64_t t_sr;
+    if (!frame_send(dw, resp_buf, sizeof(resp_buf), &t_sr, !ss))
+        return RESP_DROPPED;
+    twrr->sent = DW1000_PROBE_TWRR_SENT_RESPONSE;
+
+    uint32_t present = have_die ? REPORT_HAS_DIE : 0;
+    uint64_t t_rf    = 0;
+
+    if (!ss) {
+        struct rx_capture final;
+        dw1000_time_t final_deadline =
+            dw1000_now() + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
+
+        /* No FINAL, no REPORT: the initiator then records no-report,
+         * which is what it is. */
+        if (!frame_wait(dw, FRAME_TYPE_FINAL, xseq, own_addr, 0,
+                        final_deadline, &final))
+            return RESP_DROPPED;
+        twrr->heard              = DW1000_PROBE_TWRR_HEARD_FINAL;
+        twrr->final_rxpacc       = final.diag.rxpacc;
+        twrr->final_rxpacc_nosat = final.diag.rxpacc_nosat;
+        twrr->final_fp_index     = final.diag.fp_index;
+        twrr->final_fp_ampl1     = final.diag.fp_ampl1;
+        twrr->final_fp_ampl2     = final.diag.fp_ampl2;
+        twrr->final_fp_ampl3     = final.diag.fp_ampl3;
+        twrr->final_std_noise    = final.diag.std_noise;
+        twrr->final_cir_pwr      = final.diag.cir_pwr;
+        twrr->present            = DW1000_PROBE_TWRR_F_ALL;
+        t_rf     = final.rx_time;
+        present |= REPORT_HAS_T_RF;
+    }
+
+    uint16_t rx = 0, fp = 0;
+    if (dw1000_probe_pack_power(poll->power_signal_dbm, &rx))
+        present |= REPORT_HAS_RX;
+    if (dw1000_probe_pack_power(poll->power_firstpath_dbm, &fp))
+        present |= REPORT_HAS_FP;
+    /* The POLL's diagnostics, taken with it: a void read, so always
+     * there. */
+    present |= REPORT_HAS_DIAG;
+
+    uint8_t report_buf[FRAME_HDR_LEN + REPORT_WORDS * FRAME_WORD_LEN];
+    uint8_t *w = &report_buf[FRAME_HDR_LEN];
+    frame_build_header(report_buf, FRAME_TYPE_REPORT, xseq,
+                       poll_src, own_addr);
+    put_u40le(&w[REPORT_T_RP    * FRAME_WORD_LEN], poll->rx_time);
+    put_u40le(&w[REPORT_T_SR    * FRAME_WORD_LEN], t_sr);
+    put_u40le(&w[REPORT_T_RF    * FRAME_WORD_LEN], t_rf);
+    put_u40le(&w[REPORT_TEMP    * FRAME_WORD_LEN], (uint64_t)(uint16_t)temp);
+    put_u40le(&w[REPORT_VBAT    * FRAME_WORD_LEN], vbat);
+    put_u40le(&w[REPORT_RX      * FRAME_WORD_LEN], rx);
+    put_u40le(&w[REPORT_FP      * FRAME_WORD_LEN], fp);
+    put_u40le(&w[REPORT_PRESENT * FRAME_WORD_LEN], present);
+    put_u40le(&w[(REPORT_DIAG + 0) * FRAME_WORD_LEN], poll->diag.rxpacc);
+    put_u40le(&w[(REPORT_DIAG + 1) * FRAME_WORD_LEN], poll->diag.rxpacc_nosat);
+    put_u40le(&w[(REPORT_DIAG + 2) * FRAME_WORD_LEN], poll->diag.fp_index);
+    put_u40le(&w[(REPORT_DIAG + 3) * FRAME_WORD_LEN], poll->diag.fp_ampl1);
+    put_u40le(&w[(REPORT_DIAG + 4) * FRAME_WORD_LEN], poll->diag.fp_ampl2);
+    put_u40le(&w[(REPORT_DIAG + 5) * FRAME_WORD_LEN], poll->diag.fp_ampl3);
+    put_u40le(&w[(REPORT_DIAG + 6) * FRAME_WORD_LEN], poll->diag.std_noise);
+    put_u40le(&w[(REPORT_DIAG + 7) * FRAME_WORD_LEN], poll->diag.cir_pwr);
+
+    /* Not timed: see PROBE_EXCHANGE_REPORT_DELAY_US. */
+    _dw1000_probe_events_sleep(dw, dw1000_now() +
+                               PROBE_EXCHANGE_REPORT_DELAY_US);
+
+    /* Tested, so that a REPORT that never left the chip is told
+     * apart from one the initiator did not hear: the initiator's
+     * record says no-report either way. */
+    uint64_t unused_tx_time;
+    if (!frame_send(dw, report_buf, sizeof(report_buf), &unused_tx_time,
+                    false))
+        return RESP_REPORT_FAILED;
+    twrr->sent = DW1000_PROBE_TWRR_SENT_REPORT;
+    return RESP_ANSWERED;
+}
+
+
 struct dw1000_probe_twr_resp_result
 dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
                           uint16_t own_addr, uint16_t peer_addr,
@@ -785,6 +895,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
     };
     struct dw1000_probe_twr_resp_result result = { 0, 0, 0 };
     char line[DW1000_PROBE_RECORD_MAX];
+    char twrr_line[DW1000_PROBE_TWRR_MAX];
     long i;
 
     _dw1000_probe_events_start(dw);
@@ -817,87 +928,23 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
             break;
         result.polled++;
 
-        /* The die at the attempt, for REPORT. No send of this end is
-         * pending here, the poll just received; should the read still be
-         * refused, the frame carries zeros rather than stack contents and
-         * REPORT_HAS_DIE stays clear. */
-        int16_t  temp = 0;
-        uint16_t vbat = 0;
-        bool     have_die = dw1000_read_temp_vbat(dw, &temp, &vbat);
+        struct dw1000_probe_twrr twrr = {
+            .xseq  = frame_xseq(poll.data),
+            .heard = DW1000_PROBE_TWRR_HEARD_POLL,
+            .sent  = DW1000_PROBE_TWRR_SENT_NONE,
+        };
 
-        uint32_t xseq = frame_xseq(poll.data);
-        uint16_t poll_src = get_u16le(&poll.data[7]);
-
-        /* RESPONSE, addressed back to whoever sent the POLL. Four-frame,
-         * the chip puts the receiver up for FINAL itself (WAIT4RESP). */
-        uint8_t resp_buf[FRAME_HDR_LEN];
-        frame_build_header(resp_buf, FRAME_TYPE_RESPONSE, xseq,
-                           poll_src, own_addr);
-
-        uint64_t t_sr;
-        if (!frame_send(dw, resp_buf, sizeof(resp_buf), &t_sr, !ss))
-            continue;
-
-        uint32_t present = have_die ? REPORT_HAS_DIE : 0;
-        uint64_t t_rf    = 0;
-
-        if (!ss) {
-            struct rx_capture final;
-            dw1000_time_t final_deadline =
-                dw1000_now() + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
-
-            /* No FINAL, no REPORT: the initiator then records no-report,
-             * which is what it is. */
-            if (!frame_wait(dw, FRAME_TYPE_FINAL, xseq, own_addr, 0,
-                            final_deadline, &final))
-                continue;
-            t_rf     = final.rx_time;
-            present |= REPORT_HAS_T_RF;
+        switch (resp_serve(dw, ss, own_addr, &poll, &twrr)) {
+        case RESP_ANSWERED:      result.answered++;      break;
+        case RESP_REPORT_FAILED: result.report_failed++; break;
+        case RESP_DROPPED:       break;
         }
 
-        uint16_t rx = 0, fp = 0;
-        if (dw1000_probe_pack_power(poll.power_signal_dbm, &rx))
-            present |= REPORT_HAS_RX;
-        if (dw1000_probe_pack_power(poll.power_firstpath_dbm, &fp))
-            present |= REPORT_HAS_FP;
-        /* The POLL's diagnostics, taken with it: a void read, so always
-         * there. */
-        present |= REPORT_HAS_DIAG;
-
-        uint8_t report_buf[FRAME_HDR_LEN + REPORT_WORDS * FRAME_WORD_LEN];
-        uint8_t *w = &report_buf[FRAME_HDR_LEN];
-        frame_build_header(report_buf, FRAME_TYPE_REPORT, xseq,
-                           poll_src, own_addr);
-        put_u40le(&w[REPORT_T_RP    * FRAME_WORD_LEN], poll.rx_time);
-        put_u40le(&w[REPORT_T_SR    * FRAME_WORD_LEN], t_sr);
-        put_u40le(&w[REPORT_T_RF    * FRAME_WORD_LEN], t_rf);
-        put_u40le(&w[REPORT_TEMP    * FRAME_WORD_LEN], (uint64_t)(uint16_t)temp);
-        put_u40le(&w[REPORT_VBAT    * FRAME_WORD_LEN], vbat);
-        put_u40le(&w[REPORT_RX      * FRAME_WORD_LEN], rx);
-        put_u40le(&w[REPORT_FP      * FRAME_WORD_LEN], fp);
-        put_u40le(&w[REPORT_PRESENT * FRAME_WORD_LEN], present);
-        put_u40le(&w[(REPORT_DIAG + 0) * FRAME_WORD_LEN], poll.diag.rxpacc);
-        put_u40le(&w[(REPORT_DIAG + 1) * FRAME_WORD_LEN], poll.diag.rxpacc_nosat);
-        put_u40le(&w[(REPORT_DIAG + 2) * FRAME_WORD_LEN], poll.diag.fp_index);
-        put_u40le(&w[(REPORT_DIAG + 3) * FRAME_WORD_LEN], poll.diag.fp_ampl1);
-        put_u40le(&w[(REPORT_DIAG + 4) * FRAME_WORD_LEN], poll.diag.fp_ampl2);
-        put_u40le(&w[(REPORT_DIAG + 5) * FRAME_WORD_LEN], poll.diag.fp_ampl3);
-        put_u40le(&w[(REPORT_DIAG + 6) * FRAME_WORD_LEN], poll.diag.std_noise);
-        put_u40le(&w[(REPORT_DIAG + 7) * FRAME_WORD_LEN], poll.diag.cir_pwr);
-
-        /* Not timed: see PROBE_EXCHANGE_REPORT_DELAY_US. */
-        _dw1000_probe_events_sleep(dw, dw1000_now() +
-                                   PROBE_EXCHANGE_REPORT_DELAY_US);
-
-        /* Tested, so that a REPORT that never left the chip is told
-         * apart from one the initiator did not hear: the initiator's
-         * record says no-report either way. */
-        uint64_t unused_tx_time;
-        if (frame_send(dw, report_buf, sizeof(report_buf), &unused_tx_time,
-                       false))
-            result.answered++;
-        else
-            result.report_failed++;
+        /* One line per POLL heard, once the exchange is over: through
+         * the caller's buffer, like every line of a run. */
+        dw1000_probe_twrr_format(twrr_line, sizeof(twrr_line), &twrr,
+                                 &origin);
+        emit_line(twrr_line);
     }
 
     stats_emit(dw, result.polled, result.answered, &origin, emit_line);

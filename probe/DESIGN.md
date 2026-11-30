@@ -370,8 +370,11 @@ Three consequences that are built in, not discovered:
   because REPORT brought them, and the responder's temperature, voltage,
   receive power and first-path power ride in REPORT beside its instants,
   so reporting *both* dies' readings is a wire-format requirement, not
-  two local reads. The responder emits `READY` and a `STATS` line of its
-  own, and no records.
+  two local reads. The responder emits `READY`, a `STATS` line of its
+  own, and one `TWRR` line per POLL it heard (what it heard and sent of
+  the exchange, the FINAL's receive diagnostics with it), and no
+  records: the initiator's record cannot tell a lost POLL from a lost
+  RESPONSE, and the two logs joined on `xseq` can.
 
 The price of recording at the initiator: every estimate needs `t_sr`,
 which only REPORT brings, so an attempt whose REPORT is lost has no

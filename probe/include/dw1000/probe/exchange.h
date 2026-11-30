@@ -89,8 +89,10 @@ struct dw1000_probe_twr_resp_result {
  * The INITIATOR records: it holds its own three instants and receives the
  * responder's three in REPORT, so the `TWR` line per attempt and the
  * closing `STATS` line are its. The responder answers, and emits the
- * `READY` line before listening and a `STATS` line of its own at the end.
- * Both lines go to @p emit_line, never to dw1000_emit()
+ * `READY` line before listening, one `TWRR` line per POLL it heard (what
+ * it heard and sent of that exchange, joined to the initiator's record
+ * by `xseq`) and a `STATS` line of its own at the end. The lines of a
+ * run go to @p emit_line, never to dw1000_emit()
  * directly: dw1000_emit() may be called only between runs (see
  * <dw1000/probe/osal.h>), never between the frames of an exchange, where
  * a write that blocked would land in the measurement. Where that
@@ -106,9 +108,10 @@ struct dw1000_probe_twr_resp_result {
  *
  * Emits `SETUP` and `READY` directly, then answers each POLL with a
  * RESPONSE and, once FINAL is in (or at once, single-sided), a REPORT
- * after a fixed pause; and hands its closing `STATS` line to
- * @p emit_line, `of=` being the POLLs it answered and `completed=` the
- * REPORTs that left.
+ * after a fixed pause; and hands @p emit_line one `TWRR` line per POLL
+ * it heard, once that exchange is over, then its closing `STATS` line,
+ * `of=` being the POLLs it answered and `completed=` the REPORTs that
+ * left.
  *
  * IT DOES RETURN. The wait for a POLL is bounded, long until the first
  * POLL arrives (tens of seconds, a harness's head start) and short after
@@ -128,7 +131,8 @@ struct dw1000_probe_twr_resp_result {
  * @param peer_addr  unused: RESPONSE answers whoever sent the POLL; kept
  *                   for signature symmetry with dw1000_probe_twr_init_run()
  * @param node_name  the origin `node=` every emitted line carries
- * @param emit_line  called with the closing `STATS` line (never NULL)
+ * @param emit_line  called with each `TWRR` line and the closing `STATS`
+ *                   line (never NULL)
  */
 struct dw1000_probe_twr_resp_result
 dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,

@@ -148,6 +148,10 @@ typedef cpu_set_t cpus_t;
  * deterministic without making the test slow. */
 #define STUB_DELIVER_GAP_US 10000
 
+/* The model, for the steps that give it a carrier integrator or the
+ * receive diagnostics, the stub's hook included. */
+static struct dw1000_emulation *g_emulation;
+
 #define QUEUE_MAX  8
 #define TX_AT_MAX  16
 #define FRAME_MAX  40
@@ -218,6 +222,11 @@ struct stub {
      * a RESPONSE: on the receiver WAIT4RESP put up. */
     bool          final_after;
     uint32_t      final_xseq;
+
+    /* With final_after: the diagnostics the model gives the frames it
+     * receives from the FINAL on, set as the FINAL is delivered, so that
+     * they differ from the POLL's. NULL leaves the POLL's in place. */
+    const struct dw1000_emulation_rx_diagnostics *final_diag;
 };
 
 #define PEER_OFF        0
@@ -243,6 +252,13 @@ struct stub {
  * offset, or a side swapped for the other, cannot pass. */
 static const uint16_t peer_diag[8] = {
     1021, 1022, 48000, 12001, 12002, 12003, 61, 23001,
+};
+/* The model's values for the FINAL, every one different from
+ * init_diag's, so a line that carried the POLL's cannot pass. */
+static const struct dw1000_emulation_rx_diagnostics final_diag = {
+    .rxpacc   = 881,   .rxpacc_nosat = 882,
+    .fp_index = 46100, .fp_ampl1 = 10001, .fp_ampl2 = 10002,
+    .fp_ampl3 = 10003, .std_noise = 71,   .cir_pwr = 21001,
 };
 static const struct dw1000_emulation_rx_diagnostics init_diag = {
     .rxpacc   = 993,   .rxpacc_nosat = 994,
@@ -372,6 +388,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	unsigned        b;
 	bool            gap, hold, first, fin;
 	uint32_t        fin_xseq;
+	const struct dw1000_emulation_rx_diagnostics *fin_diag;
 
 	for (b = 0; b < 5; b++)
 	    frame_stamp |= (uint64_t)in.tx.frame[b] << (8 * b);
@@ -389,6 +406,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	if (fin)
 	    s->final_after = false;
 	fin_xseq = s->final_xseq;
+	fin_diag = fin ? s->final_diag : NULL;
 	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
 		& STUB_CLOCK_MASK;
 	gap = s->gap_foreign && memcmp(in.tx.frame, "dwp", 3) == 0 &&
@@ -437,6 +455,10 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    uint8_t f[12];
 
 	    dw1000_sleep(1000);
+	    /* Before the FINAL is delivered: the receiver reads the model's
+	     * values as the frame arrives, after the POLL's were read. */
+	    if (fin_diag != NULL)
+		dw1000_emulation_rx_diagnostics(g_emulation, fin_diag);
 	    stub_deliver(s, peer, peerlen, f, peer_header(f, 'F', fin_xseq));
 	}
 
@@ -576,8 +598,6 @@ static dw1000_t dw;
  * each such step before it returns. */
 static dw1000_config_t *cfgp;
 
-/* The model, for the one step that gives it a carrier integrator. */
-static struct dw1000_emulation *g_emulation;
 
 /* When set by a step, every edge of the interrupt line is lost before
  * the latch, as an edge the host's GPIO missed is: the role sees an
@@ -950,14 +970,15 @@ step_resp_after_foreign(struct stub *s)
     s->queued = s->sent = 0;
     pthread_mutex_unlock(&s->lock);
 
-    if (nlines != 1 || strncmp(lines[0], "STATS ", 6) != 0)
-	return REASON("%u lines, wanted a STATS line alone", nlines);
+    if (nlines != 2 || strncmp(lines[0], "TWRR ", 5) != 0 ||
+	strncmp(lines[1], "STATS ", 6) != 0)
+	return REASON("%u lines, wanted a TWRR line and a STATS", nlines);
     if (r.polled != 1 || r.answered != 1)
 	return REASON("polled=%u answered=%u, wanted 1 and 1: %s",
-		      (unsigned)r.polled, (unsigned)r.answered, lines[0]);
-    if (field(lines[0], "heard") != 2 ||
-	field(lines[0], "drop_foreign") != 1)
-	return REASON("wanted heard=2 drop_foreign=1: %s", lines[0]);
+		      (unsigned)r.polled, (unsigned)r.answered, lines[1]);
+    if (field(lines[1], "heard") != 2 ||
+	field(lines[1], "drop_foreign") != 1)
+	return REASON("wanted heard=2 drop_foreign=1: %s", lines[1]);
 
     return NULL;
 }
@@ -998,14 +1019,15 @@ step_resp_xseq_wide(struct stub *s)
     memcpy(hdr, s->tx_hdr, sizeof(hdr));
     pthread_mutex_unlock(&s->lock);
 
-    if (nlines != 1 || strncmp(lines[0], "STATS ", 6) != 0)
-	return REASON("%u lines, wanted a STATS line alone", nlines);
-    if (field(lines[0], "drop_seq") != 1)
+    if (nlines != 2 || strncmp(lines[0], "TWRR ", 5) != 0 ||
+	strncmp(lines[1], "STATS ", 6) != 0)
+	return REASON("%u lines, wanted a TWRR line and a STATS", nlines);
+    if (field(lines[1], "drop_seq") != 1)
 	return REASON("wanted drop_seq=1, the FINAL of exchange 0x%08"
-		      PRIx32 " dropped: %s", other, lines[0]);
+		      PRIx32 " dropped: %s", other, lines[1]);
     if (r.polled != 1 || r.answered != 1)
 	return REASON("polled=%u answered=%u, wanted 1 and 1: %s",
-		      (unsigned)r.polled, (unsigned)r.answered, lines[0]);
+		      (unsigned)r.polled, (unsigned)r.answered, lines[1]);
     for (i = 0; i < ntx; i++) {
 	const uint8_t *h = hdr[i];
 
@@ -1054,6 +1076,154 @@ has(const char *line, const char *kv)
 
     snprintf(pattern, sizeof(pattern), " %s ", kv);
     return strstr(line, pattern);
+}
+
+/* The responder's TWRR line, one per POLL it heard. The POLL is given
+ * the diagnostics init_diag and, when there is a FINAL, the FINAL
+ * final_diag, so the FINAL's eight values on the line are the second
+ * set. */
+static const char *const diag_name[8] = {
+    "rxpacc", "rxpacc_nosat", "fp_index", "fp_ampl1",
+    "fp_ampl2", "fp_ampl3", "std_noise", "cir_pwr",
+};
+
+/* Run the responder against a POLL (and a FINAL when @p with_final),
+ * leaving what it emitted in lines[]. */
+static struct dw1000_probe_twr_resp_result
+resp_twrr_run(struct stub *s, bool ss, bool with_final, uint32_t xseq)
+{
+    struct dw1000_probe_twr_resp_result r;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer        = PEER_OFF;
+    /* The FINAL goes out as the RESPONSE does, the hook step_resp_xseq_wide
+     * uses, carrying this exchange's number. */
+    s->final_after = with_final;
+    s->final_xseq  = xseq;
+    s->final_diag  = with_final ? &final_diag : NULL;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_emulation_rx_diagnostics(g_emulation, &init_diag);
+    enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
+
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, 1, ss, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->final_after = false;
+    s->final_diag  = NULL;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
+    return r;
+}
+
+/* What the three TWRR steps share: the line, then STATS, the exchange
+ * number, `heard`, `sent` and the origin. NULL when it holds. */
+static const char *
+twrr_shape(const char *line, uint32_t xseq, const char *heard,
+	   const char *sent)
+{
+    char want[40];
+
+    if (nlines != 2 || strncmp(lines[0], "TWRR ", 5) != 0 ||
+	strncmp(lines[1], "STATS ", 6) != 0)
+	return REASON("%u lines, wanted a TWRR line and a STATS", nlines);
+    if (field(line, "xseq") != (long)xseq)
+	return REASON("xseq: %s", line);
+    snprintf(want, sizeof(want), "heard=%s", heard);
+    if (!has(line, want))
+	return REASON("wanted %s: %s", want, line);
+    snprintf(want, sizeof(want), "sent=%s", sent);
+    if (!has(line, want))
+	return REASON("wanted %s: %s", want, line);
+    if (strstr(line, " node=T1 role=twr_resp run=-") == NULL)
+	return REASON("origin: %s", line);
+    return NULL;
+}
+
+/* Every final_ field absent, as when no FINAL was heard. */
+static const char *
+twrr_no_final_fields(const char *line)
+{
+    unsigned k;
+
+    for (k = 0; k < 8; k++) {
+	char key[40];
+
+	snprintf(key, sizeof(key), "final_%s=-", diag_name[k]);
+	if (!has(line, key))
+	    return REASON("wanted %s: %s", key, line);
+    }
+    return NULL;
+}
+
+/* A full double-sided exchange: the FINAL came, the REPORT left, and
+ * the line carries the FINAL's eight values. */
+static const char *
+step_resp_twrr_full(struct stub *s)
+{
+    const uint16_t mine[8] = {
+	final_diag.rxpacc,   final_diag.rxpacc_nosat,
+	final_diag.fp_index, final_diag.fp_ampl1,
+	final_diag.fp_ampl2, final_diag.fp_ampl3,
+	final_diag.std_noise, final_diag.cir_pwr,
+    };
+    struct dw1000_probe_twr_resp_result r;
+    const char *why;
+    unsigned k;
+
+    r = resp_twrr_run(s, false, true, 0x01020304u);
+    if (r.polled != 1 || r.answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1",
+		      (unsigned)r.polled, (unsigned)r.answered);
+    if ((why = twrr_shape(lines[0], 0x01020304u, "pf", "rt")) != NULL)
+	return why;
+    for (k = 0; k < 8; k++) {
+	char key[32];
+
+	snprintf(key, sizeof(key), "final_%s", diag_name[k]);
+	if (field(lines[0], key) != (long)mine[k])
+	    return REASON("%s=%ld, want %u: %s", key, field(lines[0], key),
+			  (unsigned)mine[k], lines[0]);
+    }
+    return NULL;
+}
+
+/* The FINAL withheld: the POLL heard and the RESPONSE sent, no REPORT,
+ * and nothing of a FINAL to report. */
+static const char *
+step_resp_twrr_no_final(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result r;
+    const char *why;
+
+    r = resp_twrr_run(s, false, false, 7);
+    if (r.polled != 1 || r.answered != 0)
+	return REASON("polled=%u answered=%u, wanted 1 and 0",
+		      (unsigned)r.polled, (unsigned)r.answered);
+    if ((why = twrr_shape(lines[0], 7, "p", "r")) != NULL)
+	return why;
+    return twrr_no_final_fields(lines[0]);
+}
+
+/* A single-sided exchange has no FINAL to hear: heard=p always, and
+ * the REPORT leaves all the same. */
+static const char *
+step_resp_twrr_ss(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result r;
+    const char *why;
+
+    r = resp_twrr_run(s, true, false, 9);
+    if (r.polled != 1 || r.answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1",
+		      (unsigned)r.polled, (unsigned)r.answered);
+    if ((why = twrr_shape(lines[0], 9, "p", "rt")) != NULL)
+	return why;
+    return twrr_no_final_fields(lines[0]);
 }
 
 /* Four frames, the stand-in answering all of them: every counted attempt
@@ -2674,6 +2844,10 @@ main(void)
     step("a single-buffered responder answers after a foreign frame",
 	 step_resp_after_foreign(&stub));
     step("responder: a 32-bit xseq",  step_resp_xseq_wide(&stub));
+    step("responder: TWRR line, FINAL heard", step_resp_twrr_full(&stub));
+    step("responder: TWRR line, FINAL withheld",
+	 step_resp_twrr_no_final(&stub));
+    step("responder: TWRR line, single-sided", step_resp_twrr_ss(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
     step("the reception account partitions heard",
 	 step_init_account(&stub));

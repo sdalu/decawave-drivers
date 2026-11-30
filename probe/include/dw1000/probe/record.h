@@ -51,8 +51,9 @@
  *
  * NO_RESPONSE does not say which way the loss went: a POLL the responder
  * never heard and a RESPONSE the initiator never heard look the same from
- * here. The responder's own STATS line (`of=`, the POLLs it answered)
- * tells them apart across a run.
+ * here. The responder's TWRR line (struct dw1000_probe_twrr), one per
+ * POLL it heard and joined to this record by `xseq`, tells them apart:
+ * a POLL it heard has a line, one it did not has none.
  */
 typedef enum {
     DW1000_PROBE_STATUS_OK = 0,        /**< every frame, distances computed       */
@@ -443,6 +444,98 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  * truncation is visible in the return value.
  */
 #define DW1000_PROBE_RECORD_MAX 912
+
+/*===========================================================================*/
+/* The responder's per-exchange line                                         */
+/*===========================================================================*/
+
+/**
+ * @brief What the responder heard of an exchange: the POLL alone, or the
+ *        FINAL too. Single-sided there is no FINAL, so POLL always.
+ */
+typedef enum {
+    DW1000_PROBE_TWRR_HEARD_POLL = 0,  /**< printed `p`                       */
+    DW1000_PROBE_TWRR_HEARD_FINAL,     /**< the POLL and the FINAL: `pf`      */
+    DW1000_PROBE_TWRR_HEARD__COUNT
+} dw1000_probe_twrr_heard_t;
+
+/** @brief What the responder sent of an exchange. */
+typedef enum {
+    DW1000_PROBE_TWRR_SENT_NONE = 0,   /**< nothing left: `-`                 */
+    DW1000_PROBE_TWRR_SENT_RESPONSE,   /**< the RESPONSE alone: `r`           */
+    DW1000_PROBE_TWRR_SENT_REPORT,     /**< the RESPONSE and the REPORT: `rt` */
+    DW1000_PROBE_TWRR_SENT__COUNT
+} dw1000_probe_twrr_sent_t;
+
+/** @brief `p` or `pf`, as printed in `heard=`. Never NULL; out of range
+ *         gives "invalid". */
+const char *dw1000_probe_twrr_heard_name(dw1000_probe_twrr_heard_t heard);
+
+/** @brief `-`, `r` or `rt`, as printed in `sent=`. Never NULL; out of
+ *         range gives "invalid". */
+const char *dw1000_probe_twrr_sent_name(dw1000_probe_twrr_sent_t sent);
+
+/**
+ * @brief Which of a TWRR line's FINAL values were heard: one bit per
+ *        field, a clear bit printing `-`. All eight are absent together
+ *        when no FINAL came, and each has its own bit all the same, so
+ *        that a field is absent in the one way every other field is.
+ */
+#define DW1000_PROBE_TWRR_F_RXPACC        UINT32_C(0x01)
+#define DW1000_PROBE_TWRR_F_RXPACC_NOSAT  UINT32_C(0x02)
+#define DW1000_PROBE_TWRR_F_FP_INDEX      UINT32_C(0x04)
+#define DW1000_PROBE_TWRR_F_FP_AMPL1      UINT32_C(0x08)
+#define DW1000_PROBE_TWRR_F_FP_AMPL2      UINT32_C(0x10)
+#define DW1000_PROBE_TWRR_F_FP_AMPL3      UINT32_C(0x20)
+#define DW1000_PROBE_TWRR_F_STD_NOISE     UINT32_C(0x40)
+#define DW1000_PROBE_TWRR_F_CIR_PWR       UINT32_C(0x80)
+/** @brief All eight. */
+#define DW1000_PROBE_TWRR_F_ALL           UINT32_C(0xff)
+
+/**
+ * @brief One exchange as the responder saw it: a POLL it heard.
+ *
+ * The responder emits one line per POLL, so that a reader holding both
+ * ends' logs can tell which way a loss went (see
+ * #DW1000_PROBE_STATUS_NO_RESPONSE): the initiator's record joined to
+ * this line by @p xseq, the exchange number the frames carried. The
+ * `final_` values are dw1000_rx_get_diagnostics() of the FINAL, raw, in
+ * the units of the `resp_` and `init_` ones of the TWR line.
+ */
+struct dw1000_probe_twrr {
+    uint32_t xseq;              /**< exchange number on the wire         */
+    dw1000_probe_twrr_heard_t heard;
+    dw1000_probe_twrr_sent_t  sent;
+    uint32_t present;           /**< DW1000_PROBE_TWRR_F_* for the values */
+
+    uint16_t final_rxpacc;
+    uint16_t final_rxpacc_nosat;
+    uint16_t final_fp_index;
+    uint16_t final_fp_ampl1;
+    uint16_t final_fp_ampl2;
+    uint16_t final_fp_ampl3;
+    uint16_t final_std_noise;
+    uint16_t final_cir_pwr;
+};
+
+/**
+ * @brief Write the `TWRR xseq=...` line for one exchange the responder
+ *        heard.
+ *
+ * Keys, in order: `xseq=` `heard=` `sent=` the eight `final_` values,
+ * then `node=` `role=` `run=`. Same contract as
+ * dw1000_probe_record_format(), and the same reason for it living here.
+ */
+size_t dw1000_probe_twrr_format(char *buf, size_t len,
+                                const struct dw1000_probe_twrr *twrr,
+                                const struct dw1000_probe_origin *origin);
+
+/**
+ * @brief Enough for any TWRR line, PROVIDED the origin's `node` and
+ *        `run` are each at most 64 bytes: every value at 65535, `xseq`
+ *        at 4294967295, the longest role name, and slack.
+ */
+#define DW1000_PROBE_TWRR_MAX 384
 
 /**
  * @brief What a whole run amounted to.

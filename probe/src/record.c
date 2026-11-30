@@ -7,7 +7,7 @@
 
 /**
  * @file    record.c
- * @brief   The four lines, and the one piece of arithmetic behind them.
+ * @brief   The lines, and the one piece of arithmetic behind them.
  *
  * @addtogroup PROBE
  * @{
@@ -400,6 +400,65 @@ dw1000_probe_record_format(char *buf, size_t len,
 }
 
 #undef FMT_DIAG
+
+const char *
+dw1000_probe_twrr_heard_name(dw1000_probe_twrr_heard_t heard)
+{
+    switch (heard) {
+    case DW1000_PROBE_TWRR_HEARD_POLL:   return "p";
+    case DW1000_PROBE_TWRR_HEARD_FINAL:  return "pf";
+    case DW1000_PROBE_TWRR_HEARD__COUNT: break;
+    }
+    return "invalid";
+}
+
+const char *
+dw1000_probe_twrr_sent_name(dw1000_probe_twrr_sent_t sent)
+{
+    switch (sent) {
+    case DW1000_PROBE_TWRR_SENT_NONE:     return "-";
+    case DW1000_PROBE_TWRR_SENT_RESPONSE: return "r";
+    case DW1000_PROBE_TWRR_SENT_REPORT:   return "rt";
+    case DW1000_PROBE_TWRR_SENT__COUNT:   break;
+    }
+    return "invalid";
+}
+
+/* One FINAL value of the line below, `p` and `twrr` being its own. */
+#define FMT_FINAL(b, bit, field)					\
+    fmt_u16((b), sizeof(b), p, (bit), twrr->field)
+
+size_t
+dw1000_probe_twrr_format(char *buf, size_t len,
+                         const struct dw1000_probe_twrr *twrr,
+                         const struct dw1000_probe_origin *origin)
+{
+    const uint64_t p = twrr->present;
+    char b[8][DW1000_PROBE_U16_BUFSZ];
+
+    return (size_t)snprintf(buf, len,
+	"TWRR xseq=%lu heard=%s sent=%s"
+	" final_rxpacc=%s final_rxpacc_nosat=%s final_fp_index=%s"
+	" final_fp_ampl1=%s final_fp_ampl2=%s final_fp_ampl3=%s"
+	" final_std_noise=%s final_cir_pwr=%s"
+	" node=%s role=%s run=%s",
+	(unsigned long)twrr->xseq,
+	dw1000_probe_twrr_heard_name(twrr->heard),
+	dw1000_probe_twrr_sent_name(twrr->sent),
+	FMT_FINAL(b[0], DW1000_PROBE_TWRR_F_RXPACC,       final_rxpacc),
+	FMT_FINAL(b[1], DW1000_PROBE_TWRR_F_RXPACC_NOSAT, final_rxpacc_nosat),
+	FMT_FINAL(b[2], DW1000_PROBE_TWRR_F_FP_INDEX,     final_fp_index),
+	FMT_FINAL(b[3], DW1000_PROBE_TWRR_F_FP_AMPL1,     final_fp_ampl1),
+	FMT_FINAL(b[4], DW1000_PROBE_TWRR_F_FP_AMPL2,     final_fp_ampl2),
+	FMT_FINAL(b[5], DW1000_PROBE_TWRR_F_FP_AMPL3,     final_fp_ampl3),
+	FMT_FINAL(b[6], DW1000_PROBE_TWRR_F_STD_NOISE,    final_std_noise),
+	FMT_FINAL(b[7], DW1000_PROBE_TWRR_F_CIR_PWR,      final_cir_pwr),
+	fmt_str(origin->node),
+	dw1000_probe_role_name(origin->role),
+	fmt_str(origin->run));
+}
+
+#undef FMT_FINAL
 
 size_t
 dw1000_probe_stats_format(char *buf, size_t len,

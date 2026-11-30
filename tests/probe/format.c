@@ -861,6 +861,158 @@ case_record_widest(void)
 }
 
 
+/*----------------------------------------------------------------------*/
+/* The responder's TWRR line                                            */
+/*----------------------------------------------------------------------*/
+
+static const struct dw1000_probe_twrr twrr_base = {
+    .xseq = 4100,
+    .heard = DW1000_PROBE_TWRR_HEARD_FINAL,
+    .sent = DW1000_PROBE_TWRR_SENT_REPORT,
+    .present = DW1000_PROBE_TWRR_F_ALL,
+    .final_rxpacc = 1021, .final_rxpacc_nosat = 1022,
+    .final_fp_index = 48000, .final_fp_ampl1 = 12001,
+    .final_fp_ampl2 = 12002, .final_fp_ampl3 = 12003,
+    .final_std_noise = 61, .final_cir_pwr = 23001,
+};
+
+static const char *
+case_twrr_complete(void)
+{
+    static const char expected[] =
+	"TWRR xseq=4100 heard=pf sent=rt"
+	" final_rxpacc=1021 final_rxpacc_nosat=1022 final_fp_index=48000"
+	" final_fp_ampl1=12001 final_fp_ampl2=12002 final_fp_ampl3=12003"
+	" final_std_noise=61 final_cir_pwr=23001"
+	" node=D4 role=twr_resp run=r1";
+    static const char poll_only[] =
+	"TWRR xseq=4100 heard=p sent=-"
+	" final_rxpacc=- final_rxpacc_nosat=- final_fp_index=-"
+	" final_fp_ampl1=- final_fp_ampl2=- final_fp_ampl3=-"
+	" final_std_noise=- final_cir_pwr=-"
+	" node=D4 role=twr_resp run=r1";
+    static const char response[] = " heard=p sent=r final_rxpacc=- ";
+    struct dw1000_probe_origin o = {
+	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
+    };
+    struct dw1000_probe_twrr t = twrr_base;
+    char buf[DW1000_PROBE_TWRR_MAX];
+    size_t n;
+
+    n = dw1000_probe_twrr_format(buf, sizeof(buf), &t, &o);
+    if (n != strlen(expected))
+	return REASON("length %zu, want %zu", n, strlen(expected));
+    if (strcmp(buf, expected) != 0)
+	return REASON("got '%s'", buf);
+
+    /* The POLL alone, nothing sent, the FINAL's values all absent. */
+    t.heard   = DW1000_PROBE_TWRR_HEARD_POLL;
+    t.sent    = DW1000_PROBE_TWRR_SENT_NONE;
+    t.present = 0;
+    dw1000_probe_twrr_format(buf, sizeof(buf), &t, &o);
+    if (strcmp(buf, poll_only) != 0)
+	return REASON("got '%s'", buf);
+
+    t.sent = DW1000_PROBE_TWRR_SENT_RESPONSE;
+    dw1000_probe_twrr_format(buf, sizeof(buf), &t, &o);
+    if (strstr(buf, response) == NULL)
+	return REASON("sent=r: '%s'", buf);
+
+    if (strcmp(dw1000_probe_twrr_heard_name(DW1000_PROBE_TWRR_HEARD__COUNT),
+	       "invalid") != 0 ||
+	strcmp(dw1000_probe_twrr_sent_name(DW1000_PROBE_TWRR_SENT__COUNT),
+	       "invalid") != 0)
+	return "__COUNT should be 'invalid'";
+    return NULL;
+}
+
+static const char *
+case_twrr_cleared_bits(void)
+{
+    struct dw1000_probe_origin o = {
+	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
+    };
+    static const struct { uint32_t bit; const char *name; } t[] = {
+	{ DW1000_PROBE_TWRR_F_RXPACC,       "final_rxpacc"       },
+	{ DW1000_PROBE_TWRR_F_RXPACC_NOSAT, "final_rxpacc_nosat" },
+	{ DW1000_PROBE_TWRR_F_FP_INDEX,     "final_fp_index"     },
+	{ DW1000_PROBE_TWRR_F_FP_AMPL1,     "final_fp_ampl1"     },
+	{ DW1000_PROBE_TWRR_F_FP_AMPL2,     "final_fp_ampl2"     },
+	{ DW1000_PROBE_TWRR_F_FP_AMPL3,     "final_fp_ampl3"     },
+	{ DW1000_PROBE_TWRR_F_STD_NOISE,    "final_std_noise"    },
+	{ DW1000_PROBE_TWRR_F_CIR_PWR,      "final_cir_pwr"      },
+    };
+    char full[DW1000_PROBE_TWRR_MAX];
+    char want[DW1000_PROBE_TWRR_MAX];
+    char buf[DW1000_PROBE_TWRR_MAX];
+    uint32_t seen = 0;
+    size_t i;
+
+    dw1000_probe_twrr_format(full, sizeof(full), &twrr_base, &o);
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	struct dw1000_probe_twrr r = twrr_base;
+
+	seen |= t[i].bit;
+	if (!line_with_dash(want, sizeof(want), full, t[i].name))
+	    return REASON("field '%s' not in '%s'", t[i].name, full);
+	r.present = DW1000_PROBE_TWRR_F_ALL & ~t[i].bit;
+	dw1000_probe_twrr_format(buf, sizeof(buf), &r, &o);
+	if (strcmp(buf, want) != 0)
+	    return REASON("clearing 0x%" PRIx32 ": got '%s', want '%s'",
+			  t[i].bit, buf, want);
+    }
+    if (seen != DW1000_PROBE_TWRR_F_ALL)
+	return REASON("table covers 0x%" PRIx32 ", DW1000_PROBE_TWRR_F_ALL"
+		      " is 0x%" PRIx32, seen,
+		      (uint32_t)DW1000_PROBE_TWRR_F_ALL);
+    return NULL;
+}
+
+/* The widest TWRR line: every field present at its widest, every
+ * heard and sent, the longest role name, both origin strings at the 64
+ * bytes DW1000_PROBE_TWRR_MAX states. */
+static const char *
+case_twrr_widest(void)
+{
+    char wide[65];
+    char buf[DW1000_PROBE_TWRR_MAX];
+    struct dw1000_probe_origin o;
+    struct dw1000_probe_twrr r;
+    size_t want = 0;
+    int role, heard, sent;
+
+    memset(wide, 'x', sizeof(wide) - 1);
+    wide[sizeof(wide) - 1] = '\0';
+    o.node = wide;
+    o.run  = wide;
+
+    memset(&r, 0, sizeof(r));
+    r.xseq    = UINT32_MAX;
+    r.present = DW1000_PROBE_TWRR_F_ALL;
+    r.final_rxpacc = r.final_rxpacc_nosat = r.final_fp_index = UINT16_MAX;
+    r.final_fp_ampl1 = r.final_fp_ampl2 = r.final_fp_ampl3 = UINT16_MAX;
+    r.final_std_noise = r.final_cir_pwr = UINT16_MAX;
+
+    for (role = 0; role < DW1000_PROBE_ROLE__COUNT; role++)
+	for (heard = 0; heard < DW1000_PROBE_TWRR_HEARD__COUNT; heard++)
+	    for (sent = 0; sent < DW1000_PROBE_TWRR_SENT__COUNT; sent++) {
+		size_t n;
+
+		o.role  = (dw1000_probe_role_t)role;
+		r.heard = (dw1000_probe_twrr_heard_t)heard;
+		r.sent  = (dw1000_probe_twrr_sent_t)sent;
+		n = dw1000_probe_twrr_format(buf, sizeof(buf), &r, &o);
+		if (n > want)
+		    want = n;
+	    }
+    if (want >= DW1000_PROBE_TWRR_MAX)
+	return REASON("the widest TWRR line wants %zu bytes,"
+		      " DW1000_PROBE_TWRR_MAX is %d",
+		      want, DW1000_PROBE_TWRR_MAX);
+    return NULL;
+}
+
+
 /* The record's seq counts the run past the 65535 a 16-bit field repeats
  * at. */
 static const char *
@@ -1210,6 +1362,9 @@ main(void)
     step("distances: past int32_t, absent",
 	 case_distances_too_far());
     step("the widest TWR line fits",   case_record_widest());
+    step("TWRR line, complete",        case_twrr_complete());
+    step("TWRR line, cleared bit",     case_twrr_cleared_bits());
+    step("the widest TWRR line fits",  case_twrr_widest());
     step("a long run's seq",           case_seq_wide());
     step("distances: stale bits",      case_distances_stale_bits());
     step("exchange names",             case_exchange_names());

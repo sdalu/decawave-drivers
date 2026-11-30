@@ -265,9 +265,33 @@ TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
 STATS role=twr_init … completed=30 of=30 heard=70 drop_unwatched=0 …
 ```
 
-The responder prints `READY` before it listens and its own `STATS` line
-at the end, `of=` being the POLLs it answered (the warm-up included)
-and `completed=` the REPORTs it sent.
+The responder prints `READY` before it listens, one `TWRR` line per
+POLL it heard, and its own `STATS` line at the end, `of=` being the
+POLLs it answered (the warm-up included) and `completed=` the REPORTs
+it sent.
+
+The `TWRR` line says what the responder made of an exchange, so that a
+loss can be given a direction, which the initiator's record alone
+cannot do:
+
+```text
+TWRR xseq=2 heard=pf sent=rt final_rxpacc=… … final_cir_pwr=… node=rpi-d role=twr_resp run=-
+```
+
+`heard` is `p` for the POLL alone and `pf` when the FINAL came too
+(single-sided, `p` always); `sent` is `-` for nothing, `r` for the
+RESPONSE and `rt` for the RESPONSE and the REPORT. The eight `final_`
+values are the FINAL's receive diagnostics, as the `resp_` and `init_`
+ones of the `TWR` line, and `-` when no FINAL was heard. Each node logs
+what it heard under the exchange number, and the two logs are joined
+afterwards on `xseq`, which needs both of them:
+
+| Lost                | Seen as                                              |
+| :------------------ | :--------------------------------------------------- |
+| the POLL            | an initiator record with `t_sp`, no `TWRR` of its `xseq` |
+| the RESPONSE        | `sent` contains `r` and `status=no-response`         |
+| the FINAL           | `t_sf` present and `heard=p` (double-sided)          |
+| the REPORT          | `sent=rt` and `status=no-report`                     |
 
 Three distance estimates, all in millimetres, and they do not agree to
 the millimetre, which is the useful part:
