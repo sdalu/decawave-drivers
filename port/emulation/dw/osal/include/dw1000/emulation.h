@@ -25,6 +25,7 @@
 #ifndef __DW1000_EMULATION_H__
 #define __DW1000_EMULATION_H__
 
+#include <pthread.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -376,6 +377,45 @@ void dw1000_emulation_destroy(struct dw1000_emulation *e);
  * @return device time in units of @p DW1000_TIME_CLOCK_HZ, 40 bits
  */
 uint64_t dw1000_emulation_clock(void);
+
+/**
+ * A clock the model can run on, in place of real time.
+ *
+ * The model reads the time through now() and sleeps until a deadline
+ * through wait_until(); both count device ticks on the same timeline, as
+ * 64-bit values that are not masked to 40 bits.
+ */
+struct dw1000_emulation_clock {
+    /** The device time, in units of @p DW1000_TIME_CLOCK_HZ, unmasked. */
+    uint64_t (*now)(void *arg);
+
+    /**
+     * Waits on @p cond, with @p mutex held as pthread_cond_timedwait()
+     * requires, until @p cond is signalled or the clock reaches @p at
+     * (device ticks, as now() counts them). Returns 0 when signalled,
+     * ETIMEDOUT when @p at was reached or already passed. A clock that
+     * is stopped must not let a real-time timeout end the wait: only its
+     * advance, or a signal, does.
+     */
+    int (*wait_until)(void *arg, pthread_cond_t *cond,
+		      pthread_mutex_t *mutex, uint64_t at);
+
+    void *arg;				/**< passed to both functions */
+};
+
+/**
+ * Installs the clock the model runs on, for the whole process.
+ *
+ * The default is CLOCK_REALTIME scaled as dw1000_emulation_clock()
+ * describes, which is what a medium server stamps its frames with. The
+ * clock is read by the model's threads without a lock, so it is replaced
+ * only while no model exists: a call while one does is a fatal error.
+ * dw1000_emulation_clock() follows it; dw1000_now(), the host clock, does
+ * not. @p clock must outlive every model created after the call.
+ *
+ * @param clock		the clock, or NULL for real time
+ */
+void dw1000_emulation_clock_set(const struct dw1000_emulation_clock *clock);
 
 
 /*-- IO Packet definition and helpers ----------------------------------*/

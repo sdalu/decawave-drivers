@@ -48,6 +48,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <inttypes.h>
 #include <pthread.h>
@@ -567,14 +568,61 @@ e_crc16_ccitt(const uint8_t *src, size_t len)
  * times 638976 cannot overflow. Truncating there matches the server's
  * floor, since the seconds term is a whole number of ticks.
  */
-static uint64_t e_clock_full(void) {
+static uint64_t e_real_now(void *arg) {
     struct timespec ts;
 
+    (void)arg;
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
 	EMU_FATAL("clock_gettime(CLOCK_REALTIME) failed");
 
     return ((uint64_t)ts.tv_sec * DW1000_TIME_CLOCK_HZ)
 	 + ((uint64_t)ts.tv_nsec * 638976ull) / 10000ull;
+}
+
+/* Waits on CLOCK_REALTIME, the clock now() counts, so that a step of the
+ * host clock moves both.
+ */
+static int e_real_wait_until(void *arg, pthread_cond_t *cond,
+			     pthread_mutex_t *mutex, uint64_t at) {
+    int64_t ticks = (int64_t)(at - e_real_now(arg));
+    if (ticks <= 0)
+	return ETIMEDOUT;
+
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    uint64_t ns = (uint64_t)((ticks * 10000ull) / 638976ull);
+    until.tv_sec  += (time_t)(ns / 1000000000ull);
+    until.tv_nsec += (long)  (ns % 1000000000ull);
+    if (until.tv_nsec >= 1000000000L) {
+	until.tv_nsec -= 1000000000L;
+	until.tv_sec  += 1;
+    }
+    return pthread_cond_timedwait(cond, mutex, &until);
+}
+
+static const struct dw1000_emulation_clock e_real_clock = {
+    .now        = e_real_now,
+    .wait_until = e_real_wait_until,
+    .arg        = NULL,
+};
+
+/* The installed clock: process-wide, and changed only while no model
+ * exists, so the threads of a model read it without a lock.
+ */
+static const struct dw1000_emulation_clock *e_clock = &e_real_clock;
+static atomic_int e_models;		/* models created and not destroyed */
+
+void dw1000_emulation_clock_set(const struct dw1000_emulation_clock *clock) {
+    if (atomic_load(&e_models) != 0)
+	EMU_FATAL("the clock cannot change while a model exists");
+    if (clock != NULL && (clock->now == NULL || clock->wait_until == NULL))
+	EMU_FATAL("a clock needs both now() and wait_until()");
+
+    e_clock = (clock != NULL) ? clock : &e_real_clock;
+}
+
+static uint64_t e_clock_full(void) {
+    return e_clock->now(e_clock->arg);
 }
 
 uint64_t dw1000_emulation_clock(void) {
@@ -1080,20 +1128,11 @@ static void *e_timer_thread(void *args) {
 
 	int64_t ticks = (int64_t)(e->deadline[next].at - now);
 	if (ticks > 0) {
-	    /* Not yet. Sleep on the same clock the deadline is expressed
-	     * in (CLOCK_REALTIME, which is what dw1000_emulation_clock()
-	     * samples), so that a step of the host clock moves both.
+	    /* Not yet. Sleep on the clock the deadline is expressed in,
+	     * until signalled or until it reaches the deadline.
 	     */
-	    struct timespec until;
-	    clock_gettime(CLOCK_REALTIME, &until);
-	    uint64_t ns = (uint64_t)((ticks * 10000ull) / 638976ull);
-	    until.tv_sec  += (time_t)(ns / 1000000000ull);
-	    until.tv_nsec += (long)  (ns % 1000000000ull);
-	    if (until.tv_nsec >= 1000000000L) {
-		until.tv_nsec -= 1000000000L;
-		until.tv_sec  += 1;
-	    }
-	    pthread_cond_timedwait(&e->timer_cond, &e->mutex, &until);
+	    e_clock->wait_until(e_clock->arg, &e->timer_cond, &e->mutex,
+				e->deadline[next].at);
 	    // Re-derive everything: the slot may have been disarmed.
 	    continue;
 	}
@@ -1313,6 +1352,7 @@ dw1000_emulation_create(rsvc_t *rsvc,
     if (e == NULL)
 	EMU_FATAL("out of memory allocating the emulation");
 
+    atomic_fetch_add(&e_models, 1);
     pthread_mutex_init(&e->mutex, NULL);
     pthread_cond_init(&e->timer_cond, NULL);
     pthread_mutex_init(&e->irq_mutex, NULL);
@@ -1444,6 +1484,7 @@ void dw1000_emulation_destroy(struct dw1000_emulation *e) {
     pthread_mutex_destroy(&e->irq_mutex);
     pthread_mutex_destroy(&e->mutex);
     free(e);
+    atomic_fetch_sub(&e_models, 1);
 }
 
 bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,

@@ -274,6 +274,29 @@ non-zero drift has a `SYS_TIME` running at a slightly different rate
 from the timestamps it is handed. Nothing in the protocol carries that
 figure to the node.
 
+#### The seam
+
+Real time is the default, and the reason is the wire contract: the
+medium server stamps frames with real time, so a node on any other clock
+could not compare its `SYS_TIME` with them. Every read of the device
+time and the deadline thread's wait go through one process-wide clock,
+`struct dw1000_emulation_clock` in `dw1000/emulation.h`:
+
+- `now(arg)` returns device ticks, 64-bit, unmasked
+  (`dw1000_emulation_clock()` is it masked to 40 bits);
+- `wait_until(arg, cond, mutex, at)` waits as `pthread_cond_timedwait()`
+  does, with the mutex held, until `cond` is signalled or the clock
+  reaches `at`, and returns 0 or `ETIMEDOUT`. A clock that does not
+  advance must be woken by whatever advances it, never by a real-time
+  timeout.
+
+`dw1000_emulation_clock_set()` installs a clock, or real time again with
+`NULL`. It is a fatal error while any model exists, because the model's
+threads read the clock without a lock. The test-hook holds
+(`dw1000_emulation_timer_hold()`) wait on real time whatever the clock:
+they bound a wait for a thread, not model time. `dw1000_now()`, the host
+clock, is not part of the seam.
+
 ### Delayed send and receive
 
 `DX_TIME` works, for both `TXDLYS` and `RXDLYE`, with `HPDWARN` and
