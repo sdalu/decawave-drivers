@@ -236,8 +236,21 @@ pac_symbols(uint8_t pac)
     return 0;
 }
 
+static const char *
+send_name(dw1000_probe_send_t send)
+{
+    switch (send) {
+    case DW1000_PROBE_SEND_IMMEDIATE: return "immediate";
+    case DW1000_PROBE_SEND_DELAYED:   return "delayed";
+    case DW1000_PROBE_SEND_NONE:      return "-";
+    case DW1000_PROBE_SEND__COUNT:    break;
+    }
+    return "invalid";
+}
+
 size_t
 dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
+                          dw1000_probe_send_t send, bool cir,
                           const struct dw1000_probe_origin *origin)
 {
     dw1000_radio_state_t st;
@@ -261,13 +274,16 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
     n = snprintf(buf, len,
         "SETUP channel=%u bitrate=%u prf=%u preamble=%u pac=%u"
         " tx_code=%u rx_code=%u sfd=%s tx_antd=%u rx_antd=%u"
-        " tx_power_db=%s",
+        " tx_power_db=%s dblbuff=%u rxauto=%u send=%s cir=%u",
         (unsigned)st.tx_channel, (unsigned)st.bitrate_kbps,
         (unsigned)st.rx_prf, (unsigned)st.tx_plen, pac_symbols(pac),
         (unsigned)st.tx_pcode, (unsigned)st.rx_pcode,
         st.dwsfd ? "decawave" : "standard",
         (unsigned)st.tx_antenna_delay, (unsigned)st.rx_antenna_delay,
-        power_str);
+        power_str,
+        (unsigned)(dw->config->dblbuff != 0),
+        (unsigned)(dw->config->rxauto != 0),
+        send_name(send), (unsigned)cir);
     if (n < 0)
         return 0;
     if (origin == NULL)
@@ -283,7 +299,8 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
 
 void
 dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,
-                        const char *node_name)
+                        const char *node_name,
+                        dw1000_probe_send_t send, bool cir)
 {
     const struct dw1000_probe_origin origin = {
         .node = node_name,
@@ -292,6 +309,6 @@ dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,
     };
     char line[DW1000_PROBE_RECORD_MAX];
 
-    dw1000_probe_radio_format(line, sizeof(line), dw, &origin);
+    dw1000_probe_radio_format(line, sizeof(line), dw, send, cir, &origin);
     dw1000_emit(line);
 }

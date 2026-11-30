@@ -148,6 +148,18 @@ bool dw1000_probe_radio_resolve(const struct dw1000_probe_radio *radio,
 /*===========================================================================*/
 
 /**
+ * @brief How a role sends its frames: the one condition of a run the
+ *        chip does not hold, so the caller says it (see
+ *        dw1000_probe_radio_format()).
+ */
+typedef enum {
+    DW1000_PROBE_SEND_IMMEDIATE = 0,   /**< at once: `send=immediate`        */
+    DW1000_PROBE_SEND_DELAYED,         /**< at a time set ahead: `delayed`   */
+    DW1000_PROBE_SEND_NONE,            /**< the role sends nothing: `-`      */
+    DW1000_PROBE_SEND__COUNT
+} dw1000_probe_send_t;
+
+/**
  * @brief Write the `SETUP channel=...` line: the radio this run has.
  *
  * Read back off the chip (dw1000_get_radio_state()), not echoed from the
@@ -159,8 +171,11 @@ bool dw1000_probe_radio_resolve(const struct dw1000_probe_radio *radio,
  * Keys, in order: `channel=` `bitrate=` (kbps) `prf=` (MHz)
  * `preamble=` (symbols) `pac=` `tx_code=` `rx_code=` `sfd=`
  * (`decawave` or `standard`) `tx_antd=` `rx_antd=` (ticks)
- * `tx_power_db=`, then, when @p origin is not NULL, `node=` `role=`
- * `run=`. Every role emits one when it starts, before anything else, so
+ * `tx_power_db=`, then the conditions the run reads with: `dblbuff=`
+ * and `rxauto=` (0 or 1, from the driver's configuration), `send=`
+ * (`immediate`, `delayed`, or `-` for a role that sends nothing, @p send) and `cir=` (0 or 1, @p cir), the
+ * last two passed in because the role knows them and the chip does not;
+ * then, when @p origin is not NULL, `node=` `role=` `run=`. Every role emits one when it starts, before anything else, so
  * that two runs at different settings cannot be confused afterwards.
  *
  * SPI traffic: on the thread that owns the chip, never inside an
@@ -168,6 +183,7 @@ bool dw1000_probe_radio_resolve(const struct dw1000_probe_radio *radio,
  * Same return contract as dw1000_probe_record_format().
  */
 size_t dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
+                                 dw1000_probe_send_t send, bool cir,
                                  const struct dw1000_probe_origin *origin);
 
 /**
@@ -177,7 +193,8 @@ size_t dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
  * no exchange is in flight. Called by every role as its first act.
  */
 void dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,
-                             const char *node_name);
+                             const char *node_name,
+                             dw1000_probe_send_t send, bool cir);
 
 /** @} */
 

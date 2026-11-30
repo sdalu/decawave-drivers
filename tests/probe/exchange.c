@@ -2689,12 +2689,36 @@ step_radio_line(struct stub *s)
     int adj_boot;
 
     (void)s;
-    dw1000_probe_radio_format(line, sizeof(line), &dw, NULL);
+    dw1000_probe_radio_format(line, sizeof(line), &dw,
+			      DW1000_PROBE_SEND_IMMEDIATE, false, NULL);
     if (strncmp(line, want_boot, sizeof(want_boot) - 1) != 0)
 	return REASON("boot radio: %s", line);
-    dw1000_probe_radio_format(line, sizeof(line), &dw, &o);
+    /* The conditions the run reads with: the chip's configuration, after
+     * the radio and before the origin. */
+    if (strstr(line, " dblbuff=0 rxauto=0 send=immediate cir=0") == NULL)
+	return REASON("the run's conditions: %s", line);
+    dw1000_probe_radio_format(line, sizeof(line), &dw,
+			      DW1000_PROBE_SEND_IMMEDIATE, false, &o);
     if (strstr(line, " node=T1 role=rx run=-") == NULL)
 	return REASON("no origin: %s", line);
+    if (strstr(line, " send=immediate cir=0 node=T1 ") == NULL)
+	return REASON("the conditions before the origin: %s", line);
+    /* A role that sends nothing prints the absent value. */
+    dw1000_probe_radio_format(line, sizeof(line), &dw,
+			      DW1000_PROBE_SEND_NONE, false, &o);
+    if (strstr(line, " send=- cir=0 node=T1 role=rx ") == NULL)
+	return REASON("an rx origin, send=-: %s", line);
+
+    /* dblbuff and rxauto are read from the configuration, send and cir
+     * from the caller. Read only: the chip is not touched. */
+    cfgp->dblbuff = 1;
+    cfgp->rxauto  = 1;
+    dw1000_probe_radio_format(line, sizeof(line), &dw,
+			      DW1000_PROBE_SEND_DELAYED, true, NULL);
+    cfgp->dblbuff = 0;
+    cfgp->rxauto  = 0;
+    if (strstr(line, " dblbuff=1 rxauto=1 send=delayed cir=1") == NULL)
+	return REASON("the run's other conditions: %s", line);
 
     adj_boot = dw.rxpacc_adj;
     dw1000_probe_radio_default(&r, 16436, 16436);
@@ -2709,7 +2733,8 @@ step_radio_line(struct stub *s)
     if (rc != 0)
 	return "dw1000_configure() refused what resolve accepted";
 
-    dw1000_probe_radio_format(line, sizeof(line), &dw, NULL);
+    dw1000_probe_radio_format(line, sizeof(line), &dw,
+			      DW1000_PROBE_SEND_IMMEDIATE, false, NULL);
     if (strncmp(line, want_new, sizeof(want_new) - 1) != 0)
 	return REASON("after reconfiguring: %s", line);
     /* What the power estimate reads: the applied PRF, and an RXPACC

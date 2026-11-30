@@ -352,8 +352,15 @@ off the chip, so that runs at different settings stay apart in a
 capture:
 
 ```text
-SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 node=rpi-d role=twr_resp run=-
+SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 node=rpi-d role=twr_resp run=-
 ```
+
+After the radio, the line says what the run read with: `dblbuff` and
+`rxauto` from the driver's configuration, `send` (`immediate` or
+`delayed`, or `-` for a role that sends nothing) and `cir` (0 or 1)
+from the role, which knows them and the chip does not. The two-way
+exchanges send immediately, `tx` with `--lead` sends delayed, `rx` and
+`temperature` send nothing, and `cir` is 0 everywhere.
 
 The roles a node runs alone emit `TEMP` lines instead: elapsed seconds,
 the die in hundredths of a degree, the supply in millivolts, at the

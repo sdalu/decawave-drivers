@@ -613,7 +613,10 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
         return result;
     }
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TX, node_name);
+    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TX, node_name,
+                            lead_us != 0 ? DW1000_PROBE_SEND_DELAYED
+                                         : DW1000_PROBE_SEND_IMMEDIATE,
+                            false);
     _dw1000_probe_events_start(dw);
 
     /* The receiver off, and kept off: this role heats the far end. */
@@ -807,7 +810,8 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
         return result;
     }
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_RX, node_name);
+    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_RX, node_name,
+                            DW1000_PROBE_SEND_NONE, false);
     _dw1000_probe_events_start(dw);
 
     if (settle != NULL)
@@ -930,7 +934,8 @@ dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
         return result;
     }
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TEMPERATURE, node_name);
+    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TEMPERATURE, node_name,
+                            DW1000_PROBE_SEND_NONE, false);
     _dw1000_probe_events_start(dw);
 
     /* Radio stopped: this is the baseline, and the cooling curve. */

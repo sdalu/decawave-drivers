@@ -903,7 +903,8 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
 
     /* What radio this run has, then READY: both safe to emit directly,
      * no exchange being in flight yet. */
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_RESP, node_name);
+    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_RESP, node_name,
+                            DW1000_PROBE_SEND_IMMEDIATE, false);
     dw1000_probe_ready_format(line, sizeof(line), &origin);
     dw1000_emit(line);
 
@@ -984,7 +985,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
 
     _dw1000_probe_events_start(dw);
     heard_reset();
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_INIT, node_name);
+    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_INIT, node_name,
+                            DW1000_PROBE_SEND_IMMEDIATE, false);
 
     for (i = 0; i < total; i++) {
         bool counted = (i >= warmup);

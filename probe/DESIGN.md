@@ -609,7 +609,8 @@ the antenna delay and nothing else. So every run states its **full**
 radio configuration (channel, PRF, bitrate, preamble length, PAC, both
 codes, the SFD, both antenna delays and the transmit power) in one
 line, in a fixed order, read back off the chip: the `SETUP` line each
-role emits before anything else. A difference then costs a diff rather
+role emits before anything else, with the conditions it reads under
+(`dblbuff`, `rxauto`, `send`, `cir`) after the radio. A difference then costs a diff rather
 than an afternoon, the next such field cannot hide by being one nobody
 thought to check, and two runs at different settings cannot be
 confused afterwards.
