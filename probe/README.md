@@ -28,6 +28,7 @@ probe/
                                      and its counts
                          solo.c      tx, rx, temperature, and the
                                      read-backs (both drive the chip)
+                         stress.c    the tx role's preemption stress
   port/{posix,zephyr}/osal/src/osal.c
   app/unix/              the Raspberry Pi application, and build.sh
 ```
@@ -35,7 +36,8 @@ probe/
 The split is the point. `record.c`, `role.c` and `settle.c` are free of
 `<dw1000/dw1000.h>`, so the line format and the settle rule can be
 proved with no chip, no driver and no radio at all, which is what
-`make tests` does. `exchange.c`, `capture.c` and `solo.c` are not free of it: they
+`make tests` does. `exchange.c`, `capture.c`, `solo.c` and `stress.c` are not
+free of it: they
 drive the chip. The probe's OSAL implements `include/dw1000/probe/osal.h`
 and nothing else.
 
