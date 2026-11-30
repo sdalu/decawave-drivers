@@ -167,12 +167,12 @@ float; an integer sentinel (`CAPTURE_POWER_NONE`, distinguishing "no
 usable estimate" from a genuine reading of zero) needs no such
 agreement.
 
-Nothing about this format is a one-way door. `--raw` still sends the
-bare frame, exactly as every earlier build of this program did, for a
-receiver already written against that output; the magic is what lets a
-receiver on the other end tell which of the two it has been handed, and
-the version byte is what lets a field be added later without the magic
-having to change.
+Nothing about this format is a one-way door. The magic is what lets a
+receiver tell this stream from other traffic, and the version byte is
+what lets a field be added later without the magic having to change. A
+receiver reads one version and refuses any other: `uwbs.lua` shows the
+magic, the version and the header length of a header it does not read,
+raises an expert error naming both versions, and decodes nothing else.
 
 ## Where the metadata is read, and why
 

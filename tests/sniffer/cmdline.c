@@ -17,6 +17,7 @@
  *  - a good line is parsed, and an option after a -w is still read;
  *  - an option popt does not know ends the run with EXIT_ERROR and names
  *    the option, rather than running with the defaults;
+ *  - --raw, which is not an option, is refused and named;
  *  - a value popt cannot read ends it the same way, naming the value;
  *  - an option after a bad one is not what the run goes on with;
  *  - a negative --prototype ends the run, and 0 and 0x0800 do not.
@@ -157,6 +158,20 @@ case_unknown_option(void)
 }
 
 static const char *
+case_raw_is_unknown(void)
+{
+    const char *av[] = { "uwb-sniffer", "-w", "out.pcapng", "--raw" };
+    char err[512];
+
+    int st = RUN(av, st, err);
+    if (st != EXIT_ERROR)
+	return REASON("--raw ended with status %d, want %d", st, EXIT_ERROR);
+    if (strstr(err, "raw") == NULL)
+	return REASON("the message does not name --raw: %s", err);
+    return NULL;
+}
+
+static const char *
 case_bad_value(void)
 {
     const char *av[] = { "uwb-sniffer", "-w", "out.pcapng",
@@ -217,6 +232,7 @@ main(void)
     step("a good line is parsed to its end", case_good_line());
     step("an unknown option ends the run and is named",
 	 case_unknown_option());
+    step("--raw is an unknown option", case_raw_is_unknown());
     step("a value popt cannot read ends the run and is named",
 	 case_bad_value());
     step("an option missing its value ends the run and is named",

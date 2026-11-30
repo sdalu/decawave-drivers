@@ -232,8 +232,7 @@ eth_send(const uint8_t *dstaddr,
 
     /* Three pieces, never copied into one buffer: the ethernet header,
      * the sniffer header wire.c encoded, and the frame still sitting in
-     * the ring slot it was read into. A --raw run passes no sniffer
-     * header and the middle iovec is simply left out.
+     * the ring slot it was read into.
      */
     struct iovec iovec[3];
     int n = 0;

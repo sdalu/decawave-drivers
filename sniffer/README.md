@@ -34,7 +34,6 @@ Usage: uwb-sniffer [OPTIONS]* [<dst_macaddr>]
       --tx-antenna-delay=LONG  antenna TX delay, in device ticks
       --rx-antenna-delay=LONG  antenna RX delay, in device ticks
   -w, --write=STRING         write pcapng to FILE (- for stdout)
-      --raw                  send bare frames, without the header
       --no-metadata          do not read timestamp/power per frame
       --dblbuff              double buffered receive (default)
       --no-dblbuff           single buffered receive
@@ -99,12 +98,9 @@ Each captured frame carries a 32-byte header ahead of it on the wire,
 little endian, starting with the magic `UWBS` and a version byte: a
 sequence number that a receiver can use to see a gap, the driver's own
 reported length (so a frame the ring had to truncate does not look like
-a whole one), and the two loss counts below. The --raw flag (below)
-sends the bare frame instead, exactly as every earlier build of this
-program did, for
-a receiver written against that output; the magic is what lets a
-receiver on the other end tell which it is being handed. `wire.h` is the
-header's byte-for-byte layout.
+a whole one), and the two loss counts below. A receiver checks the
+magic and the version byte, and refuses a version it does not read.
+`wire.h` is the header's byte-for-byte layout.
 
 `-w FILE` (or `-w -` for stdout) writes the same captured frames as a
 pcapng file instead of, or as well as, sending them over ethernet:

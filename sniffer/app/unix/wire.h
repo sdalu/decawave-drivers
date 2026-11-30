@@ -75,9 +75,8 @@
  * and then captured_len bytes of frame, CRC included.
  *
  * The magic and the version are both there on purpose. The magic is what
- * lets a receiver tell this stream from the bare-frame one this replaces,
- * which `--raw` still produces; the version is what lets a field be added
- * later without the magic having to change. A receiver checks both,
+ * lets a receiver tell this stream from other traffic; the version is
+ * what lets a field be added later without the magic having to change. A receiver checks both,
  * skips hdr_len rather than assuming 32, and is then free to ignore a
  * metadata block it does not understand.
  */

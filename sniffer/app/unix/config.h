@@ -107,7 +107,6 @@ struct config {
     char   *pcapng;		/* -w: file to write, "-" for stdout    */
     long    count;		/* --count: stop after N frames, 0 = no */
     int     stats;		/* --stats: report every N seconds, 0 = no */
-    int     raw;		/* --raw: no sniffer header on the wire */
     int     no_metadata;	/* --no-metadata                        */
     int     no_dblbuff;		/* --no-dblbuff, cleared by --dblbuff   */
     int     no_rxauto;		/* --no-rxauto, cleared by --rxauto     */

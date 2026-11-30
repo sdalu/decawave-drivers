@@ -113,8 +113,6 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	// Capture and output
 	{ "write",           'w', POPT_ARG_STRING,
 	  &config->pcapng,  'w' , "write pcapng to FILE (- for stdout)", NULL },
-	{ "raw",              0 , POPT_ARG_NONE,
-	  &config->raw,       0 , "send bare frames, without the header", NULL },
 	{ "no-metadata",      0 , POPT_ARG_NONE,
 	  &config->no_metadata, 0, "do not read timestamp/power per frame", NULL },
 	{ "dblbuff",          0 , POPT_ARG_VAL,

@@ -23,7 +23,7 @@
 -- expert info, how much of the payload reaches the 802.15.4 dissector,
 -- the registration on the ethertype, and the two cases the dissector
 -- must decline: a buffer too short and a payload whose magic is not
--- ours (which is what --raw produces).
+-- ours; and a header of another version, which is refused.
 --
 -- What is NOT checked is whether wireshark agrees with the stub about
 -- the API. tests/lua/wsstub.lua says so at length.
@@ -474,7 +474,7 @@ local function case_declines()
         return "a short buffer still reached another dissector"
     end
 
-    -- The magic is wrong: this is what --raw produces, and wireshark
+    -- The magic is wrong: the bytes are somebody else's, and wireshark
     -- should go on looking rather than be told it is ours.
     local t    = emit("meta")
     local hdr  = unhex(t.hex)
@@ -509,20 +509,24 @@ local function case_declines()
     return nil
 end
 
--- A version the dissector was not written for is reported, not guessed
--- at: the fields are still shown, with an expert note beside them.
-local function case_version()
+-- A header of a version the dissector was not written for is claimed
+-- (the magic is ours) and shown with magic, version and hdr_len only, an
+-- expert error beside them, nothing further decoded and nothing handed
+-- to the 802.15.4 dissector. Version 1 is not special.
+local function refused(version)
     local t    = emit("meta")
     local hdr  = unhex(t.hex)
-    local next_version = string.char((num(t, "version") + 1) % 256)
-    local bumped = hdr:sub(1, 4) .. next_version .. hdr:sub(6)
+    local bumped = hdr:sub(1, 4) .. string.char(version) .. hdr:sub(6)
     local tree = ws.tree()
 
     ws.reset()
     local consumed = proto.dissector(ws.Tvb(bumped .. unhex(t.framehex)),
                                      { cols = {} }, tree)
     if consumed == 0 then
-        return "a future version was declined rather than reported"
+        return "version " .. version .. " was declined rather than reported"
+    end
+    if #ws.calls ~= 0 then
+        return "version " .. version .. " reached the 802.15.4 dissector"
     end
 
     local found = false
@@ -532,9 +536,30 @@ local function case_version()
         end
     end
     if not found then
-        return "a future version raised no expert info"
+        return "version " .. version .. " raised no expert info"
+    end
+
+    -- Only the fields every version shares are in the tree.
+    for _, abbr in ipairs({ "uwbs.seq", "uwbs.flags", "uwbs.rx_time",
+                            "uwbs.captured_len" }) do
+        if tree.by_abbr[abbr] ~= nil then
+            return "version " .. version .. " decoded " .. abbr
+        end
+    end
+    for _, abbr in ipairs({ "uwbs.magic", "uwbs.version", "uwbs.hdr_len" }) do
+        if tree.by_abbr[abbr] == nil then
+            return "version " .. version .. " did not show " .. abbr
+        end
     end
     return nil
+end
+
+local function case_version()
+    return refused((num(emit("meta"), "version") + 1) % 256)
+end
+
+local function case_version_one()
+    return refused(1)
 end
 
 --=======================================================================
@@ -549,6 +574,7 @@ step("a truncated frame, flag and expert",     case_truncated())
 step("the frame reaches the 802.15.4 dissector", case_payload())
 step("ethernet padding is not handed on",      case_padding())
 step("declines what is not its own",           case_declines())
-step("a future header version is reported",    case_version())
+step("a future header version is refused",     case_version())
+step("header version 1 is refused",            case_version_one())
 
 os.exit(failures == 0 and 0 or 1)

@@ -39,8 +39,8 @@
 -- The offsets below are a transcription of wire.h's table and of
 -- nothing else. If the two ever disagree, wire.h is right and this is
 -- stale; WIRE_VERSION is what says so, and the version check below
--- reports a header this script was not written for rather than showing
--- plausible nonsense.
+-- refuses a header of any other version rather than showing plausible
+-- nonsense.
 --
 -- What this does NOT do is read the payload's own protocol. The frame
 -- goes to the 802.15.4 dissector, and what is inside that is whatever
@@ -54,7 +54,6 @@ local WIRE_MAGIC        = "UWBS"
 local WIRE_VERSION      = 2
 local WIRE_HDR_SIZE     = 32
 local WIRE_META_SIZE    = 40
-local WIRE_META_SIZE_V1 = 32            -- version 1: no carrier words
 local WIRE_POWER_NONE   = -2147483648   -- INT32_MIN
 local WIRE_DRIFT_NONE   = -2147483648   -- INT32_MIN, integrator cleared
 
@@ -165,10 +164,9 @@ function p_uwbs.dissector(tvb, pinfo, tree)
         return 0
     end
 
-    -- The magic is what tells this stream from the bare-frame one the
-    -- sniffer's --raw still produces. Returning 0 rather than flagging an
-    -- error is deliberate: with --raw these bytes are simply somebody
-    -- else's frame, and wireshark should go on looking.
+    -- The magic is what tells this stream from other traffic. Returning 0
+    -- rather than flagging an error is deliberate: without the magic these
+    -- bytes are somebody else's frame, and wireshark should go on looking.
     if tvb(0, 4):string() ~= WIRE_MAGIC then
         return 0
     end
@@ -194,10 +192,17 @@ function p_uwbs.dissector(tvb, pinfo, tree)
     t:add(f.version, tvb(4, 1))
     t:add(f.hdr_len, tvb(5, 1))
 
-    if version ~= WIRE_VERSION and version ~= 1 then
+    -- The magic matched, so the header is ours, but its layout is a
+    -- version this script was not written for: show what every version
+    -- shares and decode nothing at this version's offsets.
+    if version ~= WIRE_VERSION then
         t:add_proto_expert_info(e_version,
             string.format("header says version %d, this dissector"
-                          .. " reads version %d", version, WIRE_VERSION))
+                          .. " reads only version %d", version, WIRE_VERSION))
+        pinfo.cols.protocol = "UWBS"
+        pinfo.cols.info = string.format("unsupported header version %d",
+                                        version)
+        return hdr_len
     end
 
     local ft = t:add_le(f.flags, tvb(6, 2))
@@ -226,10 +231,8 @@ function p_uwbs.dissector(tvb, pinfo, tree)
                           captured, reported))
     end
 
-    if has_meta and hdr_len >= (WIRE_HDR_SIZE + WIRE_META_SIZE_V1) then
-        local mlen = (hdr_len >= WIRE_HDR_SIZE + WIRE_META_SIZE)
-                     and WIRE_META_SIZE or WIRE_META_SIZE_V1
-        local m = t:add(tvb(WIRE_HDR_SIZE, mlen), "Radio metadata")
+    if has_meta and hdr_len >= (WIRE_HDR_SIZE + WIRE_META_SIZE) then
+        local m = t:add(tvb(WIRE_HDR_SIZE, WIRE_META_SIZE), "Radio metadata")
         local o = WIRE_HDR_SIZE
 
         m:add_le(f.rx_time, tvb(o, 8))
@@ -258,15 +261,12 @@ function p_uwbs.dissector(tvb, pinfo, tree)
         m:add_le(f.std_noise,  tvb(o + 26, 2))
         m:add_le(f.max_noise,  tvb(o + 28, 2))
 
-        -- Version 2's two words; a version 1 block stops short of them.
-        if mlen >= WIRE_META_SIZE then
-            m:add_le(f.car_int, tvb(o + 32, 4))
-            local cd = tvb(o + 36, 4):le_int()
-            m:add_le(f.car_drift, tvb(o + 36, 4))
-                :append_text((cd == WIRE_DRIFT_NONE)
-                    and " (n/a: captured with RXAUTR, which clears it)"
-                    or string.format(" (%.3f ppm)", cd / 1e6))
-        end
+        m:add_le(f.car_int, tvb(o + 32, 4))
+        local cd = tvb(o + 36, 4):le_int()
+        m:add_le(f.car_drift, tvb(o + 36, 4))
+            :append_text((cd == WIRE_DRIFT_NONE)
+                and " (n/a: captured with RXAUTR, which clears it)"
+                or string.format(" (%.3f ppm)", cd / 1e6))
 
         t:append_text(string.format(", signal %s", power_text(psig)))
     end
