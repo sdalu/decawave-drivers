@@ -42,8 +42,10 @@ struct dw1000_emulation;
  * Create a DW1000 register model attached to a remote service.
  *
  * @param rsvc		connection to the medium server
- * @param line_cb	called with DW1000_IOLINE_IRQ when the model
- *			raises its interrupt line
+ * @param line_cb	called with DW1000_IOLINE_IRQ once for each rising
+ *			edge of the model's interrupt line, in order, on
+ *			the model's own IRQ thread and never concurrently
+ *			with itself; it may call the driver
  * @param line_args	opaque argument for @p line_cb
  *
  * @return the emulation, to be stored in the `emulation` field of the
@@ -280,18 +282,42 @@ bool dw1000_emulation_timer_wait_actions(struct dw1000_emulation *e,
 #endif
 
 /**
- * Stop the model's own thread.
+ * Wait for every edge of the interrupt line raised so far to have been
+ * delivered: the IRQ thread idle, no line callback running and none
+ * owed.
+ *
+ * Test-facing. Edges are delivered on the IRQ thread, after the call
+ * that raised them has returned; a test that clears what its line
+ * callback recorded calls this first, so that an edge its previous
+ * action raised does not land after the clear. An edge raised while
+ * this waits (a frame the medium delivers meanwhile) is waited for too.
+ * Returns at once once dw1000_emulation_stop() has run.
+ *
+ * Must not be called from the line callback, which would wait for
+ * itself until the bound runs out.
+ *
+ * @param e		the emulation
+ * @param timeout_ms	the bound on the wait, in milliseconds
+ *
+ * @return true once drained, false if still delivering at the bound
+ */
+bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
+				uint32_t timeout_ms);
+
+/**
+ * Stop the model's own threads.
  *
  * The model runs a thread to meet the times a host programs into DX_TIME
  * and to expire the receive timeouts, and that thread talks to the
- * medium server. Joining it is therefore the first of the three steps a
+ * medium server; and an IRQ thread, the only caller of the line
+ * callback. Joining them is therefore the first of the three steps a
  * clean shutdown takes, and it has to come before the connection is
  * closed: a deadline that fired into a closed connection would wait for
- * a reply nobody is left to deliver.
+ * a reply nobody is left to deliver. Once this returns no line callback
+ * runs again; edges raised and not yet delivered are dropped.
  *
  * Idempotent. Must not be called from the line callback: that would be
- * the model waiting for a thread that is waiting for the callback to
- * return.
+ * the IRQ thread waiting for itself to return.
  *
  * @param e		the emulation, or NULL
  */

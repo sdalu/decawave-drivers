@@ -21,13 +21,10 @@
  * It also holds its frames: nothing is delivered unless a step says so,
  * because a timeout is a thing that happens when no frame arrives.
  *
- * Both rules smoke.c states about any medium hold here too. The first
- * of them is worth restating, because this file once claimed it had
- * relaxed and it had not: the line callback still must not call the
- * driver. It no longer runs inside the model's mutex, which was one
- * reason; the other stands, and is the one smoke.c gives: the callback
- * runs on the rsvc reader thread, and a driver call from it waits for a
- * reply that only that thread could have delivered.
+ * The rule smoke.c states about any medium holds here too: every
+ * request is answered. The line callback here only signals, and the
+ * steps run the driver from their own thread, because what they check
+ * is what the driver does between two of their own actions.
  *
  * The whole run is under alarm(60): the steps here deliberately wait for
  * timeouts, so it needs more room than the smoke test's alarm(20).
@@ -488,8 +485,8 @@ static void cb_rx_timeout(dw1000_t *dw, uint32_t status)
 static void cb_tx_dropped(dw1000_t *dw)
 { (void)dw; evt.tx_dropped = true; }
 
-/* Called by the model, on the rsvc reader thread or on the model's own
- * deadline thread. Signals, and nothing else.
+/* Called by the model on its IRQ thread, once per edge. Signals, and
+ * nothing else: the steps run the driver from their own thread.
  */
 static void
 line_cb(int line, void *args)
@@ -505,9 +502,22 @@ line_cb(int line, void *args)
     pthread_mutex_unlock(&evt.lock);
 }
 
+static struct dw1000_emulation *emup;      /* the model, for its knobs */
+
+/* The line callback runs on the model's IRQ thread, after the call that
+ * raised the edge has returned: the edges already raised are delivered
+ * before the flag is cleared, or one the step's previous action raised
+ * would land after the clear and pass for one of the next action's.
+ */
+#define DRAIN_TIMEOUT_MS 2000
+
 static void
 evt_reset(void)
 {
+    if ((emup != NULL) && !dw1000_emulation_irq_drain(emup, DRAIN_TIMEOUT_MS))
+	fprintf(stderr, "timing: the line callback did not drain in %d ms\n",
+		DRAIN_TIMEOUT_MS);
+
     pthread_mutex_lock(&evt.lock);
     evt.irq = false;
     pthread_mutex_unlock(&evt.lock);
@@ -648,7 +658,6 @@ static rsvc_t *g_rsvc;          /* the connection step_unanswered_call tunes */
  * sets rx_keep_on at its start and clears it before every return.
  */
 static dw1000_config_t *cfgp;
-static struct dw1000_emulation *emup;      /* the model, for its knobs */
 
 static const uint8_t payload[PAYLOAD_LEN] = {
     0x41, 0x88, 0x00, 0xcf, 0xbc, 0x01, 0x00, 0x02, 0x00, 0x2a,
@@ -5074,7 +5083,7 @@ step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
 
     /* Two witnesses of when the model raised it, each on the model's
      * clock and neither earlier than the raise: the line's edge, stamped
-     * by the callback on the thread that raised it, and this thread's
+     * by the callback on the IRQ thread that delivered it, and this thread's
      * first read of SYS_STATUS that shows RXPTO, stamped after the read.
      * Either can be held up, which only makes it late, so the earlier
      * of the two is the one judged: a model raising RXPTO late is late

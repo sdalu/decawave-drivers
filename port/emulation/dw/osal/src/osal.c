@@ -22,15 +22,18 @@
  * RX_FWTO and DRX_PRETOC expire on their own. That needs a thread, which
  * is the one thing here a bare register array would not have had.
  *
- * Three threads reach this file, and they are not interchangeable:
+ * Four threads reach this file, and they are not interchangeable:
  *
  *  - the host's, through the SPI and IO line calls;
  *  - the rsvc reader's, delivering frames from the medium server;
- *  - the model's own deadline thread.
+ *  - the model's own deadline thread;
+ *  - the model's own IRQ thread, the only one that calls the line
+ *    callback.
  *
- * Every one of them takes e->mutex for the registers, and none of them
- * holds it across the line callback: that call lands in code this port
- * does not own, and a node is entitled to reach for the driver from it.
+ * The first three take e->mutex for the registers and count each rising
+ * edge of the line for the IRQ thread, which calls the callback with no
+ * lock held: that call lands in code this port does not own, and a node
+ * is entitled to reach for the driver from it.
  *
  * What the model does not do is in port/emulation/README.md, which is also the
  * contract with the medium server.
@@ -226,6 +229,31 @@ struct dw1000_emulation {
     bool		timer_stop;
     struct e_deadline	deadline[E_DEADLINE_COUNT];
     uint64_t		deadline_seq;
+
+    /* The IRQ thread, which is the only caller of line_cb. A rising edge
+     * is raised on whichever thread changed the status: the rsvc reader
+     * (a frame, a completion), the deadline thread, or the host's own,
+     * inside its SPI write. Called there, a line_cb that ran the driver
+     * would block the reader on a reply only the reader can read, or
+     * re-enter the driver from its own SPI call. So e_irq_fire() only
+     * counts the edge into irq_pending, and this thread takes them one
+     * at a time and calls line_cb for each, in order, with no lock held,
+     * as a port's IRQ thread does. An edge carries nothing but its
+     * occurrence, so a count is the whole queue.
+     *
+     * Guarded by irq_mutex, which is never held across line_cb and
+     * never taken with the model's mutex held.
+     */
+    pthread_t		irq_thread;
+    pthread_mutex_t	irq_mutex;
+    pthread_cond_t	irq_cond;
+    unsigned		irq_pending;
+    bool		irq_stop;
+    /* For dw1000_emulation_irq_drain(): set while line_cb runs, and
+     * irq_drained broadcast each time the thread runs out of edges.
+     */
+    bool		irq_busy;
+    pthread_cond_t	irq_drained;
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     /* dw1000_emulation_timer_hold(), guarded by the mutex. The thread
      * waits on timer_cond while it holds; timer_held_cond is the
@@ -312,13 +340,13 @@ struct dw1000_emulation {
 /* The interrupt line, in two halves. e_irq_update() recomputes IRQS from
  * SYS_STATUS and SYS_MASK and reports whether the line just went from low
  * to high; it touches registers, so it runs with the model's mutex held.
- * e_irq_fire() is the call out to whoever owns the line, and runs with the
- * mutex *released*: it lands in code this port does not own, and holding a
- * non-recursive lock across a callback into a driver is how the caller
- * ends up deadlocked against its own SPI transfer.
+ * e_irq_fire() hands that edge to the IRQ thread, and is called with the
+ * mutex *released*: it takes the IRQ thread's own lock, and the two are
+ * never nested.
  */
 static bool e_irq_update(struct dw1000_emulation *e);
 static void e_irq_fire(struct dw1000_emulation *e);
+static void *e_irq_thread(void *args);
 
 
 E_DEFINE_PASSTHROUGH(SYS_STATUS, 0xff, 0x1b, 0xff, 0xff, 0xff);
@@ -1287,6 +1315,9 @@ dw1000_emulation_create(rsvc_t *rsvc,
 
     pthread_mutex_init(&e->mutex, NULL);
     pthread_cond_init(&e->timer_cond, NULL);
+    pthread_mutex_init(&e->irq_mutex, NULL);
+    pthread_cond_init(&e->irq_cond, NULL);
+    pthread_cond_init(&e->irq_drained, NULL);
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     pthread_cond_init(&e->timer_held_cond, NULL);
 #endif
@@ -1348,9 +1379,13 @@ dw1000_emulation_create(rsvc_t *rsvc,
 	EMU_FATAL("failed to register RSVC callback");
     }
 
-    /* Last, so that nothing the thread can reach is still being built.
-     * It idles on the condition variable until a deadline is armed.
+    /* Last, so that nothing the threads can reach is still being built.
+     * Each idles on its condition variable until it has work: a deadline
+     * armed, an edge counted. An edge raised by a frame the reader
+     * delivers before then is counted and waits for the IRQ thread.
      */
+    if (pthread_create(&e->irq_thread, NULL, e_irq_thread, e) != 0)
+	EMU_FATAL("failed to start the IRQ thread");
     if (pthread_create(&e->timer, NULL, e_timer_thread, e) != 0)
 	EMU_FATAL("failed to start the deadline thread");
     e->timer_running = true;
@@ -1369,6 +1404,17 @@ void dw1000_emulation_stop(struct dw1000_emulation *e) {
     pthread_mutex_unlock(&e->mutex);
 
     pthread_join(e->timer, NULL);
+
+    /* After the deadline thread, whose last action may raise an edge:
+     * that edge and any still counted are dropped, and once the join
+     * returns no line_cb runs again.
+     */
+    pthread_mutex_lock(&e->irq_mutex);
+    e->irq_stop = true;
+    pthread_cond_signal(&e->irq_cond);
+    pthread_mutex_unlock(&e->irq_mutex);
+
+    pthread_join(e->irq_thread, NULL);
     e->timer_running = false;
 }
 
@@ -1393,8 +1439,36 @@ void dw1000_emulation_destroy(struct dw1000_emulation *e) {
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     pthread_cond_destroy(&e->timer_held_cond);
 #endif
+    pthread_cond_destroy(&e->irq_cond);
+    pthread_cond_destroy(&e->irq_drained);
+    pthread_mutex_destroy(&e->irq_mutex);
     pthread_mutex_destroy(&e->mutex);
     free(e);
+}
+
+bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
+				uint32_t timeout_ms) {
+    struct timespec until;
+    bool            drained;
+
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec  += (time_t)(timeout_ms / 1000u);
+    until.tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) {
+	until.tv_nsec -= 1000000000L;
+	until.tv_sec  += 1;
+    }
+
+    pthread_mutex_lock(&e->irq_mutex);
+    while (!e->irq_stop && (e->irq_busy || (e->irq_pending > 0))) {
+	if (pthread_cond_timedwait(&e->irq_drained, &e->irq_mutex,
+				   &until) == ETIMEDOUT)
+	    break;
+    }
+    drained = e->irq_stop || (!e->irq_busy && (e->irq_pending == 0));
+    pthread_mutex_unlock(&e->irq_mutex);
+
+    return drained;
 }
 
 void dw1000_emulation_drop_next_start(struct dw1000_emulation *e) {
@@ -2988,12 +3062,52 @@ static bool e_irq_update(struct dw1000_emulation *e) {
     return edge;
 }
 
-/* Drive the line. The model's mutex must NOT be held.
+/* Drive the line: one edge for the IRQ thread. The model's mutex must
+ * NOT be held. An edge raised once dw1000_emulation_stop() has begun is
+ * dropped, nobody being left to deliver it.
  */
 static void e_irq_fire(struct dw1000_emulation *e) {
-    EMU_DEBUG("posting interrupt");
-    if (e->line_cb)
+    if (e->line_cb == NULL)
+	return;
+
+    pthread_mutex_lock(&e->irq_mutex);
+    if (!e->irq_stop) {
+	e->irq_pending++;
+	pthread_cond_signal(&e->irq_cond);
+    }
+    pthread_mutex_unlock(&e->irq_mutex);
+}
+
+/* The IRQ thread: one line_cb call per edge counted, in order, never two
+ * at once, and none with a lock held, so that the callback may call the
+ * driver. Edges still counted at stop are dropped.
+ */
+static void *e_irq_thread(void *args) {
+    struct dw1000_emulation *e = args;
+
+    pthread_mutex_lock(&e->irq_mutex);
+    for (;;) {
+	while (!e->irq_stop && (e->irq_pending == 0))
+	    pthread_cond_wait(&e->irq_cond, &e->irq_mutex);
+	if (e->irq_stop)
+	    break;
+	e->irq_pending--;
+	e->irq_busy = true;
+	pthread_mutex_unlock(&e->irq_mutex);
+
+	EMU_DEBUG("posting interrupt");
 	e->line_cb(DW1000_IOLINE_IRQ, e->line_args);
+
+	pthread_mutex_lock(&e->irq_mutex);
+	e->irq_busy = false;
+	if (e->irq_pending == 0)
+	    pthread_cond_broadcast(&e->irq_drained);
+    }
+    e->irq_pending = 0;
+    pthread_cond_broadcast(&e->irq_drained);
+    pthread_mutex_unlock(&e->irq_mutex);
+
+    return NULL;
 }
 
 

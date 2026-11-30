@@ -481,27 +481,46 @@ explicitly does send one, even if the receiver was already on.
 
 ### Threads
 
-Three threads reach the model: the host's, through the SPI and IO line
-calls; the rsvc reader's, delivering frames from the server; and the
-model's own deadline thread, which is what meets a programmed time. All
-three take the model's mutex for register access, and none of them
-holds it across the line callback.
+Four threads reach the model:
 
-**The line callback must not call the driver.** Not "should not": it
-hangs. The callback runs on the rsvc reader thread, and a driver call
-that enables the receiver or starts a transmit reaches `rsvc_i()`, which
-blocks waiting for a reply datagram. The only thread that reads
-datagrams and matches replies is the rsvc reader: the thread now sitting
-inside the callback. Nothing can wake it.
-`dw1000_process_events()` takes that path in double-buffered mode, so
-this is the ordinary case and not a corner of it. Signal a condition
-variable from the callback and call the driver from the node's own
-thread, as all three tests do.
+- the host's, through the SPI and IO line calls;
+- the rsvc reader's, delivering frames and completions from the server;
+- the model's deadline thread, which is what meets a programmed time;
+- the model's IRQ thread, the only caller of the line callback.
 
-An earlier revision of this page said the opposite, on the strength of a
-change that removed a *different* deadlock: the callback used to run
-while the model held its own mutex, and no longer does. Removing one of
-two independent reasons for a prohibition does not lift it.
+The first three take the model's mutex for register access. Whichever
+of them raises `SYS_STATUS.IRQS` from low to high counts that edge for
+the IRQ thread and goes on; the IRQ thread calls the line callback once
+per edge, in order, holding no lock.
+
+```
+host ---------- SPI, IO line -----+
+rsvc reader --- RX, TX_DONE ------+--> model (mutex) --edge--> count
+deadline ------ DX_TIME, timeouts +                              |
+                                                                 v
+IRQ thread <---------------------------------------------- one per edge
+    |
+    +--> line_cb --> driver --> SPI --> model --> rsvc_i() --> server
+                                                     ^            |
+                                                     +-- reader <-+
+                                                         (reply)
+```
+
+**The line callback may call the driver.** It runs on the IRQ thread,
+never concurrently with itself, and holds nothing the model or the
+connection needs: a driver call from it that reaches `rsvc_i()` is
+answered by the reader, which is free. It stands where a real port's
+IRQ thread does, and `dw1000_process_events()` may be called there.
+What it may not do is run the driver at the same time as another
+thread: the driver takes no lock of its own, so a node that calls it
+both from the callback and from its own thread serialises the two.
+
+An edge is delivered after the call that raised it has returned, so a
+host that writes a register and then reads what its callback recorded
+may find it not yet run. `dw1000_emulation_irq_drain(e, timeout_ms)`
+waits for every edge raised so far to have been delivered; the tests
+call it before clearing what their callback recorded. It must not be
+called from the callback.
 
 **A slow medium server stalls every deadline.** One thread serves them
 all, and when it delivers a delayed send it blocks in `rsvc_i()` until
@@ -522,12 +541,14 @@ behaving like a radio. On a timeout the call returns `RSVC_ERR_TIMEOUT`,
 the model returns to idle, and it says so once until the server answers
 again.
 
-Because the model owns a thread, shutting down has an order, and none of
-it commutes: the model's thread calls the connection and the
+Because the model owns threads, shutting down has an order, and none of
+it commutes: the model's threads call the connection and the
 connection's thread calls the model:
 
-1. `dw1000_emulation_stop(e)` joins the model's deadline thread;
-   after it, the model makes no further calls on the connection.
+1. `dw1000_emulation_stop(e)` joins the model's deadline thread, then
+   its IRQ thread; after it, the model makes no further calls on the
+   connection and no line callback runs. Edges raised and not yet
+   delivered are dropped.
 2. `rsvc_close(rsvc)` joins the reader; after it, no frame can arrive
    in the model.
 3. `dw1000_emulation_destroy(e)` frees it.
@@ -557,12 +578,11 @@ DW0_spi            .emulation = emulation;
 
 `_dw1000_ioline_set/clear()` and `_dw1000_spi_send/recv()` read that
 field to find which model instance a call is for. `line_cb` is
-called with `DW1000_IOLINE_IRQ` whenever the model sees
-`SYS_STATUS.IRQS` transition low to high: it stands in for a real IRQ
-line's edge, and a node is expected to schedule its interrupt
-processing from there rather than do it on the callback's own stack.
-It may arrive on the rsvc reader's thread or on the model's own
-deadline thread; see Threads above.
+called with `DW1000_IOLINE_IRQ` once for each transition of
+`SYS_STATUS.IRQS` from low to high: it stands in for a real IRQ line's
+edge, and arrives on the model's IRQ thread, from which the node may
+process its events or hand them to a thread of its own; see Threads
+above.
 
 Before any of this, a node typically opens the connection with
 `rsvc_open()` (which performs the `RSVC_OPEN` call itself) and then
@@ -581,8 +601,9 @@ rsvc_o(rsvc, RSVC_SEED_GET, &seed, &seedlen);
 
 - `smoke.c`: a medium that answers every request and loops a node's
   own frame back at it, and a node that runs the driver against it:
-  transmit, receive, a damaged FCS, a ranging frame. The shortest
-  worked example of the protocol above.
+  transmit, receive, a damaged FCS, a ranging frame, and a reception
+  whose line callback runs the driver itself. The shortest worked
+  example of the protocol above.
 - `timing.c`: a medium that stamps with `dw1000_emulation_clock()`
   and holds its frames until asked, for `SYS_TIME`, delayed send and
   receive, and the two receive timeouts.

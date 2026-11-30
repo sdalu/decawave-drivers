@@ -19,18 +19,14 @@
  * is enough to drive TX, RX, and a bad FCS through the driver's four
  * callbacks.
  *
- * Two rules the model imposes on any medium, both learned the hard way
- * (see osal.c):
+ * The IRQ line callback runs on the model's own IRQ thread, once per
+ * edge, with no lock held (port/emulation/README.md, Threads), so it may
+ * call the driver. The last step does, as a real port's IRQ thread does;
+ * the others only signal a condition variable from it and call
+ * dw1000_process_events() from the main thread, which is what lets them
+ * check the callbacks between two of their own actions.
  *
- *  - the IRQ line callback runs on the rsvc reader thread. The model's
- *    mutex is released before it is called (osal.c, e_irq_fire()), so
- *    the deadlock against the driver's own SPI transfer is gone. The
- *    prohibition is not, because it had two independent reasons and
- *    only that one was fixed: the reader thread is the only thread that
- *    matches reply datagrams, so a driver call from the callback waits
- *    for a reply nobody is left to read. So the callback here only
- *    signals a condition variable; dw1000_process_events() is called by
- *    the main thread, which holds nothing.
+ * One rule the model imposes on any medium:
  *
  *  - the rsvc client blocks on a semaphore for a reply. The wait is
  *    bounded now (rsvc_set_reply_timeout(), five seconds by default), so
@@ -378,8 +374,10 @@ stub_medium(void *args)
 /*----------------------------------------------------------------------*/
 
 /* What the four callbacks saw. They are called by
- * dw1000_process_events(), on the main thread and nowhere else, so only
- * the interrupt flag crosses a thread and only it needs the mutex.
+ * dw1000_process_events() on the main thread, so only the interrupt flag
+ * crosses a thread and only it needs the mutex; in the last step on the
+ * IRQ thread, the main thread then waiting on direct.lock until it is
+ * done.
  */
 static struct {
     pthread_mutex_t lock;
@@ -424,14 +422,65 @@ cb_tx_done(dw1000_t *dw, uint32_t status)
     evt.tx_done_status = status;
 }
 
+/* The line callback's second mode, for step_rx_from_line_callback(): it
+ * runs the driver itself, as a real port's IRQ thread does, and rx_ok
+ * re-enables the receiver once from inside that pass. Guarded by
+ * direct.lock: the step's thread arms it and the line callback runs it.
+ */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  done;
+    dw1000_t       *dw;         /* non-null while the step runs */
+    unsigned        passes;     /* dw1000_process_events() returned */
+    unsigned        frames;     /* rx_ok calls in this mode */
+    bool            rearmed;    /* the re-enable from rx_ok returned */
+    int             rearm_rc;   /* ... with this */
+} direct = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .done = PTHREAD_COND_INITIALIZER,
+};
+
+static bool
+direct_on(void)
+{
+    pthread_mutex_lock(&direct.lock);
+    bool on = direct.dw != NULL;
+    pthread_mutex_unlock(&direct.lock);
+    return on;
+}
+
+/* The first frame re-enables the receiver, the medium answering that
+ * RX_CONFIG with the second frame; the second does nothing more, so the
+ * exchange ends there.
+ */
+static void
+direct_frame(dw1000_t *dw)
+{
+    pthread_mutex_lock(&direct.lock);
+    unsigned n = ++direct.frames;
+    pthread_mutex_unlock(&direct.lock);
+
+    if (n == 1) {
+	int rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+
+	pthread_mutex_lock(&direct.lock);
+	direct.rearmed  = true;
+	direct.rearm_rc = rc;
+	pthread_mutex_unlock(&direct.lock);
+    }
+    pthread_cond_broadcast(&direct.done);
+}
+
 static void
 cb_rx_ok(dw1000_t *dw, uint32_t status, size_t length, bool ranging)
 {
-    (void)dw;
     evt.rx_ok         = true;
     evt.rx_ok_status  = status;
     evt.rx_ok_length  = length;
     evt.rx_ok_ranging = ranging;
+
+    if (direct_on())
+	direct_frame(dw);
 }
 
 static void
@@ -463,10 +512,8 @@ cb_rx_timeout(dw1000_t *dw, uint32_t status)
     evt.rx_timeout_status = status;
 }
 
-/* The model calls this from its rsvc reader thread while holding its own
- * mutex, which every SPI transfer needs: anything here that reached for
- * the driver would deadlock against the call it is reporting. So it only
- * says that something happened.
+/* The model calls this on its IRQ thread, once per edge. It says that
+ * something happened, or in the last step runs the driver itself.
  */
 static void
 line_cb(int line, void *args)
@@ -476,19 +523,43 @@ line_cb(int line, void *args)
     if (line != DW1000_IOLINE_IRQ)
 	return;
 
+    pthread_mutex_lock(&direct.lock);
+    dw1000_t *dw = direct.dw;
+    pthread_mutex_unlock(&direct.lock);
+    if (dw != NULL) {
+	dw1000_process_events(dw);
+
+	pthread_mutex_lock(&direct.lock);
+	direct.passes++;
+	pthread_cond_broadcast(&direct.done);
+	pthread_mutex_unlock(&direct.lock);
+	return;
+    }
+
     pthread_mutex_lock(&evt.lock);
     evt.irq = true;
     pthread_cond_signal(&evt.wake);
     pthread_mutex_unlock(&evt.lock);
 }
 
+static struct dw1000_emulation *emup;      /* for the drain below */
+
+#define DRAIN_TIMEOUT_MS 2000
+
 /* Forget what the callbacks recorded, before the step that will fill it
  * in again. The interrupt flag goes too: a step waits for the interrupt
- * its own action raises.
+ * its own action raises. The line callback runs after the call that
+ * raised the edge has returned, so the edges already raised are
+ * delivered first, or one the previous action raised would land after
+ * the clear and pass for one of the next action's.
  */
 static void
 evt_reset(void)
 {
+    if ((emup != NULL) && !dw1000_emulation_irq_drain(emup, DRAIN_TIMEOUT_MS))
+	fprintf(stderr, "smoke: the line callback did not drain in %d ms\n",
+		DRAIN_TIMEOUT_MS);
+
     pthread_mutex_lock(&evt.lock);
     evt.irq = false;
     pthread_mutex_unlock(&evt.lock);
@@ -798,6 +869,89 @@ step_tx_ranging(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* Wait on direct.done, with direct.lock held, until *count reaches want
+ * or the absolute CLOCK_REALTIME deadline passes. Whether it did.
+ */
+static bool
+direct_wait(const unsigned *count, unsigned want,
+	    const struct timespec *deadline)
+{
+    while (*count < want) {
+	if (pthread_cond_timedwait(&direct.done, &direct.lock,
+				   deadline) != 0)
+	    break;
+    }
+    return *count >= want;
+}
+
+static void
+deadline_in(struct timespec *ts, unsigned ms)
+{
+    clock_gettime(CLOCK_REALTIME, ts);
+    ts->tv_sec  += ms / 1000;
+    ts->tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts->tv_nsec >= 1000000000L) {
+	ts->tv_sec  += 1;
+	ts->tv_nsec -= 1000000000L;
+    }
+}
+
+/* The line callback runs the driver itself, and rx_ok re-enables the
+ * receiver from inside that pass: a driver call that waits on the medium
+ * (RX_CONFIG), made from the thread the line callback runs on. Both
+ * frames must reach rx_ok within the bound. A callback on the rsvc
+ * reader thread cannot do it, the reader being the only thread that
+ * reads the reply; the bound then runs out, and the step waits for the
+ * stuck pass to come back (rsvc's reply timeout) before it reports, so
+ * that nothing runs the driver beside the steps that follow.
+ */
+#define DIRECT_TIMEOUT_MS       3000
+#define DIRECT_SETTLE_MS        8000
+
+static const char *
+step_rx_from_line_callback(dw1000_t *dw, struct stub *s)
+{
+    struct timespec deadline;
+    const char     *why = NULL;
+    (void)s;
+
+    evt_reset();
+    pthread_mutex_lock(&direct.lock);
+    direct.dw       = dw;
+    direct.passes   = 0;
+    direct.frames   = 0;
+    direct.rearmed  = false;
+    direct.rearm_rc = 0;
+    pthread_mutex_unlock(&direct.lock);
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	pthread_mutex_lock(&direct.lock);
+	direct.dw = NULL;
+	pthread_mutex_unlock(&direct.lock);
+	return "dw1000_rx_start did not start the reception";
+    }
+
+    deadline_in(&deadline, DIRECT_TIMEOUT_MS);
+    pthread_mutex_lock(&direct.lock);
+    if (!direct_wait(&direct.frames, 2, &deadline) ||
+	!direct_wait(&direct.passes, 2, &deadline)) {
+	why = REASON("within %d ms of a driver call made from the line"
+		     " callback: %u rx_ok, %u pass(es) returned, the"
+		     " re-enable from rx_ok %s; want 2, 2, returned 0",
+		     DIRECT_TIMEOUT_MS, direct.frames, direct.passes,
+		     direct.rearmed ? "returned" : "still blocked");
+	deadline_in(&deadline, DIRECT_SETTLE_MS);
+	(void)direct_wait(&direct.passes, direct.frames, &deadline);
+    } else if (direct.rearm_rc != 0) {
+	why = REASON("dw1000_rx_start from rx_ok returned %d",
+		     direct.rearm_rc);
+    }
+    direct.dw = NULL;
+    pthread_mutex_unlock(&direct.lock);
+
+    return why;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* Plumbing                                                             */
@@ -914,6 +1068,7 @@ main(void)
     }
 
     emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
+    emup      = emulation;
     ioline_irq.emulation   = emulation;
     ioline_reset.emulation = emulation;
     spi.emulation          = emulation;
@@ -941,6 +1096,8 @@ main(void)
 			step_rx_bad_crc_no_callback(&dw, &stub, &config));
     step("rx malformed", step_rx_malformed(&dw, &stub));
     step("tx ranging",  step_tx_ranging(&dw, &stub));
+    step("rx from the line callback",
+			step_rx_from_line_callback(&dw, &stub));
 
     dw1000_txrx_off(&dw);
     rsvc_close(rsvc);
