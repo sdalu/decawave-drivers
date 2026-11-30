@@ -210,7 +210,7 @@ from it, recovering exactly the pre-antenna-delay, already-rounded
 value, which the port asserts:
 
 ```c
-#define DW1000_CLOCK_ROUNDUP(x) (((x) + 511) & (~0x1FF))
+#define DW1000_CLOCK_ROUNDUP(x) (((uint64_t)(x) + 511) & ~(uint64_t)0x1FF)
 /* ... */
 DW1000_ASSERT(tx_time == DW1000_CLOCK_ROUNDUP(tx_time),
               "transmit timestamp on a 512-tick boundary");

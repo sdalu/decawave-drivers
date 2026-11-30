@@ -393,10 +393,16 @@ the attempt the chip just refused.
 
 Errata TX-1 is handled inside the delayed-send path:
 `_dw1000_tx_clock_force()` forces the TX clock on before `TXDLYS|TXSTRT`
-and `_dw1000_tx_clock_release()` releases it on completion. Without it a
-send whose programmed time falls just after the TXPUTE window is dropped
-with no flag raised and no TX-done event, and the driver reports success
-for a frame that never left.
+and `_dw1000_tx_clock_release()` releases it wherever the send stops
+being pending: its completion in `dw1000_process_events()`, a completion
+consumed by the next send, a send found dropped, `dw1000_txrx_off()`, the
+late refusal of `dw1000_tx_start()`, and the SFD hotfix that
+`dw1000_configure()` ends with (it aborts whatever was armed). Each of
+those also releases the transmit wake mask (`_dw1000_tx_wake_release()`),
+the `TXFRS` unmask a receiver restart owed at the completion may have
+made. Without the clock force a send whose programmed time falls just
+after the TXPUTE window is dropped with no flag raised and no TX-done
+event, and the driver reports success for a frame that never left.
 
 Errata RX-1 is handled by refusing, double buffered, a transmit that
 would write past TX index 127 while a received frame is being read out
@@ -450,7 +456,7 @@ pass does, after the dropped-send check, is apply that send's state
 transition (`_dw1000_state_tx_done()`, and the suspicion it carried
 dropped). What the completion owes the chip and the host stays in the
 `TXFRS` branch, in this order: the `TX` status group
-cleared, the forced TX clock released, the two hotfixes, the receiver
+cleared, the forced TX clock and the transmit wake mask released, the two hotfixes, the receiver
 reset owed under UM 4.1.6, and `tx_done`. What the booking buys is that
 "is a send on the air" is a question about the state alone
 (`_dw1000_tx_pending()`), asked seven times a pass, instead of a

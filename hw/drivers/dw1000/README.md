@@ -459,11 +459,10 @@ and the send's `TXSTRT`. When that off cuts a reception, the chip
 raises the error and, with `RXAUTR` set, has the receiver back on
 within the hundred-odd microseconds the frame write takes; a `TXSTRT`
 written while the receiver is enabled is dropped, no transmit flag ever
-raised, and the host waits for a completion that never comes. Measured on a two-node bench, two nodes
-sending at each other every 30 ms with `dblbuff` set: one send in
-about six thousand lost with `rxauto` set, `SYS_STATE` reading RX with
-a preamble found right after the start, and none in 81216 frames with
-it clear, receive counts unchanged. So a host that sends, and re-arms
+raised, and the host waits for a completion that never comes. The
+measurement, with `dblbuff` set and two nodes sending at each other, is
+in `DW1000.md`, "RXAUTR re-enables the receiver after a receive error,
+in every buffer mode". So a host that sends, and re-arms
 from its `rx_error` and `rx_timeout` callbacks as every host here
 does, leaves `rxauto` clear; the bit buys such a host nothing. The
 sniffer, which never sends, keeps it; the probe and firmware applications

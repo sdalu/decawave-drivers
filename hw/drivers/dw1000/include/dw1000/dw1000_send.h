@@ -455,14 +455,15 @@ int dw1000_tx_latency_format(char *buf, size_t len,
  *         completion of the previous send still standing is consumed by
  *         this one, unreported; only a frame on the air is refused.
  *         The transmitter half of that is enforced, not assumed: a send
- *         issued while a previous one has not been reported done is
- *         refused, nothing being written to the chip. Errata 1.4 §3.3
- *         (TX-2) is why, the buffer write corrupting the frame in
- *         flight. So a caller must consume each completion before
- *         sending again, through @p dw1000_process_events() or
- *         @p dw1000_tx_clear_status_done(), or abandon it with
- *         @p dw1000_txrx_idle(). A caller that does none of those never
- *         learns its frames went out either.
+ *         issued while a previous frame is still on the air (or armed
+ *         and waiting for its DX_TIME) is refused, nothing being written
+ *         to the chip. Errata 1.4 §3.3 (TX-2) is why, the buffer write
+ *         corrupting the frame in flight. A send that is over is not an
+ *         obstacle: its completion is consumed by this send, and no
+ *         tx_done callback runs for it. A caller that wants that
+ *         callback must let the completion be processed first, through
+ *         @p dw1000_process_events() or @p dw1000_tx_clear_status_done(),
+ *         or abandon the send with @p dw1000_txrx_idle().
  *         In double buffered mode, from inside the rx_ok callback, that
  *         call is dw1000_txrx_idle(): dw1000_txrx_off() also drops the
  *         receive status, which releases the buffer the callback is
@@ -496,8 +497,8 @@ int dw1000_tx_latency_format(char *buf, size_t len,
  * @retval <0        Refused, and nothing was handed to the chip to send.
  *                   The cause is one of @ref TxError, so a caller may
  *                   tell a transient refusal from one that will never
- *                   succeed: @p DW1000_TX_ERR_BUSY (a completion of an
- *                   earlier send has not been consumed),
+ *                   succeed: @p DW1000_TX_ERR_BUSY (an earlier frame is still
+ *                   on the air or armed for its DX_TIME),
  *                   @p DW1000_TX_ERR_FRAME_SIZE,
  *                   @p DW1000_TX_ERR_BUFFER_HELD (Errata 1.4 §3.2), and
  *                   with @p DW1000_TX_DELAYED_START also
@@ -555,8 +556,8 @@ int dw1000_tx_send(dw1000_t *dw,
  * @retval <0        Refused, and nothing was handed to the chip to send.
  *                   The cause is one of @ref TxError, so a caller may
  *                   tell a transient refusal from one that will never
- *                   succeed: @p DW1000_TX_ERR_BUSY (a completion of an
- *                   earlier send has not been consumed),
+ *                   succeed: @p DW1000_TX_ERR_BUSY (an earlier frame is still
+ *                   on the air or armed for its DX_TIME),
  *                   @p DW1000_TX_ERR_FRAME_SIZE,
  *                   @p DW1000_TX_ERR_BUFFER_HELD (Errata 1.4 §3.2), and
  *                   with @p DW1000_TX_DELAYED_START also

@@ -12,6 +12,40 @@
  * @file    dw1000.h
  * @brief   DW1000 low level driver header.
  *
+ * @details Calling context and threading.
+ *
+ *          Every entry point that reads or writes the chip does SPI
+ *          transfers through the port's SPI driver, so none is for an
+ *          interrupt handler: dw1000_process_events() says so, and the
+ *          same holds for dw1000_pending_interrupt(),
+ *          dw1000_interrupt(), the register accessors and the send and
+ *          receive starts. The one exception is dw1000_now(), which
+ *          reads the host clock only (dw1000_time.h). The interrupt
+ *          line is serviced by dw1000_process_events(), called from the
+ *          host's own thread or loop.
+ *
+ *          The callbacks of dw1000_config_t run inside the call that
+ *          found their event: rx_ok, tx_done, rx_timeout and rx_error
+ *          inside dw1000_process_events(); tx_dropped inside whichever
+ *          of dw1000_tx_send(), dw1000_tx_start(), dw1000_rx_start()
+ *          or dw1000_process_events() found the lost send. They run
+ *          in the context of that caller, never in an interrupt of
+ *          their own. A callback may call the driver (the transmit
+ *          completion is booked and its clock and mask released before
+ *          tx_done runs, so tx_done may start the next send), with the
+ *          limits each callback documents: tx_dropped does not send,
+ *          and a double buffered rx_ok does not re-enable the receiver.
+ *
+ *          The driver takes no lock and keeps no state in atomics or
+ *          volatile objects: dw1000_t is plain memory, and a chip
+ *          operation is a sequence of SPI transfers that must not
+ *          interleave with another. The host serialises every call on
+ *          one dw1000_t, the event pass, the sends, the receiver
+ *          starts, the configuration and the readers of its counters
+ *          alike: one thread at a time, or its own lock around them
+ *          all. A call from a second thread while another is inside
+ *          the driver races on dw1000_t and on the bus.
+ *
  * @addtogroup DW1000
  * @{
  */
