@@ -292,6 +292,13 @@ stub_stamp(struct stub *s)
 }
 
 static void
+put_u16le(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xff);
+    p[1] = (uint8_t)((v >> 8) & 0xff);
+}
+
+static void
 put_u40le(uint8_t *p, uint64_t v)
 {
     int i;
@@ -351,29 +358,31 @@ frame_xseq(const uint8_t *f)
 	   ((uint32_t)f[10] << 16) | ((uint32_t)f[11] << 24);
 }
 
-/* REPORT: t_rp, t_sr, t_rf, temperature, voltage, receive power,
- * first-path power, presence (bit 0 t_rf, bit 1 rx, bit 2 fp, bit 3
- * die, bit 4 diagnostics), then the eight receive diagnostics. The
- * first-path power is left absent, to see it printed `-`. */
+/* REPORT, little-endian, packed by width after the 12-byte header: t_rp
+ * at 0, t_sr at 5, t_rf at 10 (5 bytes each), then 2 bytes each:
+ * temperature at 15, voltage 17, receive power 19, first-path power 21,
+ * presence 23 (bit 0 t_rf, bit 1 rx, bit 2 fp, bit 3 die, bit 4
+ * diagnostics), then the eight receive diagnostics from 25. 41 bytes.
+ * The first-path power is left absent, to see it printed `-`. */
 static void
 peer_report(struct stub *s, const struct sockaddr_un *peer,
 	    socklen_t peerlen, uint32_t seq, bool with_rf, bool with_die)
 {
-    uint8_t f[12 + 16 * 5];
+    uint8_t f[12 + 41];
     size_t  n = peer_header(f, 'T', seq);
     unsigned i;
 
-    put_u40le(&f[n + 0 * 5], PEER_T_RP);
-    put_u40le(&f[n + 1 * 5], PEER_T_SR);
-    put_u40le(&f[n + 2 * 5], with_rf ? PEER_T_RF : 0);
-    put_u40le(&f[n + 3 * 5], with_die ? (uint64_t)(uint16_t)(int16_t)PEER_TEMP : 0);
-    put_u40le(&f[n + 4 * 5], with_die ? PEER_VBAT : 0);
-    put_u40le(&f[n + 5 * 5], PEER_RX);
-    put_u40le(&f[n + 6 * 5], 0);
-    put_u40le(&f[n + 7 * 5],
+    put_u40le(&f[n + 0], PEER_T_RP);
+    put_u40le(&f[n + 5], PEER_T_SR);
+    put_u40le(&f[n + 10], with_rf ? PEER_T_RF : 0);
+    put_u16le(&f[n + 15], with_die ? (uint16_t)(int16_t)PEER_TEMP : 0);
+    put_u16le(&f[n + 17], with_die ? PEER_VBAT : 0);
+    put_u16le(&f[n + 19], PEER_RX);
+    put_u16le(&f[n + 21], 0);
+    put_u16le(&f[n + 23],
 	      (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u) | 16u);
     for (i = 0; i < 8; i++)
-	put_u40le(&f[n + (8 + i) * 5], peer_diag[i]);
+	put_u16le(&f[n + 25 + i * 2], peer_diag[i]);
     stub_deliver(s, peer, peerlen, f, sizeof(f));
 }
 
@@ -768,13 +777,6 @@ twr_params(long count, bool ss, long warmup)
     p.first_poll_timeout_us = 400000U;
     p.poll_timeout_us       = 200000U;
     return &p;
-}
-
-static void
-put_u16le(uint8_t *p, uint16_t v)
-{
-    p[0] = (uint8_t)(v & 0xff);
-    p[1] = (uint8_t)((v >> 8) & 0xff);
 }
 
 /* The probe's 12-byte header, built here rather than shared with

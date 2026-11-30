@@ -110,25 +110,29 @@
 #define FRAME_TYPE_REPORT   'T'
 
 #define FRAME_HDR_LEN  12
-#define FRAME_WORD_LEN 5
+#define FRAME_INSTANT_LEN 5     /* a 40-bit time */
 
-/* REPORT's words, in order. The presence word says which of the optional
- * ones carry a value: t_rf is absent from a single-sided exchange, and
- * either power when the chip had no estimate for the POLL (see
- * dw1000_probe_pack_power()). A zero would not do as "absent": 0 is a
- * legal timestamp. Words 8 to 15 are the POLL's eight receive
- * diagnostics (dw1000_rx_get_diagnostics()), raw, in the order the
- * record prints them, under one presence bit. */
-#define REPORT_T_RP       0
-#define REPORT_T_SR       1
-#define REPORT_T_RF       2
-#define REPORT_TEMP       3
-#define REPORT_VBAT       4
-#define REPORT_RX         5
-#define REPORT_FP         6
-#define REPORT_PRESENT    7
-#define REPORT_DIAG       8     /* the first of the eight */
-#define REPORT_WORDS      16
+/* REPORT's payload, little-endian, packed by width: the three
+ * instants t_rp, t_sr and t_rf take 5 bytes (a 40-bit time), every
+ * other field 2 (temperature as the int16 reinterpreted unsigned,
+ * voltage, receive power, first-path power, the presence word, then the
+ * POLL's eight receive diagnostics, dw1000_rx_get_diagnostics(), raw,
+ * in the order the record prints them, under one presence bit). The
+ * presence word says which of the optional fields carry a value: t_rf
+ * is absent from a single-sided exchange, and either power when the
+ * chip had no estimate for the POLL (see dw1000_probe_pack_power()). A
+ * zero would not do as "absent": 0 is a legal timestamp. Offsets count
+ * from the end of the header. */
+#define REPORT_OFF_T_RP     0
+#define REPORT_OFF_T_SR     5
+#define REPORT_OFF_T_RF     10
+#define REPORT_OFF_TEMP     15
+#define REPORT_OFF_VBAT     17
+#define REPORT_OFF_RX       19
+#define REPORT_OFF_FP       21
+#define REPORT_OFF_PRESENT  23
+#define REPORT_OFF_DIAG     25  /* the first of the eight, 2 bytes each */
+#define REPORT_LEN          41
 
 #define REPORT_HAS_T_RF   (1u << 0)
 #define REPORT_HAS_RX     (1u << 1)
@@ -136,8 +140,7 @@
 #define REPORT_HAS_DIE    (1u << 3)
 #define REPORT_HAS_DIAG   (1u << 4)
 
-_Static_assert(FRAME_HDR_LEN + REPORT_WORDS * FRAME_WORD_LEN
-                   + DW1000_CRC_LENGTH <= FRAME_MAX,
+_Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH <= FRAME_MAX,
                "a REPORT and its CRC must fit FRAME_MAX");
 
 /* Wildcard for frame_wait()'s expected_seq: legal only while waiting for
@@ -158,7 +161,7 @@ put_u40le(uint8_t *p, uint64_t v)
 {
     int i;
 
-    for (i = 0; i < FRAME_WORD_LEN; i++)
+    for (i = 0; i < FRAME_INSTANT_LEN; i++)
         p[i] = (uint8_t)(v >> (8 * i));
 }
 
@@ -168,7 +171,7 @@ get_u40le(const uint8_t *p)
     uint64_t v = 0;
     int i;
 
-    for (i = 0; i < FRAME_WORD_LEN; i++)
+    for (i = 0; i < FRAME_INSTANT_LEN; i++)
         v |= (uint64_t)p[i] << (8 * i);
     return v;
 }
@@ -229,15 +232,15 @@ enum frame_verdict {
 };
 
 /* See the frame-matching predicate in the file comment above.
- * @p min_words bounds how much payload must actually be present for the
- * type being waited for (0 for POLL, RESPONSE and FINAL, REPORT_WORDS
+ * @p min_len bounds, in bytes, how much payload must actually be present for the
+ * type being waited for (0 for POLL, RESPONSE and FINAL, REPORT_LEN
  * for REPORT), so a truncated or corrupt frame that happens to pass the
  * header checks is not read past what it actually carries.
  */
 static enum frame_verdict
 frame_classify(const uint8_t *buf, size_t len, char want_type,
               int64_t expected_seq, uint16_t own_addr,
-              int32_t expected_src, size_t min_words)
+              int32_t expected_src, size_t min_len)
 {
     /* The mark is asked for before the length, so that a runt of
      * somebody else's traffic is reported as foreign rather than as a
@@ -247,7 +250,7 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
     /* The driver's length counts the CRC the chip appends, which is no
      * payload. */
     if (len < DW1000_CRC_LENGTH ||
-        len - DW1000_CRC_LENGTH < FRAME_HDR_LEN + min_words * FRAME_WORD_LEN)
+        len - DW1000_CRC_LENGTH < FRAME_HDR_LEN + min_len)
         return FRAME_DROP_SHORT;
     if ((char)buf[3] != want_type)
         return FRAME_DROP_TYPE;
@@ -433,7 +436,7 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
  */
 static bool
 frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr,
-          int32_t expected_src, size_t min_words, dw1000_time_t deadline, struct rx_capture *out)
+          int32_t expected_src, size_t min_len, dw1000_time_t deadline, struct rx_capture *out)
 {
     bool matched = false;
 
@@ -473,7 +476,7 @@ frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr
             enum frame_verdict verdict =
                 frame_classify(snap.data, snap.length, want_type,
                                expected_seq, own_addr, expected_src,
-                               min_words);
+                               min_len);
 
             if (verdict == FRAME_MATCH) {
                 *out    = snap;
@@ -575,8 +578,8 @@ struct report_fields {
     uint32_t present;    /* the REPORT_HAS_* bits                          */
 };
 
-/* Build a whole REPORT frame (header and REPORT_WORDS words) into @p buf,
- * which holds FRAME_HDR_LEN + REPORT_WORDS * FRAME_WORD_LEN bytes: the
+/* Build a whole REPORT frame (header and REPORT_LEN payload bytes) into
+ * @p buf, which holds FRAME_HDR_LEN + REPORT_LEN bytes: the
  * POLL's reception time and diagnostics from @p poll, the rest from
  * @p f. The layout is REPORT_*'s; report_decode() reads it back. */
 static void
@@ -585,70 +588,68 @@ report_encode(uint8_t *buf, uint32_t xseq, uint16_t dst, uint16_t src,
 {
     uint8_t *w = &buf[FRAME_HDR_LEN];
     frame_build_header(buf, FRAME_TYPE_REPORT, xseq, dst, src);
-    put_u40le(&w[REPORT_T_RP    * FRAME_WORD_LEN], poll->rx_time);
-    put_u40le(&w[REPORT_T_SR    * FRAME_WORD_LEN], f->t_sr);
-    put_u40le(&w[REPORT_T_RF    * FRAME_WORD_LEN], f->t_rf);
-    put_u40le(&w[REPORT_TEMP    * FRAME_WORD_LEN], (uint64_t)(uint16_t)f->temp);
-    put_u40le(&w[REPORT_VBAT    * FRAME_WORD_LEN], f->vbat);
-    put_u40le(&w[REPORT_RX      * FRAME_WORD_LEN], f->rx);
-    put_u40le(&w[REPORT_FP      * FRAME_WORD_LEN], f->fp);
-    put_u40le(&w[REPORT_PRESENT * FRAME_WORD_LEN], f->present);
-    put_u40le(&w[(REPORT_DIAG + 0) * FRAME_WORD_LEN], poll->diag.rxpacc);
-    put_u40le(&w[(REPORT_DIAG + 1) * FRAME_WORD_LEN], poll->diag.rxpacc_nosat);
-    put_u40le(&w[(REPORT_DIAG + 2) * FRAME_WORD_LEN], poll->diag.fp_index);
-    put_u40le(&w[(REPORT_DIAG + 3) * FRAME_WORD_LEN], poll->diag.fp_ampl1);
-    put_u40le(&w[(REPORT_DIAG + 4) * FRAME_WORD_LEN], poll->diag.fp_ampl2);
-    put_u40le(&w[(REPORT_DIAG + 5) * FRAME_WORD_LEN], poll->diag.fp_ampl3);
-    put_u40le(&w[(REPORT_DIAG + 6) * FRAME_WORD_LEN], poll->diag.std_noise);
-    put_u40le(&w[(REPORT_DIAG + 7) * FRAME_WORD_LEN], poll->diag.cir_pwr);
+    put_u40le(&w[REPORT_OFF_T_RP], poll->rx_time);
+    put_u40le(&w[REPORT_OFF_T_SR], f->t_sr);
+    put_u40le(&w[REPORT_OFF_T_RF], f->t_rf);
+    put_u16le(&w[REPORT_OFF_TEMP], (uint16_t)f->temp);
+    put_u16le(&w[REPORT_OFF_VBAT], f->vbat);
+    put_u16le(&w[REPORT_OFF_RX], f->rx);
+    put_u16le(&w[REPORT_OFF_FP], f->fp);
+    put_u16le(&w[REPORT_OFF_PRESENT], (uint16_t)f->present);
+    put_u16le(&w[REPORT_OFF_DIAG + 0 * 2], poll->diag.rxpacc);
+    put_u16le(&w[REPORT_OFF_DIAG + 1 * 2], poll->diag.rxpacc_nosat);
+    put_u16le(&w[REPORT_OFF_DIAG + 2 * 2], poll->diag.fp_index);
+    put_u16le(&w[REPORT_OFF_DIAG + 3 * 2], poll->diag.fp_ampl1);
+    put_u16le(&w[REPORT_OFF_DIAG + 4 * 2], poll->diag.fp_ampl2);
+    put_u16le(&w[REPORT_OFF_DIAG + 5 * 2], poll->diag.fp_ampl3);
+    put_u16le(&w[REPORT_OFF_DIAG + 6 * 2], poll->diag.std_noise);
+    put_u16le(&w[REPORT_OFF_DIAG + 7 * 2], poll->diag.cir_pwr);
 }
 
-/* Read the words of a REPORT capture into @p rec and set their presence
- * bits. Relies on frame_wait() having checked the frame holds
- * REPORT_WORDS words. Returns the REPORT's own presence word, which the
+/* Read the payload of a REPORT capture into @p rec and set the
+ * presence bits. Relies on frame_wait() having checked the frame holds
+ * REPORT_LEN payload bytes. Returns the REPORT's own presence word, which the
  * caller needs to tell a missing t_rf from a bad distance. */
 static uint32_t
 report_decode(struct dw1000_probe_record *rec,
               const struct rx_capture *report)
 {
     const uint8_t *w = &report->data[FRAME_HDR_LEN];
-    uint32_t present = (uint32_t)get_u40le(
-        &w[REPORT_PRESENT * FRAME_WORD_LEN]);
+    uint32_t present = get_u16le(&w[REPORT_OFF_PRESENT]);
 
-    rec->t_rp      = get_u40le(&w[REPORT_T_RP * FRAME_WORD_LEN]);
-    rec->t_sr      = get_u40le(&w[REPORT_T_SR * FRAME_WORD_LEN]);
+    rec->t_rp      = get_u40le(&w[REPORT_OFF_T_RP]);
+    rec->t_sr      = get_u40le(&w[REPORT_OFF_T_SR]);
     /* Travels as 16 bits unsigned; sign-extended here, so
      * that a sub-zero die reads as one. */
-    rec->resp_temp = (int16_t)(uint16_t)get_u40le(
-        &w[REPORT_TEMP * FRAME_WORD_LEN]);
-    rec->resp_vbat = (uint16_t)get_u40le(&w[REPORT_VBAT * FRAME_WORD_LEN]);
+    rec->resp_temp = (int16_t)get_u16le(&w[REPORT_OFF_TEMP]);
+    rec->resp_vbat = get_u16le(&w[REPORT_OFF_VBAT]);
     rec->present  |= DW1000_PROBE_F_T_RP | DW1000_PROBE_F_T_SR;
     if (present & REPORT_HAS_DIE)
         rec->present |= DW1000_PROBE_F_RESP_TEMP |
                         DW1000_PROBE_F_RESP_VBAT;
     if (present & REPORT_HAS_T_RF) {
-        rec->t_rf     = get_u40le(&w[REPORT_T_RF * FRAME_WORD_LEN]);
+        rec->t_rf     = get_u40le(&w[REPORT_OFF_T_RF]);
         rec->present |= DW1000_PROBE_F_T_RF;
     }
     if (present & REPORT_HAS_RX) {
-        rec->resp_rx  = (uint16_t)get_u40le(&w[REPORT_RX * FRAME_WORD_LEN]);
+        rec->resp_rx  = get_u16le(&w[REPORT_OFF_RX]);
         rec->present |= DW1000_PROBE_F_RESP_RX;
     }
     if (present & REPORT_HAS_FP) {
-        rec->resp_fp  = (uint16_t)get_u40le(&w[REPORT_FP * FRAME_WORD_LEN]);
+        rec->resp_fp  = get_u16le(&w[REPORT_OFF_FP]);
         rec->present |= DW1000_PROBE_F_RESP_FP;
     }
     if (present & REPORT_HAS_DIAG) {
-        const uint8_t *d = &w[REPORT_DIAG * FRAME_WORD_LEN];
+        const uint8_t *d = &w[REPORT_OFF_DIAG];
 
-        rec->resp_rxpacc       = (uint16_t)get_u40le(&d[0 * FRAME_WORD_LEN]);
-        rec->resp_rxpacc_nosat = (uint16_t)get_u40le(&d[1 * FRAME_WORD_LEN]);
-        rec->resp_fp_index     = (uint16_t)get_u40le(&d[2 * FRAME_WORD_LEN]);
-        rec->resp_fp_ampl1     = (uint16_t)get_u40le(&d[3 * FRAME_WORD_LEN]);
-        rec->resp_fp_ampl2     = (uint16_t)get_u40le(&d[4 * FRAME_WORD_LEN]);
-        rec->resp_fp_ampl3     = (uint16_t)get_u40le(&d[5 * FRAME_WORD_LEN]);
-        rec->resp_std_noise    = (uint16_t)get_u40le(&d[6 * FRAME_WORD_LEN]);
-        rec->resp_cir_pwr      = (uint16_t)get_u40le(&d[7 * FRAME_WORD_LEN]);
+        rec->resp_rxpacc       = get_u16le(&d[0 * 2]);
+        rec->resp_rxpacc_nosat = get_u16le(&d[1 * 2]);
+        rec->resp_fp_index     = get_u16le(&d[2 * 2]);
+        rec->resp_fp_ampl1     = get_u16le(&d[3 * 2]);
+        rec->resp_fp_ampl2     = get_u16le(&d[4 * 2]);
+        rec->resp_fp_ampl3     = get_u16le(&d[5 * 2]);
+        rec->resp_std_noise    = get_u16le(&d[6 * 2]);
+        rec->resp_cir_pwr      = get_u16le(&d[7 * 2]);
         rec->present          |= DW1000_PROBE_F_RESP_DIAG;
     }
     return present;
@@ -736,7 +737,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
      * there. */
     present |= REPORT_HAS_DIAG;
 
-    uint8_t report_buf[FRAME_HDR_LEN + REPORT_WORDS * FRAME_WORD_LEN];
+    uint8_t report_buf[FRAME_HDR_LEN + REPORT_LEN];
     const struct report_fields fields = {
         .t_sr = t_sr, .t_rf = t_rf, .temp = temp, .vbat = vbat,
         .rx = rx, .fp = fp, .present = present,
@@ -948,7 +949,7 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
 
     if (listening &&
         frame_wait(dw, FRAME_TYPE_REPORT, xseq, own_addr,
-                   peer_addr, REPORT_WORDS,
+                   peer_addr, REPORT_LEN,
                    report_deadline, &report)) {
         uint32_t present = report_decode(rec, &report);
 

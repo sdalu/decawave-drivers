@@ -27,12 +27,13 @@
 
 #include <dw1000/dw1000.h>
 
-/* 12-byte header + 16*5 REPORT payload, the widest frame this instrument
- * sends, plus a little slack; the 2-byte CRC the chip appends lands past
- * whatever a parser reads. 94 octets on the air, under the 127 of a
- * standard frame. Both frame_send()'s copy and a capture slot are this
- * size, so a REPORT that outgrew it would overflow the one and be cut
- * short in the other: the build refuses it instead. */
+/* Room for the widest frame this instrument sends, REPORT (a 12-byte
+ * header, a 41-byte payload and the 2-byte CRC the chip appends: 55
+ * octets on the air), with space for that payload to grow; under the
+ * 127 octets of a standard frame. Both frame_send()'s copy and a
+ * capture slot are this size, so a REPORT that outgrew it would
+ * overflow the one and be cut short in the other: the build refuses it
+ * instead. */
 #define FRAME_MAX 96
 
 struct rx_capture {
