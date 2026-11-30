@@ -49,16 +49,15 @@
  * are a property of the bench's harness rather than of this code; see
  * probe/src/exchange.c, which is why they are overridable at all.
  *
- * WHAT THIS DOES NOT COVER. `drop_seq` needs a frame of the right type
- * addressed to this node carrying the wrong exchange number, and the
- * only wait that asks for a sequence is the one for FINAL, reached only
- * after a RESPONSE has been sent. That turn-on happens on the chip
- * (WAIT4RESP) and issues no RX_CONFIG for a medium to answer, so a stub
- * has no hook to deliver into and the frame would have to arrive through
- * a re-arm the timeout drives, inside the same 20 ms the wait is bounded
- * by. It is left to the bench. `drop_unwatched` and `drop_overrun` are
- * likewise not forced: both are races by construction, and a test that
- * produced one on demand would be pinning its own scheduler.
+ * And the exchange number, 32 bits on the wire: a responder sends back
+ * all of a POLL's, and drops as `drop_seq` a FINAL whose low byte is the
+ * exchange's and whose upper bits are not. The stub delivers that FINAL
+ * when the node's RESPONSE goes out, the hook the stand-in responder
+ * uses for its own replies.
+ *
+ * WHAT THIS DOES NOT COVER. `drop_unwatched` and `drop_overrun` are not
+ * forced: both are races by construction, and a test that produced one
+ * on demand would be pinning its own scheduler.
  *
  * The medium is a thread and the two rules it must keep are smoke.c's,
  * for the same reasons given at the top of that file: the line callback
@@ -180,7 +179,7 @@ struct stub {
     bool          report_no_rf;  /* REPORT: no t_rf, as a single-sided
                                   * responder's has                     */
     bool          report_pending;/* single-sided: on the next RX_CONFIG  */
-    uint8_t       pending_seq;
+    uint32_t      pending_seq;
 
     /* One-shot: the next POLL's completion is followed by a foreign
      * frame, both delivered before the TX request is answered, so the
@@ -210,6 +209,15 @@ struct stub {
      * have been. */
     uint64_t      tx_clk[TX_AT_MAX];
     uint64_t      tx_stamp[TX_AT_MAX];
+
+    /* And each request's first twelve bytes: a probe frame's header. */
+    uint8_t       tx_hdr[TX_AT_MAX][12];
+
+    /* One-shot: the node's next RESPONSE is followed by a FINAL carrying
+     * this exchange number, delivered as the stand-in initiator answers
+     * a RESPONSE: on the receiver WAIT4RESP put up. */
+    bool          final_after;
+    uint32_t      final_xseq;
 };
 
 #define PEER_OFF        0
@@ -228,6 +236,19 @@ struct stub {
 #define PEER_TEMP   (-150)          /* -1.50 degrees: sign extension */
 #define PEER_VBAT   3296
 #define PEER_RX     8125            /* -81.25 dBm                    */
+
+/* The responder's eight receive diagnostics, as REPORT words 8 to 15
+ * carry them, and the initiator's own, the model's for every frame it
+ * receives. Every one different, so that a word read from the wrong
+ * offset, or a side swapped for the other, cannot pass. */
+static const uint16_t peer_diag[8] = {
+    1021, 1022, 48000, 12001, 12002, 12003, 61, 23001,
+};
+static const struct dw1000_emulation_rx_diagnostics init_diag = {
+    .rxpacc   = 993,   .rxpacc_nosat = 994,
+    .fp_index = 47900, .fp_ampl1 = 11001, .fp_ampl2 = 11002,
+    .fp_ampl3 = 11003, .std_noise = 59,   .cir_pwr = 22001,
+};
 
 /* The host's monotonic clock in us, as the stub dates a TX request. */
 static uint64_t
@@ -286,26 +307,39 @@ stub_deliver(struct stub *s, const struct sockaddr_un *peer,
  * exchange.c on purpose: a test that built its frames with the code
  * under test would agree with it however wrong both were. */
 static size_t
-peer_header(uint8_t *f, char type, uint8_t seq)
+peer_header(uint8_t *f, char type, uint32_t seq)
 {
     memset(f, 0, 12);
     f[0] = 'd'; f[1] = 'w'; f[2] = 'p';
     f[3] = (uint8_t)type;
-    f[4] = seq;
+    f[4] = (uint8_t)seq;            /* the exchange number, bits 0-7  */
     f[5] = 0x39; f[6] = 0xc9;       /* dst: the initiator, OWN_ADDR  */
     f[7] = 0x0b; f[8] = 0x00;       /* src: this stand-in, PEER_ADDR */
+    f[9]  = (uint8_t)(seq >>  8);   /* ... and bits 8-31             */
+    f[10] = (uint8_t)(seq >> 16);
+    f[11] = (uint8_t)(seq >> 24);
     return 12;
 }
 
+/* The exchange number a frame of the node's carries, all 32 bits. */
+static uint32_t
+frame_xseq(const uint8_t *f)
+{
+    return (uint32_t)f[4]         | ((uint32_t)f[9]  <<  8) |
+	   ((uint32_t)f[10] << 16) | ((uint32_t)f[11] << 24);
+}
+
 /* REPORT: t_rp, t_sr, t_rf, temperature, voltage, receive power,
- * first-path power, presence (bit 0 t_rf, bit 1 rx, bit 2 fp). The
+ * first-path power, presence (bit 0 t_rf, bit 1 rx, bit 2 fp, bit 3
+ * die, bit 4 diagnostics), then the eight receive diagnostics. The
  * first-path power is left absent, to see it printed `-`. */
 static void
 peer_report(struct stub *s, const struct sockaddr_un *peer,
-	    socklen_t peerlen, uint8_t seq, bool with_rf, bool with_die)
+	    socklen_t peerlen, uint32_t seq, bool with_rf, bool with_die)
 {
-    uint8_t f[12 + 8 * 5];
+    uint8_t f[12 + 16 * 5];
     size_t  n = peer_header(f, 'T', seq);
+    unsigned i;
 
     put_u40le(&f[n + 0 * 5], PEER_T_RP);
     put_u40le(&f[n + 1 * 5], PEER_T_SR);
@@ -314,7 +348,10 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
     put_u40le(&f[n + 4 * 5], with_die ? PEER_VBAT : 0);
     put_u40le(&f[n + 5 * 5], PEER_RX);
     put_u40le(&f[n + 6 * 5], 0);
-    put_u40le(&f[n + 7 * 5], (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u));
+    put_u40le(&f[n + 7 * 5],
+	      (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u) | 16u);
+    for (i = 0; i < 8; i++)
+	put_u40le(&f[n + (8 + i) * 5], peer_diag[i]);
     stub_deliver(s, peer, peerlen, f, sizeof(f));
 }
 
@@ -333,7 +370,8 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	uint64_t        clk = dw1000_emulation_clock();
 	struct timespec ts;
 	unsigned        b;
-	bool            gap, hold, first;
+	bool            gap, hold, first, fin;
+	uint32_t        fin_xseq;
 
 	for (b = 0; b < 5; b++)
 	    frame_stamp |= (uint64_t)in.tx.frame[b] << (8 * b);
@@ -342,9 +380,15 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	if (s->ntx < TX_AT_MAX) {
 	    s->tx_clk[s->ntx]   = clk;
 	    s->tx_stamp[s->ntx] = frame_stamp;
+	    memcpy(s->tx_hdr[s->ntx], in.tx.frame, sizeof(s->tx_hdr[0]));
 	    s->tx_at[s->ntx++]  = (uint64_t)ts.tv_sec * 1000000u +
 				  (uint64_t)ts.tv_nsec / 1000u;
 	}
+	fin = s->final_after && memcmp(in.tx.frame, "dwp", 3) == 0 &&
+	      in.tx.frame[3] == 'R';
+	if (fin)
+	    s->final_after = false;
+	fin_xseq = s->final_xseq;
 	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
 		& STUB_CLOCK_MASK;
 	gap = s->gap_foreign && memcmp(in.tx.frame, "dwp", 3) == 0 &&
@@ -387,12 +431,21 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 	}
 
+	/* The stand-in initiator's FINAL, after the pause an initiator
+	 * takes, on the receiver WAIT4RESP put up. */
+	if (fin) {
+	    uint8_t f[12];
+
+	    dw1000_sleep(1000);
+	    stub_deliver(s, peer, peerlen, f, peer_header(f, 'F', fin_xseq));
+	}
+
 	/* The stand-in responder. Only probe frames for it get an answer,
 	 * and each after a pause of the kind a real one takes, so that the
 	 * node's receiver (put up by WAIT4RESP) is listening for it. */
 	if (s->peer != PEER_OFF && memcmp(in.tx.frame, "dwp", 3) == 0) {
 	    uint8_t type = in.tx.frame[3];
-	    uint8_t seq  = in.tx.frame[4];
+	    uint32_t seq = frame_xseq(in.tx.frame);
 
 	    if (type == 'P') {
 		uint8_t f[12];
@@ -420,7 +473,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	struct queued q;
 	bool     deliver;
 	bool     report;
-	uint8_t  report_seq;
+	uint32_t report_seq;
 	uint64_t stamp = 0;
 
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
@@ -709,7 +762,7 @@ put_u16le(uint8_t *p, uint16_t v)
  * the lock that read races this write, which is what ThreadSanitizer
  * said the first time it was asked. */
 static void
-enqueue(struct stub *s, const char *mark, char type, uint8_t seq,
+enqueue(struct stub *s, const char *mark, char type, uint32_t seq,
 	uint16_t dst, uint16_t src, size_t len)
 {
     struct queued *q;
@@ -726,9 +779,12 @@ enqueue(struct stub *s, const char *mark, char type, uint8_t seq,
     memset(q, 0, sizeof(*q));
     memcpy(q->data, mark, 3);
     q->data[3] = (uint8_t)type;
-    q->data[4] = seq;
+    q->data[4] = (uint8_t)seq;
     put_u16le(&q->data[5], dst);
     put_u16le(&q->data[7], src);
+    q->data[9]  = (uint8_t)(seq >>  8);
+    q->data[10] = (uint8_t)(seq >> 16);
+    q->data[11] = (uint8_t)(seq >> 24);
 
     fcs = crc16_ccitt(q->data, len);
     put_u16le(&q->data[len], fcs);
@@ -906,6 +962,71 @@ step_resp_after_foreign(struct stub *s)
     return NULL;
 }
 
+/* The exchange number is 32 bits on the wire, both ways: a POLL carrying
+ * 0x01020304 gets a RESPONSE and a REPORT carrying all of it back, and a
+ * FINAL whose low byte is the exchange's but whose bits 8 to 31 are not
+ * is another exchange's, dropped as drop_seq; the FINAL that carries
+ * the whole number, delivered on the re-arm that follows, is taken. */
+static const char *
+step_resp_xseq_wide(struct stub *s)
+{
+    const uint32_t xseq  = 0x01020304u;
+    const uint32_t other = 0x00000004u;   /* the same low byte */
+    struct dw1000_probe_twr_resp_result r;
+    unsigned i, ntx, nresp = 0, nrep = 0;
+    uint8_t  hdr[TX_AT_MAX][12];
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer        = PEER_OFF;
+    s->ntx         = 0;
+    s->final_after = true;
+    s->final_xseq  = other;
+    pthread_mutex_unlock(&s->lock);
+
+    enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "dwp", 'F', xseq, OWN_ADDR, PEER_ADDR, 12);
+
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, 1, false, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->final_after = false;
+    ntx = s->ntx < TX_AT_MAX ? s->ntx : TX_AT_MAX;
+    memcpy(hdr, s->tx_hdr, sizeof(hdr));
+    pthread_mutex_unlock(&s->lock);
+
+    if (nlines != 1 || strncmp(lines[0], "STATS ", 6) != 0)
+	return REASON("%u lines, wanted a STATS line alone", nlines);
+    if (field(lines[0], "drop_seq") != 1)
+	return REASON("wanted drop_seq=1, the FINAL of exchange 0x%08"
+		      PRIx32 " dropped: %s", other, lines[0]);
+    if (r.polled != 1 || r.answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1: %s",
+		      (unsigned)r.polled, (unsigned)r.answered, lines[0]);
+    for (i = 0; i < ntx; i++) {
+	const uint8_t *h = hdr[i];
+
+	if (memcmp(h, "dwp", 3) != 0)
+	    continue;
+	if (h[3] == 'R')
+	    nresp++;
+	else if (h[3] == 'T')
+	    nrep++;
+	else
+	    continue;
+	if (frame_xseq(h) != xseq)
+	    return REASON("the '%c' sent carries exchange 0x%08" PRIx32
+			  ", want 0x%08" PRIx32, h[3], frame_xseq(h), xseq);
+    }
+    if (nresp != 1 || nrep != 1)
+	return REASON("%u RESPONSE and %u REPORT sent, wanted 1 and 1",
+		      nresp, nrep);
+    return NULL;
+}
+
 /*----------------------------------------------------------------------*/
 /* The initiator, which records                                         */
 /*----------------------------------------------------------------------*/
@@ -949,12 +1070,14 @@ step_init_resolves(struct stub *s)
      * channel 5 at 6.8 Mbps, the radio this file starts with (UM
      * 7.2.40.11, table 35: -0.5731e-3 ppm a step). */
     dw1000_emulation_carrier_integrator(g_emulation, -1745);
+    dw1000_emulation_rx_diagnostics(g_emulation, &init_diag);
     peer_set(s, PEER_ANSWERS, false);
     nlines = 0;
     r = dw1000_probe_twr_init_run(&dw, 3, false, 1, OWN_ADDR, PEER_ADDR,
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
     dw1000_emulation_carrier_integrator(g_emulation, 0);
+    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
 
     if (r.attempted != 3 || r.resolved != 3)
 	return REASON("attempted=%u resolved=%u, wanted 3 and 3",
@@ -996,6 +1119,38 @@ step_init_resolves(struct stub *s)
 	if (!has(l, "init_ttck_ppm=0.000") ||
 	    !has(l, "init_carint_ppm=1.000"))
 	    return REASON("record %u, the clock offsets: %s", i, l);
+	/* The exchange number on the wire: the loop index, the warm-up
+	 * attempt counted, so one ahead of seq. */
+	if (field(l, "xseq") != (long)i + 1)
+	    return REASON("record %u, xseq: %s", i, l);
+	/* The responder's diagnostics as REPORT carried them, and the
+	 * initiator's own as the model gave them for the RESPONSE. */
+	{
+	    static const char *const name[8] = {
+		"rxpacc", "rxpacc_nosat", "fp_index", "fp_ampl1",
+		"fp_ampl2", "fp_ampl3", "std_noise", "cir_pwr",
+	    };
+	    const uint16_t mine[8] = {
+		init_diag.rxpacc,   init_diag.rxpacc_nosat,
+		init_diag.fp_index, init_diag.fp_ampl1,
+		init_diag.fp_ampl2, init_diag.fp_ampl3,
+		init_diag.std_noise, init_diag.cir_pwr,
+	    };
+	    unsigned k;
+
+	    for (k = 0; k < 8; k++) {
+		char key[32];
+
+		snprintf(key, sizeof(key), "resp_%s", name[k]);
+		if (field(l, key) != (long)peer_diag[k])
+		    return REASON("record %u, %s=%ld, want %u: %s", i, key,
+				  field(l, key), (unsigned)peer_diag[k], l);
+		snprintf(key, sizeof(key), "init_%s", name[k]);
+		if (field(l, key) != (long)mine[k])
+		    return REASON("record %u, %s=%ld, want %u: %s", i, key,
+				  field(l, key), (unsigned)mine[k], l);
+	    }
+	}
     }
     if (field(lines[3], "of") != 3 || field(lines[3], "completed") != 3 ||
 	!has(lines[3], "role=twr_init"))
@@ -2518,6 +2673,7 @@ main(void)
     step("a header short of its CRC", step_short_header(&stub));
     step("a single-buffered responder answers after a foreign frame",
 	 step_resp_after_foreign(&stub));
+    step("responder: a 32-bit xseq",  step_resp_xseq_wide(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
     step("the reception account partitions heard",
 	 step_init_account(&stub));

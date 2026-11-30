@@ -262,11 +262,18 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  * redo the estimate, or another one. Neither side's is the reference
  * instrument's; all sixteen are appended.
  *
+ * @p xseq is the exchange number the frames carried: the initiator's
+ * attempt count, warm-up attempts included, 32 bits, where @p seq counts
+ * the recorded attempts alone. It joins this record to a line the
+ * responder emits for the same exchange. Always present, like @p seq;
+ * appended after the diagnostics.
+ *
  * Two places where the wire is narrower than the field, both of them the
  * reference instrument's doing and neither worth copying:
  *
- *  - @p seq is a single byte on the wire and wraps at 256; it is widened
- *    here to 32 bits so a run longer than that still counts up;
+ *  - @p seq is a single byte on the reference's wire and wraps at 256;
+ *    it is widened here to 32 bits so a run longer than that still
+ *    counts up, and this instrument's header carries 32 (@p xseq);
  *  - the far end's temperature travels masked to 16 bits unsigned and
  *    is read back unsigned, so the reference prints a sub-zero far-end
  *    temperature as 65xxx. It is signed here, and the probe
@@ -320,6 +327,8 @@ struct dw1000_probe_record {
     uint16_t init_fp_ampl3;
     uint16_t init_std_noise;
     uint16_t init_cir_pwr;
+
+    uint32_t xseq;              /**< exchange number on the wire         */
 };
 
 /**
@@ -427,13 +436,13 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  *        origin's `node` and `run` are each at most 64 bytes.
  *
  * Every numeric field at its widest plus slack: the widest line is a
- * TWR one, 882 bytes with its NUL left out, under the role and status
+ * TWR one, 898 bytes with its NUL left out, under the role and status
  * names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and
  * truncation is visible in the return value.
  */
-#define DW1000_PROBE_RECORD_MAX 896
+#define DW1000_PROBE_RECORD_MAX 912
 
 /**
  * @brief What a whole run amounted to.

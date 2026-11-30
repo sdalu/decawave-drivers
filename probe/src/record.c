@@ -347,6 +347,7 @@ dw1000_probe_record_format(char *buf, size_t len,
 	" init_rxpacc=%s init_rxpacc_nosat=%s init_fp_index=%s"
 	" init_fp_ampl1=%s init_fp_ampl2=%s init_fp_ampl3=%s"
 	" init_std_noise=%s init_cir_pwr=%s"
+	" xseq=%lu"
 	" status=%s node=%s role=%s run=%s",
 	(unsigned long)record->seq,
 	fmt_u64(b_t_sp, sizeof(b_t_sp), p, DW1000_PROBE_F_T_SP, record->t_sp),
@@ -391,6 +392,7 @@ dw1000_probe_record_format(char *buf, size_t len,
 	FMT_DIAG(b_id[5], DW1000_PROBE_F_INIT_FP_AMPL3,     init_fp_ampl3),
 	FMT_DIAG(b_id[6], DW1000_PROBE_F_INIT_STD_NOISE,    init_std_noise),
 	FMT_DIAG(b_id[7], DW1000_PROBE_F_INIT_CIR_PWR,      init_cir_pwr),
+	(unsigned long)record->xseq,
 	dw1000_probe_status_name(record->status),
 	fmt_str(origin->node),
 	dw1000_probe_role_name(origin->role),

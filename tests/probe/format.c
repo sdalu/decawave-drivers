@@ -74,6 +74,7 @@ case_complete_record(void)
 	" init_rxpacc=993 init_rxpacc_nosat=994 init_fp_index=47900"
 	" init_fp_ampl1=11001 init_fp_ampl2=11002 init_fp_ampl3=11003"
 	" init_std_noise=59 init_cir_pwr=22001"
+	" xseq=4100"
 	" status=ok node=D4 role=twr_resp run=r1";
     struct dw1000_probe_record r = {
 	.seq = 7, .status = DW1000_PROBE_STATUS_OK, .present = DW1000_PROBE_F_ALL,
@@ -94,6 +95,7 @@ case_complete_record(void)
 	.init_fp_index = 47900, .init_fp_ampl1 = 11001,
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
+	.xseq = 4100,
     };
     struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
@@ -825,6 +827,7 @@ case_record_widest(void)
 
     memset(&r, 0, sizeof(r));
     r.seq      = UINT32_MAX;
+    r.xseq     = UINT32_MAX;
     r.exchange = DW1000_PROBE_EXCHANGE_DS;
     r.present  = DW1000_PROBE_F_ALL;
     r.t_sp = r.t_rp = r.t_sr = r.t_rr = r.t_sf = r.t_rf = 0xFFFFFFFFFFull;

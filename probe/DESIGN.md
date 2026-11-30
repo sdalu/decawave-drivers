@@ -524,7 +524,26 @@ initiator's of the RESPONSE: the frames `resp_rx`/`resp_fp` and
 `init_rx`/`init_fp` are estimated on, and six of the eight values are
 what those estimates are computed from, so a reader can redo them, or
 compute another. Each has its own presence bit and prints `-` when its
-frame's values never reached the record.
+frame's values never reached the record. The responder's eight travel
+in REPORT, words 8 to 15 after the presence word, taken when the POLL
+was captured.
+
+The last of the probe's own fields is the exchange number the frames
+carried:
+
+```text
+    xseq=
+```
+
+`seq` counts the recorded attempts; `xseq` counts every attempt, the
+warm-up included, and is what the header carries, 32 bits: its low byte
+where the reference's one-byte sequence is (byte 4), bits 8 to 31 in
+header bytes 9 to 11. Every frame of an exchange carries it and each
+end matches on all 32 bits, so a frame of an exchange 256 attempts
+earlier is not taken for the current one, and the two ends' accounts
+of one exchange can be joined on it. Both ends must share the header:
+a probe of either side built without it does not match the other's
+frames.
 
 Two deliberate departures from the reference:
 

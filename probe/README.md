@@ -261,7 +261,7 @@ TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     sym_mm=927.9 asym_mm=949.1 … exchange=ds ss_mm=1402.3
     init_ttck_ppm=-1.721 init_carint_ppm=-1.684
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
-    status=ok node=rpi-c role=twr_init run=-
+    xseq=2 status=ok node=rpi-c role=twr_init run=-
 STATS role=twr_init … completed=30 of=30 heard=70 drop_unwatched=0 …
 ```
 
@@ -318,6 +318,11 @@ User Manual section gives each one's units:
 
 `rxpacc` is before the SFD adjustment the power estimate applies, so
 `X_rx` and `X_fp` can be recomputed from the six they rest on.
+
+`xseq` is the exchange number the frames carried, 32 bits: `seq`
+counts the recorded exchanges, `xseq` every one, the warm-up included,
+so with two warm-up exchanges `seq=0` is `xseq=2`. Both ends must run
+a probe with the same frame header.
 Every role's first line is `SETUP`, the radio the run had, read back
 off the chip, so that runs at different settings stay apart in a
 capture:
