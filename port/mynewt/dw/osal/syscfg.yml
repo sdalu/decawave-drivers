@@ -25,3 +25,9 @@ syscfg.defs:
     DW1000_SFD_TIMEOUT_DEFAULT:
         description: 'Value for default SFD timeout. Can be between 1 and 65535, but useful values are usually between 120 and 4161'
         value: 'DW1000_SFD_TIMEOUT_MAX'
+    DW1000_DEVICE_BAUDRATE_LOW:
+        description: 'SPI clock in Hz used while the chip runs from its slow start-up clock (before the PLL is locked)'
+        value: 3000000
+    DW1000_DEVICE_BAUDRATE_HIGH:
+        description: 'SPI clock in Hz used once the chip runs from its PLL clock'
+        value: 20000000

@@ -951,9 +951,9 @@ static void e_deadline_disarm_all(struct dw1000_emulation *e) {
  * spell rather than once ever.
  */
 static void e_medium_ok(struct dw1000_emulation *e) {
-    if (!e->medium_gone)
-	return;                 /* the common case, and no lock needed */
-
+    /* medium_gone is guarded by the mutex, the read included: an
+     * unlocked test races e_medium_lost()'s write.
+     */
     pthread_mutex_lock(&e->mutex);
     e->medium_gone = false;
     pthread_mutex_unlock(&e->mutex);
@@ -2104,6 +2104,22 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 	return 0;
     }
 
+    /* A frame that runs past the end of TX_BUFFER (TXBOFFS + TFLEN
+     * above 1024): what the chip does with it is not modelled, so the
+     * start is dropped like the others the model cannot honour, and
+     * the buffer is never read past its end.
+     */
+    if (offset + len > DW1000_LEN_TX_BUFFER) {
+	EMU_WARNING("transmit start dropped (TXBOFFS %d + TFLEN %d runs"
+		    " past TX_BUFFER; not modelled)", offset, len);
+	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
+	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
+	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
+	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
+	pthread_mutex_unlock(&e->mutex);
+	return 0;
+    }
+
     // Sanity check
     DW1000_ASSERT(E_IS_STATE(e, IDLE),
 		  "transmit started from idle");
@@ -2298,6 +2314,23 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 	e->rf_writes_in_send++;
 
     E_REG_HOST_WRITE_IDX(e, reg, offset, data, datalen);
+
+    /* CALSTART starts a pulse generator measurement and the chip clears
+     * it when that is done; the model measures nothing, so the
+     * measurement is done as soon as it is started.
+     */
+    if ((reg == DW1000_REG_TX_CAL) &&
+	(offset <= DW1000_OFF_TC_PG_CTRL) &&
+	(offset + datalen > DW1000_OFF_TC_PG_CTRL)) {
+	uint8_t ctrl;
+	e_reg_read(e, DW1000_REG_TX_CAL, DW1000_OFF_TC_PG_CTRL,
+		   &ctrl, 1, true);
+	if (ctrl & DW1000_FLG_TC_PG_CTRL_CALSTART) {
+	    ctrl &= (uint8_t)~DW1000_FLG_TC_PG_CTRL_CALSTART;
+	    e_reg_write(e, DW1000_REG_TX_CAL, DW1000_OFF_TC_PG_CTRL,
+			&ctrl, 1, true);
+	}
+    }
 
     if (reg == DW1000_REG_SYS_CFG) {
 	/* UM 4.3.1: double buffering is DIS_DRXB cleared. Tracked here
@@ -2671,9 +2704,12 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	 * so no LDEDONE: the bench reads RXFCG and the three detect bits
 	 * with LDEDONE clear on every good frame of such a node. Nothing
 	 * else is known of what the chip leaves in RX_TIME then, so the
-	 * registers are written as for a run, and a good frame moves
-	 * ICRBP at once, as UM 4.3.2 says it does: with no run to wait
-	 * for, no phase is armed.
+	 * registers are written as for a run, except RX_STAMP, FP_INDEX
+	 * and FP_AMPL1, which read 0 as the bench measured (DW1000.md,
+	 * "With LDERUNE clear a good frame has no timestamp"), whatever
+	 * dw1000_emulation_rx_diagnostics() was given. A good frame
+	 * moves ICRBP at once, as UM 4.3.2 says it does: with no run to
+	 * wait for, no phase is armed.
 	 */
 	const bool lde_run =
 	    (E_REG_IC_READ32_KEY(e, PMSC, PMSC_CTRL1) &
@@ -2685,9 +2721,16 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 		DW1000_CLR_FLG(sys_status, SYS_STATUS_LDEDONE);
 	    E_REG_IC_WRITE32_KEY(e, rx_ttcki, RX_TTCKI);
 	    E_REG_IC_WRITE40_KEY(e, rx_ttcko, RX_TTCKO);
-	    E_REG_IC_WRITE40_KEY(e, rx_stamp, RX_TIME, RX_TIME_RX_STAMP);
+	    struct dw1000_emulation_rx_diagnostics diag = e->rx_diag;
+	    uint64_t stamp = rx_stamp;
+	    if (!lde_run) {
+		stamp         = 0;
+		diag.fp_index = 0;
+		diag.fp_ampl1 = 0;
+	    }
+	    E_REG_IC_WRITE40_KEY(e, stamp,   RX_TIME, RX_TIME_RX_STAMP);
 	    E_REG_IC_WRITE40_KEY(e, rx_rawst, RX_TIME, RX_TIME_RX_RAWST);
-	    e_rx_write_diag(e, &e->rx_diag);
+	    e_rx_write_diag(e, &diag);
 	} else {
 	    DW1000_CLR_FLG(sys_status, SYS_STATUS_LDEDONE);
 	    e->lde_rx_stamp = rx_stamp;
@@ -2732,7 +2775,8 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
     }
 	
     case DW1000_RSVC_TX_DONE: {
-	EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010lx)", iopkt->tx_done.timestamp);
+	EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ")",
+		  (uint64_t)iopkt->tx_done.timestamp);
 
 	/* Only if a transmission is actually in progress. A TRXOFF while
 	 * the frame was on its way to the server aborts it, and the chip

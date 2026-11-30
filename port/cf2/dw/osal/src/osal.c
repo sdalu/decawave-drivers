@@ -63,6 +63,13 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 		      uint8_t *data, size_t datalen) {
     DW1000_ASSERT(hdrlen + datalen <= DW1000_OSAL_SPI_BUFSIZE,
 		  "SPI transfer too large (long frames unsupported on cf2)");
+    /* A register access is one SPI transaction with its header, so a
+     * transfer that does not fit the bounce buffer is refused, never
+     * split. */
+    if (hdrlen + datalen > DW1000_OSAL_SPI_BUFSIZE) {
+	_dw1000_spi_record(spi, false);
+	return;
+    }
 
     spiBeginTransaction(spi->speed);
     /* Chip select goes through the ioline helpers, not digitalWrite():
@@ -86,6 +93,12 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
 		      uint8_t *data, size_t datalen) {
     DW1000_ASSERT(hdrlen + datalen <= DW1000_OSAL_SPI_BUFSIZE,
 		  "SPI transfer too large (long frames unsupported on cf2)");
+    /* Refused, never split: see _dw1000_spi_send(). */
+    if (hdrlen + datalen > DW1000_OSAL_SPI_BUFSIZE) {
+	_dw1000_spi_record(spi, false);
+	memset(data, 0, datalen);
+	return;
+    }
 
     spiBeginTransaction(spi->speed);
     _dw1000_ioline_clear(spi->cs_pin);

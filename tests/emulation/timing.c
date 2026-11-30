@@ -3431,6 +3431,65 @@ done:
     return why;
 }
 
+/* A raw start whose TXBOFFS + TFLEN runs past the 1024 octets of
+ * TX_BUFFER: the model does not read past the buffer to build a frame,
+ * it drops the start, and nothing reaches the medium.
+ */
+static const char *
+step_raw_start_past_tx_buffer_dropped(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    unsigned    before;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    before     = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    dw1000_txrx_off(dw);
+    if (dw1000_tx_fctrl(dw, FRAME_LEN, 1010, DW1000_TX_IMMEDIATE) != 0) {
+	why = "the driver refused a TXBOFFS the field can hold";
+	goto done;
+    }
+    (void)dw1000_tx_start(dw, DW1000_TX_IMMEDIATE);
+    usleep(20000);
+
+    pthread_mutex_lock(&s->lock);
+    if (s->tx_count != before)
+	why = REASON("%u frame(s) reached the medium from a send running"
+		     " past TX_BUFFER", s->tx_count - before);
+    pthread_mutex_unlock(&s->lock);
+
+done:
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+/* CALSTART starts a pulse generator measurement and the chip clears it
+ * when the measurement is done, which _dw1000_pg_measure() relies on:
+ * it reads back clear after the start, TMEAS and DIR_CONV as written.
+ */
+static const char *
+step_pg_calstart_self_clears(dw1000_t *dw, struct stub *s)
+{
+    const uint8_t ctrl = DW1000_FLG_TC_PG_CTRL_DIR_CONV |
+			 DW1000_MSK_TC_PG_CTRL_TMEAS;
+    uint8_t       got;
+
+    (void)s;
+    _dw1000_reg_write8(dw, DW1000_REG_TX_CAL, DW1000_OFF_TC_PG_CTRL, ctrl);
+    _dw1000_reg_write8(dw, DW1000_REG_TX_CAL, DW1000_OFF_TC_PG_CTRL,
+		       ctrl | DW1000_FLG_TC_PG_CTRL_CALSTART);
+    got = _dw1000_reg_read8(dw, DW1000_REG_TX_CAL, DW1000_OFF_TC_PG_CTRL);
+    _dw1000_reg_write8(dw, DW1000_REG_TX_CAL, DW1000_OFF_TC_PG_CTRL, 0);
+
+    if (got != ctrl)
+	return REASON("TC_PG_CTRL reads 0x%02x after the start, want 0x%02x"
+		      " (CALSTART self-cleared)", got, ctrl);
+    return NULL;
+}
+
 /* An extended send the driver refuses on its tx_mode alone: answered
  * with want, the caller's frame left as it was, and nothing handed to
  * the chip to send. NULL when all three hold.
@@ -6741,6 +6800,12 @@ step_lde_off_good_frame(dw1000_t *dw, struct stub *s)
     const char *why = NULL;
     uint32_t    status;
 
+    static const struct dw1000_emulation_rx_diagnostics knob = {
+	.fp_index = 0x1103, .fp_ampl1 = 0x1104,
+    };
+    uint64_t    stamp = ~0ull;
+    uint16_t    fp_index = 0xFFFF, fp_ampl1 = 0xFFFF;
+
     cfgp->rx_keep_on  = 0;
     cfgp->lde_loading = 0;
     rearm = false;
@@ -6759,6 +6824,9 @@ step_lde_off_good_frame(dw1000_t *dw, struct stub *s)
 	why = "dw1000_configure failed with LDE loading off";
 	goto done;
     }
+
+    /* After the reset, which restores the knob to zero. */
+    dw1000_emulation_rx_diagnostics(emup, &knob);
 
     evt_reset();
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
@@ -6798,6 +6866,23 @@ step_lde_off_good_frame(dw1000_t *dw, struct stub *s)
 	goto done;
     }
 
+    /* No LDE run: RX_STAMP, FP_INDEX and FP_AMPL1 read 0 (DW1000.md),
+     * whatever the diagnostics knob holds.
+     */
+    _dw1000_reg_read(dw, DW1000_REG_RX_TIME, DW1000_OFF_RX_TIME_RX_STAMP,
+		     (uint8_t *)&stamp, 5);
+    stamp &= 0xFFFFFFFFFFull;
+    fp_index = _dw1000_reg_read16(dw, DW1000_REG_RX_TIME,
+				  DW1000_OFF_RX_TIME_FP_INDEX);
+    fp_ampl1 = _dw1000_reg_read16(dw, DW1000_REG_RX_TIME,
+				  DW1000_OFF_RX_TIME_FP_AMPL1);
+    if (stamp != 0 || fp_index != 0 || fp_ampl1 != 0) {
+	why = REASON("RX_STAMP 0x%" PRIx64 ", FP_INDEX %u, FP_AMPL1 %u with"
+		     " LDERUNE clear, want 0 each", stamp,
+		     (unsigned)fp_index, (unsigned)fp_ampl1);
+	goto done;
+    }
+
     dw1000_process_events(dw);
     if (!evt.rx_ok || evt.rx_error)
 	why = REASON("rx_ok %d and rx_error %d for a good frame received"
@@ -6805,6 +6890,7 @@ step_lde_off_good_frame(dw1000_t *dw, struct stub *s)
 		     evt.rx_ok ? 1 : 0, evt.rx_error ? 1 : 0, status);
 
 done:
+    dw1000_emulation_rx_diagnostics(emup, NULL);
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
     pthread_mutex_unlock(&s->lock);
@@ -7058,6 +7144,10 @@ main(void)
 	     step_tx_power_off_sentinel());
     }
     {
+	step("a send running past TX_BUFFER is dropped",
+	     step_raw_start_past_tx_buffer_dropped(&dw, &stub));
+	step("CALSTART clears when the measurement is done",
+	     step_pg_calstart_self_clears(&dw, &stub));
 	step("with LDE loading off a good frame reaches rx_ok",
 	     step_lde_off_good_frame(&dw, &stub));
     }

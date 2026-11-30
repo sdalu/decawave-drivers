@@ -58,9 +58,9 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
 }
 
 void _dw1000_spi_low_speed(dw1000_spi_driver_t *spi) {
-    bitters_spi_set_speed(spi->dev, spi->low_speed);
+    _dw1000_spi_record(spi, bitters_spi_set_speed(spi->dev, spi->low_speed));
 }
 
 void _dw1000_spi_high_speed(dw1000_spi_driver_t *spi) {
-    bitters_spi_set_speed(spi->dev, spi->high_speed);
+    _dw1000_spi_record(spi, bitters_spi_set_speed(spi->dev, spi->high_speed));
 }

@@ -390,6 +390,10 @@ explicitly does send one, even if the receiver was already on.
   that did so stopped raising edges for later frames, since nothing
   ever cleared them again.
 
+- **A frame past the end of `TX_BUFFER`.** `TXBOFFS` plus `TFLEN` above
+  1024: what the chip sends is not known, so the model drops the start
+  with a warning, like a start into a listening receiver, and sends
+  nothing.
 - **Frame filtering.** `FFEN` and the `FF*` bits are stored and
   ignored, so `AFFREJ` is never raised and no frame is ever rejected.
   `EUI` and `PANADR` have no storage at all. UM §5.2.2 makes filtering
@@ -419,6 +423,8 @@ explicitly does send one, even if the receiver was already on.
   a test of which frame a value is read from: `tests/emulation/dblbuff.c`
   has a frame overwrite `DRX_RXPACC_NOSAT` while the previous one is
   being read out.
+  With `LDERUNE` clear the LDE does not run and `RX_STAMP`, `FP_INDEX`
+  and `FP_AMPL1` read 0 whatever the knob holds, as DW1000.md records.
 - **The LDE itself.** `dw1000_emulation_lde_delay()` gives the run a
   length and nothing else: there is no leading-edge algorithm behind
   it, `LDEERR` is never raised, `LDE_THRESH` and `LDE_RXANTD` are read
