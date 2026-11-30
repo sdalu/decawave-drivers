@@ -245,14 +245,14 @@ tests-emulation:				## run the emulation smoke test (driver, port/emulation, stu
 tests-probe:					## run the probe tests (format, and the responder against port/emulation)
 	@CC='$(CC)' CFLAGS='$(ALL_CFLAGS)' sh tests/tests-probe.sh
 
-# Five of the sniffer's eight translation units are built and run here
-# (capture.c, wire.c, pcapng.c, dissect.c, and cmdline.c where libpopt is
-# installed); the other three (eth.c, main.c, uwb_dw1000.c) are a Linux
+# Six of the sniffer's nine translation units are built and run here
+# (capture.c, wire.c, pcapng.c, dissect.c, forward.c, and cmdline.c where
+# libpopt is installed); the other three (eth.c, main.c, uwb_dw1000.c) are a Linux
 # program for a Raspberry Pi and only build there. The script says
 # which is which and why. capture.c reaching the chip through a pair of
 # function pointers rather than calling into uwb_dw1000.c is what made
 # any of this testable: before that the sniffer had no tests at all.
-tests-sniffer:					## run the sniffer tests (the frame ring, the wire header, the pcapng writer, the dissector registry and loader, and the wireshark dissector: its offsets always, and its behaviour where a Lua is installed)
+tests-sniffer:					## run the sniffer tests (the frame ring, the wire header, the pcapng writer, the dissector registry and loader, the forwarding to the sinks, and the wireshark dissector: its offsets always, and its behaviour where a Lua is installed)
 	@CC='$(CC)' CFLAGS='$(ALL_CFLAGS)' sh tests/tests-sniffer.sh
 
 # --- information ------------------------------------------------------

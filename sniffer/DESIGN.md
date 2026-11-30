@@ -99,13 +99,15 @@ nothing else.
                   ▾
         ┌───────────────────┐
         │ loop()  (main.c)  │
-        └───┬──────────────┬┘
-            │              │
-            ▾              ▾
+        └─────────┬─────────┘
+                  │  forward_frame(), forward.c
+                  │
+            ┌─────┴──────┐
+            ▾            ▾
       wire_encode() pcapng_write()
-            │              │
-            ▾              ▾
-       eth_send()    file / stdout
+            │            │
+            ▾            ▾
+       eth_send()   file / stdout
 ```
 
 ## The wire format, and why it looks like that
@@ -188,13 +190,13 @@ the first frame is demodulated), so the offset and the interval are
 carried separately instead, and dividing is left to whoever reads the
 capture.
 
-## Four portable files, four Pi-only ones
+## Five portable files, four Pi-only ones
 
 `capture.c` reaches the chip only through `struct capture_ops`, a pair
 of function pointers, rather than calling `uwb_read_frame_data()`
-directly. That seam is what makes `capture.c`, `wire.c`, `pcapng.c` and
-`dissect.c` buildable and testable with no chip and no Linux: none of the three
-calls into the driver, into bitters, or onto an `AF_PACKET` socket. They
+directly. That seam is what makes `capture.c`, `wire.c`, `pcapng.c`,
+`dissect.c` and `forward.c` buildable and testable with no chip and no
+Linux: none of the five calls into the driver, into bitters, or onto an `AF_PACKET` socket. They
 do reach `<dw1000/dw1000.h>`, by way of `capture.h`, for
 `DW1000_FRAME_MAXSIZE` and nothing else, which is why
 `tests/tests-sniffer.sh` passes the driver's include directory and the
@@ -202,7 +204,9 @@ emulation port's while linking not one driver source file. `tests/sniffer/captur
 wire encoder with its own fake `capture_ops` pair; `tests/sniffer/pcapng.c`
 drives the pcapng writer with frames built by hand;
 `tests/sniffer/dissect.c` drives the dissector registry and loads two
-shared objects it builds for the purpose; all three are run by
+shared objects it builds for the purpose; `tests/sniffer/forward.c`
+drives the forwarding policy with fake sinks that record their calls; all
+four are run by
 `tests/tests-sniffer.sh`, itself run by `make tests`'s `tests-sniffer`
 target (the `tests` and `tests-sniffer` rules in the `Makefile`). The sniffer's only real logic (the
 ring, its overrun accounting, its truncation, the wire encoding, the
@@ -216,6 +220,18 @@ The other four translation units (`main.c`, `cmdline.c`, `eth.c`,
 `libpopt`, and `app/unix/uwb_dw1000.c` and `main.c` want bitters and the Linux
 GPIO and SPI character devices. `sh sniffer/app/unix/build.sh -n` shows
 the real compiler invocation; only a Raspberry Pi can run it for real.
+
+`forward.c` holds the forwarding policy and is portable for the same
+reason: it sees the outputs only as `struct forward_sink`, a context
+pointer with a `write` and a `close` function. `main.c` builds the sinks
+(the `-v` line, the pcapng file, the ethernet link, in that order, each
+only when the command line asks for it) and hands the array to
+`forward_frame()`, which runs the dissectors, drops a frame the filter
+refuses before any sink sees it, passes the dissector's line to each sink,
+and calls every sink even when an earlier one failed. The `-v` line is a
+sink, not a callback, so that `forward.c` names nothing of `main.c`'s
+reporting. The options it needs (filter on or off, whether a line is
+wanted) arrive in a `struct forward_opts`, never from the global config.
 
 ## Two loss accounts, kept separate
 
@@ -426,7 +442,7 @@ up first.
 
 ### Where a dissector runs, and what it costs
 
-In `_forward()`, on the forwarding loop's thread, and nowhere else. Never
+In `forward_frame()`, on the forwarding loop's thread, and nowhere else. Never
 in the receive callback: a dissector is exactly the unbounded work the
 ring exists to keep out of `rx_ok` while the next frame lands in the other
 buffer. `accept()` runs first, so a frame nothing wants costs neither a

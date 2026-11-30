@@ -6,9 +6,9 @@
 # Linux's AF_PACKET and its struct ifreq, uwb_dw1000.c and main.c want
 # bitters and the Linux GPIO and SPI character devices, and cmdline.c
 # wants libpopt: a sniffer is a Linux program for a Pi, and this script
-# is run wherever the tree is. So five of its eight translation units
-# are built here (capture.c, wire.c, pcapng.c and dissect.c need none of
-# that; cmdline.c needs only libpopt), by five tests:
+# is run wherever the tree is. So six of its nine translation units
+# are built here (capture.c, wire.c, pcapng.c, dissect.c and forward.c need
+# none of that; cmdline.c needs only libpopt), by six tests:
 #
 #   capture   the frame ring: the read-out seam, oldest-first delivery,
 #             the overrun accounting, truncation, the high-water mark,
@@ -20,6 +20,12 @@
 #   dissect   the dissector registry and the shared-object loader: what
 #             registration refuses, which hook wins, and what the loader
 #             makes of a bare name, a missing file and a non-dissector
+#   forward   forward.c's forwarding policy, against fake sinks that record
+#             their calls: that a frame the filter refuses reaches no
+#             sink, that with no dissector every sink is called in order,
+#             that a dissector's line reaches the sinks only when one is
+#             wanted, and that a failing sink fails the forward without
+#             stopping the sinks after it
 #   drain     drain.h, loop()'s one wake-up of the chip's events, run
 #             against a stub uwb_wait_events() and uwb_process_events():
 #             that a poll(2) timeout drains what an edge left pending
@@ -123,7 +129,7 @@ elif $cc -I/usr/local/include -o "$tmp/popt" "$tmp/popt.c" \
 fi
 
 status=0
-for t in capture pcapng dissect drain cmdline; do
+for t in capture pcapng dissect forward drain cmdline; do
     args=
     xcflags=
     xlibs=
@@ -131,6 +137,7 @@ for t in capture pcapng dissect drain cmdline; do
     capture) src="$app/capture.c $app/wire.c" ;;
     pcapng)  src="$app/pcapng.c"              ;;
     dissect) src="$app/dissect.c"; args=$fixtures ;;
+    forward) src="$app/forward.c $app/capture.c $app/dissect.c" ;;
     drain)   src=                             ;;
     cmdline)
 	# cmdline.c includes config.h, which includes bitters/rpi.h for

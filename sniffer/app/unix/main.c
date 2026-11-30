@@ -27,6 +27,7 @@
 #include "pcapng.h"
 #include "dissect.h"
 #include "drain.h"
+#include "forward.h"
 
 #ifndef __arraycount
 #define	__arraycount(__x)	(sizeof(__x) / sizeof(__x[0]))
@@ -40,12 +41,6 @@
  * program would sit in poll(2) with frames arriving and never look.
  */
 #define POLL_TIMEOUT_MS		1000
-
-/* How much room a dissector gets for its one line. It shares the pcapng
- * packet comment with the radio metadata, which takes most of
- * pcapng.c's 224 bytes, so this is deliberately the smaller half: a
- * dissector's job here is one line, not a decode tree. */
-#define DISSECT_LINE_MAX	128
 
 /* The compile-time dissector route.
  *
@@ -279,87 +274,118 @@ _report_stats(const char *what)
 /* The loop                                                             */
 /*======================================================================*/
 
-/* @p passed is set to whether the frame went past the dissect filter,
- * which is what --count counts: a frame the filter drops is consumed
- * from the ring but not forwarded. */
+/* The sinks forward.c hands each frame to, in the order they run: the
+ * -v line, the pcapng file, the ethernet link. Built by _sinks_init()
+ * from the command line, once, before the loop starts. The -v line is a
+ * sink rather than a callback so that forward.c needs no
+ * knowledge of this file's reporting and stays portable. */
+#define SINKS_MAX	3
+
+static struct forward_sink sinks[SINKS_MAX];
+static size_t              nsinks;
+
+/* The ethernet sink's context: where to send, and whether to leave the
+ * sniffer header off. */
+struct eth_sink {
+    const uint8_t *dst;
+    bool           raw;
+};
+
 static int
-_forward(const struct capture_frame *frame,
-	 unsigned long lost_ring, unsigned long lost_chip, bool *passed)
+_sink_report(void *ctx, const struct capture_frame *frame, const char *note,
+	     unsigned long lost_ring, unsigned long lost_chip)
 {
-    int         rc   = 0;
-    const char *note = NULL;
-    char        line[DISSECT_LINE_MAX];
+    (void)ctx;
+    (void)lost_ring;
+    (void)lost_chip;
+    _report_frame(frame, note);
+    return 0;
+}
 
-    /* The dissectors, and the only place they run: on the forwarding
-     * loop's thread, never in the receive callback. A dissector is
-     * exactly the unbounded work the ring exists to keep out of rx_ok,
-     * and a slow one shows up here as the ring's high-water mark
-     * climbing toward its depth, which is the number that says whether
-     * it is affordable.
-     *
-     * accept() first, so a frame nothing wants costs neither a describe()
-     * nor a syscall. describe() only when a line has somewhere to go.
+static int
+_sink_pcapng(void *ctx, const struct capture_frame *frame, const char *note,
+	     unsigned long lost_ring, unsigned long lost_chip)
+{
+    const char *path = ctx;
+    int         werr = pcapng_write(frame, note);
+
+    (void)lost_ring;
+    (void)lost_chip;
+    if (werr < 0) {
+	WARN("failed writing to %s (%s)", path, strerror(-werr));
+	return -1;
+    }
+    return 0;
+}
+
+static int
+_sink_pcapng_close(void *ctx)
+{
+    if (pcapng_close() < 0) {
+	WARN_ERRNO("failed closing %s", (const char *)ctx);
+	return -1;
+    }
+    return 0;
+}
+
+static int
+_sink_eth(void *ctx, const struct capture_frame *frame, const char *note,
+	  unsigned long lost_ring, unsigned long lost_chip)
+{
+    const struct eth_sink *es = ctx;
+    uint8_t hdr[WIRE_MAX_SIZE];
+    size_t  hdrlen = 0;
+
+    (void)note;
+
+    /* --raw sends the frame alone, as this program always used to.
+     * It is kept because it is a wire format change: a receiver
+     * written against the old output goes on working with --raw,
+     * and the magic in the new header is what lets a receiver tell
+     * which it is being handed.
      */
-    if (dissect_count() > 0) {
-	struct dissect_frame df;
-
-	capture_to_dissect(&df, frame);
-
-	if (config.dissect_filter && !dissect_accept(&df)) {
-	    *passed = false;
-	    return 0;
+    if (!es->raw) {
+	hdrlen = wire_encode(hdr, sizeof(hdr), frame, lost_ring, lost_chip);
+	if (hdrlen == 0) {
+	    /* Cannot happen: hdr is WIRE_MAX_SIZE, which is the
+	     * largest header there is. Reported rather than ignored
+	     * because the alternative is sending a frame with no
+	     * header to a receiver that is expecting one. */
+	    WARN("internal error: the wire header did not fit");
+	    return -1;
 	}
-
-	if ((config.verbose || (config.pcapng != NULL)) &&
-	    (dissect_describe(&df, line, sizeof(line)) > 0))
-	    note = line;
     }
 
-    *passed = true;
+    int serr = eth_send(es->dst, hdr, hdrlen, frame->data, frame->length);
+    if (serr < 0) {
+	WARN("failed sending ethernet frame (%s)", strerror(-serr));
+	return -1;
+    }
+    return 0;
+}
+
+static void
+_sinks_init(void)
+{
+    static struct eth_sink es;
+
+    nsinks = 0;
 
     if (config.verbose)
-	_report_frame(frame, note);
+	sinks[nsinks++] = (struct forward_sink){
+	    .ctx = NULL, .write = _sink_report, .close = NULL };
 
-    if (config.pcapng != NULL) {
-	int werr = pcapng_write(frame, note);
-	if (werr < 0) {
-	    WARN("failed writing to %s (%s)", config.pcapng, strerror(-werr));
-	    rc = -1;
-	}
-    }
+    if (config.pcapng != NULL)
+	sinks[nsinks++] = (struct forward_sink){
+	    .ctx = config.pcapng, .write = _sink_pcapng,
+	    .close = _sink_pcapng_close };
 
     if (config.dst_valid) {
-	uint8_t hdr[WIRE_MAX_SIZE];
-	size_t  hdrlen = 0;
-
-	/* --raw sends the frame alone, as this program always used to.
-	 * It is kept because it is a wire format change: a receiver
-	 * written against the old output goes on working with --raw,
-	 * and the magic in the new header is what lets a receiver tell
-	 * which it is being handed.
-	 */
-	if (!config.raw) {
-	    hdrlen = wire_encode(hdr, sizeof(hdr), frame,
-				 lost_ring, lost_chip);
-	    if (hdrlen == 0) {
-		/* Cannot happen: hdr is WIRE_MAX_SIZE, which is the
-		 * largest header there is. Reported rather than ignored
-		 * because the alternative is sending a frame with no
-		 * header to a receiver that is expecting one. */
-		WARN("internal error: the wire header did not fit");
-		return -1;
-	    }
-	}
-
-	int serr = eth_send(config.dst_addr, hdr, hdrlen,
-			    frame->data, frame->length);
-	if (serr < 0) {
-	    WARN("failed sending ethernet frame (%s)", strerror(-serr));
-	    rc = -1;
-	}
+	es.dst = config.dst_addr;
+	es.raw = config.raw ? true : false;
+	sinks[nsinks++] = (struct forward_sink){
+	    .ctx = &es, .write = _sink_eth, .close = NULL };
     }
-
-    return rc;
 }
 
 
@@ -379,6 +405,10 @@ int loop(void) {
     uwb_rx_start();
 
     unsigned long forwarded = 0;	/* frames past the dissect filter */
+    const struct forward_opts fopts = {
+	.filter    = config.dissect_filter ? true : false,
+	.want_line = config.verbose || (config.pcapng != NULL),
+    };
     unsigned long reported_lost_ring = 0;
     unsigned long reported_lost_chip = 0;
     struct timespec next_stats;
@@ -413,7 +443,8 @@ int loop(void) {
 	struct capture_frame frame;
 	while (capture_get(&frame)) {
 	    bool passed;
-	    _forward(&frame, cs->overrun, uwb_rx_errors()->overrun, &passed);
+	    forward_frame(&fopts, sinks, nsinks, &frame,
+			  cs->overrun, uwb_rx_errors()->overrun, &passed);
 	    if (passed)
 		forwarded++;
 
@@ -637,6 +668,8 @@ int main(int argc, const char* argv[]) {
 	DIE("a dissector refused to open");
     }
 
+    _sinks_init();
+
     /* Stop on a signal rather than dying on one, so that the reception
      * account survives the Ctrl-C every run ends with. Deliberately
      * without SA_RESTART: poll(2) returning EINTR is how the loop gets
@@ -668,10 +701,7 @@ int main(int argc, const char* argv[]) {
      */
     _report_stats("total");
 
-    if (config.pcapng != NULL) {
-	if (pcapng_close() < 0)
-	    WARN_ERRNO("failed closing %s", config.pcapng);
-    }
+    forward_close(sinks, nsinks);
 
     dissect_close_all();
 

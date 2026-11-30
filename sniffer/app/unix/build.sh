@@ -20,11 +20,11 @@
 #
 # Unlike the probe there is nothing here to ask the manifest for: the
 # sniffer is an application and nothing else, so it exports no sources,
-# has no port layer, and appears nowhere in dw1000.cmake. Its eight
-# translation units all sit in this directory. Four of them (capture.c,
-# wire.c, pcapng.c and dissect.c) touch neither the chip nor Linux, which
-# is what lets tests/tests-sniffer.sh compile and run them on any host;
-# the other four build only for the Pi.
+# has no port layer, and appears nowhere in dw1000.cmake. Its nine
+# translation units all sit in this directory. Five of them (capture.c,
+# wire.c, pcapng.c, dissect.c and forward.c) touch neither the chip nor
+# Linux, which is what lets tests/tests-sniffer.sh compile and run them on
+# any host; the other four build only for the Pi.
 #
 # A ninth set of sources can come from elsewhere: see DISSECTORS= below.
 #
@@ -178,6 +178,7 @@ mkdir -p -- "$(dirname -- "$out")" || die "cannot create $(dirname -- "$out")"
     set -- "$@" "$appdir/eth.c"      "$appdir/capture.c"
     set -- "$@" "$appdir/wire.c"     "$appdir/pcapng.c"
     set -- "$@" "$appdir/dissect.c"  "$appdir/uwb_dw1000.c"
+    set -- "$@" "$appdir/forward.c"
 
     # The compile-time dissector route. SNIFFER_DISSECT_INIT is the name
     # of the registration function, which main.c declares extern and
