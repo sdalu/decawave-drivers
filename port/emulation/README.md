@@ -87,7 +87,8 @@ dispatches those to a registered handler instead of waking a
 caller blocked on a matching reply `id`. The port registers exactly
 one such handler, for `RSVC_UWB_IO`; registering a second for the
 same type fails. Payload data, in either direction, is capped at
-`RSVC_DATA_MAXLEN` (500) bytes.
+`RSVC_DATA_MAXLEN` (1200) bytes, enough for an `RX` with a 1023-byte
+frame.
 
 Every service type the protocol defines:
 

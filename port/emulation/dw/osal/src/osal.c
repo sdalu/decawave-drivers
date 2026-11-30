@@ -331,6 +331,9 @@ E_DEFINE_PASSTHROUGH(SYS_STATUS, 0xff, 0x1b, 0xff, 0xff, 0xff);
 _Static_assert((E_MSK_SYS_STATUS_SWING & ~(0xffu << (8 * E_SYS_STATUS_SWING_BYTE))) == 0,
 	       "the swinging bits are confined to one byte of SYS_STATUS");
 
+_Static_assert(sizeof(struct dw1000_driver_iopkt) <= RSVC_DATA_MAXLEN,
+	       "the largest packet fits an rsvc datagram");
+
 
 /* SYS_STATUS is write-one-to-clear, except where it is not. UM 7.2.17
  * calls five of its bits READ ONLY, each maintained by the chip and each

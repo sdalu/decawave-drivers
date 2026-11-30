@@ -13,7 +13,10 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-#define RSVC_DATA_MAXLEN		500
+/* Room for the largest DW1000 packet: an RX with a 1023-byte frame,
+ * 1041 bytes on a 64-bit host (port/emulation's osal.c asserts it).
+ */
+#define RSVC_DATA_MAXLEN		1200
 
 #define RSVC_NICKNAME_MAXLEN		62
 
