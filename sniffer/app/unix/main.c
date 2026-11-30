@@ -650,9 +650,8 @@ int main(int argc, const char* argv[]) {
     /* Initialize UWB
      */
     /* Device ticks, one way, as the chip holds them and as the probe
-     * takes them: cmdline_parse() has already converted the metres of the
-     * old --tx_delay/--rx_delay. -1, the default, leaves the driver's own
-     * (uwb_dw1000.c) alone. */
+     * takes them. -1, the default, leaves the driver's own (uwb_dw1000.c)
+     * alone. */
     uwb_config.antenna.tx_delay = (int32_t)config.tx_antd;
     uwb_config.antenna.rx_delay = (int32_t)config.rx_antd;
 

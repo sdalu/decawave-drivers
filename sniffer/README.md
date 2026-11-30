@@ -52,9 +52,7 @@ Usage: uwb-sniffer [OPTIONS]* [<dst_macaddr>]
 The radio options are the probe's, with the same names, values and
 units (`probe/README.md`), so a radio set up for a probe run is given to
 the sniffer as it stands, antenna delays in ticks included. `make check`
-holds the two to each other. The spellings this program had before
-(`--tx_plen`, `--rx_pac`, `--tx_pcode`, `--rx_pcode`, and `--tx_delay` /
-`--rx_delay` in metres) still work and are left out of `--help`.
+holds the two to each other.
 `--sfd=decawave` (compiled in by `build.sh`, which defines
 `DW1000_WITH_PROPRIETARY_SFD`; the default stays the standard SFD)
 is how to hear nodes that use the Decawave SFD:

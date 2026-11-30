@@ -91,7 +91,6 @@ struct config {
     long    tx_antd;		/* antenna delays, device ticks, one way; */
     long    rx_antd;		/*   -1 leaves the driver's own           */
     long    antd_arg;		/* where popt lands one, before it is kept */
-    float   delay_m_arg;	/* the same, in metres (the old options)  */
     int     channel;
     int     bitrate;
     int     prf;

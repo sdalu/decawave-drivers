@@ -95,20 +95,6 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	{ "rx-antenna-delay", 0 , POPT_ARG_LONG,
 	  &config->antd_arg, 25 , "antenna RX delay, in device ticks", NULL },
 
-	// The spellings this program had before it took the probe's,
-	// kept working and kept out of --help.
-	{ "tx_plen",          0 , POPT_ARG_INT | POPT_ARGFLAG_DOC_HIDDEN,
-	  &config->tx_plen,   4 , NULL, NULL },
-	{ "rx_pac",           0 , POPT_ARG_INT | POPT_ARGFLAG_DOC_HIDDEN,
-	  &config->rx_pac,    5 , NULL, NULL },
-	{ "tx_pcode",         0 , POPT_ARG_INT | POPT_ARGFLAG_DOC_HIDDEN,
-	  &config->tx_pcode,  6 , NULL, NULL },
-	{ "rx_pcode",         0 , POPT_ARG_INT | POPT_ARGFLAG_DOC_HIDDEN,
-	  &config->rx_pcode,  7 , NULL, NULL },
-	{ "tx_delay",         0 , POPT_ARG_FLOAT | POPT_ARGFLAG_DOC_HIDDEN,
-	  &config->delay_m_arg, 21, NULL, NULL },
-	{ "rx_delay",         0 , POPT_ARG_FLOAT | POPT_ARGFLAG_DOC_HIDDEN,
-	  &config->delay_m_arg, 22, NULL, NULL },
 
 	// Capture and output
 	{ "write",           'w', POPT_ARG_STRING,
@@ -266,21 +252,6 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	    if (c != 25) config->tx_antd = config->antd_arg;
 	    if (c != 24) config->rx_antd = config->antd_arg;
 	    break;
-
-	/* The old spellings, in metres, converted here so that everything
-	 * after this sees ticks. */
-	case 21:
-	case 22: {
-	    uint16_t ticks;
-
-	    if (! dw1000_validate_antenna_delay(config->delay_m_arg, &ticks,
-						&errmsg)) {
-		DIE("uwb: %s", errmsg);
-	    }
-	    if (c == 21) config->tx_antd = ticks;
-	    else         config->rx_antd = ticks;
-	    break;
-	}
 	}
 
     }
