@@ -333,56 +333,6 @@ usage(FILE *out, const char *prog)
         prog);
 }
 
-static bool
-parse_addr(const char *s, uint16_t *out)
-{
-    char *end;
-    long  v = strtol(s, &end, 0); /* base 0: "0xc939" accepted */
-
-    if (*end != '\0' || v <= 0 || v > 0xffff)
-        return false;
-    *out = (uint16_t)v;
-    return true;
-}
-
-/* Same grammar and grid as a board shell's `probe power`: tenths of a
- * dB, hand-parsed because the chip's grid is half-dB
- * steps and a float would only invite a value between two settings.
- */
-static bool
-parse_power(const char *s, uint8_t *encoded)
-{
-    if (strcmp(s, "auto") == 0) {
-        *encoded = DW1000_TX_POWER_AUTO;
-        return true;
-    }
-
-    const char *p = s;
-    int tenths = 0, digits = 0;
-
-    /* Stopped once well past the most (30.5 dB), as parse_cdeg() is: a
-     * digit left over refuses the value, where taking it would overflow
-     * int for a long enough one. */
-    for (; *p >= '0' && *p <= '9' && tenths < 1000; p++) {
-        tenths = tenths * 10 + (*p - '0');
-        digits++;
-    }
-    tenths *= 10;
-    if (*p == '.') {
-        p++;
-        if (*p < '0' || *p > '9')
-            return false;
-        tenths += (*p++ - '0');
-    }
-    if (digits == 0 || *p != '\0')
-        return false;
-    if (tenths % 5 != 0 || tenths > 305)
-        return false;
-
-    *encoded = DW1000_TX_POWER_05DB((uint8_t)(tenths / 5));
-    return true;
-}
-
 /* A whole number in [min, max]. */
 static bool
 parse_ulong(const char *s, unsigned long min, unsigned long max,
@@ -397,31 +347,6 @@ parse_ulong(const char *s, unsigned long min, unsigned long max,
     if (*end != '\0' || v < min || v > max)
         return false;
     *out = v;
-    return true;
-}
-
-/* Degrees with at most two decimals, to hundredths: "0.2" -> 20. By hand
- * for the reason parse_power() gives; the same grammar as a board
- * shell's --settle-threshold. */
-static bool
-parse_cdeg(const char *s, uint16_t *out)
-{
-    const char *p = s;
-    unsigned long v = 0;
-    int digits = 0, decimals = 0;
-
-    for (; *p >= '0' && *p <= '9' && v < 1000; p++, digits++)
-        v = v * 10 + (unsigned long)(*p - '0');
-    if (*p == '.')
-        for (p++; *p >= '0' && *p <= '9' && decimals < 2; p++, decimals++)
-            v = v * 10 + (unsigned long)(*p - '0');
-    if (digits == 0 || *p != '\0')
-        return false;
-    for (; decimals < 2; decimals++)
-        v *= 10;
-    if (v == 0 || v > 65535)
-        return false;
-    *out = (uint16_t)v;
     return true;
 }
 
@@ -568,7 +493,8 @@ parse_option(struct probe_options *o, const char *a)
         o->settle_params.windows = (uint8_t)v;
         o->settle = true;
     } else if (strncmp(a, "--settle-threshold=", 19) == 0) {
-        if (!parse_cdeg(a + 19, &o->settle_params.threshold_cdeg))
+        if (!dw1000_probe_parse_cdeg(a + 19,
+                                     &o->settle_params.threshold_cdeg))
             DIE("invalid --settle-threshold value '%s' (degrees, "
                 "two decimals at most)", a + 19);
         o->settle = true;
@@ -578,7 +504,7 @@ parse_option(struct probe_options *o, const char *a)
         o->settle_params.give_up_s = (uint32_t)v;
         o->settle = true;
     } else if (strncmp(a, "--power=", 8) == 0) {
-        if (!parse_power(a + 8, &o->power))
+        if (!dw1000_probe_parse_power(a + 8, &o->power))
             DIE("invalid --power value '%s'", a + 8);
     } else if (strncmp(a, "--node=", 7) == 0) {
         /* The name is one word of a line a parser splits on spaces. */
@@ -685,8 +611,8 @@ parse_positional(struct probe_options *o, char **args, int nargs)
     }
 
     if (o->is_twr) {
-        if (!parse_addr(args[0], &o->twr.own_addr) ||
-            !parse_addr(args[1], &o->twr.peer_addr)) {
+        if (!dw1000_probe_parse_addr(args[0], &o->twr.own_addr) ||
+            !dw1000_probe_parse_addr(args[1], &o->twr.peer_addr)) {
             fprintf(stderr, "%s: invalid address\n", prog);
             return EXIT_USAGE;
         }

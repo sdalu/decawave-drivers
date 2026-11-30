@@ -176,6 +176,91 @@ dw1000_probe_radio_option(struct dw1000_probe_radio *radio, const char *arg,
 
 
 /*======================================================================*/
+/* Value parsers                                                        */
+/*======================================================================*/
+
+/* A short address: 1 .. 0xffff, any base strtol(base 0) takes, so
+ * "0xc939" is accepted. A shell on any platform calls this. */
+bool
+dw1000_probe_parse_addr(const char *s, uint16_t *out)
+{
+    char *end;
+    long  v = strtol(s, &end, 0); /* base 0: "0xc939" accepted */
+
+    if (*end != '\0' || v <= 0 || v > 0xffff)
+        return false;
+    *out = (uint16_t)v;
+    return true;
+}
+
+
+/* The grammar and grid of --power=, which a shell on any platform
+ * calls: tenths of a dB, hand-parsed because the chip's grid is half-dB
+ * steps and a float would only invite a value between two settings.
+ */
+bool
+dw1000_probe_parse_power(const char *s, uint8_t *encoded)
+{
+    if (strcmp(s, "auto") == 0) {
+        *encoded = DW1000_TX_POWER_AUTO;
+        return true;
+    }
+
+    const char *p = s;
+    int tenths = 0, digits = 0;
+
+    /* Stopped once well past the most (30.5 dB), as dw1000_probe_parse_cdeg()
+     * is: a digit left over refuses the value, where taking it would overflow
+     * int for a long enough one. */
+    for (; *p >= '0' && *p <= '9' && tenths < 1000; p++) {
+        tenths = tenths * 10 + (*p - '0');
+        digits++;
+    }
+    tenths *= 10;
+    if (*p == '.') {
+        p++;
+        if (*p < '0' || *p > '9')
+            return false;
+        tenths += (*p++ - '0');
+    }
+    if (digits == 0 || *p != '\0')
+        return false;
+    if (tenths % 5 != 0 || tenths > 305)
+        return false;
+
+    *encoded = DW1000_TX_POWER_05DB((uint8_t)(tenths / 5));
+    return true;
+}
+
+
+/* Degrees with at most two decimals, to hundredths: "0.2" -> 20. By hand
+ * for the reason dw1000_probe_parse_power() gives; the grammar of
+ * --settle-threshold, which a shell on any platform calls. */
+bool
+dw1000_probe_parse_cdeg(const char *s, uint16_t *out)
+{
+    const char *p = s;
+    unsigned long v = 0;
+    int digits = 0, decimals = 0;
+
+    for (; *p >= '0' && *p <= '9' && v < 1000; p++, digits++)
+        v = v * 10 + (unsigned long)(*p - '0');
+    if (*p == '.')
+        for (p++; *p >= '0' && *p <= '9' && decimals < 2; p++, decimals++)
+            v = v * 10 + (unsigned long)(*p - '0');
+    if (digits == 0 || *p != '\0')
+        return false;
+    for (; decimals < 2; decimals++)
+        v *= 10;
+    if (v == 0 || v > 65535)
+        return false;
+    *out = (uint16_t)v;
+    return true;
+}
+
+
+
+/*======================================================================*/
 /* Validation                                                           */
 /*======================================================================*/
 

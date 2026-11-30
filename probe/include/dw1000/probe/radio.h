@@ -112,6 +112,35 @@ dw1000_probe_radio_option_t
 dw1000_probe_radio_option(struct dw1000_probe_radio *radio, const char *arg,
                           const char **errmsg);
 
+/**
+ * @brief A short address: 1 .. 0xffff, in any base strtol(base 0) takes
+ *        ("0xc939" is accepted).
+ *
+ * A shell on any platform calls this, so the two take the same grammar.
+ *
+ * @param[out] out  set only on success
+ * @return     true if @p s is a whole address
+ */
+bool dw1000_probe_parse_addr(const char *s, uint16_t *out);
+
+/**
+ * @brief A transmit power: "auto", or dB in half-dB steps up to 30.5
+ *        ("12", "12.5").
+ *
+ * @param[out] encoded  DW1000_TX_POWER_AUTO or DW1000_TX_POWER_05DB();
+ *                      set only on success
+ * @return     true if @p s is on the grid
+ */
+bool dw1000_probe_parse_power(const char *s, uint8_t *encoded);
+
+/**
+ * @brief Degrees with at most two decimals, to hundredths ("0.2" -> 20).
+ *
+ * @param[out] out  set only on success
+ * @return     true if @p s is a number in 0.01 .. 655.35
+ */
+bool dw1000_probe_parse_cdeg(const char *s, uint16_t *out);
+
 /** @brief The options above, for a shell's help text. */
 #define DW1000_PROBE_RADIO_OPTIONS_HELP                                 \
     "--channel=N --bitrate=KBPS --prf=MHZ --preamble=SYMBOLS "          \

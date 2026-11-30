@@ -2791,6 +2791,60 @@ step_radio_options(struct stub *s)
     return NULL;
 }
 
+/* The value parsers a shell shares: what each takes and what it refuses. */
+static const char *
+step_value_parsers(struct stub *s)
+{
+    static const struct { const char *in; uint16_t want; } addr[] = {
+	{ "1",      1      }, { "0xc939", 0xc939 }, { "65535", 65535 },
+	{ "0x10",   16     }, { "0",      0      }, { "65536", 0     },
+	{ "-1",     0      }, { "12x",    0      }, { "",      0     },
+    };
+    static const struct { const char *in; uint16_t want; } cdeg[] = {
+	{ "0.2",    20     }, { "1",      100    }, { "0.01",  1     },
+	{ "12.34",  1234   }, { "655.35", 65535  }, { "0",     0     },
+	{ "0.00",   0      }, { "656",    0      }, { ".5",    0     },
+	{ "1x",     0      }, { "",       0      },
+    };
+    static const struct { const char *in; int want; } power[] = {
+	{ "auto",   DW1000_TX_POWER_AUTO       },
+	{ "0",      DW1000_TX_POWER_05DB(0)    },
+	{ "12",     DW1000_TX_POWER_05DB(24)   },
+	{ "12.5",   DW1000_TX_POWER_05DB(25)   },
+	{ "30.5",   DW1000_TX_POWER_05DB(61)   },
+	{ "12.3",   -1 }, { "31",   -1 }, { "30.6", -1 }, { "12.",  -1 },
+	{ ".5",     -1 }, { "",     -1 }, { "-1",   -1 }, { "1x",   -1 },
+    };
+    unsigned i;
+
+    (void)s;
+    for (i = 0; i < sizeof(addr) / sizeof(addr[0]); i++) {
+	uint16_t v = 0xdead;
+	bool ok = dw1000_probe_parse_addr(addr[i].in, &v);
+
+	if (ok != (addr[i].want != 0) || (ok && v != addr[i].want))
+	    return REASON("address \"%s\": ok=%d, value %u", addr[i].in,
+			  (int)ok, (unsigned)v);
+    }
+    for (i = 0; i < sizeof(cdeg) / sizeof(cdeg[0]); i++) {
+	uint16_t v = 0xdead;
+	bool ok = dw1000_probe_parse_cdeg(cdeg[i].in, &v);
+
+	if (ok != (cdeg[i].want != 0) || (ok && v != cdeg[i].want))
+	    return REASON("degrees \"%s\": ok=%d, value %u", cdeg[i].in,
+			  (int)ok, (unsigned)v);
+    }
+    for (i = 0; i < sizeof(power) / sizeof(power[0]); i++) {
+	uint8_t v = 0xee;
+	bool ok = dw1000_probe_parse_power(power[i].in, &v);
+
+	if (ok != (power[i].want >= 0) || (ok && v != power[i].want))
+	    return REASON("power \"%s\": ok=%d, value %u", power[i].in,
+			  (int)ok, (unsigned)v);
+    }
+    return NULL;
+}
+
 /* The line reads back what the chip holds, and follows a reconfigure.
  * Leaves the node configured as main() had it. */
 static const char *
@@ -3047,6 +3101,7 @@ main(void)
     step("an interval out of range is refused",
 	 step_interval_refused(&stub));
     step("radio options and refusals",step_radio_options(&stub));
+    step("value parsers",             step_value_parsers(&stub));
     step("SETUP line follows the chip",step_radio_line(&stub));
 
     dw1000_txrx_off(&dw);
