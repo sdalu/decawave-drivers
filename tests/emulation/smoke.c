@@ -326,6 +326,18 @@ static struct {
     bool     rx_error;
     uint32_t rx_error_status;
 
+    /* rx_bad_frame: what it was handed and what it could read there,
+     * and the order the two receive-error callbacks ran in.
+     */
+    bool     rx_bad;
+    uint32_t rx_bad_status;
+    size_t   rx_bad_length;
+    uint8_t  rx_bad_data[DW1000_FRAME_MAXSIZE];
+    uint64_t rx_bad_stamp;
+    unsigned seq;
+    unsigned rx_bad_seq;
+    unsigned rx_error_seq;
+
     bool     rx_timeout;
     uint32_t rx_timeout_status;
 } evt = {
@@ -357,6 +369,19 @@ cb_rx_error(dw1000_t *dw, uint32_t status)
     (void)dw;
     evt.rx_error        = true;
     evt.rx_error_status = status;
+    evt.rx_error_seq    = ++evt.seq;
+}
+
+static void
+cb_rx_bad_frame(dw1000_t *dw, uint32_t status, size_t length)
+{
+    evt.rx_bad        = true;
+    evt.rx_bad_status = status;
+    evt.rx_bad_length = length;
+    evt.rx_bad_seq    = ++evt.seq;
+    if (length <= sizeof(evt.rx_bad_data))
+	dw1000_rx_read_frame_data(dw, evt.rx_bad_data, length, 0);
+    evt.rx_bad_stamp  = dw1000_rx_get_rmarker_time(dw);
 }
 
 static void
@@ -400,6 +425,8 @@ evt_reset(void)
     evt.tx_done    = false;
     evt.rx_ok      = false;
     evt.rx_error   = false;
+    evt.rx_bad     = false;
+    evt.seq        = 0;
     evt.rx_timeout = false;
 }
 
@@ -533,10 +560,18 @@ step_rx_good(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* The second frame the medium delivers is damaged in its stored copy
+ * (stub_uwb_io), and stays so: the frame the medium holds is then the
+ * payload, its FCS and the last FCS byte inverted, for this step and for
+ * the next one, which delivers it again.
+ */
+static uint8_t bad_frame[FRAME_LEN];
+static uint32_t bad_status;
+
 static const char *
 step_rx_bad_crc(dw1000_t *dw, struct stub *s)
 {
-    (void)s;
+    uint64_t sent;
 
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
@@ -550,6 +585,66 @@ step_rx_bad_crc(dw1000_t *dw, struct stub *s)
     if (!(evt.rx_error_status & DW1000_FLG_SYS_STATUS_RXFCE))
 	return REASON("RXFCE not in the rx_error status (0x%08" PRIx32 ")",
 		      evt.rx_error_status);
+
+    if (!evt.rx_bad)
+	return "the rx_bad_frame callback was not called";
+    if (evt.rx_bad_seq >= evt.rx_error_seq)
+	return "rx_bad_frame did not run before rx_error";
+    if (evt.rx_bad_status != evt.rx_error_status)
+	return REASON("rx_bad_frame got status 0x%08" PRIx32 ", rx_error"
+		      " got 0x%08" PRIx32,
+		      evt.rx_bad_status, evt.rx_error_status);
+    if (evt.rx_bad_length != FRAME_LEN)
+	return REASON("rx_bad_frame reports %zu bytes, want %d",
+		      evt.rx_bad_length, FRAME_LEN);
+
+    pthread_mutex_lock(&s->lock);
+    memcpy(bad_frame, s->frame, FRAME_LEN);
+    sent = s->rx_time;
+    pthread_mutex_unlock(&s->lock);
+
+    if (memcmp(evt.rx_bad_data, bad_frame, FRAME_LEN) != 0)
+	return "the frame read in rx_bad_frame is not the one the medium"
+	       " sent, FCS included";
+    if (memcmp(bad_frame, payload, PAYLOAD_LEN) != 0 ||
+	bad_frame[FRAME_LEN - 1] ==
+	    (uint8_t)(crc16_ccitt(payload, PAYLOAD_LEN) >> 8))
+	return "the medium's frame is not the payload with a damaged FCS";
+    if (evt.rx_bad_stamp != sent)
+	return REASON("RX_STAMP read in rx_bad_frame is 0x%010" PRIx64
+		      ", the medium sent 0x%010" PRIx64,
+		      evt.rx_bad_stamp, sent);
+
+    bad_status = evt.rx_error_status;
+    return NULL;
+}
+
+/* With the callback NULL the same damaged frame reaches rx_error alone,
+ * with the word it had before.
+ */
+static const char *
+step_rx_bad_crc_no_callback(dw1000_t *dw, struct stub *s, dw1000_config_t *cfg)
+{
+    (void)s;
+
+    cfg->cb.rx_bad_frame = NULL;
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "dw1000_rx_start did not start the reception";
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+	return "no interrupt for the damaged frame";
+    if (evt.rx_ok)
+	return "the rx_ok callback was called for a damaged frame";
+    if (evt.rx_bad)
+	return "rx_bad_frame ran with the callback NULL";
+    if (!evt.rx_error)
+	return "the rx_error callback was not called";
+    if (evt.seq != 1)
+	return REASON("%u callbacks ran, want rx_error alone", evt.seq);
+    if (evt.rx_error_status != bad_status)
+	return REASON("rx_error got 0x%08" PRIx32 " with the callback NULL,"
+		      " 0x%08" PRIx32 " with it", evt.rx_error_status,
+		      bad_status);
 
     return NULL;
 }
@@ -643,7 +738,7 @@ main(void)
     /* The wakeup line is left unset: driving it aborts the process
      * (osal.c says so itself), and NULL is DW1000_IOLINE_NONE.
      */
-    static const dw1000_config_t config = {
+    static dw1000_config_t config = {
 	.spi              = &spi,
 	.irq              = &ioline_irq,
 	.reset            = &ioline_reset,
@@ -657,6 +752,7 @@ main(void)
 	.cb.tx_done       = cb_tx_done,
 	.cb.rx_ok         = cb_rx_ok,
 	.cb.rx_error      = cb_rx_error,
+	.cb.rx_bad_frame  = cb_rx_bad_frame,
 	.cb.rx_timeout    = cb_rx_timeout,
     };
 
@@ -725,6 +821,8 @@ main(void)
     step("tx",          step_tx(&dw, &stub));
     step("rx good",     step_rx_good(&dw, &stub));
     step("rx bad crc",  step_rx_bad_crc(&dw, &stub));
+    step("rx bad crc, no rx_bad_frame",
+			step_rx_bad_crc_no_callback(&dw, &stub, &config));
     step("tx ranging",  step_tx_ranging(&dw, &stub));
 
     dw1000_txrx_off(&dw);

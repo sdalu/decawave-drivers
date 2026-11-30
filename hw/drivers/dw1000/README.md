@@ -118,6 +118,18 @@ IRQ line stays asserted, and the host spins. `CPLOCK`, `GPIOIRQ`,
 `TXBERR`, `RFPLL_LL`, `CLKPLL_LL` and any intermediate TX or RX bit
 without its terminal bit are all in that category.
 
+### A frame that failed its CRC: `rx_bad_frame`
+
+`cb.rx_bad_frame(dw, status, length)` is optional and is called for a
+pass whose status has `RXFCE`, before the receiver is reset, so the
+frame can be read with `dw1000_rx_read_frame_data()` as the chip kept
+it, with `dw1000_rx_get_rmarker_time()` and
+`dw1000_rx_get_diagnostics()`. `length` counts the FCS, as `rx_ok`'s
+does. `rx_error` is then called as it always was, with the same
+status, and `RXFCE` is unmasked with it, so register both. With the
+callback `NULL` nothing is read and nothing changes. Like `rx_ok` it
+does not enable the receiver.
+
 ### Guard against the version you need
 
 The release is written in one place and is usable from the preprocessor:
@@ -625,6 +637,8 @@ were never tagged and are folded into 1.4.0.
 
 ### Since v1.5.0 (unreleased)
 
+- New optional callback `cb.rx_bad_frame`, for a frame that failed its
+  CRC; `rx_error` is still called after it, and `NULL` changes nothing.
 - `dw1000_tx_fctrl()` returns `int`: `DW1000_TX_ERR_FRAME_SIZE` for a
   length past the maximum or an offset above 1023, where it clamped.
 - `rx_error` can carry `DW1000_FLG_SYS_STATUS_HPDWARN` alone, for a

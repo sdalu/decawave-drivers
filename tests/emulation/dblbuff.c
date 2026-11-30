@@ -645,9 +645,53 @@ err_probe_rx_ok(dw1000_t *dw, uint32_t status)
     }
 }
 
+/* What step_rx_bad_frame() records: both receive-error callbacks, in the
+ * order they ran, and what rx_bad_frame could read where it stood.
+ * Inactive for every other step; rx_bad_frame is registered only for
+ * that step (the config carries NULL otherwise).
+ */
+static struct {
+    bool     active;
+    unsigned seq;
+    unsigned bad_seq;
+    unsigned error_seq;
+    unsigned bad_count;
+    unsigned error_count;
+    uint32_t bad_status;
+    uint32_t error_status;
+    size_t   length;
+    uint8_t  data[DW1000_FRAME_MAXSIZE];
+    uint64_t stamp;
+    int      host;
+    int      ic;
+} bad_probe;
+
+static void
+cb_rx_bad_probe(dw1000_t *dw, uint32_t status, size_t length)
+{
+    if (! bad_probe.active)
+	return;
+
+    bad_probe.bad_count++;
+    bad_probe.bad_seq    = ++bad_probe.seq;
+    bad_probe.bad_status = status;
+    bad_probe.length     = length;
+    if (length <= sizeof(bad_probe.data))
+	dw1000_rx_read_frame_data(dw, bad_probe.data, length, 0);
+    bad_probe.stamp = dw1000_rx_get_rmarker_time(dw);
+    buffer_pointers(dw, &bad_probe.host, &bad_probe.ic);
+}
+
 static void
 cb_rx_error_probe(dw1000_t *dw, uint32_t status)
 {
+    if (bad_probe.active) {
+	bad_probe.error_count++;
+	bad_probe.error_seq    = ++bad_probe.seq;
+	bad_probe.error_status = status;
+	return;
+    }
+
     /* The LDE step, whose cut frame comes through here and nowhere
      * else. Ahead of the err_probe guard, as cb_rx_probe() does it, and
      * with nothing of err_probe touched: the two are never active at
@@ -2694,6 +2738,105 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* A frame that fails its CRC is handed to rx_bad_frame, whole, and
+ * rx_error follows with the same status. One damaged frame, then the
+ * pass, with the callback registered and then with it NULL: the second
+ * run is rx_error alone, with the word the first run saw.
+ */
+static const char *
+bad_frame_run(dw1000_t *dw, struct stub *s, bool with_cb, uint32_t *word)
+{
+    uint8_t     want[BURST_FRAME_LEN];
+    uint32_t    st;
+    unsigned    first;
+    const char *why;
+
+    /* Without RXAUTR: the next receiver enable undoes the chip's own
+     * record of the frame (port/emulation/README.md), and a status
+     * read after the re-enable would no longer carry RXFCE.
+     */
+    g_config->rxauto = 0;
+    if ((why = restart(dw)) != NULL)
+	return why;
+
+    memset(&bad_probe, 0, sizeof(bad_probe));
+    g_stub = s;
+    g_config->cb.rx_bad_frame = with_cb ? cb_rx_bad_probe : NULL;
+
+    pthread_mutex_lock(&s->lock);
+    first      = s->next_id;
+    s->corrupt = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    deliver(dw, s);
+    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCE, &st))
+	return REASON("no RXFCE for the damaged frame within 2 s"
+		      " (status 0x%08" PRIx32 ")", st);
+
+    bad_probe.active = true;
+    dw1000_process_events(dw);
+    bad_probe.active = false;
+
+    if (bad_probe.error_count != 1)
+	return REASON("rx_error ran %u times, want 1", bad_probe.error_count);
+    if (! (bad_probe.error_status & DW1000_FLG_SYS_STATUS_RXFCE))
+	return REASON("RXFCE not in the rx_error status (0x%08" PRIx32 ")",
+		      bad_probe.error_status);
+    *word = bad_probe.error_status;
+
+    if (! with_cb) {
+	if (bad_probe.bad_count != 0)
+	    return "rx_bad_frame ran with the callback NULL";
+	return NULL;
+    }
+
+    if (bad_probe.bad_count != 1)
+	return REASON("rx_bad_frame ran %u times, want 1",
+		      bad_probe.bad_count);
+    if (bad_probe.bad_seq >= bad_probe.error_seq)
+	return "rx_bad_frame did not run before rx_error";
+    if (bad_probe.bad_status != bad_probe.error_status)
+	return REASON("rx_bad_frame got 0x%08" PRIx32 ", rx_error got"
+		      " 0x%08" PRIx32, bad_probe.bad_status,
+		      bad_probe.error_status);
+    if (bad_probe.length != BURST_FRAME_LEN)
+	return REASON("rx_bad_frame reports %zu bytes, want %d",
+		      bad_probe.length, BURST_FRAME_LEN);
+
+    burst_frame(want, first);
+    want[BURST_FRAME_LEN - 1] ^= 0xFF;
+    if (memcmp(bad_probe.data, want, BURST_FRAME_LEN) != 0)
+	return "the frame read in rx_bad_frame is not the damaged frame"
+	       " the medium sent";
+    if (bad_probe.stamp != s->last_rx_stamp)
+	return REASON("RX_STAMP read in rx_bad_frame is 0x%010" PRIx64
+		      ", the medium sent 0x%010" PRIx64, bad_probe.stamp,
+		      s->last_rx_stamp);
+    if (bad_probe.host != bad_probe.ic)
+	return REASON("HSRBP %d and ICRBP %d differ at a bad frame",
+		      bad_probe.host, bad_probe.ic);
+    return NULL;
+}
+
+static const char *
+step_rx_bad_frame(dw1000_t *dw, struct stub *s)
+{
+    uint32_t    with, without;
+    const char *why;
+
+    why = bad_frame_run(dw, s, true, &with);
+    if (why == NULL)
+	why = bad_frame_run(dw, s, false, &without);
+    g_config->cb.rx_bad_frame = NULL;
+    g_config->rxauto = 1;
+    if (why != NULL)
+	return why;
+    if (with != without)
+	return REASON("rx_error got 0x%08" PRIx32 " with rx_bad_frame and"
+		      " 0x%08" PRIx32 " without", with, without);
+    return NULL;
+}
+
 int
 main(void)
 {
@@ -2836,6 +2979,9 @@ main(void)
                                     step_carrier_integrator_is_the_frames(&dw, &stub));
     step("the receive diagnostics are the frame's",
                                     step_rx_diagnostics_are_the_frames(&dw, &stub));
+
+    step("a bad frame reaches rx_bad_frame before rx_error",
+                                    step_rx_bad_frame(&dw, &stub));
 
     dw1000_txrx_off(&dw);
     /* The three steps, in the order dw1000/emulation.h insists on:

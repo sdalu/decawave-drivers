@@ -853,6 +853,28 @@ typedef struct dw1000_config {
 	 */
 	void (*rx_ok     )(dw1000_t *dw, uint32_t status,
 			   size_t length, bool ranging);
+	/**
+	 * @brief Callback for a frame that failed its CRC (optional)
+	 *
+	 * Called only when the pass's @p status has RXFCE: a frame whose
+	 * PHR decoded and whose data failed its CRC. It runs before the
+	 * error handling of that pass, so the receiver has not yet been
+	 * reset or enabled again, and rx_error is then called exactly as
+	 * it would be without this callback, with the same @p status.
+	 * NULL changes nothing: no register is read for it.
+	 *
+	 * @p length is RX_FINFO's RXFLEN, in rx_ok's convention: the FCS
+	 * is counted. Inside the callback the frame can be read with
+	 * dw1000_rx_read_frame_data(), its stamp with
+	 * dw1000_rx_get_rmarker_time() and its diagnostics with
+	 * dw1000_rx_get_diagnostics(): the chip keeps the frame as it
+	 * was received (DW1000.md), double buffered too. The callback
+	 * does not enable the receiver; rx_error and the policy do,
+	 * after it. Registering it unmasks RXFCE, so it is called whether
+	 * or not rx_error is registered; it runs before the receive
+	 * timeout's handling too, when one pass carries both.
+	 */
+	void (*rx_bad_frame)(dw1000_t *dw, uint32_t status, size_t length);
 	/** A send that never began has been found out and cleared: the
 	 *  transmitter is free again, and the host waiting for that send's
 	 *  completion can stop. Diagnosed on dw1000_tx_send(),

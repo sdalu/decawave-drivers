@@ -944,6 +944,15 @@ bool dw1000_process_events(dw1000_t *dw) {
     // passed as one of the reconciles below enabled it (UM §3.3)
     bool delay_dropped = false;
 
+    // A frame that failed its CRC is still in the buffer the host side
+    // designates, whole, with its length and its stamp: handed over
+    // before either branch below resets the receiver, which is the one
+    // point where the host reads it as the chip left it. Nothing is
+    // read without the callback.
+    if ((status & DW1000_FLG_SYS_STATUS_RXFCE) && cfg->cb.rx_bad_frame) {
+	cfg->cb.rx_bad_frame(dw, status, dw1000_rx_get_frame_length(dw));
+    }
+
     if (status & DW1000_MSK_SYS_STATUS_ALL_RX_TO) {
 	_dw1000_rx_down(dw, rx_drop);
 	delay_dropped |= _dw1000_rx_reconcile(dw) != 0;

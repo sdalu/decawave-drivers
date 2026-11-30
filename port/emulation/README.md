@@ -298,6 +298,14 @@ in this protocol has a field for it. That is the one extension worth
 making, and it has not been made: it would change the contract this
 page defines, and the reference server would have to change with it.
 
+### A frame whose FCS fails
+
+The model checks the FCS the medium's frame carries. A frame that fails
+it is written whole to `RX_BUFFER`, FCS included, with `RXFLEN` the
+full length, the stamp and the diagnostics of any frame, and `RXFCE`
+raised in place of `RXFCG`: the state `cb.rx_bad_frame` reads. A test
+makes one by inverting a byte of the FCS in the frame its medium sends.
+
 ### Receive timeouts
 
 `RXRFTO` and `RXPTO` both work, counting from the moment the receiver

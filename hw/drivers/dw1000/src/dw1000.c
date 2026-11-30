@@ -1400,6 +1400,7 @@ int dw1000_initialise(dw1000_t *dw) {
     if (cfg->cb.tx_done   ) { sys_mask |= DW1000_FLG_SYS_MASK_MTXFRS;     }
     if (cfg->cb.rx_timeout) { sys_mask |= DW1000_MSK_SYS_MASK_ALL_RX_TO;  }
     if (cfg->cb.rx_error  ) { sys_mask |= DW1000_MSK_SYS_MASK_ALL_RX_ERR; }
+    if (cfg->cb.rx_bad_frame) { sys_mask |= DW1000_FLG_SYS_MASK_MRXFCE;   }
     if (cfg->cb.rx_ok     ) { sys_mask |= DW1000_FLG_SYS_MASK_MRXFCG;     }
     // Double buffering holds one frame while the next lands in the other
     // buffer; a third arriving before the host has freed one is an
