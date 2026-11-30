@@ -1952,8 +1952,7 @@ step_stale_frame_told_apart(dw1000_t *dw, struct stub *s)
  * What the driver does is report it through rx_error and offer no
  * payload for it. A survey of every consumer found none
  * that tests LDEDONE in its rx_ok, and in SPANK the status word never
- * reaches the place the timestamp is read (PROPAGATE.md, "The frame a
- * node's own send cut is now a receive error"), so a frame handed over
+ * reaches the place the timestamp is read, so a frame handed over
  * as a good one is a wrong distance or clock offset in every ranging
  * host and nothing says so. The status word rx_error is handed is the
  * one the pass was entered with, RXFCG set and LDEDONE clear beside a

@@ -416,13 +416,15 @@ Worth reading as a whole before turning `cfg->dblbuff` on.
 > read-out window is simply deaf, and `rxauto` does not cover it. A
 > double-buffered one resolves every exchange. A sender that pauses
 > before a frame nothing times removes the need, which is what the
-> probe's REPORT does. AUDIT.md carries the measurements.
+> probe's REPORT does. `DW1000.md`, "A single-buffered receiver is deaf
+> while its frame is read out", carries the measurements.
 
 Both modes carry a ranging shift. Each end's buffering moves the
 asymmetric double-sided estimate by about two centimetres, and the two
 ends' shares add, to about five with both switched; which mode is
 closer to the true distance is not established. Compare distances taken
-in the same mode. See AUDIT.md.
+in the same mode. See `DW1000.md`, "Double buffering shifts the measured
+distance by about two centimetres at each end, and the two add".
 
 ### `rx_keep_on`: the driver keeps the receiver on
 
@@ -558,8 +560,8 @@ The recovery works, and a node that takes an overrun goes on receiving.
 A test that reported otherwise was measuring itself: its flood finished
 before the receiver's stall ended, and it outran the
 one-frame-at-a-time send discipline so almost none of it transmitted.
-See AUDIT.md, "Settled: the overrun recovery works, and the test could
-not see it".
+See `DW1000.md`, "An overrun is recoverable, and recovery is a receiver
+reset".
 
 ### `dw1000_rx_start()` syncs the buffer pointers
 
@@ -614,6 +616,119 @@ Absences worth knowing before you design around them:
   IDLE preconditions this file states in prose could be checked against
   it rather than asserted, at a read per send.
 
+## Release notes
+
+For each release, what a host must act on: an API that changed or went,
+a default that moved, a callback that now means something else. Fixes
+that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
+were never tagged and are folded into 1.4.0.
+
+### Since v1.5.0 (unreleased)
+
+- `dw1000_tx_fctrl()` returns `int`: `DW1000_TX_ERR_FRAME_SIZE` for a
+  length past the maximum or an offset above 1023, where it clamped.
+- `rx_error` can carry `DW1000_FLG_SYS_STATUS_HPDWARN` alone, for a
+  recorded delay the event pass dropped.
+- With `lde_loading = 0` a good frame reaches `rx_ok`; it reached
+  `rx_error`.
+- `DW1000_WITH_PROPRIETARY_SFD` defaults to 0 when undefined (the
+  standard IEEE SFD); a build that wants the Decawave SFD defines it
+  as 1. The Decawave SFD and the standard one do not hear each other.
+- A send that embeds a timestamp with `DW1000_TX_NO_AUTO_CRC` is refused
+  with `DW1000_TX_ERR_MODE`, and so is an embedded send naming no byte
+  order or no size.
+- A send longer than 128 octets, double buffered, is also refused with
+  `DW1000_TX_ERR_BUFFER_HELD` while a frame has landed and is not yet
+  reported.
+- `dw1000_tx_get_frame_airtime()` returns `uint64_t` ticks, no longer
+  saturated at `UINT32_MAX`; a `uint32_t` holding it truncates frames
+  longer than 67 ms.
+- `dw1000_read_temp_vbat()` returns `bool`: false, with nothing written,
+  while a send is pending.
+- `dw1000_tx_power_to_05db()` returns `UINT8_MAX` for a `TX_POWER` word
+  whose output is off.
+- `dw1000_tx_measure_lead()` answers `DW1000_TX_ERR_LEAD` for no trial
+  or no sample buffer; `dw1000_tx_lead_t` is declared in
+  `<dw1000/dw1000_send.h>`.
+- `dw1000_txrx.c` (in `DW1000_SOURCES_CORE`) and `dw1000_format.c` (in
+  `DW1000_SOURCES_SEND`) are new sources: a consumer that lists the
+  sources by hand adds both.
+- No entry point is called from an interrupt handler (each does SPI),
+  and the host serialises every call on one `dw1000_t`.
+
+### 1.5.0
+
+- A too-late first attempt with the retry disabled returns
+  `DW1000_TX_ERR_TOO_LATE` where it returned `DW1000_TX_ERR_LEAD`.
+- On the Nordic nRF family the Zephyr port sends a small register access
+  as one SPI buffer (`CONFIG_DW1000_SPI_ONE_BUFFER_MAX`), which costs
+  stack in every thread that reads or writes a register.
+- `dw1000_t` grows by the three too-late counters.
+
+### 1.4.0
+
+- `dw1000_rx_get_clock_drift()` changes sign: positive when the
+  transmitter runs fast.
+- `dw1000_configure()` returns `int` (0, or -1 for an invalid radio
+  setting, with nothing written); it was `void`.
+- `dw1000_configure()` keeps its own copy of the radio settings; the
+  struct no longer has to outlive the call.
+- The send and receive start functions answer distinct negative codes
+  (`DW1000_TX_ERR_*`, `DW1000_RX_ERR_TOO_LATE`); `DW1000_TX_ERR_TOO_LATE`
+  keeps the value -1, and is the only one more lead time can cure.
+- The compile-time delayed-send leads are gone, and with them
+  `DW1000_TX_DELAYED_MS` and the Zephyr options that fed them: a host
+  sets the lead with `dw1000_tx_set_default_delay()` or per send with
+  `DW1000_TX_DELAYED_DELAY`, and until it does there is none. A lead at
+  or below `dw1000_tx_get_preamble_airtime()` is refused.
+- The retry delay is one and a half times the delay; a caller naming
+  only `DW1000_TX_DELAYED_DELAY` no longer gets the compile-time retry.
+- The manual transmit power range is 30.5 dB in 2.5 dB coarse steps,
+  not 33.5 dB in 3 dB ones: a request above it is clamped.
+- `DW1000_WITH_DWM1000_EVK_COMPATIBILITY` is removed (it added about
+  3 dB): name the power with `DW1000_TX_POWER(dB)`.
+- `DW1000_WITH_HOTFIX_AAT_IEEE802_15_4_2011` is removed; the hotfix is
+  always built.
+- The channel 5 analogue values are the current manual's: `RF_TXCTRL`
+  is `0x001E3FE3` and `TC_PGDELAY` is `0xB5`.
+- `DW1000_RX_NO_DBLBUF_SYNC` is `DW1000_RX_NO_DBLBUFF_SYNC`.
+- `cfg->rx_enable_early` has an effect only with `DW1000_WITH_DEBUG`
+  (default 0).
+- `cfg->rx_keep_on` makes the driver keep the receiver on, and the
+  callbacks then re-arm nothing. A `dw1000_rx_start()` over a send on
+  the air is honoured at the completion and never returns
+  `DW1000_RX_ERR_BUSY`.
+- A send reaches IDLE itself and consumes a standing completion; only a
+  frame on the air is refused. The host's idle-then-clear before a send
+  goes, and `cb.tx_dropped` reports a send the chip never began.
+
+### 1.2.0
+
+- `dw1000_process_events()` counts an overrun in the value it returns.
+- A signal or first-path power with no preamble accumulation is
+  `-INFINITY`, no longer `inf` or NaN.
+- `dw1000_read_temp_vbat()` gives a signed temperature.
+- The frame length and buffer offset of `TX_FCTRL` are clamped.
+
+### 1.1.0
+
+- `dw1000_pending_interrupt()` is new.
+- `DW1000_MSK_RX_FINFO_RXFLEN_EXT` is `DW1000_MSK_RX_FINFO_RXFLE_RXFLEN`.
+
+### 1.0.0
+
+- `dw1000_rx_off()` is `dw1000_txrx_off()`.
+- `tx_mode` is `int` in `dw1000_tx_fctrl()`, `dw1000_tx_start()`,
+  `dw1000_tx_send()` and `dw1000_tx_sendv()`.
+- `DW1000_TX_DELAYED_EMBED_TIMESTAMP_*DELAY` and the matching
+  `..._DEFAULT_*DELAY` constants lose `EMBED_TIMESTAMP_`.
+- `dw1000_rx_sync_dblbuf()` is private.
+
+### 0.9.4
+
+- `dw1000_rx_get_power_estimate()` returns the estimate without the
+  correction; `dw1000_rx_power_correction()` is public.
+
 ## Where the reasons live
 
 | Question                               | Look in                           |
@@ -621,7 +736,7 @@ Absences worth knowing before you design around them:
 | What a register write is for           | the comment beside it             |
 | How the core is built, and why         | `DESIGN.md`                       |
 | Why the driver differs from Decawave's | `DESIGN.md`, and `AUDIT.md`       |
-| What is still wrong or unverified      | `AUDIT.md`, "Open"                |
+| What is still wrong or unverified      | `INVESTIGATE.md`                  |
 | What the chip does, and how we know    | `DW1000.md`                       |
-| What a measurement actually was        | `DW1000.md`, then `AUDIT.md`      |
+| What a measurement actually was        | `DW1000.md`                       |
 | What the API promises                  | the header, which is the contract |

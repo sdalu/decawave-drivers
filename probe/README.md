@@ -160,7 +160,8 @@ chosen, the same on a Pi and on a board:
   flooding it through its own `tx` role, so that its frames arrive as
   interrupts and read-outs while this node sends. `--io=keep`, the
   default, has the driver keep it up (`rx_keep_on`, set for this run
-  alone), back after every frame heard and every completion.
+  alone and only by the `tx` role, with `--lead`; no other role sets
+  it), back after every frame heard and every completion.
   `--io=rearm` does what the stacks do instead: no keep-on, the
   application's callbacks starting the receiver again after a
   completion, an error or a timeout, so that the probe measures their
@@ -400,7 +401,7 @@ coupling is gone: it builds with no Zephyr tree in sight.
 **Buffering moves the answer.** Every combination of single and double
 buffering at the two ends resolves, and each end's buffering moves
 `asym_mm` by about two centimetres, about five with both ends switched
-together ([`../AUDIT.md`](../AUDIT.md) has the measurement). Which mode
+together ([`../DW1000.md`](../DW1000.md) has the measurement). Which mode
 is right is not established, so the probe's absolute distances are not
 calibrated to better than a few centimetres; compare runs taken in the
 same mode.

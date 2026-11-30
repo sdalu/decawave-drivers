@@ -207,9 +207,8 @@ of an earlier reception, which carries `RXFCG` without `LDEDONE` too
 and is stripped a few lines below.
 
 Such a frame is reported through `rx_error`, and no payload is offered
-for it. The reason is a survey of every consumer of this driver
-(`PROPAGATE.md`, "The frame a node's own send cut is now a
-receive error"): not one of them tests `LDEDONE` in its `rx_ok`, and in
+for it. The reason is that no consumer of this driver tests `LDEDONE`
+in its `rx_ok`, and in
 one ranging stack the status word never reaches the function that reads
 the timestamp, so the bit could not be tested there even by a host that
 wanted to. What the frame
