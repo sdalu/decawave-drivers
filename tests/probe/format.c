@@ -504,6 +504,7 @@ case_stats_ready_temp(void)
 	.drop_short          = 0,
 	.drop_type           = 3,
 	.drop_dst            = 4,
+	.drop_src            = 6,
 	.drop_seq            = 5,
     };
     struct dw1000_probe_origin o = {
@@ -516,7 +517,7 @@ case_stats_ready_temp(void)
 	    "STATS role=twr_resp tx_power_db=7.5 tx_power_req_db=auto"
 	    " driver=1.1.0 completed=38 of=40"
 	    " heard=97 drop_unwatched=2 drop_overrun=1 drop_foreign=11"
-	    " drop_short=0 drop_type=3 drop_dst=4 drop_seq=5"
+	    " drop_short=0 drop_type=3 drop_dst=4 drop_src=6 drop_seq=5"
 	    " node=D4 run=r1") != 0)
 	return REASON("STATS: got '%s'", buf);
 
@@ -534,12 +535,12 @@ case_stats_ready_temp(void)
 
     /* The account is a partition, so the drops can never exceed what was
        heard and the remainder is the frames that matched. Checked on the
-       jig above rather than left as prose in record.h: 97 - 26 = 71. */
+       jig above rather than left as prose in record.h: 97 - 32 = 65. */
     {
 	unsigned dropped = (unsigned)st.drop_unwatched + st.drop_overrun +
 			   st.drop_foreign + st.drop_short + st.drop_type +
-			   st.drop_dst + st.drop_seq;
-	if (dropped != 26 || st.heard - dropped != 71)
+			   st.drop_dst + st.drop_src + st.drop_seq;
+	if (dropped != 32 || st.heard - dropped != 65)
 	    return REASON("STATS account: %u dropped of %u heard",
 			  dropped, (unsigned)st.heard);
     }
@@ -573,6 +574,7 @@ case_stats_ready_temp(void)
 	    .drop_short          = 65535,
 	    .drop_type           = 65535,
 	    .drop_dst            = 65535,
+	    .drop_src            = 65535,
 	    .drop_seq            = 65535,
 	};
 	struct dw1000_probe_origin wo;

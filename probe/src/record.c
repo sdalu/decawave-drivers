@@ -476,7 +476,7 @@ dw1000_probe_stats_format(char *buf, size_t len,
 	"STATS role=%s tx_power_db=%s tx_power_req_db=%s driver=%s"
 	" completed=%u of=%u"
 	" heard=%u drop_unwatched=%u drop_overrun=%u drop_foreign=%u"
-	" drop_short=%u drop_type=%u drop_dst=%u drop_seq=%u"
+	" drop_short=%u drop_type=%u drop_dst=%u drop_src=%u drop_seq=%u"
 	" node=%s run=%s",
 	dw1000_probe_role_name(origin->role),
 	fmt_tx_power_applied(b_applied, sizeof(b_applied), stats->tx_power_db_x10),
@@ -491,6 +491,7 @@ dw1000_probe_stats_format(char *buf, size_t len,
 	(unsigned)stats->drop_short,
 	(unsigned)stats->drop_type,
 	(unsigned)stats->drop_dst,
+	(unsigned)stats->drop_src,
 	(unsigned)stats->drop_seq,
 	fmt_str(origin->node),
 	fmt_str(origin->run));

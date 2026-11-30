@@ -13,9 +13,14 @@
  *
  * FRAME MATCHING, in one predicate (frame_classify() below): a captured
  * frame is ours only if the "dwp" mark is there, the type is the one
- * being waited for, dst equals our own address, and (except for a POLL,
- * whose seq is not yet known) the 32-bit seq matches the exchange in
- * progress. Anything else is ignored and the wait continues.
+ * being waited for, dst equals our own address, src is the node the
+ * wait expects it from (the POLL's source for a FINAL, the peer for a
+ * RESPONSE and a REPORT; only the wait for a POLL accepts any source,
+ * since whose POLL it is is what that wait learns), and (except for a
+ * POLL, whose seq is not yet known) the 32-bit seq matches the exchange
+ * in progress. Every initiator numbers its exchanges from the same
+ * start, so the seq alone cannot tell two initiators' frames apart at
+ * one responder. Anything else is ignored and the wait continues.
  *
  * WHAT WAS IGNORED IS NOW COUNTED, which is the whole of the difference
  * between a predicate and a classifier here. "The receiver heard
@@ -148,6 +153,12 @@
  * it. */
 #define FRAME_SEQ_ANY (-1)
 
+/* Wildcard for frame_wait()'s expected_src: legal only while waiting for
+ * a POLL, whose sender is what the responder is there to find out.
+ * Outside the range of a 16-bit address, so no node can be taken for
+ * it. */
+#define FRAME_SRC_ANY (-1)
+
 static void
 put_u40le(uint8_t *p, uint64_t v)
 {
@@ -218,6 +229,7 @@ enum frame_verdict {
     FRAME_DROP_SHORT,       /* ours, too short for the awaited payload   */
     FRAME_DROP_TYPE,        /* ours, the wrong kind of frame             */
     FRAME_DROP_DST,         /* ours, addressed to another node           */
+    FRAME_DROP_SRC,         /* ours, from another node                   */
     FRAME_DROP_SEQ,         /* ours, a different exchange                */
     FRAME_VERDICT__COUNT
 };
@@ -230,7 +242,8 @@ enum frame_verdict {
  */
 static enum frame_verdict
 frame_classify(const uint8_t *buf, size_t len, char want_type,
-              int64_t expected_seq, uint16_t own_addr, size_t min_words)
+              int64_t expected_seq, uint16_t own_addr,
+              int32_t expected_src, size_t min_words)
 {
     /* The mark is asked for before the length, so that a runt of
      * somebody else's traffic is reported as foreign rather than as a
@@ -246,6 +259,9 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
         return FRAME_DROP_TYPE;
     if (get_u16le(&buf[5]) != own_addr)
         return FRAME_DROP_DST;
+    if (expected_src != FRAME_SRC_ANY &&
+        get_u16le(&buf[7]) != (uint16_t)expected_src)
+        return FRAME_DROP_SRC;
     if (expected_seq != FRAME_SEQ_ANY &&
         frame_xseq(buf) != (uint32_t)expected_seq)
         return FRAME_DROP_SEQ;
@@ -638,7 +654,7 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
  */
 static bool
 frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr,
-          size_t min_words, dw1000_time_t deadline, struct rx_capture *out)
+          int32_t expected_src, size_t min_words, dw1000_time_t deadline, struct rx_capture *out)
 {
     bool matched = false;
 
@@ -680,7 +696,8 @@ frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr
         if (got) {
             enum frame_verdict verdict =
                 frame_classify(snap.data, snap.length, want_type,
-                               expected_seq, own_addr, min_words);
+                               expected_seq, own_addr, expected_src,
+                               min_words);
 
             if (verdict == FRAME_MATCH) {
                 *out    = snap;
@@ -759,6 +776,7 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
     stats.drop_short     = heard.drop[FRAME_DROP_SHORT];
     stats.drop_type      = heard.drop[FRAME_DROP_TYPE];
     stats.drop_dst       = heard.drop[FRAME_DROP_DST];
+    stats.drop_src       = heard.drop[FRAME_DROP_SRC];
     stats.drop_seq       = heard.drop[FRAME_DROP_SEQ];
 
     dw1000_probe_stats_format(line, sizeof(line), &stats, origin);
@@ -817,7 +835,7 @@ resp_serve(dw1000_t *dw, bool ss, uint16_t own_addr,
 
         /* No FINAL, no REPORT: the initiator then records no-report,
          * which is what it is. */
-        if (!frame_wait(dw, FRAME_TYPE_FINAL, xseq, own_addr, 0,
+        if (!frame_wait(dw, FRAME_TYPE_FINAL, xseq, own_addr, poll_src, 0,
                         final_deadline, &final))
             return RESP_DROPPED;
         twrr->heard              = DW1000_PROBE_TWRR_HEARD_FINAL;
@@ -924,7 +942,8 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
         dw1000_time_t poll_deadline = dw1000_now() +
             (result.polled == 0 ? PROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US
                                 : PROBE_EXCHANGE_POLL_TIMEOUT_US);
-        if (!frame_wait(dw, FRAME_TYPE_POLL, FRAME_SEQ_ANY, own_addr, 0,
+        if (!frame_wait(dw, FRAME_TYPE_POLL, FRAME_SEQ_ANY, own_addr,
+                        FRAME_SRC_ANY, 0,
                         poll_deadline, &poll))
             break;
         result.polled++;
@@ -1015,7 +1034,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
             dw1000_time_t deadline =
                 dw1000_now() + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
 
-            if (frame_wait(dw, FRAME_TYPE_RESPONSE, xseq, own_addr, 0,
+            if (frame_wait(dw, FRAME_TYPE_RESPONSE, xseq, own_addr,
+                           peer_addr, 0,
                            deadline, &response)) {
                 rec.t_rr     = response.rx_time;
                 rec.present |= DW1000_PROBE_F_T_RR;
@@ -1089,7 +1109,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
                     PROBE_EXCHANGE_REPORT_DELAY_US + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
 
                 if (listening &&
-                    frame_wait(dw, FRAME_TYPE_REPORT, xseq, own_addr, REPORT_WORDS,
+                    frame_wait(dw, FRAME_TYPE_REPORT, xseq, own_addr,
+                               peer_addr, REPORT_WORDS,
                                report_deadline, &report)) {
                     const uint8_t *w = &report.data[FRAME_HDR_LEN];
                     uint32_t present = (uint32_t)get_u40le(

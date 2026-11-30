@@ -18,7 +18,7 @@
  *  - IT SAYS WHAT IT HEARD. "The receiver heard nothing" and "the
  *    receiver heard frames and rejected every one of them" are different
  *    defects with different fixes, and the STATS line separates them:
- *    `heard=` against the seven `drop_` counts.
+ *    `heard=` against the eight `drop_` counts.
  *
  * And the initiator, the end that records, against a stub that answers as
  * a responder would: a four-frame exchange resolves and its record
@@ -223,6 +223,11 @@ struct stub {
     bool          final_after;
     uint32_t      final_xseq;
 
+    /* The source address the stand-in puts in that FINAL, and in the
+     * RESPONSE it answers a POLL with: 0 is its own, PEER_ADDR. */
+    uint16_t      final_src;
+    uint16_t      resp_src;
+
     /* With final_after: the diagnostics the model gives the frames it
      * receives from the FINAL on, set as the FINAL is delivered, so that
      * they differ from the POLL's. NULL leaves the POLL's in place. */
@@ -388,6 +393,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	unsigned        b;
 	bool            gap, hold, first, fin;
 	uint32_t        fin_xseq;
+	uint16_t        fin_src;
 	const struct dw1000_emulation_rx_diagnostics *fin_diag;
 
 	for (b = 0; b < 5; b++)
@@ -406,6 +412,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	if (fin)
 	    s->final_after = false;
 	fin_xseq = s->final_xseq;
+	fin_src  = s->final_src;
 	fin_diag = fin ? s->final_diag : NULL;
 	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
 		& STUB_CLOCK_MASK;
@@ -459,7 +466,12 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	     * values as the frame arrives, after the POLL's were read. */
 	    if (fin_diag != NULL)
 		dw1000_emulation_rx_diagnostics(g_emulation, fin_diag);
-	    stub_deliver(s, peer, peerlen, f, peer_header(f, 'F', fin_xseq));
+	    peer_header(f, 'F', fin_xseq);
+	    if (fin_src != 0) {
+		f[7] = (uint8_t)(fin_src & 0xff);
+		f[8] = (uint8_t)(fin_src >> 8);
+	    }
+	    stub_deliver(s, peer, peerlen, f, sizeof(f));
 	}
 
 	/* The stand-in responder. Only probe frames for it get an answer,
@@ -470,10 +482,19 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    uint32_t seq = frame_xseq(in.tx.frame);
 
 	    if (type == 'P') {
-		uint8_t f[12];
+		uint8_t  f[12];
+		uint16_t src;
 
+		pthread_mutex_lock(&s->lock);
+		src = s->resp_src;
+		pthread_mutex_unlock(&s->lock);
 		dw1000_sleep(1000);
-		stub_deliver(s, peer, peerlen, f, peer_header(f, 'R', seq));
+		peer_header(f, 'R', seq);
+		if (src != 0) {
+		    f[7] = (uint8_t)(src & 0xff);
+		    f[8] = (uint8_t)(src >> 8);
+		}
+		stub_deliver(s, peer, peerlen, f, sizeof(f));
 		if (s->peer_ss && s->peer == PEER_ANSWERS) {
 		    /* The initiator re-arms its receiver for REPORT: the
 		     * RX_CONFIG that follows delivers it. */
@@ -1049,6 +1070,48 @@ step_resp_xseq_wide(struct stub *s)
     return NULL;
 }
 
+/* A FINAL for this responder's exchange, with the right exchange number
+ * and the right destination, but sent by a node that is not the POLL's
+ * source, is another initiator's: dropped as drop_src, and the FINAL of
+ * the POLL's own source, delivered on the re-arm that follows, is taken. */
+static const char *
+step_resp_foreign_src(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result r;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer        = PEER_OFF;
+    s->final_after = true;
+    s->final_xseq  = 7;
+    s->final_src   = 0x0c;
+    pthread_mutex_unlock(&s->lock);
+
+    enqueue(s, "dwp", 'P', 7, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "dwp", 'F', 7, OWN_ADDR, PEER_ADDR, 12);
+
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, 1, false, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->final_after = false;
+    s->final_src   = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    if (nlines != 2 || strncmp(lines[0], "TWRR ", 5) != 0 ||
+	strncmp(lines[1], "STATS ", 6) != 0)
+	return REASON("%u lines, wanted a TWRR line and a STATS", nlines);
+    if (field(lines[1], "drop_src") != 1)
+	return REASON("wanted drop_src=1, the FINAL of another source"
+		      " dropped: %s", lines[1]);
+    if (r.polled != 1 || r.answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1: %s",
+		      (unsigned)r.polled, (unsigned)r.answered, lines[1]);
+    return NULL;
+}
+
 /*----------------------------------------------------------------------*/
 /* The initiator, which records                                         */
 /*----------------------------------------------------------------------*/
@@ -1328,9 +1391,44 @@ step_init_resolves(struct stub *s)
     return NULL;
 }
 
+/* A RESPONSE with the right exchange number and destination from a node
+ * other than the peer is another responder's: dropped as drop_src, and
+ * the exchange resolves on the peer's own RESPONSE, delivered on the
+ * re-arm that follows. */
+static const char *
+step_init_foreign_src(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&s->lock);
+    s->resp_src = 0x0c;
+    pthread_mutex_unlock(&s->lock);
+    enqueue(s, "dwp", 'R', 0, OWN_ADDR, PEER_ADDR, 12);
+
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+    peer_set(s, PEER_OFF, false);
+    pthread_mutex_lock(&s->lock);
+    s->resp_src = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    if (r.attempted != 1 || r.resolved != 1 || nlines != 2 ||
+	strncmp(lines[1], "STATS ", 6) != 0)
+	return REASON("attempted=%u resolved=%u lines=%u",
+		      r.attempted, r.resolved, nlines);
+    if (field(lines[1], "drop_src") != 1)
+	return REASON("wanted drop_src=1, the RESPONSE of another source"
+		      " dropped: %s", lines[1]);
+    if (!has(lines[0], "status=ok"))
+	return REASON("the exchange did not resolve: %s", lines[0]);
+    return NULL;
+}
+
 /* A foreign frame taken between two waits, in the POLL's own send, is
  * examined by the wait that follows and counted once, as the drop it
- * is: heard is the seven drops and the frames matched, two to an
+ * is: heard is the eight drops and the frames matched, two to an
  * exchange that resolves (RESPONSE, REPORT). An account that also
  * called it unwatched would hear one frame more than it was sent. */
 static const char *
@@ -1339,7 +1437,7 @@ step_init_account(struct stub *s)
     struct dw1000_probe_twr_init_result r;
     static const char *const drops[] = {
 	"drop_unwatched", "drop_overrun", "drop_foreign", "drop_short",
-	"drop_type", "drop_dst", "drop_seq",
+	"drop_type", "drop_dst", "drop_src", "drop_seq",
     };
     long     sum = 0;
     unsigned i;
@@ -2873,7 +2971,11 @@ main(void)
     step("responder: TWRR line, FINAL withheld",
 	 step_resp_twrr_no_final(&stub));
     step("responder: TWRR line, single-sided", step_resp_twrr_ss(&stub));
+    step("responder: a FINAL from another source",
+	 step_resp_foreign_src(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
+    step("initiator: a RESPONSE from another source",
+	 step_init_foreign_src(&stub));
     step("the reception account partitions heard",
 	 step_init_account(&stub));
     step("initiator: negative warm-up", step_init_negative_warmup(&stub));

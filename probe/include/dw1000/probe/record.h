@@ -562,9 +562,9 @@ size_t dw1000_probe_twrr_format(char *buf, size_t len,
  * instrument.
  *
  * `heard=` is every frame the chip delivered to the application's rx_ok
- * callback during the run. The seven `drop_` counts and the frames that
+ * callback during the run. The eight `drop_` counts and the frames that
  * matched partition it exactly, so `heard` minus their sum is the number
- * of frames that were the one being waited for. Two of the seven are
+ * of frames that were the one being waited for. Two of the eight are
  * about this instrument rather than the link, and are the more
  * interesting for that:
  *
@@ -577,11 +577,12 @@ size_t dw1000_probe_twrr_format(char *buf, size_t len,
  *    the consumer having fallen more than RX_RING frames behind. This
  *    is now the only way a received frame is lost.
  *
- * The other five are the frame-matching predicate's own reasons, in the
+ * The other six are the frame-matching predicate's own reasons, in the
  * order it applies them, each one narrower than the last: `drop_foreign=`
  * carried no `dwp` mark and belongs to somebody else; `drop_short=` was
  * too short to hold the payload the awaited type needs; `drop_type=` was
  * one of ours of the wrong kind; `drop_dst=` was addressed elsewhere;
+ * `drop_src=` came from a node other than the one the wait expects;
  * `drop_seq=` belonged to a different exchange.
  */
 struct dw1000_probe_stats {
@@ -608,7 +609,7 @@ struct dw1000_probe_stats {
                                           printed `completed=`              */
 
     /* The reception account. See the note above for what partitions
-       what; all eight saturate rather than wrap, because a count that
+       what; all nine saturate rather than wrap, because a count that
        has gone round is worse than useless and 65535 frames rejected
        says everything a larger number would. */
     uint16_t    heard;               /**< frames delivered during the run   */
@@ -618,6 +619,7 @@ struct dw1000_probe_stats {
     uint16_t    drop_short;          /**< too short for the awaited type    */
     uint16_t    drop_type;           /**< ours, wrong kind                  */
     uint16_t    drop_dst;            /**< addressed elsewhere               */
+    uint16_t    drop_src;            /**< ours, from another node           */
     uint16_t    drop_seq;            /**< a different exchange              */
 };
 
