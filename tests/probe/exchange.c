@@ -44,10 +44,10 @@
  * the radio the chip holds; and that reconfiguring moves it, the PRF and
  * the RXPACC adjustment the power estimate rests on included.
  *
- * Both budgets are overridden to milliseconds below. A gate cannot prove
- * that a wait ends by waiting out a thirty-second wait, and the defaults
- * are a property of the bench's harness rather than of this code; see
- * probe/src/exchange.c, which is why they are overridable at all.
+ * Both POLL budgets are set to milliseconds in twr_params() below. A gate
+ * cannot prove that a wait ends by waiting out a sixty-second wait, and
+ * the defaults are a property of the bench's harness rather than of this
+ * code; they are fields of dw1000_probe_twr_params for that reason.
  *
  * And the exchange number, 32 bits on the wire: a responder sends back
  * all of a POLL's, and drops as `drop_seq` a FINAL whose low byte is the
@@ -747,6 +747,29 @@ field(const char *line, const char *key)
 #define OWN_ADDR   0xc939
 #define PEER_ADDR  0x000b
 
+/* The parameters of one run: the defaults, with the budgets for the first
+ * POLL and for each one after it cut to 0.4 s and 0.2 s against 60 s and
+ * 2 s in the field. The gate proves a run that nobody answers ends, and
+ * cannot wait out the field budgets to do it. Both responder steps of
+ * the exchange test spend their whole budget by construction (nothing
+ * ever answers), about a second and a half; the solo steps run on their
+ * own clocks. The pointer is to one object, valid until the next call. */
+static const struct dw1000_probe_twr_params *
+twr_params(long count, bool ss, long warmup)
+{
+    static struct dw1000_probe_twr_params p;
+
+    p = (struct dw1000_probe_twr_params)DW1000_PROBE_TWR_PARAMS_DEFAULT;
+    p.count                 = count;
+    p.ss                    = ss;
+    p.warmup                = warmup;
+    p.own_addr              = OWN_ADDR;
+    p.peer_addr             = PEER_ADDR;
+    p.first_poll_timeout_us = 400000U;
+    p.poll_timeout_us       = 200000U;
+    return &p;
+}
+
 static void
 put_u16le(uint8_t *p, uint16_t v)
 {
@@ -830,7 +853,7 @@ step_silence(struct stub *s)
     pthread_mutex_unlock(&s->lock);
 
     nlines = 0;
-    r = dw1000_probe_twr_resp_run(&dw, 3, false, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(3, false, 0),
 				  "T1", collect);
 
     if (r.polled != 0 || r.answered != 0)
@@ -883,7 +906,7 @@ step_account(struct stub *s)
     enqueue(s, "dwp", 'P', 0, 0x0042,    PEER_ADDR, 12);
 
     nlines = 0;
-    r = dw1000_probe_twr_resp_run(&dw, 1, false, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
 
     if (r.polled != 0)
@@ -917,7 +940,7 @@ step_short_header(struct stub *s)
     enqueue(s, "dwp", 'P', 0, OWN_ADDR, PEER_ADDR, 11);
 
     nlines = 0;
-    r = dw1000_probe_twr_resp_run(&dw, 1, false, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
 
     pthread_mutex_lock(&s->lock);
@@ -950,7 +973,7 @@ step_resp_after_foreign(struct stub *s)
     enqueue(s, "dwp", 'P', 0, OWN_ADDR, PEER_ADDR, 12);
 
     nlines = 0;
-    r = dw1000_probe_twr_resp_run(&dw, 1, true, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(1, true, 0),
 				  "T1", collect);
 
     pthread_mutex_lock(&s->lock);
@@ -996,7 +1019,7 @@ step_resp_xseq_wide(struct stub *s)
     enqueue(s, "dwp", 'F', xseq, OWN_ADDR, PEER_ADDR, 12);
 
     nlines = 0;
-    r = dw1000_probe_twr_resp_run(&dw, 1, false, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
 
     pthread_mutex_lock(&s->lock);
@@ -1057,7 +1080,7 @@ step_resp_foreign_src(struct stub *s)
     enqueue(s, "dwp", 'F', 7, OWN_ADDR, PEER_ADDR, 12);
 
     nlines = 0;
-    r = dw1000_probe_twr_resp_run(&dw, 1, false, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
 
     pthread_mutex_lock(&s->lock);
@@ -1137,7 +1160,7 @@ resp_twrr_run(struct stub *s, bool ss, bool with_final, uint32_t xseq)
     enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
 
     nlines = 0;
-    r = dw1000_probe_twr_resp_run(&dw, 1, ss, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(1, ss, 0),
 				  "T1", collect);
 
     pthread_mutex_lock(&s->lock);
@@ -1272,7 +1295,7 @@ step_init_resolves(struct stub *s)
     dw1000_emulation_rx_diagnostics(g_emulation, &init_diag);
     peer_set(s, PEER_ANSWERS, false);
     nlines = 0;
-    r = dw1000_probe_twr_init_run(&dw, 3, false, 1, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_init_run(&dw, twr_params(3, false, 1),
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
     dw1000_emulation_carrier_integrator(g_emulation, 0);
@@ -1373,7 +1396,7 @@ step_init_foreign_src(struct stub *s)
     enqueue(s, "dwp", 'R', 0, OWN_ADDR, PEER_ADDR, 12);
 
     nlines = 0;
-    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
     pthread_mutex_lock(&s->lock);
@@ -1413,7 +1436,7 @@ step_init_account(struct stub *s)
     s->gap_foreign = true;
     pthread_mutex_unlock(&s->lock);
     nlines = 0;
-    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
 
@@ -1447,16 +1470,58 @@ step_init_negative_warmup(struct stub *s)
 
     peer_set(s, PEER_OFF, false);
     nlines = 0;
-    r = dw1000_probe_twr_init_run(&dw, 1, false, -1, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, -1),
 				  "T1", collect);
     if (!r.failed || r.attempted != 0 || nlines != 0)
 	return REASON("warmup -1: failed=%d attempted=%u, %u lines",
 		      (int)r.failed, r.attempted, nlines);
-    r = dw1000_probe_twr_init_run(&dw, 1, false, LONG_MIN, OWN_ADDR,
-				  PEER_ADDR, "T1", collect);
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, LONG_MIN),
+				  "T1", collect);
     if (!r.failed || nlines != 0)
 	return REASON("warmup LONG_MIN: failed=%d, %u lines",
 		      (int)r.failed, nlines);
+    return NULL;
+}
+
+/* The parameters' own check, with no frame: each refusal dw1000_probe_
+ * twr_params_valid() lists, one at a time, and the defaults accepted once
+ * the addresses differ. */
+static const char *
+step_twr_params_valid(struct stub *s)
+{
+    struct dw1000_probe_twr_params ok = DW1000_PROBE_TWR_PARAMS_DEFAULT;
+    struct dw1000_probe_twr_params p;
+
+    (void)s;
+    ok.own_addr  = OWN_ADDR;
+    ok.peer_addr = PEER_ADDR;
+    if (!dw1000_probe_twr_params_valid(&ok))
+	return REASON("the defaults with distinct addresses were refused");
+
+#define REFUSED(what, assign)                                           \
+    do {                                                                \
+	p = ok;                                                           \
+	p.assign;                                                         \
+	if (dw1000_probe_twr_params_valid(&p))                            \
+	    return REASON("%s was accepted", what);                       \
+    } while (0)
+
+    REFUSED("count 0",                  count = 0);
+    REFUSED("count -1",                 count = -1);
+    REFUSED("warmup -1",                warmup = -1);
+    REFUSED("frame_timeout_us 0",       frame_timeout_us = 0);
+    REFUSED("frame_timeout_us 65536",   frame_timeout_us = 65536U);
+    REFUSED("gap_us 0",                 gap_us = 0);
+    REFUSED("first_poll_timeout_us 0",  first_poll_timeout_us = 0);
+    REFUSED("poll_timeout_us 0",        poll_timeout_us = 0);
+    REFUSED("report_delay_us 0",        report_delay_us = 0);
+    REFUSED("equal addresses",          peer_addr = ok.own_addr);
+#undef REFUSED
+
+    p = ok;
+    p.frame_timeout_us = 65535U;
+    if (!dw1000_probe_twr_params_valid(&p))
+	return REASON("frame_timeout_us 65535 was refused");
     return NULL;
 }
 
@@ -1469,7 +1534,7 @@ step_init_ss(struct stub *s)
 
     peer_set(s, PEER_ANSWERS, true);
     nlines = 0;
-    r = dw1000_probe_twr_init_run(&dw, 2, true, 0, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_init_run(&dw, twr_params(2, true, 0),
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
 
@@ -1494,7 +1559,7 @@ step_init_no_report(struct stub *s)
 
     peer_set(s, PEER_NO_REPORT, false);
     nlines = 0;
-    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
 
@@ -1519,7 +1584,7 @@ step_init_no_die(struct stub *s)
     peer_set(s, PEER_ANSWERS, false);
     s->report_no_die = true;
     nlines = 0;
-    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
 
@@ -1542,7 +1607,7 @@ step_init_no_t_rf(struct stub *s)
     peer_set(s, PEER_ANSWERS, false);
     s->report_no_rf = true;
     nlines = 0;
-    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
 
@@ -1562,7 +1627,7 @@ step_init_nobody(struct stub *s)
 
     peer_set(s, PEER_OFF, false);
     nlines = 0;
-    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
 				  "T1", collect);
 
     if (r.attempted != 1 || r.resolved != 0 || nlines != 2)
@@ -2949,6 +3014,7 @@ main(void)
     step("the reception account partitions heard",
 	 step_init_account(&stub));
     step("initiator: negative warm-up", step_init_negative_warmup(&stub));
+    step("twr parameters: each refusal", step_twr_params_valid(&stub));
     step("initiator: single-sided",   step_init_ss(&stub));
     step("initiator: REPORT lost",    step_init_no_report(&stub));
     step("initiator: no die in REPORT", step_init_no_die(&stub));

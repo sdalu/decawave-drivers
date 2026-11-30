@@ -365,8 +365,8 @@ Three consequences that are built in, not discovered:
   payload. A frame cannot carry its own transmit instant, so the
   instants have to go in a frame of their own, and REPORT is that frame.
 - **REPORT is untimed, so it waits.** It takes no timestamp, so the
-  responder sends it after a fixed pause (`PROBE_EXCHANGE_REPORT_DELAY_US`,
-  2 ms) that leaves the initiator all the time it needs to have its
+  responder sends it after a fixed pause (`dw1000_probe_twr_params`'s
+  `report_delay_us`, 2 ms) that leaves the initiator all the time it needs to have its
   receiver up, on any platform and in either receive mode. Every
   combination of single and double buffering at the two ends resolves.
 - **Only the initiator emits the record.** It holds both ends' numbers
@@ -464,10 +464,9 @@ exchanges, which is precisely the shape of result that made counts
 untrustworthy in the first place.
 
 **The responder's wait is bounded, and ends its run.** The first POLL
-gets sixty seconds and each one after it two, both overridable at
-compile time (`PROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US`,
-`PROBE_EXCHANGE_POLL_TIMEOUT_US`), which is how the gate proves a run
-nobody polls ends rather than hangs. A wait that runs out ends the
+gets sixty seconds and each one after it two, both fields of the
+`dw1000_probe_twr_params` (`first_poll_timeout_us`, `poll_timeout_us`), which
+is how the gate proves a run nobody polls ends rather than hangs. A wait that runs out ends the
 run: before any POLL it means nobody came, after one that the
 initiator has finished. So the responder's count is a ceiling, but one
 on every POLL it answers, the initiator's warm-up included, which it

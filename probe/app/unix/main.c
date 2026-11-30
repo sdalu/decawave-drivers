@@ -437,8 +437,7 @@ int
 main(int argc, char *argv[])
 {
     const char *prog = argv[0];
-    bool     ss          = false;
-    long     warmup      = 5;
+    struct dw1000_probe_twr_params twr = DW1000_PROBE_TWR_PARAMS_DEFAULT;
     bool     warmup_set  = false;
     uint32_t gap_us      = DW1000_PROBE_TX_GAP_US;
     bool     gap_set     = false;
@@ -483,11 +482,11 @@ main(int argc, char *argv[])
         }
 
         if (strcmp(a, "--ss") == 0) {
-            ss = true;
+            twr.ss = true;
         } else if (strncmp(a, "--warmup=", 9) == 0) {
             if (!parse_ulong(a + 9, 0, 100000, &v))
                 DIE("invalid --warmup value '%s'", a + 9);
-            warmup     = (long)v;
+            twr.warmup = (long)v;
             warmup_set = true;
         } else if (strncmp(a, "--gap=", 6) == 0) {
             if (!parse_ulong(a + 6, 0, UINT32_MAX / 1000, &v))
@@ -608,7 +607,7 @@ main(int argc, char *argv[])
     /* An option meant for one role and given to another is refused rather
      * than ignored: a run that silently dropped --settle would look like
      * one that settled. */
-    if ((ss && !is_twr) ||
+    if ((twr.ss && !is_twr) ||
         (warmup_set && !(action == ACTION_ROLE &&
                          role == DW1000_PROBE_ROLE_TWR_INIT)) ||
         (gap_set && !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
@@ -629,7 +628,6 @@ main(int argc, char *argv[])
         return EXIT_USAGE;
     }
 
-    uint16_t      own_addr = 0, peer_addr = 0;
     long          count    = 0;
     unsigned long seconds  = 0;
     int           want     = 0;     /* positional arguments the verb takes */
@@ -651,7 +649,8 @@ main(int argc, char *argv[])
     }
 
     if (is_twr) {
-        if (!parse_addr(args[0], &own_addr) || !parse_addr(args[1], &peer_addr)) {
+        if (!parse_addr(args[0], &twr.own_addr) ||
+            !parse_addr(args[1], &twr.peer_addr)) {
             fprintf(stderr, "%s: invalid address\n", prog);
             return EXIT_USAGE;
         }
@@ -663,6 +662,7 @@ main(int argc, char *argv[])
             return EXIT_USAGE;
         }
         count = (long)v;
+        twr.count = count;
     } else if (want == 1) {
         /* rx and temperature: seconds, bounded so that the sampling
          * arithmetic stays in range. */
@@ -671,6 +671,12 @@ main(int argc, char *argv[])
             fprintf(stderr, "%s: invalid seconds '%s'\n", prog, args[0]);
             return EXIT_USAGE;
         }
+    }
+
+    if (is_twr && !dw1000_probe_twr_params_valid(&twr)) {
+        fprintf(stderr, "%s: these twr values cannot run: the two "
+                "addresses must differ\n", prog);
+        return EXIT_USAGE;
     }
 
     if (node_name[0] == '\0') {
@@ -882,8 +888,7 @@ main(int argc, char *argv[])
     switch (role) {
     case DW1000_PROBE_ROLE_TWR_RESP: {
         struct dw1000_probe_twr_resp_result result =
-            dw1000_probe_twr_resp_run(&dw0, count, ss, own_addr, peer_addr,
-                                      node_name, line_buf_append);
+            dw1000_probe_twr_resp_run(&dw0, &twr, node_name, line_buf_append);
         line_buf_dump();
         INFO("twr_resp: %" PRIu32 " POLLs answered, %" PRIu32
             " REPORTs sent", result.polled, result.answered);
@@ -898,14 +903,13 @@ main(int argc, char *argv[])
 
     case DW1000_PROBE_ROLE_TWR_INIT: {
         struct dw1000_probe_twr_init_result result =
-            dw1000_probe_twr_init_run(&dw0, count, ss, warmup, own_addr,
-                                      peer_addr, node_name, line_buf_append);
+            dw1000_probe_twr_init_run(&dw0, &twr, node_name, line_buf_append);
         if (result.failed)
             DIE("twr_init: the warm-up was refused");
         line_buf_dump();
         INFO("twr_init: %" PRIu32 "/%" PRIu32
              " resolved (warmup=%ld, not counted)",
-            result.resolved, result.attempted, warmup);
+            result.resolved, result.attempted, twr.warmup);
         break;
     }
 

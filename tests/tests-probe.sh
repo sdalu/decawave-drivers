@@ -41,10 +41,9 @@
 # reaches all of them.
 #
 # The second is why exchange.c being linked in is no longer merely a
-# link check. It overrides the two POLL budgets, because a gate cannot
-# prove a wait ends by waiting out a sixty-second one; the defaults are
-# a property of the bench's harness and probe/src/exchange.c makes them
-# overridable for exactly this.
+# link check. It sets the two POLL budgets to milliseconds in the
+# parameters it passes, because a gate cannot prove a wait ends by
+# waiting out a sixty-second one.
 #
 # Here: one summary line per test, and the test's own lines kept when
 # something failed. Run by `make tests`.
@@ -79,15 +78,6 @@ gitver=`sh "$top/scripts/gitversion.sh"`
 tmp=`mktemp -d`
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-# 0.4 s for the first POLL and 0.2 s for each one after it, against 60 s
-# and 2 s in the field. Both responder steps of the exchange test spend
-# their whole budget by construction (nothing ever answers), about a
-# second and a half; the solo steps run on their own clocks, the rest of
-# a run of about nine and a half seconds at idle priority. The test's
-# own alarm(20) is the backstop.
-budgets='-DPROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US=400000
-	 -DPROBE_EXCHANGE_POLL_TIMEOUT_US=200000'
-
 # Not a glob over tests/probe, for the reason tests-emulation.sh gives:
 # a build step that discovers its own inputs is what check-manifest.sh
 # exists to punish.
@@ -95,9 +85,9 @@ status=0
 for t in format exchange exchange_profiling; do
     case $t in
     exchange)           file=exchange
-			extra=$budgets ;;
+			extra=         ;;
     exchange_profiling) file=exchange
-			extra="$budgets -DDW1000_WITH_PROFILING=1" ;;
+			extra=-DDW1000_WITH_PROFILING=1 ;;
     *)                  file=$t
 			extra=         ;;
     esac

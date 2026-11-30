@@ -55,8 +55,8 @@ struct dw1000_probe_twr_init_result {
     uint32_t attempted;     /**< counted exchanges only; warm-up excluded */
     uint32_t resolved;      /**< of @p attempted, how many reached
                                  DW1000_PROBE_STATUS_OK               */
-    bool     failed;        /**< the arguments were refused (a negative
-                                 warm-up): nothing was sent or emitted */
+    bool     failed;        /**< the parameters were refused (invalid):
+                                 nothing was sent or emitted          */
 };
 
 /**
@@ -71,7 +71,110 @@ struct dw1000_probe_twr_resp_result {
                                  hear it" and "it never left" are told
                                  apart, the initiator's record saying
                                  `no-report` either way                  */
+    bool     failed;        /**< the parameters were refused (invalid):
+                                 nothing was sent or emitted          */
 };
+
+/*===========================================================================*/
+/* Parameters                                                                */
+/*===========================================================================*/
+
+/**
+ * @brief What a twr_init or twr_resp run is asked to do.
+ *
+ * The timings are the harness's and the radio's, not the exchange's: a
+ * bench with a different head start wants a different first budget, and
+ * the test suite cuts the two POLL budgets to milliseconds, which is the
+ * only way a gate can prove a wait ends without waiting out the wait.
+ */
+struct dw1000_probe_twr_params {
+    long     count;       /**< twr_init: counted exchanges; twr_resp: the
+                               most POLLs to answer, warm-up included     */
+    bool     ss;          /**< single-sided exchange (three frames); the
+                               other end must agree                       */
+    long     warmup;      /**< twr_init: exchanges run first and never
+                               counted; ignored by twr_resp               */
+    uint16_t own_addr;    /**< this node's address                        */
+    uint16_t peer_addr;   /**< the other node's address; twr_resp answers
+                               whoever sent the POLL and does not use it  */
+
+    uint32_t frame_timeout_us;
+                          /**< default per-frame wait: ample at bench
+                               ranges (brief's own figure). A constant,
+                               not a magic number, because it is a
+                               deliberate budget, not a measured one.
+                               Passed straight to dw1000_rx_set_timeout(),
+                               whose unit is "UWB microseconds"
+                               (~1.0256 standard us, per the DW1000 UM),
+                               close enough to a plain microsecond at
+                               this magnitude that no conversion is
+                               applied. At most 65535, the chip's 16-bit
+                               field                                      */
+    uint32_t gap_us;      /**< gap between exchanges: a short pause so the
+                               initiator does not hammer the channel back
+                               to back                                    */
+    uint32_t first_poll_timeout_us;
+                          /**< how long a responder waits for the FIRST
+                               POLL of a run. Generous, because the gap it
+                               has to cover is the harness's and not the
+                               radio's: the responder is started first,
+                               and the initiator follows after a fixed
+                               head start the harness states rather than
+                               detects (12 s on this bench). It cannot
+                               detect it, because the READY line a poller
+                               would look for does not reach the log until
+                               the session ends; see
+                               dw1000_probe_ready_format() in
+                               <dw1000/probe/record.h>. Sixty seconds
+                               covers that head start with room to spare,
+                               and still ends a run that nobody ever
+                               answered                                   */
+    uint32_t poll_timeout_us;
+                          /**< the same for every POLL after the first, by
+                               which time the initiator is known to be
+                               running: its own gap between exchanges is
+                               20 ms plus at most four frame budgets of
+                               its own, so two seconds is two orders of
+                               margin. What it buys is that an initiator
+                               which stops mid-run leaves a short tail of
+                               no-poll records and a STATS line, instead
+                               of a responder that never returns          */
+    uint32_t report_delay_us;
+                          /**< the responder's pause before REPORT. REPORT
+                               carries the responder's instants and takes
+                               none, so its timing is free, and this pause
+                               is what buys the initiator's receiver the
+                               time to come up: after FINAL the chip has
+                               it up already (WAIT4RESP), after RESPONSE
+                               in a single-sided exchange the initiator
+                               arms it by hand, which a board takes the
+                               better part of a millisecond to do. Two
+                               milliseconds covers both with room, and
+                               costs the exchange nothing it measures     */
+};
+
+/** @brief The defaults: one counted exchange, double-sided, five warm-up
+ *         exchanges, and the timings the bench runs with. The addresses
+ *         are 0: the caller sets them. */
+#define DW1000_PROBE_TWR_PARAMS_DEFAULT                                 \
+    { .count = 1, .ss = false, .warmup = 5,                             \
+      .own_addr = 0, .peer_addr = 0,                                    \
+      .frame_timeout_us      = 20000U,                                  \
+      .gap_us                = 20000U,                                  \
+      .first_poll_timeout_us = 60000000U,                               \
+      .poll_timeout_us       = 2000000U,                                \
+      .report_delay_us       = 2000U }
+
+/**
+ * @brief Whether @p params describe a run that can be made.
+ *
+ * Refused: a count below 1; a negative warm-up (the run's total is
+ * warm-up plus count, and a negative warm-up would overflow the
+ * saturation of that sum); any timing of 0; a frame timeout above 65535
+ * (the chip's 16-bit field); and the same address for both nodes.
+ */
+bool dw1000_probe_twr_params_valid(
+    const struct dw1000_probe_twr_params *params);
 
 /*===========================================================================*/
 /* Roles                                                                     */
@@ -125,19 +228,19 @@ struct dw1000_probe_twr_resp_result {
  * exchanges unanswered.
  *
  * @param dw         the driver instance
- * @param count      the most POLLs to answer, warm-up included
- * @param ss         true for the single-sided exchange; the
- *                   initiator must agree
- * @param own_addr   this node's address
- * @param peer_addr  unused: RESPONSE answers whoever sent the POLL; kept
- *                   for signature symmetry with dw1000_probe_twr_init_run()
+ * @param params     valid (dw1000_probe_twr_params_valid()); @p count is
+ *                   the most POLLs to answer, warm-up included, @p ss
+ *                   must agree with the initiator, @p warmup and
+ *                   @p peer_addr are not used: RESPONSE answers whoever
+ *                   sent the POLL. Invalid: dw1000_probe_twr_resp_result::
+ *                   failed, nothing emitted
  * @param node_name  the origin `node=` every emitted line carries
  * @param emit_line  called with each `TWRR` line and the closing `STATS`
  *                   line (never NULL)
  */
 struct dw1000_probe_twr_resp_result
-dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
-                          uint16_t own_addr, uint16_t peer_addr,
+dw1000_probe_twr_resp_run(dw1000_t *dw,
+                          const struct dw1000_probe_twr_params *params,
                           const char *node_name,
                           void (*emit_line)(const char *line));
 
@@ -150,16 +253,18 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
  * attempts and `completed=` those that resolved. Warm-up attempts are
  * run and not recorded.
  *
- * @param warmup     exchanges run first and never counted, to get the
- *                   link (and the chip) into steady state; not negative
- *                   (refused: dw1000_probe_twr_init_result::failed, nothing
- *                   sent or emitted)
+ * @param dw         the driver instance
+ * @param params     valid (dw1000_probe_twr_params_valid()); @p warmup
+ *                   exchanges run first and never counted, to get the
+ *                   link (and the chip) into steady state. Invalid:
+ *                   dw1000_probe_twr_init_result::failed, nothing sent or
+ *                   emitted
  * @param node_name  the origin `node=` every emitted line carries
  * @param emit_line  called once per finished line (never NULL)
  */
 struct dw1000_probe_twr_init_result
-dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
-                          uint16_t own_addr, uint16_t peer_addr,
+dw1000_probe_twr_init_run(dw1000_t *dw,
+                          const struct dw1000_probe_twr_params *params,
                           const char *node_name,
                           void (*emit_line)(const char *line));
 

@@ -45,7 +45,7 @@
  * The initiator is the end that computes and records: it holds its own
  * three instants (t_sp, t_rr, t_sf) and receives the responder's three in
  * REPORT. REPORT takes no timestamp of its own, so it is sent after a
- * fixed pause (PROBE_EXCHANGE_REPORT_DELAY_US) that leaves the initiator
+ * fixed pause (dw1000_probe_twr_params::report_delay_us) that leaves the initiator
  * all the time it needs to have its receiver up; nothing about it is
  * timed. The single-sided exchange is POLL, RESPONSE, REPORT: its
  * estimate needs t_sr, which no frame can carry when it is the frame's
@@ -267,57 +267,7 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
 /* Timing                                                                */
 /*======================================================================*/
 
-/* Default per-frame wait: ample at bench ranges (brief's own figure). A
- * constant, not a magic number, because it is a deliberate budget, not a
- * measured one. Passed straight to dw1000_rx_set_timeout(), whose unit
- * is "UWB microseconds" (~1.0256 standard us, per the DW1000 UM),
- * close enough to a plain microsecond at this magnitude that no
- * conversion is applied. */
-#define PROBE_EXCHANGE_FRAME_TIMEOUT_US 20000U
-
-/* Gap between exchanges: a short pause so the initiator does not hammer
- * the channel back to back. */
-#define PROBE_EXCHANGE_GAP_US 20000U
-
-/* How long a responder waits for the FIRST POLL of a run. Generous,
- * because the gap it has to cover is the harness's and not the radio's:
- * the responder is started first, and the initiator follows after a
- * fixed head start the harness states rather than detects (12 s on this
- * bench). It cannot detect it, because the READY line a poller would
- * look for does not reach the log until the session ends; see
- * dw1000_probe_ready_format() in <dw1000/probe/record.h>. Sixty seconds
- * covers that head start with room to spare, and still ends a run that
- * nobody ever answered. */
-#if !defined(PROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US)
-#define PROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US 60000000U
-#endif
-
-/* And for every POLL after the first, by which time the initiator is
- * known to be running: its own gap between exchanges is 20 ms plus at
- * most four frame budgets of its own, so two seconds is two orders of
- * margin. What it buys is that an initiator which stops mid-run leaves a
- * short tail of no-poll records and a STATS line, instead of a responder
- * that never returns.
- *
- * Both are overridable at compile time, and both defaults are a harness
- * property rather than a radio one: a bench with a different head
- * start wants a different first budget. tests/probe/exchange.c overrides
- * them to milliseconds, which is the only way a gate can prove a wait
- * ends without waiting out the wait. */
-#if !defined(PROBE_EXCHANGE_POLL_TIMEOUT_US)
-#define PROBE_EXCHANGE_POLL_TIMEOUT_US 2000000U
-#endif
-
-/* The responder's pause before REPORT. REPORT carries the responder's
- * instants and takes none, so its timing is free, and this pause is what
- * buys the initiator's receiver the time to come up: after FINAL the chip
- * has it up already (WAIT4RESP), after RESPONSE in a single-sided
- * exchange the initiator arms it by hand, which a board takes the better
- * part of a millisecond to do. Two milliseconds covers both with room,
- * and costs the exchange nothing it measures. */
-#if !defined(PROBE_EXCHANGE_REPORT_DELAY_US)
-#define PROBE_EXCHANGE_REPORT_DELAY_US 2000U
-#endif
+/* The run's own timings are dw1000_probe_twr_params. */
 
 /* How long to wait for a transmit's completion to be reported before
  * giving up on reading its RMARKER time; a frame this short is on air
@@ -418,7 +368,7 @@ rx_arm(dw1000_t *dw, uint32_t timeout_us)
  */
 static bool
 frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
-           bool expect_reply)
+           bool expect_reply, uint32_t frame_timeout_us)
 {
     uint8_t  txbuf[FRAME_MAX];
     uint32_t tx_done_before;
@@ -446,8 +396,8 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
      * measuring them was. */
     int mode = DW1000_TX_IMMEDIATE | (expect_reply ? DW1000_TX_RESPONSE_EXPECTED : 0);
     if (expect_reply) {
-        uint32_t t = PROBE_EXCHANGE_FRAME_TIMEOUT_US;
-        dw1000_rx_set_timeout(dw, (uint16_t)(t > 65535U ? 65535U : t));
+        /* Valid parameters bound it to the chip's 16-bit field. */
+        dw1000_rx_set_timeout(dw, (uint16_t)frame_timeout_us);
     }
     started = (dw1000_tx_fctrl(dw, len + 2, 0, mode) == 0) &&
               (dw1000_tx_start(dw, mode) == 0);
@@ -626,9 +576,12 @@ enum resp_outcome {
  * holding what was heard and sent, for the line the caller emits once
  * this returns: nothing is written inside the exchange. */
 static enum resp_outcome
-resp_serve(dw1000_t *dw, bool ss, uint16_t own_addr,
+resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
            const struct rx_capture *poll, struct dw1000_probe_twrr *twrr)
 {
+    const bool     ss       = p->ss;
+    const uint16_t own_addr = p->own_addr;
+
     /* The die at the attempt, for REPORT. No send of this end is
      * pending here, the poll just received; should the read still be
      * refused, the frame carries zeros rather than stack contents and
@@ -647,7 +600,8 @@ resp_serve(dw1000_t *dw, bool ss, uint16_t own_addr,
                        poll_src, own_addr);
 
     uint64_t t_sr;
-    if (!frame_send(dw, resp_buf, sizeof(resp_buf), &t_sr, !ss))
+    if (!frame_send(dw, resp_buf, sizeof(resp_buf), &t_sr, !ss,
+                    p->frame_timeout_us))
         return RESP_DROPPED;
     twrr->sent = DW1000_PROBE_TWRR_SENT_RESPONSE;
 
@@ -657,7 +611,7 @@ resp_serve(dw1000_t *dw, bool ss, uint16_t own_addr,
     if (!ss) {
         struct rx_capture final;
         dw1000_time_t final_deadline =
-            dw1000_now() + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
+            dw1000_now() + p->frame_timeout_us;
 
         /* No FINAL, no REPORT: the initiator then records no-report,
          * which is what it is. */
@@ -708,39 +662,54 @@ resp_serve(dw1000_t *dw, bool ss, uint16_t own_addr,
     put_u40le(&w[(REPORT_DIAG + 6) * FRAME_WORD_LEN], poll->diag.std_noise);
     put_u40le(&w[(REPORT_DIAG + 7) * FRAME_WORD_LEN], poll->diag.cir_pwr);
 
-    /* Not timed: see PROBE_EXCHANGE_REPORT_DELAY_US. */
+    /* Not timed: see dw1000_probe_twr_params::report_delay_us. */
     _dw1000_probe_events_sleep(dw, dw1000_now() +
-                               PROBE_EXCHANGE_REPORT_DELAY_US);
+                               p->report_delay_us);
 
     /* Tested, so that a REPORT that never left the chip is told
      * apart from one the initiator did not hear: the initiator's
      * record says no-report either way. */
     uint64_t unused_tx_time;
     if (!frame_send(dw, report_buf, sizeof(report_buf), &unused_tx_time,
-                    false))
+                    false, p->frame_timeout_us))
         return RESP_REPORT_FAILED;
     twrr->sent = DW1000_PROBE_TWRR_SENT_REPORT;
     return RESP_ANSWERED;
 }
 
 
+bool
+dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
+{
+    return params->count >= 1 && params->warmup >= 0 &&
+           params->frame_timeout_us != 0 &&
+           params->frame_timeout_us <= 65535U &&
+           params->gap_us != 0 && params->first_poll_timeout_us != 0 &&
+           params->poll_timeout_us != 0 && params->report_delay_us != 0 &&
+           params->own_addr != params->peer_addr;
+}
+
+
 struct dw1000_probe_twr_resp_result
-dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
-                          uint16_t own_addr, uint16_t peer_addr,
+dw1000_probe_twr_resp_run(dw1000_t *dw,
+                          const struct dw1000_probe_twr_params *params,
                           const char *node_name,
                           void (*emit_line)(const char *line))
 {
-    (void)peer_addr; /* RESPONSE answers whoever sent the POLL */
-
     const struct dw1000_probe_origin origin = {
         .node = node_name,
         .role = DW1000_PROBE_ROLE_TWR_RESP,
         .run  = NULL,
     };
-    struct dw1000_probe_twr_resp_result result = { 0, 0, 0 };
+    struct dw1000_probe_twr_resp_result result = { 0, 0, 0, false };
     char line[DW1000_PROBE_RECORD_MAX];
     char twrr_line[DW1000_PROBE_TWRR_MAX];
     long i;
+
+    if (!dw1000_probe_twr_params_valid(params)) {
+        result.failed = true;
+        return result;
+    }
 
     _dw1000_probe_events_start(dw);
     heard_reset();
@@ -752,7 +721,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
     dw1000_probe_ready_format(line, sizeof(line), &origin);
     dw1000_emit(line);
 
-    for (i = 0; i < count; i++) {
+    for (i = 0; i < params->count; i++) {
         /* Wait for the next POLL, bounded. The long budget until a POLL
          * has been heard, which covers the harness's head start; the
          * short one after, by which time the initiator is known to be
@@ -766,9 +735,9 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
         rx_arm(dw, 0);
         struct rx_capture poll;
         dw1000_time_t poll_deadline = dw1000_now() +
-            (result.polled == 0 ? PROBE_EXCHANGE_FIRST_POLL_TIMEOUT_US
-                                : PROBE_EXCHANGE_POLL_TIMEOUT_US);
-        if (!frame_wait(dw, FRAME_TYPE_POLL, FRAME_SEQ_ANY, own_addr,
+            (result.polled == 0 ? params->first_poll_timeout_us
+                                : params->poll_timeout_us);
+        if (!frame_wait(dw, FRAME_TYPE_POLL, FRAME_SEQ_ANY, params->own_addr,
                         FRAME_SRC_ANY, 0,
                         poll_deadline, &poll))
             break;
@@ -780,7 +749,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
             .sent  = DW1000_PROBE_TWRR_SENT_NONE,
         };
 
-        switch (resp_serve(dw, ss, own_addr, &poll, &twrr)) {
+        switch (resp_serve(dw, params, &poll, &twrr)) {
         case RESP_ANSWERED:      result.answered++;      break;
         case RESP_REPORT_FAILED: result.report_failed++; break;
         case RESP_DROPPED:       break;
@@ -803,11 +772,17 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
 /*======================================================================*/
 
 struct dw1000_probe_twr_init_result
-dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
-                          uint16_t own_addr, uint16_t peer_addr,
+dw1000_probe_twr_init_run(dw1000_t *dw,
+                          const struct dw1000_probe_twr_params *params,
                           const char *node_name,
                           void (*emit_line)(const char *line))
 {
+    const long     count     = params->count;
+    const bool     ss        = params->ss;
+    const long     warmup    = params->warmup;
+    const uint16_t own_addr  = params->own_addr;
+    const uint16_t peer_addr = params->peer_addr;
+
     const struct dw1000_probe_origin origin = {
         .node = node_name,
         .role = DW1000_PROBE_ROLE_TWR_INIT,
@@ -820,7 +795,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
 
     /* Refused before the SETUP line: a negative warm-up would overflow
      * the saturation below and run for ever. */
-    if (warmup < 0) {
+    if (!dw1000_probe_twr_params_valid(params)) {
         result.failed = true;
         return result;
     }
@@ -851,14 +826,15 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
         frame_build_header(poll_buf, FRAME_TYPE_POLL, xseq, peer_addr, own_addr);
 
         uint64_t t_sp;
-        if (frame_send(dw, poll_buf, sizeof(poll_buf), &t_sp, true)) {
+        if (frame_send(dw, poll_buf, sizeof(poll_buf), &t_sp, true,
+                       params->frame_timeout_us)) {
             rec.t_sp     = t_sp;
             rec.present |= DW1000_PROBE_F_T_SP;
             rec.status   = DW1000_PROBE_STATUS_NO_RESPONSE;
 
             struct rx_capture response;
             dw1000_time_t deadline =
-                dw1000_now() + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
+                dw1000_now() + params->frame_timeout_us;
 
             if (frame_wait(dw, FRAME_TYPE_RESPONSE, xseq, own_addr,
                            peer_addr, 0,
@@ -911,7 +887,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
                  * before REPORT covering the time that takes. */
                 bool listening;
                 if (ss) {
-                    rx_arm(dw, PROBE_EXCHANGE_FRAME_TIMEOUT_US);
+                    rx_arm(dw, params->frame_timeout_us);
                     listening  = true;
                     rec.status = DW1000_PROBE_STATUS_NO_REPORT;
                 } else {
@@ -922,7 +898,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
                                        peer_addr, own_addr);
                     rec.status = DW1000_PROBE_STATUS_NO_FINAL;
                     listening  = frame_send(dw, final_buf, sizeof(final_buf),
-                                            &t_sf, true);
+                                            &t_sf, true,
+                                            params->frame_timeout_us);
                     if (listening) {
                         rec.t_sf     = t_sf;
                         rec.present |= DW1000_PROBE_F_T_SF;
@@ -932,7 +909,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
 
                 struct rx_capture report;
                 dw1000_time_t report_deadline = dw1000_now() +
-                    PROBE_EXCHANGE_REPORT_DELAY_US + PROBE_EXCHANGE_FRAME_TIMEOUT_US;
+                    params->report_delay_us + params->frame_timeout_us;
 
                 if (listening &&
                     frame_wait(dw, FRAME_TYPE_REPORT, xseq, own_addr,
@@ -1015,7 +992,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
 
         if (i + 1 < total)
             _dw1000_probe_events_sleep(dw, dw1000_now() +
-                                       PROBE_EXCHANGE_GAP_US);
+                                       params->gap_us);
     }
 
     stats_emit(dw, result.attempted, result.resolved, &origin, emit_line);
