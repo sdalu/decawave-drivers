@@ -43,7 +43,7 @@
 
 /* How much room a dissector gets for its one line. It shares the pcapng
  * packet comment with the radio metadata, which takes most of
- * pcapng.c's 192 bytes, so this is deliberately the smaller half: a
+ * pcapng.c's 224 bytes, so this is deliberately the smaller half: a
  * dissector's job here is one line, not a decode tree. */
 #define DISSECT_LINE_MAX	128
 

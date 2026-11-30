@@ -6,9 +6,9 @@
 # Linux's AF_PACKET and its struct ifreq, uwb_dw1000.c and main.c want
 # bitters and the Linux GPIO and SPI character devices, and cmdline.c
 # wants libpopt: a sniffer is a Linux program for a Pi, and this script
-# is run wherever the tree is. So three of its seven translation units
-# were written to need none of that, and those three are what this
-# builds:
+# is run wherever the tree is. So five of its eight translation units
+# are built here (capture.c, wire.c, pcapng.c and dissect.c need none of
+# that; cmdline.c needs only libpopt), by five tests:
 #
 #   capture   the frame ring: the read-out seam, oldest-first delivery,
 #             the overrun accounting, truncation, the high-water mark,

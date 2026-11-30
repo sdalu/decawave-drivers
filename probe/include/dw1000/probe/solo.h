@@ -316,7 +316,8 @@ struct dw1000_probe_rx_result {
     uint32_t elapsed_ds;    /**< how long it listened, tenths of a second  */
     uint32_t received;      /**< frames the chip delivered                 */
     uint32_t rejected;      /**< frames the chip rejected: bad CRC, bad
-                                 PHR, SFD timeout                          */
+                                 PHR, SFD timeout (not receiver overruns,
+                                 which the application counts apart)       */
     dw1000_probe_settle_state_t settle; /**< the verdict; SAMPLING when no
                                  settle rule ran                           */
 };

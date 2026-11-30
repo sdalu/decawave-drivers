@@ -205,7 +205,10 @@ void dw1000_probe_tx_capture(void);
  * Called by the application's rx_error callback (dw1000_config_t.cb.
  * rx_error), on the role's thread as the two above are, and
  * before it re-arms the receiver. It is what lets a listener tell
- * "corrupt frames arriving" from "nothing arriving".
+ * "corrupt frames arriving" from "nothing arriving". The callback
+ * calls it once per rejection and not for a receiver overrun (both
+ * buffers held, good frames lost), which the application counts
+ * apart.
  */
 void dw1000_probe_rx_error_capture(void);
 

@@ -26,7 +26,7 @@
  * <dw1000/probe/record.h> states what it partitions. Two of its
  * categories are about this file rather than about the link: a frame
  * that arrived while no wait was running, and a frame overwritten in the
- * single capture slot before a wait could look at it.
+ * capture ring (RX_RING entries) before a wait could look at it.
  *
  * THE FRAMES, and which way each goes. Only REPORT carries a payload.
  *

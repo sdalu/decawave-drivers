@@ -290,10 +290,7 @@ struct dw1000_probe_record {
  *         is DW1000_PROBE_STATUS_BAD_DISTANCE), while the single-sided
  *         estimate still stands, so the answer is still true. Nor is a
  *         distance past int32_t, the single-sided one included: its
- *         bit stays clear and the answer is true. (The
- *         earlier wording of this line said otherwise and contradicted
- *         both the presence-bit note above and the status enum; it was
- *         wrong, and an implementer caught it.)
+ *         bit stays clear and the answer is true.
  */
 bool dw1000_probe_distances(struct dw1000_probe_record *record);
 
