@@ -107,6 +107,9 @@ struct stub {
     bool     ranging;
     bool     have_frame;
     unsigned delivered;                 /* RX deliveries so far */
+    bool     malformed;                 /* answer RX_CONFIG with datagrams
+                                         * no medium should send, and no
+                                         * frame */
 
     uint64_t tx_done_time;              /* what the last TX_DONE carried */
     uint64_t rx_time;                   /* ... and the last RX */
@@ -119,6 +122,65 @@ stub_stamp(struct stub *s)
     uint64_t now = s->clock;
     s->clock = (s->clock + STUB_CLOCK_STEP) & STUB_CLOCK_MASK;
     return now;
+}
+
+/* Interrupt datagrams the protocol does not allow: too short to hold the
+ * type, an RX that stops inside its header, an RX with a one-byte frame
+ * (no room for the FCS), an RX whose frame is longer than the model's
+ * packet carries, and a TX_DONE without its timestamp. The node has to
+ * drop each and carry on.
+ */
+static void
+stub_send_malformed(struct stub *s, const struct sockaddr_un *peer,
+		    socklen_t peerlen)
+{
+    struct dw1000_driver_iopkt pkt;
+    const size_t frame_off = offsetof(struct dw1000_driver_iopkt, rx.frame);
+    size_t big = sizeof(pkt.rx.frame) + 1;
+
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.type = DW1000_RSVC_RX;
+
+    /* Nothing at all, then the id without the type */
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, NULL, 0);
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &pkt, DW1000_DRIVER_PKT_HDRLEN - 1);
+
+    /* The type and no body, then a body that stops before the frame */
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &pkt, DW1000_DRIVER_PKT_HDRLEN);
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &pkt, frame_off);
+
+    /* A frame shorter than its FCS */
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &pkt, frame_off + 1);
+
+    /* A frame longer than the packet holds, when the medium can carry
+     * one: its payload is capped by RSVC_DATA_MAXLEN.
+     */
+    if (frame_off + big <= RSVC_DATA_MAXLEN) {
+	uint8_t buf[RSVC_DATA_MAXLEN];
+
+	memset(buf, 0, sizeof(buf));
+	memcpy(buf, &pkt, frame_off);
+	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+		  RSVC_HDR_FLG_INTERRUPT, buf, frame_off + big);
+    }
+
+    /* A completion that stops before its timestamp */
+    pkt.type = DW1000_RSVC_TX_DONE;
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &pkt, DW1000_DRIVER_PKT_HDRLEN);
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &pkt,
+	      offsetof(struct dw1000_driver_iopkt, tx_done.timestamp) + 4);
+
+    /* A type nobody defined */
+    pkt.type = 0xee;
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &pkt, DW1000_DRIVER_PKT_HDRLEN);
 }
 
 /* An RSVC_UWB_IO request: TX, which the stub completes and remembers,
@@ -177,6 +239,14 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	uint64_t stamp    = 0;
 
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+
+	pthread_mutex_lock(&s->lock);
+	deliver = s->malformed;
+	pthread_mutex_unlock(&s->lock);
+	if (deliver) {
+	    stub_send_malformed(s, peer, peerlen);
+	    break;
+	}
 
 	memset(&out, 0, sizeof(out));
 	pthread_mutex_lock(&s->lock);
@@ -649,6 +719,51 @@ step_rx_bad_crc_no_callback(dw1000_t *dw, struct stub *s, dw1000_config_t *cfg)
     return NULL;
 }
 
+/* Datagrams a medium should never send, while the receiver is on: the
+ * node must survive them, raise no reception, and still take the good
+ * frame that follows.
+ */
+static const char *
+step_rx_malformed(dw1000_t *dw, struct stub *s)
+{
+    uint32_t st;
+    const uint32_t rxflags = DW1000_FLG_SYS_STATUS_RXDFR |
+			     DW1000_FLG_SYS_STATUS_RXFCG |
+			     DW1000_FLG_SYS_STATUS_RXFCE;
+
+    pthread_mutex_lock(&s->lock);
+    s->malformed = true;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "dw1000_rx_start did not start the reception";
+
+    /* The datagrams are all delivered by the time the interrupt wait
+     * gives up; none of them may have raised one.
+     */
+    if (wait_irq(dw, 300))
+	return "a malformed datagram raised an interrupt";
+    if (evt.rx_ok || evt.rx_error)
+	return "a malformed datagram was reported as a reception";
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (st & rxflags)
+	return REASON("a malformed datagram set reception flags"
+		      " (SYS_STATUS 0x%08" PRIx32 ")", st);
+
+    /* The damaged delivery of step_rx_bad_crc flipped a byte of the
+     * stored frame for good; flipping it back makes the next one good.
+     */
+    pthread_mutex_lock(&s->lock);
+    s->malformed = false;
+    s->frame[s->framelen - 1] ^= 0xFF;
+    pthread_mutex_unlock(&s->lock);
+
+    /* Back to the good frame on the same node */
+    dw1000_txrx_off(dw);
+    return step_rx_good(dw, s);
+}
+
 static const char *
 step_tx_ranging(dw1000_t *dw, struct stub *s)
 {
@@ -823,6 +938,7 @@ main(void)
     step("rx bad crc",  step_rx_bad_crc(&dw, &stub));
     step("rx bad crc, no rx_bad_frame",
 			step_rx_bad_crc_no_callback(&dw, &stub, &config));
+    step("rx malformed", step_rx_malformed(&dw, &stub));
     step("tx ranging",  step_tx_ranging(&dw, &stub));
 
     dw1000_txrx_off(&dw);

@@ -2494,15 +2494,59 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
      */
     (void)rsvc; (void)type;
 
-    
+    /* The datagram comes from the medium, which is another program: no
+     * field is read before the length says it is there, and what does
+     * not fit is dropped with the model untouched.
+     */
+    if (length < DW1000_DRIVER_PKT_HDRLEN) {
+	EMU_WARNING("interrupt datagram too short for its header"
+		    " (%zu bytes), dropped", length);
+	return;
+    }
+
+    /* A datagram longer than the packet cannot be one the medium built
+     * from this protocol: reading it would run past the frame array.
+     */
+    if (length > sizeof(*iopkt)) {
+	EMU_WARNING("interrupt datagram longer than any packet"
+		    " (%zu bytes), dropped", length);
+	return;
+    }
+
+    size_t iopktlen = length;
+
     EMU_DEBUG("Got RSVC interrupt (type: 0x%0x)", iopkt->type);
 
-    pthread_mutex_lock(&e->mutex);
+    switch (iopkt->type) {
+    case DW1000_RSVC_RX:
+	if (iopktlen < offsetof(struct dw1000_driver_iopkt, rx.frame) + 2) {
+	    EMU_WARNING("RX datagram too short for a frame and its FCS"
+			" (%zu bytes), dropped", iopktlen);
+	    return;
+	}
+	if (iopktlen - offsetof(struct dw1000_driver_iopkt, rx.frame)
+	    > DW1000_LEN_RX_BUFFER) {
+	    EMU_WARNING("RX frame longer than the receive buffer"
+			" (%zu bytes), dropped", iopktlen);
+	    return;
+	}
+	break;
+    case DW1000_RSVC_TX_DONE:
+	if (iopktlen < offsetof(struct dw1000_driver_iopkt,
+				tx_done.timestamp) +
+	               sizeof(iopkt->tx_done.timestamp)) {
+	    EMU_WARNING("TX_DONE datagram too short for its timestamp"
+			" (%zu bytes), dropped", iopktlen);
+	    return;
+	}
+	break;
+    default:
+	EMU_WARNING("interrupt datagram of unknown type 0x%x"
+		    " (%zu bytes), dropped", iopkt->type, iopktlen);
+	return;
+    }
 
-    // Sanity check 
-    size_t iopktlen = length;
-    if (sizeof(*iopkt) < length)
-	iopktlen = sizeof(*iopkt);
+    pthread_mutex_lock(&e->mutex);
 
     // Dispatch according to type
     switch (iopkt->type) {
@@ -2510,7 +2554,7 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	// Frame length
         int framelen = iopktlen - offsetof(struct dw1000_driver_iopkt,rx.frame);
         DW1000_ASSERT((framelen >= 2) && (framelen <= DW1000_LEN_RX_BUFFER),
-		      "received frame fits the receive buffer");
+		      "frame length was checked on arrival");
 	
 	// Ranging
 	bool ranging = iopkt->rx.flags & DW1000_RSVC_FLG_RANGING;
@@ -2862,8 +2906,10 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
     }
 	
     default:
-	EMU_FATAL("RSVC INT <unknown> (type=0x%x, size=%zu)",
-		    iopkt->type, iopktlen);
+	/* Types were filtered on arrival, so this is the model's own
+	 * bug.
+	 */
+	DW1000_ASSERT(false, "interrupt type was checked on arrival");
     }
 
 

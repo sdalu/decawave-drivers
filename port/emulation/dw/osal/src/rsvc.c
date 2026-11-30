@@ -309,8 +309,9 @@ rsvc_loop(void *args)
 	
 	// Read packet 
 	RSVC_DEBUG("loop: waiting for packet (read)");
+	struct msghdr msg = { .msg_iov = iov, .msg_iovlen = 2 };
     read_again:
-	size = readv(rsvc->fd, iov, 2);
+	size = recvmsg(rsvc->fd, &msg, 0);
 	if ((size < 0) && (errno == EINTR))
 	    goto read_again;
 
@@ -341,6 +342,16 @@ rsvc_loop(void *args)
 	datasize = size - (ssize_t)sizeof(hdr);
 	if (datasize < 0) {
 	    RSVC_DEBUG("loop: runt datagram (%zd bytes), dropped", size);
+	    continue;
+	}
+
+	/* Longer than the buffer: the tail is gone and what is left would
+	 * be decoded as if it were the whole datagram, so it is dropped
+	 * instead.
+	 */
+	if (msg.msg_flags & MSG_TRUNC) {
+	    fprintf(stderr, "[RSVC] datagram longer than the receive buffer"
+		    " (type 0x%04x), dropped\n", hdr.type);
 	    continue;
 	}
 

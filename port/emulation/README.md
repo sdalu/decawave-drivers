@@ -64,6 +64,12 @@ host. `id` is a per-connection sequence counter the node assigns; the
 server echoes it back unchanged so a reply can be matched to its
 request, and sends `id = 0` on every unsolicited frame.
 
+The node drops, with a warning and no change to the model, a datagram
+that is longer than its receive buffer (`RSVC_DATA_MAXLEN` payload bytes),
+an interrupt too short to carry the fields its type reads, an `RX`
+whose frame is shorter than 2 bytes or longer than the packet or the
+receive buffer, and an interrupt of an unknown type.
+
 Two flag bits, both in the last header byte:
 
 ```c
