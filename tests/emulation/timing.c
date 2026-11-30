@@ -3490,6 +3490,38 @@ step_pg_calstart_self_clears(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* A host read that starts inside one access segment of a register and
+ * runs on into the next, EXT_SYNC (EC_CTRL read-write, then EC_RXTC and
+ * EC_GOLP read-only): the two EC_CTRL octets it covers, then EC_RXTC
+ * (still zero), and nothing past the six octets asked for.
+ */
+static const char *
+step_reg_read_crosses_segment(dw1000_t *dw, struct stub *s)
+{
+    static const uint8_t ctrl[4] = { 0xA1, 0xB2, 0xC3, 0xD4 };
+    static const uint8_t want[6] = { 0xC3, 0xD4, 0, 0, 0, 0 };
+    uint8_t              buf[10];
+    uint8_t              guard[4];
+
+    (void)s;
+    memset(buf, 0xEE, sizeof buf);
+    memset(guard, 0xEE, sizeof guard);
+    _dw1000_reg_write(dw, DW1000_REG_EXT_SYNC, DW1000_OFF_EC_CTRL,
+		      (uint8_t *)(uintptr_t)ctrl, sizeof ctrl);
+    _dw1000_reg_read(dw, DW1000_REG_EXT_SYNC, 2, buf, sizeof want);
+    _dw1000_reg_write(dw, DW1000_REG_EXT_SYNC, DW1000_OFF_EC_CTRL,
+		      (uint8_t[4]){ 0 }, 4);
+
+    if (memcmp(buf, want, sizeof want) != 0)
+	return REASON("a read of EXT_SYNC at 2 for 6 gives %02x %02x %02x"
+		      " %02x %02x %02x", buf[0], buf[1], buf[2], buf[3],
+		      buf[4], buf[5]);
+    if (memcmp(buf + sizeof want, guard, sizeof guard) != 0)
+	return REASON("a read of EXT_SYNC at 2 for 6 wrote past the six"
+		      " octets");
+    return NULL;
+}
+
 /* An extended send the driver refuses on its tx_mode alone: answered
  * with want, the caller's frame left as it was, and nothing handed to
  * the chip to send. NULL when all three hold.
@@ -7150,6 +7182,8 @@ main(void)
 	     step_pg_calstart_self_clears(&dw, &stub));
 	step("with LDE loading off a good frame reaches rx_ok",
 	     step_lde_off_good_frame(&dw, &stub));
+	step("a read crossing into the next register segment stays in bounds",
+	     step_reg_read_crosses_segment(&dw, &stub));
     }
 
     dw1000_txrx_off(&dw);

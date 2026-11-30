@@ -1149,7 +1149,8 @@ void e_reg_write(struct dw1000_emulation *e, int idx, size_t offset,
 
 	// Restrict offset/length to the current segment
 	size_t s_offset = EMU_MAX(offset, reg_start);
-	size_t s_length = EMU_MIN(reg->access[seg_idx].length,
+	size_t s_length = EMU_MIN(reg_start + reg->access[seg_idx].length
+				  - s_offset,
 				  reg_end - s_offset);
 
 	// Access validation
@@ -1234,7 +1235,8 @@ void e_reg_read(struct dw1000_emulation *e, int idx,  size_t offset,
 
 	// Restrict offset/length to the current segment
 	size_t s_offset = EMU_MAX(offset, reg_start);
-	size_t s_length = EMU_MIN(reg->access[seg_idx].length,
+	size_t s_length = EMU_MIN(reg_start + reg->access[seg_idx].length
+				  - s_offset,
 				  reg_end - s_offset);
 
 	if (system || reg->access[seg_idx].mode.read) {
