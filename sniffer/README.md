@@ -108,9 +108,8 @@ shows it (filter on `uwbs.bad_fcs`), the frame raises the expert warning
 "FCS failed at the sniffer", and the Info column says `(FCS failed)`. In
 a pcapng file the packet's first comment begins `fcs=bad`, and the packet
 carries the `epb_flags` option with bit 24 set (link-layer-dependent
-error, CRC error). That bit assignment is recalled from the pcapng draft,
-not checked against its current text, and how a reader displays it has
-not been checked either.
+error, CRC error, as draft-ietf-opsawg-pcapng-06 section 4.3.1 defines
+it). How a reader displays that bit has not been checked.
 A bad frame has no ranging bit. With `-v` the line says `BAD-FCS`.
 
 `-w FILE` (or `-w -` for stdout) writes the same captured frames as a

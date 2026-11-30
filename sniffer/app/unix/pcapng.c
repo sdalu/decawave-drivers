@@ -151,11 +151,11 @@ wr_endofopt(void)
 #define PCAPNG_OPT_COMMENT	1u
 #define PCAPNG_OPT_EPB_FLAGS	2u
 
-/* The EPB flags word of a frame that failed its CRC: bit 24, the first
- * of the link-layer-dependent errors, "CRC error" in the pcapng draft's
- * table of epb_flags bits. That assignment is recalled from the draft as
- * quoted on the Wireshark developers list, not checked against the
- * current draft. */
+/* The EPB flags word of a frame that failed its CRC: bit 24, "CRC
+ * error" among the link-layer-dependent errors of the Enhanced Packet
+ * Block flags word (draft-ietf-opsawg-pcapng-06, section 4.3.1), bits
+ * numbered from 0 as the least significant, the word in the byte order
+ * of its Section Header Block, which here is the host's. */
 #define PCAPNG_EPB_FLAGS_CRC_ERROR	(UINT32_C(1) << 24)
 
 /* LINKTYPE_IEEE802_15_4_WITH_FCS, not the _NOFCS one (230): capture.h's
