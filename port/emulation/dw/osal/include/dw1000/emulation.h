@@ -204,6 +204,38 @@ void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold);
  */
 bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
 				      uint32_t timeout_ms);
+
+/**
+ * How many deadline actions the model's thread has run to their end
+ * since the model was created.
+ *
+ * Releasing a held deadline (dw1000_emulation_timer_hold()) lets its
+ * action run, and the action then decides for itself whether it still
+ * applies. A test that judges what it did reads this count before the
+ * release and waits for it to move on
+ * (dw1000_emulation_timer_wait_actions()), rather than sleeping and
+ * hoping the thread was scheduled meanwhile. Not touched by a reset.
+ *
+ * @param e		the emulation
+ *
+ * @return the count
+ */
+unsigned dw1000_emulation_timer_actions(struct dw1000_emulation *e);
+
+/**
+ * Wait for the model's thread to have run @p count deadline actions in
+ * all (dw1000_emulation_timer_actions()).
+ *
+ * @param e		the emulation
+ * @param count		the count to reach
+ * @param timeout_ms	how long to wait at most
+ *
+ * @return true once the count is reached, false if it was not within
+ *         @p timeout_ms
+ */
+bool dw1000_emulation_timer_wait_actions(struct dw1000_emulation *e,
+					 unsigned count,
+					 uint32_t timeout_ms);
 #endif
 
 /**

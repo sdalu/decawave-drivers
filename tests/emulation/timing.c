@@ -1847,10 +1847,15 @@ done:
  * Then two sends 3 ms apart: the first sighting only suspects the send
  * and must answer busy, which costs one send by design; the second must
  * find the send dropped and go out, and complete.
+ *
+ * One attempt; *missed says that this thread was held up past DX_TIME
+ * before the plain send was armed, which the step cannot tell from an
+ * arming dated wrongly, so the attempt judged nothing.
  */
 static const char *
-dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
-			  void (*age)(dw1000_t *dw, uint64_t dx), bool embed)
+dropped_delayed_then_send_once(dw1000_t *dw, struct stub *s,
+			       void (*age)(dw1000_t *dw, uint64_t dx),
+			       bool embed, bool *missed)
 {
     const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
     const int   mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP             |
@@ -1865,6 +1870,7 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
     dw1000_time_t t0, t1;
 #endif
 
+    *missed = false;
     cfgp->rx_keep_on = 0;
     pthread_mutex_lock(&s->lock);
     s->deliver          = false;
@@ -1942,6 +1948,13 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
 	    goto done;
 	}
 #else
+	/* On the model's clock, DX_TIME already gone by when the send
+	 * returned: this thread was held up past it between its read and
+	 * the arming, and an arming dated past DX_TIME is then right. */
+	if (delta(dx, dw1000_emulation_clock()) >= 0) {
+	    *missed = true;
+	    goto done;
+	}
 	/* A plain delayed send dates its wait with a read after the
 	 * command: after this test's own read, and before DX_TIME. */
 	if ((((dx - dw->tx_armed) & mask) == 0) ||
@@ -1986,6 +1999,24 @@ dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
 done:
     dw1000_txrx_off(dw);
     dw1000_process_events(dw);
+    return why;
+}
+
+/* dropped_delayed_then_send_once(), made once more when this thread was
+ * held up, as flags_at_instant_once() is. */
+static const char *
+dropped_delayed_then_send(dw1000_t *dw, struct stub *s,
+			  void (*age)(dw1000_t *dw, uint64_t dx), bool embed)
+{
+    bool        missed;
+    const char *why = dropped_delayed_then_send_once(dw, s, age, embed,
+						     &missed);
+
+    if ((why == NULL) && missed)
+	why = dropped_delayed_then_send_once(dw, s, age, embed, &missed);
+    if ((why == NULL) && missed)
+	why = "the send was armed past DX_TIME twice: the host was held"
+	      " up too long for the step to tell anything";
     return why;
 }
 
@@ -2385,14 +2416,38 @@ __wrap_dw1000_now(void)
  * case a stamp that sets its low bit would read as an elapsed time
  * below zero. Without a host clock the dropped-send check dates on the
  * chip's clock and the freeze has no effect; the two looks still come
- * well within the bound.
+ * well within the bound, unless this thread is held up between them.
+ * That is judged on the model's clock: a millisecond or more from the
+ * dropped send to the second look's return, a span the bound of the
+ * airtime and its millisecond's margin can be reached in, and the
+ * attempt judged nothing and is made once more, as
+ * flags_at_instant_once() does.
  */
+#define SIGHTING_SPAN_MAX       MSEC(1)
+
+/* Whether a look that has just returned came too long after @p from to
+ * be judged. Never with a host clock: the frozen reading is what the
+ * driver dates the looks by there, however long this thread took. */
+static bool
+sighting_late(uint64_t from)
+{
+#if DW1000_HOST_CLOCK
+    (void)from;
+    return false;
+#else
+    return delta(from, dw1000_emulation_clock())
+	>= (int64_t)SIGHTING_SPAN_MAX;
+#endif
+}
+
 static const char *
-step_second_sighting_same_usec(dw1000_t *dw, struct stub *s)
+second_sighting_once(dw1000_t *dw, struct stub *s, bool *missed)
 {
     const char *why = NULL;
+    uint64_t    from;
     int         rc;
 
+    *missed = false;
     cfgp->rx_keep_on = 0;                       /* manual policy */
     pthread_mutex_lock(&s->lock);
     s->deliver          = false;
@@ -2402,6 +2457,7 @@ step_second_sighting_same_usec(dw1000_t *dw, struct stub *s)
     dw1000_txrx_idle(dw);
     evt_reset();
     dw1000_emulation_drop_next_start(emup);
+    from = dw1000_emulation_clock();
     rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 			DW1000_TX_IMMEDIATE);
     if (rc != 0) {
@@ -2412,6 +2468,8 @@ step_second_sighting_same_usec(dw1000_t *dw, struct stub *s)
     now_frozen = (__real_dw1000_now() & ~(dw1000_time_t)1) + 2;
     rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 			DW1000_TX_IMMEDIATE);
+    if ((*missed = sighting_late(from)))
+	goto done;
     if ((rc != DW1000_TX_ERR_BUSY) || evt.tx_dropped) {
 	why = REASON("the first look answered %d (dropped: %d), not"
 		     " DW1000_TX_ERR_BUSY: it should only suspect the send",
@@ -2420,6 +2478,8 @@ step_second_sighting_same_usec(dw1000_t *dw, struct stub *s)
     }
     rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 			DW1000_TX_IMMEDIATE);
+    if ((*missed = sighting_late(from)))
+	goto done;
     if ((rc != DW1000_TX_ERR_BUSY) || evt.tx_dropped)
 	why = REASON("the second look, in the same microsecond, answered"
 		     " %d (dropped: %d), not DW1000_TX_ERR_BUSY: no time has"
@@ -2429,6 +2489,20 @@ done:
     now_frozen = 0;
     dw1000_txrx_off(dw);
     dw1000_process_events(dw);
+    return why;
+}
+
+static const char *
+step_second_sighting_same_usec(dw1000_t *dw, struct stub *s)
+{
+    bool        missed;
+    const char *why = second_sighting_once(dw, s, &missed);
+
+    if ((why == NULL) && missed)
+	why = second_sighting_once(dw, s, &missed);
+    if ((why == NULL) && missed)
+	why = "the two looks were a millisecond or more apart twice: the"
+	      " host was held up too long for the step to tell anything";
     return why;
 }
 
@@ -3391,6 +3465,17 @@ embed_refused(dw1000_t *dw, struct stub *s, int mode, int want,
     if (memcmp(frame, untouched, PAYLOAD_LEN) != 0)
 	return REASON("%s was refused but wrote into the caller's frame",
 		      what);
+
+    /* A start issued under the refusal has not gone out yet, its time
+     * being ahead, so the count below cannot see it: the driver's own
+     * record of a send in flight can. It is cancelled before the step
+     * reports, so the next step starts with the transmitter free.
+     */
+    if (dw1000_tx_is_pending(dw)) {
+	dw1000_txrx_off(dw);
+	dw1000_process_events(dw);
+	return REASON("%s was refused but left a send pending", what);
+    }
 
     pthread_mutex_lock(&s->lock);
     after = s->tx_count;
@@ -4360,9 +4445,23 @@ late_counts_are(dw1000_t *dw, const char *after, uint32_t sends,
  * model's own preamble, too late whatever the host, where the default's
  * retry would have gone out. The reset zeroes the counters. The default
  * and the airtime are put back.
+ *
+ * The two sends with room to spare have 5 ms of it, and a send call that
+ * took that long on the model's clock was held up past its own lead: it
+ * may be counted late, rightly. *missed says so, and the attempt is made
+ * once more, as flags_at_instant_once() does.
  */
+
+/* Whether a send that began at @p from on the model's clock has taken
+ * @p lead or more by now. */
+static bool
+send_held_up(uint64_t from, uint32_t lead)
+{
+    return delta(from, dw1000_emulation_clock()) >= (int64_t)lead;
+}
+
 static const char *
-step_tx_late_counters(dw1000_t *dw, struct stub *s)
+tx_late_counters_once(dw1000_t *dw, struct stub *s, bool *missed)
 {
     const uint32_t short_lead = dw1000_tx_get_preamble_airtime(dw) + 1;
     const uint32_t ton        = dw->tx_ton;
@@ -4373,9 +4472,11 @@ step_tx_late_counters(dw1000_t *dw, struct stub *s)
 			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
 			  DW1000_TX_DELAYED_DELAY;
     uint8_t     frame[PAYLOAD_LEN];
-    const char *why;
+    const char *why = NULL;
+    uint64_t    from;
     int         rc;
 
+    *missed = false;
     memcpy(frame, payload, PAYLOAD_LEN);
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
@@ -4410,8 +4511,14 @@ step_tx_late_counters(dw1000_t *dw, struct stub *s)
 	goto out;
 
     evt_reset();
+    from = dw1000_emulation_clock();
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
 				 lead_5ms);
+    if ((*missed = send_held_up(from, lead_5ms))) {
+	if (rc == 0)
+	    (void)wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
+	goto out;
+    }
     if (rc != 0) {
 	why = REASON("a 5 ms lead was refused (%d)", rc);
 	goto out;
@@ -4429,8 +4536,14 @@ step_tx_late_counters(dw1000_t *dw, struct stub *s)
 	goto out;
     }
     evt_reset();
+    from = dw1000_emulation_clock();
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN,
 				 mode & ~DW1000_TX_DELAYED_DELAY, (size_t)4);
+    if ((*missed = send_held_up(from, lead_5ms))) {
+	if (rc == 0)
+	    (void)wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
+	goto out;
+    }
     if (rc != 0) {
 	why = REASON("a send on the 5 ms default lead was refused (%d)", rc);
 	goto out;
@@ -4470,6 +4583,20 @@ out:
     dw->tx_ton         = ton;
     dw->tx_delay       = delay;
     dw->tx_retry_delay = retry;
+    return why;
+}
+
+static const char *
+step_tx_late_counters(dw1000_t *dw, struct stub *s)
+{
+    bool        missed;
+    const char *why = tx_late_counters_once(dw, s, &missed);
+
+    if ((why == NULL) && missed)
+	why = tx_late_counters_once(dw, s, &missed);
+    if ((why == NULL) && missed)
+	why = "a 5 ms send took its whole lead twice: the host was held"
+	      " up too long for the step to tell anything";
     return why;
 }
 
@@ -4760,8 +4887,9 @@ step_rx_frame_wait_timeout(dw1000_t *dw, struct stub *s)
 static const char *
 step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
 {
-    uint64_t started, rose;
+    uint64_t started, rose, seen;
     int64_t  elapsed;
+    bool     sighted;
 
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
@@ -4781,9 +4909,32 @@ step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
 
+    /* Two witnesses of when the model raised it, each on the model's
+     * clock and neither earlier than the raise: the line's edge, stamped
+     * by the callback on the thread that raised it, and this thread's
+     * first read of SYS_STATUS that shows RXPTO, stamped after the read.
+     * Either can be held up, which only makes it late, so the earlier
+     * of the two is the one judged: a model raising RXPTO late is late
+     * to both, a stalled thread to one.
+     */
+    seen    = 0;
+    sighted = false;
+    for (int i = 0 ; i < IRQ_TIMEOUT_MS * 5 && !sighted ; i++) {
+	uint32_t st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+					 DW1000_OFF_NONE);
+	if (st & DW1000_FLG_SYS_STATUS_RXPTO) {
+	    seen    = dw1000_emulation_clock();
+	    sighted = true;
+	} else {
+	    usleep(200);
+	}
+    }
+
     if (!wait_line(IRQ_TIMEOUT_MS))
 	return "no interrupt for the preamble detection timeout";
     line_state(&rose);
+    if (sighted && (delta(started, seen) < delta(started, rose)))
+	rose = seen;
     dw1000_process_events(dw);
 
     if (!evt.rx_timeout)
@@ -4791,7 +4942,7 @@ step_rx_preamble_timeout(dw1000_t *dw, struct stub *s)
     if (!(evt.rx_timeout_status & DW1000_FLG_SYS_STATUS_RXPTO))
 	return REASON("RXPTO not in the status (0x%08" PRIx32 ")",
 		      evt.rx_timeout_status);
-    /* Timed to the edge the model raised, on its own clock: how late this
+    /* Timed to the earlier witness, on the model's clock: how late this
      * thread then woke is the host's, not the model's. */
     elapsed = delta(started, rose);
     if (elapsed < (int64_t)MSEC(18) || elapsed > (int64_t)MSEC(30))
@@ -4980,16 +5131,34 @@ step_rx_delayed_late(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* Less than a millisecond, on the model's clock, before @p dx comes:
+ * a start armed now may rightly be refused as too late, and a receiver
+ * may rightly be on by the time a read made before now returned. More
+ * than any lead the driver or the chip refuses on.
+ */
+#define DUE_MARGIN      MSEC(1)
+
+static bool
+nearly_due(uint64_t dx)
+{
+    return delta(dw1000_emulation_clock(), dx) < (int64_t)DUE_MARGIN;
+}
+
 /* A delayed receive that is in time: the receiver must not turn on
  * before the programmed moment.
- */
+ *
+ * One attempt; *missed says that this thread was
+ * held up until the programmed time was nearly due, before the start was
+ * armed or before the receiver was looked at, so the attempt judged
+ * nothing. */
 static const char *
-step_rx_delayed(dw1000_t *dw, struct stub *s)
+rx_delayed_once(dw1000_t *dw, struct stub *s, bool *missed)
 {
     uint64_t dx;
     unsigned before, during, after;
     int      rc;
 
+    *missed = false;
     pthread_mutex_lock(&s->lock);
     s->deliver  = false;
     before      = s->rxcfg_count;
@@ -5009,6 +5178,10 @@ step_rx_delayed(dw1000_t *dw, struct stub *s)
 
     rc = dw1000_rx_start(dw, DW1000_RX_DELAYED_START |
 			     DW1000_RX_IDLE_ON_DELAY_ERROR);
+    if ((*missed = nearly_due(dx))) {
+	dw1000_txrx_off(dw);
+	return NULL;
+    }
     if (rc != 0)
 	return REASON("dw1000_rx_start returned %d for a receive programmed"
 		      " 20 ms ahead", rc);
@@ -5017,6 +5190,10 @@ step_rx_delayed(dw1000_t *dw, struct stub *s)
     pthread_mutex_lock(&s->lock);
     during = s->rxcfg_count;
     pthread_mutex_unlock(&s->lock);
+    if ((*missed = nearly_due(dx))) {
+	dw1000_txrx_off(dw);
+	return NULL;
+    }
     if (during != before)
 	return "the receiver turned on before its programmed time";
 
@@ -5029,6 +5206,21 @@ step_rx_delayed(dw1000_t *dw, struct stub *s)
 
     dw1000_txrx_off(dw);
     return NULL;
+}
+
+static const char *
+step_rx_delayed(dw1000_t *dw, struct stub *s)
+{
+    bool        missed;
+    const char *why = rx_delayed_once(dw, s, &missed);
+
+    if ((why == NULL) && missed)
+	why = rx_delayed_once(dw, s, &missed);
+    if ((why == NULL) && missed)
+	why = "the programmed time was nearly due before the receiver was"
+	      " looked at, twice: the host was held up too long for the"
+	      " step to tell anything";
+    return why;
 }
 
 
@@ -5118,15 +5310,21 @@ step_wait4resp(dw1000_t *dw, struct stub *s)
  * releases it: PMSC_CTRL0's TXCLKS back to 0, automatic sequencing.
  * Left forced, the transmitter's clock runs on after every polled
  * delayed send.
+ *
+ * One attempt; *missed says that this thread was held up until the
+ * send's time was nearly due before the start returned, which may
+ * rightly refuse it or leave it waiting a whole period of the clock, so
+ * the attempt judged nothing.
  */
 static const char *
-step_polled_delayed_ack_releases_tx_clock(dw1000_t *dw, struct stub *s)
+polled_delayed_ack_once(dw1000_t *dw, struct stub *s, bool *missed)
 {
     const char *why = NULL;
     uint64_t    dx;
     uint8_t     ctrl0;
-    int         i;
+    int         i, rc;
 
+    *missed = false;
     cfgp->rx_keep_on = 0;                       /* manual policy */
 
     pthread_mutex_lock(&s->lock);
@@ -5142,7 +5340,10 @@ step_polled_delayed_ack_releases_tx_clock(dw1000_t *dw, struct stub *s)
     dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
     dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
     dw1000_txrx_set_time(dw, dx);
-    if (dw1000_tx_start(dw, DW1000_TX_DELAYED_START) != 0) {
+    rc = dw1000_tx_start(dw, DW1000_TX_DELAYED_START);
+    if ((*missed = nearly_due(dx)))
+	goto done;
+    if (rc != 0) {
 	why = "dw1000_tx_start refused a send programmed 5 ms ahead";
 	goto done;
     }
@@ -5169,6 +5370,21 @@ step_polled_delayed_ack_releases_tx_clock(dw1000_t *dw, struct stub *s)
 
 done:
     dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_polled_delayed_ack_releases_tx_clock(dw1000_t *dw, struct stub *s)
+{
+    bool        missed;
+    const char *why = polled_delayed_ack_once(dw, s, &missed);
+
+    if ((why == NULL) && missed)
+	why = polled_delayed_ack_once(dw, s, &missed);
+    if ((why == NULL) && missed)
+	why = "the send's time was nearly due when its start returned,"
+	      " twice: the host was held up too long for the step to tell"
+	      " anything";
     return why;
 }
 

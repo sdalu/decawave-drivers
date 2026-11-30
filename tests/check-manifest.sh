@@ -86,7 +86,7 @@ esac
 
 # Each path of an answer on its own: send is a list, and the whole
 # answer taken as one name names nothing as soon as it holds two.
-for q in incdir core send validate lead; do
+for q in incdir core send state validate lead; do
     v=`$m $q`
     if [ -z "$v" ]; then
 	echo "  manifest: $q is empty"; bad=1

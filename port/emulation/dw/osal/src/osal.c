@@ -231,6 +231,11 @@ struct dw1000_emulation {
     bool		timer_hold;
     bool		timer_held;
     pthread_cond_t	timer_held_cond;
+    /* Deadline actions run to their end since the model was created,
+     * for dw1000_emulation_timer_wait_actions(); guarded by the mutex,
+     * and broadcast on timer_held_cond.
+     */
+    unsigned		timer_actions;
 #endif
 
     /* A delayed send, held between the TXDLYS command and the moment it
@@ -1082,6 +1087,10 @@ static void *e_timer_thread(void *args) {
 	default:              EMU_FATAL("unknown deadline %d", next);
 	}
 	pthread_mutex_lock(&e->mutex);
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+	e->timer_actions++;
+	pthread_cond_broadcast(&e->timer_held_cond);
+#endif
     }
     pthread_mutex_unlock(&e->mutex);
 
@@ -1437,6 +1446,39 @@ bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
     pthread_mutex_unlock(&e->mutex);
 
     return held;
+}
+
+unsigned dw1000_emulation_timer_actions(struct dw1000_emulation *e) {
+    pthread_mutex_lock(&e->mutex);
+    unsigned count = e->timer_actions;
+    pthread_mutex_unlock(&e->mutex);
+    return count;
+}
+
+bool dw1000_emulation_timer_wait_actions(struct dw1000_emulation *e,
+					 unsigned count,
+					 uint32_t timeout_ms) {
+    struct timespec until;
+    bool            ran;
+
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec  += (time_t)(timeout_ms / 1000u);
+    until.tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) {
+	until.tv_nsec -= 1000000000L;
+	until.tv_sec  += 1;
+    }
+
+    pthread_mutex_lock(&e->mutex);
+    while (e->timer_actions < count) {
+	if (pthread_cond_timedwait(&e->timer_held_cond, &e->mutex,
+				   &until) == ETIMEDOUT)
+	    break;
+    }
+    ran = e->timer_actions >= count;
+    pthread_mutex_unlock(&e->mutex);
+
+    return ran;
 }
 #endif
 
