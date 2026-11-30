@@ -21,7 +21,8 @@
 # dblbuff is built twice. Errata 1.4 RX-1 needs a TX write past index 127,
 # which the 127 byte standard frame cannot reach, so the second build
 # turns proprietary long frames on and the file compiles one extra step.
-# timing is built a third time with DW1000_WITH_PROFILING, whose latency
+# timing is built a third time with DW1000_WITH_PROFILING and
+# DW1000_WITH_PROFILING_TXSTRT, whose latency
 # histogram its too-late and lead steps then check as well. Only that
 # build covers the "tx latency line" and "tx latency saturates" steps
 # and the latency agreement checks inside the too-late and lead steps;
@@ -83,6 +84,7 @@ for t in $tests; do
 		       extra=-DTIMING_DBLBUFF=1 ;;
     timing_profiling)  file=timing
 		       extra="-DDW1000_WITH_PROFILING=1
+			      -DDW1000_WITH_PROFILING_TXSTRT=1
 			      -DDW1000_WITH_TEMP_COMPENSATION=1" ;;
     timing_chipclock)  file=timing
 		       extra=-DDW1000_HOST_CLOCK=0 ;;

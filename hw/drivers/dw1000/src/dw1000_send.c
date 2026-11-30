@@ -196,6 +196,25 @@ _dw1000_iovec_write(struct iovec *iovec, int iovcnt,
 }
 
 #if DW1000_WITH_PROFILING
+// Put @p ticks in @p l; not once its samples has reached UINT32_MAX.
+static void
+_dw1000_tx_latency_add(dw1000_tx_latency_t *l, uint64_t ticks)
+{
+    if (l->samples == UINT32_MAX)
+	return;
+
+    const uint32_t s = (ticks > UINT32_MAX) ? UINT32_MAX : (uint32_t)ticks;
+    const uint64_t b = ticks >> DW1000_TX_LATENCY_SHIFT;
+
+    l->samples++;
+    if (s < l->min) l->min = s;
+    if (s > l->max) l->max = s;
+    if (b < DW1000_TX_LATENCY_BUCKETS)
+	l->bucket[b]++;
+    else
+	l->overflow++;
+}
+
 // One sample of dw1000_tx_latency_t: the read that ends the attempt,
 // less @p dated, the read that dated the send, before DX_TIME's
 // rounding. For an accepted send it is made
@@ -217,18 +236,13 @@ _dw1000_tx_latency_sample(dw1000_t *dw, bool refused, uint64_t dated)
     const uint64_t end   = refused ? dw->tx_latency_end
 				   : dw1000_get_system_time(dw);
     const uint64_t ticks = (end - dated) & mask;
-    const uint32_t s     = (ticks > UINT32_MAX) ? UINT32_MAX
-						: (uint32_t)ticks;
-    const uint64_t b     = ticks >> DW1000_TX_LATENCY_SHIFT;
-    dw1000_tx_latency_t *l = &dw->tx_latency;
 
-    l->samples++;
-    if (s < l->min) l->min = s;
-    if (s > l->max) l->max = s;
-    if (b < DW1000_TX_LATENCY_BUCKETS)
-	l->bucket[b]++;
-    else
-	l->overflow++;
+    _dw1000_tx_latency_add(&dw->tx_latency, ticks);
+#if DW1000_WITH_PROFILING_TXSTRT
+    // The same sample, ended at the read taken after the TXSTRT write
+    _dw1000_tx_latency_add(&dw->tx_latency_to_txstrt,
+			   (dw->tx_latency_txstrt - dated) & mask);
+#endif
 }
 #endif
 

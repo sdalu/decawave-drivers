@@ -59,6 +59,20 @@ config DW1000_PROFILING
 	  and 1 KiB in dw1000_t. Instrumentation for a load test: off by
 	  default, and nothing of it is compiled when off.
 
+config DW1000_PROFILING_TXSTRT
+        bool "Keep a second latency histogram, to the TXSTRT write"
+	default n
+	depends on DW1000_PROFILING
+	help
+	  Adds a second histogram of the same samples, each ended at a
+	  system time read taken right after the write that starts the
+	  transmit (dw1000_tx_get_latency_to_txstrt()), to tell what part
+	  of the host latency comes before TXSTRT. One more system time
+	  read per delayed send and 1048 bytes in dw1000_t. That read
+	  lengthens each sample of the first histogram by one SPI access
+	  and delays the cancel of a send the chip found too late by one
+	  read.
+
 config DW1000_PROPRIETARY_PREAMBLE_LENGTH
         bool "Add support for proprietary preamble length"
 	default y

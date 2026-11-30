@@ -86,6 +86,12 @@
 #define DW1000_WITH_PROFILING				0
 #endif
 
+#if defined(CONFIG_DW1000_PROFILING_TXSTRT)
+#define DW1000_WITH_PROFILING_TXSTRT			1
+#else
+#define DW1000_WITH_PROFILING_TXSTRT			0
+#endif
+
 /*----------------------------------------------------------------------*/
 /* Debug / Assert                                                       */
 /*----------------------------------------------------------------------*/

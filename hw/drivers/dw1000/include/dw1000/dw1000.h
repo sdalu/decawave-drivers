@@ -142,6 +142,29 @@
 #endif
 
 /**
+ * @brief Keep a second latency histogram, to the TXSTRT write
+ *
+ * @details With @p DW1000_WITH_PROFILING, a second histogram of the
+ *          same samples (dw1000_tx_latency_t), each ended at a system
+ *          time read taken right after the SYS_CTRL write that starts
+ *          the transmit instead of at the closing read, to tell what
+ *          part of the host latency comes before TXSTRT
+ *          (@p dw1000_tx_get_latency_to_txstrt()). It costs one more
+ *          system time read per delayed send, and 1048 bytes in
+ *          @p dw1000_t (a 1040 byte table and the 8 byte read). That
+ *          read lengthens every sample of the first histogram by one
+ *          SPI access, and delays the cancel of a send the chip found
+ *          too late by one read. Needs @p DW1000_WITH_PROFILING: set
+ *          without it, the build stops.
+ */
+#if !defined(DW1000_WITH_PROFILING_TXSTRT) || defined(__DOXYGEN__)
+#define DW1000_WITH_PROFILING_TXSTRT 0
+#endif
+#if DW1000_WITH_PROFILING_TXSTRT && !DW1000_WITH_PROFILING
+#error "DW1000_WITH_PROFILING_TXSTRT needs DW1000_WITH_PROFILING"
+#endif
+
+/**
  * @brief Build with the event counters
  *
  * @details The diagnostic bank at register 0x2F (UM §7.2.48): PHY
@@ -434,6 +457,13 @@ typedef struct {
  *          @p overflow past the last bucket. Read and zeroed with the
  *          late counters (@p dw1000_tx_get_latency(),
  *          @p dw1000_tx_reset_late_counters()).
+ *          A second histogram of the same type, read by
+ *          @p dw1000_tx_get_latency_to_txstrt(), takes the same
+ *          samples (same buckets, same saturation, same attempts) but
+ *          ends each at the system time read taken right after the
+ *          SYS_CTRL write that starts the transmit. The first runs to
+ *          the closing read, the second to that one, so their
+ *          difference is the part after TXSTRT plus that read itself.
  *          Once @p samples reaches UINT32_MAX the histogram stops as a
  *          unit until the reset: a further sample is dropped and no
  *          field is updated, so the ranks stay those of the buckets,
@@ -901,6 +931,11 @@ struct dw1000 {
     dw1000_tx_latency_t tx_latency; // Their host latency, the same way
     uint64_t tx_latency_end; // The read that ended an attempt the chip
                             //  found too late, just after its TRXOFF
+#if DW1000_WITH_PROFILING_TXSTRT
+    dw1000_tx_latency_t tx_latency_to_txstrt; // The same samples, ended
+                            //  at the read right after the TXSTRT write
+    uint64_t tx_latency_txstrt; // That read, for the attempt in hand
+#endif
 #endif
     uint32_t tx_consumed;   // Completions a send took over unreported:
                             //  a TXFRS standing when the next send

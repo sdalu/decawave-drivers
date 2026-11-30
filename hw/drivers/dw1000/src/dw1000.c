@@ -1145,6 +1145,9 @@ void dw1000_init(dw1000_t *dw, const dw1000_config_t *cfg) {
     dw->config = cfg;
 #if DW1000_WITH_PROFILING
     dw->tx_latency.min = UINT32_MAX;   // no sample yet
+#if DW1000_WITH_PROFILING_TXSTRT
+    dw->tx_latency_to_txstrt.min = UINT32_MAX;
+#endif
 #endif
 }
 

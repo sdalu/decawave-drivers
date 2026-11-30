@@ -1288,6 +1288,12 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 
     // Write to SYS_CTRL register, which will trigger transmit
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL, sys_ctrl);
+#if DW1000_WITH_PROFILING_TXSTRT
+    // Where the second latency histogram ends: right after the TXSTRT
+    // write, never before it.
+    if (tx_mode & DW1000_TX_DELAYED_START)
+	dw->tx_latency_txstrt = dw1000_get_system_time(dw);
+#endif
     _dw1000_state_tx_started(dw,
 			     (tx_mode & DW1000_TX_RESPONSE_EXPECTED) != 0);
     dw->tx_suspect = 0;

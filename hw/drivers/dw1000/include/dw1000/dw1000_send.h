@@ -394,6 +394,10 @@ dw1000_tx_reset_late_counters(dw1000_t *dw)
 #if DW1000_WITH_PROFILING
     dw->tx_latency     = (dw1000_tx_latency_t){ 0 };
     dw->tx_latency.min = UINT32_MAX;
+#if DW1000_WITH_PROFILING_TXSTRT
+    dw->tx_latency_to_txstrt     = (dw1000_tx_latency_t){ 0 };
+    dw->tx_latency_to_txstrt.min = UINT32_MAX;
+#endif
 #endif
 }
 
@@ -416,6 +420,29 @@ dw1000_tx_get_latency(dw1000_t *dw, dw1000_tx_latency_t *out)
 {
     *out = dw->tx_latency;
 }
+
+#if DW1000_WITH_PROFILING_TXSTRT || defined(__DOXYGEN__)
+/**
+ * @brief Read the host latency of delayed sends, to the TXSTRT write
+ *
+ * @details The same samples as @p dw1000_tx_get_latency(), each ended
+ *          instead at the system time read taken right after the
+ *          SYS_CTRL write that starts the transmit. That histogram
+ *          runs to the closing read, this one to the read after
+ *          TXSTRT, so their difference is the part after TXSTRT plus
+ *          that read itself. Zeroed with it.
+ *
+ * @note  Under the same terms as @p dw1000_tx_get_latency().
+ *
+ * @param dw   driver context
+ * @param out  where the histogram goes
+ */
+static inline void
+dw1000_tx_get_latency_to_txstrt(dw1000_t *dw, dw1000_tx_latency_t *out)
+{
+    *out = dw->tx_latency_to_txstrt;
+}
+#endif
 
 /**
  * @brief Format the latency and the late counters as one line

@@ -653,6 +653,11 @@ were never tagged and are folded into 1.4.0.
 - `dw1000_txrx.c` (in `DW1000_SOURCES_CORE`) and `dw1000_format.c` (in
   `DW1000_SOURCES_SEND`) are new sources: a consumer that lists the
   sources by hand adds both.
+- `DW1000_WITH_PROFILING_TXSTRT` (default 0, needs
+  `DW1000_WITH_PROFILING`) adds `dw1000_tx_get_latency_to_txstrt()`, a
+  second latency histogram ended at a read right after the TXSTRT
+  write: one more system time read per delayed send, after the
+  transmit is started, and 1048 bytes more in `dw1000_t`.
 - No entry point is called from an interrupt handler (each does SPI),
   and the host serialises every call on one `dw1000_t`.
 

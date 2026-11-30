@@ -3891,6 +3891,32 @@ latency_agrees(dw1000_t *dw)
 	    return REASON("latency: %" PRIu32 " ticks falls in an empty"
 			  " bucket", ends[k]);
     }
+
+#if DW1000_WITH_PROFILING_TXSTRT
+    /* The histogram to the read after the TXSTRT write: one sample for
+     * each of the full one's, each no larger than its own. */
+    dw1000_tx_latency_t t;
+
+    dw1000_tx_get_latency_to_txstrt(dw, &t);
+    if (t.samples != l.samples)
+	return REASON("to TXSTRT: %" PRIu32 " samples for %" PRIu32,
+		      t.samples, l.samples);
+    if ((t.min > l.min) || (t.max > l.max))
+	return REASON("to TXSTRT: min %" PRIu32 " max %" PRIu32 " above"
+		      " the full sample's %" PRIu32 " %" PRIu32,
+		      t.min, t.max, l.min, l.max);
+    uint64_t cum_t = 0, cum_l = 0;
+    for (size_t i = 0 ; i < DW1000_TX_LATENCY_BUCKETS ; i++) {
+	cum_t += t.bucket[i];
+	cum_l += l.bucket[i];
+	if (cum_t < cum_l)
+	    return REASON("to TXSTRT: %" PRIu64 " samples up to bucket %zu,"
+			  " the full sample's %" PRIu64, cum_t, i, cum_l);
+    }
+    if (t.overflow > l.overflow)
+	return "to TXSTRT: more samples past the last bucket than the full"
+	       " sample's";
+#endif
     return NULL;
 }
 #endif
@@ -4825,6 +4851,12 @@ step_tx_latency_saturates(dw1000_t *dw, struct stub *s)
     dw1000_tx_get_latency(dw, &after);
     if ((after.samples != 0) || (after.min != UINT32_MAX))
 	return "the reset did not start the histogram again";
+#if DW1000_WITH_PROFILING_TXSTRT
+    dw1000_tx_get_latency_to_txstrt(dw, &after);
+    if ((after.samples != 0) || (after.min != UINT32_MAX) ||
+	(after.max != 0) || (after.overflow != 0))
+	return "the reset did not empty the histogram to TXSTRT";
+#endif
 
     return NULL;
 }

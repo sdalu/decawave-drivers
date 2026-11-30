@@ -172,6 +172,7 @@ the compiler command line. `make options` prints this table.
 | `TEMP_COMPENSATION`            | 0       | TX power and bandwidth    |
 | `DEBUG`                        | 0       | the bench diagnostics     |
 | `PROFILING`                    | 0       | delayed-send host latency |
+| `PROFILING_TXSTRT`             | 0       | delayed-send latency to TXSTRT, with PROFILING |
 
 One more takes a value rather than a flag:
 `DW1000_SFD_TIMEOUT_DEFAULT` (default `DW1000_SFD_TIMEOUT_MAX`).

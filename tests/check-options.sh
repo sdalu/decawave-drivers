@@ -5,11 +5,11 @@
 # by the one consumer who wanted it. DW1000_WITH_EXTENDED_SEND=0 spent an
 # unknown length of time giving fourteen errors that way.
 #
-# Compile the core over all 2048 combinations, against the null port, the
+# Compile the core over every valid combination, against the null port, the
 # one OSAL that needs no vendor tree and no hardware. Run by `make check`.
 #
 # Only -fsyntax-only: this is about the options being coherent, not about
-# codegen, and 2048 real compiles would cost more than the answer is worth.
+# codegen, and thousands of real compiles would cost more than the answer is worth.
 # Even syntax-only it is minutes one at a time, the matrix being 2^n in
 # the option count, so the compiles run in parallel batches: JOBS at a
 # time (one per processor unless JOBS says otherwise), each batch waited
@@ -50,13 +50,15 @@ DW1000_WITH_EVENT_COUNTERS
 DW1000_WITH_ACCUMULATOR
 DW1000_WITH_TEMP_COMPENSATION
 DW1000_WITH_DEBUG
-DW1000_WITH_PROFILING'
+DW1000_WITH_PROFILING
+DW1000_WITH_PROFILING_TXSTRT'
 
 n=`echo "$OPTS" | wc -l | tr -d ' '`
 total=`awk -v n="$n" 'BEGIN{print 2^n}'`
 row=64          # dots per progress line
 bad=0
 run=0
+skipped=0
 
 # One option breaking the build breaks it in half the matrix, so failures
 # are grouped by the compiler output they produced rather than printed as
@@ -90,6 +92,11 @@ combination() {
         fi
         bit=$(( bit * 2 ))
     done
+    # PROFILING_TXSTRT without PROFILING is an #error by design: not built.
+    skip=0
+    case "$defs" in
+    *-DDW1000_WITH_PROFILING=0*-DDW1000_WITH_PROFILING_TXSTRT=1*) skip=1 ;;
+    esac
 }
 
 # A batch of $jobs compiles runs in the background, each into its own
@@ -103,7 +110,9 @@ while [ "$i" -lt "$total" ]; do
         combination "$i"
         echo "$label" > "$tmp/r.$i.label"
         (
-            if $cc $cflags $inc $defs -fsyntax-only $src \
+            if [ "$skip" -eq 1 ]; then
+                echo 2 > "$tmp/r.$i.rc"
+            elif $cc $cflags $inc $defs -fsyntax-only $src \
                    > "$tmp/r.$i.log" 2>&1; then
                 echo 0 > "$tmp/r.$i.rc"
             else
@@ -116,7 +125,11 @@ while [ "$i" -lt "$total" ]; do
 
     j=$first
     while [ "$j" -lt "$i" ]; do
-        if [ "`cat "$tmp/r.$j.rc"`" -eq 0 ]; then
+        rc=`cat "$tmp/r.$j.rc"`
+        if [ "$rc" -eq 2 ]; then
+            printf '-'
+            skipped=$(( skipped + 1 ))
+        elif [ "$rc" -eq 0 ]; then
             printf '.'
         else
             printf 'X'
@@ -185,7 +198,7 @@ done
 
 echo ""
 if [ "$bad" -eq 0 ]; then
-    echo "options: all $run compile"
+    echo "options: all $(( run - skipped )) compile, $skipped skipped (PROFILING_TXSTRT without PROFILING)"
 else
     echo "options: $nf of $run FAILED, reported above"
 fi

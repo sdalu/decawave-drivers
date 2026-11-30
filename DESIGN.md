@@ -349,8 +349,9 @@ nothing built.
 None of them needs hardware, which is the point: a check that needs a
 DW1000 on a bench is a check that does not run.
 
-`check-options` compiles the core over all 2048 combinations of the eleven
-boolean options, against `port/null` and with `-fsyntax-only`. Nothing
+`check-options` compiles the core over every combination of the twelve
+boolean options (3072: `DW1000_WITH_PROFILING_TXSTRT` without
+`DW1000_WITH_PROFILING` is an `#error` and is skipped), against `port/null` and with `-fsyntax-only`. Nothing
 in this tree selects any of them (whoever vendors the driver does),
 so without this an option that stopped compiling would be found by the
 one consumer who wanted it, which is how `DW1000_WITH_EXTENDED_SEND=0`
