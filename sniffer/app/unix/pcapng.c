@@ -339,8 +339,124 @@ format_uwbs_comment(char *out, size_t outsz, const struct capture_frame *frame)
     return pos;
 }
 
+/* The packet timestamp. The host clock is read when a frame is taken
+ * out of the ring, so it carries the scheduling jitter of that read;
+ * the chip's own RX_STAMP does not, and is exact to about 15.65 ps. The
+ * chip counter is only 40 bits (it wraps every 17.2 s) and knows no
+ * calendar, so the timestamp is the host clock at an anchor frame plus
+ * the chip's time since it: anchor_wall (ns) and anchor_rx (chip units).
+ *
+ * The anchor is renewed when it cannot be trusted any more:
+ *  - the frame is more than TS_GAP_NS after the previous one by the host
+ *    clock: the counter may have wrapped several times, and the closest
+ *    unwrapping can no longer tell how many;
+ *  - the time derived from the chip differs from the host clock by more
+ *    than TS_DRIFT_NS: the two crystals (a few tens of ppm apart) have
+ *    drifted that far, or the host clock was stepped;
+ *  - the host clock is more than TS_SPAN_NS past the anchor: the
+ *    conversion below would overflow 64 bits.
+ * A frame without metadata has no chip time: it takes its host time and
+ * the anchor is dropped, since the frames after it cannot be placed
+ * against it. */
+#define TS_GAP_NS	INT64_C(1000000000)
+#define TS_DRIFT_NS	INT64_C(2000000)
+#define TS_SPAN_NS	INT64_C(100000000000000)
+
+/* The chip counter: 40 bits, in units of 1/(128 * 499.2 MHz). */
+#define TS_RX_BITS	40u
+#define TS_RX_MASK	((UINT64_C(1) << TS_RX_BITS) - 1u)
+#define TS_RX_WRAP	((int64_t)1 << TS_RX_BITS)
+
+/* A unit is 1e9 / 63897600000 ns = 625 / 39936 ns exactly (the quotient
+ * of 1e9 and 63897600000, both divided by 1.6e6). Units are converted
+ * with these two integers, never through a floating point value. */
+#define TS_NS_NUM	INT64_C(625)
+#define TS_NS_DEN	INT64_C(39936)
+
+static bool    ts_anchored;
+static int64_t ts_anchor_wall;	/* ns, CLOCK_REALTIME            */
+static uint64_t ts_anchor_rx;	/* chip units, 40 bits           */
+static int64_t ts_prev_wall;	/* ns, the previous frame's wall */
+
+/* Chip units to nanoseconds, rounded to nearest, sign kept. The product
+ * units * 625 cannot overflow: |units| stays below 2^46 here (TS_SPAN_NS
+ * is about 6.4e12 units, one wrap is 2^40), and 2^46 * 625 < 2^56. */
+static int64_t
+units_to_ns(int64_t units)
+{
+    if (units < 0)
+	return -units_to_ns(-units);
+    return (units * TS_NS_NUM + TS_NS_DEN / 2) / TS_NS_DEN;
+}
+
+/* Nanoseconds to chip units, rounded to nearest, sign kept. The product
+ * ns * 39936 stays below 2^63 for |ns| up to TS_SPAN_NS (1e14 * 39936
+ * is about 4.0e18; 2^63 is about 9.2e18). */
+static int64_t
+ns_to_units(int64_t ns)
+{
+    if (ns < 0)
+	return -ns_to_units(-ns);
+    return (ns * TS_NS_DEN + TS_NS_NUM / 2) / TS_NS_NUM;
+}
+
+/* floor(a / b) for b > 0 */
+static int64_t
+floor_div(int64_t a, int64_t b)
+{
+    int64_t q = a / b;
+
+    return (a % b < 0) ? q - 1 : q;
+}
+
+/* The EPB timestamp of @p frame, in nanoseconds since the epoch. */
+static uint64_t
+frame_timestamp(const struct capture_frame *frame)
+{
+    int64_t wall = (int64_t)frame->wall.tv_sec * INT64_C(1000000000)
+		   + (int64_t)frame->wall.tv_nsec;
+    int64_t prev = ts_prev_wall;
+    int64_t derived;
+    int64_t delta, raw, k;
+
+    ts_prev_wall = wall;
+
+    if (!(frame->flags & CAPTURE_F_METADATA)) {
+	ts_anchored = false;
+	return (uint64_t)wall;
+    }
+
+    if (ts_anchored) {
+	delta = wall - ts_anchor_wall;
+	if (wall - prev > TS_GAP_NS || delta > TS_SPAN_NS ||
+	    delta < -TS_SPAN_NS)
+	    ts_anchored = false;
+    }
+
+    if (ts_anchored) {
+	/* The chip's time since the anchor, modulo the counter; the host
+	 * clock says how many wraps lie in between: the one that lands
+	 * closest to it. */
+	raw = (int64_t)((frame->meta.rx_time - ts_anchor_rx) & TS_RX_MASK);
+	k = floor_div(ns_to_units(delta) - raw + TS_RX_WRAP / 2,
+		      TS_RX_WRAP);
+	derived = ts_anchor_wall + units_to_ns(raw + k * TS_RX_WRAP);
+	if (derived - wall > TS_DRIFT_NS || wall - derived > TS_DRIFT_NS)
+	    ts_anchored = false;
+    }
+
+    if (!ts_anchored) {
+	ts_anchored    = true;
+	ts_anchor_wall = wall;
+	ts_anchor_rx   = frame->meta.rx_time & TS_RX_MASK;
+	return (uint64_t)wall;
+    }
+    return (uint64_t)derived;
+}
+
 static int
-write_epb(const struct capture_frame *frame, const char *note)
+write_epb(
+const struct capture_frame *frame, const char *note)
 {
     uint64_t ns;
     uint32_t captured_len, original_len, total;
@@ -352,8 +468,7 @@ write_epb(const struct capture_frame *frame, const char *note)
     int      have_comment;
     int      rc;
 
-    ns = (uint64_t)frame->wall.tv_sec * UINT64_C(1000000000)
-	 + (uint64_t)frame->wall.tv_nsec;
+    ns = frame_timestamp(frame);
 
     captured_len = (uint32_t)frame->length;
     original_len = (uint32_t)frame->reported;
@@ -475,6 +590,7 @@ pcapng_open(const char *path, uint32_t snaplen)
     }
 
     pcapng_file = f;
+    ts_anchored = false;
     pcapng_live = f == stdout ||
 	(fstat(fileno(f), &st) == 0 && S_ISFIFO(st.st_mode));
 

@@ -811,6 +811,209 @@ case_epb_timestamp(void)
 
 
 /*----------------------------------------------------------------------*/
+/* 6b. The timestamp of a frame with metadata: the chip's time, anchored  */
+/*     to the host clock                                                  */
+/*----------------------------------------------------------------------*/
+
+/* 1 ms of chip time: the counter ticks 128 * 499.2 MHz = 63 897 600 000
+ * times a second, so a millisecond is 63 897 600 units, and converts to
+ * a whole 1 000 000 ns. */
+#define MS_UNITS	UINT64_C(63897600)
+#define MS_NS		INT64_C(1000000)
+#define RX_WRAP		(UINT64_C(1) << 40)
+#define T0_NS		(INT64_C(1700000000) * INT64_C(1000000000))
+
+/* One frame to write: its chip stamp (NULL-free: @p meta says whether
+ * it has one) and its host clock in ns. */
+struct ts_in {
+    int      meta;
+    uint64_t rx;
+    int64_t  wall_ns;
+};
+
+/* Write @p n frames to one file, in order, and read the EPB timestamps
+ * back into @p out. NULL when it all worked, else what failed. */
+static const char *
+write_stamps(const char *name, const struct ts_in *in, size_t n,
+	     uint64_t *out)
+{
+    char                 path[256];
+    struct capture_frame fr;
+    FILE                *f;
+    struct block         b;
+    const char          *why;
+    size_t               i;
+    int                  rc;
+
+    test_path(path, sizeof(path), name);
+    if ((rc = pcapng_open(path, 2000)) != 0)
+	return REASON("pcapng_open: %d", rc);
+    for (i = 0; i < n; i++) {
+	frame_init(&fr, 8, 8);
+	fr.wall.tv_sec  = (time_t)(in[i].wall_ns / INT64_C(1000000000));
+	fr.wall.tv_nsec = (long)(in[i].wall_ns % INT64_C(1000000000));
+	if (in[i].meta) {
+	    fr.flags |= CAPTURE_F_METADATA;
+	    fr.meta.rx_time = in[i].rx;
+	    fr.meta.power_signal = CAPTURE_POWER_NONE;
+	    fr.meta.power_firstpath = CAPTURE_POWER_NONE;
+	    fr.meta.carrier_drift = CAPTURE_DRIFT_NONE;
+	}
+	if ((rc = pcapng_write(&fr, NULL)) != 0) {
+	    (void)pcapng_close();
+	    unlink(path);
+	    return REASON("pcapng_write: %d", rc);
+	}
+    }
+    if ((rc = pcapng_close()) != 0)
+	return REASON("pcapng_close: %d", rc);
+
+    if ((why = open_past_headers(path, &f, &b)) != NULL)
+	return why;
+    for (i = 0; i < n; i++) {
+	rc = read_block(f, &b, &why);
+	if (rc != 1) {
+	    fclose(f);
+	    unlink(path);
+	    return rc == 0 ? "EPB missing" : REASON("EPB: %s", why);
+	}
+	out[i] = ((uint64_t)get_u32(&b.body[4]) << 32) | get_u32(&b.body[8]);
+    }
+    fclose(f);
+    unlink(path);
+    return NULL;
+}
+
+static const char *
+case_chip_timestamps(void)
+{
+    uint64_t            t[16];
+    const char         *why;
+    size_t              i;
+    static struct ts_in chain[2000];
+
+    /* Jitter: chip stamps 1 ms apart, host clocks 1 ms +- 300 us. */
+    {
+	const struct ts_in in[] = {
+	    { 1, 1000,                 T0_NS },
+	    { 1, 1000 + MS_UNITS,      T0_NS + MS_NS + 300000 },
+	    { 1, 1000 + 2 * MS_UNITS,  T0_NS + 2 * MS_NS - 300000 },
+	};
+
+	if ((why = write_stamps("ts-jitter.pcapng", in, 3, t)) != NULL)
+	    return why;
+	if (t[0] != (uint64_t)T0_NS)
+	    return REASON("anchor frame %" PRIu64 ", want its wall", t[0]);
+	if (t[1] - t[0] != (uint64_t)MS_NS ||
+	    t[2] - t[1] != (uint64_t)MS_NS)
+	    return REASON("deltas %" PRIu64 " and %" PRIu64 " ns, want"
+			  " exactly 1000000", t[1] - t[0], t[2] - t[1]);
+    }
+
+    /* Wrap: the 40-bit counter wraps between two frames 100 ms apart. */
+    {
+	const struct ts_in in[] = {
+	    { 1, RX_WRAP - 10 * MS_UNITS, T0_NS },
+	    { 1, 90 * MS_UNITS,           T0_NS + 100 * MS_NS + 50000 },
+	};
+
+	if ((why = write_stamps("ts-wrap.pcapng", in, 2, t)) != NULL)
+	    return why;
+	if (t[1] - t[0] != (uint64_t)(100 * MS_NS))
+	    return REASON("across the wrap %" PRIu64 " ns, want 100000000",
+			  t[1] - t[0]);
+    }
+
+    /* A gap over 1 s re-anchors: the second frame keeps its wall, where
+     * its chip time would have given another (1495 ms after the first). */
+    {
+	const struct ts_in in[] = {
+	    { 1, 5 * MS_UNITS,            T0_NS },
+	    { 1, 10 * MS_UNITS,           T0_NS + 1500 * MS_NS },
+	};
+
+	if ((why = write_stamps("ts-gap.pcapng", in, 2, t)) != NULL)
+	    return why;
+	if (t[1] != (uint64_t)(T0_NS + 1500 * MS_NS))
+	    return REASON("after a 1.5 s gap %" PRIu64 ", want its wall",
+			  t[1]);
+    }
+
+    /* A drift beyond 2 ms re-anchors; one inside it does not. */
+    {
+	const struct ts_in in[] = {
+	    { 1, 0,                       T0_NS },
+	    { 1, 100 * MS_UNITS,          T0_NS + 100 * MS_NS + 1900000 },
+	    { 1, 200 * MS_UNITS,          T0_NS + 200 * MS_NS + 2100000 },
+	    { 1, 300 * MS_UNITS,          T0_NS + 300 * MS_NS + 2100000 },
+	};
+
+	if ((why = write_stamps("ts-drift.pcapng", in, 4, t)) != NULL)
+	    return why;
+	if (t[1] != (uint64_t)(T0_NS + 100 * MS_NS))
+	    return REASON("1.9 ms off: %" PRIu64 ", want the chip's time",
+			  t[1]);
+	if (t[2] != (uint64_t)(T0_NS + 200 * MS_NS + 2100000))
+	    return REASON("2.1 ms off: %" PRIu64 ", want the wall", t[2]);
+	if (t[3] - t[2] != (uint64_t)(100 * MS_NS))
+	    return REASON("after the re-anchor %" PRIu64 " ns, want"
+			  " 100000000", t[3] - t[2]);
+    }
+
+    /* No metadata: the wall, and the anchor is dropped. The frame after
+     * it anchors afresh on its own wall. */
+    {
+	const struct ts_in in[] = {
+	    { 1, 0,                       T0_NS },
+	    { 0, 0,                       T0_NS + 10 * MS_NS + 77 },
+	    { 1, 20 * MS_UNITS,           T0_NS + 20 * MS_NS + 500000 },
+	};
+
+	if ((why = write_stamps("ts-nometa.pcapng", in, 3, t)) != NULL)
+	    return why;
+	if (t[1] != (uint64_t)(T0_NS + 10 * MS_NS + 77))
+	    return REASON("without metadata %" PRIu64 ", want the wall",
+			  t[1]);
+	if (t[2] != (uint64_t)(T0_NS + 20 * MS_NS + 500000))
+	    return REASON("after one without metadata %" PRIu64 ", want its"
+			  " wall", t[2]);
+    }
+
+    /* A long chain, 5 ms apart, 20 ppm of crystal drift and 300 us of
+     * jitter on the host clock: each timestamp stays within 2 ms of its
+     * wall, and the chain crosses the wrap of the counter (10 s of chip
+     * time per 2000 frames, from 8 s before the wrap). */
+    for (i = 0; i < 2000; i++) {
+	uint64_t units = RX_WRAP - 8000 * MS_UNITS + i * 5 * MS_UNITS;
+	int64_t  ideal = (int64_t)i * 5 * MS_NS;
+
+	chain[i].meta    = 1;
+	chain[i].rx      = units & (RX_WRAP - 1u);
+	chain[i].wall_ns = T0_NS + ideal + ideal / 50000
+			   + ((i % 3) - 1) * 300000;
+    }
+    {
+	static uint64_t tc[2000];
+	int64_t         d;
+
+	if ((why = write_stamps("ts-chain.pcapng", chain, 2000, tc)) != NULL)
+	    return why;
+	for (i = 0; i < 2000; i++) {
+	    d = (int64_t)tc[i] - chain[i].wall_ns;
+	    if (d > 2 * MS_NS || d < -2 * MS_NS)
+		return REASON("frame %zu is %" PRId64 " ns from its wall",
+			      i, d);
+	}
+	if (tc[1999] - tc[1] < (uint64_t)(1998 * 5 * MS_NS) - 1000 ||
+	    tc[1999] - tc[1] > (uint64_t)(1998 * 5 * MS_NS) + 1000)
+	    return REASON("chain span %" PRIu64 " ns, want 9990000000 from"
+			  " the chip", tc[1999] - tc[1]);
+    }
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
 /* 8. The note: a dissector's line, appended to the packet comment       */
 /*----------------------------------------------------------------------*/
 
@@ -1159,6 +1362,8 @@ main(void)
 					     case_comment_sentinels());
     step("EPB timestamp: one 64-bit ns count, not two 32-bit halves",
 					     case_epb_timestamp());
+    step("EPB timestamp of a frame with metadata: the chip's time",
+					     case_chip_timestamps());
     step("EPB note: a dissector line joins the comment",
 					     case_epb_note());
     step("three-packet file for tcpdump -r",         case_three_packets());

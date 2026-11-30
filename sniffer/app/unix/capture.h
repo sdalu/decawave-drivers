@@ -104,10 +104,13 @@ struct capture_meta {
  * when the ring lost frames between them, the same reading as
  * @p lost_chip.
  *
- * @p wall is the host clock at read-out, not the chip's: it is what a
- * pcapng timestamp and a far-side reassembly need, and @p meta.rx_time
- * is the precise one to use for anything between two frames of the same
- * capture.
+ * @p wall is the host clock at read-out, not the chip's: it carries the
+ * jitter of the read, and says when the host got the frame, not when it
+ * arrived. @p meta.rx_time is the chip's own arrival instant, exact to
+ * about 15.65 ps but only 40 bits wide (it wraps every 17.2 s) and
+ * knowing no calendar: it is the one to use between two frames of the
+ * same capture, and pcapng.c derives its packet timestamps from it,
+ * anchored to @p wall.
  */
 struct capture_frame {
     uint8_t  data[DW1000_FRAME_MAXSIZE];

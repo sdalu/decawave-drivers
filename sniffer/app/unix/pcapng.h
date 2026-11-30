@@ -43,7 +43,10 @@ int pcapng_open(const char *path, uint32_t snaplen);
 /**
  * Write one captured frame as an Enhanced Packet Block.
  *
- * The timestamp comes from @p frame->wall; @p frame->length becomes the
+ * The timestamp is the chip's arrival time (@p frame->meta.rx_time)
+ * anchored to the host clock (@p frame->wall) when @p frame->flags
+ * carries @p CAPTURE_F_METADATA, and @p frame->wall itself otherwise; see
+ * pcapng.c for the anchor. @p frame->length becomes the
  * block's captured length and @p frame->reported its original length,
  * which is larger exactly when the frame was truncated on capture (see
  * @p CAPTURE_F_TRUNCATED in capture.h). When @p frame->flags carries

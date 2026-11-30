@@ -349,9 +349,38 @@ the CRC: nothing here strips it, matching `capture.h`'s note that a
 sniffer forwards the frame whole. `if_tsresol` is written as 9
 (`write_idb()` in `pcapng.c`), because the timestamps this writer gives
 every packet
-are nanoseconds (`frame->wall`, `CLOCK_REALTIME` at read-out) and
-pcapng's own default resolution is microseconds; leaving it unstated
-would silently understate the precision actually written.
+are nanoseconds and pcapng's own default resolution is microseconds;
+leaving it unstated would silently understate the precision actually
+written.
+
+The packet timestamp is the chip's `rx_time`, not the host's read-out
+instant (`frame_timestamp()` in `pcapng.c`). The host clock
+(`frame->wall`, `CLOCK_REALTIME` when the frame leaves the ring) carries
+the scheduling jitter of that read, while the
+chip's stamp is exact to 1/(128 * 499.2 MHz), about 15.65 ps; the gaps
+between frames are what a reader of the file measures. The chip's
+counter is 40 bits (it wraps every 17.2 s) and has no calendar, so the
+timestamp is an anchor frame's host time plus the chip time since it,
+unwrapped by taking the number of wraps that lands closest to the host
+clock's own delta. The anchor is renewed on a frame that
+
+- comes more than 1 s after the previous frame by the host clock: with
+  several wraps possible the closest one is no longer a safe pick, so a
+  gap that long is where the wrap count becomes ambiguous;
+- derives a time more than 2 ms from its own host time: the transmitter's
+  and this host's crystals differ by a few tens of ppm, which is 2 ms
+  after about a minute or two, and a stepped host clock shows the same
+  way, so the bound keeps the file near the real time while the
+  intervals inside one anchor stay the chip's;
+- falls more than 1e14 ns from the anchor: a bound on the conversion's
+  64-bit arithmetic, not on the clocks.
+
+A frame without metadata has no chip time: it takes the host time and
+drops the anchor, since the next frame cannot be placed against it. Units
+become nanoseconds as `units * 625 / 39936` (the exact ratio, rounded to
+nearest), integer throughout: the product stays far below 2^63 for any
+span the bounds allow, where `units * 1e9 / 63897600000` would overflow
+at 2^33 units (0.13 s of chip time).
 
 Because `-w` gives the capture somewhere to go, `<dst_macaddr>` is now
 optional rather than required (`cmdline.c`'s destination check, and the

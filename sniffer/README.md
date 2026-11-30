@@ -126,6 +126,15 @@ which wireshark shows alongside the frame, for example:
 rx_time=317732323353 signal=-79.399dBm firstpath=-84.551dBm drift_ppm=2.763 carrier_ppm=2.009 fp=47684 noise=40/934
 ```
 
+The packet's time in the pcapng file, in nanoseconds, is the chip's
+arrival time anchored to the host clock: the time between two frames is
+the chip's, exact to about 15.65 ps, where the host clock's reading of
+each frame carries the jitter of the read. The absolute time is the host
+clock's, re-taken at the first frame, after a gap of more than 1 s
+between frames, and whenever the chip's time has moved more than 2 ms
+away from it; a frame captured with `--no-metadata` has the host clock's
+time and no chip time to anchor.
+
 That line is for reading: it rounds the clock offsets to ppm and leaves
 out the carrier integrator, the capture sequence number, the flags and
 both loss counts. Every packet therefore carries a second comment, last,
