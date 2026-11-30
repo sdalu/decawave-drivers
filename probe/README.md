@@ -330,7 +330,11 @@ A `status` other than `ok` says what was missing rather than dropping
 the exchange silently: `no-response` (the POLL went, nothing came
 back), `no-report` (the exchange went through FINAL and the REPORT
 never arrived, which leaves no distance at all, every estimate needing
-the responder's instants). The `drop_*` counters
+the responder's instants), `no-t-rf` (a double-sided exchange whose
+REPORT carried no `t_rf`, the responder having run single-sided or not
+having timestamped the FINAL; the single-sided estimate is still there).
+`resp_temp` and `resp_vbat` are absent when the responder's die read was
+refused. The `drop_*` counters
 on the `STATS` line separate "not heard" from "heard and rejected", and
 `drop_overrun` is the only way a frame this program received is lost;
 see the ring in `src/exchange.c`.

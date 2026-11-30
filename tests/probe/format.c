@@ -293,6 +293,7 @@ case_status_names(void)
 {
     static const char *want[] = {
 	"ok", "no-poll", "no-response", "no-final", "no-report", "bad-distance",
+	"no-t-rf",
     };
     size_t i;
     const char *got;

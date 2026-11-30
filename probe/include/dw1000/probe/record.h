@@ -67,6 +67,11 @@ typedef enum {
     DW1000_PROBE_STATUS_BAD_DISTANCE,  /**< six instants, intervals sum to
                                      zero or too long for the Neirynck
                                      products                              */
+    DW1000_PROBE_STATUS_NO_T_RF,       /**< double-sided, the REPORT carried no
+                                     t_rf (the responder ran single-sided,
+                                     or its FINAL was not timestamped); the
+                                     single-sided estimate is still computed
+                                     and present                           */
     DW1000_PROBE_STATUS__COUNT
 } dw1000_probe_status_t;
 

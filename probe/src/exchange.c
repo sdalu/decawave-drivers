@@ -128,6 +128,7 @@
 #define REPORT_HAS_T_RF   (1u << 0)
 #define REPORT_HAS_RX     (1u << 1)
 #define REPORT_HAS_FP     (1u << 2)
+#define REPORT_HAS_DIE    (1u << 3)
 
 /* 12-byte header + 8*5 REPORT payload, the widest frame this instrument
  * sends, plus a little slack; the 2-byte CRC the chip appends lands past
@@ -791,10 +792,11 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
 
         /* The die at the attempt, for REPORT. No send of this end is
          * pending here, the poll just received; should the read still be
-         * refused, the frame carries zeros rather than stack contents. */
+         * refused, the frame carries zeros rather than stack contents and
+         * REPORT_HAS_DIE stays clear. */
         int16_t  temp = 0;
         uint16_t vbat = 0;
-        (void)dw1000_read_temp_vbat(dw, &temp, &vbat);
+        bool     have_die = dw1000_read_temp_vbat(dw, &temp, &vbat);
 
         uint8_t  wire_seq = poll.data[4];
         uint16_t poll_src = get_u16le(&poll.data[7]);
@@ -809,7 +811,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw, long count, bool ss,
         if (!frame_send(dw, resp_buf, sizeof(resp_buf), &t_sr, !ss))
             continue;
 
-        uint32_t present = 0;
+        uint32_t present = have_die ? REPORT_HAS_DIE : 0;
         uint64_t t_rf    = 0;
 
         if (!ss) {
@@ -998,8 +1000,10 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
                     rec.resp_temp = (int16_t)(uint16_t)get_u40le(
                         &w[REPORT_TEMP * FRAME_WORD_LEN]);
                     rec.resp_vbat = (uint16_t)get_u40le(&w[REPORT_VBAT * FRAME_WORD_LEN]);
-                    rec.present  |= DW1000_PROBE_F_T_RP | DW1000_PROBE_F_T_SR |
-                                    DW1000_PROBE_F_RESP_TEMP | DW1000_PROBE_F_RESP_VBAT;
+                    rec.present  |= DW1000_PROBE_F_T_RP | DW1000_PROBE_F_T_SR;
+                    if (present & REPORT_HAS_DIE)
+                        rec.present |= DW1000_PROBE_F_RESP_TEMP |
+                                       DW1000_PROBE_F_RESP_VBAT;
                     if (present & REPORT_HAS_T_RF) {
                         rec.t_rf     = get_u40le(&w[REPORT_T_RF * FRAME_WORD_LEN]);
                         rec.present |= DW1000_PROBE_F_T_RF;
@@ -1016,8 +1020,12 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
                     if (dw1000_probe_distances(&rec)) {
                         bool have_all = (rec.present & (ss ? DW1000_PROBE_F_SS
                                                            : DW1000_PROBE_F_SYM)) != 0;
-                        rec.status = have_all ? DW1000_PROBE_STATUS_OK
-                                              : DW1000_PROBE_STATUS_BAD_DISTANCE;
+                        if (have_all)
+                            rec.status = DW1000_PROBE_STATUS_OK;
+                        else if (!ss && !(present & REPORT_HAS_T_RF))
+                            rec.status = DW1000_PROBE_STATUS_NO_T_RF;
+                        else
+                            rec.status = DW1000_PROBE_STATUS_BAD_DISTANCE;
                     }
                 }
             }

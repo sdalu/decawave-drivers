@@ -176,6 +176,9 @@ struct stub {
      * sided, the re-arm after RESPONSE) with a REPORT. */
     int           peer;          /* PEER_OFF, PEER_ANSWERS, PEER_NO_REPORT */
     bool          peer_ss;
+    bool          report_no_die; /* REPORT: the die read was refused    */
+    bool          report_no_rf;  /* REPORT: no t_rf, as a single-sided
+                                  * responder's has                     */
     bool          report_pending;/* single-sided: on the next RX_CONFIG  */
     uint8_t       pending_seq;
 
@@ -299,7 +302,7 @@ peer_header(uint8_t *f, char type, uint8_t seq)
  * first-path power is left absent, to see it printed `-`. */
 static void
 peer_report(struct stub *s, const struct sockaddr_un *peer,
-	    socklen_t peerlen, uint8_t seq, bool with_rf)
+	    socklen_t peerlen, uint8_t seq, bool with_rf, bool with_die)
 {
     uint8_t f[12 + 8 * 5];
     size_t  n = peer_header(f, 'T', seq);
@@ -307,11 +310,11 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
     put_u40le(&f[n + 0 * 5], PEER_T_RP);
     put_u40le(&f[n + 1 * 5], PEER_T_SR);
     put_u40le(&f[n + 2 * 5], with_rf ? PEER_T_RF : 0);
-    put_u40le(&f[n + 3 * 5], (uint64_t)(uint16_t)(int16_t)PEER_TEMP);
-    put_u40le(&f[n + 4 * 5], PEER_VBAT);
+    put_u40le(&f[n + 3 * 5], with_die ? (uint64_t)(uint16_t)(int16_t)PEER_TEMP : 0);
+    put_u40le(&f[n + 4 * 5], with_die ? PEER_VBAT : 0);
     put_u40le(&f[n + 5 * 5], PEER_RX);
     put_u40le(&f[n + 6 * 5], 0);
-    put_u40le(&f[n + 7 * 5], (with_rf ? 1u : 0u) | 2u);
+    put_u40le(&f[n + 7 * 5], (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u));
     stub_deliver(s, peer, peerlen, f, sizeof(f));
 }
 
@@ -406,7 +409,8 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 		}
 	    } else if (type == 'F' && s->peer == PEER_ANSWERS) {
 		dw1000_sleep(2000);
-		peer_report(s, peer, peerlen, seq, true);
+		peer_report(s, peer, peerlen, seq, !s->report_no_rf,
+			    !s->report_no_die);
 	    }
 	}
 	break;
@@ -428,7 +432,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	pthread_mutex_unlock(&s->lock);
 	if (report) {
 	    dw1000_sleep(2000);
-	    peer_report(s, peer, peerlen, report_seq, false);
+	    peer_report(s, peer, peerlen, report_seq, false, !s->report_no_die);
 	    break;
 	}
 
@@ -914,6 +918,8 @@ peer_set(struct stub *s, int peer, bool ss)
     s->queued = s->sent = 0;
     s->peer           = peer;
     s->peer_ss        = ss;
+    s->report_no_die  = false;
+    s->report_no_rf   = false;
     s->report_pending = false;
     s->gap_foreign    = false;
     pthread_mutex_unlock(&s->lock);
@@ -1109,6 +1115,52 @@ step_init_no_report(struct stub *s)
     if (!has(lines[0], "status=no-report") || has(lines[0], "t_sp=-") ||
 	has(lines[0], "t_rr=-") || has(lines[0], "t_sf=-") ||
 	!has(lines[0], "t_sr=-") || !has(lines[0], "ss_mm=-"))
+	return REASON("record: %s", lines[0]);
+    return NULL;
+}
+
+/* A REPORT whose responder's die read was refused leaves the presence bit
+ * clear: the record prints the responder's temperature and voltage as
+ * absent, never as the zeros the frame carries. */
+static const char *
+step_init_no_die(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+
+    peer_set(s, PEER_ANSWERS, false);
+    s->report_no_die = true;
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+    peer_set(s, PEER_OFF, false);
+
+    if (r.attempted != 1 || nlines != 2)
+	return REASON("attempted=%u lines=%u", r.attempted, nlines);
+    if (!has(lines[0], "status=ok") || !has(lines[0], "resp_temp=-") ||
+	!has(lines[0], "resp_vbat=-") || has(lines[0], "resp_rx=-"))
+	return REASON("record: %s", lines[0]);
+    return NULL;
+}
+
+/* A double-sided exchange whose REPORT carries no t_rf (the responder ran
+ * single-sided): no-t-rf, not bad-distance, with the single-sided
+ * estimate still there. */
+static const char *
+step_init_no_t_rf(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+
+    peer_set(s, PEER_ANSWERS, false);
+    s->report_no_rf = true;
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, 1, false, 0, OWN_ADDR, PEER_ADDR,
+				  "T1", collect);
+    peer_set(s, PEER_OFF, false);
+
+    if (r.attempted != 1 || nlines != 2)
+	return REASON("attempted=%u lines=%u", r.attempted, nlines);
+    if (!has(lines[0], "status=no-t-rf") || !has(lines[0], "exchange=ds") ||
+	has(lines[0], "ss_mm=-") || !has(lines[0], "t_rf=-"))
 	return REASON("record: %s", lines[0]);
     return NULL;
 }
@@ -2463,6 +2515,8 @@ main(void)
     step("initiator: negative warm-up", step_init_negative_warmup(&stub));
     step("initiator: single-sided",   step_init_ss(&stub));
     step("initiator: REPORT lost",    step_init_no_report(&stub));
+    step("initiator: no die in REPORT", step_init_no_die(&stub));
+    step("initiator: no t_rf in REPORT", step_init_no_t_rf(&stub));
     step("initiator: nobody answers", step_init_nobody(&stub));
     step("initiator: a count past 65535", step_init_count_wide());
     step("tx sends and is told",      step_tx(&stub));

@@ -36,6 +36,7 @@ dw1000_probe_status_name(dw1000_probe_status_t status)
     case DW1000_PROBE_STATUS_NO_FINAL:     return "no-final";
     case DW1000_PROBE_STATUS_NO_REPORT:    return "no-report";
     case DW1000_PROBE_STATUS_BAD_DISTANCE: return "bad-distance";
+    case DW1000_PROBE_STATUS_NO_T_RF:      return "no-t-rf";
     case DW1000_PROBE_STATUS__COUNT:       break;
     }
     return "invalid";
