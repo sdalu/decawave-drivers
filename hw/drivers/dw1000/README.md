@@ -345,9 +345,11 @@ largest payload you may pass is that less `DW1000_CRC_LENGTH`, because
 the driver adds the two bytes before the ceiling applies. A longer
 payload is refused with `DW1000_TX_ERR_FRAME_SIZE`.
 
-`dw1000_tx_fctrl()` still clamps, for a caller writing `TX_FCTRL` itself
-and having already decided what it means. The refusal sits in the send
-path instead.
+`dw1000_tx_fctrl()`, for a caller writing `TX_FCTRL` itself, refuses a
+length past `dw1000_tx_get_frame_maxsize()` the same way, and an
+offset past the 10-bit `TXBOFFS` field (1023): it returns
+`DW1000_TX_ERR_FRAME_SIZE` and leaves `TX_FCTRL` as it was, so its
+return is checked before `dw1000_tx_start()`.
 
 ### Two errata worth knowing
 

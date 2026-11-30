@@ -322,6 +322,7 @@ void _dw1000_tx_release(dw1000_t *dw) {
     dw->tx_suspect = 0;
     dw->tx_consumed++;
     _dw1000_tx_clock_release(dw);
+    _dw1000_tx_wake_release(dw);
 }
 
 uint32_t dw1000_tx_get_consumed(dw1000_t *dw) {
@@ -406,6 +407,7 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
     _dw1000_state_off(dw);
     dw->tx_suspect = 0;
     _dw1000_tx_clock_release(dw);
+    _dw1000_tx_wake_release(dw);
     if (dw->config->cb.tx_dropped)
 	dw->config->cb.tx_dropped(dw);
     return true;
@@ -487,8 +489,15 @@ static inline bool _dw1000_rx_lde_pending(uint32_t status) {
  *          instead of after it.
  *
  * @param[in]  dw       driver context
+ *
+ * @return what _dw1000_rx_start() answered for the enable written, or 0
+ *         when none was: 1 for a delayed start the chip found late and
+ *         started at once, @p DW1000_RX_ERR_TOO_LATE for one it left
+ *         down under @p DW1000_RX_IDLE_ON_DELAY_ERROR. Only a start
+ *         recorded over a send is delayed here, so anything but 0 is
+ *         that start's delay dropped.
  */
-static void _dw1000_rx_reconcile(dw1000_t *dw) {
+static int _dw1000_rx_reconcile(dw1000_t *dw) {
     if ((dw->rx_want != DW1000_RX_WANT_NONE) && _dw1000_rx_up(dw)) {
 	// Up already, WAIT4RESP's doing: a recorded start is spent, and
 	// its delay with it, or a later enable would wait for a stale time
@@ -506,8 +515,9 @@ static void _dw1000_rx_reconcile(dw1000_t *dw) {
 	// was asked for, not the DX_TIME the host may have set since
 	if (mode & DW1000_RX_DELAYED_START)
 	    dw1000_txrx_set_time(dw, dw->rx_want_dx);
-	_dw1000_rx_start(dw, mode, false);
+	return _dw1000_rx_start(dw, mode, false);
     }
+    return 0;
 }
 
 
@@ -776,13 +786,15 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
     // completion is taken for the response, as double buffered: the
     // RX_W4R kept for the owed reset and for tx_done is over once both
     // have run. Left in RX_W4R, the reconcile at the end of the pass
-    // would take WAIT4RESP's one-shot receiver for still listening and
-    // rx_keep_on would stop listening. Only for the policy's standing
-    // ask: with nothing asked, the receiver is left as the chip left it.
+    // would take WAIT4RESP's one-shot receiver for still listening:
+    // rx_keep_on would stop listening, and a start the host recorded
+    // over the send (ONCE) would be spent on a receiver that is down.
+    // Only when something is asked: with nothing asked, the receiver is
+    // left as the chip left it.
     if (! cfg->dblbuff && tx_completed &&
 	(status & DW1000_FLG_SYS_STATUS_RXFCG) &&
 	(dw->state == DW1000_STATE_RX_W4R) &&
-	(dw->rx_want == DW1000_RX_WANT_KEEP))
+	(dw->rx_want != DW1000_RX_WANT_NONE))
 	_dw1000_state_rx_retake(dw);
 }
 
@@ -832,6 +844,7 @@ bool dw1000_process_events(dw1000_t *dw) {
         _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
 			   DW1000_MSK_SYS_STATUS_ALL_TX);
 	_dw1000_tx_clock_release(dw);
+	_dw1000_tx_wake_release(dw);
     }
 
     // RX overrun (double buffered only), UM §4.3.3: a frame arrived
@@ -927,9 +940,13 @@ bool dw1000_process_events(dw1000_t *dw) {
     //   back on before the callback when the policy or a recorded start
     //   wants it, every microsecond down being a preamble missed. Not
     //   over a send in flight, which leaves the reconcile nothing to do.
+    // Set when a delayed start recorded over a send found its DX_TIME
+    // passed as one of the reconciles below enabled it (UM §3.3)
+    bool delay_dropped = false;
+
     if (status & DW1000_MSK_SYS_STATUS_ALL_RX_TO) {
 	_dw1000_rx_down(dw, rx_drop);
-	_dw1000_rx_reconcile(dw);
+	delay_dropped |= _dw1000_rx_reconcile(dw) != 0;
 
         // Call the corresponding callback if present
         if (cfg->cb.rx_timeout) {
@@ -939,7 +956,7 @@ bool dw1000_process_events(dw1000_t *dw) {
 
     if ((status & DW1000_MSK_SYS_STATUS_ALL_RX_ERR) || lde_cut) {
 	_dw1000_rx_down(dw, rx_drop);
-	_dw1000_rx_reconcile(dw);
+	delay_dropped |= _dw1000_rx_reconcile(dw) != 0;
 
         // Call the corresponding callback if present
 	//   The cut frame is handed the word the pass was entered with,
@@ -955,7 +972,20 @@ bool dw1000_process_events(dw1000_t *dw) {
     // and nothing has it up (not over a send on the air, whose
     // completion pass gets here too). With the two branches above,
     // this is the only RXENAB written on the policy's behalf.
-    _dw1000_rx_reconcile(dw);
+    delay_dropped |= _dw1000_rx_reconcile(dw) != 0;
+
+    // The host's dw1000_rx_start() returned 0 when the start was
+    // recorded, long before the chip refused its delay, so the refusal
+    // is reported here, through rx_error: a word carrying HPDWARN, the
+    // chip's own flag for a delayed receive commanded too late (UM
+    // §7.2.17), and no receive error bit, which is how a host tells it
+    // from a failed reception. The receiver listens at once by then, or
+    // stays down under DW1000_RX_IDLE_ON_DELAY_ERROR.
+    if (delay_dropped) {
+	processed = true;
+	if (cfg->cb.rx_error)
+	    cfg->cb.rx_error(dw, DW1000_FLG_SYS_STATUS_HPDWARN);
+    }
 
     return processed || (status & (DW1000_FLG_SYS_STATUS_RXFCG     |
 				   DW1000_FLG_SYS_STATUS_TXFRS     |
@@ -1014,6 +1044,10 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
 
     // Restore interrupt mask
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, sys_mask); 
+
+    // After the restore, which would otherwise put it back: nothing is
+    // pending any more, so no completion owes a receiver restart
+    _dw1000_tx_wake_release(dw);
 }
 
 
@@ -1061,8 +1095,8 @@ uint8_t dw1000_tx_power_to_05db(uint32_t txpower) {
 }
 
 
-void dw1000_tx_fctrl(dw1000_t *dw, size_t length, size_t offset,
-		     int tx_mode) {
+int dw1000_tx_fctrl(dw1000_t *dw, size_t length, size_t offset,
+		    int tx_mode) {
     /* The standard PHR carries a 7-bit length, so a frame longer than
      * 127 bytes needs the proprietary long frame mode (PHR_MODE = 11,
      * UM §7.2.10 p. 75 and §3.4 p. 27). TFLEN+TFLE is 10 bits wide
@@ -1070,35 +1104,24 @@ void dw1000_tx_fctrl(dw1000_t *dw, size_t length, size_t offset,
      * but cannot be carried on air, so the limit is a property of the
      * PHR mode, not of the field width.
      *
-     * Computed into a local rather than spelled inside the
-     * DW1000_ASSERT() argument list: C11 §6.10.3 ¶11 makes a
-     * preprocessor directive inside a macro argument list undefined
-     * behaviour, and cppcheck reacts to one by refusing to expand the
-     * macro and abandoning the rest of the file.
+     * Refused, with TX_FCTRL left as it was: TFLEN+TFLE occupy bits 0-9,
+     * and a longer length shifted into place would reach TXBR (bits
+     * 13-14) and change the on-air bitrate; held to the maximum, the
+     * frame would go out with its last bytes missing. A caller holding
+     * a length the chip cannot carry has to decide what to send instead.
      */
-    const size_t max_length = dw1000_tx_get_frame_maxsize(dw);
-    DW1000_ASSERT(length <= max_length, "bad frame length");
+    if (length > dw1000_tx_get_frame_maxsize(dw))
+	return DW1000_TX_ERR_FRAME_SIZE;
 
-    // TXBOFFS is a 10-bit field; a larger offset would corrupt the
-    // neighbouring TX_FCTRL bits
+    // TXBOFFS is a 10-bit field, bits 22-31: a larger offset shifted
+    // into place would be cut at the top of the word, and the frame sent
+    // from a buffer offset the caller never wrote. Refused the same way.
     const size_t max_offset =
 	DW1000_MSK_TX_FCTRL_TXBOFFS    >> DW1000_SFT_TX_FCTRL_TXBOFFS;
-    DW1000_ASSERT(offset <= max_offset, "bad buffer offset");
+    if (offset > max_offset)
+	return DW1000_TX_ERR_FRAME_SIZE;
 
-    // The asserts above are compiled out on four of the five ports, so
-    // both values are clamped as well before they are shifted into
-    // place. TFLEN+TFLE occupy bits 0-9 and TXBOFFS bits 22-31: an
-    // out of range length shifts into TXBR (bits 13-14) and silently
-    // changes the on-air bitrate, which is a far worse failure than the
-    // truncated frame clamping gives, and the same silent-clamp
-    // behaviour dw1000_tx_write_frame_data() already applies to the
-    // buffer write this length describes.
-    if (length > max_length) length = max_length;
-    if (offset > max_offset) offset = max_offset;
-
-    // Cached once clamped: the dropped-send check waits the airtime of
-    // this length, and an unclamped one would make it wait for a frame
-    // longer than the one TX_FCTRL describes.
+    // The dropped-send check waits the airtime of this length
     dw->tx_length = (uint16_t)length;
 
     uint32_t tx_fctrl = dw->reg.tx_fctrl;
@@ -1110,6 +1133,7 @@ void dw1000_tx_fctrl(dw1000_t *dw, size_t length, size_t offset,
 	(offset << DW1000_SFT_TX_FCTRL_TXBOFFS) ;
 
     _dw1000_reg_write32(dw, DW1000_REG_TX_FCTRL, 0, tx_fctrl);
+    return 0;
 }
 
 
@@ -1175,9 +1199,26 @@ _dw1000_tx_arm(dw1000_t *dw, const dw1000_tx_dated_t *armed)
  * stay down. Unmasked here instead; SYS_MASK raises the line for an
  * event already set as for one to come (UM §7.2.16). */
 static void _dw1000_tx_wake_owed(dw1000_t *dw) {
-    if ((dw->rx_want != DW1000_RX_WANT_NONE) &&
-	(dw->config->cb.tx_done == NULL))
-	dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
+    if ((dw->rx_want == DW1000_RX_WANT_NONE) ||
+	(dw->config->cb.tx_done != NULL) || dw->tx_wake)
+	return;
+    // Only a mask the driver changes is the driver's to put back: one
+    // the host unmasked itself stays unmasked after the completion
+    const uint32_t sys_mask =
+	_dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
+    if (sys_mask & DW1000_FLG_SYS_MASK_MTXFRS)
+	return;
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
+			(sys_mask | DW1000_FLG_SYS_MASK_MTXFRS) &
+			DW1000_MSK_SYS_MASK);
+    dw->tx_wake = 1;
+}
+
+void _dw1000_tx_wake_release(dw1000_t *dw) {
+    if (! dw->tx_wake)
+	return;
+    dw->tx_wake = 0;
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, false);
 }
 
 int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
@@ -1299,6 +1340,7 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 	// Nothing is pending anymore: let the TX clock be sequenced again
 	// (Errata 1.4 §3.1)
 	_dw1000_tx_clock_release(dw);
+	_dw1000_tx_wake_release(dw);
 
 	return DW1000_TX_ERR_TOO_LATE;
     }

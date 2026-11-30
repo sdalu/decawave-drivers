@@ -920,8 +920,10 @@ main(int argc, char *argv[])
         for (int n = 0; n < count; n++) {
             dw1000_txrx_off(&dw0);
             dw1000_tx_write_frame_data(&dw0, f, sizeof f, 0);
-            dw1000_tx_fctrl(&dw0, sizeof f + 2, 0, DW1000_TX_IMMEDIATE);
-            int rc = dw1000_tx_start(&dw0, DW1000_TX_IMMEDIATE);
+            int rc = dw1000_tx_fctrl(&dw0, sizeof f + 2, 0,
+                                     DW1000_TX_IMMEDIATE);
+            if (rc == 0)
+                rc = dw1000_tx_start(&dw0, DW1000_TX_IMMEDIATE);
             if (rc == 0) started++;
             /* Until the frame is reported out, or its airtime and 5 ms
              * more have gone: a slow radio setting outlasts a fixed wait. */

@@ -236,10 +236,18 @@
     ((x) / DW1000_TIME_CLOCK_MHZ)
 
 /**
- * @brief Convert msec to DW1000 clock unit (rounded)
+ * @brief Convert msec to DW1000 clock unit (rounded up)
+ * @details By whole seconds and the milliseconds left, as
+ *          @p DW1000_USEC_TO_CLOCK(), so that the product with the
+ *          clock stays inside 64 bits for any span whose ticks do: a
+ *          single product passes 2^64 above about 2.9e8 ms.
+ *          @p x is an integer count of milliseconds, converted to
+ *          uint64_t: a fraction is dropped. Evaluates @p x twice.
  */
 #define DW1000_MSEC_TO_CLOCK(x)					\
-    ((((x) * DW1000_TIME_CLOCK_HZ) + (1000-1)) / 1000)
+    ((((uint64_t)(x) / 1000) * DW1000_TIME_CLOCK_HZ) +		\
+     ((((uint64_t)(x) % 1000) * DW1000_TIME_CLOCK_HZ) +		\
+      (1000-1)) / 1000)
 
 /**
  * @brief Convert DW1000 clock unit to msec
@@ -333,7 +341,8 @@
 #define DW1000_TX_ERR_TOO_LATE      (-1)
 /** A transmission is still in flight; its completion is not consumed */
 #define DW1000_TX_ERR_BUSY          (-2)
-/** The frame is longer than @p dw1000_tx_get_frame_maxsize() allows */
+/** The frame is longer than @p dw1000_tx_get_frame_maxsize() allows, or
+ *  (@p dw1000_tx_fctrl()) its buffer offset is past what TXBOFFS holds */
 #define DW1000_TX_ERR_FRAME_SIZE    (-3)
 /** No lead is configured, or the one given is at or below the airtime */
 #define DW1000_TX_ERR_LEAD          (-4)
@@ -617,7 +626,8 @@ typedef struct dw1000_config {
      * its completion rather than refused. Without a tx_done callback,
      * TXFRS is unmasked (DW1000_FLG_SYS_MASK_MTXFRS) at a send made
      * while the receiver is owed a restart, so that its completion
-     * still raises the interrupt whose pass makes it.
+     * still raises the interrupt whose pass makes it, and masked again
+     * once that send is over; a mask the host set itself is left alone.
      */
     uint8_t    rx_keep_on:1;
 #if DW1000_WITH_DEBUG || defined(__DOXYGEN__)
@@ -709,6 +719,13 @@ typedef struct dw1000_config {
 	 *     - Leading edge detection processing error (LDEERR)
 	 *     - Receive SFD timeout (RXSFDTO)
 	 *     - Automatic frame filtering rejection (AFFREJ)
+	 *
+	 * And, with @p status DW1000_FLG_SYS_STATUS_HPDWARN and no receive
+	 * error bit, for a delayed dw1000_rx_start() recorded over a send
+	 * whose DX_TIME had passed when the driver enabled the receiver for
+	 * it, at that send's completion: the delay was dropped, the
+	 * receiver listening at once, or down under
+	 * DW1000_RX_IDLE_ON_DELAY_ERROR.
 	 *
 	 * Default interruption mask: DW1000_MSK_SYS_MASK_ALL_RX_ERR
 	 */
@@ -828,6 +845,9 @@ struct dw1000 {
                             //  Past the airtime it is a
                             //  dropped send.
     uint8_t  tx_clk_forced; // TX clock forced on (errata 1.4 3.1, TX-1)
+    uint8_t  tx_wake;       // TXFRS unmasked by the driver, with no
+                            //  tx_done callback, for a receiver restart
+                            //  owed at the pending send's completion
 
     // Sends: their lead, and what became of them
     uint32_t tx_ton;        // Preamble+SFD airtime, ticks (APS022 5.4)
@@ -1783,6 +1803,21 @@ void _dw1000_tx_clock_release(dw1000_t *dw);
 
 /**
  * @internal
+ * @brief  Mask TXFRS again if this driver unmasked it for a receiver
+ *         restart owed at a send's completion
+ *
+ * @details Nothing when the driver did not unmask it, so that a mask the
+ *          host set itself is left as it is. Called where the send it
+ *          was unmasked for is over, beside _dw1000_tx_clock_release():
+ *          left unmasked, every later completion raises the interrupt
+ *          of a host that asked for none.
+ *
+ * @param[in]  dw       driver context
+ */
+void _dw1000_tx_wake_release(dw1000_t *dw);
+
+/**
+ * @internal
  * @brief Force the transmitter clock on, or return it to sequencing
  *        (Errata 1.4 3.1, TX-1; the definition says why)
  *
@@ -2020,10 +2055,11 @@ dw1000_tx_get_frame_maxsize(dw1000_t *dw)
  *          the 2-byte CRC)
  *
  * @note In standard mode length can be up to 127 bytes,
- *       in proprietary long-frame-mode length can be up to 1023 bytes.
- *       An out of range length is clamped (and asserted on, where the
- *       port keeps asserts): the standard PHR cannot carry more than
- *       127 (UM §7.2.10, §3.4).
+ *       in proprietary long-frame-mode length can be up to 1023 bytes
+ *       (@p dw1000_tx_get_frame_maxsize()): the standard PHR cannot
+ *       carry more than 127 (UM §7.2.10, §3.4). A longer length is
+ *       refused, and nothing is written; so is an offset past the
+ *       10-bit TXBOFFS field (1023).
  *
  * @pre   @p dw1000_configure() has been called: the preamble, PRF and
  *        bitrate it cached in the TX_FCTRL base are written out again
@@ -2033,8 +2069,14 @@ dw1000_tx_get_frame_maxsize(dw1000_t *dw)
  * @param length    frame length
  * @param offset    frame offset in DW TX buffer
  * @param tx_mode   use DW1000_TX_RANGING flag, to indicate a ranging frame
+ *
+ * @retval  0        TX_FCTRL written
+ * @retval <0        Refused, TX_FCTRL left as it was:
+ *                   @p DW1000_TX_ERR_FRAME_SIZE when @p length is past
+ *                   @p dw1000_tx_get_frame_maxsize(), or @p offset past
+ *                   what TXBOFFS holds (1023)
  */
-void dw1000_tx_fctrl(dw1000_t *dw, size_t length, size_t offset, int tx_mode);
+int dw1000_tx_fctrl(dw1000_t *dw, size_t length, size_t offset, int tx_mode);
 
 /**
  * @brief Write data to the DW TX buffer
@@ -2162,6 +2204,7 @@ dw1000_tx_clear_status_done(dw1000_t *dw)
     // released here as in the TXFRS branch of dw1000_process_events(),
     // or a polling host keeps it forced on after the send is over.
     _dw1000_tx_clock_release(dw);
+    _dw1000_tx_wake_release(dw);
 }
 
 
@@ -2365,8 +2408,12 @@ void dw1000_rx_set_frame_filtering(dw1000_t *dw, uint16_t bitmask);
  *                   receiver waits for that time. Should it have passed
  *                   by then, the delayed-start error is handled as here
  *                   (an immediate start, or none with
- *                   @p DW1000_RX_IDLE_ON_DELAY_ERROR), and nothing
- *                   reports it, this call having returned already.
+ *                   @p DW1000_RX_IDLE_ON_DELAY_ERROR), this call having
+ *                   returned already, and the pass reports it through
+ *                   the rx_error callback, its status
+ *                   @p DW1000_FLG_SYS_STATUS_HPDWARN with no receive
+ *                   error bit. Without an rx_error callback nothing
+ *                   reports it.
  * @retval <0        Refused, one of @ref RxError:
  *                   @p DW1000_RX_ERR_TOO_LATE when
  *                   @p DW1000_RX_DELAYED_START and

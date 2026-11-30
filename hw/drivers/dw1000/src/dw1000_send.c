@@ -146,12 +146,10 @@ _dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
 	(dw->rx_held || _dw1000_rx_unread(dw)))
 	return DW1000_TX_ERR_BUFFER_HELD;
 
-    // Refuse a frame the chip cannot carry, rather than let
-    // dw1000_tx_fctrl() clamp it. That clamp is the right behaviour for
-    // a caller writing TX_FCTRL itself, which has already decided what
-    // it means; here the length came from the caller's own payload, and
-    // clamping silently drops its last bytes. The assert beside the
-    // clamp does not help: it is compiled out on four of the five ports.
+    // Refuse a frame the chip cannot carry. dw1000_tx_fctrl() refuses
+    // one too, and its answer is returned below; checked here as well
+    // because the length it is handed has the CRC added, and an add
+    // that wraps would hand it a short frame it accepts.
     // The frame the chip appends the CRC to is the one that must fit, so
     // the payload is held to the maximum less the CRC, and is compared
     // before the CRC is added: a length within the CRC of SIZE_MAX would
@@ -165,8 +163,7 @@ _dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
     length += crc;
 
     // Set frame control parameters
-    dw1000_tx_fctrl(dw, length, 0, tx_mode);
-    return 0;
+    return dw1000_tx_fctrl(dw, length, 0, tx_mode);
 }
 
 #if DW1000_WITH_EXTENDED_SEND

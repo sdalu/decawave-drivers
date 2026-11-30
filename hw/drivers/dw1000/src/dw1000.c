@@ -591,6 +591,7 @@ void _dw1000_softreset(dw1000_t *dw) {
     // Reset internal flags
     _dw1000_state_off(dw);
     dw->tx_clk_forced = 0;
+    dw->tx_wake       = 0;
     dw->rx_reset_due  = 0;
     dw->rx_want       = DW1000_RX_WANT_NONE;
     dw->rx_want_mode  = DW1000_RX_IMMEDIATE;
@@ -948,11 +949,18 @@ void _dw1000_radio_tuning(dw1000_t *dw) {
     // => Request "TX start" and "TRX off" at the same time
     _dw1000_reg_write8 (dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TRXOFF);
-    // The TRXOFF stops a listening receiver: a state still reading RX
-    // would have the rx_keep_on reconcile see it up, start nothing, and
-    // the next frame would be lost
-    if (_dw1000_rx_up(dw))
-	_dw1000_state_off(dw);
+    // The TRXOFF stops whatever the transceiver was doing, and nothing
+    // of it may stand afterwards. A listening receiver: a state still
+    // reading RX would have the rx_keep_on reconcile see it up, start
+    // nothing, and the next frame would be lost. A pending send, which
+    // it cancels with no TXFRS ever raised (UM §7.2.15): a state still
+    // reading TX would refuse the next send until the dropped-send
+    // check gave up on it and reported it through tx_dropped, the TX
+    // clock forced on for it (Errata 1.4 §3.1) all that while.
+    _dw1000_state_off(dw);
+    dw->tx_suspect = 0;
+    _dw1000_tx_clock_release(dw);
+    _dw1000_tx_wake_release(dw);
 }
 
 

@@ -577,8 +577,8 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
         uint32_t t = PROBE_EXCHANGE_FRAME_TIMEOUT_US;
         dw1000_rx_set_timeout(dw, (uint16_t)(t > 65535U ? 65535U : t));
     }
-    dw1000_tx_fctrl(dw, len + 2, 0, mode);
-    started = dw1000_tx_start(dw, mode) == 0;
+    started = (dw1000_tx_fctrl(dw, len + 2, 0, mode) == 0) &&
+              (dw1000_tx_start(dw, mode) == 0);
 
     if (!started)
         return false;
