@@ -147,10 +147,8 @@ mkdir -p -- "$(dirname -- "$out")" || die "cannot create $(dirname -- "$out")"
     # The compile-time options this program's radio configuration
     # (main.c's dw1000_radio) assumes: the driver's own defaults,
     # spelled out rather than left implicit, exactly as
-    # probe/app/unix/build.sh and rpi-redskin/build.sh do, and the same
-    # four the build.sh this replaces set.
+    # probe/app/unix/build.sh and rpi-redskin/build.sh do.
     set -- "$@" -DDW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH=1
-    set -- "$@" -DDW1000_WITH_PROPRIETARY_SFD=1
     set -- "$@" -DDW1000_WITH_PROPRIETARY_LONG_FRAME=0
     set -- "$@" -DDW1000_WITH_SFD_TIMEOUT=0
 

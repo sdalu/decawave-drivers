@@ -65,7 +65,7 @@ config DW1000_PROPRIETARY_PREAMBLE_LENGTH
 
 config DW1000_PROPRIETARY_SFD
         bool "Add support for proprietary SFD"
-	default y
+	default n
 
 config DW1000_PROPRIETARY_LONG_FRAME
         bool "Add support for proprietary long frame"

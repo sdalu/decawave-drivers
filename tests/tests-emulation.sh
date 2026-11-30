@@ -42,6 +42,11 @@ top=`dirname "$0"`/..
 cc=${CC:-cc}
 cflags=${CFLAGS:--Wall -Wextra}
 
+# The tests set the radio's SFD field (struct dw1000_radio.proprietary.sfd),
+# which exists only where the option is on, and the option is off when
+# undefined, so every build here states it.
+sfdopt=-DDW1000_WITH_PROPRIETARY_SFD=1
+
 # From dw1000.cmake, like everything else that needs to know the files.
 m="sh $top/scripts/manifest.sh"
 inc="-I$top/`$m incdir` -I$top/`$m inc emulation`"
@@ -94,7 +99,7 @@ for t in $tests; do
     dblbuff) extra="$extra -DDW1000_EMULATION_TEST_HOOKS=1" ;;
     esac
 
-    if ! $cc $cflags $extra $inc -DDW1000_VERSION_GIT="\"$gitver\"" \
+    if ! $cc $cflags $sfdopt $extra $inc -DDW1000_VERSION_GIT="\"$gitver\"" \
 	    -pthread -o "$tmp/$t" "$top/tests/emulation/$file.c" $src \
 	    $libs > "$tmp/build.log" 2>&1; then
 	sed 's/^/  /' "$tmp/build.log"

@@ -12,7 +12,7 @@ syscfg.defs:
         value: 'TRUE'
     DW1000_WITH_PROPRIETARY_SFD:
         description: 'Add support for DecaWave proprietary start of frame delivery. Use TRUE to enable, or FALSE to disable'
-        value: 'TRUE'
+        value: 'FALSE'
     DW1000_WITH_PROPRIETARY_LONG_FRAME:
         description: 'Add support for DecaWave proprietary long frame support. Use TRUE to enable, or FALSE to disable'
         value: 'FALSE'

@@ -88,7 +88,7 @@ probe [options] info | config | power
   --pac=SYMBOLS            8 16 32 64                      [8]
   --code=N                 preamble code, both ways        [10]
   --tx-code=N, --rx-code=N one way only
-  --sfd=decawave|standard                                  [decawave]
+  --sfd=decawave|standard                                  [standard]
   --antenna-delay=TICKS    both ways, device ticks         [16475]
   --tx-antenna-delay=TICKS, --rx-antenna-delay=TICKS
 

@@ -361,7 +361,7 @@ usage(FILE *out, const char *prog)
         "  --pac=SYMBOLS     8 16 32 64 (default 8)\n"
         "  --code=N          preamble code, both ways (default 10);\n"
         "                    --tx-code=N, --rx-code=N for one of them\n"
-        "  --sfd=decawave|standard  (default decawave)\n"
+        "  --sfd=decawave|standard  (default standard)\n"
         "  --antenna-delay=TICKS  both ways (default 16475);\n"
         "                    --tx-antenna-delay=, --rx-antenna-delay=\n"
         "  --node=NAME       origin node name emitted lines carry\n"

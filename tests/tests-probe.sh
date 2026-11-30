@@ -55,6 +55,10 @@ top=`dirname "$0"`/..
 cc=${CC:-cc}
 cflags=${CFLAGS:--Wall -Wextra}
 
+# exchange.c sets the radio SFD field, which exists only where the option
+# is on, and the option is off when undefined, so the build states it.
+sfdopt=-DDW1000_WITH_PROPRIETARY_SFD=1
+
 # From dw1000.cmake, like everything else that needs to know the files;
 # never hardcoded here, which is what tests/check-manifest.sh punishes.
 m="sh $top/scripts/manifest.sh"
@@ -100,7 +104,7 @@ for t in format exchange exchange_profiling; do
 
     echo "probe: building the $t test, port/emulation, exchange.c, $cc"
 
-    if ! $cc $cflags $inc $extra -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
+    if ! $cc $cflags $sfdopt $inc $extra -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
 	    -o "$tmp/$t" \
 	    "$top/tests/probe/$file.c" $src $libs \
 	    > "$tmp/build.log" 2>&1; then

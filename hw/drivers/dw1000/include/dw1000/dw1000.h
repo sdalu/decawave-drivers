@@ -46,7 +46,7 @@
  * @brief Add support for proprietary SFD
  */
 #if !defined(DW1000_WITH_PROPRIETARY_SFD) || defined(__DOXYGEN__)
-#define DW1000_WITH_PROPRIETARY_SFD 1
+#define DW1000_WITH_PROPRIETARY_SFD 0
 #endif
 
 /**

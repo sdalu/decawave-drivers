@@ -28,7 +28,7 @@ Usage: uwb-sniffer [OPTIONS]* [<dst_macaddr>]
       --code=INT             preamble code, both ways (default: 10)
       --tx-code=INT          TX preamble code
       --rx-code=INT          RX preamble code
-      --sfd=STRING           decawave or standard (default: decawave)
+      --sfd=STRING           decawave or standard (default: standard)
       --antenna-delay=LONG   antenna delay, both ways, in device ticks
                              (default: 16475)
       --tx-antenna-delay=LONG  antenna TX delay, in device ticks
@@ -56,7 +56,8 @@ the sniffer as it stands, antenna delays in ticks included. `make check`
 holds the two to each other. The spellings this program had before
 (`--tx_plen`, `--rx_pac`, `--tx_pcode`, `--rx_pcode`, and `--tx_delay` /
 `--rx_delay` in metres) still work and are left out of `--help`.
-`--sfd=standard` is how to hear nodes that do not use the Decawave SFD:
+`--sfd=decawave` (needs a driver built with `DW1000_WITH_PROPRIETARY_SFD`)
+is how to hear nodes that use the Decawave SFD:
 with it on, the receiver hears only the Decawave sequence.
 
 `<dst_macaddr>` is now optional: give it to send frames over ethernet, `-w`

@@ -28,7 +28,7 @@
  *
  * The defaults are this instrument's (probe/DESIGN.md, "Radio
  * configuration parity"): channel 5, 6.8 Mb/s, 64 MHz PRF, 128-symbol
- * preamble, PAC 8, code 10 both ways, the Decawave SFD. The antenna
+ * preamble, PAC 8, code 10 both ways, the standard SFD. The antenna
  * delays have none: they are calibrated per platform, so the shell
  * supplies its own (probe/DESIGN.md, "Antenna delay: read it, do not
  * transcribe it").
@@ -68,8 +68,8 @@ struct dw1000_probe_radio {
 /**
  * @brief This instrument's radio, with the platform's antenna delays.
  *
- * The Decawave SFD is the default where the driver is built with
- * DW1000_WITH_PROPRIETARY_SFD, the standard one where it is not.
+ * The Decawave SFD is the default only where the driver is built with
+ * DW1000_WITH_PROPRIETARY_SFD=1, the standard one where it is not.
  */
 void dw1000_probe_radio_default(struct dw1000_probe_radio *radio,
                                 uint16_t tx_antenna_delay,

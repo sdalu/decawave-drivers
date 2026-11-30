@@ -325,7 +325,7 @@ options:					## print the compile-time options and their defaults
 	@echo ''
 	@printf '  %-42s %s\n' \
 	    DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH  1 \
-	    DW1000_WITH_PROPRIETARY_SFD              1 \
+	    DW1000_WITH_PROPRIETARY_SFD              0 \
 	    DW1000_WITH_PROPRIETARY_LONG_FRAME       0 \
 	    DW1000_WITH_EXTENDED_SEND                1 \
 	    DW1000_WITH_SFD_TIMEOUT                  0 \

@@ -162,7 +162,7 @@ the compiler command line. `make options` prints this table.
 | Option (prefix `DW1000_WITH_`) | Default | Effect                    |
 | ------------------------------ | ------- | ------------------------- |
 | `PROPRIETARY_PREAMBLE_LENGTH`  | 1       | non-standard lengths      |
-| `PROPRIETARY_SFD`              | 1       | the Decawave SFD          |
+| `PROPRIETARY_SFD`              | 0       | the Decawave SFD          |
 | `PROPRIETARY_LONG_FRAME`       | 0       | frames to 1023, not 127   |
 | `EXTENDED_SEND`                | 1       | delayed and stamped sends |
 | `SFD_TIMEOUT`                  | 0       | caller-chosen SFD timeout |

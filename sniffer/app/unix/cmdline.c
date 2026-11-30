@@ -83,7 +83,7 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	{ "rx-code",          0 , POPT_ARG_INT,
 	  &config->rx_pcode,  7 , "RX preamble code", NULL },
 	{ "sfd",              0 , POPT_ARG_STRING,
-	  &config->sfd_arg,   9 , "decawave or standard (default: decawave)",
+	  &config->sfd_arg,   9 , "decawave or standard (default: standard)",
 	  NULL },
 
 	// UWB hardware configuration

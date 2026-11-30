@@ -111,7 +111,6 @@ done
     # defaults, spelled out rather than left implicit, exactly as
     # rpi-redskin/build.sh and its Makefile do.
     set -- "$@" -DDW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH=1
-    set -- "$@" -DDW1000_WITH_PROPRIETARY_SFD=1
     set -- "$@" -DDW1000_WITH_PROPRIETARY_LONG_FRAME=0
     set -- "$@" -DDW1000_WITH_SFD_TIMEOUT=0
     # An instrument, so the delayed tx role reports the host latency
