@@ -1642,27 +1642,30 @@ step_init_nobody(struct stub *s)
     return NULL;
 }
 
-/* The initiator's two counts hold a run past 65535 exchanges, as the
- * responder's do, so that the STATS line is the one place they saturate:
- * a narrower count wraps, and a run of 65536 would report none of them.
- * A run that long takes over twenty minutes at the role's fixed 20 ms
- * gap, so the result's fields are counted directly, as the run counts
- * them, one increment an exchange. */
+/* A run past 65535 exchanges prints its true counts: the STATS line's
+ * of=, completed= and heard= are 32-bit, so a count that has gone past
+ * the old 16-bit bound is not clamped or wrapped on the way out. A run
+ * that long takes over twenty minutes at the role's fixed 20 ms gap, so
+ * the counts are handed to the formatter directly. */
 static const char *
 step_init_count_wide(void)
 {
-    struct dw1000_probe_twr_init_result r = { 0 };
-    uint32_t n = 65536u;
-    uint32_t i;
+    struct dw1000_probe_origin o = {
+	.node = "T1", .role = DW1000_PROBE_ROLE_TWR_INIT, .run = "r",
+    };
+    struct dw1000_probe_stats st = {
+	.driver_version = "x",
+	.attempted      = 70000u,
+	.resolved       = 69999u,
+	.heard          = 200000u,
+	.drop_seq       = 100000u,
+    };
+    char out[DW1000_PROBE_RECORD_MAX];
 
-    for (i = 0; i < n; i++) {
-	r.attempted++;
-	r.resolved++;
-    }
-    if (r.attempted != n || r.resolved != n)
-	return REASON("attempted=%lu resolved=%lu after %" PRIu32
-		      " exchanges", (unsigned long)r.attempted,
-		      (unsigned long)r.resolved, n);
+    dw1000_probe_stats_format(out, sizeof(out), &st, &o);
+    if (field(out, "of") != 70000 || field(out, "completed") != 69999 ||
+	field(out, "heard") != 200000 || field(out, "drop_seq") != 100000)
+	return REASON("counts past 65535 not printed as given: %s", out);
     return NULL;
 }
 

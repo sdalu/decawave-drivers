@@ -570,25 +570,25 @@ dw1000_probe_stats_format(char *buf, size_t len,
        set as the contract. */
     return (size_t)snprintf(buf, len,
 	"STATS role=%s tx_power_db=%s tx_power_req_db=%s driver=%s"
-	" completed=%u of=%u"
-	" heard=%u drop_unwatched=%u drop_overrun=%u drop_foreign=%u"
-	" drop_short=%u drop_type=%u drop_dst=%u drop_src=%u drop_seq=%u"
+	" completed=%lu of=%lu"
+	" heard=%lu drop_unwatched=%lu drop_overrun=%lu drop_foreign=%lu"
+	" drop_short=%lu drop_type=%lu drop_dst=%lu drop_src=%lu drop_seq=%lu"
 	" node=%s run=%s",
 	dw1000_probe_role_name(origin->role),
 	fmt_tx_power_applied(b_applied, sizeof(b_applied), stats->tx_power_db_x10),
 	fmt_tx_power_req(b_req, sizeof(b_req), stats->tx_power_req_db_x10),
 	fmt_str(stats->driver_version),
-	(unsigned)stats->resolved,
-	(unsigned)stats->attempted,
-	(unsigned)stats->heard,
-	(unsigned)stats->drop_unwatched,
-	(unsigned)stats->drop_overrun,
-	(unsigned)stats->drop_foreign,
-	(unsigned)stats->drop_short,
-	(unsigned)stats->drop_type,
-	(unsigned)stats->drop_dst,
-	(unsigned)stats->drop_src,
-	(unsigned)stats->drop_seq,
+	(unsigned long)stats->resolved,
+	(unsigned long)stats->attempted,
+	(unsigned long)stats->heard,
+	(unsigned long)stats->drop_unwatched,
+	(unsigned long)stats->drop_overrun,
+	(unsigned long)stats->drop_foreign,
+	(unsigned long)stats->drop_short,
+	(unsigned long)stats->drop_type,
+	(unsigned long)stats->drop_dst,
+	(unsigned long)stats->drop_src,
+	(unsigned long)stats->drop_seq,
 	fmt_str(origin->node),
 	fmt_str(origin->run));
 }

@@ -291,9 +291,9 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
  * own thread, none is in a callback. They follow rx_frame_seq, which IS
  * written in a callback, and that callback runs on the same thread. */
 static struct {
-    uint16_t unwatched;
-    uint16_t overrun;
-    uint16_t drop[FRAME_VERDICT__COUNT];  /* indexed by enum frame_verdict */
+    uint32_t unwatched;
+    uint32_t overrun;
+    uint32_t drop[FRAME_VERDICT__COUNT];  /* indexed by enum frame_verdict */
 } heard;
 
 static uint32_t heard_start;    /* rx_frame_seq when the run began       */
@@ -306,14 +306,12 @@ static uint32_t heard_upto;     /* how far the account has followed it   */
  * already listening would cut short whatever it is in the middle of. */
 static uint32_t rx_armed_seq;
 
-/* Saturating, because a count that has wrapped is worse than useless and
- * 65535 frames rejected already says everything a larger number would. */
+/* Saturating at UINT32_MAX, because a count that has wrapped is worse than
+ * useless. */
 static void
-heard_bump(uint16_t *counter, uint32_t by)
+heard_bump(uint32_t *counter, uint32_t by)
 {
-    uint32_t v = (uint32_t)*counter + by;
-
-    *counter = v > 65535u ? 65535u : (uint16_t)v;
+    *counter = by > UINT32_MAX - *counter ? UINT32_MAX : *counter + by;
 }
 
 static void
@@ -545,10 +543,10 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
     stats.tx_power_req_db_x10 = requested == DW1000_TX_POWER_AUTO
                               ? -1 : (int16_t)((requested & 0x7fu) * 5u);
     stats.driver_version      = DW1000_VERSION_FULL;
-    stats.attempted           = attempted > 65535u ? 65535u : (uint16_t)attempted;
-    stats.resolved            = completed > 65535u ? 65535u : (uint16_t)completed;
+    stats.attempted           = attempted;
+    stats.resolved            = completed;
 
-    stats.heard          = captured > 65535u ? 65535u : (uint16_t)captured;
+    stats.heard          = captured;
     stats.drop_unwatched = heard.unwatched;
     stats.drop_overrun   = heard.overrun;
     stats.drop_foreign   = heard.drop[FRAME_DROP_FOREIGN];

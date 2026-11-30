@@ -623,24 +623,23 @@ struct dw1000_probe_stats {
     const char *driver_version;      /**< which driver produced these
                                           numbers; the instrument and its
                                           driver must be one commit         */
-    uint16_t    attempted;           /**< printed `of=`; per role, see
+    uint32_t    attempted;           /**< printed `of=`; per role, see
                                           above                             */
-    uint16_t    resolved;            /**< of those, how many went through;
+    uint32_t    resolved;            /**< of those, how many went through;
                                           printed `completed=`              */
 
     /* The reception account. See the note above for what partitions
-       what; all nine saturate rather than wrap, because a count that
-       has gone round is worse than useless and 65535 frames rejected
-       says everything a larger number would. */
-    uint16_t    heard;               /**< frames delivered during the run   */
-    uint16_t    drop_unwatched;      /**< examined by no wait              */
-    uint16_t    drop_overrun;        /**< overwritten before it was read    */
-    uint16_t    drop_foreign;        /**< no `dwp` mark                     */
-    uint16_t    drop_short;          /**< too short for the awaited type    */
-    uint16_t    drop_type;           /**< ours, wrong kind                  */
-    uint16_t    drop_dst;            /**< addressed elsewhere               */
-    uint16_t    drop_src;            /**< ours, from another node           */
-    uint16_t    drop_seq;            /**< a different exchange              */
+       what; all nine saturate at UINT32_MAX rather than wrap, because a
+       count that has gone round is worse than useless. */
+    uint32_t    heard;               /**< frames delivered during the run   */
+    uint32_t    drop_unwatched;      /**< examined by no wait              */
+    uint32_t    drop_overrun;        /**< overwritten before it was read    */
+    uint32_t    drop_foreign;        /**< no `dwp` mark                     */
+    uint32_t    drop_short;          /**< too short for the awaited type    */
+    uint32_t    drop_type;           /**< ours, wrong kind                  */
+    uint32_t    drop_dst;            /**< addressed elsewhere               */
+    uint32_t    drop_src;            /**< ours, from another node           */
+    uint32_t    drop_seq;            /**< a different exchange              */
 };
 
 /**
