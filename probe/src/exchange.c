@@ -561,6 +561,101 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
 
 
 /*======================================================================*/
+/* REPORT payload                                                       */
+/*======================================================================*/
+
+/* What the responder adds to the POLL's own capture in a REPORT. */
+struct report_fields {
+    uint64_t t_sr;
+    uint64_t t_rf;       /* 0 when REPORT_HAS_T_RF is clear                */
+    int16_t  temp;
+    uint16_t vbat;
+    uint16_t rx;
+    uint16_t fp;
+    uint32_t present;    /* the REPORT_HAS_* bits                          */
+};
+
+/* Build a whole REPORT frame (header and REPORT_WORDS words) into @p buf,
+ * which holds FRAME_HDR_LEN + REPORT_WORDS * FRAME_WORD_LEN bytes: the
+ * POLL's reception time and diagnostics from @p poll, the rest from
+ * @p f. The layout is REPORT_*'s; report_decode() reads it back. */
+static void
+report_encode(uint8_t *buf, uint32_t xseq, uint16_t dst, uint16_t src,
+              const struct rx_capture *poll, const struct report_fields *f)
+{
+    uint8_t *w = &buf[FRAME_HDR_LEN];
+    frame_build_header(buf, FRAME_TYPE_REPORT, xseq, dst, src);
+    put_u40le(&w[REPORT_T_RP    * FRAME_WORD_LEN], poll->rx_time);
+    put_u40le(&w[REPORT_T_SR    * FRAME_WORD_LEN], f->t_sr);
+    put_u40le(&w[REPORT_T_RF    * FRAME_WORD_LEN], f->t_rf);
+    put_u40le(&w[REPORT_TEMP    * FRAME_WORD_LEN], (uint64_t)(uint16_t)f->temp);
+    put_u40le(&w[REPORT_VBAT    * FRAME_WORD_LEN], f->vbat);
+    put_u40le(&w[REPORT_RX      * FRAME_WORD_LEN], f->rx);
+    put_u40le(&w[REPORT_FP      * FRAME_WORD_LEN], f->fp);
+    put_u40le(&w[REPORT_PRESENT * FRAME_WORD_LEN], f->present);
+    put_u40le(&w[(REPORT_DIAG + 0) * FRAME_WORD_LEN], poll->diag.rxpacc);
+    put_u40le(&w[(REPORT_DIAG + 1) * FRAME_WORD_LEN], poll->diag.rxpacc_nosat);
+    put_u40le(&w[(REPORT_DIAG + 2) * FRAME_WORD_LEN], poll->diag.fp_index);
+    put_u40le(&w[(REPORT_DIAG + 3) * FRAME_WORD_LEN], poll->diag.fp_ampl1);
+    put_u40le(&w[(REPORT_DIAG + 4) * FRAME_WORD_LEN], poll->diag.fp_ampl2);
+    put_u40le(&w[(REPORT_DIAG + 5) * FRAME_WORD_LEN], poll->diag.fp_ampl3);
+    put_u40le(&w[(REPORT_DIAG + 6) * FRAME_WORD_LEN], poll->diag.std_noise);
+    put_u40le(&w[(REPORT_DIAG + 7) * FRAME_WORD_LEN], poll->diag.cir_pwr);
+}
+
+/* Read the words of a REPORT capture into @p rec and set their presence
+ * bits. Relies on frame_wait() having checked the frame holds
+ * REPORT_WORDS words. Returns the REPORT's own presence word, which the
+ * caller needs to tell a missing t_rf from a bad distance. */
+static uint32_t
+report_decode(struct dw1000_probe_record *rec,
+              const struct rx_capture *report)
+{
+    const uint8_t *w = &report->data[FRAME_HDR_LEN];
+    uint32_t present = (uint32_t)get_u40le(
+        &w[REPORT_PRESENT * FRAME_WORD_LEN]);
+
+    rec->t_rp      = get_u40le(&w[REPORT_T_RP * FRAME_WORD_LEN]);
+    rec->t_sr      = get_u40le(&w[REPORT_T_SR * FRAME_WORD_LEN]);
+    /* Travels as 16 bits unsigned; sign-extended here, so
+     * that a sub-zero die reads as one. */
+    rec->resp_temp = (int16_t)(uint16_t)get_u40le(
+        &w[REPORT_TEMP * FRAME_WORD_LEN]);
+    rec->resp_vbat = (uint16_t)get_u40le(&w[REPORT_VBAT * FRAME_WORD_LEN]);
+    rec->present  |= DW1000_PROBE_F_T_RP | DW1000_PROBE_F_T_SR;
+    if (present & REPORT_HAS_DIE)
+        rec->present |= DW1000_PROBE_F_RESP_TEMP |
+                        DW1000_PROBE_F_RESP_VBAT;
+    if (present & REPORT_HAS_T_RF) {
+        rec->t_rf     = get_u40le(&w[REPORT_T_RF * FRAME_WORD_LEN]);
+        rec->present |= DW1000_PROBE_F_T_RF;
+    }
+    if (present & REPORT_HAS_RX) {
+        rec->resp_rx  = (uint16_t)get_u40le(&w[REPORT_RX * FRAME_WORD_LEN]);
+        rec->present |= DW1000_PROBE_F_RESP_RX;
+    }
+    if (present & REPORT_HAS_FP) {
+        rec->resp_fp  = (uint16_t)get_u40le(&w[REPORT_FP * FRAME_WORD_LEN]);
+        rec->present |= DW1000_PROBE_F_RESP_FP;
+    }
+    if (present & REPORT_HAS_DIAG) {
+        const uint8_t *d = &w[REPORT_DIAG * FRAME_WORD_LEN];
+
+        rec->resp_rxpacc       = (uint16_t)get_u40le(&d[0 * FRAME_WORD_LEN]);
+        rec->resp_rxpacc_nosat = (uint16_t)get_u40le(&d[1 * FRAME_WORD_LEN]);
+        rec->resp_fp_index     = (uint16_t)get_u40le(&d[2 * FRAME_WORD_LEN]);
+        rec->resp_fp_ampl1     = (uint16_t)get_u40le(&d[3 * FRAME_WORD_LEN]);
+        rec->resp_fp_ampl2     = (uint16_t)get_u40le(&d[4 * FRAME_WORD_LEN]);
+        rec->resp_fp_ampl3     = (uint16_t)get_u40le(&d[5 * FRAME_WORD_LEN]);
+        rec->resp_std_noise    = (uint16_t)get_u40le(&d[6 * FRAME_WORD_LEN]);
+        rec->resp_cir_pwr      = (uint16_t)get_u40le(&d[7 * FRAME_WORD_LEN]);
+        rec->present          |= DW1000_PROBE_F_RESP_DIAG;
+    }
+    return present;
+}
+
+
+/*======================================================================*/
 /* twr_resp                                                             */
 /*======================================================================*/
 
@@ -642,25 +737,11 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     present |= REPORT_HAS_DIAG;
 
     uint8_t report_buf[FRAME_HDR_LEN + REPORT_WORDS * FRAME_WORD_LEN];
-    uint8_t *w = &report_buf[FRAME_HDR_LEN];
-    frame_build_header(report_buf, FRAME_TYPE_REPORT, xseq,
-                       poll_src, own_addr);
-    put_u40le(&w[REPORT_T_RP    * FRAME_WORD_LEN], poll->rx_time);
-    put_u40le(&w[REPORT_T_SR    * FRAME_WORD_LEN], t_sr);
-    put_u40le(&w[REPORT_T_RF    * FRAME_WORD_LEN], t_rf);
-    put_u40le(&w[REPORT_TEMP    * FRAME_WORD_LEN], (uint64_t)(uint16_t)temp);
-    put_u40le(&w[REPORT_VBAT    * FRAME_WORD_LEN], vbat);
-    put_u40le(&w[REPORT_RX      * FRAME_WORD_LEN], rx);
-    put_u40le(&w[REPORT_FP      * FRAME_WORD_LEN], fp);
-    put_u40le(&w[REPORT_PRESENT * FRAME_WORD_LEN], present);
-    put_u40le(&w[(REPORT_DIAG + 0) * FRAME_WORD_LEN], poll->diag.rxpacc);
-    put_u40le(&w[(REPORT_DIAG + 1) * FRAME_WORD_LEN], poll->diag.rxpacc_nosat);
-    put_u40le(&w[(REPORT_DIAG + 2) * FRAME_WORD_LEN], poll->diag.fp_index);
-    put_u40le(&w[(REPORT_DIAG + 3) * FRAME_WORD_LEN], poll->diag.fp_ampl1);
-    put_u40le(&w[(REPORT_DIAG + 4) * FRAME_WORD_LEN], poll->diag.fp_ampl2);
-    put_u40le(&w[(REPORT_DIAG + 5) * FRAME_WORD_LEN], poll->diag.fp_ampl3);
-    put_u40le(&w[(REPORT_DIAG + 6) * FRAME_WORD_LEN], poll->diag.std_noise);
-    put_u40le(&w[(REPORT_DIAG + 7) * FRAME_WORD_LEN], poll->diag.cir_pwr);
+    const struct report_fields fields = {
+        .t_sr = t_sr, .t_rf = t_rf, .temp = temp, .vbat = vbat,
+        .rx = rx, .fp = fp, .present = present,
+    };
+    report_encode(report_buf, xseq, poll_src, own_addr, poll, &fields);
 
     /* Not timed: see dw1000_probe_twr_params::report_delay_us. */
     _dw1000_probe_events_sleep(dw, dw1000_now() +
@@ -771,6 +852,177 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
 /* twr_init                                                             */
 /*======================================================================*/
 
+/* Fill @p rec from the RESPONSE capture: its reception time, both power
+ * estimates, this receiver's diagnostics, and the responder's clock
+ * offset two ways. Sets only the presence bits of what the capture
+ * holds. */
+static void
+record_from_response(struct dw1000_probe_record *rec,
+                     const struct rx_capture *response)
+{
+    rec->t_rr     = response->rx_time;
+    rec->present |= DW1000_PROBE_F_T_RR;
+
+    uint16_t packed;
+    if (dw1000_probe_pack_power(response->power_signal_dbm, &packed)) {
+        rec->init_rx  = packed;
+        rec->present |= DW1000_PROBE_F_INIT_RX;
+    }
+    if (dw1000_probe_pack_power(response->power_firstpath_dbm, &packed)) {
+        rec->init_fp  = packed;
+        rec->present |= DW1000_PROBE_F_INIT_FP;
+    }
+
+    /* This receiver's diagnostics of the RESPONSE, raw. */
+    rec->init_rxpacc       = response->diag.rxpacc;
+    rec->init_rxpacc_nosat = response->diag.rxpacc_nosat;
+    rec->init_fp_index     = response->diag.fp_index;
+    rec->init_fp_ampl1     = response->diag.fp_ampl1;
+    rec->init_fp_ampl2     = response->diag.fp_ampl2;
+    rec->init_fp_ampl3     = response->diag.fp_ampl3;
+    rec->init_std_noise    = response->diag.std_noise;
+    rec->init_cir_pwr      = response->diag.cir_pwr;
+    rec->present          |= DW1000_PROBE_F_INIT_DIAG;
+
+    /* The responder's clock as this receiver tracked it on
+     * the RESPONSE, both ways, in parts per billion. */
+    if (response->ttck_interval != 0) {
+        /* Negated: RXTOFS is positive when THIS clock runs
+         * fast, and the field is the responder's offset
+         * (dw1000_rx_get_time_tracking()). */
+        rec->init_ttck_ppb = (int32_t)llround(
+            -1e9 * (double)response->ttck_offset /
+            (double)response->ttck_interval);
+        rec->present |= DW1000_PROBE_F_INIT_TTCK;
+    }
+    /* NAN when the receiver runs with rxauto, the chip
+     * clearing the integrator first: absent, not 0. */
+    if (!isnan(response->carrier_drift)) {
+        rec->init_carint_ppb = (int32_t)llround(1e9 * response->carrier_drift);
+        rec->present        |= DW1000_PROBE_F_INIT_CARINT;
+    }
+}
+
+/* The exchange after a RESPONSE was heard: FINAL (four-frame), the wait
+ * for REPORT, its decoding and the record's status. Relies on @p rec
+ * holding the POLL's and the RESPONSE's fields (status NO_RESPONSE or
+ * later); leaves the status at the last frame that got through, or at
+ * OK, NO_T_RF or BAD_DISTANCE once a REPORT arrived. */
+static void
+exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
+                uint32_t xseq, struct dw1000_probe_record *rec)
+{
+    const bool     ss        = params->ss;
+    const uint16_t own_addr  = params->own_addr;
+    const uint16_t peer_addr = params->peer_addr;
+
+    /* The receiver up for REPORT. Four-frame, the chip does
+     * it at the end of FINAL (WAIT4RESP); single-sided there
+     * is no FINAL, so it is armed here, the responder's pause
+     * before REPORT covering the time that takes. */
+    bool listening;
+    if (ss) {
+        rx_arm(dw, params->frame_timeout_us);
+        listening   = true;
+        rec->status = DW1000_PROBE_STATUS_NO_REPORT;
+    } else {
+        uint8_t  final_buf[FRAME_HDR_LEN];
+        uint64_t t_sf;
+
+        frame_build_header(final_buf, FRAME_TYPE_FINAL, xseq,
+                           peer_addr, own_addr);
+        rec->status = DW1000_PROBE_STATUS_NO_FINAL;
+        listening   = frame_send(dw, final_buf, sizeof(final_buf),
+                                 &t_sf, true,
+                                 params->frame_timeout_us);
+        if (listening) {
+            rec->t_sf     = t_sf;
+            rec->present |= DW1000_PROBE_F_T_SF;
+            rec->status   = DW1000_PROBE_STATUS_NO_REPORT;
+        }
+    }
+
+    struct rx_capture report;
+    dw1000_time_t report_deadline = dw1000_now() +
+        params->report_delay_us + params->frame_timeout_us;
+
+    if (listening &&
+        frame_wait(dw, FRAME_TYPE_REPORT, xseq, own_addr,
+                   peer_addr, REPORT_WORDS,
+                   report_deadline, &report)) {
+        uint32_t present = report_decode(rec, &report);
+
+        if (dw1000_probe_distances(rec)) {
+            bool have_all = (rec->present & (ss ? DW1000_PROBE_F_SS
+                                                : DW1000_PROBE_F_SYM)) != 0;
+            if (have_all)
+                rec->status = DW1000_PROBE_STATUS_OK;
+            else if (!ss && !(present & REPORT_HAS_T_RF))
+                rec->status = DW1000_PROBE_STATUS_NO_T_RF;
+            else
+                rec->status = DW1000_PROBE_STATUS_BAD_DISTANCE;
+        }
+    }
+}
+
+/* Run attempt @p i of the initiator: POLL, RESPONSE, FINAL, REPORT, and
+ * this end's die, into @p rec (cleared first). Returns whether the
+ * attempt is counted, that is past the warm-up. */
+static bool
+attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
+        long i, struct dw1000_probe_record *rec)
+{
+    const bool     counted   = (i >= params->warmup);
+    const bool     ss        = params->ss;
+    const uint16_t own_addr  = params->own_addr;
+    const uint16_t peer_addr = params->peer_addr;
+    /* The exchange number on the wire: every attempt's, the
+     * warm-up's included, so 32 bits wrapping, as the header
+     * carries it. */
+    const uint32_t xseq = (uint32_t)i;
+
+    memset(rec, 0, sizeof(*rec));
+    rec->seq      = (uint32_t)(counted ? i - params->warmup : 0);
+    rec->xseq     = xseq;
+    rec->exchange = ss ? DW1000_PROBE_EXCHANGE_SS : DW1000_PROBE_EXCHANGE_DS;
+    rec->status   = DW1000_PROBE_STATUS_NO_POLL;
+
+    uint8_t poll_buf[FRAME_HDR_LEN];
+    frame_build_header(poll_buf, FRAME_TYPE_POLL, xseq, peer_addr, own_addr);
+
+    uint64_t t_sp;
+    if (frame_send(dw, poll_buf, sizeof(poll_buf), &t_sp, true,
+                   params->frame_timeout_us)) {
+        rec->t_sp     = t_sp;
+        rec->present |= DW1000_PROBE_F_T_SP;
+        rec->status   = DW1000_PROBE_STATUS_NO_RESPONSE;
+
+        struct rx_capture response;
+        dw1000_time_t deadline =
+            dw1000_now() + params->frame_timeout_us;
+
+        if (frame_wait(dw, FRAME_TYPE_RESPONSE, xseq, own_addr,
+                       peer_addr, 0,
+                       deadline, &response)) {
+            record_from_response(rec, &response);
+            exchange_finish(dw, params, xseq, rec);
+        }
+    }
+
+    /* This end's die, in every record, read once the exchange is
+     * over rather than between its frames. */
+    int16_t  temp;
+    uint16_t vbat;
+    bool     read;
+    read = dw1000_read_temp_vbat(dw, &temp, &vbat);
+    if (read) {
+        rec->init_temp = temp;
+        rec->init_vbat = vbat;
+        rec->present  |= DW1000_PROBE_F_INIT_TEMP | DW1000_PROBE_F_INIT_VBAT;
+    }
+    return counted;
+}
+
 struct dw1000_probe_twr_init_result
 dw1000_probe_twr_init_run(dw1000_t *dw,
                           const struct dw1000_probe_twr_params *params,
@@ -778,10 +1030,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
                           void (*emit_line)(const char *line))
 {
     const long     count     = params->count;
-    const bool     ss        = params->ss;
     const long     warmup    = params->warmup;
-    const uint16_t own_addr  = params->own_addr;
-    const uint16_t peer_addr = params->peer_addr;
 
     const struct dw1000_probe_origin origin = {
         .node = node_name,
@@ -809,178 +1058,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
                             DW1000_PROBE_SEND_IMMEDIATE, false);
 
     for (i = 0; i < total; i++) {
-        bool counted = (i >= warmup);
         struct dw1000_probe_record rec;
-        /* The exchange number on the wire: every attempt's, the
-         * warm-up's included, so 32 bits wrapping, as the header
-         * carries it. */
-        const uint32_t xseq = (uint32_t)i;
-
-        memset(&rec, 0, sizeof(rec));
-        rec.seq      = (uint32_t)(counted ? i - warmup : 0);
-        rec.xseq     = xseq;
-        rec.exchange = ss ? DW1000_PROBE_EXCHANGE_SS : DW1000_PROBE_EXCHANGE_DS;
-        rec.status   = DW1000_PROBE_STATUS_NO_POLL;
-
-        uint8_t poll_buf[FRAME_HDR_LEN];
-        frame_build_header(poll_buf, FRAME_TYPE_POLL, xseq, peer_addr, own_addr);
-
-        uint64_t t_sp;
-        if (frame_send(dw, poll_buf, sizeof(poll_buf), &t_sp, true,
-                       params->frame_timeout_us)) {
-            rec.t_sp     = t_sp;
-            rec.present |= DW1000_PROBE_F_T_SP;
-            rec.status   = DW1000_PROBE_STATUS_NO_RESPONSE;
-
-            struct rx_capture response;
-            dw1000_time_t deadline =
-                dw1000_now() + params->frame_timeout_us;
-
-            if (frame_wait(dw, FRAME_TYPE_RESPONSE, xseq, own_addr,
-                           peer_addr, 0,
-                           deadline, &response)) {
-                rec.t_rr     = response.rx_time;
-                rec.present |= DW1000_PROBE_F_T_RR;
-
-                uint16_t packed;
-                if (dw1000_probe_pack_power(response.power_signal_dbm, &packed)) {
-                    rec.init_rx  = packed;
-                    rec.present |= DW1000_PROBE_F_INIT_RX;
-                }
-                if (dw1000_probe_pack_power(response.power_firstpath_dbm, &packed)) {
-                    rec.init_fp  = packed;
-                    rec.present |= DW1000_PROBE_F_INIT_FP;
-                }
-
-                /* This receiver's diagnostics of the RESPONSE, raw. */
-                rec.init_rxpacc       = response.diag.rxpacc;
-                rec.init_rxpacc_nosat = response.diag.rxpacc_nosat;
-                rec.init_fp_index     = response.diag.fp_index;
-                rec.init_fp_ampl1     = response.diag.fp_ampl1;
-                rec.init_fp_ampl2     = response.diag.fp_ampl2;
-                rec.init_fp_ampl3     = response.diag.fp_ampl3;
-                rec.init_std_noise    = response.diag.std_noise;
-                rec.init_cir_pwr      = response.diag.cir_pwr;
-                rec.present          |= DW1000_PROBE_F_INIT_DIAG;
-
-                /* The responder's clock as this receiver tracked it on
-                 * the RESPONSE, both ways, in parts per billion. */
-                if (response.ttck_interval != 0) {
-                    /* Negated: RXTOFS is positive when THIS clock runs
-                     * fast, and the field is the responder's offset
-                     * (dw1000_rx_get_time_tracking()). */
-                    rec.init_ttck_ppb = (int32_t)llround(
-                        -1e9 * (double)response.ttck_offset /
-                        (double)response.ttck_interval);
-                    rec.present |= DW1000_PROBE_F_INIT_TTCK;
-                }
-                /* NAN when the receiver runs with rxauto, the chip
-                 * clearing the integrator first: absent, not 0. */
-                if (!isnan(response.carrier_drift)) {
-                    rec.init_carint_ppb = (int32_t)llround(1e9 * response.carrier_drift);
-                    rec.present        |= DW1000_PROBE_F_INIT_CARINT;
-                }
-
-                /* The receiver up for REPORT. Four-frame, the chip does
-                 * it at the end of FINAL (WAIT4RESP); single-sided there
-                 * is no FINAL, so it is armed here, the responder's pause
-                 * before REPORT covering the time that takes. */
-                bool listening;
-                if (ss) {
-                    rx_arm(dw, params->frame_timeout_us);
-                    listening  = true;
-                    rec.status = DW1000_PROBE_STATUS_NO_REPORT;
-                } else {
-                    uint8_t  final_buf[FRAME_HDR_LEN];
-                    uint64_t t_sf;
-
-                    frame_build_header(final_buf, FRAME_TYPE_FINAL, xseq,
-                                       peer_addr, own_addr);
-                    rec.status = DW1000_PROBE_STATUS_NO_FINAL;
-                    listening  = frame_send(dw, final_buf, sizeof(final_buf),
-                                            &t_sf, true,
-                                            params->frame_timeout_us);
-                    if (listening) {
-                        rec.t_sf     = t_sf;
-                        rec.present |= DW1000_PROBE_F_T_SF;
-                        rec.status   = DW1000_PROBE_STATUS_NO_REPORT;
-                    }
-                }
-
-                struct rx_capture report;
-                dw1000_time_t report_deadline = dw1000_now() +
-                    params->report_delay_us + params->frame_timeout_us;
-
-                if (listening &&
-                    frame_wait(dw, FRAME_TYPE_REPORT, xseq, own_addr,
-                               peer_addr, REPORT_WORDS,
-                               report_deadline, &report)) {
-                    const uint8_t *w = &report.data[FRAME_HDR_LEN];
-                    uint32_t present = (uint32_t)get_u40le(
-                        &w[REPORT_PRESENT * FRAME_WORD_LEN]);
-
-                    rec.t_rp      = get_u40le(&w[REPORT_T_RP * FRAME_WORD_LEN]);
-                    rec.t_sr      = get_u40le(&w[REPORT_T_SR * FRAME_WORD_LEN]);
-                    /* Travels as 16 bits unsigned; sign-extended here, so
-                     * that a sub-zero die reads as one. */
-                    rec.resp_temp = (int16_t)(uint16_t)get_u40le(
-                        &w[REPORT_TEMP * FRAME_WORD_LEN]);
-                    rec.resp_vbat = (uint16_t)get_u40le(&w[REPORT_VBAT * FRAME_WORD_LEN]);
-                    rec.present  |= DW1000_PROBE_F_T_RP | DW1000_PROBE_F_T_SR;
-                    if (present & REPORT_HAS_DIE)
-                        rec.present |= DW1000_PROBE_F_RESP_TEMP |
-                                       DW1000_PROBE_F_RESP_VBAT;
-                    if (present & REPORT_HAS_T_RF) {
-                        rec.t_rf     = get_u40le(&w[REPORT_T_RF * FRAME_WORD_LEN]);
-                        rec.present |= DW1000_PROBE_F_T_RF;
-                    }
-                    if (present & REPORT_HAS_RX) {
-                        rec.resp_rx  = (uint16_t)get_u40le(&w[REPORT_RX * FRAME_WORD_LEN]);
-                        rec.present |= DW1000_PROBE_F_RESP_RX;
-                    }
-                    if (present & REPORT_HAS_FP) {
-                        rec.resp_fp  = (uint16_t)get_u40le(&w[REPORT_FP * FRAME_WORD_LEN]);
-                        rec.present |= DW1000_PROBE_F_RESP_FP;
-                    }
-                    if (present & REPORT_HAS_DIAG) {
-                        const uint8_t *d = &w[REPORT_DIAG * FRAME_WORD_LEN];
-
-                        rec.resp_rxpacc       = (uint16_t)get_u40le(&d[0 * FRAME_WORD_LEN]);
-                        rec.resp_rxpacc_nosat = (uint16_t)get_u40le(&d[1 * FRAME_WORD_LEN]);
-                        rec.resp_fp_index     = (uint16_t)get_u40le(&d[2 * FRAME_WORD_LEN]);
-                        rec.resp_fp_ampl1     = (uint16_t)get_u40le(&d[3 * FRAME_WORD_LEN]);
-                        rec.resp_fp_ampl2     = (uint16_t)get_u40le(&d[4 * FRAME_WORD_LEN]);
-                        rec.resp_fp_ampl3     = (uint16_t)get_u40le(&d[5 * FRAME_WORD_LEN]);
-                        rec.resp_std_noise    = (uint16_t)get_u40le(&d[6 * FRAME_WORD_LEN]);
-                        rec.resp_cir_pwr      = (uint16_t)get_u40le(&d[7 * FRAME_WORD_LEN]);
-                        rec.present          |= DW1000_PROBE_F_RESP_DIAG;
-                    }
-
-                    if (dw1000_probe_distances(&rec)) {
-                        bool have_all = (rec.present & (ss ? DW1000_PROBE_F_SS
-                                                           : DW1000_PROBE_F_SYM)) != 0;
-                        if (have_all)
-                            rec.status = DW1000_PROBE_STATUS_OK;
-                        else if (!ss && !(present & REPORT_HAS_T_RF))
-                            rec.status = DW1000_PROBE_STATUS_NO_T_RF;
-                        else
-                            rec.status = DW1000_PROBE_STATUS_BAD_DISTANCE;
-                    }
-                }
-            }
-        }
-
-        /* This end's die, in every record, read once the exchange is
-         * over rather than between its frames. */
-        int16_t  temp;
-        uint16_t vbat;
-        bool     read;
-        read = dw1000_read_temp_vbat(dw, &temp, &vbat);
-        if (read) {
-            rec.init_temp = temp;
-            rec.init_vbat = vbat;
-            rec.present  |= DW1000_PROBE_F_INIT_TEMP | DW1000_PROBE_F_INIT_VBAT;
-        }
+        const bool counted = attempt(dw, params, i, &rec);
 
         if (counted) {
             result.attempted++;
