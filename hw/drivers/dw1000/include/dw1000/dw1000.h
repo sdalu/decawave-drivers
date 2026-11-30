@@ -549,6 +549,51 @@ typedef struct dw1000_rxinfo {
 
 
 /**
+ * @brief DW1000 receive diagnostics: the raw register values of a frame
+ *
+ * Each field is the register as the chip reports it, with no scaling, no
+ * adjustment and no conversion; the units are the User Manual's, in the
+ * section named beside each field. @p dw1000_rx_get_power_estimate()
+ * computes its two estimates from six of them.
+ */
+typedef struct dw1000_rxdiag {
+    /**
+     * @brief RX_FINFO.RXPACC (UM §7.2.18), 12 bits, without the SFD
+     *        adjustment @p dw1000_rx_get_power_estimate() applies
+     */
+    uint16_t rxpacc;
+    /**
+     * @brief DRX_RXPACC_NOSAT (DRX_CONF 0x27:2C)
+     */
+    uint16_t rxpacc_nosat;
+    /**
+     * @brief RX_TIME.FP_INDEX (UM §7.2.23)
+     */
+    uint16_t fp_index;
+    /**
+     * @brief RX_TIME.FP_AMPL1 (UM §7.2.23)
+     */
+    uint16_t fp_ampl1;
+    /**
+     * @brief RX_FQUAL.FP_AMPL2 (UM §7.2.20)
+     */
+    uint16_t fp_ampl2;
+    /**
+     * @brief RX_FQUAL.FP_AMPL3 (UM §7.2.20)
+     */
+    uint16_t fp_ampl3;
+    /**
+     * @brief RX_FQUAL.STD_NOISE (UM §7.2.20)
+     */
+    uint16_t std_noise;
+    /**
+     * @brief RX_FQUAL.CIR_PWR (UM §7.2.20)
+     */
+    uint16_t cir_pwr;
+} dw1000_rxdiag_t;
+
+
+/**
  * @brief DW1000 Radio Configuration
  */
 typedef struct dw1000_radio {
@@ -2578,6 +2623,26 @@ void dw1000_rx_read_frame_data(dw1000_t *dw,
  * @param [out] rxinfo  information about frame reception
  */
 void dw1000_rx_get_info(dw1000_t *dw, dw1000_rxinfo_t *rxinfo);
+
+
+/**
+ * @brief Read the frame's receive diagnostics, raw
+ *
+ * @details The eight register values @p dw1000_rxdiag_t lists, as the
+ *          chip reports them: the ones @p dw1000_rx_get_power_estimate()
+ *          computes from, and FP_INDEX and STD_NOISE beside them.
+ *
+ * @note   In double buffered mode @p rxpacc_nosat is the value
+ *         @p dw1000_process_events() sampled for the frame being
+ *         reported, not a live read, for the reason
+ *         @p dw1000_rx_get_info() gives for @p max_noise:
+ *         DRX_RXPACC_NOSAT is not part of the double buffered swinging
+ *         set. The other seven are.
+ *
+ * @param [in]  dw      driver context
+ * @param [out] diag    the frame's register values
+ */
+void dw1000_rx_get_diagnostics(dw1000_t *dw, dw1000_rxdiag_t *diag);
 
 
 /**

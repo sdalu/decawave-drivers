@@ -124,6 +124,47 @@ void dw1000_emulation_carrier_integrator(struct dw1000_emulation *e,
 					 int32_t value);
 
 /**
+ * The receive diagnostics the model reports for a frame: the raw
+ * register values, each in the field and section the driver's
+ * `dw1000_rxdiag_t` names.
+ */
+struct dw1000_emulation_rx_diagnostics {
+    uint16_t rxpacc;            /* RX_FINFO.RXPACC, 12 bits (UM 7.2.18) */
+    uint16_t rxpacc_nosat;      /* DRX_RXPACC_NOSAT (DRX_CONF 0x27:2C)  */
+    uint16_t fp_index;          /* RX_TIME.FP_INDEX (UM 7.2.23)         */
+    uint16_t fp_ampl1;          /* RX_TIME.FP_AMPL1 (UM 7.2.23)         */
+    uint16_t fp_ampl2;          /* RX_FQUAL.FP_AMPL2 (UM 7.2.20)        */
+    uint16_t fp_ampl3;          /* RX_FQUAL.FP_AMPL3 (UM 7.2.20)        */
+    uint16_t std_noise;         /* RX_FQUAL.STD_NOISE (UM 7.2.20)       */
+    uint16_t cir_pwr;           /* RX_FQUAL.CIR_PWR (UM 7.2.20)         */
+};
+
+/**
+ * Set the receive diagnostics the model reports for the frames it
+ * receives from now on. The model has no signal to derive them from, so
+ * they are a given, and the same for every frame until changed.
+ *
+ * The model writes them with each frame: `RXPACC` with the rest of
+ * `RX_FINFO` and `DRX_RXPACC_NOSAT` beside `DRX_CAR_INT`, as the frame
+ * is demodulated; `FP_INDEX`, `FP_AMPL1` and `RX_FQUAL` where it writes
+ * the rest of `RX_TIME`, so after the LDE length
+ * dw1000_emulation_lde_delay() gives. Every register but
+ * `DRX_RXPACC_NOSAT` is in the double buffered swinging set; that one
+ * is a single register the next frame overwrites whichever buffer the
+ * host is on. For a test of a host reading the frame's values rather
+ * than the next one's.
+ *
+ * Like the knobs above it stands until changed or the model is reset,
+ * which sets every value back to 0.
+ *
+ * @param e		the emulation
+ * @param diag		the values, or NULL to set every one to 0
+ */
+void dw1000_emulation_rx_diagnostics(
+    struct dw1000_emulation *e,
+    const struct dw1000_emulation_rx_diagnostics *diag);
+
+/**
  * Give the LDE a run of its own, @p ticks device clock ticks long.
  *
  * Zero, the default and the value a reset restores, keeps a reception

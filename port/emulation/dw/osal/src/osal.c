@@ -156,6 +156,7 @@ struct dw1000_emulation {
     bool drop_next_start;               /* dw1000_emulation_drop_next_start() */
     bool fail_next_frame;               /* dw1000_emulation_fail_next_frame() */
     int32_t car_int;                    /* dw1000_emulation_carrier_integrator() */
+    struct dw1000_emulation_rx_diagnostics rx_diag; /* ..._rx_diagnostics() */
     unsigned rf_writes_in_send;         /* dw1000_emulation_rf_writes_in_send() */
 
     /* The LDE phase, dw1000_emulation_lde_delay(). Zero (the reset
@@ -163,12 +164,14 @@ struct dw1000_emulation {
      * a reception completes in two steps: the payload, RX_FINFO and the
      * status bits but LDEDONE at RSVC_RX, then RX_TIME, RX_TTCKI,
      * RX_TTCKO, LDEDONE and the IC pointer `lde_delay` ticks later,
-     * through E_DEADLINE_LDE. The three fields below carry that frame's
+     * through E_DEADLINE_LDE. The four fields below carry that frame's
      * numbers from the first step to the second.
      */
     uint32_t		lde_delay;      /* device ticks, 0 for atomic     */
     uint64_t		lde_rx_stamp;   /* RX_TIME.RX_STAMP, when it fires */
     uint64_t		lde_rx_rawst;   /* RX_TIME.RX_RAWST, likewise      */
+    struct dw1000_emulation_rx_diagnostics
+			lde_rx_diag;    /* RX_TIME's and RX_FQUAL's rest   */
     bool		lde_crc_ok;     /* only a good CRC moves ICRBP     */
     pthread_mutex_t	mutex;
     rsvc_t 		*rsvc;
@@ -1409,6 +1412,17 @@ void dw1000_emulation_carrier_integrator(struct dw1000_emulation *e,
     pthread_mutex_unlock(&e->mutex);
 }
 
+void dw1000_emulation_rx_diagnostics(
+    struct dw1000_emulation *e,
+    const struct dw1000_emulation_rx_diagnostics *diag) {
+    pthread_mutex_lock(&e->mutex);
+    if (diag != NULL)
+	e->rx_diag = *diag;
+    else
+	memset(&e->rx_diag, 0, sizeof(e->rx_diag));
+    pthread_mutex_unlock(&e->mutex);
+}
+
 void dw1000_emulation_lde_delay(struct dw1000_emulation *e, uint32_t ticks) {
     pthread_mutex_lock(&e->mutex);
     e->lde_delay = ticks;
@@ -1530,6 +1544,8 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
      */
     e->lde_delay    = 0;
     e->car_int      = 0;
+    memset(&e->rx_diag,     0, sizeof(e->rx_diag));
+    memset(&e->lde_rx_diag, 0, sizeof(e->lde_rx_diag));
     e->lde_rx_stamp = 0;
     e->lde_rx_rawst = 0;
     e->lde_crc_ok   = false;
@@ -1862,6 +1878,19 @@ static void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
  * left holding the previous frame's stamp, ICRBP where it was. That is
  * the cut.
  */
+/* The receive diagnostics the model writes where it writes RX_TIME:
+ * FP_INDEX and FP_AMPL1, the rest of that register, and RX_FQUAL. Both
+ * double buffered, so into the IC's set. */
+static void e_rx_write_diag(struct dw1000_emulation *e,
+			    const struct dw1000_emulation_rx_diagnostics *d) {
+    E_REG_IC_WRITE16_KEY(e, d->fp_index,  RX_TIME,  RX_TIME_FP_INDEX);
+    E_REG_IC_WRITE16_KEY(e, d->fp_ampl1,  RX_TIME,  RX_TIME_FP_AMPL1);
+    E_REG_IC_WRITE16_KEY(e, d->std_noise, RX_FQUAL, RX_FQUAL_STD_NOISE);
+    E_REG_IC_WRITE16_KEY(e, d->fp_ampl2,  RX_FQUAL, RX_FQUAL_FP_AMPL2);
+    E_REG_IC_WRITE16_KEY(e, d->fp_ampl3,  RX_FQUAL, RX_FQUAL_FP_AMPL3);
+    E_REG_IC_WRITE16_KEY(e, d->cir_pwr,   RX_FQUAL, RX_FQUAL_CIR_PWR);
+}
+
 static bool e_lde_complete(struct dw1000_emulation *e) {
     bool edge;
 
@@ -1871,6 +1900,7 @@ static bool e_lde_complete(struct dw1000_emulation *e) {
     E_REG_IC_WRITE40_KEY(e, rx_ttcko, RX_TTCKO);
     E_REG_IC_WRITE40_KEY(e, e->lde_rx_stamp, RX_TIME, RX_TIME_RX_STAMP);
     E_REG_IC_WRITE40_KEY(e, e->lde_rx_rawst, RX_TIME, RX_TIME_RX_RAWST);
+    e_rx_write_diag(e, &e->lde_rx_diag);
 
     uint32_t sys_status = E_REG_IC_READ32_KEY(e, SYS_STATUS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_LDEDONE);
@@ -2587,9 +2617,11 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	uint64_t rx_rawst = DW1000_CLOCK_ROUNDUP(rx_stamp + antenna_delay);
 
 	// Update RX_FINFO
-	// Not supported: RXPACC, RXPSR, RXBR, RXNSPL
+	// RXPACC is the knob's (dw1000_emulation_rx_diagnostics())
+	// Not supported: RXPSR, RXBR, RXNSPL
 	uint32_t rx_finfo = 0;
         DW1000_SET_VAL(rx_finfo, RX_FINFO_RXFLE_RXFLEN, framelen);
+	DW1000_SET_VAL(rx_finfo, RX_FINFO_RXPACC, (uint32_t)e->rx_diag.rxpacc);
 	if (ranging) { DW1000_SET_FLG(rx_finfo, RX_FINFO_RNG); }
 	else         { DW1000_CLR_FLG(rx_finfo, RX_FINFO_RNG); }
 	E_REG_IC_WRITE32_KEY(e, rx_finfo, RX_FINFO);
@@ -2604,7 +2636,11 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	};
 	E_REG_IC_WRITE_KEY(e, car_int_b, sizeof(car_int_b),
 			   DRX_CONF, DRX_CAR_INT);
-	
+	// Update DRX_RXPACC_NOSAT, the knob's value, likewise: one live
+	// instance, outside the swinging set.
+	E_REG_IC_WRITE16_KEY(e, e->rx_diag.rxpacc_nosat,
+			     DRX_CONF, DRX_RXPACC_NOSAT);
+
 	// Update RX_BUFFER
 	memcpy(E_REG_DATA_KEY(e, RX_BUFFER), iopkt->rx.frame, framelen);
 
@@ -2651,10 +2687,12 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	    E_REG_IC_WRITE40_KEY(e, rx_ttcko, RX_TTCKO);
 	    E_REG_IC_WRITE40_KEY(e, rx_stamp, RX_TIME, RX_TIME_RX_STAMP);
 	    E_REG_IC_WRITE40_KEY(e, rx_rawst, RX_TIME, RX_TIME_RX_RAWST);
+	    e_rx_write_diag(e, &e->rx_diag);
 	} else {
 	    DW1000_CLR_FLG(sys_status, SYS_STATUS_LDEDONE);
 	    e->lde_rx_stamp = rx_stamp;
 	    e->lde_rx_rawst = rx_rawst;
+	    e->lde_rx_diag  = e->rx_diag;
 	    e->lde_crc_ok   = crc_ok;
 	    e_deadline_arm(e, E_DEADLINE_LDE,
 			   e_clock_full() + e->lde_delay, 0);

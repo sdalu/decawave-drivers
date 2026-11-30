@@ -997,6 +997,44 @@ int32_t _dw1000_rx_read_car_int(dw1000_t *dw) {
 
 /**
  * @internal
+ * @brief Get the frame's RXPACC, raw
+ *
+ * @param[in]  dw       driver context
+ *
+ * @return RX_FINFO.RXPACC, unadjusted
+ */
+static inline
+uint16_t _dw1000_rx_read_rxpacc(dw1000_t *dw) {
+    // UM §7.2.18: RX Frame Information Register (RXPACC field)
+    return (uint16_t)
+	((_dw1000_reg_read32(dw, DW1000_REG_RX_FINFO, DW1000_OFF_NONE) &
+	  DW1000_MSK_RX_FINFO_RXPACC) >> DW1000_SFT_RX_FINFO_RXPACC);
+}
+
+
+/**
+ * @internal
+ * @brief Get the frame's DRX_RXPACC_NOSAT
+ *
+ * @param[in]  dw       driver context
+ *
+ * @return DRX_RXPACC_NOSAT, the frame's own in double buffered mode
+ */
+static inline
+uint16_t _dw1000_rx_read_rxpacc_nosat(dw1000_t *dw) {
+    // UM table 7 lists RX_FINFO (and so RXPACC) among the double
+    // buffered registers, but not DRX_RXPACC_NOSAT. In double buffered
+    // mode the live register may already describe the *next* frame, so
+    // use the value dw1000_process_events() sampled for this one.
+    return dw->config->dblbuff
+	? dw->rxpacc_nosat
+	: _dw1000_reg_read16(dw, DW1000_REG_DRX_CONF,
+			     DW1000_OFF_DRX_RXPACC_NOSAT);
+}
+
+
+/**
+ * @internal
  * @brief Get the preamble accumulation count
  *
  * @param[in]  dw       driver context
@@ -1006,18 +1044,8 @@ int32_t _dw1000_rx_read_car_int(dw1000_t *dw) {
 static inline
 uint16_t _dw1000_rx_get_pacc_count(dw1000_t *dw) {
     // Get Preamble accumulation count... and adjust it
-    // UM §7.2.18: RX Frame Information Register (RXPACC field)
-    uint16_t rxpacc       =
-	(_dw1000_reg_read32(dw, DW1000_REG_RX_FINFO, DW1000_OFF_NONE) &
-	 DW1000_MSK_RX_FINFO_RXPACC) >> DW1000_SFT_RX_FINFO_RXPACC;
-    // UM table 7 lists RX_FINFO (and so RXPACC) among the double
-    // buffered registers, but not DRX_RXPACC_NOSAT. In double buffered
-    // mode the live register may already describe the *next* frame, so
-    // use the value dw1000_process_events() sampled for this one.
-    uint16_t rxpacc_nosat = dw->config->dblbuff
-	? dw->rxpacc_nosat
-	: _dw1000_reg_read16(dw, DW1000_REG_DRX_CONF,
-			     DW1000_OFF_DRX_RXPACC_NOSAT);
+    uint16_t rxpacc       = _dw1000_rx_read_rxpacc(dw);
+    uint16_t rxpacc_nosat = _dw1000_rx_read_rxpacc_nosat(dw);
     if (rxpacc == rxpacc_nosat) {
 	// The SFD adjustment is negative; clamp at 0 instead of
 	// wrapping the unsigned count when the accumulation was
@@ -1706,6 +1734,30 @@ void dw1000_rx_get_info(dw1000_t *dw, dw1000_rxinfo_t *rxinfo) {
     rxinfo->max_noise = dw->config->dblbuff
 	? dw->lde_thresh
 	: _dw1000_reg_read16(dw, DW1000_REG_LDE_IF, DW1000_OFF_LDE_THRESH);
+}
+
+
+void dw1000_rx_get_diagnostics(dw1000_t *dw, dw1000_rxdiag_t *diag) {
+    // The registers dw1000_rx_get_power_estimate() reads, read as it
+    // does, and left raw
+    diag->rxpacc       = _dw1000_rx_read_rxpacc(dw);
+    diag->rxpacc_nosat = _dw1000_rx_read_rxpacc_nosat(dw);
+
+    // UM §7.2.23: Receive Time Stamp
+    diag->fp_index =
+	_dw1000_reg_read16(dw, DW1000_REG_RX_TIME, DW1000_OFF_RX_TIME_FP_INDEX);
+    diag->fp_ampl1 =
+	_dw1000_reg_read16(dw, DW1000_REG_RX_TIME, DW1000_OFF_RX_TIME_FP_AMPL1);
+
+    // UM §7.2.20: RX Frame Quality Information
+    diag->std_noise =
+	_dw1000_reg_read16(dw, DW1000_REG_RX_FQUAL, DW1000_OFF_RX_FQUAL_STD_NOISE);
+    diag->fp_ampl2  =
+	_dw1000_reg_read16(dw, DW1000_REG_RX_FQUAL, DW1000_OFF_RX_FQUAL_FP_AMPL2);
+    diag->fp_ampl3  =
+	_dw1000_reg_read16(dw, DW1000_REG_RX_FQUAL, DW1000_OFF_RX_FQUAL_FP_AMPL3);
+    diag->cir_pwr   =
+	_dw1000_reg_read16(dw, DW1000_REG_RX_FQUAL, DW1000_OFF_RX_FQUAL_CIR_PWR);
 }
 
 

@@ -408,10 +408,17 @@ explicitly does send one, even if the receiver was already on.
   single register outside the swinging set, which is what the knob is
   for: `tests/emulation/dblbuff.c` has a frame overwrite it while the
   previous one is being read out.
-- `RX_FINFO`'s `RXPACC`, `RXPSR`, `RXBR` and `RXNSPL`, and all of
-  `RX_FQUAL`: there is no signal model behind them, so a receive power
-  estimate computed from this port is meaningless rather than merely
-  imprecise.
+- `RX_FINFO`'s `RXPSR`, `RXBR` and `RXNSPL` are 0. `RXPACC`,
+  `DRX_RXPACC_NOSAT`, `RX_TIME`'s `FP_INDEX` and `FP_AMPL1`, and all of
+  `RX_FQUAL` are whatever `dw1000_emulation_rx_diagnostics()` was last
+  given (0 after a reset), the same for every frame: there is no signal
+  model behind them, so a receive power estimate computed from this
+  port is meaningless rather than merely imprecise. `RXPACC` is written
+  with `RX_FINFO` and `DRX_RXPACC_NOSAT` with `DRX_CAR_INT`; the other
+  six where `RX_TIME` is, at the end of the LDE length. The knob is for
+  a test of which frame a value is read from: `tests/emulation/dblbuff.c`
+  has a frame overwrite `DRX_RXPACC_NOSAT` while the previous one is
+  being read out.
 - **The LDE itself.** `dw1000_emulation_lde_delay()` gives the run a
   length and nothing else: there is no leading-edge algorithm behind
   it, `LDEERR` is never raised, `LDE_THRESH` and `LDE_RXANTD` are read

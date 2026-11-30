@@ -496,9 +496,25 @@ static struct {
     int32_t  cint_second;       /* reported for that frame, next pass    */
 } car_probe;
 
+/* What step_rx_diagnostics_are_the_frames() records, as car_probe does
+ * for the integrator: what dw1000_rx_get_diagnostics() reported for the
+ * frame in rx_ok, before and after a second frame landed in the other
+ * buffer, the live DRX_RXPACC_NOSAT by then, and the next pass's.
+ */
+static struct {
+    bool     active;
+    struct dw1000_emulation_rx_diagnostics next; /* the knob, in rx_ok */
+    unsigned rx_ok;
+    dw1000_rxdiag_t entry;      /* reported, entering rx_ok              */
+    dw1000_rxdiag_t after;      /* ... once the next frame was in        */
+    uint16_t nosat_live;        /* the register itself, by then          */
+    bool     next_taken;        /* the model completed the next frame    */
+    dw1000_rxdiag_t second;     /* reported for that frame, next pass    */
+} diag_probe;
+
 /* The model itself, for the steps that reach past the registers to ask
  * it for what it would never produce on its own: a failed frame, a
- * carrier integrator. Set by main().
+ * carrier integrator, a frame's receive diagnostics. Set by main().
  */
 static struct dw1000_emulation *g_emulation;
 
@@ -715,6 +731,24 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 
     if (err_probe.active) {
 	err_probe_rx_ok(dw, status);
+	return;
+    }
+
+    if (diag_probe.active) {
+	if (diag_probe.rx_ok++ > 0) {
+	    dw1000_rx_get_diagnostics(dw, &diag_probe.second);
+	    return;
+	}
+	int host, ic;
+	dw1000_rx_get_diagnostics(dw, &diag_probe.entry);
+	buffer_pointers(dw, &host, &ic);
+	dw1000_emulation_rx_diagnostics(g_emulation, &diag_probe.next);
+	deliver_from_callback(dw, g_stub, 1);
+	diag_probe.next_taken = wait_for_ic_move(dw, ic);
+	dw1000_rx_get_diagnostics(dw, &diag_probe.after);
+	diag_probe.nosat_live =
+	    _dw1000_reg_read16(dw, DW1000_REG_DRX_CONF,
+			       DW1000_OFF_DRX_RXPACC_NOSAT);
 	return;
     }
 
@@ -2562,6 +2596,104 @@ step_carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* Whether the driver's eight values are the model's, field by field. */
+static bool
+diag_is(const dw1000_rxdiag_t *got,
+	const struct dw1000_emulation_rx_diagnostics *want)
+{
+    return got->rxpacc       == want->rxpacc       &&
+	   got->rxpacc_nosat == want->rxpacc_nosat &&
+	   got->fp_index     == want->fp_index     &&
+	   got->fp_ampl1     == want->fp_ampl1     &&
+	   got->fp_ampl2     == want->fp_ampl2     &&
+	   got->fp_ampl3     == want->fp_ampl3     &&
+	   got->std_noise    == want->std_noise    &&
+	   got->cir_pwr      == want->cir_pwr;
+}
+
+#define DIAG_FMT "rxpacc %u nosat %u fp_index %u ampl %u/%u/%u"	\
+		 " noise %u cir %u"
+#define DIAG_ARGS(d)							\
+    (unsigned)(d).rxpacc, (unsigned)(d).rxpacc_nosat,			\
+    (unsigned)(d).fp_index, (unsigned)(d).fp_ampl1,			\
+    (unsigned)(d).fp_ampl2, (unsigned)(d).fp_ampl3,			\
+    (unsigned)(d).std_noise, (unsigned)(d).cir_pwr
+
+/* The eight raw receive values dw1000_rx_get_diagnostics() reads are the
+ * frame's, double buffered: a first frame is given one set, and from
+ * inside its rx_ok a second frame is given another and lands in the
+ * other buffer. Six of the eight swing with the buffer (RX_FINFO,
+ * RX_FQUAL, RX_TIME: UM table 7); DRX_RXPACC_NOSAT does not, the second
+ * frame overwrites it, and the driver must hand back the value it
+ * sampled for the first. Every field differs between the two sets, so
+ * a value read from the wrong frame cannot pass for the right one. The
+ * pass after it must report the second set.
+ */
+static const char *
+step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct stub *s)
+{
+    static const struct dw1000_emulation_rx_diagnostics first = {
+	.rxpacc   = 0x101, .rxpacc_nosat = 0x102,
+	.fp_index = 0x1103, .fp_ampl1 = 0x1104, .fp_ampl2 = 0x1105,
+	.fp_ampl3 = 0x1106, .std_noise = 0x1107, .cir_pwr = 0x1108,
+    };
+    static const struct dw1000_emulation_rx_diagnostics second = {
+	.rxpacc   = 0x201, .rxpacc_nosat = 0x202,
+	.fp_index = 0x2203, .fp_ampl1 = 0x2204, .fp_ampl2 = 0x2205,
+	.fp_ampl3 = 0x2206, .std_noise = 0x2207, .cir_pwr = 0x2208,
+    };
+    uint32_t    st;
+    const char *why;
+
+    if ((why = restart(dw)) != NULL)
+	return why;
+
+    memset(&diag_probe, 0, sizeof(diag_probe));
+    diag_probe.next = second;
+    g_stub = s;
+
+    dw1000_emulation_rx_diagnostics(g_emulation, &first);
+    deliver(dw, s);
+    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
+	return REASON("no RXFCG for the first frame within 2 s"
+		      " (status 0x%08" PRIx32 ")", st);
+
+    diag_probe.active = true;
+    dw1000_process_events(dw);
+    dw1000_process_events(dw);
+    diag_probe.active = false;
+    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
+
+    printf("    entry: " DIAG_FMT "\n", DIAG_ARGS(diag_probe.entry));
+    printf("    after: " DIAG_FMT "\n", DIAG_ARGS(diag_probe.after));
+    printf("    next pass: " DIAG_FMT "\n", DIAG_ARGS(diag_probe.second));
+
+    if (diag_probe.rx_ok == 0)
+	return "the rx_ok callback never ran for the first frame";
+    if (! diag_is(&diag_probe.entry, &first))
+	return REASON("rx_ok was handed " DIAG_FMT ", want " DIAG_FMT,
+		      DIAG_ARGS(diag_probe.entry), DIAG_ARGS(first));
+    if (! diag_probe.next_taken)
+	return "the model did not complete a second frame within 2 s of"
+	       " rx_ok asking for one";
+    if (diag_probe.nosat_live != second.rxpacc_nosat)
+	return REASON("the live DRX_RXPACC_NOSAT holds %u, want %u: the"
+		      " second frame did not overwrite it, and the step"
+		      " proves nothing", (unsigned)diag_probe.nosat_live,
+		      (unsigned)second.rxpacc_nosat);
+    if (! diag_is(&diag_probe.after, &first))
+	return REASON("once the second frame was in, rx_ok was handed "
+		      DIAG_FMT ", want " DIAG_FMT,
+		      DIAG_ARGS(diag_probe.after), DIAG_ARGS(first));
+    if (diag_probe.rx_ok < 2)
+	return "the pass after it never reported the second frame";
+    if (! diag_is(&diag_probe.second, &second))
+	return REASON("the second frame was handed " DIAG_FMT ", want "
+		      DIAG_FMT, DIAG_ARGS(diag_probe.second),
+		      DIAG_ARGS(second));
+    return NULL;
+}
+
 int
 main(void)
 {
@@ -2702,6 +2834,8 @@ main(void)
                                     step_trxoff_cancels_rxto_on_its_way(&dw, &stub));
     step("the carrier integrator is the frame's",
                                     step_carrier_integrator_is_the_frames(&dw, &stub));
+    step("the receive diagnostics are the frame's",
+                                    step_rx_diagnostics_are_the_frames(&dw, &stub));
 
     dw1000_txrx_off(&dw);
     /* The three steps, in the order dw1000/emulation.h insists on:
