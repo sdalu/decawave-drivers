@@ -641,6 +641,8 @@ typedef struct dw1000_config {
      * Off, the LDE does not run (LDERUNE cleared) and no frame gets
      * LDEDONE; a good frame is still reported through rx_ok, since
      * without the run the missing LDEDONE is not the mark of a cut run.
+     * Such a frame has no timestamp: its RX_STAMP, FP_INDEX and
+     * FP_AMPL1 read 0.
      */
     uint8_t    lde_loading:1;
     /**
@@ -1516,7 +1518,14 @@ dw1000_get_system_time(dw1000_t *dw)
  *        not been measured, and a send is not to be put at risk for a
  *        temperature sample. A read leaves receptions
  *        intact while the receiver listens, so do not idle the receiver
- *        around it: that costs frames.
+ *        around it: that costs frames, and the read leaves the
+ *        receiver as it was.
+ *
+ * @note  A read with the receiver on returns VBAT low and the
+ *        temperature high by an offset that belongs to the chip: VBAT
+ *        425 to 650 mV low (the same after 20 or 200 ms of receiver
+ *        time), temperature 1.7 to 3.4 °C high. A value that is to measure
+ *        the supply or the die is read with the receiver off.
  *
  * @retval true   read, @p temp and @p vbat set
  * @retval false  a send is pending: nothing written to the chip, and

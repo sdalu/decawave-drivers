@@ -60,9 +60,9 @@ distance being quoted.
 
 **Which receive mode is closer to the truth.** Each end's buffering
 moves the asymmetric estimator by about 2 cm, the shares add, and both
-ends together give about 5 cm (`AUDIT.md`, "each end's buffering moves
-the distance, and the two add"). Which mode is closer to the truth
-needs the calibrated distance this entry owes; until then, compare runs
+ends together give about 5 cm (`DW1000.md`, "Double buffering shifts the measured
+distance by about two centimetres at each end, and the two add").
+Which mode is closer to the truth needs the calibrated distance this entry owes; until then, compare runs
 taken in the same mode.
 
 ## 5. RXAUTR's re-enable latency
@@ -154,9 +154,9 @@ The digital clock selects, the synthesiser and the regulators are out
 (above), so a setting would have to be one no documented register
 forces, and the chains are the one part of the radio left that runs in
 both active states and not in idle: their current through the supply
-remains the simplest account. The SAR cannot separate them: read with
-the receiver running it returns values about 565 steps off in supply
-and 200 in temperature, which is not a reading of either.
+remains the simplest account. The SAR cannot separate them with the
+receiver on (`DW1000.md`, "A temperature and voltage read with the receiver on returns VBAT
+low and temperature high, by a per-chip offset").
 
 **Next.** Both need hands on the bench. The decisive one: a frequency
 counter on node B's 38.4 MHz oscillator, referenced to GPS or rubidium,
@@ -203,33 +203,6 @@ lengths 7 and 8 do (`DESIGN.md`, "Measuring the host term").
 forms, to see whether the time goes on the wire or between the end of
 the clock and the driver's return. If it is off the wire, read
 Zephyr's nRF SPIM driver for what waits. Cost: an hour with one board.
-
-## 9. The instant a delayed send clears the transmit flags
-
-**Seen.** A delayed send armed over a standing `TXFRS` keeps it, and
-`TXFRB`, through the wait and has them set again once the frame is
-out (`DW1000.md`, "The transmit event flags clear at the next
-transmitter enable, which for a delayed send is the programmed
-instant"). The readings were at 2 and 4.5 ms into a 5 ms wait and
-at 9 ms, so they place the clear somewhere in the last half
-millisecond of the wait or after it, nothing finer.
-
-**Why it matters.** The transmitter starts one preamble and SFD before
-the `DX_TIME` instant, which stamps the RMARKER. If the clear is at
-that start, a status word read in the last preamble airtime of the
-wait shows no transmit flag at all until `TXFRB`, and only what `_dw1000_tx_dropped()` reads after the
-flags, `SYS_STATE` (TX, or the undocumented TX_WAIT) and the deadline
-the arming recorded, tells that send from a dropped one. If the clear is at the RMARKER, the previous
-send's flags stand through that window instead. The check is written
-for both; which one the chip does is not measured, and the window is
-long only at long preambles (about 4 ms at 4096 symbols).
-
-**Next.** At a 4096-symbol preamble, arm a delayed send over a
-standing `TXFRS` and read `SYS_STATUS` and `SYS_STATE` at fixed
-offsets swept across the last preamble airtime before `DX_TIME`, a
-few tens of microseconds apart, and record the first offset at which
-`TXFRS` reads clear and the state reads TX. Cost: an hour on two
-nodes, one to send and one to confirm the frame.
 
 ## Housekeeping, not investigation
 
