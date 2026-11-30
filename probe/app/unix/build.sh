@@ -78,7 +78,7 @@ eval "$bitters_vars"
 BITTERS_TAKEN="$BITTERS_SOURCES_CORE $BITTERS_SOURCES_DELAY \
                $BITTERS_SOURCES_GPIO $BITTERS_SOURCES_SPI"
 
-# The probe: its own API, probe/src (role, record, exchange.c, the
+# The probe: its own API, probe/src (role, record, exchange.c, capture.c, the
 # state machine this application drives), and this OSAL. Asked for
 # directly, the way tests/tests-probe.sh does, because `make sources`
 # above is the driver's own interface and does not carry these.

@@ -23,6 +23,8 @@ probe/
   src/                   role.c, record.c, settle.c
                                      (no <dw1000/dw1000.h>)
                          exchange.c  the two-node exchange
+                         capture.c   the event pass, the capture ring
+                                     and its counts
                          solo.c      tx, rx, temperature, and the
                                      read-backs (both drive the chip)
   port/{posix,zephyr}/osal/src/osal.c
@@ -32,7 +34,7 @@ probe/
 The split is the point. `record.c`, `role.c` and `settle.c` are free of
 `<dw1000/dw1000.h>`, so the line format and the settle rule can be
 proved with no chip, no driver and no radio at all, which is what
-`make tests` does. `exchange.c` and `solo.c` are not free of it: they
+`make tests` does. `exchange.c`, `capture.c` and `solo.c` are not free of it: they
 drive the chip. The probe's OSAL implements `include/dw1000/probe/osal.h`
 and nothing else.
 
@@ -397,7 +399,7 @@ having timestamped the FINAL; the single-sided estimate is still there).
 refused. The `drop_*` counters
 on the `STATS` line separate "not heard" from "heard and rejected", and
 `drop_overrun` is the only way a frame this program received is lost;
-see the ring in `src/exchange.c`.
+see the ring in `src/capture.c`.
 
 ## Two platforms, one instrument
 

@@ -7,9 +7,9 @@
 
 /**
  * The two-node ranging exchange: the wire frame (build/parse), the
- * bounded waits, and the `twr_resp` / `twr_init` role bodies. Also the
- * capture every role reads, the ones in solo.c included (through
- * capture.h).
+ * bounded waits, and the `twr_resp` / `twr_init` role bodies. The
+ * capture every role reads, the ones in solo.c included, is capture.c's
+ * (through capture.h).
  *
  * FRAME MATCHING, in one predicate (frame_classify() below): a captured
  * frame is ours only if the "dwp" mark is there, the type is the one
@@ -59,9 +59,9 @@
  * ONE THREAD OWNS THE CHIP: the one running the role. A wait in any role
  * is a wait on the interrupt latch (dw1000_wait()), and when it returns
  * the role runs the event pass itself (_dw1000_probe_events_wait()
- * below): woken or timed out, except where a send is due right after the
- * wait, which skips the pass on a timeout while one has run recently
- * (solo.c, sampler_wait_until()). So the application's callbacks,
+ * in capture.c): woken or timed out, except where a send is due right
+ * after the wait, which skips the pass on a timeout while one has run
+ * recently (solo.c, sampler_wait_until()). So the application's callbacks,
  * and the capture hooks they call, run on the role's thread, inside
  * dw1000_process_events(), and the capture's counters are plain
  * variables: their writer and every reader are the same thread. There is
@@ -69,15 +69,15 @@
  * reaches the chip: one role runs at a time, and the tx role's stress
  * thread never touches it.
  *
- * The rx capture lives here, as dw1000_probe_rx_capture() below, because
+ * The rx capture lives in capture.c, as dw1000_probe_rx_capture(), because
  * frame_wait() parses it. What stays in the application is the
  * *callback*, registered in dw1000_config_t.cb.rx_ok, because attaching a
  * callback into the driver's bring-up config is an application concern;
  * it does nothing but call dw1000_probe_rx_capture() (and, single
  * buffered, re-arm). The same split applies to tx completion,
  * dw1000_probe_tx_capture(), and to receive errors,
- * dw1000_probe_rx_error_capture(): every count a role reports is this
- * file's capture.
+ * dw1000_probe_rx_error_capture(): every count a role reports is
+ * capture.c's.
  *
  * The per-run line buffering that <dw1000/probe/osal.h> requires
  * (dw1000_emit() called "only between runs") stays a host
@@ -139,14 +139,6 @@
 #define REPORT_HAS_FP     (1u << 2)
 #define REPORT_HAS_DIE    (1u << 3)
 #define REPORT_HAS_DIAG   (1u << 4)
-
-/* 12-byte header + 16*5 REPORT payload, the widest frame this instrument
- * sends, plus a little slack; the 2-byte CRC the chip appends lands past
- * whatever a parser reads. 94 octets on the air, under the 127 of a
- * standard frame. Both frame_send()'s copy and a capture slot are this
- * size, so a REPORT that outgrew it would overflow the one and be cut
- * short in the other: the build refuses it instead. */
-#define FRAME_MAX 96
 
 _Static_assert(FRAME_HDR_LEN + REPORT_WORDS * FRAME_WORD_LEN
                    + DW1000_CRC_LENGTH <= FRAME_MAX,
@@ -339,172 +331,6 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
 
 
 /*======================================================================*/
-/* The event pass, on the role's thread                                 */
-/*======================================================================*/
-
-/* The interrupts the chip holds enabled, read back when a role starts. */
-static uint32_t events_mask;
-
-void
-_dw1000_probe_events_start(dw1000_t *dw)
-{
-    events_mask = dw1000_interrupt_get_mask(dw);
-}
-
-/* The interrupt line is edge-triggered on the hosts the probe runs on
- * (a GPIO edge, the emulation's low-to-high transition), and the chip
- * holds it high while an unmasked status bit is set: an event landing
- * during the pass would keep it high and raise no edge. Masked for the
- * pass, the line drops; unmasked after, it rises again, a fresh edge,
- * if anything is still pending. */
-void
-_dw1000_probe_events_pass(dw1000_t *dw)
-{
-    dw1000_interrupt(dw, events_mask, false);
-    dw1000_process_events(dw);
-    dw1000_interrupt(dw, events_mask, true);
-}
-
-/* The pass runs on a timeout too: it costs a few SPI transactions, and
- * it covers an interrupt whose edge was missed. A wait with a send due
- * at its end cannot afford those transactions on every timeout: it runs
- * the pass while a send is still pending, a completion's edge being the
- * one a send cannot do without, and otherwise once a tick has gone by
- * (solo.c, sampler_wait_until()). */
-bool
-_dw1000_probe_latch_wait(dw1000_time_t deadline)
-{
-    const dw1000_time_t now  = dw1000_now();
-    const uint64_t      left = deadline > now ? deadline - now : 0;
-
-    return dw1000_wait(left < UINT32_MAX ? (uint32_t)left : UINT32_MAX);
-}
-
-bool
-_dw1000_probe_events_wait(dw1000_t *dw, dw1000_time_t deadline)
-{
-    const bool woke = _dw1000_probe_latch_wait(deadline);
-
-    _dw1000_probe_events_pass(dw);
-    return woke;
-}
-
-void
-_dw1000_probe_events_poll(dw1000_t *dw)
-{
-    if (dw1000_wait(0))
-        _dw1000_probe_events_pass(dw);
-}
-
-void
-_dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until)
-{
-    while (dw1000_now() < until)
-        _dw1000_probe_events_wait(dw, until);
-}
-
-
-/*======================================================================*/
-/* Capture: filled by the application's radio event callbacks          */
-/*======================================================================*/
-
-/* The counters are plain, not atomic: the only writer is the
- * application's radio callback, called from inside
- * dw1000_process_events(), which only the role's own thread calls, and
- * every reader below is that thread. */
-
-struct rx_capture {
-    uint8_t  data[FRAME_MAX];
-    size_t   length;             /* as reported by the driver, CRC included */
-    uint64_t rx_time;            /* dw1000_rx_get_rmarker_time(), at capture */
-    double   power_signal_dbm;   /* dw1000_rx_get_power_estimate() signal    */
-    double   power_firstpath_dbm;/* ... and first-path, both at capture      */
-    int32_t  ttck_offset;        /* dw1000_rx_get_time_tracking(), RXTOFS     */
-    uint32_t ttck_interval;      /* ... and RXTTCKI, 0 when there is none     */
-    double   carrier_drift;      /* dw1000_rx_get_carrier_drift()             */
-    dw1000_rxdiag_t diag;        /* dw1000_rx_get_diagnostics(), raw          */
-};
-
-/* Frames are held in a ring, not in a single slot.
- *
- * The exchange is a sequence of waits with gaps between them, and a peer
- * that answers during a gap used to be lost: one slot held only the
- * newest frame, and frame_wait() wrote off everything from the gap
- * without looking at it. That cost an entire pairing: a Unix initiator
- * against a board responder resolved 0 of 20, every run, because its
- * REPORT arrived about 110 us after its FINAL while the responder took
- * some 240 us to get back into a wait. The frame had been received
- * perfectly and was sitting in the slot when it was discarded.
- *
- * Four entries is not a tuned number. It is "more than the one frame a
- * two-node exchange can produce in a gap", with room for a burst, at
- * ~170 bytes each. */
-#define RX_RING 4u
-
-static struct rx_capture rx_ring[RX_RING];
-static uint32_t          rx_frame_seq;   /* frames captured, monotonic */
-static uint32_t          tx_done_seq;
-static uint32_t          rx_error_seq;   /* frames the chip rejected     */
-
-void
-dw1000_probe_rx_capture(dw1000_t *dw, size_t length)
-{
-    struct rx_capture *slot = &rx_ring[rx_frame_seq % RX_RING];
-    size_t copy_len = length < sizeof(slot->data) ? length : sizeof(slot->data);
-
-    dw1000_rx_read_frame_data(dw, slot->data, copy_len, 0);
-    slot->length  = length;
-    slot->rx_time = dw1000_rx_get_rmarker_time(dw);
-    dw1000_rx_get_power_estimate(dw, &slot->power_signal_dbm,
-                                 &slot->power_firstpath_dbm);
-    /* Both clock offset estimates here, inside rx_ok, for the reason the
-     * driver gives: double buffered, the carrier integrator is not in
-     * the swinging set, and only the driver's sample of it is this
-     * frame's by the time a wait looks at the ring. */
-    dw1000_rx_get_time_tracking(dw, &slot->ttck_offset, &slot->ttck_interval);
-    slot->carrier_drift = dw1000_rx_get_carrier_drift(dw);
-    /* Here for the same reason: DRX_RXPACC_NOSAT is the driver's
-     * sample of this frame only until rx_ok returns. */
-    dw1000_rx_get_diagnostics(dw, &slot->diag);
-    /* Published last: a consumer reads the entry only once the count
-     * that indexes it has advanced past it. */
-    rx_frame_seq++;
-}
-
-void
-dw1000_probe_tx_capture(void)
-{
-    tx_done_seq++;
-}
-
-void
-dw1000_probe_rx_error_capture(void)
-{
-    rx_error_seq++;
-}
-
-/* For probe/src/solo.c, whose roles count what these three count; see
- * capture.h. Same rule as every reader in this file: the role's thread. */
-uint32_t
-_dw1000_probe_rx_count(void)
-{
-    return rx_frame_seq;
-}
-
-uint32_t
-_dw1000_probe_tx_count(void)
-{
-    return tx_done_seq;
-}
-
-uint32_t
-_dw1000_probe_rx_error_count(void)
-{
-    return rx_error_seq;
-}
-
-
-/*======================================================================*/
 /* The reception account                                                */
 /*======================================================================*/
 
@@ -512,7 +338,7 @@ _dw1000_probe_rx_error_count(void)
  * that a run which resolved nothing can still say why. Reported on the
  * STATS line; <dw1000/probe/record.h> states what partitions what.
  *
- * Plain statics, like the capture above: every write is on the role's
+ * Plain statics, like the capture (capture.c): every write is on the role's
  * own thread, none is in a callback. They follow rx_frame_seq, which IS
  * written in a callback, and that callback runs on the same thread. */
 static struct {
@@ -546,7 +372,7 @@ heard_reset(void)
 {
     memset(&heard, 0, sizeof(heard));
 
-    heard_start = rx_frame_seq;
+    heard_start = _dw1000_probe_rx_count();
     heard_upto  = heard_start;
 }
 
@@ -582,7 +408,7 @@ rx_arm(dw1000_t *dw, uint32_t timeout_us)
     _dw1000_probe_events_poll(dw);
     dw1000_txrx_idle(dw);
     dw1000_rx_set_timeout(dw, (uint16_t)bounded);
-    rx_armed_seq = rx_frame_seq;
+    rx_armed_seq = _dw1000_probe_rx_count();
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
@@ -607,11 +433,11 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
 
     /* Taken first, for the reason rx_arm() gives. */
     _dw1000_probe_events_poll(dw);
-    tx_done_before = tx_done_seq;
+    tx_done_before = _dw1000_probe_tx_count();
     dw1000_txrx_off(dw);
     /* WAIT4RESP puts the receiver up with no call from here: a frame
      * counted from now on was taken by it. */
-    rx_armed_seq = rx_frame_seq;
+    rx_armed_seq = _dw1000_probe_rx_count();
     dw1000_tx_write_frame_data(dw, txbuf, len, 0);
     /* When a reply is expected the CHIP arms the receiver at the end of
      * this transmission (WAIT4RESP), with the frame timeout set here,
@@ -636,7 +462,7 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
     /* The completion's interrupt ends the wait; its pass runs the
      * tx_done callback, here, on this thread. */
     deadline = dw1000_now() + PROBE_EXCHANGE_TX_SETTLE_TIMEOUT_US;
-    while (tx_done_seq == tx_done_before) {
+    while (_dw1000_probe_tx_count() == tx_done_before) {
         if (dw1000_now() >= deadline)
             return false;
         _dw1000_probe_events_wait(dw, deadline);
@@ -676,17 +502,15 @@ frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr
         struct rx_capture snap;
         bool got = false;
 
-        if (heard_upto != rx_frame_seq) {
+        if (heard_upto != _dw1000_probe_rx_count()) {
             /* Anything the producer has already overwritten is gone for
              * good: the ring is RX_RING deep, so a consumer that fell
              * further behind than that has lost the oldest entries. This
              * is the only remaining way to lose a received frame. */
-            /* Compared as a difference, so the counters wrapping past
-             * 2^32 does not read as a consumer ahead of the producer. */
-            const uint32_t behind = rx_frame_seq - heard_upto;
-            if (behind > RX_RING) {
-                heard_bump(&heard.overrun, behind - RX_RING);
-                heard_upto += behind - RX_RING;
+            const uint32_t lost = _dw1000_probe_rx_overrun(heard_upto);
+            if (lost > 0) {
+                heard_bump(&heard.overrun, lost);
+                heard_upto += lost;
             }
             /* One frame per turn, oldest first, so a burst is examined in
              * arrival order instead of collapsing to its last member.
@@ -694,7 +518,7 @@ frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr
              * application's rx_ok callback) runs only inside this
              * thread's own pass, so this copy cannot observe a torn
              * write. */
-            snap = rx_ring[heard_upto % RX_RING];
+            _dw1000_probe_rx_frame_at(heard_upto, &snap);
             heard_upto++;
             got  = true;
         }
@@ -711,9 +535,9 @@ frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr
                 break;
             }
             heard_bump(&heard.drop[verdict], 1);
-            if (!dw->config->dblbuff && heard_upto == rx_frame_seq &&
-                rx_frame_seq != rx_armed_seq) {
-                rx_armed_seq = rx_frame_seq;
+            if (!dw->config->dblbuff && heard_upto == _dw1000_probe_rx_count() &&
+                _dw1000_probe_rx_count() != rx_armed_seq) {
+                rx_armed_seq = _dw1000_probe_rx_count();
                 (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
             }
             continue;
@@ -755,9 +579,9 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t completed,
     /* The tail of the run: anything captured that no wait examined is
      * unwatched, and counting it here, once the role has ended, is what
      * makes the account add up to the frames delivered. */
-    heard_bump(&heard.unwatched, rx_frame_seq - heard_upto);
-    heard_upto  = rx_frame_seq;
-    captured    = rx_frame_seq - heard_start;
+    heard_bump(&heard.unwatched, _dw1000_probe_rx_count() - heard_upto);
+    heard_upto  = _dw1000_probe_rx_count();
+    captured    = _dw1000_probe_rx_count() - heard_start;
     txpower_reg = dw1000_tx_get_power(dw);
     requested   = dw->radio.tx_power;
 

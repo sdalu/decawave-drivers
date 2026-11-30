@@ -6,9 +6,10 @@
  */
 
 /*
- * Private to probe/src: the capture's counters, owned by exchange.c (whose
- * dw1000_probe_*_capture() hooks are the only writers) and read by
- * solo.c's roles as well, and the event pass every role runs. Not under
+ * Private to probe/src: the capture's ring and counters, owned by
+ * capture.c (whose dw1000_probe_*_capture() hooks are the only writers)
+ * and read by exchange.c's and solo.c's roles, and the event pass every
+ * role runs. Not under
  * include/ because no application has any business reading them: what a
  * run counted is in its result.
  *
@@ -21,13 +22,44 @@
 #define __DW1000_PROBE_CAPTURE_H__
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include <dw1000/dw1000.h>
 
+/* 12-byte header + 16*5 REPORT payload, the widest frame this instrument
+ * sends, plus a little slack; the 2-byte CRC the chip appends lands past
+ * whatever a parser reads. 94 octets on the air, under the 127 of a
+ * standard frame. Both frame_send()'s copy and a capture slot are this
+ * size, so a REPORT that outgrew it would overflow the one and be cut
+ * short in the other: the build refuses it instead. */
+#define FRAME_MAX 96
+
+struct rx_capture {
+    uint8_t  data[FRAME_MAX];
+    size_t   length;             /* as reported by the driver, CRC included */
+    uint64_t rx_time;            /* dw1000_rx_get_rmarker_time(), at capture */
+    double   power_signal_dbm;   /* dw1000_rx_get_power_estimate() signal    */
+    double   power_firstpath_dbm;/* ... and first-path, both at capture      */
+    int32_t  ttck_offset;        /* dw1000_rx_get_time_tracking(), RXTOFS     */
+    uint32_t ttck_interval;      /* ... and RXTTCKI, 0 when there is none     */
+    double   carrier_drift;      /* dw1000_rx_get_carrier_drift()             */
+    dw1000_rxdiag_t diag;        /* dw1000_rx_get_diagnostics(), raw          */
+};
+
 uint32_t _dw1000_probe_rx_count(void);         /* frames delivered      */
 uint32_t _dw1000_probe_tx_count(void);         /* transmits completed   */
 uint32_t _dw1000_probe_rx_error_count(void);   /* frames rejected       */
+
+/* How many of the frames delivered after sequence number @p upto the
+ * ring has already overwritten, for a reader that has examined
+ * everything before @p upto. */
+uint32_t _dw1000_probe_rx_overrun(uint32_t upto);
+
+/* The captured frame with sequence number @p seq (the n-th delivered, as
+ * _dw1000_probe_rx_count() counts), copied to @p out; valid only while
+ * the ring has not wrapped past it. */
+void _dw1000_probe_rx_frame_at(uint32_t seq, struct rx_capture *out);
 
 /* Read back the interrupt mask the chip holds, for the pass: once, when
  * a role starts, before its first pass. */

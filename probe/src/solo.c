@@ -16,7 +16,7 @@
  * missed; and a gap between frames longer than the sampling interval
  * does not suspend the sampling.
  *
- * Counting is the capture's (exchange.c, read through capture.h): a
+ * Counting is the capture's (capture.c, read through capture.h): a
  * role snapshots the monotonic counts when it starts and takes the
  * difference when it ends, so nothing is reset and no role can disturb
  * another's account. Every wait is on the capture's latch and runs the
