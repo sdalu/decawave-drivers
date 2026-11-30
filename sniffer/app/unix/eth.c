@@ -174,9 +174,13 @@ eth_init(char *ifname, uint16_t proto, uint8_t *hwaddr)
 	return -errno;
     }
 
-    /* Get the index of the interface to send on */
+    /* Get the index of the interface to send on. ctx->ifname is IFNAMSIZ
+     * bytes and holds its terminator (the length is checked above), so
+     * copying the whole array copies the name, terminated. */
     struct ifreq if_idx = { 0 };
-    strncpy(if_idx.ifr_name, ctx->ifname, IFNAMSIZ);
+    _Static_assert(sizeof(if_idx.ifr_name) == sizeof(ctx->ifname),
+		   "ifr_name and ctx->ifname differ in size");
+    memcpy(if_idx.ifr_name, ctx->ifname, sizeof(if_idx.ifr_name));
     if (ioctl(ctx->fd, SIOCGIFINDEX, &if_idx) < 0) {
 	WARN_ERRNO("failed to get interface index");
 	int saved = errno;
@@ -188,7 +192,7 @@ eth_init(char *ifname, uint16_t proto, uint8_t *hwaddr)
 	
     /* Get the MAC address of the interface to send on */
     struct ifreq if_mac = { 0 };
-    strncpy(if_mac.ifr_name, ctx->ifname, IFNAMSIZ);
+    memcpy(if_mac.ifr_name, ctx->ifname, sizeof(if_mac.ifr_name));
     if (ioctl(ctx->fd, SIOCGIFHWADDR, &if_mac) < 0) {
 	WARN_ERRNO("failed to get MAC address");
 	int saved = errno;
