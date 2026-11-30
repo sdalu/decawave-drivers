@@ -8,7 +8,7 @@
 /*
  * A fixture for tests/sniffer/dissect.c: a shared object that loads
  * perfectly well and is not a dissector, because it exports no
- * uwb_dissector_v1. dissect_load() must refuse it and say so, rather
+ * uwb_dissector. dissect_load() must refuse it and say so, rather
  * than crash on a NULL entry point.
  *
  * Deliberately exporting something, so that the object is not empty and

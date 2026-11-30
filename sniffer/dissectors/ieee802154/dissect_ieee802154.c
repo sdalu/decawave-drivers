@@ -374,15 +374,14 @@ const struct dissector ieee802154_dissector = {
  * this one.
  *
  * The runtime route: --dissector=./ieee802154.so looks for exactly this
- * symbol. Versioned in the name, so a plugin built against a later
- * interface fails to load rather than loading and being misread.
+ * symbol. The interface version is the struct's abi, not the name.
  * DISSECT_EXPORT is what keeps it visible under the -fvisibility=hidden
  * the Makefile builds with; without it the object loads and exports
  * nothing, which dissect.c reports but cannot explain. */
-DISSECT_EXPORT const struct dissector *uwb_dissector_v1(void);
+DISSECT_EXPORT const struct dissector *uwb_dissector(void);
 
 DISSECT_EXPORT const struct dissector *
-uwb_dissector_v1(void)
+uwb_dissector(void)
 {
     return &ieee802154_dissector;
 }

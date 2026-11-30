@@ -38,9 +38,9 @@ _describe(const struct dissect_frame *frame, char *out, size_t outsz)
 {
     int n;
 
-    /* Claims only frames whose first byte is 0xAA, so that the test can
+    /* Claims only frames whose first byte is 0x41, so that the test can
      * hand it a frame it will refuse and check that 0 means "not mine". */
-    if ((frame->length == 0) || (frame->data[0] != 0xAA))
+    if ((frame->length == 0) || (frame->data[0] != 0x41))
 	return 0;
 
     n = snprintf(out, outsz, "plugin-ok len=%zu seq=%u",
@@ -48,20 +48,28 @@ _describe(const struct dissect_frame *frame, char *out, size_t outsz)
     return (n < 0) ? 0 : (size_t)n;
 }
 
+/* Accepts the same frames it claims, so the test can check that a loaded
+ * dissector is asked before a compiled-in one that takes everything. */
+static bool
+_accept(const struct dissect_frame *frame)
+{
+    return (frame->length > 0) && (frame->data[0] == 0x41);
+}
+
 static const struct dissector plugin_ok = {
     .abi      = DISSECT_ABI,
     .name     = "plugin-ok",
     .version  = "fixture",
     .open     = _open,
-    .accept   = NULL,
+    .accept   = _accept,
     .describe = _describe,
     .close    = NULL,
 };
 
-DISSECT_EXPORT const struct dissector *uwb_dissector_v1(void);
+DISSECT_EXPORT const struct dissector *uwb_dissector(void);
 
 DISSECT_EXPORT const struct dissector *
-uwb_dissector_v1(void)
+uwb_dissector(void)
 {
     return &plugin_ok;
 }

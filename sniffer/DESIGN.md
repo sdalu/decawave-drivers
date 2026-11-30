@@ -537,9 +537,15 @@ the two representations meet, which is why it is there rather than in
 `main.c` where its only caller is, and why `tests/sniffer/capture.c`
 checks the mapping. It carries both lengths, because a dissector walking a
 variable-length payload must bound itself by what arrived and not by what
-the driver said arrived, and it sets the radio fields to explicit
-"nothing was read" values when the capture ran without the metadata
-read-out, so that a plugin cannot mistake a stale slot for a measurement.
+the driver said arrived. The radio fields are guarded by one flag,
+`DISSECT_F_METADATA`, set exactly when the capture ran with the metadata
+read-out; without it every radio field is 0. A flag rather than a
+sentinel per field because 0 is also a real reading (a clock offset of
+0, a first path of 0), so a zero cannot say "not read", and a dissector
+that tests one flag cannot mistake a stale slot for a measurement. The
+sentinels that remain, `DISSECT_POWER_NONE` and `DISSECT_DRIFT_NONE`, say
+something inside a reading: no usable power estimate, no clock interval
+to measure a drift over.
 
 ### Why the registration call is in a file of its own
 
@@ -558,14 +564,35 @@ keeps that one call in `register.c`, which `DISSECT_SOURCES` includes and
 sniffer and builds both ways unchanged. `register.c`'s own comment is the
 place this is written down for whoever copies it.
 
-Two smaller decisions in the loader, both for the same reason. The symbol
-a plugin must export is versioned in its *name*
-(`uwb_dissector_v1`), so a plugin built against a later interface fails to
-load rather than loading and being misread; and a `--dissector=` argument
-with no `/` in it is refused rather than passed to `dlopen(3)`, which
-would search the library path for it. This program runs privileged on a
-Pi, so a bare name is an invitation to load whatever a search path turns
-up first.
+One decision in the loader: a `--dissector=` argument with no `/` in it is
+refused rather than passed to `dlopen(3)`, which would search the library
+path for it. This program runs privileged on a Pi, so a bare name is an
+invitation to load whatever a search path turns up first.
+
+### One version check, and why it is the struct's
+
+`struct dissector.abi` is compared with `DISSECT_ABI` in
+`dissect_register()`, which both routes pass through, so one check covers
+a compiled-in dissector and a shared object, and its message names both
+numbers. The entry point's name (`uwb_dissector`) and the frame struct
+carry no version of their own: a second mechanism would be a second place
+for the two to disagree, and a plugin built against another header is rebuilt
+rather than detected by the length of a struct it reads. A shared object
+exporting only `uwb_dissector_v1` is refused as not a dissector.
+
+### Why loaded dissectors are consulted first
+
+`dissect_accept()` and `dissect_describe()` take the first dissector that
+accepts or claims a frame. The compiled-in IEEE 802.15.4 dissector
+accepts and describes every frame it can parse, so in registration order
+it would always win and a specialist loaded with `--dissector` would have
+no effect. Dissectors with a `dlopen` handle are therefore consulted
+before compiled-in ones, each group in registration order: a specialist
+named on the command line is the operator's intent, and the generalist
+still gets every frame the specialist declines. The order is applied in
+`dissect.c` when consulting, not by reordering registration, so `open()`
+and `close()` still run in registration order, and `--list-dissectors`
+prints the consultation order.
 
 ### Where a dissector runs, and what it costs
 

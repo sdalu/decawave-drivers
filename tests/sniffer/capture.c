@@ -791,9 +791,10 @@ case_wire_truncated(void)
  * must not cross a plugin boundary. capture_to_dissect() is the one place
  * the two representations meet, so it is the one place that mapping can
  * be got wrong, and the two halves worth checking are the metadata's
- * absence (a plugin must not read a stale slot as a reading) and the flag
- * translation (CAPTURE_F_METADATA deliberately has no DISSECT_F_
- * equivalent, so it must not leak through as some other bit).
+ * absence (DISSECT_F_METADATA clear and every radio field 0, so a plugin
+ * cannot read a stale slot as a reading) and the flag translation
+ * (DISSECT_F_METADATA set exactly when CAPTURE_F_METADATA is, and no other
+ * bit invented).
  */
 static const char *
 case_to_dissect(void)
@@ -811,14 +812,14 @@ case_to_dissect(void)
     fake_meta_value.first_path      = 0xBEEF;
     fake_meta_value.std_noise       = 0x1234;
     fake_meta_value.max_noise       = 0x5678;
+    fake_meta_value.carrier_integrator = -1745;
+    fake_meta_value.carrier_drift   = 1000098;
     capture_put(9, true);
     if (!capture_get(&f))
 	return "capture_get returned nothing";
 
     capture_to_dissect(&d, &f);
 
-    if (d.struct_size != sizeof(d))
-	return REASON("struct_size %zu, want %zu", d.struct_size, sizeof(d));
     if (d.data != f.data)
 	return "data does not point at the captured frame's bytes";
     if ((d.length != f.length) || (d.reported != f.reported))
@@ -831,12 +832,11 @@ case_to_dissect(void)
 	return "the ranging flag did not survive the translation";
     if (d.flags & DISSECT_F_TRUNCATED)
 	return "an untruncated frame came out flagged truncated";
-    /* CAPTURE_F_METADATA is 1u << 1 and DISSECT_F_TRUNCATED is 1u << 0,
-     * DISSECT_F_RANGING 1u << 2; bit 1 must be clear, since the flat form
-     * has no metadata flag and a copied integer would have set it. */
-    if (d.flags & (1u << 1))
-	return REASON("flags 0x%x has bit 1 set: CAPTURE_F_METADATA leaked"
-		      " through as an integer copy", d.flags);
+    if (!(d.flags & DISSECT_F_METADATA))
+	return "DISSECT_F_METADATA is clear on a frame captured with metadata";
+    if (d.flags & ~(DISSECT_F_TRUNCATED | DISSECT_F_METADATA |
+		    DISSECT_F_RANGING))
+	return REASON("flags 0x%x carry a bit that is no DISSECT_F_", d.flags);
 
     if (d.rx_time != fake_meta_value.rx_time)
 	return "rx_time did not carry";
@@ -852,9 +852,12 @@ case_to_dissect(void)
 	(d.std_noise  != fake_meta_value.std_noise)  ||
 	(d.max_noise  != fake_meta_value.max_noise))
 	return "the quality figures did not carry";
+    if ((d.carrier_integrator != fake_meta_value.carrier_integrator) ||
+	(d.carrier_drift != fake_meta_value.carrier_drift))
+	return "the carrier fields did not carry";
 
-    /* (b) Without metadata: the radio fields must read as "nothing was
-     * read" rather than as whatever the slot held, so that a dissector
+    /* (b) Without metadata: DISSECT_F_METADATA is clear and every radio
+     * field is 0 rather than whatever the slot held, so that a dissector
      * cannot mistake a stale value for a measurement. Written into d
      * first, so that a mapping which simply skipped them would be caught
      * here rather than pass on a zeroed struct. */
@@ -873,10 +876,12 @@ case_to_dissect(void)
 	return "clock_interval is not 0 with no metadata";
     if (d.clock_offset != 0)
 	return "clock_offset is not 0 with no metadata";
-    if (d.power_signal != DISSECT_POWER_NONE)
-	return "power_signal is not DISSECT_POWER_NONE with no metadata";
-    if (d.power_firstpath != DISSECT_POWER_NONE)
-	return "power_firstpath is not DISSECT_POWER_NONE with no metadata";
+    if (d.flags & DISSECT_F_METADATA)
+	return "DISSECT_F_METADATA is set on a frame captured without metadata";
+    if ((d.power_signal != 0) || (d.power_firstpath != 0))
+	return "a power is not 0 with no metadata";
+    if ((d.carrier_integrator != 0) || (d.carrier_drift != 0))
+	return "a carrier field is not 0 with no metadata";
     if ((d.first_path != 0) || (d.std_noise != 0) || (d.max_noise != 0))
 	return "the quality figures are not 0 with no metadata";
     if (d.flags & DISSECT_F_RANGING)

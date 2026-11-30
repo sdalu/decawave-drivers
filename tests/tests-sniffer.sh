@@ -58,10 +58,10 @@
 # refusals are worth checking somewhere other than on a Pi with
 # somebody's plugin.
 #
-# The dissect test needs two shared objects to try loading. They are
+# The dissect test needs four shared objects to try loading. They are
 # built here into the temporary directory, and if this host cannot build
 # a shared object at all the test is still run, without them: it skips
-# its two loader cases and says so, rather than failing for something
+# its loader cases and says so, rather than failing for something
 # that is not the sniffer's fault.
 #
 # The driver include path and the emulation OSAL come from the manifest,
@@ -101,14 +101,21 @@ export TMPDIR
 # exists to punish.
 # The dissect test's fixtures. -fvisibility=hidden on the first, to prove
 # that DISSECT_EXPORT really is what keeps the entry point visible; the
-# second deliberately exports no entry point at all.
+# second deliberately exports no entry point at all, the third returns a
+# dissector of abi 1, and the fourth exports only uwb_dissector_v1.
 fixtures=
 if $cc -shared -fPIC -fvisibility=hidden $inc \
 	-o "$tmp/dissect_plugin_ok.so" \
 	"$top/tests/sniffer/dissect_plugin_ok.c" > "$tmp/fx.log" 2>&1 &&
    $cc -shared -fPIC $inc \
 	-o "$tmp/dissect_plugin_nosym.so" \
-	"$top/tests/sniffer/dissect_plugin_nosym.c" >> "$tmp/fx.log" 2>&1
+	"$top/tests/sniffer/dissect_plugin_nosym.c" >> "$tmp/fx.log" 2>&1 &&
+   $cc -shared -fPIC $inc \
+	-o "$tmp/dissect_plugin_abi1.so" \
+	"$top/tests/sniffer/dissect_plugin_abi1.c" >> "$tmp/fx.log" 2>&1 &&
+   $cc -shared -fPIC $inc \
+	-o "$tmp/dissect_plugin_v1sym.so" \
+	"$top/tests/sniffer/dissect_plugin_v1sym.c" >> "$tmp/fx.log" 2>&1
 then
     fixtures=$tmp
 else

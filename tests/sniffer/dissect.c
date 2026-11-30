@@ -28,14 +28,19 @@
  *    working-looking name in --list-dissectors);
  *  - the table's limit is enforced: the ninth is refused, the first eight
  *    are not disturbed;
- *  - describe(): the first dissector to claim a frame wins and the rest
- *    are not consulted, a frame nobody claims yields 0 and leaves the
+ *  - describe(): the first dissector to claim a frame wins (in the
+ *    consultation order below) and the rest are not consulted, a frame nobody claims yields 0 and leaves the
  *    output string empty, and both outcomes move the right counter;
  *  - accept(): with no accept() hook anywhere every frame is forwarded
  *    (so --dissect-filter with dissectors that do not filter is harmless
  *    rather than a capture that silently forwards nothing), one hook
  *    accepting is enough, and a frame every hook refuses is dropped and
  *    counted;
+ *  - the consultation order: with a compiled-in dissector that accepts and
+ *    describes everything and a loaded one that takes only frames starting
+ *    0x41, such a frame is accepted and described by the loaded one, which
+ *    is asked first, and any other frame falls through to the compiled-in
+ *    one for both; the listing (dissect_name()) is in that order too;
  *  - open_all() passes NULL args to a dissector registered in-process,
  *    and reports a dissector whose open() refuses;
  *  - close_all() calls every close() and empties the table.
@@ -44,11 +49,13 @@
  *  - a bare library name is refused rather than searched for on the
  *    library path (this program runs privileged on a Pi);
  *  - so is a path that does not exist;
- *  - so is a shared object that loads but exports no uwb_dissector_v1;
+ *  - so is a shared object that loads but exports no uwb_dissector, one
+ *    exporting only uwb_dissector_v1, and one whose dissector is of abi 1
+ *    (refused with both numbers in the message);
  *  - a real shared object loads, its describe() runs, its open() is
  *    handed the args from PATH:args, and close_all() unloads it.
  *
- * The loader cases need two shared objects, which tests/tests-sniffer.sh
+ * The loader cases need four shared objects, which tests/tests-sniffer.sh
  * builds and passes as argv[1]. Run without that argument, they are
  * skipped and say so, so that a host which cannot build a shared object
  * still gets the registry checked.
@@ -64,6 +71,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "dissect.h"
 
@@ -177,13 +185,40 @@ static void
 frame_init(struct dissect_frame *f, const uint8_t *data, size_t len)
 {
     memset(f, 0, sizeof(*f));
-    f->struct_size     = sizeof(*f);
     f->data            = data;
     f->length          = len;
     f->reported        = len;
     f->seq             = 7;
-    f->power_signal    = DISSECT_POWER_NONE;
-    f->power_firstpath = DISSECT_POWER_NONE;
+}
+
+/* dissect_load(@p path) with stderr redirected into @p msg, so that a
+ * case can check what the refusal says; returns dissect_load()'s value. */
+static int
+capture_stderr(char *msg, size_t msgsz, const char *path)
+{
+    char  name[] = "dissect-stderr-XXXXXX";
+    int   saved, fd, rc;
+    ssize_t n;
+
+    msg[0] = '\0';
+    fd = mkstemp(name);
+    if (fd < 0)
+	return dissect_load(path);
+    fflush(stderr);
+    saved = dup(STDERR_FILENO);
+    dup2(fd, STDERR_FILENO);
+
+    rc = dissect_load(path);
+
+    fflush(stderr);
+    dup2(saved, STDERR_FILENO);
+    close(saved);
+    lseek(fd, 0, SEEK_SET);
+    n = read(fd, msg, msgsz - 1);
+    msg[(n > 0) ? n : 0] = '\0';
+    close(fd);
+    unlink(name);
+    return rc;
 }
 
 static void
@@ -466,6 +501,96 @@ case_open_close(void)
 
 
 /*----------------------------------------------------------------------*/
+/* 4b. Loaded dissectors are consulted before compiled-in ones           */
+/*----------------------------------------------------------------------*/
+
+/* Accepts and describes every frame, as the compiled-in IEEE 802.15.4
+ * dissector does for every frame it can parse. */
+static int called_all_accept, called_all_describe;
+
+static bool
+_accept_all(const struct dissect_frame *f)
+{
+    (void)f;
+    called_all_accept++;
+    return true;
+}
+
+static size_t
+_describe_all(const struct dissect_frame *f, char *out, size_t outsz)
+{
+    (void)f;
+    called_all_describe++;
+    return (size_t)snprintf(out, outsz, "compiled-in");
+}
+
+static const struct dissector dis_all = {
+    .abi = DISSECT_ABI, .name = "everything", .version = "1",
+    .accept = _accept_all, .describe = _describe_all,
+};
+
+static const char *
+case_order(const char *dir)
+{
+    const uint8_t        mine[]  = { 0x41, 1, 2, 3 };
+    const uint8_t        other[] = { 0x55, 1, 2, 3 };
+    struct dissect_frame f;
+    char                 path[512];
+    char                 out[64];
+
+    reset();
+    called_all_accept = called_all_describe = 0;
+
+    /* The compiled-in one registers first, as it does in the program. */
+    if (dissect_register(&dis_all) != 0)
+	return "registering the compiled-in fixture failed";
+    snprintf(path, sizeof(path), "%s/dissect_plugin_ok.so", dir);
+    if (dissect_load(path) != 0)
+	return REASON("loading %s failed", path);
+
+    if ((dissect_name(0) == NULL) || (strcmp(dissect_name(0), "plugin-ok") != 0))
+	return "the loaded dissector is not listed first";
+    if ((dissect_name(1) == NULL) || (strcmp(dissect_name(1), "everything") != 0))
+	return "the compiled-in dissector is not listed second";
+    if ((dissect_version(0) == NULL) ||
+	(strcmp(dissect_version(0), "fixture") != 0))
+	return "version(0) does not follow the consultation order";
+
+    /* A frame the loaded one takes: it accepts, and the compiled-in
+     * dissector is never asked. */
+    frame_init(&f, mine, sizeof(mine));
+    if (!dissect_accept(&f))
+	return "a frame the loaded dissector accepts was dropped";
+    if (called_all_accept != 0)
+	return "the compiled-in accept ran before the loaded one decided";
+    if (dissect_describe(&f, out, sizeof(out)) == 0)
+	return "nothing described a frame the loaded dissector claims";
+    if (strcmp(out, "plugin-ok len=4 seq=7") != 0)
+	return REASON("described as '%s', want the loaded dissector's text",
+		      out);
+    if (called_all_describe != 0)
+	return "the compiled-in describe ran although the loaded one claimed"
+	       " the frame";
+
+    /* Any other frame falls through to the compiled-in one, for both. */
+    frame_init(&f, other, sizeof(other));
+    if (!dissect_accept(&f))
+	return "a frame only the compiled-in dissector accepts was dropped";
+    if (called_all_accept != 1)
+	return "the compiled-in accept did not run for a frame the loaded"
+	       " one refused";
+    if ((dissect_describe(&f, out, sizeof(out)) == 0) ||
+	(strcmp(out, "compiled-in") != 0))
+	return REASON("described as '%s', want 'compiled-in'", out);
+    if (called_all_describe != 1)
+	return "the compiled-in describe did not run";
+
+    reset();
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
 /* 5. The loader's refusals                                              */
 /*----------------------------------------------------------------------*/
 
@@ -499,9 +624,36 @@ case_load_refusals(const char *dir)
     /* Loads as a shared object, is not a dissector. */
     snprintf(path, sizeof(path), "%s/dissect_plugin_nosym.so", dir);
     if (dissect_load(path) >= 0)
-	return "an object exporting no uwb_dissector_v1 was accepted";
+	return "an object exporting no uwb_dissector was accepted";
     if (dissect_count() != 0)
 	return "an object with no entry point was counted";
+
+    /* Exports only the name an earlier interface used: not a dissector. */
+    snprintf(path, sizeof(path), "%s/dissect_plugin_v1sym.so", dir);
+    if (dissect_load(path) >= 0)
+	return "an object exporting only uwb_dissector_v1 was accepted";
+    if (dissect_count() != 0)
+	return "an object with only the old entry point was counted";
+
+    /* Right entry point, dissector of abi 1: refused, and the message
+     * names both numbers (read back from stderr, where dissect.c says it). */
+    snprintf(path, sizeof(path), "%s/dissect_plugin_abi1.so", dir);
+    {
+	char  msg[256];
+	char  want[64];
+	int   rc;
+
+	rc = capture_stderr(msg, sizeof(msg), path);
+	if (rc >= 0)
+	    return "a dissector of abi 1 was accepted";
+	snprintf(want, sizeof(want), "ABI 1, this sniffer speaks %u",
+		 (unsigned)DISSECT_ABI);
+	if (strstr(msg, want) == NULL)
+	    return REASON("the abi refusal said '%s', want '%s' in it",
+			  msg, want);
+    }
+    if (dissect_count() != 0)
+	return "a dissector of abi 1 was counted";
 
     return NULL;
 }
@@ -514,7 +666,7 @@ case_load_refusals(const char *dir)
 static const char *
 case_load(const char *dir)
 {
-    const uint8_t        claimed[] = { 0xAA, 1, 2, 3 };
+    const uint8_t        claimed[] = { 0x41, 1, 2, 3 };
     const uint8_t        other[]   = { 0x55, 1, 2, 3 };
     struct dissect_frame f;
     char                 path[512];
@@ -591,8 +743,10 @@ main(int argc, char **argv)
 					     case_load_refusals(dir));
 	step("load: a real shared object, its args and its unloading",
 					     case_load(dir));
+	step("order: loaded dissectors are consulted before compiled-in",
+					     case_order(dir));
     } else {
-	printf("skip: the two loader cases (no fixture directory given)\n");
+	printf("skip: the loader cases (no fixture directory given)\n");
     }
 
     return failures == 0 ? 0 : 1;

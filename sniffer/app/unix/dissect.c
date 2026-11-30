@@ -55,6 +55,27 @@ static struct entry        table[DISSECT_MAX];
 static unsigned            count;
 static struct dissect_stats stats;
 
+/* The consultation order: dissectors loaded with --dissector (those
+ * holding a dlopen handle) before the compiled-in ones, each group in
+ * registration order. A specialist named on the command line is the
+ * operator's intent, and the compiled-in generalist (it accepts and
+ * describes every frame it can parse) would otherwise always win.
+ * The table itself stays in registration order, which is the order open()
+ * and close() run in. Entry @p k of the consultation order, or NULL. */
+static const struct entry *
+_consulted(unsigned k)
+{
+    for (int pass = 0; pass < 2; pass++) {
+	for (unsigned i = 0; i < count; i++) {
+	    if ((table[i].handle != NULL) != (pass == 0))
+		continue;
+	    if (k-- == 0)
+		return &table[i];
+	}
+    }
+    return NULL;
+}
+
 /* Reported through this file rather than config.h's WARN, so that
  * dissect.c stays free of everything in config.h (which reaches bitters,
  * and so Linux). The test links this file without config.h at all. */
@@ -76,10 +97,10 @@ dissect_register(const struct dissector *d)
     if (d == NULL)
 	return -EINVAL;
 
-    /* Checked, not assumed, and named in the message: a plugin built
-     * against another revision of dissect.h is the failure this number
-     * exists to catch, and "refused" with both numbers is the only
-     * report that tells the author what to do about it. */
+    /* The one version check, for both routes: a dissector built against
+     * another revision of dissect.h is the failure this number exists to
+     * catch, and "refused" with both numbers is the only report that
+     * tells the author what to do about it. */
     if (d->abi != DISSECT_ABI) {
 	_warn("refusing '%s': ABI %u, this sniffer speaks %u",
 	      d->name ? d->name : "(unnamed)",
@@ -204,8 +225,7 @@ dissect_load(const char *spec)
     (void)dlerror();
     entry = (dissect_plugin_fn)(uintptr_t)dlsym(handle, DISSECT_PLUGIN_SYMBOL);
     if (entry == NULL) {
-	_warn("'%s' exports no %s: not a dissector for this sniffer, or one"
-	      " built against another interface version",
+	_warn("'%s' exports no %s: not a dissector for this sniffer",
 	      path, DISSECT_PLUGIN_SYMBOL);
 	dlclose(handle);
 	return -ENOEXEC;
@@ -284,15 +304,19 @@ dissect_count(void)
 const char *
 dissect_name(unsigned i)
 {
-    return (i < count) ? table[i].d->name : NULL;
+    const struct entry *e = _consulted(i);
+
+    return (e != NULL) ? e->d->name : NULL;
 }
 
 const char *
 dissect_version(unsigned i)
 {
-    if (i >= count)
+    const struct entry *e = _consulted(i);
+
+    if (e == NULL)
 	return NULL;
-    return table[i].d->version ? table[i].d->version : "";
+    return e->d->version ? e->d->version : "";
 }
 
 bool
@@ -300,11 +324,13 @@ dissect_accept(const struct dissect_frame *frame)
 {
     bool asked = false;
 
-    for (unsigned i = 0; i < count; i++) {
-	if (table[i].d->accept == NULL)
+    for (unsigned k = 0; k < count; k++) {
+	const struct entry *e = _consulted(k);
+
+	if (e->d->accept == NULL)
 	    continue;
 	asked = true;
-	if (table[i].d->accept(frame))
+	if (e->d->accept(frame))
 	    return true;
     }
 
@@ -326,17 +352,19 @@ dissect_describe(const struct dissect_frame *frame, char *out, size_t outsz)
 
     out[0] = '\0';
 
-    /* First to claim it wins, and the rest are not called. Frames are
+    /* First to claim it wins, in the consultation order, and the rest are
+     * not called. Frames are
      * one protocol at a time and this runs once per frame forwarded, so
      * gathering every dissector's opinion would cost real time to
      * produce a line nobody asked for. */
-    for (unsigned i = 0; i < count; i++) {
+    for (unsigned k = 0; k < count; k++) {
+	const struct entry *e = _consulted(k);
 	size_t n;
 
-	if (table[i].d->describe == NULL)
+	if (e->d->describe == NULL)
 	    continue;
 
-	n = table[i].d->describe(frame, out, outsz);
+	n = e->d->describe(frame, out, outsz);
 	if (n > 0) {
 	    stats.described++;
 	    return n;

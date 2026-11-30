@@ -310,11 +310,10 @@ struct capture_stats capture_stats(void);
  *
  * @p out->data points into @p in, so @p in must outlive @p out.
  *
- * A frame captured without the metadata read-out leaves the radio fields
- * at their "nothing was read" values (@p rx_time 0, both powers
- * @p DISSECT_POWER_NONE, @p clock_interval 0) rather than at whatever
- * the uninitialised slot held, so that a dissector cannot mistake stale
- * bytes for a reading.
+ * A frame captured with the metadata read-out carries DISSECT_F_METADATA
+ * and the readings; one captured without it carries neither, and every
+ * radio field is 0 rather than whatever the slot held, so that a
+ * dissector cannot mistake stale bytes for a reading.
  *
  * @param[out] out	the flat form
  * @param[in]  in	the captured frame

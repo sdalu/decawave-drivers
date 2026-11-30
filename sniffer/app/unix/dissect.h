@@ -41,21 +41,42 @@
  * tool whose plugins can rewrite the capture is not a capture tool.
  */
 
-/** Bumped when anything below changes shape. Checked, not assumed. */
-#define DISSECT_ABI		1
+/**
+ * Bumped when anything below changes shape. This is the one version
+ * check: `struct dissector.abi` is compared with it for a compiled-in
+ * dissector and for a shared object alike, and a mismatch refuses the
+ * dissector with both numbers in the message. It lives in the struct
+ * rather than in the entry point's name or the frame's size so that a
+ * single mechanism covers both routes and one message tells the author
+ * what to do: rebuild against this header.
+ */
+#define DISSECT_ABI		2
 
 /** @name Per-frame flags, the subset of capture.h's that a dissector needs
  * @{ */
 #define DISSECT_F_TRUNCATED	(1u << 0)
+/** The radio fields below are readings. Clear: they are all 0 and a
+ *  dissector must not read them. Mirrors capture.h's CAPTURE_F_METADATA. */
+#define DISSECT_F_METADATA	(1u << 1)
 #define DISSECT_F_RANGING	(1u << 2)
 /** @} */
 
-/** No usable power estimate. Same value capture.h uses, restated here so
- *  that a plugin needs no driver header to test for it. */
+/**
+ * The sentinels that remain, each one a value inside a reading (valid
+ * only with DISSECT_F_METADATA set). "No metadata" is the flag's
+ * business and has no sentinel: a clock_offset or first_path of 0 is a
+ * genuine reading, which is why a zero cannot also mean "not read".
+ *
+ * DISSECT_POWER_NONE: the radio produced no usable power estimate for
+ * this frame (one taken off a zero preamble count, say). Same value as
+ * capture.h's CAPTURE_POWER_NONE, restated so that a plugin needs no
+ * driver header to test for it.
+ *
+ * DISSECT_DRIFT_NONE: no carrier drift, because there was no clock
+ * interval to measure it over. Same value as capture.h's
+ * CAPTURE_DRIFT_NONE, restated for the same reason.
+ */
 #define DISSECT_POWER_NONE	INT32_MIN
-
-/** No carrier drift, for the same reason as capture.h's
- *  CAPTURE_DRIFT_NONE, restated for the same reason as the above. */
 #define DISSECT_DRIFT_NONE	INT32_MIN
 
 /**
@@ -68,34 +89,27 @@
  * report a clean parse of a frame carrying that flag. The CRC is
  * included in both, as it is everywhere else in this program.
  *
- * @p struct_size is what the caller thinks this struct is. It is here so
- * that a plugin built against an older header, handed a longer struct by
- * a newer sniffer, can notice rather than read a field that has moved.
- * Check it if you read anything past @p flags.
+ * The radio fields are the radio's account of the frame and are valid
+ * only when @p flags has DISSECT_F_METADATA; otherwise every one is 0.
+ * Signs and units are capture.h's capture_meta.
  */
 struct dissect_frame {
-    size_t          struct_size;
     const uint8_t  *data;
     size_t          length;
     size_t          reported;
     uint32_t        seq;
     uint32_t        flags;
-    /* The radio's account of the frame, valid only when the capture was
-     * run with the metadata read-out on; rx_time is 0 and both powers are
-     * DISSECT_POWER_NONE when it was not. */
+
     uint64_t        rx_time;
     int32_t         clock_offset;
     uint32_t        clock_interval;
-    int32_t         power_signal;
-    int32_t         power_firstpath;
+    int32_t         carrier_integrator;
+    int32_t         carrier_drift;	/* or DISSECT_DRIFT_NONE */
+    int32_t         power_signal;	/* or DISSECT_POWER_NONE */
+    int32_t         power_firstpath;	/* or DISSECT_POWER_NONE */
     uint16_t        first_path;
     uint16_t        std_noise;
     uint16_t        max_noise;
-    /* Appended, so a plugin built before them reads every field above
-     * where it always was; it reaches these only if @p struct_size says
-     * they are there. Signs and units as capture.h's capture_meta. */
-    int32_t         carrier_integrator;
-    int32_t         carrier_drift;	/* or DISSECT_DRIFT_NONE */
 };
 
 /**
@@ -146,11 +160,10 @@ struct dissector {
 /**
  * The symbol a `--dissector=PATH` shared object must export.
  *
- * Versioned in the NAME rather than only in the struct: a plugin built
- * against an incompatible interface then fails to load, instead of
- * loading and being misread.
+ * The name carries no version: the interface version is the returned
+ * struct's @p abi, checked against DISSECT_ABI (see there).
  */
-#define DISSECT_PLUGIN_SYMBOL	"uwb_dissector_v1"
+#define DISSECT_PLUGIN_SYMBOL	"uwb_dissector"
 typedef const struct dissector *(*dissect_plugin_fn)(void);
 
 /**
@@ -161,7 +174,7 @@ typedef const struct dissector *(*dissect_plugin_fn)(void);
  * over a helper they happen to have named alike. That switch hides the
  * entry point too unless it is marked, and a plugin whose entry point is
  * hidden loads without error and is then refused for "exporting no
- * uwb_dissector_v1", which is a confusing way to find out. So the macro
+ * uwb_dissector", which is a confusing way to find out. So the macro
  * lives here rather than in each plugin's author's memory.
  */
 #if defined(__GNUC__) || defined(__clang__)
@@ -210,13 +223,19 @@ int dissect_open_all(void);
 /** Run every registered dissector's close(), and unload what was dlopen'd. */
 void dissect_close_all(void);
 
-/** How many dissectors are registered, and the name of one. */
+/** How many dissectors are registered, and the name of one. @p i indexes
+ *  the consultation order (loaded ones first), not registration order;
+ *  open and close still run in registration order. */
 unsigned dissect_count(void);
 const char *dissect_name(unsigned i);
 const char *dissect_version(unsigned i);
 
 /**
  * Should this frame be forwarded?
+ *
+ * Dissectors are consulted in the order dissect_name() lists them: those
+ * loaded with `--dissector` first, then the compiled-in ones, each group
+ * in registration order.
  *
  * True when no registered dissector has an @p accept hook, so turning
  * filtering on with dissectors that do not filter is harmless rather
@@ -225,7 +244,8 @@ const char *dissect_version(unsigned i);
 bool dissect_accept(const struct dissect_frame *frame);
 
 /**
- * First dissector that claims the frame writes its line into @p out.
+ * First dissector that claims the frame writes its line into @p out, in
+ * the consultation order dissect_accept() describes.
  *
  * @return the length written, or 0 if nothing claimed it
  */

@@ -366,7 +366,6 @@ capture_stats(void)
 void
 capture_to_dissect(struct dissect_frame *out, const struct capture_frame *in)
 {
-    out->struct_size = sizeof(*out);
     out->data        = in->data;
     out->length      = in->length;
     out->reported    = in->reported;
@@ -375,36 +374,36 @@ capture_to_dissect(struct dissect_frame *out, const struct capture_frame *in)
     /* Translated a flag at a time rather than copied across as an
      * integer, for the reason wire.c gives for doing the same: the two
      * sets happen to agree today, and a copy would keep working until
-     * one of them gained a flag the other does not have. CAPTURE_F_METADATA
-     * deliberately has no DISSECT_F_ equivalent: a dissector does not
-     * need to know how the capture was configured, only whether the
-     * numbers in front of it are real, which the values below say. */
+     * one of them gained a flag the other does not have. */
     out->flags = 0;
     if (in->flags & CAPTURE_F_TRUNCATED) out->flags |= DISSECT_F_TRUNCATED;
+    if (in->flags & CAPTURE_F_METADATA ) out->flags |= DISSECT_F_METADATA;
     if (in->flags & CAPTURE_F_RANGING  ) out->flags |= DISSECT_F_RANGING;
 
+    /* Every radio field is zeroed first, so that a frame without
+     * DISSECT_F_METADATA carries zeros and never what the slot held. */
+    out->rx_time            = 0;
+    out->clock_offset       = 0;
+    out->clock_interval     = 0;
+    out->carrier_integrator = 0;
+    out->carrier_drift      = 0;
+    out->power_signal       = 0;
+    out->power_firstpath    = 0;
+    out->first_path         = 0;
+    out->std_noise          = 0;
+    out->max_noise          = 0;
+
     if (in->flags & CAPTURE_F_METADATA) {
-	out->rx_time         = in->meta.rx_time;
-	out->clock_offset    = in->meta.clock_offset;
-	out->clock_interval  = in->meta.clock_interval;
-	out->power_signal    = in->meta.power_signal;
-	out->power_firstpath = in->meta.power_firstpath;
-	out->first_path      = in->meta.first_path;
-	out->std_noise       = in->meta.std_noise;
-	out->max_noise       = in->meta.max_noise;
+	out->rx_time            = in->meta.rx_time;
+	out->clock_offset       = in->meta.clock_offset;
+	out->clock_interval     = in->meta.clock_interval;
 	out->carrier_integrator = in->meta.carrier_integrator;
 	out->carrier_drift      = in->meta.carrier_drift;
-    } else {
-	out->rx_time         = 0;
-	out->clock_offset    = 0;
-	out->clock_interval  = 0;
-	out->power_signal    = DISSECT_POWER_NONE;
-	out->power_firstpath = DISSECT_POWER_NONE;
-	out->first_path      = 0;
-	out->std_noise       = 0;
-	out->max_noise       = 0;
-	out->carrier_integrator = 0;
-	out->carrier_drift      = DISSECT_DRIFT_NONE;
+	out->power_signal       = in->meta.power_signal;
+	out->power_firstpath    = in->meta.power_firstpath;
+	out->first_path         = in->meta.first_path;
+	out->std_noise          = in->meta.std_noise;
+	out->max_noise          = in->meta.max_noise;
     }
 }
 

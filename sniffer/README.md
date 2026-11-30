@@ -218,6 +218,25 @@ library path, since this program normally runs privileged.
 `--list-dissectors` prints what is registered and exits without touching
 the radio.
 
+A shared object exports one function, `uwb_dissector`, returning its
+`struct dissector`; the struct's `abi` must equal `DISSECT_ABI` in
+`dissect.h` or the dissector is refused with both numbers. A plugin
+built against another header is rebuilt, not accommodated.
+
+Dissectors loaded with `--dissector` are consulted before compiled-in
+ones, for `--dissect-filter` and for the line alike; within each group
+the order is registration order, and `--list-dissectors` prints them in
+the order they are consulted. So a specialist named on the command line
+takes the frames it claims, and the compiled-in dissector gets the rest.
+
+A frame's radio fields (receive time, clock offset, carrier, powers,
+first-path and noise figures) are readings only when the frame has
+`DISSECT_F_METADATA`, which is set exactly when the capture ran with the
+metadata read-out. Without it they are all 0 and a dissector must not
+read them. `DISSECT_POWER_NONE` and `DISSECT_DRIFT_NONE` remain as values
+inside a reading: no usable power estimate, no clock interval to measure
+a drift over.
+
 `sniffer/dissectors/ieee802154` is a worked example, useful in its own
 right (every frame here is 802.15.4-shaped) and the reference for
 writing another: it registers both ways from one source file, uses all
