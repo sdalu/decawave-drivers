@@ -25,8 +25,9 @@
  * A role owns the chip while it runs, here and in <dw1000/probe/solo.h>:
  * it waits on the interrupt latch (dw1000_wait()) and runs
  * dw1000_process_events() itself, the interrupts masked around it, so
- * the application's radio callbacks run on the thread that called the
- * role, inside it. Nothing else touches the chip meanwhile, and nothing
+ * the probe's radio callbacks (<dw1000/probe/callbacks.h>), which the
+ * application registers, run on the thread that called the role,
+ * inside it. Nothing else touches the chip meanwhile, and nothing
  * else calls dw1000_process_events(): the application's interrupt
  * handler only calls dw1000_wake().
  *
@@ -161,59 +162,6 @@ dw1000_probe_twr_init_run(dw1000_t *dw, long count, bool ss, long warmup,
                           uint16_t own_addr, uint16_t peer_addr,
                           const char *node_name,
                           void (*emit_line)(const char *line));
-
-/*===========================================================================*/
-/* Capture: filled by the application's radio event callbacks              */
-/*===========================================================================*/
-
-/**
- * @brief Capture one received frame for the exchange roles.
- *
- * Called by the APPLICATION's rx_ok callback (the one registered as
- * dw1000_config_t.cb.rx_ok), before the receiver is re-armed, inside
- * dw1000_process_events(), which only the running role calls, on its
- * own thread: the capture needs no lock. Reads the frame data, its
- * RMARKER time and its power estimate off the chip. Single buffered
- * (cfg->dblbuff off), a restart is free to disturb all three, which is
- * why this must run before dw1000_rx_start().
- *
- * The application's callback owns everything else about handling an
- * rx_ok (counting it for its own purposes, re-arming the receiver
- * outside the exchange roles); this call is only the part the exchange
- * roles need. Single buffered, those roles re-arm the receiver
- * themselves after a frame they drop, so the callback need not.
- *
- * @param dw      the driver instance the frame arrived on
- * @param length  the callback's own length parameter (already read by
- *                dw1000_process_events(); no separate
- *                dw1000_rx_get_frame_length() call needed)
- */
-void dw1000_probe_rx_capture(dw1000_t *dw, size_t length);
-
-/**
- * @brief Note one transmit completion, for the exchange roles' settle
- * wait on their own transmits, and for the tx role's completion count
- * (<dw1000/probe/solo.h>).
- *
- * Called by the application's tx_done callback (dw1000_config_t.cb.
- * tx_done), on the role's thread as dw1000_probe_rx_capture() above
- * is.
- */
-void dw1000_probe_tx_capture(void);
-
-/**
- * @brief Note one frame the chip rejected (bad CRC, bad PHR, SFD
- * timeout), for the rx role's account (<dw1000/probe/solo.h>).
- *
- * Called by the application's rx_error callback (dw1000_config_t.cb.
- * rx_error), on the role's thread as the two above are, and
- * before it re-arms the receiver. It is what lets a listener tell
- * "corrupt frames arriving" from "nothing arriving". The callback
- * calls it once per rejection and not for a receiver overrun (both
- * buffers held, good frames lost), which the application counts
- * apart.
- */
-void dw1000_probe_rx_error_capture(void);
 
 /** @} */
 

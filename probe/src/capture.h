@@ -7,9 +7,9 @@
 
 /*
  * Private to probe/src: the capture's ring and counters, owned by
- * capture.c (whose dw1000_probe_*_capture() hooks are the only writers)
- * and read by exchange.c's and solo.c's roles, and the event pass every
- * role runs. Not under
+ * capture.c (whose dw1000_probe_cb_*() radio callbacks are the only
+ * writers) and read by exchange.c's and solo.c's roles, the tx role's
+ * switch for the callbacks' re-arm, and the event pass every role runs. Not under
  * include/ because no application has any business reading them: what a
  * run counted is in its result.
  *
@@ -50,6 +50,14 @@ struct rx_capture {
 uint32_t _dw1000_probe_rx_count(void);         /* frames delivered      */
 uint32_t _dw1000_probe_tx_count(void);         /* transmits completed   */
 uint32_t _dw1000_probe_rx_error_count(void);   /* frames rejected       */
+uint32_t _dw1000_probe_rx_ovrr_count(void);    /* receiver overruns
+                                                * (RXOVRR), not the
+                                                * ring's: see below     */
+
+/* The callbacks re-arm the receiver as tx --io=rearm wants while @p on:
+ * set by the tx role from its own io when it starts, cleared when it
+ * ends, on every path. */
+void _dw1000_probe_rearm_set(bool on);
 
 /* How many of the frames delivered after sequence number @p upto the
  * ring has already overwritten, for a reader that has examined
@@ -66,8 +74,7 @@ void _dw1000_probe_rx_frame_at(uint32_t seq, struct rx_capture *out);
 void _dw1000_probe_events_start(dw1000_t *dw);
 
 /* One pass: dw1000_process_events() with the interrupts masked around
- * it, the application's callbacks running inside, on the caller's
- * thread. */
+ * it, the probe's callbacks running inside, on the caller's thread. */
 void _dw1000_probe_events_pass(dw1000_t *dw);
 
 /* Wait on the interrupt latch until @p deadline, running no pass.

@@ -7,8 +7,9 @@
 
 /**
  * The capture every role reads, exchange.c's and solo.c's alike: the
- * event pass the roles run on their thread, the ring the application's
- * radio callbacks fill, and the counts they keep (see capture.h).
+ * event pass the roles run on their thread, the probe's four radio
+ * callbacks (<dw1000/probe/callbacks.h>), the ring they fill and the
+ * counts they keep (see capture.h).
  */
 
 #include <stdbool.h>
@@ -16,7 +17,7 @@
 #include <stdint.h>
 
 #include <dw1000/dw1000.h>
-#include <dw1000/probe/exchange.h>
+#include <dw1000/probe/callbacks.h>
 #include <dw1000/probe/osal.h>
 
 #include "capture.h"
@@ -89,11 +90,11 @@ _dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until)
 
 
 /*======================================================================*/
-/* Capture: filled by the application's radio event callbacks          */
+/* Capture: filled by the radio event callbacks                         */
 /*======================================================================*/
 
 /* The counters are plain, not atomic: the only writer is the
- * application's radio callback, called from inside
+ * probe's radio callback, called from inside
  * dw1000_process_events(), which only the role's own thread calls, and
  * every reader below is that thread. */
 
@@ -117,9 +118,13 @@ static struct rx_capture rx_ring[RX_RING];
 static uint32_t          rx_frame_seq;   /* frames captured, monotonic */
 static uint32_t          tx_done_seq;
 static uint32_t          rx_error_seq;   /* frames the chip rejected     */
+static uint32_t          rx_ovrr_seq;    /* receiver overruns (RXOVRR)   */
 
-void
-dw1000_probe_rx_capture(dw1000_t *dw, size_t length)
+/* Called from rx_ok, before the receiver is re-armed: single buffered,
+ * a restart is free to disturb the frame data, its RMARKER time and its
+ * power estimate, all three read here. */
+static void
+capture_rx_frame(dw1000_t *dw, size_t length)
 {
     struct rx_capture *slot = &rx_ring[rx_frame_seq % RX_RING];
     size_t copy_len = length < sizeof(slot->data) ? length : sizeof(slot->data);
@@ -143,19 +148,72 @@ dw1000_probe_rx_capture(dw1000_t *dw, size_t length)
     rx_frame_seq++;
 }
 
+/*======================================================================*/
+/* Radio event callbacks                                                */
+/*======================================================================*/
+
+/* Capture (for the roles) then re-arm, never the other way round: a
+ * restart is free to disturb the very registers the capture reads. They
+ * run inside the role's own event pass, on its thread. */
+
+/* tx --lead --io=rearm: the receiver re-armed from here, as the radio
+ * stacks' own callbacks do, in place of the driver's keep-on. Set by
+ * the tx role for its run alone; every other run leaves it false. */
+static bool rearm_after_send;
+
 void
-dw1000_probe_tx_capture(void)
+_dw1000_probe_rearm_set(bool on)
+{
+    rearm_after_send = on;
+}
+
+void
+dw1000_probe_cb_tx_done(dw1000_t *dw, uint32_t status)
 {
     tx_done_seq++;
+
+    /* A completion that came with a frame is re-armed by rx_ok. */
+    if (rearm_after_send && !(status & DW1000_FLG_SYS_STATUS_RXFCG))
+        dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
 void
-dw1000_probe_rx_error_capture(void)
+dw1000_probe_cb_rx_ok(dw1000_t *dw, uint32_t status, size_t length,
+                      bool ranging)
 {
-    rx_error_seq++;
+    (void)status;
+    (void)ranging;
+
+    capture_rx_frame(dw, length);
+
+    /* Double buffered, the driver has the receiver up again already. */
+    if (rearm_after_send && !dw->config->dblbuff)
+        dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
-/* For probe/src/solo.c, whose roles count what these three count; see
+void
+dw1000_probe_cb_rx_timeout(dw1000_t *dw, uint32_t status)
+{
+    (void)status;
+
+    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+}
+
+void
+dw1000_probe_cb_rx_error(dw1000_t *dw, uint32_t status)
+{
+    /* An overrun lost frames the chip had received well, while both
+     * buffers were held: counted apart, or it would read as frames
+     * rejected for a bad CRC, PHR or SFD. The rest is counted for the
+     * rx role's account of what the chip rejected. */
+    if (status & DW1000_FLG_SYS_STATUS_RXOVRR)
+        rx_ovrr_seq++;
+    else
+        rx_error_seq++;
+    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+}
+
+/* For probe/src/solo.c, whose roles count what the callbacks count; see
  * capture.h. Same rule as every reader in this file: the role's thread. */
 uint32_t
 _dw1000_probe_rx_count(void)
@@ -173,6 +231,12 @@ uint32_t
 _dw1000_probe_rx_error_count(void)
 {
     return rx_error_seq;
+}
+
+uint32_t
+_dw1000_probe_rx_ovrr_count(void)
+{
+    return rx_ovrr_seq;
 }
 
 /* For frame_wait()'s walk of the ring; see capture.h. */

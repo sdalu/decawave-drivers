@@ -561,7 +561,7 @@ size_t dw1000_probe_twrr_format(char *buf, size_t len,
  * fixes, and telling them apart used to need a second run with a second
  * instrument.
  *
- * `heard=` is every frame the chip delivered to the application's rx_ok
+ * `heard=` is every frame the chip delivered to the probe's rx_ok
  * callback during the run. The eight `drop_` counts and the frames that
  * matched partition it exactly, so `heard` minus their sum is the number
  * of frames that were the one being waited for. Two of the eight are

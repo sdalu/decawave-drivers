@@ -110,6 +110,7 @@ typedef cpu_set_t cpus_t;
 #include "dw1000/dw1000_send.h"
 #include "dw1000/emulation.h"
 #include "dw1000/osal.h"
+#include "dw1000/probe/callbacks.h"
 #include "dw1000/probe/exchange.h"
 #include "dw1000/probe/osal.h"
 #include "dw1000/probe/record.h"
@@ -668,38 +669,13 @@ thread_nothing(void *arg)
 static bool     stress_watch;
 static unsigned stress_seen;
 
-/* What a probe application's rx_ok does under every role but tx
- * --io=rearm: capture, and nothing more. Single buffered the receiver is
- * then off after every frame, and putting it back up is the role's own
- * job; a callback that re-armed here would hide a role that does not. */
-static void
-cb_rx_ok(dw1000_t *d, uint32_t status, size_t length, bool ranging)
-{
-    (void)status; (void)ranging;
-
-    dw1000_probe_rx_capture(d, length);
-}
-
-static void
-cb_rx_error(dw1000_t *d, uint32_t status)
-{
-    (void)status;
-    dw1000_probe_rx_error_capture();
-    dw1000_rx_start(d, DW1000_RX_IMMEDIATE);
-}
-
-static void
-cb_rx_timeout(dw1000_t *d, uint32_t status)
-{
-    (void)status;
-    dw1000_rx_start(d, DW1000_RX_IMMEDIATE);
-}
-
+/* The probe's tx_done (<dw1000/probe/callbacks.h>), then the two hooks
+ * above: a test wrapper, registered in its place only because a step
+ * needs a stall or the stress watch at a completion. */
 static void
 cb_tx_done(dw1000_t *d, uint32_t status)
 {
-    (void)d; (void)status;
-    dw1000_probe_tx_capture();
+    dw1000_probe_cb_tx_done(d, status);
     if (stress_watch) {
 	dw1000_thread_t *t = dw1000_thread_start(thread_nothing, NULL, 0);
 
@@ -720,26 +696,16 @@ cb_tx_done(dw1000_t *d, uint32_t status)
     }
 }
 
-/* The stacks' callbacks for the re-arm run: a frame heard is counted and
- * the receiver put back up, and so is the receiver after a send, which
- * the send idled. */
+/* For the re-arm run: the probe's rx_ok, which that run has re-arm,
+ * then a count of what it heard. A test wrapper, registered in its
+ * place for that run only. */
 static unsigned rearm_heard;
 
 static void
 cb_rx_ok_rearm(dw1000_t *d, uint32_t status, size_t length, bool ranging)
 {
+    dw1000_probe_cb_rx_ok(d, status, length, ranging);
     rearm_heard++;
-    cb_rx_ok(d, status, length, ranging);
-    /* Double buffered, the driver has the receiver up again already. */
-    if (!d->config->dblbuff)
-	dw1000_rx_start(d, DW1000_RX_IMMEDIATE);
-}
-
-static void
-cb_tx_done_rearm(dw1000_t *d, uint32_t status)
-{
-    cb_tx_done(d, status);
-    dw1000_rx_start(d, DW1000_RX_IMMEDIATE);
 }
 
 /*----------------------------------------------------------------------*/
@@ -2371,10 +2337,11 @@ step_tx_delayed_load(struct stub *s)
 		      (unsigned)r.completed, (unsigned)r.received);
 
     /* The stacks's way, the callbacks re-arming: refused under keep-on,
-     * which would make it the driver's way; run without it, under
-     * callbacks that count what they hear and re-arm after it and after
-     * every send. A second frame heard is a frame heard after a re-arm,
-     * which nothing but the callbacks gave. Both changes are made with no
+     * which would make it the driver's way; run without it, the probe's
+     * callbacks re-arming after a frame heard and after every send, and
+     * a wrapper on rx_ok counting what they hear. A second frame heard
+     * is a frame heard after a re-arm, which nothing but the callbacks
+     * gave. Both changes are made with no
      * delivery in flight: the receiver has been off since the run above
      * ended, and the refused run does not start it. */
     nlines = 0;
@@ -2391,13 +2358,11 @@ step_tx_delayed_load(struct stub *s)
     nlines = 0;
     rearm_heard = 0;
     cfgp->cb.rx_ok    = cb_rx_ok_rearm;
-    cfgp->cb.tx_done  = cb_tx_done_rearm;
     r = dw1000_probe_tx_delayed_run(&dw, 3, 6 * STUB_DELIVER_GAP_US, &rearm,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     dw1000_sleep(2 * STUB_DELIVER_GAP_US);
-    cfgp->cb.rx_ok    = cb_rx_ok;
-    cfgp->cb.tx_done  = cb_tx_done;
+    cfgp->cb.rx_ok    = dw1000_probe_cb_rx_ok;
     pthread_mutex_lock(&s->lock);
     s->queued = s->sent = 0;
     pthread_mutex_unlock(&s->lock);
@@ -2902,14 +2867,19 @@ main(void)
 	.leds             = 0,
 	.lde_loading      = 1,
 	.dblbuff          = 0,
-	.rxauto           = 0,   /* the timeout and error callbacks above
-				  * re-arm, as a probe application's do */
+	.rxauto           = 0,   /* the probe's timeout and error callbacks
+				  * re-arm */
 	.tx_antenna_delay = 16436,
 	.rx_antenna_delay = 16436,
+	/* The probe's callbacks, as an application registers them, tx_done
+	 * through the wrapper above. Single buffered its rx_ok captures and
+	 * does not re-arm outside the tx role's io=rearm, so putting the
+	 * receiver back up after a frame is the role's own job here, and a
+	 * test that re-armed in its place would hide a role that does not. */
 	.cb.tx_done       = cb_tx_done,
-	.cb.rx_ok         = cb_rx_ok,
-	.cb.rx_error      = cb_rx_error,
-	.cb.rx_timeout    = cb_rx_timeout,
+	.cb.rx_ok         = dw1000_probe_cb_rx_ok,
+	.cb.rx_error      = dw1000_probe_cb_rx_error,
+	.cb.rx_timeout    = dw1000_probe_cb_rx_timeout,
     };
     cfgp = &config;
 

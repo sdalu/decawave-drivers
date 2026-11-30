@@ -61,23 +61,19 @@
  * the role runs the event pass itself (_dw1000_probe_events_wait()
  * in capture.c): woken or timed out, except where a send is due right
  * after the wait, which skips the pass on a timeout while one has run
- * recently (solo.c, sampler_wait_until()). So the application's callbacks,
- * and the capture hooks they call, run on the role's thread, inside
+ * recently (solo.c, sampler_wait_until()). So the probe's radio
+ * callbacks run on the role's thread, inside
  * dw1000_process_events(), and the capture's counters are plain
  * variables: their writer and every reader are the same thread. There is
  * no lock and no message queue, because there is no second context that
  * reaches the chip: one role runs at a time, and the tx role's stress
  * thread never touches it.
  *
- * The rx capture lives in capture.c, as dw1000_probe_rx_capture(), because
- * frame_wait() parses it. What stays in the application is the
- * *callback*, registered in dw1000_config_t.cb.rx_ok, because attaching a
- * callback into the driver's bring-up config is an application concern;
- * it does nothing but call dw1000_probe_rx_capture() (and, single
- * buffered, re-arm). The same split applies to tx completion,
- * dw1000_probe_tx_capture(), and to receive errors,
- * dw1000_probe_rx_error_capture(): every count a role reports is
- * capture.c's.
+ * The four radio callbacks live in capture.c, with the rx capture
+ * frame_wait() parses and every count a role reports
+ * (<dw1000/probe/callbacks.h>). What stays in the application is
+ * registering them in dw1000_config_t.cb, because attaching callbacks
+ * into the driver's bring-up config is an application concern.
  *
  * The per-run line buffering that <dw1000/probe/osal.h> requires
  * (dw1000_emit() called "only between runs") stays a host
@@ -476,8 +472,9 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
  * FRAME_SEQ_ANY) and addressed to @p own_addr, until @p deadline
  * (dw1000_now()-based, the host-side backstop). Anything
  * else captured meanwhile is not ours and the wait continues. The
- * application's rx_timeout and rx_error callbacks re-arm the receiver
- * after an on-chip timeout or a rejected frame; its rx_ok only captures.
+ * probe's rx_timeout and rx_error callbacks re-arm the receiver after
+ * an on-chip timeout or a rejected frame; its rx_ok only captures, the
+ * tx role's io=rearm being the one run where it re-arms.
  * Double buffered the driver keeps the receiver up after a frame; single
  * buffered nothing does, so a frame this wait drops would leave the
  * receiver off and the wait deaf to the frame it is waiting for: this
@@ -514,10 +511,9 @@ frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr
             }
             /* One frame per turn, oldest first, so a burst is examined in
              * arrival order instead of collapsing to its last member.
-             * The producer (dw1000_probe_rx_capture(), called from the
-             * application's rx_ok callback) runs only inside this
-             * thread's own pass, so this copy cannot observe a torn
-             * write. */
+             * The producer (capture.c, in the probe's rx_ok callback)
+             * runs only inside this thread's own pass, so this copy
+             * cannot observe a torn write. */
             _dw1000_probe_rx_frame_at(heard_upto, &snap);
             heard_upto++;
             got  = true;

@@ -50,6 +50,7 @@
 #include <dw1000/dw1000_send.h>
 #include <dw1000/dw1000_state.h>
 #include <dw1000/dw1000_version.h>
+#include <dw1000/probe/callbacks.h>
 #include <dw1000/probe/osal.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
@@ -120,12 +121,6 @@ static dw1000_spi_driver_t dw1000_spi_drv = {
  */
 #define PROBE_ANTENNA_DELAY_ROUNDTRIP_M 154.6
 
-static void dw1000_cb_tx_done(dw1000_t *dw, uint32_t status);
-static void dw1000_cb_rx_timeout(dw1000_t *dw, uint32_t status);
-static void dw1000_cb_rx_error(dw1000_t *dw, uint32_t status);
-static void dw1000_cb_rx_ok(dw1000_t *dw, uint32_t status,
-                            size_t length, bool ranging);
-
 static const dw1000_config_t dw1000_config = {
     .spi              = &dw1000_spi_drv,
     .irq              = &dw1000_irq,
@@ -154,10 +149,11 @@ static const dw1000_config_t dw1000_config = {
     .dblbuff          = 1,
     .tx_antenna_delay = DW1000_METER_TO_CLOCK(PROBE_ANTENNA_DELAY_ROUNDTRIP_M) / 2,
     .rx_antenna_delay = DW1000_METER_TO_CLOCK(PROBE_ANTENNA_DELAY_ROUNDTRIP_M) / 2,
-    .cb.tx_done       = dw1000_cb_tx_done,
-    .cb.rx_timeout    = dw1000_cb_rx_timeout,
-    .cb.rx_error      = dw1000_cb_rx_error,
-    .cb.rx_ok         = dw1000_cb_rx_ok,
+    /* The probe's own, and only these (<dw1000/probe/callbacks.h>). */
+    .cb.tx_done       = dw1000_probe_cb_tx_done,
+    .cb.rx_timeout    = dw1000_probe_cb_rx_timeout,
+    .cb.rx_error      = dw1000_probe_cb_rx_error,
+    .cb.rx_ok         = dw1000_probe_cb_rx_ok,
 };
 
 static dw1000_t dw0;
@@ -167,69 +163,6 @@ static dw1000_t dw0;
  * be changed from argv, and the antenna delays above are this platform's
  * defaults for the two it leaves to the shell. main() resolves the lot
  * through the driver's own validation before the chip is touched. */
-
-
-/*======================================================================*/
-/* Radio event callbacks                                                */
-/*======================================================================*/
-
-/* Capture (for the exchange roles) then re-arm, never the other way
- * round: a restart is free to disturb the very registers the capture
- * reads. They run inside the role's own event pass, on main()'s thread.
- */
-/* tx --lead --io=rearm: the receiver re-armed from here, as the radio
- * stacks' own callbacks do, in place of the driver's keep-on. Every
- * other run leaves it false. */
-static bool rearm_after_send;
-
-static void
-dw1000_cb_tx_done(dw1000_t *dw, uint32_t status)
-{
-    dw1000_probe_tx_capture();
-
-    /* A completion that came with a frame is re-armed by rx_ok. */
-    if (rearm_after_send && !(status & DW1000_FLG_SYS_STATUS_RXFCG))
-        dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
-}
-
-static void
-dw1000_cb_rx_ok(dw1000_t *dw, uint32_t status, size_t length, bool ranging)
-{
-    (void)status;
-    (void)ranging;
-
-    dw1000_probe_rx_capture(dw, length);
-
-    /* Double buffered, the driver has the receiver up again already. */
-    if (rearm_after_send && !dw->config->dblbuff)
-        dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
-}
-
-static void
-dw1000_cb_rx_timeout(dw1000_t *dw, uint32_t status)
-{
-    (void)status;
-
-    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
-}
-
-/* Receiver overruns reported through rx_error, for the rx role's
- * account; on main()'s thread, as every callback here. */
-static uint32_t rx_overruns;
-
-static void
-dw1000_cb_rx_error(dw1000_t *dw, uint32_t status)
-{
-    /* An overrun lost frames the chip had received well, while both
-     * buffers were held: counted apart, or it would read as frames
-     * rejected for a bad CRC, PHR or SFD. The rest is counted for the
-     * rx role's account of what the chip rejected. */
-    if (status & DW1000_FLG_SYS_STATUS_RXOVRR)
-        rx_overruns++;
-    else
-        dw1000_probe_rx_error_capture();
-    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
-}
 
 
 /*======================================================================*/
@@ -839,7 +772,6 @@ main(int argc, char *argv[])
     /* --io listens for the whole run, which is the driver's keep-on: the
      * delayed tx role refuses io without it. No other role sets it. */
     dw1000_config_run.rx_keep_on       = delayed.io == DW1000_PROBE_IO_KEEP;
-    rearm_after_send                   = delayed.io == DW1000_PROBE_IO_REARM;
 
     dw1000_init(&dw0, &dw1000_config_run);
     /* init -> hardreset -> initialise, as every other host of this
@@ -1100,7 +1032,6 @@ main(int argc, char *argv[])
     }
 
     case DW1000_PROBE_ROLE_RX: {
-        rx_overruns = 0;
         struct dw1000_probe_rx_result result = settle
             ? dw1000_probe_rx_settle_run(&dw0, &settle_params,
                                          node_name, line_buf_append)
@@ -1119,8 +1050,8 @@ main(int argc, char *argv[])
         INFO("rx: %" PRIu32 " frames REJECTED by the chip "
              "(rx_error: bad CRC, PHR, SFD timeout)", result.rejected);
         INFO("rx: %" PRIu32 " receiver overrun%s (rx_error: both buffers"
-             " held, frames lost)", rx_overruns,
-             rx_overruns == 1 ? "" : "s");
+             " held, frames lost)", result.overruns,
+             result.overruns == 1 ? "" : "s");
         if (settle)
             INFO("rx: %s", dw1000_probe_settle_state_name(result.settle));
         break;

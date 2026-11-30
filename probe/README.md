@@ -19,11 +19,12 @@ split the way they are.
 probe/
   DESIGN.md              the reasoning
   include/dw1000/probe/  the API: record, role, settle, exchange, solo,
-                         osal
+                         callbacks, osal
   src/                   role.c, record.c, settle.c
                                      (no <dw1000/dw1000.h>)
                          exchange.c  the two-node exchange
-                         capture.c   the event pass, the capture ring
+                         capture.c   the event pass, the radio
+                                     callbacks, the capture ring
                                      and its counts
                          solo.c      tx, rx, temperature, and the
                                      read-backs (both drive the chip)
@@ -168,7 +169,7 @@ chosen, the same on a Pi and on a board:
   alone and only by the `tx` role, with `--lead`; no other role sets
   it), back after every frame heard and every completion.
   `--io=rearm` does what the stacks do instead: no keep-on, the
-  application's callbacks starting the receiver again after a
+  probe's callbacks starting the receiver again after a
   completion, an error or a timeout, so that the probe measures their
   way of listening.
 - **+cpu**, `--cpu=BUSY/PERIOD`: a thread above the sender's priority,
@@ -404,7 +405,10 @@ see the ring in `src/capture.c`.
 ## Two platforms, one instrument
 
 Both applications run the roles in `src/`; what differs is the shell
-around them.
+around them. Both register the probe's four radio callbacks
+(`include/dw1000/probe/callbacks.h`) in the driver's configuration and
+no callback of their own: the re-arm and every count a role reports
+are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |

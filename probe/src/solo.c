@@ -613,6 +613,10 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
         return result;
     }
 
+    /* The callbacks re-arm for this run alone, and are told so on every
+     * path out of it below. */
+    _dw1000_probe_rearm_set(p->io == DW1000_PROBE_IO_REARM);
+
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TX, node_name,
                             lead_us != 0 ? DW1000_PROBE_SEND_DELAYED
                                          : DW1000_PROBE_SEND_IMMEDIATE,
@@ -643,6 +647,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
         result.failed  = true;
         result.refusal = DW1000_PROBE_TX_REFUSED_IO_START;
         sampler_end(&s);
+        _dw1000_probe_rearm_set(false);
         return result;
     }
 
@@ -744,6 +749,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
         result.stress_missed = stress_stop();
 
     sampler_end(&s);
+    _dw1000_probe_rearm_set(false);
     return result;
 }
 
@@ -795,7 +801,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     struct dw1000_probe_rx_result result;
     struct dw1000_probe_settle rule;
     struct sampler s;
-    uint32_t rx_before, err_before, seen;
+    uint32_t rx_before, err_before, ovrr_before, seen;
     bool     rearm = !dw->config->dblbuff;
     int      rc;
 
@@ -824,6 +830,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
      * this loop's clock, not by the chip's 16-bit microsecond field. */
     rx_before  = _dw1000_probe_rx_count();
     err_before = _dw1000_probe_rx_error_count();
+    ovrr_before = _dw1000_probe_rx_ovrr_count();
     dw1000_txrx_off(dw);
     dw1000_rx_set_timeout(dw, 0);
     rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
@@ -892,6 +899,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     dw1000_txrx_off(dw);
     result.received = _dw1000_probe_rx_count()       - rx_before;
     result.rejected = _dw1000_probe_rx_error_count() - err_before;
+    result.overruns = _dw1000_probe_rx_ovrr_count() - ovrr_before;
 
     result.elapsed_ds = (uint32_t)((dw1000_now() - listen_from) / 100000u);
     sampler_end(&s);

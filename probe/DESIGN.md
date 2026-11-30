@@ -225,8 +225,11 @@ record, with its field set, units, provenance slots and line formatting,
 `-` for a missing value included; the record buffer, bounded by the
 exchange count, and the dump-after-run ordering; the settle algorithm's
 windowed means, consecutive-window test and give-up; the set of roles
-and the identifiers they print; the parameter struct's fields, units,
-defaults and validation; and the driver version on the `STATS` line.
+and the identifiers they print; the four radio event callbacks the
+shell registers, with the receiver re-arm they do and the counts they
+keep (frames, completions, rejections and receiver overruns apart); the
+parameter struct's fields, units, defaults and validation; and the
+driver version on the `STATS` line.
 
 **`probe/port/<port>/osal/` holds the host glue**, and knows nothing about any
 bench: wait for an interrupt or a timeout, a sleep,

@@ -22,9 +22,8 @@
  *
  * Chip mechanism like <dw1000/probe/exchange.h>, and under the same
  * contract: driven through <dw1000/dw1000.h> and <dw1000/probe/osal.h>,
- * the radio callbacks feeding the capture hooks declared there
- * (dw1000_probe_rx_capture(), dw1000_probe_tx_capture(),
- * dw1000_probe_rx_error_capture()), and every line handed to the
+ * fed by the probe's radio callbacks (<dw1000/probe/callbacks.h>),
+ * and every line handed to the
  * caller's @p emit_line during the run, never to dw1000_emit()
  * (see dw1000_probe_twr_resp_run() for why a run's lines are buffered).
  * The roles themselves print nothing; what they counted is returned, and
@@ -234,17 +233,17 @@ dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us);
  *
  * KEEP is the driver's keep-on (dw1000_config_t::rx_keep_on): the driver
  * puts it back after every frame and completion. REARM is what the
- * radio stacks do instead: no keep-on, and the
- * application's callbacks start the receiver again after a completion
- * that came without a frame, after an error or a timeout, and after a
- * frame when single buffered. The run checks the configuration matches,
- * not that the callbacks do.
+ * radio stacks do instead: no keep-on, and the probe's callbacks
+ * (<dw1000/probe/callbacks.h>) start the receiver again after a
+ * completion that came without a frame, after an error or a timeout,
+ * and after a frame when single buffered; the run has them do so for
+ * its own duration. The run checks the configuration matches.
  */
 enum dw1000_probe_io {
     DW1000_PROBE_IO_NONE = 0,   /**< the receiver off for the run          */
     DW1000_PROBE_IO_KEEP,       /**< kept up by the driver                 */
-    DW1000_PROBE_IO_REARM,      /**< re-armed by the application, as the
-                                     stacks do                             */
+    DW1000_PROBE_IO_REARM,      /**< re-armed by the probe's callbacks,
+                                     as the stacks do                      */
 };
 
 /**
@@ -317,7 +316,9 @@ struct dw1000_probe_rx_result {
     uint32_t received;      /**< frames the chip delivered                 */
     uint32_t rejected;      /**< frames the chip rejected: bad CRC, bad
                                  PHR, SFD timeout (not receiver overruns,
-                                 which the application counts apart)       */
+                                 counted apart below)                      */
+    uint32_t overruns;      /**< receiver overruns (rx_error with RXOVRR:
+                                 both buffers held, good frames lost)      */
     dw1000_probe_settle_state_t settle; /**< the verdict; SAMPLING when no
                                  settle rule ran                           */
 };
@@ -330,9 +331,10 @@ struct dw1000_probe_rx_result {
  *
  * KEEPING THE RECEIVER ON is the driver's job double buffered (it
  * re-enables before the rx_ok callback runs) and nobody's single
- * buffered, where the probe applications' rx_ok does not re-arm (see the
- * applications' own notes). So single buffered this role re-arms from its
- * own loop after the pass that took a frame, which leaves the receiver
+ * buffered, where the probe's rx_ok does not re-arm outside the tx
+ * role's io=rearm (<dw1000/probe/callbacks.h>). So single buffered this
+ * role re-arms from its own loop after the pass that took a frame,
+ * which leaves the receiver
  * off for that pass per frame: the count is then a floor, and the
  * heating a little less than continuous. The bench runs it double
  * buffered.
