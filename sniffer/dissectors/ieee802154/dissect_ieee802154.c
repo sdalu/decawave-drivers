@@ -253,9 +253,10 @@ _addr_str(char *out, size_t outsz, const uint8_t *addr, unsigned mode)
 
 /*
  * `types=` selects which frame types accept() will pass, by name, comma
- * separated: types=data,ack. Absent, or no args at all, means every
- * type, which is what a dissector linked in through DISSECTORS= always
- * gets, since there is no command line to carry args.
+ * separated: types=data,ack. It is the whole of the args: anything
+ * before or after it is refused. No args at all means every type,
+ * which is what a dissector linked in through DISSECTORS= always gets,
+ * since there is no command line to carry args.
  */
 static int
 _open(const char *args, const struct dissector *shadowed)
@@ -270,21 +271,20 @@ _open(const char *args, const struct dissector *shadowed)
 	{ "cmd",    TYPE_CMD    },
     };
     const char *p;
+    unsigned    mask = 0;
 
     (void)shadowed;	/* nothing to defer to: this is the generalist */
 
     if ((args == NULL) || (args[0] == '\0'))
 	return 0;
 
-    p = strstr(args, "types=");
-    if (p == NULL) {
+    if (strncmp(args, "types=", strlen("types=")) != 0) {
 	fprintf(stderr, "ieee802154: unrecognised args '%s';"
 			" the only one is types=<name>[,<name>]\n", args);
 	return -1;
     }
-    p += strlen("types=");
+    p = args + strlen("types=");
 
-    accept_mask = 0;
     while (*p != '\0') {
 	size_t len = strcspn(p, ",");
 	bool   hit = false;
@@ -292,7 +292,7 @@ _open(const char *args, const struct dissector *shadowed)
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 	    if ((strlen(names[i].name) == len) &&
 		(strncmp(p, names[i].name, len) == 0)) {
-		accept_mask |= 1u << names[i].type;
+		mask |= 1u << names[i].type;
 		hit = true;
 		break;
 	    }
@@ -309,16 +309,19 @@ _open(const char *args, const struct dissector *shadowed)
 	    p++;
     }
 
-    if (accept_mask == 0) {
+    if (mask == 0) {
 	fprintf(stderr, "ieee802154: types= selected nothing\n");
 	return -1;
     }
 
+    accept_mask = mask;
+
     return 0;
 }
 
-/* A frame is accepted when it parses as 802.15.4 and its type was
- * selected. A frame that does not parse is refused, which is the useful
+/* A frame is accepted when it parses as 802.15.4, its FCS held and its
+ * type was selected. A frame that failed its FCS is refused: its bytes
+ * cannot be trusted, so neither the type nor the header can be. A frame that does not parse is refused, which is the useful
  * half of this hook: with --dissect-filter it keeps noise off the wire
  * before the sendmsg(2) that would have carried it. */
 static bool
@@ -326,7 +329,7 @@ _accept(const struct dissect_frame *f)
 {
     struct mhr m;
 
-    if (!_parse(f, &m))
+    if ((f->flags & DISSECT_F_BAD_FCS) || !_parse(f, &m))
 	return false;
 
     return (m.type < TYPE_COUNT) && ((accept_mask & (1u << m.type)) != 0);
@@ -341,8 +344,9 @@ _describe(const struct dissect_frame *f, char *out, size_t outsz)
 
     /* 0 means "not mine", and the loop then offers the frame to the next
      * dissector. A header this cannot walk is exactly that, rather than
-     * something to report a half-parse of. */
-    if (!_parse(f, &m))
+     * something to report a half-parse of. The same goes for a frame
+     * that failed its FCS: its bytes cannot be described. */
+    if ((f->flags & DISSECT_F_BAD_FCS) || !_parse(f, &m))
 	return 0;
 
     _addr_str(dst, sizeof(dst), m.dst, m.dst_mode);

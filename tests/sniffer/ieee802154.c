@@ -15,7 +15,11 @@
  *    (802.15.4-2006) are described and accepted;
  *  - a frame of version 2 (802.15.4-2015), whose header layout this
  *    parse does not implement, is neither described nor accepted, and
- *    so is one of the reserved version 3.
+ *    so is one of the reserved version 3;
+ *  - a frame that failed its FCS and parses is neither described nor
+ *    accepted;
+ *  - open() takes only the exact form types=NAME[,NAME...]: a types=
+ *    after another word, or a word after it, is refused.
  *
  * One line per case; a failing case says why on its own line. Run by
  * tests/tests-sniffer.sh.
@@ -78,6 +82,55 @@ _check(unsigned version, bool want)
     return NULL;
 }
 
+static const char *
+_bad_fcs(void)
+{
+    uint8_t             data[32];
+    struct dissect_frame f;
+    char                line[128];
+
+    memset(&f, 0, sizeof(f));
+    f.data = data;
+    f.length = f.reported = _frame(data, 0);
+    f.flags = DISSECT_F_BAD_FCS;
+
+    if (ieee802154_dissector.describe(&f, line, sizeof(line)) != 0)
+	return "a bad-FCS frame was described";
+    if (ieee802154_dissector.accept(&f))
+	return "a bad-FCS frame was accepted";
+
+    f.flags = 0;
+    if (!ieee802154_dissector.accept(&f))
+	return "the same frame without the flag was refused";
+    return NULL;
+}
+
+static const char *
+_open_args(void)
+{
+    static const char *const bad[] = {
+	"foo,types=data", "types=data,foo", "foo", "types=", "xtypes=data",
+	"types=data ", "types=,data",
+    };
+    uint8_t             data[32];
+    struct dissect_frame f;
+
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+	if (ieee802154_dissector.open(bad[i], NULL) == 0)
+	    return REASON("args '%s' accepted", bad[i]);
+
+    if (ieee802154_dissector.open("types=data,ack", NULL) != 0)
+	return "types=data,ack refused";
+
+    /* The frame is of type data; a refused open() left the mask alone. */
+    memset(&f, 0, sizeof(f));
+    f.data = data;
+    f.length = f.reported = _frame(data, 0);
+    if (!ieee802154_dissector.accept(&f))
+	return "a data frame is refused after types=data,ack";
+    return NULL;
+}
+
 int
 main(void)
 {
@@ -87,5 +140,9 @@ main(void)
 	 _check(2, false));
     step("frame version 3 is neither described nor accepted",
 	 _check(3, false));
+    step("a frame that failed its FCS is neither described nor accepted",
+	 _bad_fcs());
+    step("open() takes only types=NAME[,NAME...], the whole string",
+	 _open_args());
     return failures != 0;
 }
