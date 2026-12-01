@@ -468,6 +468,70 @@ case_options_refused(void)
     return NULL;
 }
 
+/* A value option given twice DIEs naming it, whichever the option:
+ * the probe's own, the radio's, and --io in either form. Two names for
+ * one field are two options, not a repeat. */
+static const char *
+case_options_twice(void)
+{
+    static const char *const twice[][2] = {
+        { "--warmup=1",         "--warmup=2"         },
+        { "--gap=1",            "--gap=2"            },
+        { "--jitter=1",         "--jitter=2"         },
+#if DW1000_WITH_EXTENDED_SEND
+        { "--lead=1",           "--lead=2"           },
+#endif
+        { "--io",               "--io=rearm"         },
+        { "--io=keep",          "--io=keep"          },
+        { "--cpu=1/1000",       "--cpu=2/1000"       },
+        { "--settle-window=1",  "--settle-window=2"  },
+        { "--settle-windows=2", "--settle-windows=3" },
+        { "--settle-threshold=1", "--settle-threshold=2" },
+        { "--settle-give-up=1", "--settle-give-up=2" },
+        { "--power=10",         "--power=11"         },
+        { "--node=a",           "--node=b"           },
+        { "--channel=5",        "--channel=2"        },
+        { "--bitrate=110",      "--bitrate=850"      },
+        { "--prf=16",           "--prf=64"           },
+        { "--preamble=128",     "--preamble=256"     },
+        { "--pac=8",            "--pac=16"           },
+        { "--code=3",           "--code=4"           },
+        { "--tx-code=3",        "--tx-code=4"        },
+        { "--rx-code=3",        "--rx-code=4"        },
+        { "--sfd=standard",     "--sfd=standard"     },
+        { "--antenna-delay=1",  "--antenna-delay=2"  },
+        { "--tx-antenna-delay=1", "--tx-antenna-delay=2" },
+        { "--rx-antenna-delay=1", "--rx-antenna-delay=2" },
+    };
+    char want[64];
+
+    for (size_t i = 0; i < sizeof(twice) / sizeof(twice[0]); i++) {
+        const char *eq   = strchr(twice[i][0], '=');
+        int         nlen = eq != NULL ? (int)(eq - twice[i][0])
+                                      : (int)strlen(twice[i][0]);
+
+        snprintf(want, sizeof(want), "%.*s given twice: one value decides\n",
+                 nlen, twice[i][0]);
+        parse(ARGV((char *)twice[i][0], (char *)twice[i][1], "tx", "1"),
+              true);
+        if (p.status != EXIT_ERROR || !starts(p.err, want))
+            return REASON("%s twice: exit %d, stderr '%.*s'", twice[i][0],
+                          p.status, LINE(p.err));
+    }
+
+    /* Two names for one field, and a parse that starts clean. */
+    parse(ARGV("--code=10", "--tx-code=11", "tx", "1"), false);
+    WANT_GO_ON();
+    parse(ARGV("--antenna-delay=1", "--tx-antenna-delay=2", "tx", "1"),
+          false);
+    WANT_GO_ON();
+    parse(ARGV("--channel=5", "tx", "1"), false);
+    WANT_GO_ON();
+    parse(ARGV("--channel=2", "tx", "1"), false);
+    WANT_GO_ON();
+    return NULL;
+}
+
 /* An option meant for one role, given to another: refused. */
 static const char *
 case_options_misplaced(void)
@@ -593,6 +657,7 @@ main(void)
     step("options: rx --settle-*",         case_options_rx());
     step("options: every role",            case_options_any());
     step("options: refused values DIE",    case_options_refused());
+    step("options: a value given twice DIEs", case_options_twice());
     step("options: given to the wrong role", case_options_misplaced());
     step("radio options pass through",     case_radio());
     step("--help, --version",              case_help_version());

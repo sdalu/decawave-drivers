@@ -174,6 +174,62 @@ probe_options_default(struct probe_options *o, const char *prog)
         DW1000_METER_TO_CLOCK(PROBE_ANTENNA_DELAY_ROUNDTRIP_M) / 2);
 }
 
+/* The value options, one seen flag each: a second use in one command
+ * line is refused, since one value has to decide. Each name is its own
+ * entry, so --code then --tx-code, two spellings for one field, is not
+ * a repeat. Reset by every parse_args(). */
+static struct {
+    const char *name;
+    bool        seen;
+} value_options[] = {
+    { "--warmup",           false },
+    { "--gap",              false },
+    { "--jitter",           false },
+    { "--lead",             false },
+    { "--io",               false },
+    { "--cpu",              false },
+    { "--settle-window",    false },
+    { "--settle-windows",   false },
+    { "--settle-threshold", false },
+    { "--settle-give-up",   false },
+    { "--power",            false },
+    { "--node",             false },
+    { "--channel",          false },
+    { "--bitrate",          false },
+    { "--prf",              false },
+    { "--preamble",         false },
+    { "--pac",              false },
+    { "--code",             false },
+    { "--tx-code",          false },
+    { "--rx-code",          false },
+    { "--sfd",              false },
+    { "--antenna-delay",    false },
+    { "--tx-antenna-delay", false },
+    { "--rx-antenna-delay", false },
+};
+
+/* A value option given a second time DIEs, before its value is read. The
+ * name is the text before '='; --io is the one that stands bare. */
+static void
+refuse_repeat(const char *a)
+{
+    const char *eq   = strchr(a, '=');
+    size_t      nlen = eq != NULL ? (size_t)(eq - a) : strlen(a);
+
+    for (size_t i = 0; i < sizeof(value_options) / sizeof(value_options[0]);
+         i++) {
+        if (strlen(value_options[i].name) != nlen ||
+            strncmp(a, value_options[i].name, nlen) != 0)
+            continue;
+        if (eq == NULL && strcmp(value_options[i].name, "--io") != 0)
+            return;
+        if (value_options[i].seen)
+            DIE("%s given twice: one value decides", value_options[i].name);
+        value_options[i].seen = true;
+        return;
+    }
+}
+
 /* One option of the probe's own (the radio's are the library's): its
  * value into o, PROBE_PARSE_GO_ON; "--", PROBE_PARSE_END; --version,
  * PROBE_PARSE_VERSION; --help or a refusal, the exit code. A bad value
@@ -421,10 +477,15 @@ parse_args(int argc, char *argv[], struct probe_options *o)
     int         rc;
 
     probe_options_default(o, prog);
+    for (size_t i = 0; i < sizeof(value_options) / sizeof(value_options[0]);
+         i++)
+        value_options[i].seen = false;
 
     while (argc > 1 && argv[1][0] == '-') {
         const char *a = argv[1];
         const char *why;
+
+        refuse_repeat(a);
 
         /* The radio's own options, spelt by the library so that a board
          * takes exactly the same ones. */
