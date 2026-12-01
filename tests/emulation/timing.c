@@ -5885,6 +5885,70 @@ step_rx_delayed(dw1000_t *dw, struct stub *s)
     return frozen(rx_delayed_frozen, dw, s);
 }
 
+/* A delayed receive's preamble timeout counts from DX_TIME, the instant
+ * the receiver turns on (UM 7.2.40.9), not from when the model got round
+ * to turning it on. On the frozen clock one advance from the command
+ * straight to a tick short of DX_TIME plus the period leaves RXPTO clear,
+ * and one more tick sets it: a model counting from its own processing
+ * would set it a whole period after that.
+ */
+static const char *
+rx_delayed_timeout_frozen(dw1000_t *dw, struct stub *s)
+{
+    uint64_t    now, dx;
+    int64_t     ahead;
+    uint32_t    st;
+    const char *why;
+
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    dw1000_rx_set_timeout(dw, 0);               /* RXRFTO out of the way */
+    dw1000_rx_set_timeout_preamble(dw, RXPTO_PRETOC);
+
+    now   = dw1000_get_system_time(dw);
+    dx    = (now + MSEC(5)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    ahead = delta(now, dx & ~0x1FFull);
+    dw1000_txrx_set_time(dw, dx);
+
+    if (dw1000_rx_start(dw, DW1000_RX_DELAYED_START |
+			    DW1000_RX_IDLE_ON_DELAY_ERROR) != 0) {
+	why = "dw1000_rx_start refused a receive programmed 5 ms ahead";
+	goto done;
+    }
+
+    if ((why = advance((uint64_t)ahead + RXPTO_TICKS - 1)) != NULL)
+	goto done;
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (st & DW1000_FLG_SYS_STATUS_RXPTO) {
+	why = "RXPTO set a tick before DX_TIME plus its period";
+	goto done;
+    }
+
+    if ((why = advance(1)) != NULL)
+	goto done;
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(st & DW1000_FLG_SYS_STATUS_RXPTO))
+	why = REASON("RXPTO not set at DX_TIME plus %" PRIu64 " ticks"
+		     " (SYS_STATUS 0x%08" PRIx32 "): the timeout did not"
+		     " count from DX_TIME", RXPTO_TICKS, st);
+    else if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+	why = "no interrupt for the delayed receive's preamble timeout";
+
+done:
+    dw1000_txrx_off(dw);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    return why;
+}
+
+static const char *
+step_rx_delayed_timeout(dw1000_t *dw, struct stub *s)
+{
+    return frozen(rx_delayed_timeout_frozen, dw, s);
+}
+
 
 /* WAIT4RESP: the chip turns its own receiver on at the end of a
  * transmission, and the receive timeout counts from that moment.
@@ -7755,6 +7819,8 @@ main(void)
     step("late reply is dropped", step_late_reply(&dw, &stub));
     step("rx delayed",           step_rx_delayed(&dw, &stub));
     step("rx delayed, late",     step_rx_delayed_late(&dw, &stub));
+    step("rx delayed, timeout counts from DX_TIME",
+	 step_rx_delayed_timeout(&dw, &stub));
     step("wait4resp auto-rx",    step_wait4resp(&dw, &stub));
     step("tx while busy",        step_tx_while_busy(&dw, &stub));
     step("tx over a stale rx error", step_tx_over_stale_rx_error(&dw, &stub));

@@ -427,8 +427,13 @@ void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
 	e_unlock(e);
 	return;
     }
+    /* The timeouts count from DX_TIME, the instant the chip turns the
+     * receiver on (UM 7.2.40.9), which the slot still holds: taking a
+     * deadline clears only its flag. The deadline thread runs some time
+     * after it, and counting from then would lengthen the first period.
+     */
     E_SET_STATE(e, RX);
-    e_rx_arm_timeouts_locked(e, e_clock_full());
+    e_rx_arm_timeouts_locked(e, e->deadline[E_DEADLINE_RX].at);
     e_unlock(e);
 
     e_rx_engage(e);
