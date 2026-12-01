@@ -29,6 +29,7 @@
  * installed.
  */
 
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -274,6 +275,95 @@ case_dissect_filter(void)
 }
 
 
+/* The line "uwb-sniffer" followed by the NULL-terminated arguments is
+ * refused with EXIT_ERROR and a message naming @p name. */
+static const char *
+_refused(const char *what, const char *name, ...)
+{
+    const char *av[16] = { "uwb-sniffer" };
+    int         argc = 1;
+    char        err[512];
+    va_list     ap;
+    const char *a;
+
+    va_start(ap, name);
+    while ((argc < 16) && ((a = va_arg(ap, const char *)) != NULL))
+	av[argc++] = a;
+    va_end(ap);
+
+    int st = run(av, argc, err, sizeof(err));
+
+    if (st != EXIT_ERROR)
+	return REASON("%s ended with status %d, want %d", what, st,
+		      EXIT_ERROR);
+    if (strstr(err, name) == NULL)
+	return REASON("%s: the message does not name %s: %s", what, name,
+		      err);
+    return NULL;
+}
+
+#define REFUSED(what, name, ...) _refused((what), (name), __VA_ARGS__, NULL)
+
+static const char *
+case_value_twice(void)
+{
+    const char *why;
+    char        err[512];
+    int         st;
+
+    if ((why = REFUSED("-w twice", "--write", "-w", "a", "-w", "b")))
+	return why;
+    if ((why = REFUSED("-i twice", "--interface", "-w", "a",
+		       "-i", "e0", "-i", "e1")))
+	return why;
+    if ((why = REFUSED("--count twice", "--count", "-w", "a",
+		       "--count=1", "--count=2")))
+	return why;
+    if ((why = REFUSED("--channel twice", "--channel", "-w", "a",
+		       "--channel=2", "--channel=3")))
+	return why;
+    if ((why = REFUSED("--tx-code twice", "--tx-code", "-w", "a",
+		       "--tx-code=9", "--tx-code=10")))
+	return why;
+
+    /* Different options that set the same fields are not a repeat. */
+    const char *both[] = { "uwb-sniffer", "-w", "a", "--code", "9",
+			   "--tx-code", "10" };
+    st = RUN(both, st, err);
+    if (st != 0)
+	return REASON("--code then --tx-code ended with status %d: %s",
+		      st, err);
+    return NULL;
+}
+
+static const char *
+case_count_limits(void)
+{
+    const char *why;
+    char        err[512];
+    int         st;
+
+    if ((why = REFUSED("--count=0", "--count", "-w", "a", "--count=0")))
+	return why;
+    if ((why = REFUSED("--count=-1", "--count", "-w", "a", "--count=-1")))
+	return why;
+
+    const char *one[] = { "uwb-sniffer", "-w", "a", "--count=1" };
+    st = RUN(one, st, err);
+    if (st != 0)
+	return REASON("--count=1 ended with status %d: %s", st, err);
+    defaults();
+    if ((cmdline_parse(&config, 4, one) != 0) || (config.count != 1))
+	return "--count=1 was not kept";
+
+    const char *none[] = { "uwb-sniffer", "-w", "a" };
+    defaults();
+    if ((cmdline_parse(&config, 3, none) != 0) || (config.count != 0))
+	return "no --count did not leave no limit";
+    return NULL;
+}
+
+
 int
 main(void)
 {
@@ -288,6 +378,10 @@ main(void)
     step("a negative prototype ends the run", case_negative_prototype());
     step("--dissect-filter takes one non-empty name",
 	 case_dissect_filter());
+
+    step("a value option given twice is refused and named",
+	 case_value_twice());
+    step("--count must be at least 1", case_count_limits());
 
     return failures == 0 ? 0 : 1;
 }

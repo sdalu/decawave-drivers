@@ -174,6 +174,9 @@ dissect filter and accepted by every output still open); --stats N
 prints the reception account below every N seconds without stopping.
 Both are unset (no limit, no periodic report) unless given.
 
+--count must be at least 1: 0 and negative values are refused. An option
+that takes a value (all but `--dissector`) is refused when given twice.
+
 When the reader of an output goes away (wireshark closed on the end of
 `-w - | wireshark -k -i -`, the file's disk full), the program does not
 die on `SIGPIPE`: that output is reported once, closed, and not written

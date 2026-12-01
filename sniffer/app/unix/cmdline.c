@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <stdbool.h>
+
 #include <popt.h>
 
 #include <dw1000/dw1000_validate.h>
@@ -45,6 +47,41 @@ _keep(const char *s)
 	DIE("out of memory");
     }
     return copy;
+}
+
+/* The options that take one value and keep only the last one popt hands
+ * over: given twice, the first would be dropped without a word. Not
+ * --dissector, which is repeatable, and not --dissect-filter, which
+ * refuses its second by itself. Keyed by popt's val for the option. */
+static const struct {
+    int         val;
+    const char *name;
+} _single[] = {
+    { 'P', "--prototype" },        { 'i', "--interface" },
+    {  1 , "--channel" },          {  2 , "--bitrate" },
+    {  3 , "--prf" },              {  4 , "--preamble" },
+    {  5 , "--pac" },              {  6 , "--tx-code" },
+    {  7 , "--rx-code" },          {  8 , "--code" },
+    {  9 , "--sfd" },              { 23 , "--antenna-delay" },
+    { 24 , "--tx-antenna-delay" }, { 25 , "--rx-antenna-delay" },
+    { 'w', "--write" },            { 'n', "--count" },
+    { 's', "--stats" },
+};
+
+/* Called with each option popt hands over; @p seen is one flag per
+ * entry of _single, kept by the caller for the whole line. */
+static void
+_once(bool *seen, int val)
+{
+    for (size_t i = 0; i < sizeof(_single) / sizeof(_single[0]); i++) {
+	if (_single[i].val != val)
+	    continue;
+	if (seen[i]) {
+	    DIE("%s given twice: one value decides", _single[i].name);
+	}
+	seen[i] = true;
+	return;
+    }
 }
 
 int
@@ -140,9 +177,12 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
     popt_ctx = poptGetContext(NULL, argc, argv, optionsTable, 0);
     poptSetOtherOptionHelp(popt_ctx, "[OPTIONS]* [<dst_macaddr>]");
 
-    int c;
+    int  c;
+    bool seen[sizeof(_single) / sizeof(_single[0])] = { false };
     while ((c = poptGetNextOpt(popt_ctx)) >= 0) {
 	const char *errmsg = NULL;
+
+	_once(seen, c);
 	switch (c) {
 	case 'i':
 	    if ((strlen(config->ifname) + 1) > ETH_NAME_SIZE) {
@@ -170,8 +210,8 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	    break;
 
 	case 'n':
-	    if (config->count < 0) {
-		DIE("--count must not be negative");
+	    if (config->count < 1) {
+		DIE("--count must be at least 1 (omit it for no limit)");
 	    }
 	    break;
 
