@@ -778,6 +778,42 @@ enum resp_outcome {
     RESP_REPORT_FAILED,  /* the REPORT could not be sent                   */
 };
 
+/* The FINAL's eight receive diagnostics into the TWRR line, which then
+ * says the POLL and the FINAL were heard. */
+static void
+twrr_from_final(struct dw1000_probe_twrr *twrr,
+                const struct rx_capture *final)
+{
+    twrr->heard              = DW1000_PROBE_TWRR_HEARD_FINAL;
+    twrr->final_rxpacc       = final->diag.rxpacc;
+    twrr->final_rxpacc_nosat = final->diag.rxpacc_nosat;
+    twrr->final_fp_index     = final->diag.fp_index;
+    twrr->final_fp_ampl1     = final->diag.fp_ampl1;
+    twrr->final_fp_ampl2     = final->diag.fp_ampl2;
+    twrr->final_fp_ampl3     = final->diag.fp_ampl3;
+    twrr->final_std_noise    = final->diag.std_noise;
+    twrr->final_cir_pwr      = final->diag.cir_pwr;
+    twrr->present            = DW1000_PROBE_TWRR_F_ALL;
+}
+
+/* The POLL's two powers, packed for REPORT into @p rx and @p fp; returns
+ * the presence bits they and the POLL's diagnostics earn. */
+static uint32_t
+report_poll_fields(const struct rx_capture *poll, uint16_t *rx,
+                   uint16_t *fp)
+{
+    uint32_t present = 0;
+
+    if (dw1000_probe_pack_power(poll->power_signal_dbm, rx))
+        present |= REPORT_HAS_RX;
+    if (dw1000_probe_pack_power(poll->power_firstpath_dbm, fp))
+        present |= REPORT_HAS_FP;
+    /* The POLL's diagnostics, taken with it: a void read, so always
+     * there. */
+    present |= REPORT_HAS_DIAG;
+    return present;
+}
+
 /* Answer one POLL: the RESPONSE, then (four-frame) the FINAL, then the
  * REPORT. @p twrr arrives holding what the POLL alone says and leaves
  * holding what was heard and sent, for the line the caller emits once
@@ -825,28 +861,13 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
         if (!frame_wait(dw, FRAME_TYPE_FINAL, xseq, own_addr, poll_src, 0,
                         final_deadline, &final))
             return RESP_DROPPED;
-        twrr->heard              = DW1000_PROBE_TWRR_HEARD_FINAL;
-        twrr->final_rxpacc       = final.diag.rxpacc;
-        twrr->final_rxpacc_nosat = final.diag.rxpacc_nosat;
-        twrr->final_fp_index     = final.diag.fp_index;
-        twrr->final_fp_ampl1     = final.diag.fp_ampl1;
-        twrr->final_fp_ampl2     = final.diag.fp_ampl2;
-        twrr->final_fp_ampl3     = final.diag.fp_ampl3;
-        twrr->final_std_noise    = final.diag.std_noise;
-        twrr->final_cir_pwr      = final.diag.cir_pwr;
-        twrr->present            = DW1000_PROBE_TWRR_F_ALL;
+        twrr_from_final(twrr, &final);
         t_rf     = final.rx_time;
         present |= REPORT_HAS_T_RF;
     }
 
     uint16_t rx = 0, fp = 0;
-    if (dw1000_probe_pack_power(poll->power_signal_dbm, &rx))
-        present |= REPORT_HAS_RX;
-    if (dw1000_probe_pack_power(poll->power_firstpath_dbm, &fp))
-        present |= REPORT_HAS_FP;
-    /* The POLL's diagnostics, taken with it: a void read, so always
-     * there. */
-    present |= REPORT_HAS_DIAG;
+    present |= report_poll_fields(poll, &rx, &fp);
 
     uint8_t report_buf[FRAME_HDR_LEN + REPORT_LEN];
     const struct report_fields fields = {
