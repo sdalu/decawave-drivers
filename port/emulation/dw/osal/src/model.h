@@ -169,6 +169,10 @@ struct dw1000_emulation {
     pthread_cond_t	irq_cond;
     unsigned		irq_pending;
     bool		irq_stop;
+    /* Set by dw1000_emulation_irq_hold(): counted edges wait, undelivered,
+     * until it is cleared. Guarded by irq_mutex.
+     */
+    bool		irq_held;
     /* For dw1000_emulation_irq_drain(): set while line_cb runs, and
      * irq_drained broadcast each time the thread runs out of edges.
      */

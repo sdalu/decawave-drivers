@@ -1013,6 +1013,52 @@ rx_plan_frame(dw1000_t *dw, const char *which,
  * frames: the first fails in its PHY header, the second reports the
  * queued diagnostics, the third the default's. Every field differs
  * between the two sets, so a frame given the wrong plan cannot pass. */
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/* An edge held back: the frame completes, RXFCG stands in SYS_STATUS, and
+ * no interrupt reaches the node until the hold is cleared; then exactly
+ * the held edge arrives and rx_ok runs.
+ */
+static const char *
+step_irq_hold(dw1000_t *dw, struct stub *s)
+{
+    const char *why = NULL;
+    uint32_t    st  = 0;
+
+    (void)s;
+    evt_reset();
+    dw1000_emulation_irq_hold(emup, true);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto out;
+    }
+    for (int i = 0; i < 2000; i++) {
+	st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+	if (st & DW1000_FLG_SYS_STATUS_RXFCG)
+	    break;
+	usleep(1000);
+    }
+    if (!(st & DW1000_FLG_SYS_STATUS_RXFCG)) {
+	why = REASON("the frame did not complete (SYS_STATUS 0x%08" PRIx32 ")",
+		     st);
+	goto out;
+    }
+    if (wait_irq(dw, 100)) {
+	why = "an interrupt arrived while the line was held";
+	goto out;
+    }
+    dw1000_emulation_irq_hold(emup, false);
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS)) {
+	why = "no interrupt once the hold was cleared";
+	goto out;
+    }
+    if (!evt.rx_ok)
+	why = "the held edge did not lead to rx_ok";
+ out:
+    dw1000_emulation_irq_hold(emup, false);
+    return why;
+}
+#endif
+
 static const char *
 step_rx_plans_per_frame(dw1000_t *dw, struct stub *s)
 {
@@ -1540,6 +1586,9 @@ main(void)
 			step_rx_from_line_callback(&dw, &stub));
     step("rx plans, one per frame",
 			step_rx_plans_per_frame(&dw, &stub));
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    step("irq hold",    step_irq_hold(&dw, &stub));
+#endif
 #if DW1000_WITH_ACCUMULATOR
     step("accumulator after a frame", step_acc_after_frame(&dw, &stub));
     step("accumulator with the receiver on",

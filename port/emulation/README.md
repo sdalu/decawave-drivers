@@ -191,6 +191,9 @@ IRQ thread ◄──────────────────────
 - An edge is delivered after the call that raised it has returned.
   `dw1000_emulation_irq_drain(e, timeout_ms)` waits for every edge raised
   so far; not from the callback.
+- `dw1000_emulation_irq_hold(e, hold)` (test hooks) holds edges back:
+  counted, not delivered, until the hold is cleared; drain and `settle`
+  then report them undelivered.
 - **One deadline thread serves every programmed time.** It blocks in
   `rsvc_i()` while delivering a send, so a server slow to reply delays
   every timeout by as much: reply first, work after.

@@ -260,6 +260,24 @@ void dw1000_emulation_rx_next(struct dw1000_emulation *e,
 void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold);
 
 /**
+ * Hold back the interrupt line's edges. With @p hold set, an edge is
+ * still counted when SYS_STATUS raises IRQS (the bits stand, a host read
+ * sees them), but the line callback is not called for it; clearing the
+ * hold delivers every edge counted meanwhile, in order. For a test that
+ * needs a frame complete in the registers before the host learns of it.
+ *
+ * While held, dw1000_emulation_irq_drain() and dw1000_emulation_settle()
+ * count held edges as undelivered and return false at their bound.
+ * dw1000_emulation_stop() drops held edges with the others. Compiled only
+ * with DW1000_EMULATION_TEST_HOOKS; off until set, not touched by a
+ * reset.
+ *
+ * @param e		the emulation
+ * @param hold		true to hold edges, false to deliver them
+ */
+void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold);
+
+/**
  * Wait for the model's thread to be holding a deadline it has taken
  * (dw1000_emulation_timer_hold()).
  *

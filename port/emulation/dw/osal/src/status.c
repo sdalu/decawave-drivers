@@ -199,6 +199,16 @@ bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
     return e_irq_drain_until(e, &until);
 }
 
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold) {
+    pthread_mutex_lock(&e->irq_mutex);
+    e->irq_held = hold;
+    if (!hold)
+	pthread_cond_signal(&e->irq_cond);
+    pthread_mutex_unlock(&e->irq_mutex);
+}
+#endif
+
 
 /* Recompute IRQS and report the rising edge. The model's mutex must be
  * held; nothing here leaves the model.
@@ -269,7 +279,7 @@ void *e_irq_thread(void *args) {
 
     pthread_mutex_lock(&e->irq_mutex);
     for (;;) {
-	while (!e->irq_stop && (e->irq_pending == 0))
+	while (!e->irq_stop && ((e->irq_pending == 0) || e->irq_held))
 	    pthread_cond_wait(&e->irq_cond, &e->irq_mutex);
 	if (e->irq_stop)
 	    break;
