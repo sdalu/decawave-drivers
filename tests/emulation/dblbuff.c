@@ -82,13 +82,23 @@ struct stub {
     int      corrupt;                   /* index in the burst to damage,
 					 * or -1 for none */
 
-    /* When set, the completion of a send is held back this long before
-     * it is sent, so that a step can act on the chip while the frame is
-     * still on the air. Copied from timing.c's stub, which is where the
-     * mechanism comes from; step_stale_frame_told_apart() is the one
-     * step here that needs a send it can run an event pass under.
+    /* Signalled whenever a counter above or `held` below changes, for
+     * the bounded waits on them.
      */
-    unsigned tx_done_delay_ms;
+    pthread_cond_t  changed;
+
+    /* When set, the completion of the next send is held back until the
+     * step releases it (stub_release_tx_done()), so that a step can act
+     * on the chip while the frame is still on the air.
+     * step_stale_frame_told_apart() is the one step here that needs a
+     * send it can run an event pass under. The stub clears it as it
+     * holds one.
+     */
+    bool     hold_for_step;
+    bool     held;                      /* a completion is held */
+    struct dw1000_driver_iopkt held_out;
+    struct sockaddr_un held_peer;       /* where it goes, when released */
+    socklen_t held_peerlen;
 
     /* The device time the stub stamped the last burst frame with, which
      * is what the model writes into RX_TIME.RX_STAMP for it
@@ -129,7 +139,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
     case DW1000_RSVC_TX: {
 	uint64_t now = dw1000_emulation_clock();
 	uint64_t stamp;
-	unsigned delay_ms;
+	bool     hold;
 
 	/* The model asserts, for an immediate send, that TX_STAMP less
 	 * its own TX_ANTD lands on a 512-tick boundary. So round first,
@@ -141,24 +151,33 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	        & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
 
 	pthread_mutex_lock(&s->lock);
-	delay_ms = s->tx_done_delay_ms;
+	hold = s->hold_for_step && !s->held;
 	pthread_mutex_unlock(&s->lock);
 
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
-
-	/* The frame is on the air for this long. The stub serves one
-	 * request at a time, so nothing else is delivered meanwhile,
-	 * which is what a step running an event pass over its own send
-	 * wants: the only frame in play is the one already buffered.
-	 */
-	if (delay_ms)
-	    usleep(delay_ms * 1000);
 
 	memset(&out, 0, sizeof(out));
 	out.drvid             = in.drvid;
 	out.type              = DW1000_RSVC_TX_DONE;
 	out.tx_done.timestamp = stamp;
 	out.tx_done.seq       = in.tx.seq;
+
+	/* The frame stays on the air until the step lets it go: nothing
+	 * else is delivered meanwhile, which is what a step running an
+	 * event pass over its own send wants: the only frame in play is
+	 * the one already buffered.
+	 */
+	if (hold) {
+	    pthread_mutex_lock(&s->lock);
+	    s->held_out      = out;
+	    s->held_peer     = *peer;
+	    s->held_peerlen  = peerlen;
+	    s->held          = true;
+	    s->hold_for_step = false;
+	    pthread_cond_broadcast(&s->changed);
+	    pthread_mutex_unlock(&s->lock);
+	    break;
+	}
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
 		  RSVC_HDR_FLG_INTERRUPT, &out,
 		  offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
@@ -180,6 +199,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	s->burst    = 0;
 	s->corrupt  = -1;
 	s->sent    += n;
+	pthread_cond_broadcast(&s->changed);
 	pthread_mutex_unlock(&s->lock);
 
 	for (unsigned i = 0 ; i < n ; i++) {
@@ -207,6 +227,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 
 	    pthread_mutex_lock(&s->lock);
 	    s->on_wire++;
+	    pthread_cond_broadcast(&s->changed);
 	    pthread_mutex_unlock(&s->lock);
 	}
 	break;
@@ -531,52 +552,139 @@ static struct stub *g_stub;
  */
 static rsvc_t *g_rsvc;
 
-/* Bounded waits. A step that hangs tells nobody anything, so each of
- * these gives up after two seconds and its caller turns that into a
- * REASON naming what was waited for.
+/* Bounds on waiting for an event: a step that hangs tells nobody
+ * anything, so each wait gives up after this long and its caller turns
+ * that into a REASON naming what was waited for. No step asserts on how
+ * long an event took, only on whether it came.
  */
-#define WAIT_STEPS      1000
-#define WAIT_SLEEP_US   2000            /* 1000 x 2 ms = 2 s */
+#define EVENT_TIMEOUT_MS        5000
 
-/* How long the medium holds a send on the air for the one step that runs
- * an event pass under one. Long enough for that pass (a read-out over
- * SPI, which is a function call here) and far short of the two seconds
- * the waits above give up after.
- */
-#define TX_HOLD_MS      100
+/* How long the held-deadline hooks may take (dw1000/emulation.h). */
+#define HOLD_WAIT_MS            2000
 
-/* Until every bit of `bits` stands in SYS_STATUS. The word actually read
- * is handed back either way: on a timeout it is the evidence.
+/* How long the medium's own thread may take to send what it was asked
+ * for, and to release a completion it holds. Absolute, on the host
+ * clock, for pthread_cond_timedwait().
  */
-static bool
-wait_for_status(dw1000_t *dw, uint32_t bits, uint32_t *got)
+static void
+deadline_in_ms(unsigned ms, struct timespec *at)
 {
-    for (int i = 0 ; i < WAIT_STEPS ; i++) {
-	uint32_t st = sys_status(dw);
-	if ((st & bits) == bits) {
-	    *got = st;
-	    return true;
-	}
-	usleep(WAIT_SLEEP_US);
+    clock_gettime(CLOCK_REALTIME, at);
+    at->tv_sec  += ms / 1000;
+    at->tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (at->tv_nsec >= 1000000000L) {
+	at->tv_sec++;
+	at->tv_nsec -= 1000000000L;
     }
-    *got = sys_status(dw);
-    return false;
 }
 
-/* Until the IC has moved off the buffer it was on, which is how the
- * model says it has taken a frame and written it away.
+/* Until the stub has sent every frame it was asked for: the burst
+ * request answered (burst back to 0) and each frame counted once it has
+ * left its socket. False at the bound.
  */
 static bool
-wait_for_ic_move(dw1000_t *dw, int ic_before)
+stub_wait_sent(struct stub *s)
 {
-    for (int i = 0 ; i < WAIT_STEPS ; i++) {
-	int host, ic;
-	buffer_pointers(dw, &host, &ic);
-	if (ic != ic_before)
-	    return true;
-	usleep(WAIT_SLEEP_US);
+    struct timespec at;
+    bool            sent;
+
+    deadline_in_ms(EVENT_TIMEOUT_MS, &at);
+    pthread_mutex_lock(&s->lock);
+    while (!(sent = (s->on_wire == s->next_id) && (s->burst == 0))) {
+	if (pthread_cond_timedwait(&s->changed, &s->lock, &at) == ETIMEDOUT) {
+	    sent = (s->on_wire == s->next_id) && (s->burst == 0);
+	    break;
+	}
     }
-    return false;
+    pthread_mutex_unlock(&s->lock);
+    return sent;
+}
+
+/* Until every frame the stub has been asked for so far has been handled
+ * by the model, whether it landed or was dropped, and the model has done
+ * everything that set off: a frame dropped with nothing listening leaves
+ * no mark to wait for. The stub counts each frame once it has left its
+ * socket; one round trip on the connection after the last of them is
+ * then answered only once the reader thread has handed every one of them
+ * to the model, and the model settling covers the interrupt edges they
+ * raised. False when the stub had not sent them all, the round trip
+ * failed, or the model did not settle. Frozen or thawed alike: no
+ * deadline is armed by a frame in the atomic LDE mode, and one armed
+ * under the frozen clock is not due.
+ */
+static bool
+frames_landed(struct stub *s)
+{
+    uint32_t seed;
+    size_t   seedlen = sizeof(seed);
+
+    if (!stub_wait_sent(s))
+	return false;
+    if (rsvc_o(g_rsvc, RSVC_SEED_GET, &seed, &seedlen) < 0)
+	return false;
+    return dw1000_emulation_settle(g_emulation, EVENT_TIMEOUT_MS);
+}
+
+/* The word actually read is handed back either way: when the bits do
+ * not all stand it is the evidence. Whether the frame has landed is
+ * frames_landed()'s to say, so one read is the answer.
+ */
+static bool
+status_stands(dw1000_t *dw, uint32_t bits, uint32_t *got)
+{
+    *got = sys_status(dw);
+    return (*got & bits) == bits;
+}
+
+/* Whether the IC has moved off the buffer it was on, which is how the
+ * model says it has taken a frame and written it away: the frame asked
+ * for from inside a callback, waited for until the model has it.
+ */
+static bool
+frame_taken(dw1000_t *dw, int ic_before)
+{
+    int host, ic;
+
+    if (!frames_landed(g_stub))
+	return false;
+    buffer_pointers(dw, &host, &ic);
+    return ic != ic_before;
+}
+
+/* A step whose model time matters runs on the frozen test clock: it
+ * freezes, drives the driver, waits for the stub, and moves the clock to
+ * each armed deadline, so that what it asserts is an exact tick count and
+ * nothing it waits for can be outrun by the model. It thaws before it
+ * returns, every way out. A step that arms no deadline of its own runs
+ * thawed, as the clock does until a step freezes it.
+ */
+
+/* Moves the frozen clock on by @p ticks and waits for the model to be
+ * done with whatever that made due. Not for a step holding the deadline
+ * thread (dw1000_emulation_timer_hold()): a held action is not done, so
+ * settle would wait out its bound.
+ */
+static const char *
+advance(uint64_t ticks)
+{
+    dw1000_emulation_clock_advance(ticks);
+    if (!dw1000_emulation_settle(g_emulation, EVENT_TIMEOUT_MS))
+	return REASON("the model did not settle within %d ms of an advance"
+		      " of %" PRIu64 " ticks", EVENT_TIMEOUT_MS, ticks);
+    return NULL;
+}
+
+/* Runs @p fn with the clock frozen. */
+static const char *
+frozen(const char *(*fn)(dw1000_t *, struct stub *),
+       dw1000_t *dw, struct stub *s)
+{
+    const char *why;
+
+    dw1000_emulation_clock_freeze();
+    why = fn(dw, s);
+    dw1000_emulation_clock_thaw();
+    return why;
 }
 
 /* Ask the medium for a burst without going through dw1000_rx_start().
@@ -628,7 +736,7 @@ err_probe_rx_ok(dw1000_t *dw, uint32_t status)
     buffer_pointers(dw, &err_probe.host_in, &err_probe.ic_in);
 
     deliver_from_callback(dw, g_stub, 1);
-    err_probe.third_taken = wait_for_ic_move(dw, err_probe.ic_in);
+    err_probe.third_taken = frame_taken(dw, err_probe.ic_in);
     err_probe.st_cb_third = sys_status(dw);
 
     /* step_receiver_back_before_rx_error(): a fourth frame, asked of
@@ -728,7 +836,7 @@ cb_rx_error_probe(dw1000_t *dw, uint32_t status)
     buffer_pointers(dw, &host, &err_probe.ic_err_in);
     err_probe.fourth_taken = (err_probe.pmsc_in_error == 5) &&
 	((err_probe.ic_err_in != err_probe.ic_third) ||
-	 wait_for_ic_move(dw, err_probe.ic_err_in));
+	 frame_taken(dw, err_probe.ic_err_in));
     err_probe.st_error_fourth = sys_status(dw);
 }
 
@@ -789,7 +897,7 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	buffer_pointers(dw, &host, &ic);
 	dw1000_emulation_rx_diagnostics(g_emulation, &diag_probe.next);
 	deliver_from_callback(dw, g_stub, 1);
-	diag_probe.next_taken = wait_for_ic_move(dw, ic);
+	diag_probe.next_taken = frame_taken(dw, ic);
 	dw1000_rx_get_diagnostics(dw, &diag_probe.after);
 	diag_probe.nosat_live =
 	    _dw1000_reg_read16(dw, DW1000_REG_DRX_CONF,
@@ -807,7 +915,7 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	buffer_pointers(dw, &host, &ic);
 	dw1000_emulation_carrier_integrator(g_emulation, car_probe.next);
 	deliver_from_callback(dw, g_stub, 1);
-	car_probe.next_taken = wait_for_ic_move(dw, ic);
+	car_probe.next_taken = frame_taken(dw, ic);
 	car_probe.cint_after = dw1000_rx_get_carrier_integrator(dw);
 	car_probe.drift      = dw1000_rx_get_carrier_drift(dw);
 	uint8_t b[DW1000_LEN_DRX_CAR_INT];
@@ -927,117 +1035,108 @@ start_burst(dw1000_t *dw, struct stub *s, unsigned n)
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE | DW1000_RX_NO_DBLBUFF_SYNC);
 }
 
-/* Ask the medium for a burst and wait until `bits` all stand in
- * SYS_STATUS and the pointers stand as `ptrs` says: the state its last
- * frame leaves, which a step names because the earlier frames of a
- * burst leave a different one. Two seconds is the ceiling: false when
- * the burst had not landed by then, which the step reports, since
- * every check after it would be reading what the burst never left.
+/* Ask the medium for a burst, wait for the model to have handled all of
+ * it, and say whether `bits` all stand in SYS_STATUS and the pointers
+ * stand as `ptrs` says: the state its last frame leaves, which a step
+ * names because the earlier frames of a burst leave a different one.
+ * False when the burst had not landed or the state is not that, which
+ * the step reports, since every check after it would be reading what
+ * the burst never left.
  */
 static bool
 deliver_until(dw1000_t *dw, struct stub *s, unsigned n, uint32_t bits,
 	      enum ptrs ptrs)
 {
+    uint32_t st;
+    int      host, ic;
+
     start_burst(dw, s, n);
-
-    for (int i = 0 ; i < WAIT_STEPS ; i++) {
-	uint32_t st = sys_status(dw);
-	int      host, ic;
-
-	buffer_pointers(dw, &host, &ic);
-	if ((st & bits) == bits && (ptrs == PTRS_ANY || host == ic))
-	    return true;
-	usleep(WAIT_SLEEP_US);
-    }
-    return false;
-}
-
-/* Until every frame the stub has been asked for so far has been handled
- * by the model, whether it landed or was dropped: a frame dropped with
- * nothing listening leaves no mark to poll for. The stub counts each
- * frame once it has left its socket; one round trip on the connection
- * after the last of them is then answered only once the reader thread
- * has handed every one of them to the model. False when the stub had
- * not sent them all within two seconds, or the round trip failed.
- */
-static bool
-wait_burst_handled(struct stub *s)
-{
-    uint32_t seed;
-    size_t   seedlen = sizeof(seed);
-    bool     sent    = false;
-
-    for (int i = 0 ; i < WAIT_STEPS && !sent ; i++) {
-	pthread_mutex_lock(&s->lock);
-	sent = (s->on_wire == s->next_id) && (s->burst == 0);
-	pthread_mutex_unlock(&s->lock);
-	if (!sent)
-	    usleep(WAIT_SLEEP_US);
-    }
-    if (!sent)
+    if (!frames_landed(s))
 	return false;
-    return rsvc_o(g_rsvc, RSVC_SEED_GET, &seed, &seedlen) >= 0;
+
+    st = sys_status(dw);
+    buffer_pointers(dw, &host, &ic);
+    return (st & bits) == bits && (ptrs == PTRS_ANY || host == ic);
 }
 
-/* Ask the medium for one frame and wait until it has left its mark: the
- * IC pointer has moved off where it stood before the receiver was
- * enabled, or an error bit stands that did not (a damaged frame keeps
- * the pointer where it is). RXFCG is not a mark of its own: the enable
- * itself resets the aligned word's stale RXFCG, so it can differ before
- * the frame has landed.
+/* Ask the medium for one frame and wait for the model to have handled
+ * it: the frame has left its mark by then, which a step reads. NULL, or
+ * why the frame had not landed.
  */
-static void
+static const char *
 deliver(dw1000_t *dw, struct stub *s)
 {
-    uint32_t st0 = sys_status(dw);
-    int      host0, ic0;
-
-    buffer_pointers(dw, &host0, &ic0);
     start_burst(dw, s, 1);
-
-    for (int i = 0 ; i < WAIT_STEPS ; i++) {
-	uint32_t st = sys_status(dw);
-	int      host, ic;
-
-	buffer_pointers(dw, &host, &ic);
-	if (ic != ic0 ||
-	    (st & ~st0 & RX_END_BITS & ~DW1000_FLG_SYS_STATUS_RXFCG))
-	    return;
-	usleep(WAIT_SLEEP_US);
-    }
+    if (!frames_landed(s))
+	return "the frame the medium was asked for was not handled by the"
+	       " model";
+    return NULL;
 }
 
-/* A frame, and not a moment's sleep afterwards.
- *
- * deliver() above sleeps between its polls, which is right for every
- * step that wants the frame simply to be there. The LDE step wants the
- * opposite: the TRXOFF that cuts the run has to be issued while the run
- * is still going, so the frame has to be caught the instant the model
- * reports it. Hence the tight poll, with no usleep in it.
- *
- * The word that was read is handed back either way: on a timeout it is
- * the evidence.
+/* A frame whose LDE run is armed and not yet due (the clock is frozen
+ * and the run has a length): handed back once it has landed, RXFCG
+ * standing and LDEDONE not. The word read is handed back either way.
  */
-#define POLL_STEPS      2000000
-
 static bool
 deliver_and_catch(dw1000_t *dw, struct stub *s, uint32_t bits, uint32_t *got)
 {
+    start_burst(dw, s, 1);
+    if (!frames_landed(s)) {
+	*got = sys_status(dw);
+	return false;
+    }
+    return status_stands(dw, bits, got);
+}
+
+/* Until the stub holds the completion hold_for_step asked for: it holds
+ * it on its own thread, after it has answered the send. False at the
+ * bound.
+ */
+static bool
+stub_wait_held(struct stub *s)
+{
+    struct timespec at;
+    bool            held;
+
+    deadline_in_ms(EVENT_TIMEOUT_MS, &at);
     pthread_mutex_lock(&s->lock);
-    s->burst = 1;
-    pthread_mutex_unlock(&s->lock);
-
-    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE | DW1000_RX_NO_DBLBUFF_SYNC);
-
-    for (int i = 0 ; i < POLL_STEPS ; i++) {
-	uint32_t st = sys_status(dw);
-	if ((st & bits) == bits) {
-	    *got = st;
-	    return true;
+    while (!(held = s->held)) {
+	if (pthread_cond_timedwait(&s->changed, &s->lock, &at) == ETIMEDOUT) {
+	    held = s->held;
+	    break;
 	}
     }
-    *got = sys_status(dw);
-    return false;
+    pthread_mutex_unlock(&s->lock);
+    return held;
+}
+
+/* Sends the completion the stub holds, and waits for the model to have
+ * taken it and done what it set off. False when none was held or the
+ * model did not settle.
+ */
+static bool
+stub_release_tx_done(struct stub *s)
+{
+    struct dw1000_driver_iopkt late;
+    struct sockaddr_un         peer;
+    socklen_t                  peerlen;
+
+    pthread_mutex_lock(&s->lock);
+    if (!s->held) {
+	pthread_mutex_unlock(&s->lock);
+	return false;
+    }
+    late    = s->held_out;
+    peer    = s->held_peer;
+    peerlen = s->held_peerlen;
+    s->held = false;
+    pthread_mutex_unlock(&s->lock);
+
+    stub_send(s->fd, &peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &late,
+	      offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
+	      sizeof(late.tx_done.seq));
+    return frames_landed(s);
 }
 
 /* The stamp the stub gave the frame it sent last. */
@@ -1081,7 +1180,8 @@ step_one_frame_moves_ic(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    deliver(dw, s);
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
 
     buffer_pointers(dw, &host, &ic);
     if (host == ic)
@@ -1117,7 +1217,7 @@ step_two_frames_two_sets(dw1000_t *dw, struct stub *s)
 
     if (! deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL))
 	return REASON("a burst of two left no RXFCG with the pointers"
-		      " together within 2 s (status 0x%08" PRIx32 ")",
+		      " together once handled (status 0x%08" PRIx32 ")",
 		      sys_status(dw));
 
     /* Both buffers are full, so the IC has come all the way round and
@@ -1164,7 +1264,7 @@ step_overrun(dw1000_t *dw, struct stub *s)
 
     if (! deliver_until(dw, s, 3, DW1000_FLG_SYS_STATUS_RXOVRR, PTRS_ANY))
 	return REASON("a third frame with both buffers full did not set"
-		      " RXOVRR within 2 s (status 0x%08" PRIx32 ")",
+		      " RXOVRR once handled (status 0x%08" PRIx32 ")",
 		      sys_status(dw));
 
     /* The two buffers hold the first two frames of the burst; the third
@@ -1229,14 +1329,12 @@ step_single_buffered(dw1000_t *dw, struct stub *s)
     pthread_mutex_unlock(&s->lock);
 
     /* The second frame arrives with nothing listening and is dropped,
-     * which leaves nothing to poll for: the first frame's mark is
-     * awaited, then the model having handled the whole burst. */
+     * which leaves no mark of its own: deliver_until() waits for the
+     * model to have handled the whole burst, the dropped frame included.
+     */
     if (! deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_ANY))
-	return REASON("a burst of two left no RXFCG within 2 s"
+	return REASON("a burst of two left no RXFCG once handled"
 		      " (status 0x%08" PRIx32 ")", sys_status(dw));
-    if (! wait_burst_handled(s))
-	return "the model had not handled the burst's second frame within"
-	       " 2 s";
 
     buffer_pointers(dw, &host1, &ic1);
     if (host1 != host0 || ic1 != ic0)
@@ -1295,7 +1393,7 @@ step_second_frame_interrupts(dw1000_t *dw, struct stub *s)
 
     if (! deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL))
 	return REASON("a burst of two left no RXFCG with the pointers"
-		      " together within 2 s (status 0x%08" PRIx32 ")",
+		      " together once handled (status 0x%08" PRIx32 ")",
 		      sys_status(dw));
 
     // First frame: in the set the host is on, and the line is asserted.
@@ -1354,7 +1452,7 @@ step_bad_crc_keeps_buffer(dw1000_t *dw, struct stub *s)
 
     if (! deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_ANY))
 	return REASON("a damaged frame then a good one left no RXFCG"
-		      " within 2 s (status 0x%08" PRIx32 ")",
+		      " once handled (status 0x%08" PRIx32 ")",
 		      sys_status(dw));
 
     /* One frame was kept, not two: the IC pointer moved once, so it now
@@ -1472,7 +1570,8 @@ step_hold_survives_txrx_off(dw1000_t *dw, struct stub *s)
     first = s->next_id;
     pthread_mutex_unlock(&s->lock);
 
-    deliver(dw, s);
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
 
     memset(&rx_probe, 0, sizeof(rx_probe));
     rx_probe.active = true;
@@ -1537,7 +1636,8 @@ step_rx_start_keeps_a_queued_frame(dw1000_t *dw, struct stub *s)
     first = s->next_id;
     pthread_mutex_unlock(&s->lock);
 
-    deliver(dw, s);
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
 
     /* The premise: a frame is queued and unprocessed, so the pointers
      * differ and the chip's RXFCG stands. Without that this step proves
@@ -1619,18 +1719,20 @@ step_error_beside_a_good_frame_body(dw1000_t *dw, struct stub *s)
     g_stub = s;
 
     /* Frame 1: good, completed into the host's buffer, unreported. */
-    deliver(dw, s);
-    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_one))
-	return REASON("no RXFCG for the first frame within 2 s"
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_one))
+	return REASON("no RXFCG for the first frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_one);
     printf("    status after frame 1        : 0x%08" PRIx32 "\n", st_one);
 
     /* Frame 2: fails in its PHY header, so RXPHE joins that RXFCG. */
     dw1000_emulation_fail_next_frame(g_emulation);
-    deliver(dw, s);
-    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG |
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG |
 			      DW1000_FLG_SYS_STATUS_RXPHE, &st_two))
-	return REASON("RXPHE never stood beside RXFCG within 2 s"
+	return REASON("RXPHE never stood beside RXFCG once handled"
 		      " (status 0x%08" PRIx32 "): the knob did not raise a"
 		      " PHY header error", st_two);
     printf("    status after frame 2        : 0x%08" PRIx32 "\n", st_two);
@@ -1676,8 +1778,8 @@ step_error_beside_a_good_frame_body(dw1000_t *dw, struct stub *s)
     if (err_probe.rx_error == 0)
 	return "the rx_error callback never ran for RXPHE";
     if (! err_probe.third_taken)
-	return REASON("the model did not complete a third frame within 2 s"
-		      " of rx_ok asking for one (status 0x%08" PRIx32 "):"
+	return REASON("the model did not complete a third frame"
+		      " after rx_ok asked for one (status 0x%08" PRIx32 "):"
 		      " nothing landed while the pass was running",
 		      err_probe.st_cb_third);
 
@@ -1750,15 +1852,17 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct stub *s)
     memset(&err_probe, 0, sizeof(err_probe));
     g_stub = s;
 
-    deliver(dw, s);
-    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_one))
-	return REASON("no RXFCG for the first frame within 2 s"
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_one))
+	return REASON("no RXFCG for the first frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_one);
     dw1000_emulation_fail_next_frame(g_emulation);
-    deliver(dw, s);
-    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG |
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG |
 			      DW1000_FLG_SYS_STATUS_RXPHE, &st_two))
-	return REASON("RXPHE never stood beside RXFCG within 2 s"
+	return REASON("RXPHE never stood beside RXFCG once handled"
 		      " (status 0x%08" PRIx32 ")", st_two);
     buffer_pointers(dw, &host, &ic);
     if (host == ic)
@@ -1780,8 +1884,8 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct stub *s)
     if (err_probe.rx_ok == 0)
 	return "the rx_ok callback never ran for the good frame";
     if (! err_probe.third_taken)
-	return REASON("the model did not complete a third frame within 2 s"
-		      " of rx_ok asking for one (status 0x%08" PRIx32 ")",
+	return REASON("the model did not complete a third frame"
+		      " after rx_ok asked for one (status 0x%08" PRIx32 ")",
 		      err_probe.st_cb_third);
     if (err_probe.rx_error == 0)
 	return "the rx_error callback never ran for RXPHE";
@@ -1792,7 +1896,7 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct stub *s)
 		      " missed", err_probe.pmsc_in_error);
     if (! err_probe.fourth_taken)
 	return REASON("the receiver read RX inside rx_error but the fourth"
-		      " frame did not complete within 2 s (status 0x%08"
+		      " frame did not complete (status 0x%08"
 		      PRIx32 ")", err_probe.st_error_fourth);
 
     err_probe.pass2 = true;
@@ -1885,9 +1989,10 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
      * the bench's setting and what leaves the host to read it out over
      * its own send.
      */
-    deliver(dw, s);
-    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
-	return REASON("no RXFCG for the frame within 2 s"
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
+	return REASON("no RXFCG for the frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_frame);
     printf("    status after frame 1        : 0x%08" PRIx32 "\n", st_frame);
 
@@ -1896,13 +2001,13 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
 	return REASON("HSRBP and ICRBP are both %d: the frame is not"
 		      " waiting in a buffer of its own", host);
 
-    /* The send, held on the air by the medium for as long as the pass
-     * below takes. dw1000_tx_send() reaches IDLE keeping the receiver's
-     * events, so the frame's RXFCG is still there, and with no TXFRS
-     * beside it: the completion is a pass of its own.
+    /* The send, held on the air by the medium until the step lets it
+     * go. dw1000_tx_send() reaches IDLE keeping the receiver's events,
+     * so the frame's RXFCG is still there, and with no TXFRS beside it:
+     * the completion is a pass of its own.
      */
     pthread_mutex_lock(&s->lock);
-    s->tx_done_delay_ms = TX_HOLD_MS;
+    s->hold_for_step = true;
     pthread_mutex_unlock(&s->lock);
 
     stale_probe.active = true;
@@ -1910,6 +2015,8 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
     if (rc != 0)
 	return REASON("the send over the buffered frame was refused (%d)",
 		      rc);
+    if (! stub_wait_held(s))
+	return "the medium did not hold the send's completion";
 
     /* The pass over the send. */
     dw1000_process_events(dw);
@@ -1950,12 +2057,10 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
     /* The send lands. The medium held its completion and delivers
      * nothing else meanwhile, so this is the frame leaving the air.
      */
-    pthread_mutex_lock(&s->lock);
-    s->tx_done_delay_ms = 0;
-    pthread_mutex_unlock(&s->lock);
-
-    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_TXFRS, &st_txfrs))
-	return REASON("no TXFRS for the held send within 2 s"
+    if (! stub_release_tx_done(s))
+	return "the held completion was not delivered and handled";
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_TXFRS, &st_txfrs))
+	return REASON("no TXFRS for the held send once it was released"
 		      " (status 0x%08" PRIx32 ")", st_txfrs);
     printf("    status at the completion    : 0x%08" PRIx32 "\n", st_txfrs);
 
@@ -2002,7 +2107,8 @@ step_stale_frame_told_apart(dw1000_t *dw, struct stub *s)
 
     stale_probe.active = false;
     pthread_mutex_lock(&s->lock);
-    s->tx_done_delay_ms = 0;
+    s->hold_for_step = false;
+    s->held          = false;
     pthread_mutex_unlock(&s->lock);
 
     return why;
@@ -2042,30 +2148,15 @@ step_stale_frame_told_apart(dw1000_t *dw, struct stub *s)
  * the two assertions below on those two counts both fail.
  */
 
-/* A run long enough that a host running the step as written closes no
- * window between the frame being caught and the TRXOFF being written.
- *
- * The run is timed on the model's clock from the reception, which comes
- * after the receiver start, so LDEDONE cannot stand at RXFCG, nor come
- * up across the TRXOFF, sooner than a run after that start. A read made
- * later than that is a host held up past the run, not a reading of the
- * model: the attempt judged nothing, and it is made once more, as
- * flags_at_instant_once() in timing.c does.
+/* The run is timed on the model's clock from the reception. The step
+ * runs on the frozen clock, so the run is not due until the step moves
+ * the clock past it: LDEDONE cannot stand at RXFCG, and the TRXOFF falls
+ * inside the run however long the host takes.
  */
 #define LDE_RUN_LONG_US         20000
 
-/* Whether the model's clock has run @p span ticks since @p since. */
-static bool
-lde_run_elapsed(uint64_t since, uint64_t span)
-{
-    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
-
-    return ((dw1000_emulation_clock() - since) & mask) >= span;
-}
-
 static const char *
-step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s,
-				    bool *missed)
+step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
 {
     const uint64_t run    = DW1000_TX_DELAYED_US(LDE_RUN_LONG_US);
     const uint32_t good   = DW1000_MSK_SYS_STATUS_ALL_RX_GOOD;
@@ -2075,10 +2166,9 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s,
     unsigned    first, second;
     int         host, ic, host_before, ic_before;
     uint32_t    st_frame, st_off, st_pass;
-    uint64_t    stamp, started;
+    uint64_t    stamp;
     const char *why;
 
-    *missed = false;
     if ((why = restart(dw)) != NULL)
 	return why;
 
@@ -2097,21 +2187,14 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s,
 
     lde_probe.active = true;
 
-    started = dw1000_emulation_clock();
     if (! deliver_and_catch(dw, s, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
-	return REASON("no RXFCG for the frame within the poll"
+	return REASON("no RXFCG for the frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_frame);
     printf("    status at RXFCG            : 0x%08" PRIx32 "\n", st_frame);
 
-    if (st_frame & DW1000_FLG_SYS_STATUS_LDEDONE) {
-	if (lde_run_elapsed(started, run)) {
-	    *missed = true;
-	    return NULL;
-	}
+    if (st_frame & DW1000_FLG_SYS_STATUS_LDEDONE)
 	return REASON("LDEDONE is already set at RXFCG (0x%08" PRIx32 "),"
-		      " read sooner than the run after the receiver start",
-		      st_frame);
-    }
+		      " with the run not yet due", st_frame);
     buffer_pointers(dw, &host_before, &ic_before);
     if (host_before != ic_before)
 	return REASON("HSRBP is %d and ICRBP is %d before LDEDONE",
@@ -2129,18 +2212,22 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s,
      * about uses this call, which is what its @details says.
      */
     dw1000_txrx_idle(dw);
-    const bool off_late = lde_run_elapsed(started, run);
     st_off = sys_status(dw);
     printf("    status after the TRXOFF    : 0x%08" PRIx32 "\n", st_off);
-    if (st_off & DW1000_FLG_SYS_STATUS_LDEDONE) {
-	if (off_late) {
-	    *missed = true;
-	    return NULL;
-	}
+    if (st_off & DW1000_FLG_SYS_STATUS_LDEDONE)
 	return REASON("LDEDONE came up across the TRXOFF (0x%08" PRIx32 "),"
-		      " issued sooner than the run after the receiver"
-		      " start: the run was not cut", st_off);
-    }
+		      " issued with the run not yet due: the run was not"
+		      " cut", st_off);
+
+    /* The clock then runs through the whole run: a run that was not
+     * cut would complete here.
+     */
+    if ((why = advance(run)) != NULL)
+	return why;
+    st_off = sys_status(dw);
+    if (st_off & DW1000_FLG_SYS_STATUS_LDEDONE)
+	return REASON("LDEDONE came up once the cut run's time had passed"
+		      " (0x%08" PRIx32 "): the run was not cancelled", st_off);
 
     dw1000_process_events(dw);
     st_pass = sys_status(dw);
@@ -2205,7 +2292,8 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s,
      * re-arms nothing on its own, no more than it does after an RXPHE,
      * and the host asks for the receiver as it always does.
      */
-    deliver(dw, s);
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
     stamp = stub_last_stamp(s);
     dw1000_process_events(dw);
 
@@ -2244,15 +2332,8 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s,
 static const char *
 step_lde_cut_frame_is_an_error(dw1000_t *dw, struct stub *s)
 {
-    bool missed;
-
     g_config->rxauto = 0;
-    const char *why = step_lde_cut_frame_is_an_error_body(dw, s, &missed);
-    if ((why == NULL) && missed)
-	why = step_lde_cut_frame_is_an_error_body(dw, s, &missed);
-    if ((why == NULL) && missed)
-	why = "a read fell past the LDE run twice: the host was held up"
-	      " too long for the step to tell anything";
+    const char *why = frozen(step_lde_cut_frame_is_an_error_body, dw, s);
     g_config->rxauto = 1;
 
     lde_probe.active = false;
@@ -2278,9 +2359,13 @@ step_lde_cut_frame_is_an_error(dw1000_t *dw, struct stub *s)
  * to move past the held one. A sleep instead would read the registers
  * before a thread scheduled late had done anything, and pass whatever
  * the action then went on to write.
+ *
+ * Both steps run on the frozen clock: the deadline comes due when the
+ * step moves the clock to it, and the thread is held from then until the
+ * step lets it go. The model is never settled while a deadline is held,
+ * since a held action is not done (advance() is not used here).
  */
 #define LDE_RUN_SHORT_US        1000
-#define HOLD_WAIT_MS            2000
 
 /* Let the held deadline go, and wait for its action to have run. */
 static bool
@@ -2308,8 +2393,11 @@ step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct stub *s)
     dw1000_emulation_timer_hold(g_emulation, true);
 
     if (! deliver_and_catch(dw, s, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
-	return REASON("no RXFCG for the frame within the poll"
+	return REASON("no RXFCG for the frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_frame);
+
+    /* The run's time, to the tick: the thread takes it and is held. */
+    dw1000_emulation_clock_advance(DW1000_TX_DELAYED_US(LDE_RUN_SHORT_US));
     if (! dw1000_emulation_timer_wait_held(g_emulation, HOLD_WAIT_MS))
 	return REASON("the model's thread took no deadline within %d ms"
 		      " of RXFCG: the LDE run never came due", HOLD_WAIT_MS);
@@ -2349,7 +2437,7 @@ static const char *
 step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct stub *s)
 {
     g_config->rxauto = 0;
-    const char *why = step_trxoff_cancels_lde_on_its_way_body(dw, s);
+    const char *why = frozen(step_trxoff_cancels_lde_on_its_way_body, dw, s);
     g_config->rxauto = 1;
 
     dw1000_emulation_timer_hold(g_emulation, false);
@@ -2368,8 +2456,10 @@ step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct stub *s)
  */
 #define RX_FWTO_SHORT_UNITS     1000    /* of about 1.026 us */
 
+#define RX_FWTO_SHORT_TICKS     ((uint64_t)RX_FWTO_SHORT_UNITS * 512 * 128)
+
 static const char *
-step_trxoff_cancels_rxto_on_its_way(dw1000_t *dw, struct stub *s)
+step_trxoff_cancels_rxto_on_its_way_body(dw1000_t *dw, struct stub *s)
 {
     const char *why;
     uint32_t    st;
@@ -2382,6 +2472,9 @@ step_trxoff_cancels_rxto_on_its_way(dw1000_t *dw, struct stub *s)
     dw1000_rx_set_timeout(dw, RX_FWTO_SHORT_UNITS);
     dw1000_emulation_timer_hold(g_emulation, true);
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE | DW1000_RX_NO_DBLBUFF_SYNC);
+
+    /* The timeout's time, to the tick: the thread takes it and is held. */
+    dw1000_emulation_clock_advance(RX_FWTO_SHORT_TICKS);
     if (! dw1000_emulation_timer_wait_held(g_emulation, HOLD_WAIT_MS)) {
 	why = REASON("the model's thread took no deadline within %d ms:"
 		     " the frame wait timeout never came due", HOLD_WAIT_MS);
@@ -2414,6 +2507,12 @@ done:
     return why;
 }
 
+static const char *
+step_trxoff_cancels_rxto_on_its_way(dw1000_t *dw, struct stub *s)
+{
+    return frozen(step_trxoff_cancels_rxto_on_its_way_body, dw, s);
+}
+
 
 #if DW1000_WITH_PROPRIETARY_LONG_FRAME
 /* Errata 1.4 3.2 (RX-1): a long transmit while a frame is held.
@@ -2438,7 +2537,8 @@ step_errata_rx1(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    deliver(dw, s);
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
 
     memset(&rx_probe, 0, sizeof(rx_probe));
     rx_probe.active   = true;
@@ -2478,7 +2578,8 @@ step_errata_rx1_unreported(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    deliver(dw, s);
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
     if (! ((st = sys_status(dw)) & DW1000_FLG_SYS_STATUS_RXFCG))
 	return REASON("no frame stands before the send (SYS_STATUS"
 		      " 0x%08" PRIx32 ")", st);
@@ -2510,6 +2611,7 @@ stub_start(struct stub *s, const char *path, pthread_t *thread)
     s->fd      = -1;
     s->corrupt = -1;
     pthread_mutex_init(&s->lock, NULL);
+    pthread_cond_init(&s->changed, NULL);
 
     if ((size_t)snprintf(s->path, sizeof(s->path), "%s", path) >=
 	sizeof(s->path))
@@ -2562,9 +2664,10 @@ carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
     g_stub = s;
 
     dw1000_emulation_carrier_integrator(g_emulation, first);
-    deliver(dw, s);
-    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
-	return REASON("no RXFCG for the first frame within 2 s"
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
+	return REASON("no RXFCG for the first frame once handled"
 		      " (status 0x%08" PRIx32 ")", st);
 
     car_probe.active = true;
@@ -2584,8 +2687,8 @@ carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
 	return REASON("rx_ok was handed integrator %" PRId32 ", want %" PRId32,
 		      car_probe.cint_entry, first);
     if (! car_probe.next_taken)
-	return "the model did not complete a second frame within 2 s of"
-	       " rx_ok asking for one";
+	return "the model did not complete a second frame after"
+	       " rx_ok asked for one";
     if (car_probe.cint_live != second)
 	return REASON("the live register holds %" PRId32 ", want %" PRId32
 		      ": the second frame did not overwrite it, and the step"
@@ -2698,9 +2801,10 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct stub *s)
     g_stub = s;
 
     dw1000_emulation_rx_diagnostics(g_emulation, &first);
-    deliver(dw, s);
-    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
-	return REASON("no RXFCG for the first frame within 2 s"
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
+	return REASON("no RXFCG for the first frame once handled"
 		      " (status 0x%08" PRIx32 ")", st);
 
     diag_probe.active = true;
@@ -2719,8 +2823,8 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct stub *s)
 	return REASON("rx_ok was handed " DIAG_FMT ", want " DIAG_FMT,
 		      DIAG_ARGS(diag_probe.entry), DIAG_ARGS(first));
     if (! diag_probe.next_taken)
-	return "the model did not complete a second frame within 2 s of"
-	       " rx_ok asking for one";
+	return "the model did not complete a second frame after"
+	       " rx_ok asked for one";
     if (diag_probe.nosat_live != second.rxpacc_nosat)
 	return REASON("the live DRX_RXPACC_NOSAT holds %u, want %u: the"
 		      " second frame did not overwrite it, and the step"
@@ -2769,9 +2873,10 @@ bad_frame_run(dw1000_t *dw, struct stub *s, bool with_cb, uint32_t *word)
     s->corrupt = 0;
     pthread_mutex_unlock(&s->lock);
 
-    deliver(dw, s);
-    if (! wait_for_status(dw, DW1000_FLG_SYS_STATUS_RXFCE, &st))
-	return REASON("no RXFCE for the damaged frame within 2 s"
+    if ((why = deliver(dw, s)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCE, &st))
+	return REASON("no RXFCE for the damaged frame once handled"
 		      " (status 0x%08" PRIx32 ")", st);
 
     bad_probe.active = true;
@@ -2914,6 +3019,10 @@ main(void)
 	fprintf(stderr, "dblbuff: rsvc_open failed\n");
 	return 1;
     }
+
+    /* Before any model exists, which is when a clock may be installed.
+     * It runs as real time does until a step freezes it. */
+    dw1000_emulation_clock_set(dw1000_emulation_clock_test());
 
     emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
     ioline_irq.emulation   = emulation;
