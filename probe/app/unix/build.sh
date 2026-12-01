@@ -130,7 +130,7 @@ done
     set -- "$@" "-DDW1000_VERSION_GIT=\"$DW1000_VERSION_GIT\""
     set -- "$@" "-DBITTERS_VERSION_GIT=\"$BITTERS_VERSION_GIT\""
 
-    set -- "$@" "$appdir/main.c"
+    set -- "$@" "$appdir/main.c" "$appdir/options.c"
     set -- "$@" $DW1000_SOURCES $DW1000_OSAL_SOURCES
     # ... and the optional radio-state source, which main.c's start-up
     # read-back calls into (dw1000_get_radio_state(),

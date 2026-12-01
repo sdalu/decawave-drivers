@@ -22,9 +22,7 @@
 #include <errno.h>
 #include <bitters/rpi.h>
 
-#define EXIT_OK		0
-#define EXIT_USAGE	1
-#define EXIT_ERROR	2
+#include "options.h"
 
 #define RPI_DW1000_MOSI         BITTERS_RPI_SPI0_MOSI	// RPI_P1_19
 #define RPI_DW1000_MISO         BITTERS_RPI_SPI0_MISO	// RPI_P1_21
@@ -44,15 +42,6 @@
 
 #define INFO(x, ...)					\
     fprintf(stdout, x "\n", ##__VA_ARGS__)
-
-#define WARN(x, ...)					\
-    fprintf(stderr, x "\n", ##__VA_ARGS__)
-
-#define DIE(x, ...)					\
-    do {						\
-	fprintf(stderr, x "\n", ##__VA_ARGS__);	\
-	exit(EXIT_ERROR);				\
-    } while(0)
 
 #define WARN_ERRNO(x, ...)				\
     WARN(x " (%s)", ##__VA_ARGS__, strerror(errno))
