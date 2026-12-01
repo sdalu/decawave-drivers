@@ -197,6 +197,22 @@ config DW1000_PROBE_EXCHANGE
 	  can produce them. Selects DW1000_STATE: every run's SETUP line is
 	  the radio configuration read back off the chip.
 
+config DW1000_PROBE_CIR
+        bool "The probe's CIR mode: log each received frame's CIR"
+	depends on DW1000_PROBE_EXCHANGE
+	select DW1000_ACCUMULATOR
+	default n
+	help
+	  Lets a two-way run log the channel impulse response of every
+	  frame of an exchange the node receives, a CIR line each, the
+	  whole accumulator in base64 (about 5.4 KB), written between
+	  exchanges. The application turns it on per run
+	  (dw1000_probe_twr_params.cir). Selects DW1000_ACCUMULATOR,
+	  the driver's read, which is what compiles the mode in: 8 KiB of
+	  RAM for the two CIRs an exchange holds. Each read is some 4 KB
+	  of SPI inside the exchange, so a CIR run's reply delays are
+	  longer and its distances not comparable with a run without.
+
 endif
 
 endmenu

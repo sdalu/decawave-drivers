@@ -307,7 +307,13 @@ usage(FILE *out, const char *prog)
         "options, one role:\n"
         "  --ss              twr_*: single-sided exchange, three frames\n"
         "  --warmup=N        twr_init: uncounted exchanges first (default 5)\n"
-        "  --gap=MS          tx: between frames (default 10)\n"
+        "  --cir             twr_*: log the CIR of every frame of an exchange\n"
+        "                    this node receives, a CIR line each, written\n"
+        "                    between exchanges; slows the replies, so a\n"
+        "                    run with it is not comparable with one without\n"
+        "  --gap=MS          tx: between frames (default 10); twr_init:\n"
+        "                    between exchanges (default 20), which must\n"
+        "                    cover the CIR lines' write at both ends\n"
         "  --jitter=US       tx, no --lead: each frame a random 0..US-1 us\n"
         "                    late in its slot, US at most the gap less the\n"
         "                    frame's airtime\n"
@@ -443,6 +449,12 @@ parse_option(struct probe_options *o, const char *a)
             DIE("invalid --warmup value '%s'", a + 9);
         o->twr.warmup = (long)v;
         o->warmup_set = true;
+    } else if (strcmp(a, "--cir") == 0) {
+#if !DW1000_WITH_ACCUMULATOR
+        DIE("--cir needs the driver's accumulator read"
+            " (DW1000_WITH_ACCUMULATOR)");
+#endif
+        o->twr.cir = true;
     } else if (strncmp(a, "--gap=", 6) == 0) {
         if (!parse_ulong(a + 6, 0, UINT32_MAX / 1000, &v))
             DIE("invalid --gap value '%s'", a + 6);
@@ -561,11 +573,16 @@ parse_verb(struct probe_options *o, const char *verb)
     /* An option meant for one role and given to another is refused rather
      * than ignored: a run that silently dropped --settle would look like
      * one that settled. */
+    const bool is_twr_init = action == ACTION_ROLE &&
+                             role == DW1000_PROBE_ROLE_TWR_INIT;
+
     if ((o->twr.ss && !o->is_twr) ||
+        (o->twr.cir && !o->is_twr) ||
         (o->warmup_set && !(action == ACTION_ROLE &&
                             role == DW1000_PROBE_ROLE_TWR_INIT)) ||
-        (o->gap_set && !(action == ACTION_ROLE &&
-                         role == DW1000_PROBE_ROLE_TX)) ||
+        (o->gap_set && !(is_twr_init ||
+                         (action == ACTION_ROLE &&
+                          role == DW1000_PROBE_ROLE_TX))) ||
         (o->jitter_us &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
         (o->jitter_us && o->delayed.lead_us) ||
@@ -636,9 +653,13 @@ parse_positional(struct probe_options *o, char **args, int nargs)
         }
     }
 
+    /* --gap is the tx role's own field and, for twr_init, the time
+     * between two exchanges. */
+    if (o->is_twr && o->gap_set)
+        o->twr.gap_us = o->gap_us;
     if (o->is_twr && !dw1000_probe_twr_params_valid(&o->twr)) {
         fprintf(stderr, "%s: these twr values cannot run: the two "
-                "addresses must differ\n", prog);
+                "addresses must differ, the gap be above 0\n", prog);
         return EXIT_USAGE;
     }
     return PROBE_PARSE_GO_ON;

@@ -26,6 +26,7 @@
 #include <stdint.h>
 
 #include <dw1000/dw1000.h>
+#include <dw1000/probe/record.h>
 
 /* Room for the widest frame this instrument sends, REPORT (a 12-byte
  * header, a 41-byte payload and the 2-byte CRC the chip appends: 55
@@ -91,5 +92,40 @@ void _dw1000_probe_events_poll(dw1000_t *dw);
 
 /* Until @p until, taking every event as it comes. */
 void _dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until);
+
+#if DW1000_WITH_ACCUMULATOR
+/* CIR mode: the channel impulse response of each frame an exchange role
+ * accepts, read in rx_ok (capture.c says how) and held until the role
+ * takes it between two exchanges. Two per exchange are what a node
+ * receives (RESPONSE and REPORT, or POLL and FINAL), so two are held
+ * whole; a frame accepted past them is held without its CIR, a lost
+ * CIR the role still prints, and past CIR_KEPT frames only counted. */
+#define CIR_HELD 2
+#define CIR_KEPT 8
+
+/* Whether a captured frame is one whose CIR is wanted, and if so which
+ * exchange and which frame it is. The role's: it alone knows its
+ * address and the frames it waits for. */
+typedef bool (*cir_accept_fn)(const uint8_t *frame, size_t length,
+                              uint32_t *xseq,
+                              dw1000_probe_cir_frame_t *kind);
+
+/* CIR mode on for a role's run with @p accept, off with NULL; either
+ * way what was held is dropped, so call it on with nothing held (and
+ * off after the last _dw1000_probe_cir_get()). */
+void _dw1000_probe_cir_set(cir_accept_fn accept);
+
+/* How many frames were accepted since the last clear: the first
+ * CIR_KEPT are had through _dw1000_probe_cir_get(), the rest are the
+ * count less CIR_KEPT, known by nothing but their number. */
+uint32_t _dw1000_probe_cir_count(void);
+
+/* The @p i-th accepted frame, i below CIR_KEPT and the count: its data
+ * NULL when its CIR was not read. Valid until the clear. */
+void _dw1000_probe_cir_get(uint32_t i, struct dw1000_probe_cir *out);
+
+/* Drop what is held, for the next exchange. */
+void _dw1000_probe_cir_clear(void);
+#endif
 
 #endif

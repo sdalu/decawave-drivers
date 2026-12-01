@@ -590,6 +590,84 @@ size_t dw1000_probe_twrr_format(char *buf, size_t len,
  */
 #define DW1000_PROBE_TWRR_MAX 384
 
+/*===========================================================================*/
+/* The channel impulse response of a frame                                   */
+/*===========================================================================*/
+
+/** @brief Which frame of the exchange a CIR line is of. */
+typedef enum {
+    DW1000_PROBE_CIR_FRAME_POLL = 0,   /**< printed `poll`                    */
+    DW1000_PROBE_CIR_FRAME_RESPONSE,   /**< `response`                        */
+    DW1000_PROBE_CIR_FRAME_FINAL,      /**< `final`                           */
+    DW1000_PROBE_CIR_FRAME_REPORT,     /**< `report`                          */
+    DW1000_PROBE_CIR_FRAME__COUNT
+} dw1000_probe_cir_frame_t;
+
+/** @brief `poll`, `response`, `final` or `report`, as printed in
+ *         `frame=`. Never NULL; out of range gives "invalid". */
+const char *dw1000_probe_cir_frame_name(dw1000_probe_cir_frame_t frame);
+
+/**
+ * @brief The accumulator's length, in octets: the whole of it, as the
+ *        driver reads it (`DW1000_LEN_ACC_MEM`, which this header cannot
+ *        name: it is free of <dw1000/dw1000.h>; the exchange checks the
+ *        two agree).
+ */
+#define DW1000_PROBE_CIR_LEN 4064
+
+/**
+ * @brief One frame's channel impulse response, as a node logs it.
+ *
+ * Collected for analysis, never sent over the air: each node logs the
+ * frames of an exchange it received, and the logs of the two ends are
+ * joined by @p xseq. @p fp_index and @p rxpacc are the frame's
+ * `RX_TIME.FP_INDEX` and `RX_FINFO.RXPACC`, raw, which a reader needs
+ * to find the first path in the taps.
+ *
+ * A CIR that could not be read, the node having held as many as it
+ * keeps for one exchange, is still a line: @p data NULL, printed
+ * `len=0 data=-`. When even its frame could not be kept, @p known is
+ * false and every value but the length prints `-`.
+ */
+struct dw1000_probe_cir {
+    bool                     known;    /**< false: xseq, frame and the two
+                                            values print `-`            */
+    uint32_t                 xseq;     /**< exchange number on the wire */
+    dw1000_probe_cir_frame_t frame;
+    uint16_t                 fp_index; /**< RX_TIME.FP_INDEX, raw       */
+    uint16_t                 rxpacc;   /**< RX_FINFO.RXPACC, raw        */
+    const uint8_t           *data;     /**< the accumulator, or NULL    */
+    size_t                   len;      /**< octets at @p data           */
+};
+
+/**
+ * @brief The length of @p n octets in base64 with its padding (RFC 4648,
+ *        section 4): 5420 for the whole accumulator.
+ */
+#define DW1000_PROBE_BASE64_LEN(n) (4 * (((n) + 2) / 3))
+
+/**
+ * @brief Write the `CIR xseq=...` line for one frame.
+ *
+ * Keys, in order: `xseq=` `frame=` `fp_index=` `rxpacc=` `len=` (the
+ * octets the CIR holds) `data=` (those octets in base64, RFC 4648
+ * section 4, with its padding), then `node=` `role=` `run=`. About 5.4 KB
+ * for the whole accumulator, which is not meant to be read by eye. Same
+ * contract as dw1000_probe_record_format().
+ */
+size_t dw1000_probe_cir_format(char *buf, size_t len,
+                               const struct dw1000_probe_cir *cir,
+                               const struct dw1000_probe_origin *origin);
+
+/**
+ * @brief Enough for a CIR line of the whole accumulator, PROVIDED the
+ *        origin's `node` and `run` are each at most 64 bytes: the base64
+ *        of DW1000_PROBE_CIR_LEN octets, every value at its widest, the
+ *        longest role name, and slack.
+ */
+#define DW1000_PROBE_CIR_MAX                                            \
+    (DW1000_PROBE_BASE64_LEN(DW1000_PROBE_CIR_LEN) + 288)
+
 /**
  * @brief What a whole run amounted to.
  *

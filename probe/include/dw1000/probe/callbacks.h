@@ -40,6 +40,11 @@
  *  - rx_ok: under the same, and single buffered only; double buffered
  *    the driver has the receiver up again already. Every other role
  *    re-arms after a frame itself, single buffered, where it needs to.
+ *    In CIR mode (dw1000_probe_twr_params::cir) it reads the
+ *    accumulator of each frame the exchange accepts, which reads as
+ *    zeros while the receiver is on: a receiver the driver had up
+ *    again is turned off for the read and put back up after it, so
+ *    that it stands as it would have without the read.
  *  - rx_timeout and rx_error: always.
  *
  * What they count: every frame delivered (with its data, RMARKER time,
@@ -69,8 +74,8 @@
 void dw1000_probe_cb_tx_done(dw1000_t *dw, uint32_t status);
 
 /**
- * @brief dw1000_config_t.cb.rx_ok: capture the frame, then re-arm under
- *        io=rearm when single buffered.
+ * @brief dw1000_config_t.cb.rx_ok: capture the frame, read its CIR in
+ *        CIR mode, then re-arm under io=rearm when single buffered.
  *
  * @param length  the driver's frame length, CRC included (already read
  *                by dw1000_process_events(); no separate

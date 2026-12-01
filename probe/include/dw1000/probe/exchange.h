@@ -17,7 +17,8 @@
  * <dw1000/dw1000.h> and the host primitives in <dw1000/probe/osal.h>.
  * Nothing here prints to an operator: dw1000_emit() is called
  * only for lines that are safe to emit (SETUP and READY, before anything
- * is in flight), everything else goes to the caller's @p emit_line, and
+ * is in flight, and in CIR mode the CIR lines, between exchanges),
+ * everything else goes to the caller's @p emit_line, and
  * nothing here knows a shell, a console or an argv. An
  * application reports what these return however it reports anything
  * else.
@@ -113,7 +114,9 @@ struct dw1000_probe_twr_params {
                                field                                      */
     uint32_t gap_us;      /**< gap between exchanges: a short pause so the
                                initiator does not hammer the channel back
-                               to back                                    */
+                               to back, counted from the end of an
+                               exchange; in CIR mode the CIR lines are
+                               written inside it                          */
     uint32_t first_poll_timeout_us;
                           /**< how long a responder waits for the FIRST
                                POLL of a run. Generous, because the gap it
@@ -152,6 +155,21 @@ struct dw1000_probe_twr_params {
                                better part of a millisecond to do. Two
                                milliseconds covers both with room, and
                                costs the exchange nothing it measures     */
+    bool     cir;         /**< CIR mode: the channel impulse response of
+                               every frame of an exchange this node
+                               receives (initiator: RESPONSE and REPORT;
+                               responder: POLL and FINAL; the warm-up's
+                               included), read in rx_ok and written as a
+                               `CIR` line between exchanges, straight to
+                               dw1000_emit(). About 1.7 ms of SPI a read
+                               on a Pi at 20 MHz, inside the exchange, so
+                               the reply delays grow and a CIR run is not
+                               comparable with a run without; the SETUP
+                               line's `cir=` tells them apart. @p gap_us
+                               must cover the write, at both ends. Needs
+                               the driver's accumulator read
+                               (DW1000_WITH_ACCUMULATOR): without it the
+                               parameters are refused                     */
 };
 
 /** @brief The defaults: one counted exchange, double-sided, five warm-up
@@ -164,7 +182,8 @@ struct dw1000_probe_twr_params {
       .gap_us                = 20000U,                                  \
       .first_poll_timeout_us = 60000000U,                               \
       .poll_timeout_us       = 2000000U,                                \
-      .report_delay_us       = 2000U }
+      .report_delay_us       = 2000U,                                   \
+      .cir                   = false }
 
 /**
  * @brief Whether @p params describe a run that can be made.
@@ -172,7 +191,8 @@ struct dw1000_probe_twr_params {
  * Refused: a count below 1; a negative warm-up (the run's total is
  * warm-up plus count, and a negative warm-up would overflow the
  * saturation of that sum); any timing of 0; a frame timeout above 65535
- * (the chip's 16-bit field); and the same address for both nodes.
+ * (the chip's 16-bit field); the same address for both nodes; and CIR
+ * mode in a build without the driver's accumulator read.
  */
 bool dw1000_probe_twr_params_valid(
     const struct dw1000_probe_twr_params *params);
@@ -198,9 +218,12 @@ bool dw1000_probe_twr_params_valid(
  * it heard and sent of that exchange, joined to the initiator's record
  * by `xseq`) and a `STATS` line of its own at the end. The lines of a
  * run go to @p emit_line, never to dw1000_emit()
- * directly: dw1000_emit() may be called only between runs (see
- * <dw1000/probe/osal.h>), never between the frames of an exchange, where
- * a write that blocked would land in the measurement. Where that
+ * directly: dw1000_emit() is never called inside an exchange (see
+ * <dw1000/probe/osal.h>), between its frames, where a write that
+ * blocked would land in the measurement. In CIR mode
+ * (dw1000_probe_twr_params::cir) each end also writes one `CIR` line per
+ * frame of the exchange it received, and those do go to dw1000_emit()
+ * directly, between exchanges, each being some 5.4 KB. Where that
  * buffering lives, and how big it is, is a host memory-budget decision
  * this library does not make, which is why @p emit_line is a callback
  * rather than a library-owned buffer. Both roles also emit their `SETUP`

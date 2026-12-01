@@ -610,6 +610,89 @@ dw1000_probe_stats_format(char *buf, size_t len,
 	fmt_str(origin->run));
 }
 
+const char *
+dw1000_probe_cir_frame_name(dw1000_probe_cir_frame_t frame)
+{
+    switch (frame) {
+    case DW1000_PROBE_CIR_FRAME_POLL:     return "poll";
+    case DW1000_PROBE_CIR_FRAME_RESPONSE: return "response";
+    case DW1000_PROBE_CIR_FRAME_FINAL:    return "final";
+    case DW1000_PROBE_CIR_FRAME_REPORT:   return "report";
+    case DW1000_PROBE_CIR_FRAME__COUNT:   break;
+    }
+    return "invalid";
+}
+
+/* One character more of a line, counted whether it fits or not; the
+ * NUL is the caller's. */
+static void
+line_char(struct line *l, char c)
+{
+    if (l->pos + 1 < l->len)
+	l->buf[l->pos] = c;
+    l->pos++;
+}
+
+/* @p n octets in base64, RFC 4648 section 4: the standard alphabet and
+ * its `=` padding. */
+static void
+line_base64(struct line *l, const uint8_t *data, size_t n)
+{
+    static const char alphabet[] =
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    for (size_t i = 0; i < n; i += 3) {
+	const size_t   left = n - i;
+	const uint32_t w    = ((uint32_t)data[i] << 16) |
+	                      (left > 1 ? (uint32_t)data[i + 1] << 8 : 0) |
+	                      (left > 2 ? (uint32_t)data[i + 2]      : 0);
+
+	line_char(l, alphabet[(w >> 18) & 0x3f]);
+	line_char(l, alphabet[(w >> 12) & 0x3f]);
+	line_char(l, left > 1 ? alphabet[(w >> 6) & 0x3f] : '=');
+	line_char(l, left > 2 ? alphabet[w & 0x3f]        : '=');
+    }
+}
+
+size_t
+dw1000_probe_cir_format(char *buf, size_t len,
+                        const struct dw1000_probe_cir *cir,
+                        const struct dw1000_probe_origin *origin)
+{
+    struct line l = { buf, len, 0 };
+    char        xseq[16], fp_index[DW1000_PROBE_U16_BUFSZ];
+    char        rxpacc[DW1000_PROBE_U16_BUFSZ], octets[24];
+    const bool  known = cir->known;
+    const bool  read  = cir->data != NULL;
+    int         n     = snprintf(buf, len, "CIR");
+
+    l.pos = n > 0 ? (size_t)n : 0;
+    snprintf(xseq,     sizeof(xseq),     "%lu", (unsigned long)cir->xseq);
+    snprintf(fp_index, sizeof(fp_index), "%u",  (unsigned)cir->fp_index);
+    snprintf(rxpacc,   sizeof(rxpacc),   "%u",  (unsigned)cir->rxpacc);
+    snprintf(octets,   sizeof(octets),   "%zu", read ? cir->len : 0);
+
+    line_put(&l, "xseq",     known ? xseq : "-");
+    line_put(&l, "frame",    known ? dw1000_probe_cir_frame_name(cir->frame)
+                                   : "-");
+    line_put(&l, "fp_index", known ? fp_index : "-");
+    line_put(&l, "rxpacc",   known ? rxpacc   : "-");
+    line_put(&l, "len",      octets);
+    if (read) {
+	line_put(&l, "data", "");
+	line_base64(&l, cir->data, cir->len);
+	/* line_put() terminates what it writes, line_char() does not. */
+	if (len > 0)
+	    buf[l.pos < len ? l.pos : len - 1] = '\0';
+    } else {
+	line_put(&l, "data", "-");
+    }
+    line_put(&l, "node", fmt_str(origin->node));
+    line_put(&l, "role", dw1000_probe_role_name(origin->role));
+    line_put(&l, "run",  fmt_str(origin->run));
+    return l.pos;
+}
+
 size_t
 dw1000_probe_ready_format(char *buf, size_t len,
 		   const struct dw1000_probe_origin *origin)

@@ -9,7 +9,8 @@
  * The capture every role reads, exchange.c's and solo.c's alike: the
  * event pass the roles run on their thread, the probe's four radio
  * callbacks (<dw1000/probe/callbacks.h>), the ring they fill and the
- * counts they keep (see capture.h).
+ * counts they keep (see capture.h), and in CIR mode the accumulator
+ * reads rx_ok makes.
  */
 
 #include <stdbool.h>
@@ -148,6 +149,126 @@ capture_rx_frame(dw1000_t *dw, size_t length)
     rx_frame_seq++;
 }
 
+#if DW1000_WITH_ACCUMULATOR
+/*======================================================================*/
+/* CIR mode: the accumulator, read in rx_ok                             */
+/*======================================================================*/
+
+_Static_assert(DW1000_PROBE_CIR_LEN == DW1000_LEN_ACC_MEM,
+               "the CIR line's length is the driver's accumulator");
+
+/* What is kept of an accepted frame; its CIR, when read, is in
+ * cir_data at the same index. Plain statics for the capture's reason:
+ * written in rx_ok, read by the role, one thread. */
+struct cir_entry {
+    uint32_t                 xseq;
+    dw1000_probe_cir_frame_t kind;
+    uint16_t                 fp_index;
+    uint16_t                 rxpacc;
+    bool                     read;
+};
+
+static cir_accept_fn    cir_accept;
+static struct cir_entry cir_entry[CIR_KEPT];
+static uint32_t         cir_count;      /* accepted since the clear      */
+/* One octet more than the accumulator: the driver's read spends it on
+ * the dummy octet the chip sends first. Two of them, 8 KiB. */
+static uint8_t          cir_data[CIR_HELD][DW1000_LEN_ACC_MEM + 1];
+
+/* The whole accumulator into @p buf, the receiver left as it was found.
+ *
+ * It reads as zeros while the receiver is on (DW1000.md, "The
+ * accumulator reads as zeros while the receiver is on"). Single
+ * buffered the chip is idle once its frame is in, and the read is all
+ * there is. Double buffered the driver has the receiver up again
+ * already: it is turned off for the read, keeping the events it has
+ * raised, and put back up as the driver had it. Over a send on the air,
+ * or the receiver a send's WAIT4RESP put up, stopping it would change
+ * what the run does next, so the CIR is not read: false, a lost CIR. */
+static bool
+cir_read(dw1000_t *dw, uint8_t *buf, size_t size)
+{
+    if (_dw1000_tx_pending(dw) || _dw1000_w4r(dw))
+        return false;
+
+    const bool up = _dw1000_rx_up(dw);
+
+    if (up)
+        dw1000_txrx_idle(dw);
+    const size_t n = dw1000_rx_read_accumulator(dw, 0, buf, size);
+    if (up)
+        (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    return n == DW1000_LEN_ACC_MEM;
+}
+
+/* In rx_ok, after the capture: the CIR of @p frame when the role wants
+ * it, before anything re-arms the receiver. A frame the role does not
+ * accept costs no read. */
+static void
+cir_capture(dw1000_t *dw, const struct rx_capture *frame)
+{
+    uint32_t                 xseq;
+    dw1000_probe_cir_frame_t kind;
+
+    if (cir_accept == NULL ||
+        !cir_accept(frame->data, frame->length, &xseq, &kind))
+        return;
+
+    const uint32_t i = cir_count;
+
+    if (cir_count < UINT32_MAX)
+        cir_count++;
+    if (i >= CIR_KEPT)
+        return;
+
+    struct cir_entry *e = &cir_entry[i];
+
+    e->xseq     = xseq;
+    e->kind     = kind;
+    e->fp_index = frame->diag.fp_index;
+    e->rxpacc   = frame->diag.rxpacc;
+    e->read     = i < CIR_HELD &&
+                  cir_read(dw, cir_data[i], sizeof(cir_data[i]));
+}
+
+void
+_dw1000_probe_cir_set(cir_accept_fn accept)
+{
+    cir_accept = accept;
+    cir_count  = 0;
+}
+
+uint32_t
+_dw1000_probe_cir_count(void)
+{
+    return cir_count;
+}
+
+void
+_dw1000_probe_cir_get(uint32_t i, struct dw1000_probe_cir *out)
+{
+    DW1000_ASSERT(i < CIR_KEPT && i < cir_count, "a CIR kept");
+
+    const struct cir_entry *e = &cir_entry[i];
+
+    *out = (struct dw1000_probe_cir){
+        .known    = true,
+        .xseq     = e->xseq,
+        .frame    = e->kind,
+        .fp_index = e->fp_index,
+        .rxpacc   = e->rxpacc,
+        .data     = e->read ? cir_data[i] : NULL,
+        .len      = e->read ? DW1000_LEN_ACC_MEM : 0,
+    };
+}
+
+void
+_dw1000_probe_cir_clear(void)
+{
+    cir_count = 0;
+}
+#endif
+
 /*======================================================================*/
 /* Radio event callbacks                                                */
 /*======================================================================*/
@@ -185,6 +306,9 @@ dw1000_probe_cb_rx_ok(dw1000_t *dw, uint32_t status, size_t length,
     (void)ranging;
 
     capture_rx_frame(dw, length);
+#if DW1000_WITH_ACCUMULATOR
+    cir_capture(dw, &rx_ring[(rx_frame_seq - 1) % RX_RING]);
+#endif
 
     /* Double buffered, the driver has the receiver up again already. */
     if (rearm_after_send && !dw->config->dblbuff)

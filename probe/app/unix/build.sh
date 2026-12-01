@@ -119,6 +119,10 @@ done
     # An instrument, so the delayed tx role reports the host latency
     # (tx --lead); no other role makes a delayed send, so none pays for it.
     set -- "$@" -DDW1000_WITH_PROFILING=1
+    # The accumulator read, so that --cir is there to ask for; a run
+    # without it reads nothing, and the 8 KiB CIR mode holds cost a Pi
+    # nothing it would notice.
+    set -- "$@" -DDW1000_WITH_ACCUMULATOR=1
 
     set -- "$@" -DBITTERS_WITH_GPIO -DBITTERS_WITH_SPI
     set -- "$@" -DBITTERS_WITH_GPIO_IRQ -DBITTERS_WITH_THREADS

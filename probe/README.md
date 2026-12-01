@@ -100,8 +100,11 @@ probe [options] info | config | power
   one role (refused by the others):
   --ss              twr_*: single-sided exchange, three frames
   --warmup=N        twr_init: uncounted exchanges first (default 5)
+  --cir             twr_*: log the CIR of every frame of an exchange this
+                    node receives, a CIR line each (below)
   --gap=MS          tx: between frames, on an absolute schedule
-                    (default 10)
+                    (default 10); twr_init: between exchanges, from the
+                    end of one to the next (default 20)
   --lead=US         tx: each frame a delayed send this far after the
                     read that dates it, its timestamp embedded, a late
                     one retried at 1.5 times the lead; above the
@@ -373,7 +376,8 @@ After the radio, the line says what the run read with: `dblbuff` and
 `delayed`, or `-` for a role that sends nothing) and `cir` (0 or 1)
 from the role, which knows them and the chip does not. The two-way
 exchanges send immediately, `tx` with `--lead` sends delayed, `rx` and
-`temperature` send nothing, and `cir` is 0 everywhere.
+`temperature` send nothing, and `cir` is 1 for a two-way run given
+`--cir`, 0 everywhere else.
 
 The roles a node runs alone emit `TEMP` lines instead: elapsed seconds,
 the die in hundredths of a degree, the supply in millivolts, at the
@@ -413,6 +417,43 @@ on the `STATS` line separate "not heard" from "heard and rejected", and
 `drop_overrun` is the only way a frame this program received is lost;
 see the ring in `src/capture.c`.
 
+### The CIR lines
+
+With `--cir`, a two-way run logs the channel impulse response of every
+frame of an exchange the node receives: the initiator its RESPONSE and
+REPORT, the responder the POLL and the FINAL, the warm-up's included.
+The CIR is collected for analysis and never sent over the air; each
+node logs what it received, and the two logs are joined afterwards on
+`xseq`, like the `TWRR` lines:
+
+```text
+CIR xseq=7 frame=response fp_index=… rxpacc=… len=4064 data=… node=rpi-c role=twr_init run=-
+```
+
+`frame` is `poll`, `response`, `final` or `report`; `fp_index` and
+`rxpacc` are that frame's `RX_TIME.FP_INDEX` and `RX_FINFO.RXPACC`, raw,
+which place the first path among the taps; `len` is the octets the CIR
+holds, 4064, the whole accumulator (`ACC_MEM`, UM 7.2.38: 16-bit real
+then 16-bit imaginary per tap); `data` is those octets in
+base64 (RFC 4648, with its padding), about 5.4 KB a line, not meant to
+be read by eye. A node keeps two CIRs an exchange, which is what it
+receives; a frame past them (a stale one of another exchange, accepted
+before the wait looked at its number) is still a line, `len=0 data=-`,
+a lost CIR.
+
+The cost is in the exchange. The accumulator reads as zeros while the
+receiver is on ([`../DW1000.md`](../DW1000.md)), so the read happens in
+`rx_ok` with the receiver off, double buffered turning it off and back
+on, and a read of the whole accumulator is about 1.7 ms of SPI on a Pi
+at 20 MHz. The reply delays grow by that much, the timing the distance
+estimates rest on moves with them, and a CIR run is not comparable with
+a run without: the `SETUP` line's `cir=` tells the two apart. The lines
+are written between exchanges, never inside one, so `--gap` on the
+initiator has to cover the write at both ends, the responder writing
+its own before it listens for the next POLL; a gap too short shows as
+`no-response` records. `--cir` needs the driver's accumulator read,
+which `build.sh` compiles in; a build without it refuses `--cir`.
+
 ## Two platforms, one instrument
 
 Both applications run the roles in `src/`; what differs is the shell
@@ -441,8 +482,8 @@ gaps alone and says afterwards if lines were lost.
 
 - **format**: the line format, the arithmetic behind it and the settle
   rule (a still die, a die dithering a whole LSB between readings, a
-  steady climb the rule must refuse), against `port/emulation`, with no
-  radio at all.
+  steady climb the rule must refuse), and the CIR line's base64,
+  against `port/emulation`, with no radio at all.
 - **exchange**: the roles against `port/emulation`: that a responder
   run nobody polls *ends* rather than hanging, and that its `STATS`
   line says what it heard and why none of it was used; that an
@@ -459,8 +500,12 @@ gaps alone and says afterwards if lines were lost.
   frames apart, that `rx --settle` ends on the rule's verdict, and that
   `temperature` samples as asked; and that the radio options take what
   the driver takes and refuse what it refuses, the combination
-  included, and that the `SETUP` line follows a reconfiguration. It
-  overrides the POLL budgets,
+  included, and that the `SETUP` line follows a reconfiguration; and,
+  built a third time with the accumulator read, that CIR mode writes
+  each end's two CIR lines an exchange between exchanges, with the
+  content the model's accumulator was given, single and double
+  buffered, and a third frame as a lost CIR, where the default build
+  refuses the mode. It overrides the POLL budgets,
   because a gate cannot prove a wait terminates by waiting out a
   sixty-second one.
 - **osal**: the probe's POSIX OSAL alone (`port/posix`, which the Pi

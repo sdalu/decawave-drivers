@@ -35,10 +35,14 @@
 #             rather than skip it quietly.
 #             The real-time half wants root and is checked as root only.
 #
-# The exchange test is built twice: plain, and with DW1000_WITH_PROFILING,
-# the configuration probe/app/unix/build.sh ships. Every build here gets the
-# gate's CFLAGS, the Linux variant of the osal test included, so WERROR=yes
-# reaches all of them.
+# The exchange test is built three times: plain, with
+# DW1000_WITH_PROFILING, the configuration probe/app/unix/build.sh ships,
+# and with DW1000_WITH_ACCUMULATOR, so that CIR mode compiles and runs:
+# that build has the model's test hooks for its fill knob, and takes the
+# CIR lines the roles write to dw1000_emit() through the linker's --wrap.
+# The plain build checks CIR mode is refused without the accumulator.
+# Every build here gets the gate's CFLAGS, the Linux variant of the osal
+# test included, so WERROR=yes reaches all of them.
 #
 # The second is why exchange.c being linked in is no longer merely a
 # link check. It sets the two POLL budgets to milliseconds in the
@@ -82,12 +86,16 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # a build step that discovers its own inputs is what check-manifest.sh
 # exists to punish.
 status=0
-for t in format exchange exchange_profiling; do
+for t in format exchange exchange_profiling exchange_cir; do
     case $t in
     exchange)           file=exchange
 			extra=         ;;
     exchange_profiling) file=exchange
 			extra=-DDW1000_WITH_PROFILING=1 ;;
+    exchange_cir)       file=exchange
+			extra="-DDW1000_WITH_ACCUMULATOR=1
+			       -DDW1000_EMULATION_TEST_HOOKS=1
+			       -Wl,--wrap=dw1000_emit" ;;
     *)                  file=$t
 			extra=         ;;
     esac

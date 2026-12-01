@@ -24,6 +24,9 @@
  *    nothing past it;
  *  - the STATS, READY and TEMP lines, the reception account on STATS
  *    included;
+ *  - the CIR line: the whole accumulator byte for byte against its
+ *    base64, the padding by RFC 4648's vectors, a lost CIR, the frame
+ *    names, the widest line and a cut one;
  *  - dw1000_probe_distances(): no-drift, drift (single-sided, symmetric
  *    and Neirynck disagreeing by the stated amounts), the 40-bit counter
  *    wrap, single-sided only, a missing instant, the four intervals
@@ -1254,6 +1257,177 @@ case_twrr_widest(void)
 }
 
 
+/* The CIR line, byte for byte, for the whole accumulator: "Man" over
+ * and over, RFC 4648's own example ("TWFu"), ending on two octets so
+ * that the line ends padded ("TWE="), the first three octets put where
+ * the alphabet's last two letters come out ("+/+/"). */
+static uint8_t cir_buf[DW1000_PROBE_CIR_LEN];
+static char    cir_want[DW1000_PROBE_CIR_MAX];
+static char    cir_line[DW1000_PROBE_CIR_MAX + 1];
+
+static const char *
+case_cir_line(void)
+{
+    struct dw1000_probe_cir c = {
+	.known = true, .xseq = 4100, .frame = DW1000_PROBE_CIR_FRAME_RESPONSE,
+	.fp_index = 47900, .rxpacc = 993,
+	.data = cir_buf, .len = sizeof(cir_buf),
+    };
+    struct dw1000_probe_origin o = {
+	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_INIT, .run = "r1",
+    };
+    size_t i, at, n;
+
+    for (i = 0; i < sizeof(cir_buf); i++)
+	cir_buf[i] = (uint8_t)"Man"[i % 3];
+    cir_buf[0] = 0xfb;
+    cir_buf[1] = 0xff;
+    cir_buf[2] = 0xbf;
+
+    at = (size_t)snprintf(cir_want, sizeof(cir_want),
+			  "CIR xseq=4100 frame=response fp_index=47900"
+			  " rxpacc=993 len=4064 data=+/+/");
+    for (i = 1; i < sizeof(cir_buf) / 3; i++, at += 4)
+	memcpy(&cir_want[at], "TWFu", 4);
+    at += (size_t)snprintf(&cir_want[at], sizeof(cir_want) - at,
+			   "TWE= node=D4 role=twr_init run=r1");
+
+    n = dw1000_probe_cir_format(cir_line, sizeof(cir_line), &c, &o);
+    if (strcmp(cir_line, cir_want) != 0) {
+	for (i = 0; cir_line[i] == cir_want[i]; i++)
+	    ;
+	return REASON("differs at byte %zu: \"%.24s\", want \"%.24s\"",
+		      i, &cir_line[i], &cir_want[i]);
+    }
+    if (n != at)
+	return REASON("returned %zu, the line is %zu", n, at);
+    if (DW1000_PROBE_BASE64_LEN(DW1000_PROBE_CIR_LEN) != 5420)
+	return "the base64 of the accumulator is not 5420 characters";
+    return NULL;
+}
+
+/* The padding, by RFC 4648's test vectors (section 10), and the empty
+ * CIR, which is no padding at all. */
+static const char *
+case_cir_base64_vectors(void)
+{
+    static const char *const in[] = {
+	"", "f", "fo", "foo", "foob", "fooba", "foobar",
+    };
+    static const char *const out[] = {
+	"", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy",
+    };
+    struct dw1000_probe_origin o = { "T1", DW1000_PROBE_ROLE_TWR_RESP, NULL };
+    char line[160], want[160];
+    size_t k;
+
+    for (k = 0; k < sizeof(in) / sizeof(in[0]); k++) {
+	struct dw1000_probe_cir c = {
+	    .known = true, .xseq = 1, .frame = DW1000_PROBE_CIR_FRAME_POLL,
+	    .data = (const uint8_t *)in[k], .len = strlen(in[k]),
+	};
+
+	snprintf(want, sizeof(want),
+		 "CIR xseq=1 frame=poll fp_index=0 rxpacc=0 len=%zu data=%s"
+		 " node=T1 role=twr_resp run=-", strlen(in[k]), out[k]);
+	dw1000_probe_cir_format(line, sizeof(line), &c, &o);
+	if (strcmp(line, want) != 0)
+	    return REASON("\"%s\": %s", in[k], line);
+    }
+    return NULL;
+}
+
+/* A lost CIR: its frame known, or not even that. */
+static const char *
+case_cir_lost(void)
+{
+    struct dw1000_probe_cir c = {
+	.known = true, .xseq = 7, .frame = DW1000_PROBE_CIR_FRAME_FINAL,
+	.fp_index = 46100, .rxpacc = 881, .data = NULL, .len = 4064,
+    };
+    struct dw1000_probe_origin o = { "T1", DW1000_PROBE_ROLE_TWR_RESP, "r" };
+    char line[160];
+
+    dw1000_probe_cir_format(line, sizeof(line), &c, &o);
+    if (strcmp(line, "CIR xseq=7 frame=final fp_index=46100 rxpacc=881"
+		     " len=0 data=- node=T1 role=twr_resp run=r") != 0)
+	return REASON("lost, known: %s", line);
+    c.known = false;
+    dw1000_probe_cir_format(line, sizeof(line), &c, &o);
+    if (strcmp(line, "CIR xseq=- frame=- fp_index=- rxpacc=-"
+		     " len=0 data=- node=T1 role=twr_resp run=r") != 0)
+	return REASON("lost, unknown: %s", line);
+    return NULL;
+}
+
+/* The four frame names, and out of range. */
+static const char *
+case_cir_frame_names(void)
+{
+    static const char *const want[] = {
+	"poll", "response", "final", "report",
+    };
+    int f;
+
+    for (f = 0; f < DW1000_PROBE_CIR_FRAME__COUNT; f++)
+	if (strcmp(dw1000_probe_cir_frame_name((dw1000_probe_cir_frame_t)f),
+		   want[f]) != 0)
+	    return REASON("frame %d is %s", f,
+			  dw1000_probe_cir_frame_name(
+			      (dw1000_probe_cir_frame_t)f));
+    if (strcmp(dw1000_probe_cir_frame_name(DW1000_PROBE_CIR_FRAME__COUNT),
+	       "invalid") != 0)
+	return "out of range is not \"invalid\"";
+    return NULL;
+}
+
+/* The widest CIR line fits DW1000_PROBE_CIR_MAX, every value at its
+ * widest and both origin strings at 64 bytes; and one cut short says
+ * so, writes nothing past its buffer and ends in a NUL, the cut falling
+ * inside the base64. */
+static const char *
+case_cir_widest_and_cut(void)
+{
+    char wide[65];
+    struct dw1000_probe_origin o;
+    struct dw1000_probe_cir c = {
+	.known = true, .xseq = UINT32_MAX, .fp_index = UINT16_MAX,
+	.rxpacc = UINT16_MAX, .data = cir_buf, .len = sizeof(cir_buf),
+    };
+    char   arena[200];
+    size_t small_len = 120, want = 0, n;
+    int    role, f;
+
+    memset(wide, 'x', sizeof(wide) - 1);
+    wide[sizeof(wide) - 1] = '\0';
+    o.node = wide;
+    o.run  = wide;
+    for (role = 0; role < DW1000_PROBE_ROLE__COUNT; role++)
+	for (f = 0; f < DW1000_PROBE_CIR_FRAME__COUNT; f++) {
+	    o.role  = (dw1000_probe_role_t)role;
+	    c.frame = (dw1000_probe_cir_frame_t)f;
+	    n = dw1000_probe_cir_format(cir_line, sizeof(cir_line), &c, &o);
+	    if (n > want)
+		want = n;
+	}
+    if (want >= DW1000_PROBE_CIR_MAX)
+	return REASON("the widest CIR line wants %zu bytes,"
+		      " DW1000_PROBE_CIR_MAX is %d", want,
+		      DW1000_PROBE_CIR_MAX);
+
+    n = dw1000_probe_cir_format(cir_line, sizeof(cir_line), &c, &o);
+    arena[small_len] = (char)0xAA;
+    if (dw1000_probe_cir_format(arena, small_len, &c, &o) != n)
+	return "a cut line does not report its whole length";
+    if (arena[small_len] != (char)0xAA)
+	return "the guard byte after the buffer was overwritten";
+    if (arena[small_len - 1] != '\0' ||
+	memcmp(arena, cir_line, small_len - 1) != 0)
+	return "a cut line is not the whole line's prefix, terminated";
+    return NULL;
+}
+
+
 /* The record's seq counts the run past the 65535 a 16-bit field repeats
  * at. */
 static const char *
@@ -1608,6 +1782,12 @@ main(void)
     step("TWRR line, complete",        case_twrr_complete());
     step("TWRR line, cleared bit",     case_twrr_cleared_bits());
     step("the widest TWRR line fits",  case_twrr_widest());
+    step("CIR line, the whole accumulator", case_cir_line());
+    step("CIR line, base64 padding",   case_cir_base64_vectors());
+    step("CIR line, a lost CIR",       case_cir_lost());
+    step("CIR frame names",            case_cir_frame_names());
+    step("the widest CIR line fits, a cut one ends",
+					case_cir_widest_and_cut());
     step("a long run's seq",           case_seq_wide());
     step("distances: stale bits",      case_distances_stale_bits());
     step("exchange names",             case_exchange_names());

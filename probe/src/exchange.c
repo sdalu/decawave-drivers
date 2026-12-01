@@ -76,12 +76,18 @@
  * into the driver's bring-up config is an application concern.
  *
  * The per-run line buffering that <dw1000/probe/osal.h> requires
- * (dw1000_emit() called "only between runs") stays a host
+ * (dw1000_emit() never called inside an exchange) stays a host
  * decision for the same memory-budget reason the rx capture size does
  * not: every role takes an @p emit_line callback rather than owning a
  * buffer of its own, so a RAM-constrained application hands them all
  * the one static buffer, instead of this library doubling that
  * footprint.
+ *
+ * CIR MODE (dw1000_probe_twr_params::cir) is the one exception: the
+ * capture reads the accumulator in rx_ok for each frame cir_accept()
+ * takes, and the roles write a CIR line per such frame between
+ * exchanges, straight to dw1000_emit(), each line some 5.4 KB that no
+ * per-run buffer should hold.
  */
 
 #include <limits.h>
@@ -654,6 +660,114 @@ report_decode(struct dw1000_probe_record *rec,
 
 
 /*======================================================================*/
+/* CIR mode                                                             */
+/*======================================================================*/
+
+#if DW1000_WITH_ACCUMULATOR
+/* The frames whose CIR a run wants: its own address, and the two types
+ * its role waits for. Set when the run starts, read in rx_ok, on the
+ * role's thread like everything the capture holds. */
+static struct {
+    uint16_t own_addr;
+    char     type[2];
+} cir_want;
+
+static bool
+cir_frame_kind(char type, dw1000_probe_cir_frame_t *kind)
+{
+    switch (type) {
+    case FRAME_TYPE_POLL:     *kind = DW1000_PROBE_CIR_FRAME_POLL;     break;
+    case FRAME_TYPE_RESPONSE: *kind = DW1000_PROBE_CIR_FRAME_RESPONSE; break;
+    case FRAME_TYPE_FINAL:    *kind = DW1000_PROBE_CIR_FRAME_FINAL;    break;
+    case FRAME_TYPE_REPORT:   *kind = DW1000_PROBE_CIR_FRAME_REPORT;   break;
+    default:                  return false;
+    }
+    return true;
+}
+
+/* A frame the probe accepts as part of an exchange: its mark, a header
+ * whole, its destination this node, a type the role waits for. Source
+ * and exchange number are left to the wait, which knows them; rx_ok,
+ * where this runs, does not. */
+static bool
+cir_accept(const uint8_t *frame, size_t length, uint32_t *xseq,
+           dw1000_probe_cir_frame_t *kind)
+{
+    if (length < DW1000_CRC_LENGTH ||
+        length - DW1000_CRC_LENGTH < FRAME_HDR_LEN ||
+        frame[0] != 'd' || frame[1] != 'w' || frame[2] != 'p' ||
+        get_u16le(&frame[5]) != cir_want.own_addr)
+        return false;
+    if ((char)frame[3] != cir_want.type[0] &&
+        (char)frame[3] != cir_want.type[1])
+        return false;
+    *xseq = frame_xseq(frame);
+    return cir_frame_kind((char)frame[3], kind);
+}
+
+/* The CIR lines of the frames accepted since the last flush, written
+ * now: between two exchanges, never inside one, straight to
+ * dw1000_emit() (<dw1000/probe/osal.h>), the run's own buffer being no
+ * place for 5.4 KB a line. The run's gap is what pays for the write. A
+ * frame past what is kept is printed all the same, as a lost CIR. */
+static void
+cir_flush(const struct dw1000_probe_origin *origin)
+{
+    static char line[DW1000_PROBE_CIR_MAX];
+    const uint32_t count = _dw1000_probe_cir_count();
+
+    for (uint32_t i = 0; i < count; i++) {
+        struct dw1000_probe_cir cir = { .known = false };
+
+        if (i < CIR_KEPT)
+            _dw1000_probe_cir_get(i, &cir);
+        dw1000_probe_cir_format(line, sizeof(line), &cir, origin);
+        dw1000_emit(line);
+    }
+    _dw1000_probe_cir_clear();
+}
+#endif
+
+/* CIR mode on for a run that asked for it: the two frame types its role
+ * waits for, addressed to it. */
+static void
+cir_start(const struct dw1000_probe_twr_params *params, char a, char b)
+{
+#if DW1000_WITH_ACCUMULATOR
+    cir_want.own_addr = params->own_addr;
+    cir_want.type[0]  = a;
+    cir_want.type[1]  = b;
+    _dw1000_probe_cir_set(params->cir ? cir_accept : NULL);
+#else
+    (void)params; (void)a; (void)b;
+#endif
+}
+
+/* Between two exchanges: the CIR lines of the one just over. */
+static void
+cir_between(const struct dw1000_probe_origin *origin)
+{
+#if DW1000_WITH_ACCUMULATOR
+    cir_flush(origin);
+#else
+    (void)origin;
+#endif
+}
+
+/* The run over, the receiver off: the last lines, and CIR mode off. */
+static void
+cir_end(const struct dw1000_probe_origin *origin)
+{
+#if DW1000_WITH_ACCUMULATOR
+    cir_flush(origin);
+    _dw1000_probe_cir_set(NULL);
+#else
+    (void)origin;
+#endif
+}
+
+
+/*======================================================================*/
 /* twr_resp                                                             */
 /*======================================================================*/
 
@@ -765,7 +879,8 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
            params->frame_timeout_us <= 65535U &&
            params->gap_us != 0 && params->first_poll_timeout_us != 0 &&
            params->poll_timeout_us != 0 && params->report_delay_us != 0 &&
-           params->own_addr != params->peer_addr;
+           params->own_addr != params->peer_addr &&
+           (!params->cir || DW1000_WITH_ACCUMULATOR);
 }
 
 
@@ -792,11 +907,12 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
 
     _dw1000_probe_events_start(dw);
     heard_reset();
+    cir_start(params, FRAME_TYPE_POLL, FRAME_TYPE_FINAL);
 
     /* What radio this run has, then READY: both safe to emit directly,
      * no exchange being in flight yet. */
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_RESP, node_name,
-                            DW1000_PROBE_SEND_IMMEDIATE, false);
+                            DW1000_PROBE_SEND_IMMEDIATE, params->cir);
     dw1000_probe_ready_format(line, sizeof(line), &origin);
     dw1000_emit(line);
 
@@ -835,13 +951,16 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
         }
 
         /* One line per POLL heard, once the exchange is over: through
-         * the caller's buffer, like every line of a run. */
+         * the caller's buffer, like every line of a run. The CIR lines
+         * are written now, before the receiver goes back up. */
         dw1000_probe_twrr_format(twrr_line, sizeof(twrr_line), &twrr,
                                  &origin);
         emit_line(twrr_line);
+        cir_between(&origin);
     }
 
     stats_emit(dw, result.polled, result.answered, &origin, emit_line);
+    cir_end(&origin);
     return result;
 }
 
@@ -1046,8 +1165,9 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
 
     _dw1000_probe_events_start(dw);
     heard_reset();
+    cir_start(params, FRAME_TYPE_RESPONSE, FRAME_TYPE_REPORT);
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_INIT, node_name,
-                            DW1000_PROBE_SEND_IMMEDIATE, false);
+                            DW1000_PROBE_SEND_IMMEDIATE, params->cir);
 
     for (i = 0; i < total; i++) {
         struct dw1000_probe_record rec;
@@ -1061,11 +1181,17 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
             emit_line(line);
         }
 
-        if (i + 1 < total)
-            _dw1000_probe_events_sleep(dw, dw1000_now() +
-                                       params->gap_us);
+        /* The gap runs from the end of the exchange, and the CIR lines
+         * are written inside it. */
+        const dw1000_time_t gap_end = dw1000_now() + params->gap_us;
+
+        if (i + 1 < total) {
+            cir_between(&origin);
+            _dw1000_probe_events_sleep(dw, gap_end);
+        }
     }
 
     stats_emit(dw, result.attempted, result.ok, &origin, emit_line);
+    cir_end(&origin);
     return result;
 }

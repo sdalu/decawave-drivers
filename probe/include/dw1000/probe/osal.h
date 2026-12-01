@@ -210,10 +210,13 @@ void dw1000_unpin(void);
  * of one is belongs here, since that is the part that differs between a
  * UART and a pipe.
  *
- * Called only between runs, never between the frames of an exchange: a
- * write that blocked there would land in the measurement. The probe
- * enforces that by buffering, and an OSAL must not add buffering of its
- * own that outlives the call.
+ * Never called inside an exchange, between its frames: a write that
+ * blocked there would land in the measurement. The probe enforces that
+ * by buffering a run's lines until it ends, but for the CIR lines of a
+ * run in CIR mode (dw1000_probe_twr_params::cir in
+ * <dw1000/probe/exchange.h>), some 5.4 KB each, which are written
+ * between two exchanges, in the gap the run leaves for them. An OSAL
+ * must not add buffering of its own that outlives the call.
  */
 void dw1000_emit(const char *line);
 

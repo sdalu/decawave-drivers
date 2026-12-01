@@ -55,6 +55,13 @@
  * when the node's RESPONSE goes out, the hook the stand-in responder
  * uses for its own replies.
  *
+ * And CIR mode, in the build with DW1000_WITH_ACCUMULATOR and the
+ * model's test hooks (tests/tests-probe.sh): each end's CIR lines, the
+ * initiator's RESPONSE and REPORT, the responder's POLL and FINAL, the
+ * content the model's fill knob gave, written between exchanges, single
+ * and double buffered, and a third frame in one exchange printed as a
+ * lost CIR. The default build checks that the mode is refused there.
+ *
  * WHAT THIS DOES NOT COVER. `drop_unwatched` and `drop_overrun` are not
  * forced: both are races by construction, and a test that produced one
  * on demand would be pinning its own scheduler.
@@ -763,6 +770,45 @@ field(const char *line, const char *key)
 	return -1;
     return strtol(at + strlen(pattern), NULL, 10);
 }
+
+#if DW1000_WITH_ACCUMULATOR
+/* The lines a role writes straight to dw1000_emit(): the SETUP line and,
+ * in CIR mode, the CIR lines. Taken from the probe OSAL by the linker
+ * (-Wl,--wrap=dw1000_emit, which only the CIR build of this file gets,
+ * tests/tests-probe.sh), every other line passed on. Each CIR line notes
+ * how many sends the medium had been asked for when it was written,
+ * which places it between two exchanges or inside one. */
+void __real_dw1000_emit(const char *line);
+void __wrap_dw1000_emit(const char *line);
+
+#define CIR_LINES_MAX 8
+
+static char         cir_lines[CIR_LINES_MAX][DW1000_PROBE_CIR_MAX];
+static unsigned     cir_ntx[CIR_LINES_MAX];
+static unsigned     cir_nlines;
+static char         cir_setup[DW1000_PROBE_RECORD_MAX];
+static struct stub *cir_stub;
+
+void
+__wrap_dw1000_emit(const char *line)
+{
+    if (strncmp(line, "SETUP ", 6) == 0)
+	snprintf(cir_setup, sizeof(cir_setup), "%s", line);
+    if (strncmp(line, "CIR ", 4) != 0) {
+	__real_dw1000_emit(line);
+	return;
+    }
+    if (cir_nlines < CIR_LINES_MAX) {
+	snprintf(cir_lines[cir_nlines], sizeof(cir_lines[0]), "%s", line);
+	if (cir_stub != NULL) {
+	    pthread_mutex_lock(&cir_stub->lock);
+	    cir_ntx[cir_nlines] = cir_stub->ntx;
+	    pthread_mutex_unlock(&cir_stub->lock);
+	}
+    }
+    cir_nlines++;
+}
+#endif
 
 /*----------------------------------------------------------------------*/
 /* Frames to be rejected                                                */
@@ -1535,12 +1581,21 @@ step_twr_params_valid(struct stub *s)
     REFUSED("poll_timeout_us 0",        poll_timeout_us = 0);
     REFUSED("report_delay_us 0",        report_delay_us = 0);
     REFUSED("equal addresses",          peer_addr = ok.own_addr);
+#if !DW1000_WITH_ACCUMULATOR
+    REFUSED("CIR mode without the accumulator", cir = true);
+#endif
 #undef REFUSED
 
     p = ok;
     p.frame_timeout_us = 65535U;
     if (!dw1000_probe_twr_params_valid(&p))
 	return REASON("frame_timeout_us 65535 was refused");
+#if DW1000_WITH_ACCUMULATOR
+    p = ok;
+    p.cir = true;
+    if (!dw1000_probe_twr_params_valid(&p))
+	return REASON("CIR mode was refused with the accumulator");
+#endif
     return NULL;
 }
 
@@ -3010,6 +3065,335 @@ step_radio_line(struct stub *s)
 }
 
 /*----------------------------------------------------------------------*/
+/* CIR mode                                                             */
+/*----------------------------------------------------------------------*/
+
+#if DW1000_WITH_ACCUMULATOR
+/* CIR mode against the model's accumulator, whose content is the fill
+ * knob's (dw1000_emulation_accumulator()): each end writes one CIR line
+ * per frame of an exchange it received, the initiator RESPONSE and
+ * REPORT, the responder POLL and FINAL, each with its frame's FP_INDEX
+ * and RXPACC and the whole accumulator in base64, between two exchanges
+ * and never inside one. The base64 is decoded here, by a decoder of the
+ * test's own. */
+static uint8_t cir_fill[DW1000_LEN_ACC_MEM];
+static uint8_t cir_got[DW1000_LEN_ACC_MEM + 3];
+
+/* Every octet different from its neighbours: a CIR shifted by one, or
+ * zeros read off a receiver still on, cannot pass. */
+static void
+cir_fill_set(void)
+{
+    for (size_t i = 0; i < sizeof(cir_fill); i++)
+	cir_fill[i] = (uint8_t)(i * 13u + 5u);
+    dw1000_emulation_accumulator(g_emulation, cir_fill, sizeof(cir_fill));
+}
+
+static int
+b64_value(char c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* The `data=` of a CIR line into @p out: the octets, or -1 when it is
+ * not base64 or does not fit @p cap. */
+static long
+cir_decode(const char *line, uint8_t *out, size_t cap)
+{
+    const char *p = strstr(line, " data=");
+    size_t      n = 0;
+
+    if (p == NULL)
+	return -1;
+    for (p += 6; *p != '\0' && *p != ' '; p += 4) {
+	int      v[4];
+	unsigned k, octets;
+	uint32_t w;
+
+	for (k = 0; k < 4; k++) {
+	    if (p[k] == '\0' || p[k] == ' ')
+		return -1;
+	    v[k] = p[k] == '=' ? -2 : b64_value(p[k]);
+	    if (v[k] == -1 || (k < 2 && v[k] < 0))
+		return -1;
+	}
+	octets = v[2] < 0 ? 1 : v[3] < 0 ? 2 : 3;
+	w = ((uint32_t)v[0] << 18) | ((uint32_t)v[1] << 12) |
+	    (v[2] >= 0 ? (uint32_t)v[2] << 6 : 0) |
+	    (v[3] >= 0 ? (uint32_t)v[3] : 0);
+	if (n + octets > cap)
+	    return -1;
+	out[n++] = (uint8_t)(w >> 16);
+	if (octets > 1)
+	    out[n++] = (uint8_t)(w >> 8);
+	if (octets > 2)
+	    out[n++] = (uint8_t)w;
+    }
+    return (long)n;
+}
+
+/* CIR line @p k: its keys, its origin, and the model's CIR whole. */
+static const char *
+cir_line_check(unsigned k, uint32_t xseq, const char *frame,
+	       const struct dw1000_emulation_rx_diagnostics *diag,
+	       const char *role)
+{
+    const char *l = cir_lines[k];
+    char        want[112];
+    long        n;
+
+    snprintf(want, sizeof(want),
+	     "CIR xseq=%lu frame=%s fp_index=%u rxpacc=%u len=%d data=",
+	     (unsigned long)xseq, frame, (unsigned)diag->fp_index,
+	     (unsigned)diag->rxpacc, DW1000_LEN_ACC_MEM);
+    if (strncmp(l, want, strlen(want)) != 0)
+	return REASON("CIR line %u: %.90s, want %s", k, l, want);
+    snprintf(want, sizeof(want), " node=T1 role=%s run=-", role);
+    if (strstr(l, want) == NULL)
+	return REASON("CIR line %u, the origin: %s", k, strrchr(l, '='));
+    n = cir_decode(l, cir_got, sizeof(cir_got));
+    if (n != DW1000_LEN_ACC_MEM)
+	return REASON("CIR line %u decodes to %ld octets", k, n);
+    if (memcmp(cir_got, cir_fill, sizeof(cir_fill)) != 0)
+	return REASON("CIR line %u is not the model's CIR", k);
+    return NULL;
+}
+
+/* Restart the node with double buffering @p on, as main() brought it up
+ * otherwise: the radio it had, and nothing else changed. */
+static const char *
+cir_dblbuff(bool on)
+{
+    struct dw1000_radio radio = dw.radio;
+
+    cfgp->dblbuff = on;
+    dw1000_hardreset(&dw);
+    if (dw1000_initialise(&dw) != 0)
+	return "dw1000_initialise failed";
+    if (dw1000_configure(&dw, &radio) != 0)
+	return "dw1000_configure failed";
+    return NULL;
+}
+
+/* Two exchanges, four frames each, the stand-in answering: two CIR lines
+ * an exchange, RESPONSE then REPORT, each written once the exchange's
+ * two sends are out and before the next exchange's POLL. Double
+ * buffered the driver has the receiver up again in rx_ok, where the
+ * accumulator reads as zeros, so the CIR is the frame's only if the
+ * probe turned it off for the read. */
+static const char *
+init_cir_run(struct stub *s, bool dblbuff)
+{
+    struct dw1000_probe_twr_params p = *twr_params(2, false, 0);
+    struct dw1000_probe_twr_init_result r;
+    const char *why;
+    unsigned k;
+
+    if (dblbuff && (why = cir_dblbuff(true)) != NULL)
+	return why;
+
+    p.cir = true;
+    cir_fill_set();
+    dw1000_emulation_rx_diagnostics(g_emulation, &init_diag);
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&s->lock);
+    s->ntx = 0;
+    pthread_mutex_unlock(&s->lock);
+    cir_stub     = s;
+    cir_nlines   = 0;
+    cir_setup[0] = '\0';
+    nlines       = 0;
+
+    r = dw1000_probe_twr_init_run(&dw, &p, "T1", collect);
+
+    peer_set(s, PEER_OFF, false);
+    cir_stub = NULL;
+    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
+    dw1000_emulation_accumulator(g_emulation, NULL, 0);
+    if (dblbuff && (why = cir_dblbuff(false)) != NULL)
+	return why;
+
+    if (r.attempted != 2 || r.ok != 2)
+	return REASON("attempted=%u ok=%u, wanted 2 and 2",
+		      (unsigned)r.attempted, (unsigned)r.ok);
+    if (strstr(cir_setup, " cir=1 ") == NULL)
+	return REASON("SETUP: %s", cir_setup);
+    if (cir_nlines != 4)
+	return REASON("%u CIR lines, want 4", cir_nlines);
+    for (k = 0; k < 4; k++) {
+	const unsigned x = k / 2;
+
+	if ((why = cir_line_check(k, x, k % 2 ? "report" : "response",
+				  &init_diag, "twr_init")) != NULL)
+	    return why;
+	if (cir_ntx[k] != 2 * (x + 1))
+	    return REASON("CIR line %u written after %u sends, want %u:"
+			  " after exchange %u, before the next", k,
+			  cir_ntx[k], 2 * (x + 1), x);
+    }
+    return NULL;
+}
+
+static const char *
+step_init_cir(struct stub *s)
+{
+    return init_cir_run(s, false);
+}
+
+static const char *
+step_init_cir_dblbuff(struct stub *s)
+{
+    return init_cir_run(s, true);
+}
+
+/* Run the responder over one POLL, the FINAL after its RESPONSE
+ * carrying @p final_xseq and the queue's second frame, if any, on the
+ * re-arm after that; the CIR lines in cir_lines[]. */
+static struct dw1000_probe_twr_resp_result
+resp_cir_run(struct stub *s, uint32_t final_xseq,
+	     const struct dw1000_emulation_rx_diagnostics *fin)
+{
+    struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
+    struct dw1000_probe_twr_resp_result r;
+
+    p.cir = true;
+    cir_fill_set();
+    dw1000_emulation_rx_diagnostics(g_emulation, &init_diag);
+    pthread_mutex_lock(&s->lock);
+    s->peer        = PEER_OFF;
+    s->ntx         = 0;
+    s->final_after = true;
+    s->final_xseq  = final_xseq;
+    s->final_diag  = fin;
+    pthread_mutex_unlock(&s->lock);
+    cir_stub     = s;
+    cir_nlines   = 0;
+    cir_setup[0] = '\0';
+    nlines       = 0;
+
+    r = dw1000_probe_twr_resp_run(&dw, &p, "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->final_after = false;
+    s->final_diag  = NULL;
+    pthread_mutex_unlock(&s->lock);
+    cir_stub = NULL;
+    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
+    dw1000_emulation_accumulator(g_emulation, NULL, 0);
+    return r;
+}
+
+/* One exchange: the POLL's CIR line and the FINAL's, each with its own
+ * diagnostics, written once the RESPONSE and the REPORT are out. */
+static const char *
+step_resp_cir(struct stub *s)
+{
+    const uint32_t xseq = 0x0a0b0c0du;
+    struct dw1000_probe_twr_resp_result r;
+    const char *why;
+    unsigned k;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+    enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
+    r = resp_cir_run(s, xseq, &final_diag);
+
+    if (r.polled != 1 || r.answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1",
+		      (unsigned)r.polled, (unsigned)r.answered);
+    if (strstr(cir_setup, " cir=1 ") == NULL)
+	return REASON("SETUP: %s", cir_setup);
+    if (cir_nlines != 2)
+	return REASON("%u CIR lines, want 2", cir_nlines);
+    if ((why = cir_line_check(0, xseq, "poll", &init_diag,
+			      "twr_resp")) != NULL ||
+	(why = cir_line_check(1, xseq, "final", &final_diag,
+			      "twr_resp")) != NULL)
+	return why;
+    for (k = 0; k < 2; k++)
+	if (cir_ntx[k] != 2)
+	    return REASON("CIR line %u written after %u sends, want 2",
+			  k, cir_ntx[k]);
+    return NULL;
+}
+
+/* A third frame accepted in one exchange: the POLL, a FINAL of another
+ * exchange (dropped by the wait as drop_seq, its CIR read all the
+ * same: rx_ok cannot tell), and the exchange's own FINAL on the re-arm.
+ * Two CIRs are kept whole, the third is printed as a lost one. */
+static const char *
+step_resp_cir_lost(struct stub *s)
+{
+    const uint32_t xseq  = 0x01020304u;
+    const uint32_t other = 0x00000004u;
+    struct dw1000_probe_twr_resp_result r;
+    const char *why;
+    char want[112];
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+    enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "dwp", 'F', xseq, OWN_ADDR, PEER_ADDR, 12);
+    r = resp_cir_run(s, other, NULL);
+
+    if (r.polled != 1 || r.answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1",
+		      (unsigned)r.polled, (unsigned)r.answered);
+    if (cir_nlines != 3)
+	return REASON("%u CIR lines, want 3", cir_nlines);
+    if ((why = cir_line_check(0, xseq, "poll", &init_diag,
+			      "twr_resp")) != NULL ||
+	(why = cir_line_check(1, other, "final", &init_diag,
+			      "twr_resp")) != NULL)
+	return why;
+    snprintf(want, sizeof(want),
+	     "CIR xseq=%lu frame=final fp_index=%u rxpacc=%u len=0 data=-"
+	     " node=T1 role=twr_resp run=-", (unsigned long)xseq,
+	     (unsigned)init_diag.fp_index, (unsigned)init_diag.rxpacc);
+    if (strcmp(cir_lines[2], want) != 0)
+	return REASON("the lost CIR: %s", cir_lines[2]);
+    return NULL;
+}
+#else
+/* Without the accumulator a run in CIR mode is refused, at either end,
+ * before anything is sent or emitted. */
+static const char *
+step_cir_refused(struct stub *s)
+{
+    struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
+    struct dw1000_probe_twr_init_result ri;
+    struct dw1000_probe_twr_resp_result rr;
+    unsigned ntx;
+
+    p.cir = true;
+    pthread_mutex_lock(&s->lock);
+    s->ntx = 0;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    ri = dw1000_probe_twr_init_run(&dw, &p, "T1", collect);
+    rr = dw1000_probe_twr_resp_run(&dw, &p, "T1", collect);
+    pthread_mutex_lock(&s->lock);
+    ntx = s->ntx;
+    pthread_mutex_unlock(&s->lock);
+
+    if (!ri.failed || !rr.failed)
+	return REASON("initiator failed=%d, responder failed=%d, want both",
+		      ri.failed, rr.failed);
+    if (nlines != 0 || ntx != 0)
+	return REASON("%u lines emitted, %u sends, want none", nlines, ntx);
+    return NULL;
+}
+#endif
+
+/*----------------------------------------------------------------------*/
 /* Bring-up                                                             */
 /*----------------------------------------------------------------------*/
 
@@ -3178,6 +3562,16 @@ main(void)
     step("radio options and refusals",step_radio_options(&stub));
     step("value parsers",             step_value_parsers(&stub));
     step("SETUP line follows the chip",step_radio_line(&stub));
+#if DW1000_WITH_ACCUMULATOR
+    step("initiator: CIR lines between exchanges", step_init_cir(&stub));
+    step("initiator: CIR lines, double buffered",
+	 step_init_cir_dblbuff(&stub));
+    step("responder: CIR lines of POLL and FINAL", step_resp_cir(&stub));
+    step("responder: a third CIR is printed lost", step_resp_cir_lost(&stub));
+#else
+    step("CIR mode refused without the accumulator",
+	 step_cir_refused(&stub));
+#endif
 
     dw1000_txrx_off(&dw);
     dw1000_emulation_stop(emulation);

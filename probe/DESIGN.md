@@ -682,6 +682,39 @@ differ. Emitting inline would therefore backpressure the protocol
 -dependent artifact in an instrument built to compare board types. The
 fixed exchange count has a second job: bounding the buffer.
 
+**The CIR lines are the exception, and the contract says so.** A CIR
+line carries the whole accumulator, 4064 octets as some 5.4 KB of
+base64, one per frame a node receives in an exchange: buffered for the
+run, a board would hold a few exchanges' worth and a host megabytes.
+So `dw1000_emit()`'s contract (`<dw1000/probe/osal.h>`) is *never
+inside an exchange*, not *only between runs*: the roles write the CIR
+lines of an exchange straight to it once the exchange is over, the
+initiator inside its gap, the responder before it listens for the next
+POLL, and every other line still goes through the run's buffer. The
+write lands in no measurement, but it needs time the run must give it:
+the initiator's gap, counted from the end of an exchange, has to cover
+both ends' writes, which is why `--gap` is the initiator's to set.
+
+What the mode costs inside the exchange is the read itself. The
+accumulator reads as zeros while the receiver is on (DW1000.md), so it
+is read in `rx_ok`, where the frame has just come in: single buffered
+the chip is idle already; double buffered the driver has the receiver
+up again for the next frame, so the probe turns it off (keeping the
+events it raised), reads, and enables it again, which is what the
+driver had done. A frame arriving during the read is lost, which is
+the price of keeping double buffering rather than dropping it for CIR
+runs. Over a send on the air, or a receiver a send's `WAIT4RESP` put
+up, the read would change what the run does next, so it is skipped and
+the line says the CIR was lost. The read is about 1.7 ms of SPI on a Pi
+at 20 MHz, and the responder's reply to POLL and the initiator's to
+RESPONSE each take that much longer: the `SETUP` line's `cir=1` is what
+keeps such runs apart from the others. Which frames are read is decided
+in `rx_ok` from what it can see, the mark, the destination and the two
+types the role waits for; the source and the exchange number are the
+wait's to check, so a stale frame of the right type is read too, and
+the storage, two CIRs an exchange, prints a frame past it as a lost
+CIR rather than dropping it.
+
 Do **not** reach for the alternatives to a run-time setting. A build
 option plus a reflash costs a build and a flash per value, and
 reflashing power-cycles the board, which resets the die and restarts
