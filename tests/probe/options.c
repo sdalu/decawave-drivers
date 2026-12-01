@@ -418,6 +418,11 @@ case_options_any(void)
     CHECK(dw1000_probe_parse_power("12.5", &power) && o.power == power);
     CHECK(o.power != DW1000_TX_POWER_AUTO);
     CHECK(strcmp(o.node_name, "bench1") == 0);
+    /* 63 characters fit whole. */
+    parse(ARGV("--node=012345678901234567890123456789012345678901234567890123456789012",
+               "tx", "1"), false);
+    WANT_GO_ON();
+    CHECK(strlen(o.node_name) == 63);
     parse(ARGV("--no-dblbuff", "--dblbuff", "--power=auto", "tx", "1"),
           false);
     WANT_GO_ON();
@@ -454,6 +459,12 @@ case_options_refused(void)
         { "--power=12.3",         "invalid --power value '12.3'"         },
         { "--node=a b",          "invalid --node value 'a b' (no whitespace)"},
         { "--node=a\tb",          "invalid --node value"                 },
+        /* 64 characters: one too many for the 64-byte name. */
+        { "--node=0123456789012345678901234567890123456789012345678901234567890123",
+          "invalid --node value '0123456789012345678901234567890123456789012345678901234567890123' (at most 63 characters)" },
+        /* A value strtoul reports as ERANGE on LP64; refused there by the
+         * bound too, so this pins the refusal, not the ERANGE branch. */
+        { "--settle-give-up=99999999999", "invalid --settle-give-up value" },
 #if !DW1000_WITH_ACCUMULATOR
         { "--cir",                "--cir needs the driver's accumulator" },
 #endif

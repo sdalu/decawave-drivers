@@ -12,6 +12,7 @@
  * line.
  */
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -109,12 +110,21 @@ dw1000_probe_radio_option(struct dw1000_probe_radio *radio, const char *arg,
      * validator, whose message says what the accepted values are. */
 #define FIELD(name, validate, field, max)                               \
     if ((v = value_of(arg, name)) != NULL) {                            \
-        if (!whole(v, (max), &n)) {                                     \
+        if (!whole(v, ULONG_MAX, &n)) {                                 \
             say(errmsg, name " takes a whole number");                  \
             return DW1000_PROBE_RADIO_OPTION_BAD;                       \
         }                                                               \
+        /* Over the field: the validator sees the field's largest value, \
+         * for its accepted-values message; nothing is stored. */       \
+        bool over = n > (max);                                          \
+        if (over)                                                       \
+            n = (max);                                                  \
         if (!validate((int)n, NULL, errmsg))                            \
             return DW1000_PROBE_RADIO_OPTION_BAD;                       \
+        if (over) {                                                     \
+            say(errmsg, name " is out of range");                       \
+            return DW1000_PROBE_RADIO_OPTION_BAD;                       \
+        }                                                               \
         field;                                                          \
         return DW1000_PROBE_RADIO_OPTION_SET;                           \
     }

@@ -15,6 +15,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <errno.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -133,8 +134,9 @@ parse_ulong(const char *s, unsigned long min, unsigned long max,
 
     if (*s < '0' || *s > '9')
         return false;
+    errno = 0;
     v = strtoul(s, &end, 10);
-    if (*end != '\0' || v < min || v > max)
+    if (errno == ERANGE || *end != '\0' || v < min || v > max)
         return false;
     *out = v;
     return true;
@@ -321,6 +323,9 @@ parse_option(struct probe_options *o, const char *a)
         for (const char *c = a + 7; *c != '\0'; c++)
             if (*c == ' ' || (*c >= '\t' && *c <= '\r'))
                 DIE("invalid --node value '%s' (no whitespace)", a + 7);
+        if (strlen(a + 7) >= sizeof(o->node_name))
+            DIE("invalid --node value '%s' (at most %zu characters)", a + 7,
+                sizeof(o->node_name) - 1);
         strncpy(o->node_name, a + 7, sizeof(o->node_name) - 1);
     } else if (strcmp(a, "--dblbuff") == 0) {
         o->dblbuff = true;

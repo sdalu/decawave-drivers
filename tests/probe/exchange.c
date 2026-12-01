@@ -3176,6 +3176,21 @@ step_radio_options(struct stub *s)
 	    return REASON("%s refused with no reason", cases[i].arg);
     }
 
+    /* A value over the field is the validator's to refuse, not "takes a
+     * whole number". */
+    {
+	static const char *const over[] = { "--channel=256", "--bitrate=68000",
+					    "--prf=1000", "--code=300" };
+	for (i = 0; i < sizeof(over) / sizeof(over[0]); i++) {
+	    dw1000_probe_radio_default(&r, 16436, 16436);
+	    if (dw1000_probe_radio_option(&r, over[i], &why) !=
+		DW1000_PROBE_RADIO_OPTION_BAD)
+		return REASON("%s not refused", over[i]);
+	    if (why == NULL || strstr(why, "takes a whole number") != NULL)
+		return REASON("%s says '%s'", over[i], why ? why : "(null)");
+	}
+    }
+
     /* The defaults are a radio the driver takes. */
     dw1000_probe_radio_default(&r, 16436, 16436);
     if (!dw1000_probe_radio_resolve(&r, DW1000_TX_POWER_AUTO, &out, &why))
