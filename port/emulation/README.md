@@ -380,6 +380,25 @@ full length, the stamp and the diagnostics of any frame, and `RXFCE`
 raised in place of `RXFCG`: the state `cb.rx_bad_frame` reads. A test
 makes one by inverting a byte of the FCS in the frame its medium sends.
 
+### The accumulator
+
+`ACC_MEM` (0x25, UM §7.2.38) holds what the test gave it: there is no
+signal to derive a channel impulse response from, so with the test
+hooks compiled in, `dw1000_emulation_accumulator(e, cir, len)` sets the
+4064 octets every frame demodulated from then on copies in (zeros until
+set; any length but 4064 is fatal). Setting it changes nothing the
+accumulator already holds, and a reset clears the accumulator but not
+the knob.
+
+A host read follows the chip as DW1000.md records it ("The accumulator
+reads as zeros while the receiver is on"): zeros while the model is in
+its receive state, the last frame's content once the receiver is off,
+and a receiver enabled and turned off again with nothing received
+leaves that content in place. A delayed receive still waiting for
+`DX_TIME` is not on. Every read starts with the chip's dummy octet,
+given the value 0 here, so a read of the whole memory is 4065 octets;
+one past the end is fatal.
+
 ### Receive timeouts
 
 `RXRFTO` and `RXPTO` both work, counting from the moment the receiver
@@ -519,8 +538,8 @@ explicitly does send one, even if the receiver was already on.
   delay to `RX_STAMP` and rounding to the 512-tick grid: on the grid,
   but not how hardware derives a first-path timestamp.
 - Registers attached as placeholders, with storage but no behaviour:
-  `EUI`, `PANADR`, `SYS_STATE`, `RX_SNIFF`, `ACK_RESP_T`, `ACC_MEM`,
-  `DIAG` (so none of the `EVC_*` event counters count).
+  `EUI`, `PANADR`, `SYS_STATE`, `RX_SNIFF`, `ACK_RESP_T`, `DIAG` (so
+  none of the `EVC_*` event counters count).
 - Registers stored and read back but driving nothing: `CHAN_CTRL`
   (except `RXPRF`, which sizes a preamble symbol), `USR_SFD`,
   `AGC_CTRL`, `EXT_SYNC`, `RF_CONF`, `FS_CTRL`, `AON`, `PMSC`,

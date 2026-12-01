@@ -26,6 +26,12 @@
  * dw1000_process_events() from the main thread, which is what lets them
  * check the callbacks between two of their own actions.
  *
+ * Built a second time with DW1000_WITH_ACCUMULATOR and the model's test
+ * hooks (tests/tests-emulation.sh), it reads the accumulator as well:
+ * the content the model's fill knob gives a frame, zeros while the
+ * receiver is on, and the frame's content again once a receiver that
+ * heard nothing is turned off.
+ *
  * One rule the model imposes on any medium:
  *
  *  - the rsvc client blocks on a semaphore for a reply. The wait is
@@ -106,6 +112,9 @@ struct stub {
     bool     malformed;                 /* answer RX_CONFIG with datagrams
                                          * no medium should send, and no
                                          * frame */
+    bool     silent;                    /* answer RX_CONFIG and deliver
+                                         * nothing: a receiver that hears
+                                         * no frame */
 
     uint64_t tx_done_time;              /* what the last TX_DONE carried */
     uint64_t rx_time;                   /* ... and the last RX */
@@ -247,7 +256,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 
 	memset(&out, 0, sizeof(out));
 	pthread_mutex_lock(&s->lock);
-	deliver = s->have_frame;
+	deliver = s->have_frame && !s->silent;
 	if (deliver) {
 	    s->delivered++;
 	    /* The second frame this medium ever delivers is delivered
@@ -953,6 +962,133 @@ step_rx_from_line_callback(dw1000_t *dw, struct stub *s)
 }
 
 
+#if DW1000_WITH_ACCUMULATOR
+/*----------------------------------------------------------------------*/
+/* The accumulator                                                      */
+/*----------------------------------------------------------------------*/
+
+/* What the bench measured of the accumulator, and the model follows: it
+ * reads as zeros while the receiver is on, as the last frame's CIR once
+ * it is off, and a receiver enabled and turned off again with nothing
+ * received leaves that CIR in place. The content is the fill knob's
+ * (dw1000_emulation_accumulator()), which only a frame copies in, so a
+ * knob changed with no frame since does not show.
+ *
+ * Read through the driver, so that the dummy octet the chip puts at the
+ * head of every accumulator read is the model's to add and the driver's
+ * to drop: data[0] is the octet at the index asked for.
+ */
+static uint8_t acc_frame[DW1000_LEN_ACC_MEM];   /* the frame's CIR     */
+static uint8_t acc_later[DW1000_LEN_ACC_MEM];   /* given with no frame */
+
+/* Every octet different from its neighbours and the first ones not
+ * zero, so that a read shifted by one, or one that returned zeros,
+ * cannot pass. */
+static void
+acc_pattern(uint8_t *cir, unsigned salt)
+{
+    for (size_t i = 0; i < DW1000_LEN_ACC_MEM; i++)
+	cir[i] = (uint8_t)(i * 7u + salt);
+}
+
+/* The whole accumulator, compared with @p want, or with zeros when
+ * @p want is NULL. */
+static const char *
+acc_read_whole(dw1000_t *dw, const uint8_t *want)
+{
+    static uint8_t buf[DW1000_LEN_ACC_MEM + 1];
+    size_t n;
+
+    memset(buf, 0xee, sizeof(buf));
+    n = dw1000_rx_read_accumulator(dw, 0, buf, sizeof(buf));
+    if (n != DW1000_LEN_ACC_MEM)
+	return REASON("read %zu octets, want %d", n, DW1000_LEN_ACC_MEM);
+    for (size_t i = 0; i < DW1000_LEN_ACC_MEM; i++) {
+	uint8_t w = want != NULL ? want[i] : 0;
+
+	if (buf[i] != w)
+	    return REASON("octet %zu is 0x%02x, want 0x%02x", i, buf[i], w);
+    }
+    return NULL;
+}
+
+/* A frame sent, so that the medium holds a good one, then received:
+ * with the receiver off again (single buffered), the accumulator is the
+ * knob's content, whole and through a window. */
+static const char *
+step_acc_after_frame(dw1000_t *dw, struct stub *s)
+{
+    uint8_t     win[9];
+    const char *why;
+
+    acc_pattern(acc_frame, 3);
+    dw1000_emulation_accumulator(emup, acc_frame, sizeof(acc_frame));
+
+    pthread_mutex_lock(&s->lock);
+    s->silent = false;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0)
+	return "dw1000_tx_send did not start the transmission";
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
+	return "the frame to receive was not sent";
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "dw1000_rx_start did not start the reception";
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.rx_ok)
+	return "the frame was not received";
+
+    if ((why = acc_read_whole(dw, acc_frame)) != NULL)
+	return why;
+
+    /* A window in the middle: the dummy octet dropped there too. */
+    memset(win, 0xee, sizeof(win));
+    if (dw1000_rx_read_accumulator(dw, 1000, win, sizeof(win)) != 8)
+	return "a window of 8 octets did not read 8";
+    if (memcmp(win, &acc_frame[1000], 8) != 0)
+	return REASON("the window at 1000 reads 0x%02x..., want 0x%02x...",
+		      win[0], acc_frame[1000]);
+    return NULL;
+}
+
+/* The receiver on, nothing heard: the accumulator reads as zeros. */
+static const char *
+step_acc_receiver_on(dw1000_t *dw, struct stub *s)
+{
+    pthread_mutex_lock(&s->lock);
+    s->silent = true;
+    pthread_mutex_unlock(&s->lock);
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "dw1000_rx_start did not start the reception";
+    return acc_read_whole(dw, NULL);
+}
+
+/* The same receiver turned off with nothing received, the knob changed
+ * meanwhile: the accumulator is the frame's CIR still. */
+static const char *
+step_acc_enable_then_off(dw1000_t *dw, struct stub *s)
+{
+    const char *why;
+
+    acc_pattern(acc_later, 91);
+    dw1000_emulation_accumulator(emup, acc_later, sizeof(acc_later));
+    dw1000_txrx_off(dw);
+    why = acc_read_whole(dw, acc_frame);
+
+    pthread_mutex_lock(&s->lock);
+    s->silent = false;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_emulation_accumulator(emup, NULL, 0);
+    return why;
+}
+#endif
+
+
 /*----------------------------------------------------------------------*/
 /* Plumbing                                                             */
 /*----------------------------------------------------------------------*/
@@ -1153,6 +1289,13 @@ main(void)
     step("tx ranging",  step_tx_ranging(&dw, &stub));
     step("rx from the line callback",
 			step_rx_from_line_callback(&dw, &stub));
+#if DW1000_WITH_ACCUMULATOR
+    step("accumulator after a frame", step_acc_after_frame(&dw, &stub));
+    step("accumulator with the receiver on",
+			step_acc_receiver_on(&dw, &stub));
+    step("accumulator after an enable with nothing received",
+			step_acc_enable_then_off(&dw, &stub));
+#endif
 
     step("clock seam", step_clock_seam());
 

@@ -177,6 +177,13 @@ struct dw1000_emulation {
     struct dw1000_emulation_rx_diagnostics
 			lde_rx_diag;    /* RX_TIME's and RX_FQUAL's rest   */
     bool		lde_crc_ok;     /* only a good CRC moves ICRBP     */
+
+    /* The channel impulse response the next frame leaves in the
+     * accumulator, dw1000_emulation_accumulator(). Zero, unless a test
+     * gave it a content; a reset leaves it alone, the knob being a
+     * test hook, and clears the accumulator itself.
+     */
+    uint8_t		acc_fill[DW1000_LEN_ACC_MEM];
     pthread_mutex_t	mutex;
     rsvc_t 		*rsvc;
     void               (*line_cb)(int line, void *args);
@@ -1597,7 +1604,7 @@ dw1000_emulation_create(rsvc_t *rsvc,
     E_REG_ATTACH(e, SYS_STATE,   SINGLE);
     E_REG_ATTACH(e, RX_SNIFF,    TODO);
     E_REG_ATTACH(e, ACK_RESP_T,  TODO);
-    E_REG_ATTACH(e, ACC_MEM,     TODO);
+    E_REG_ATTACH(e, ACC_MEM,     SINGLE); // read through e_acc_read()
     E_REG_ATTACH(e, DIAG,        TODO);
     
     
@@ -1826,6 +1833,22 @@ void dw1000_emulation_lde_delay(struct dw1000_emulation *e, uint32_t ticks) {
     e->lde_delay = ticks;
     pthread_mutex_unlock(&e->mutex);
 }
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+void dw1000_emulation_accumulator(struct dw1000_emulation *e,
+				  const uint8_t *cir, size_t len) {
+    if ((cir != NULL) && (len != DW1000_LEN_ACC_MEM))
+	EMU_FATAL("an accumulator content of %zu octets, want %d",
+		  len, DW1000_LEN_ACC_MEM);
+
+    pthread_mutex_lock(&e->mutex);
+    if (cir != NULL)
+	memcpy(e->acc_fill, cir, len);
+    else
+	memset(e->acc_fill, 0, sizeof(e->acc_fill));
+    pthread_mutex_unlock(&e->mutex);
+}
+#endif
 
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold) {
@@ -2802,6 +2825,37 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
     if (edge) e_irq_fire(e);
 }
 
+/* The accumulator as a host reads it.
+ *
+ * UM 7.2.38: "the first octet output is a dummy octet that should be
+ * discarded. This is true no matter what sub-index the read begins at."
+ * So a read of @p len octets at @p offset is that octet, then the
+ * accumulator from @p offset on, and a whole read is one octet longer
+ * than the memory. The model gives the dummy octet the value 0.
+ *
+ * And what the bench measured (DW1000.md, "The accumulator reads as
+ * zeros while the receiver is on"): zeros while the receiver is on, the
+ * last frame's CIR when it is off, an enable that received nothing and
+ * the TRXOFF after it leaving that CIR in place. "On" is the model's RX
+ * state; a delayed receive still waiting for DX_TIME is not one.
+ */
+static void e_acc_read(struct dw1000_emulation *e, size_t offset,
+		       uint8_t *data, size_t len) {
+    if (len == 0)
+	return;
+    if ((offset >= DW1000_LEN_ACC_MEM) ||
+	(len - 1 > DW1000_LEN_ACC_MEM - offset))
+	EMU_FATAL("accumulator read past its end"
+		  " (offset=%zu, length=%zu with the dummy octet)",
+		  offset, len);
+
+    data[0] = 0;
+    if (E_IS_STATE(e, RX))
+	memset(data + 1, 0, len - 1);
+    else
+	memcpy(data + 1, &e->reg_ACC_MEM[offset], len - 1);
+}
+
 void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
 		      uint8_t *hdr,  size_t hdrlen,
 		      uint8_t *data, size_t datalen) {
@@ -2851,7 +2905,10 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
 			     SYS_STATE);
     }
 
-    E_REG_HOST_READ_IDX(e, reg, offset, data, datalen );
+    if (reg == DW1000_REG_ACC_MEM)
+	e_acc_read(e, offset, data, datalen);
+    else
+	E_REG_HOST_READ_IDX(e, reg, offset, data, datalen );
 
     /* And the swinging bits of SYS_STATUS are the chip's flags of its
      * last reception, not the set's storage, whenever the two buffer
@@ -3119,6 +3176,12 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 
 	// Update RX_BUFFER
 	memcpy(E_REG_DATA_KEY(e, RX_BUFFER), iopkt->rx.frame, framelen);
+
+	/* The accumulator, the knob's CIR for every frame demodulated. One
+	 * memory, outside the swinging set of UM table 7, so the next frame
+	 * overwrites it whichever buffer the host is on.
+	 */
+	memcpy(e->reg_ACC_MEM, e->acc_fill, sizeof(e->reg_ACC_MEM));
 
 	// Check CRC
         if (crc_ok) {

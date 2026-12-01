@@ -7,7 +7,8 @@
 # test into a temporary directory, and run it.
 #
 # Three tests, each saying in its own header comment what it covers:
-#   smoke   a frame out and a frame back, the four callbacks, a bad FCS
+#   smoke   a frame out and a frame back, the four callbacks, a bad FCS,
+#           and in its second build the accumulator
 #   timing  the parts that need a clock (SYS_TIME, delayed send and
 #           receive, the lead measurement and its statistics, the
 #           too-late counters, RXRFTO and RXPTO) and the create/destroy
@@ -18,6 +19,9 @@
 #           rx_error with no payload and no toggle, and the cut that
 #           falls after the model's thread has taken the run
 #
+# smoke is built twice: the second build turns on the driver's
+# accumulator read and the model's test hooks, whose fill knob gives the
+# accumulator a content, and runs three more steps on it.
 # dblbuff is built twice. Errata 1.4 RX-1 needs a TX write past index 127,
 # which the 127 byte standard frame cannot reach, so the second build
 # turns proprietary long frames on and the file compiles one extra step.
@@ -69,8 +73,8 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # Not a glob over tests/emulation: tests/check-manifest.sh exists to
 # punish a build step that discovers its own inputs, and a test added
 # here should be added here deliberately.
-tests="smoke timing timing_dblbuff timing_profiling timing_chipclock
-       dblbuff dblbuff_longframe"
+tests="smoke smoke_accumulator timing timing_dblbuff timing_profiling
+       timing_chipclock dblbuff dblbuff_longframe"
 
 status=0
 for t in $tests; do
@@ -78,6 +82,9 @@ for t in $tests; do
 
     # One file, two builds: see the note at the top.
     case $t in
+    smoke_accumulator) file=smoke
+		       extra="-DDW1000_WITH_ACCUMULATOR=1
+			      -DDW1000_EMULATION_TEST_HOOKS=1" ;;
     dblbuff_longframe) file=dblbuff
 		       extra=-DDW1000_WITH_PROPRIETARY_LONG_FRAME=1 ;;
     timing_dblbuff)    file=timing

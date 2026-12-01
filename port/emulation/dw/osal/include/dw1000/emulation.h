@@ -214,6 +214,32 @@ void dw1000_emulation_lde_delay(struct dw1000_emulation *e, uint32_t ticks);
 
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 /**
+ * Set the channel impulse response the model gives the frames it
+ * receives from now on: the content each one leaves in the accumulator
+ * (ACC_MEM, register 0x25, UM 7.2.38). The model has no signal to
+ * derive one from, so it is a given, the same for every frame until
+ * changed.
+ *
+ * A frame copies it in as it is demodulated; setting it changes nothing
+ * the accumulator already holds. A host read follows the chip as the
+ * bench measured it (DW1000.md, "The accumulator reads as zeros while
+ * the receiver is on"): zeros while the receiver is on, the last frame's
+ * content once it is off, a receiver enabled and turned off again with
+ * nothing received leaving that content in place. Every read starts
+ * with the chip's dummy octet, which reads 0.
+ *
+ * Compiled only when DW1000_EMULATION_TEST_HOOKS is defined. Not touched
+ * by a reset, which clears the accumulator itself.
+ *
+ * @param e		the emulation
+ * @param cir		@p DW1000_LEN_ACC_MEM octets, or NULL for zeros
+ * @param len		the length of @p cir: anything but
+ *			@p DW1000_LEN_ACC_MEM is a fatal error
+ */
+void dw1000_emulation_accumulator(struct dw1000_emulation *e,
+				  const uint8_t *cir, size_t len);
+
+/**
  * Hold the model's thread in the gap between taking a due deadline off
  * its slot and running its action.
  *
