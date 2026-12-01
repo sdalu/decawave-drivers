@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __UWB_DW1000__H
-#define __UWB_DW1000__H
+#ifndef DW1000_SNIFFER_UWB_H
+#define DW1000_SNIFFER_UWB_H
 
 #include <poll.h>
 #include <stdbool.h>

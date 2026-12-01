@@ -37,8 +37,8 @@
  * carry the strings.
  */
 
-#ifndef __DW1000_VALIDATE__H
-#define __DW1000_VALIDATE__H
+#ifndef DW1000_VALIDATE_H
+#define DW1000_VALIDATE_H
 
 #include <stdbool.h>
 #include <stdint.h>

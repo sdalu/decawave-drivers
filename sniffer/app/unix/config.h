@@ -1,5 +1,5 @@
-#ifndef __CONFIG__H
-#define __CONFIG__H
+#ifndef DW1000_SNIFFER_CONFIG_H
+#define DW1000_SNIFFER_CONFIG_H
 
 #include <stdlib.h>
 #include <string.h>

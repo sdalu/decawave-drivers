@@ -16,8 +16,8 @@
  * not turn into an unused-variable warning.
  */
 
-#ifndef __DW1000_EMU_LOG_H__
-#define __DW1000_EMU_LOG_H__
+#ifndef DW1000_EMULATION_LOG_H
+#define DW1000_EMULATION_LOG_H
 
 #include <stdio.h>
 #include <stdlib.h>

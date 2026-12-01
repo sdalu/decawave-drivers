@@ -22,8 +22,8 @@
  * implementer needs is in this one header.
  */
 
-#ifndef __DW1000_EMULATION_H__
-#define __DW1000_EMULATION_H__
+#ifndef DW1000_EMULATION_H
+#define DW1000_EMULATION_H
 
 #include <pthread.h>
 #include <stdint.h>

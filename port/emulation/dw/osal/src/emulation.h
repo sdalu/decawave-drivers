@@ -12,8 +12,8 @@
  * (the driver over SPI, which may not).
  */
 
-#ifndef _DW1000_OSAL_EMULATION_
-#define _DW1000_OSAL_EMULATION_
+#ifndef DW1000_EMULATION_INTERNAL_H
+#define DW1000_EMULATION_INTERNAL_H
 
 
 /*----------------------------------------------------------------------*/

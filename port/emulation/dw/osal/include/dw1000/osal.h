@@ -18,8 +18,8 @@
  * would shorten a delay the driver asked for.
  */
 
-#ifndef __DW1000_OSAL_H__
-#define __DW1000_OSAL_H__
+#ifndef DW1000_OSAL_H
+#define DW1000_OSAL_H
 
 #include <stdint.h>
 #include <stdbool.h>

@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __CONFIG__H
-#define __CONFIG__H
+#ifndef DW1000_PROBE_CONFIG_H
+#define DW1000_PROBE_CONFIG_H
 
 /*
  * Pin map for a Raspberry Pi carrying a DW1000 HAT, modelled directly on

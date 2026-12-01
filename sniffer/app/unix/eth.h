@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __ETH__H
-#define __ETH__H
+#ifndef DW1000_SNIFFER_ETH_H
+#define DW1000_SNIFFER_ETH_H
 
 #include <stdint.h>
 #include <net/ethernet.h>

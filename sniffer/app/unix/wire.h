@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __WIRE__H
-#define __WIRE__H
+#ifndef DW1000_SNIFFER_WIRE_H
+#define DW1000_SNIFFER_WIRE_H
 
 #include <stdint.h>
 #include <stddef.h>

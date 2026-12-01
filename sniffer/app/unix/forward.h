@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef SNIFFER_FORWARD_H
-#define SNIFFER_FORWARD_H
+#ifndef DW1000_SNIFFER_FORWARD_H
+#define DW1000_SNIFFER_FORWARD_H
 
 #include <stdatomic.h>
 #include <stdbool.h>

@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __PCAPNG__H
-#define __PCAPNG__H
+#ifndef DW1000_SNIFFER_PCAPNG_H
+#define DW1000_SNIFFER_PCAPNG_H
 
 #include <stdint.h>
 

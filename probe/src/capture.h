@@ -18,8 +18,8 @@
  * only one that runs the pass, and so the only one the writers run on.
  */
 
-#ifndef __DW1000_PROBE_CAPTURE_H__
-#define __DW1000_PROBE_CAPTURE_H__
+#ifndef DW1000_PROBE_CAPTURE_H
+#define DW1000_PROBE_CAPTURE_H
 
 #include <stdbool.h>
 #include <stddef.h>

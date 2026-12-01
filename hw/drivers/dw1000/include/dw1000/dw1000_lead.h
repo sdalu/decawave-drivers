@@ -28,8 +28,8 @@
  * <dw1000/dw1000_state.h> is: a host that wants it names it.
  */
 
-#ifndef __DW1000_LEAD_H__
-#define __DW1000_LEAD_H__
+#ifndef DW1000_LEAD_H
+#define DW1000_LEAD_H
 
 #include <stddef.h>
 #include <stdint.h>

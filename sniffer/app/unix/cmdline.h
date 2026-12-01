@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef _CMDLINE__H
-#define _CMDLINE__H
+#ifndef DW1000_SNIFFER_CMDLINE_H
+#define DW1000_SNIFFER_CMDLINE_H
 
 #include "config.h"
 

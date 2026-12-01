@@ -14,8 +14,8 @@
  * Free of <dw1000/dw1000.h>, as record.c and settle.c are.
  */
 
-#ifndef __DW1000_PROBE_FMT_H__
-#define __DW1000_PROBE_FMT_H__
+#ifndef DW1000_PROBE_FMT_H
+#define DW1000_PROBE_FMT_H
 
 #include <stddef.h>
 

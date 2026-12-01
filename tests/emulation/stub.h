@@ -17,8 +17,8 @@
  * none of it is not warned for it.
  */
 
-#ifndef TESTS_EMULATION_STUB_H
-#define TESTS_EMULATION_STUB_H
+#ifndef DW1000_TESTS_EMULATION_STUB_H
+#define DW1000_TESTS_EMULATION_STUB_H
 
 #include <errno.h>
 #include <stdbool.h>

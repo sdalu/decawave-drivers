@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef SNIFFER_DRAIN_H
-#define SNIFFER_DRAIN_H
+#ifndef DW1000_SNIFFER_DRAIN_H
+#define DW1000_SNIFFER_DRAIN_H
 
 #include <poll.h>
 #include <stdbool.h>

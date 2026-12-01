@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __CAPTURE__H
-#define __CAPTURE__H
+#ifndef DW1000_SNIFFER_CAPTURE_H
+#define DW1000_SNIFFER_CAPTURE_H
 
 #include <stdint.h>
 #include <stddef.h>

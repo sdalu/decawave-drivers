@@ -10,8 +10,8 @@
  * its sends (stress.c). One at a time: its state is the file's.
  */
 
-#ifndef __DW1000_PROBE_STRESS_H__
-#define __DW1000_PROBE_STRESS_H__
+#ifndef DW1000_PROBE_STRESS_H
+#define DW1000_PROBE_STRESS_H
 
 #include <stdint.h>
 

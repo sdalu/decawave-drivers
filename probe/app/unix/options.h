@@ -10,8 +10,8 @@
  * codes it answers with. Free of bitters, so that a host test can run it.
  */
 
-#ifndef PROBE_OPTIONS_H
-#define PROBE_OPTIONS_H
+#ifndef DW1000_PROBE_OPTIONS_H
+#define DW1000_PROBE_OPTIONS_H
 
 #include <stdbool.h>
 #include <stdint.h>

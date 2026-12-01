@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __RSVC_H__
-#define __RSVC_H__
+#ifndef DW1000_EMULATION_RSVC_H
+#define DW1000_EMULATION_RSVC_H
 
 #include <stdbool.h>
 #include <stdint.h>

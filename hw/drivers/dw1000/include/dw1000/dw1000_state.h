@@ -13,8 +13,8 @@
  * Its purpose is only for debugging, and cross-checking configuration.
  */
 
-#ifndef __DW1000_STATE_H__
-#define __DW1000_STATE_H__
+#ifndef DW1000_STATE_H
+#define DW1000_STATE_H
 
 #include <stdbool.h>
 #include <stddef.h>

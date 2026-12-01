@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __DW1000_REG_H__
-#define __DW1000_REG_H__
+#ifndef DW1000_REG_H
+#define DW1000_REG_H
 
 #define DW1000_GET_VAL(v, type)						\
     (((v) & (DW1000_MSK_##type)) >> (DW1000_SFT_##type))

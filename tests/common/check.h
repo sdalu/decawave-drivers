@@ -20,8 +20,8 @@
  * is: everything here is static.
  */
 
-#ifndef TESTS_COMMON_CHECK_H
-#define TESTS_COMMON_CHECK_H
+#ifndef DW1000_TESTS_COMMON_CHECK_H
+#define DW1000_TESTS_COMMON_CHECK_H
 
 #include <stdio.h>
 

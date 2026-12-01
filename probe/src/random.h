@@ -10,8 +10,8 @@
  * preemption stress draw from, each with a state of its own.
  */
 
-#ifndef __DW1000_PROBE_RANDOM_H__
-#define __DW1000_PROBE_RANDOM_H__
+#ifndef DW1000_PROBE_RANDOM_H
+#define DW1000_PROBE_RANDOM_H
 
 #include <stdint.h>
 

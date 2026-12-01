@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __DW1000_TIME_H__
-#define __DW1000_TIME_H__
+#ifndef DW1000_TIME_H
+#define DW1000_TIME_H
 
 /**
  * @file    dw1000_time.h

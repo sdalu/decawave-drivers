@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __IEEE802154_DISSECTOR__H
-#define __IEEE802154_DISSECTOR__H
+#ifndef DW1000_SNIFFER_IEEE802154_H
+#define DW1000_SNIFFER_IEEE802154_H
 
 #include "dissect.h"
 

@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __DISSECT__H
-#define __DISSECT__H
+#ifndef DW1000_SNIFFER_DISSECT_H
+#define DW1000_SNIFFER_DISSECT_H
 
 #include <stdint.h>
 #include <stddef.h>
