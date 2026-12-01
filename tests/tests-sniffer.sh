@@ -6,10 +6,10 @@
 # Linux's AF_PACKET and its struct ifreq, uwb_dw1000.c and main.c want
 # bitters and the Linux GPIO and SPI character devices, and cmdline.c
 # wants libpopt: a sniffer is a Linux program for a Pi, and this script
-# is run wherever the tree is. So seven of its ten translation units
-# are built here (capture.c, wire.c, pcapng.c, dissect.c, forward.c and
-# log.c need none of that; cmdline.c needs only libpopt), and the
-# reference dissector beside them, by ten tests:
+# is run wherever the tree is. So eight of its eleven translation units
+# are built here (capture.c, wire.c, pcapng.c, dissect.c, forward.c,
+# log.c and eth_addr.c need none of that; cmdline.c needs only libpopt),
+# and the reference dissector beside them, by eleven tests:
 #
 #   capture   the frame ring on one thread: the read-out seam,
 #             oldest-first delivery, the overrun accounting, truncation,
@@ -56,6 +56,8 @@
 #             leaving the defaults in force, and that --dissect-filter
 #             takes exactly one non-empty name. Not run, and said so, where
 #             libpopt is not installed
+#
+#   eth_addr  eth_parse_addr(): six two-digit hex fields and nothing else
 #
 #   badcrc    the ring against the emulated chip: the driver, port/emulation
 #             and a medium thread that delivers a good frame and one whose
@@ -179,7 +181,7 @@ fi
 
 status=0
 for t in capture ring pcapng dissect forward ieee802154 log drain badcrc \
-	 cmdline; do
+	 cmdline eth_addr; do
     args=
     xcflags=
     xlibs=
@@ -201,6 +203,7 @@ for t in capture ring pcapng dissect forward ieee802154 log drain badcrc \
     badcrc)  src="$app/capture.c $drv"
 	     xcflags="$sfdopt"
 	     xlibs="-pthread $drvlibs" ;;
+    eth_addr) src="$app/eth_addr.c" ;;
     cmdline)
 	# cmdline.c includes config.h, which includes bitters/rpi.h for
 	# macros only uwb_dw1000.c expands, so an empty one stands in.

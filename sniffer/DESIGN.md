@@ -264,6 +264,10 @@ truncation, the wire encoding, the pcapng block layout) is reachable
 from tests; `tests/tests-emulation.sh` buys the driver the same thing,
 and `tests/probe/format.c` the probe's line format, for the same reason.
 
+`eth_addr.c` holds `eth_parse_addr()`, apart from `eth.c` so that
+`tests/sniffer/eth_addr.c` can build it: it accepts six two-digit hex
+fields separated by `:` and nothing else.
+
 The other three translation units (`main.c`, `eth.c`,
 `app/unix/uwb_dw1000.c`) build only on Linux, and only make sense on a
 Pi: `eth.c` wants `AF_PACKET` and Linux's `struct ifreq`, and

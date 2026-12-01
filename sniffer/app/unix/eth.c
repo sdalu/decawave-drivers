@@ -272,24 +272,4 @@ eth_send(const uint8_t *dstaddr,
 
     return 0;
 }
-
-
-
-int
-eth_parse_addr(const char *str, uint8_t *addr)
-{    
-    unsigned int val[6];
-    int scan_end;
-    int s = sscanf(str, "%02x:%02x:%02x:%02x:%02x:%02x%n",
-		   &val[0], &val[1], &val[2],
-		   &val[3], &val[4], &val[5], &scan_end);
-    if ((s != 6) || (str[scan_end] != '\0'))
-	return -1;
-
-    assert(ETH_HWADDR_SIZE >= 6);
-    for (int i = 0 ; i < 6 ; i++)
-	addr[i] = val[i];
-
-    return 0;
-}
    

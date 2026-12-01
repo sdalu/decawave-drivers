@@ -58,7 +58,8 @@ holds the two to each other.
 is how to hear nodes that use the Decawave SFD:
 with it on, the receiver hears only the Decawave sequence.
 
-`<dst_macaddr>` is optional: give it to send frames over ethernet, `-w`
+`<dst_macaddr>` is written `00:1a:2b:3c:4d:5e`, six two-digit hex fields
+and no other form, and is optional: give it to send frames over ethernet, `-w`
 to write pcapng, or both. At least one of the two is required, since a
 run with neither would capture and then discard every frame.
 
