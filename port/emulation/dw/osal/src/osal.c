@@ -2312,16 +2312,26 @@ static void e_rx_write_diag(struct dw1000_emulation *e,
     E_REG_IC_WRITE16_KEY(e, d->cir_pwr,   RX_FQUAL, RX_FQUAL_CIR_PWR);
 }
 
+/* The receive-timing registers of one reception: RX_TTCKI and RX_TTCKO
+ * (fake values, the model has no clock tracking), RX_TIME's stamp and
+ * raw stamp, and the diagnostics. Shared by the reception that
+ * completes at once and by the LDE phase. */
+static void e_rx_write_timing(struct dw1000_emulation *e, uint64_t stamp,
+			      uint64_t rawst,
+			      const struct dw1000_emulation_rx_diagnostics *d) {
+    uint32_t rx_ttcki = 0x1000;
+    uint64_t rx_ttcko = 0;
+    E_REG_IC_WRITE32_KEY(e, rx_ttcki, RX_TTCKI);
+    E_REG_IC_WRITE40_KEY(e, rx_ttcko, RX_TTCKO);
+    E_REG_IC_WRITE40_KEY(e, stamp, RX_TIME, RX_TIME_RX_STAMP);
+    E_REG_IC_WRITE40_KEY(e, rawst, RX_TIME, RX_TIME_RX_RAWST);
+    e_rx_write_diag(e, d);
+}
+
 static bool e_lde_complete(struct dw1000_emulation *e) {
     bool edge;
 
-    uint32_t rx_ttcki = 0x1000; // Fake value, as in the RSVC_RX case
-    uint64_t rx_ttcko = 0;      // Fake value, likewise
-    E_REG_IC_WRITE32_KEY(e, rx_ttcki, RX_TTCKI);
-    E_REG_IC_WRITE40_KEY(e, rx_ttcko, RX_TTCKO);
-    E_REG_IC_WRITE40_KEY(e, e->lde_rx_stamp, RX_TIME, RX_TIME_RX_STAMP);
-    E_REG_IC_WRITE40_KEY(e, e->lde_rx_rawst, RX_TIME, RX_TIME_RX_RAWST);
-    e_rx_write_diag(e, &e->lde_rx_diag);
+    e_rx_write_timing(e, e->lde_rx_stamp, e->lde_rx_rawst, &e->lde_rx_diag);
 
     uint32_t sys_status = E_REG_IC_READ32_KEY(e, SYS_STATUS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_LDEDONE);
@@ -3133,10 +3143,6 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	DW1000_SET_FLG(sys_status, SYS_STATUS_RXDFR);
 	DW1000_CLR_FLG(sys_status, SYS_STATUS_RXRFTO);  // Not emulated
 
-	// RX_TTCKI / RX_TTCKO
-	uint32_t rx_ttcki = 0x1000; // Fake value, need improvement
-	uint64_t rx_ttcko = 0;      // Fake value, need improvement
-
         // Antenna delay
 	uint16_t antenna_delay = E_REG_IC_READ16_KEY(e, LDE_IF, LDE_RXANTD);
 
@@ -3225,8 +3231,6 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 		DW1000_SET_FLG(sys_status, SYS_STATUS_LDEDONE);
 	    else
 		DW1000_CLR_FLG(sys_status, SYS_STATUS_LDEDONE);
-	    E_REG_IC_WRITE32_KEY(e, rx_ttcki, RX_TTCKI);
-	    E_REG_IC_WRITE40_KEY(e, rx_ttcko, RX_TTCKO);
 	    struct dw1000_emulation_rx_diagnostics diag = e->rx_diag;
 	    uint64_t stamp = rx_stamp;
 	    if (!lde_run) {
@@ -3234,9 +3238,7 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 		diag.fp_index = 0;
 		diag.fp_ampl1 = 0;
 	    }
-	    E_REG_IC_WRITE40_KEY(e, stamp,   RX_TIME, RX_TIME_RX_STAMP);
-	    E_REG_IC_WRITE40_KEY(e, rx_rawst, RX_TIME, RX_TIME_RX_RAWST);
-	    e_rx_write_diag(e, &diag);
+	    e_rx_write_timing(e, stamp, rx_rawst, &diag);
 	} else {
 	    DW1000_CLR_FLG(sys_status, SYS_STATUS_LDEDONE);
 	    e->lde_rx_stamp = rx_stamp;
