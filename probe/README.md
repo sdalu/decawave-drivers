@@ -436,7 +436,11 @@ ends with a summary line of its own: `tx: 3000/3000 started, 3000
 completed, 0 consumed` (with `--lead`, the late ones too, and the
 latency line),
 then the frames behind their slot; `rx: N frames received over S s` and `rx: N frames REJECTED
-by the chip`, the second separating corrupt frames from no frames.
+by the chip`, the second separating corrupt frames from no frames, and
+`rx: N receiver overruns` when both buffers were held and frames were
+lost: the chip overruns only when `RXAUTR` re-enables the receiver,
+which the Unix shell leaves off, so this line counts only on a node
+set otherwise.
 
 `status` names the first link that failed in the chain POLL, RESPONSE,
 FINAL, REPORT, the instants, the arithmetic, so that an attempt that

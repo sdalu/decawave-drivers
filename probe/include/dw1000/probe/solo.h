@@ -328,7 +328,11 @@ struct dw1000_probe_rx_result {
                                  PHR, SFD timeout (not receiver overruns,
                                  counted apart below)                      */
     uint32_t overruns;      /**< receiver overruns (rx_error with RXOVRR:
-                                 both buffers held, good frames lost)      */
+                                 both buffers held, good frames lost).
+                                 The chip overruns only when RXAUTR
+                                 re-enables the receiver into a full
+                                 pair, so with rxauto clear this
+                                 stays 0                                   */
     dw1000_probe_settle_state_t settle; /**< the verdict; SAMPLING when no
                                  settle rule ran                           */
 };
