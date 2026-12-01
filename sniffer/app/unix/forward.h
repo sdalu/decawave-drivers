@@ -138,7 +138,7 @@ enum forward_end {
  * FORWARD_END_DRAINED: that is how a signal ends a run, and a @p stop
  * already set by the signal does not cut the drain short. When @p count
  * is not 0 and that many frames were delivered, or when no output sink
- * is left open, it sets @p stop, so the producer leaves its loop at its
+ * is left open, it calls capture_consumer_gone() and sets @p stop, so the producer leaves its loop at its
  * next wake-up, and returns at once, leaving the rest in the ring.
  * When @p abandon is set (the second signal: the drain is given up) it
  * returns FORWARD_END_ABANDONED before taking another frame, whatever is

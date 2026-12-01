@@ -361,6 +361,10 @@ _report_stats(const char *what)
 		 ss->dropped);
     }
 
+    if (cs.captured_after_stop)
+	WARN("%s: captured after the stop %" PRIu64, what,
+	     cs.captured_after_stop);
+
     if (cs.overrun || cs.truncated)
 	WARN("%s: lost %" PRIu64 " to the ring (forwarding fell behind),"
 	     " truncated %" PRIu64,

@@ -195,7 +195,10 @@ overrunning, and how many receive errors the chip reported, broken
 down by cause. Those two loss counts are kept apart because they are
 fixed by different things: a ring loss means the host fell behind its
 own forwarding, a chip overrun means the host fell behind the radio
-itself.
+itself. A run that ends on `--count`, or because no output is left,
+keeps receiving until the reader sees the stop; those frames are stored
+nowhere and are reported apart as `captured after the stop N`, not as
+ring loss.
 
 A second Ctrl-C (or `TERM`) abandons the drain: the forwarder stops at
 the next frame, the run prints the same account without waiting for it,

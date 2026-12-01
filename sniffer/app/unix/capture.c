@@ -107,6 +107,7 @@ static uint64_t             rx_frame_seq;	/* frames published        */
 static bool                 rx_claimed;		/* slot rx_frame_seq taken */
 static uint64_t             rx_read_upto;	/* frames consumed         */
 static bool                 rx_finished;	/* no more puts            */
+static bool                 rx_gone;		/* no more gets            */
 static struct capture_stats stats;
 
 /* The lock inherits priority because its two holders run at different
@@ -161,6 +162,7 @@ capture_init(const struct capture_ops *ops)
     rx_claimed   = false;
     rx_read_upto = 0;
     rx_finished  = false;
+    rx_gone      = false;
     memset(&stats, 0, sizeof(stats));
     pthread_mutex_unlock(&rx_lock);
 
@@ -221,6 +223,12 @@ _put(size_t length, uint32_t flags)
      * From here until the publish below the forwarder treats the slot as
      * written over (see the invariant at the top of this file). */
     pthread_mutex_lock(&rx_lock);
+    if (rx_gone) {
+	/* Nobody will take it: not a ring loss, and not stored. */
+	stats.captured_after_stop++;
+	pthread_mutex_unlock(&rx_lock);
+	return;
+    }
     uint64_t seq       = rx_frame_seq;
     uint64_t lost_chip = stats.lost_chip;
     rx_claimed = true;
@@ -384,6 +392,14 @@ capture_finish(void)
     pthread_mutex_lock(&rx_lock);
     rx_finished = true;
     pthread_cond_broadcast(&rx_cond);
+    pthread_mutex_unlock(&rx_lock);
+}
+
+void
+capture_consumer_gone(void)
+{
+    pthread_mutex_lock(&rx_lock);
+    rx_gone = true;
     pthread_mutex_unlock(&rx_lock);
 }
 

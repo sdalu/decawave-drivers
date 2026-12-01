@@ -192,11 +192,13 @@ forward_run(const struct forward_opts *opts,
 	     * left to send frames ends here, cleanly, rather than
 	     * capturing for nobody. */
 	    if (forward_outputs_open(sinks, nsinks) == 0) {
+		capture_consumer_gone();
 		atomic_store(stop, true);
 		return FORWARD_END_NO_OUTPUT;
 	    }
 
 	    if ((count > 0) && (fw.delivered >= count)) {
+		capture_consumer_gone();
 		atomic_store(stop, true);
 		return FORWARD_END_COUNT;
 	    }

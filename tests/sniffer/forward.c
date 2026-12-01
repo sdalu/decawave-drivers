@@ -626,6 +626,52 @@ run_stops_with_no_output(void)
 }
 
 
+/* After the run ends on the count or on no output, the reader may still
+ * put frames until it sees the stop flag: they are not ring loss. */
+static const char *
+_after_stop(unsigned long count, bool fail_outputs, enum forward_end want)
+{
+    struct forward_opts  o = { .filter = false, .want_line = false };
+    struct capture_stats st;
+    atomic_bool          stop;
+    const char          *why;
+
+    _reset();
+    if (fail_outputs) {
+	recs[0].result = -1;
+	recs[1].result = -1;
+    }
+    if ((why = _fill(CAPTURE_RING_DEPTH)) != NULL)
+	return why;
+    atomic_init(&stop, false);
+
+    if (forward_run(&o, sinks, NSINKS, count, &stop, &abandon) != want)
+	return "the run did not end as expected";
+    capture_put(8, false);
+    capture_put(8, false);
+
+    st = capture_stats();
+    if (st.overrun != 0)
+	return REASON("overrun %" PRIu64 " for frames put after the stop",
+		      st.overrun);
+    if (st.captured_after_stop != 2)
+	return REASON("captured_after_stop %" PRIu64 ", wanted 2",
+		      st.captured_after_stop);
+    return NULL;
+}
+
+static const char *
+run_count_then_puts(void)
+{
+    return _after_stop(1, false, FORWARD_END_COUNT);
+}
+
+static const char *
+run_no_output_then_puts(void)
+{
+    return _after_stop(0, true, FORWARD_END_NO_OUTPUT);
+}
+
 static const char *
 run_publishes(void)
 {
@@ -733,6 +779,10 @@ main(void)
 	 run_dropped_not_counted());
     step("run: no output left ends the run and sets the flag",
 	 run_stops_with_no_output());
+    step("run: frames put after the count are not ring loss",
+	 run_count_then_puts());
+    step("run: frames put after no output is left are not ring loss",
+	 run_no_output_then_puts());
     step("run: its counts, each sink's and the dissectors' are published",
 	 run_publishes());
 

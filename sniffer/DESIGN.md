@@ -568,6 +568,13 @@ blocked, and the periodic line and the total cannot disagree. Losses
 are warned about when a count moves rather than on every frame, so a
 burst of losses does not itself cost the reader time.
 
+When `forward_run()` ends on `--count` or on no output left, it calls
+`capture_consumer_gone()` before it sets the stop flag. From then
+`capture_put()` stores nothing and counts the frame in
+`captured_after_stop`, and no overrun is booked: the reader keeps
+putting until its next wake-up sees the flag, and a ring nobody reads
+loses nothing.
+
 ## Frame filtering: off, and no switch to turn it on
 
 `main.c` disables hardware frame filtering explicitly

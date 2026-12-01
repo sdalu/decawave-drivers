@@ -181,6 +181,8 @@ struct capture_stats {
     uint64_t      truncated;	/**< frames longer than a slot          */
     uint64_t      high_water;	/**< deepest the ring has been          */
     uint64_t      lost_chip;	/**< chip overruns noted so far         */
+    uint64_t      captured_after_stop; /**< frames put after the consumer
+				     left: not stored, not an overrun   */
     struct capture_forwarded fwd; /**< the forwarder's last publish     */
 };
 
@@ -310,6 +312,15 @@ void capture_test_start_at(uint64_t n);
  * from capture_wait(). capture_init() clears it.
  */
 void capture_finish(void);
+
+/**
+ * Say the consumer has stopped taking frames: no capture_get() follows.
+ *
+ * From here capture_put() stores nothing and counts the frame in
+ * @p capture_stats::captured_after_stop, and no overrun is booked, since
+ * nothing is lost by a ring nobody reads. capture_init() clears it.
+ */
+void capture_consumer_gone(void);
 
 /**
  * Publish the forwarder's counts, for capture_stats() to hand out.
