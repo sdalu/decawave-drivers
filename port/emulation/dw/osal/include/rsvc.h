@@ -76,7 +76,8 @@ rsvc_t *rsvc_open(char *socket_path, char *nickname, int *error);
 /**
  * Close the connection with the remote service: stop and join the reader
  * thread, then close the descriptor. A second call on the same context
- * does nothing.
+ * does nothing. It must not run while another thread is in a call on
+ * the same context, since it destroys the lock that call still takes.
  *
  * @param rsvc		pointer to rsvc context
  */

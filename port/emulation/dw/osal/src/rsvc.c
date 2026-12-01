@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -160,7 +161,7 @@ struct rsvc {
     uint16_t handler_type;		//  of this type; guarded by mutex
     pthread_cond_t handler_done;	// signalled when the handler returns
     
-    uint64_t seq_id;			// global sequence id
+    uint64_t seq_id;			// id of the last request sent
 
     char *nickname;			// node nickname
     
@@ -217,6 +218,24 @@ static inline void
 rsvc_unlock(rsvc_t *rsvc) {
     int rc = pthread_mutex_unlock(&rsvc->mutex);
     assert(rc == 0);
+}
+
+
+/*
+ * Wait on @p sem until the CLOCK_MONOTONIC instant @p deadline: a step of
+ * the wall clock must neither cut a reply wait short nor stretch it.
+ */
+static int
+rsvc_sem_wait_until(sem_t *sem, const struct timespec *deadline)
+{
+#if defined(__FreeBSD__)
+    return sem_clockwait_np(sem, CLOCK_MONOTONIC, TIMER_ABSTIME,
+			    deadline, NULL);
+#elif defined(__GLIBC__)
+    return sem_clockwait(sem, CLOCK_MONOTONIC, deadline);
+#else
+#error "no semaphore wait against CLOCK_MONOTONIC on this platform"
+#endif
 }
 
 
@@ -434,7 +453,7 @@ rsvc_loop(void *args)
 	// Reply to one of our request?
 	} else {
 	    RSVC_DEBUG("loop: processing in-progress operation"
-		       " (%lu)", hdr.id);
+		       " (%" PRIu64 ")", hdr.id);
 	    // Lookup for an in progress operation
 	    RSVC_LOCK(rsvc);
 	    for (inprogress = TAILQ_FIRST(&rsvc->inprogress) ;
@@ -449,7 +468,8 @@ rsvc_loop(void *args)
 	    
 	    // No waiter: the call timed out before its reply came
 	    if (inprogress == NULL) {
-		RSVC_DEBUG("loop: reply %lu has no waiter, dropped", hdr.id);
+		RSVC_DEBUG("loop: reply %" PRIu64 " has no waiter, dropped",
+			   hdr.id);
 		continue;
 	    }
 
@@ -515,7 +535,8 @@ rsvc_call_extended(rsvc_t *rsvc, uint16_t type,
     rc = sem_init(&inprogress.sem, 0, 0);
     assert(rc == 0);
     RSVC_LOCK(rsvc);
-    hdr.id = inprogress.id = rsvc->seq_id++;
+    // From 1: id 0 is the server's, on the frames it sends unprompted
+    hdr.id = inprogress.id = ++rsvc->seq_id;
     TAILQ_INSERT_TAIL(&rsvc->inprogress, &inprogress, entries);
     RSVC_UNLOCK(rsvc);
     
@@ -569,7 +590,7 @@ rsvc_call_extended(rsvc_t *rsvc, uint16_t type,
 	struct timespec deadline;
 	bool            expired = false;
 
-	clock_gettime(CLOCK_REALTIME, &deadline);
+	clock_gettime(CLOCK_MONOTONIC, &deadline);
 	deadline.tv_sec  += rsvc->reply_timeout_ms / 1000;
 	deadline.tv_nsec += (long)(rsvc->reply_timeout_ms % 1000) * 1000000L;
 	if (deadline.tv_nsec >= 1000000000L) {
@@ -577,7 +598,7 @@ rsvc_call_extended(rsvc_t *rsvc, uint16_t type,
 	    deadline.tv_sec  += 1;
 	}
 
-	while (sem_timedwait(&inprogress.sem, &deadline) < 0) {
+	while (rsvc_sem_wait_until(&inprogress.sem, &deadline) < 0) {
 	    if (errno == EINTR)
 		continue;
 	    assert(errno == ETIMEDOUT);
