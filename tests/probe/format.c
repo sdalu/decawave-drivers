@@ -644,6 +644,7 @@ case_stats_ready_temp(void)
 	.drop_dst            = 4,
 	.drop_src            = 6,
 	.drop_seq            = 5,
+	.rx_rejected         = 7,
     };
     struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
@@ -656,7 +657,7 @@ case_stats_ready_temp(void)
 	    " driver=1.1.0 ok=38 of=40"
 	    " rx_frames=97 drop_unwatched=2 drop_overrun=1 drop_foreign=11"
 	    " drop_short=0 drop_type=3 drop_dst=4 drop_src=6 drop_seq=5"
-	    " node=D4 run=r1") != 0)
+	    " rx_rejected=7 node=D4 run=r1") != 0)
 	return REASON("STATS: got '%s'", buf);
 
     /* An output-off setting is -1 in the applied field and prints "off",

@@ -306,7 +306,7 @@ TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     init_ttck_ppm=-1.721 init_carint_ppm=-1.684
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
     xseq=2 status=ok node=rpi-c role=twr_init run=-
-STATS role=twr_init … ok=30 of=30 rx_frames=70 drop_unwatched=0 …
+STATS role=twr_init … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
 ```
 
 The responder prints `READY` before it listens, one `TWRR` line per
@@ -314,6 +314,13 @@ POLL it heard, and its own `STATS` line at the end, `of=` being the
 POLLs it answered (the warm-up included) and `ok=` the REPORTs it
 sent. The initiator's `ok=` is the count of its records with
 `status=ok`.
+
+`STATS` also accounts for what the receiver took. `rx_frames=` counts
+the frames delivered, and the `drop_` keys say why each one not waited
+for was set aside. `rx_rejected=` counts the receptions the chip
+rejected (a bad header or CRC, an SFD timeout, a lost Reed-Solomon
+sync), which never reach `rx_frames`. So a lost REPORT shows as one more rejection when it
+arrived unreadable, and as nothing at all when it never arrived.
 
 Every line ends with its provenance, `node=` (the `--node` name) and,
 where there is one, `role=`, then `run=`. The `run=` value is `-` in

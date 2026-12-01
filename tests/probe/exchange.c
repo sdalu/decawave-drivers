@@ -1087,6 +1087,7 @@ step_account(struct stub *s)
 	{ "drop_type",      1 },
 	{ "drop_dst",       1 },
 	{ "drop_overrun",   0 },
+	{ "rx_rejected",    1 },
 	{ "of",             0 },
     };
     unsigned i;
@@ -1098,11 +1099,15 @@ step_account(struct stub *s)
     /* One per reason the classifier gives, in its own order. The first
      * carries somebody else's mark, the second ours but is eight bytes
      * where a header is twelve, the third is a RESPONSE where a POLL is
-     * awaited, the fourth a POLL for another node. */
+     * awaited, the fourth a POLL for another node. The fifth fails its
+     * CRC: the chip rejects it, so it is no frame delivered, and the
+     * account counts it apart, as rx_rejected. */
     enqueue(s, "xyz", 'P', 0, OWN_ADDR,  PEER_ADDR, 12);
     enqueue(s, "dwp", 'P', 0, OWN_ADDR,  PEER_ADDR,  8);
     enqueue(s, "dwp", 'R', 0, OWN_ADDR,  PEER_ADDR, 12);
     enqueue(s, "dwp", 'P', 0, 0x0042,    PEER_ADDR, 12);
+    enqueue(s, "dwp", 'P', 0, OWN_ADDR,  PEER_ADDR, 12);
+    corrupt_last(s);
 
     nlines = 0;
     r = dw1000_probe_twr_resp_run(&dw, twr_params(1, false, 0),

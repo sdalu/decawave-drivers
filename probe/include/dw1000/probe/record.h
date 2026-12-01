@@ -716,6 +716,16 @@ size_t dw1000_probe_cir_format(char *buf, size_t len,
  * one of ours of the wrong kind; `drop_dst=` was addressed elsewhere;
  * `drop_src=` came from a node other than the one the wait expects;
  * `drop_seq=` belonged to a different exchange.
+ *
+ * `rx_rejected=` is outside the account: the receptions the chip itself
+ * rejected (DW1000_MSK_SYS_STATUS_ALL_RX_ERR: a PHR error, a CRC error,
+ * a Reed-Solomon sync loss, an SFD timeout, a leading-edge error, a
+ * frame filtered out; and a frame whose timestamp was cut), which
+ * rx_ok never sees and `rx_frames` does not count. A preamble timeout
+ * is not one: nothing began to arrive. A receiver overrun is not one of them (see
+ * dw1000_probe_cb_rx_error()). `rx_frames=0 rx_rejected=0` says nothing
+ * reached the antenna; `rx_frames=0` with rejections says frames came
+ * and none could be read.
  */
 struct dw1000_probe_stats {
     int16_t     tx_power_db_x10;     /**< APPLIED power, read back from the
@@ -752,6 +762,9 @@ struct dw1000_probe_stats {
     uint32_t    drop_dst;            /**< addressed elsewhere               */
     uint32_t    drop_src;            /**< ours, from another node           */
     uint32_t    drop_seq;            /**< a different exchange              */
+
+    /* Outside the account: no frame the chip rejects is delivered. */
+    uint32_t    rx_rejected;         /**< receptions the chip rejected      */
 };
 
 /**
