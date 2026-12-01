@@ -432,6 +432,12 @@ frame arrives                                   + lde_delay
   §5.2.2: timeouts, `ICRBP`).
 - **Auto-acknowledgement** (`AUTOACK`, `AAT`, `ACK_RESP_T`, `W4R_TIM`):
   a `WAIT4RESP` receiver comes on at once.
+- **Timeouts after a turn-on the model makes**: for the `WAIT4RESP`
+  receiver and an `RXAUTR` re-enable, `RXRFTO` and `RXPTO` count from
+  when the model processes the `TX_DONE` or the frame, not from the
+  frame's end, which the model does not compute (a delayed send's
+  RMARKER is known, the airtime after it is not; a frame's stamp is its
+  RMARKER, on the server's clock).
 - **Sleep and wake**: `WAKEUP` aborts; `AON` is storage.
 - **`RX_TTCKI`, `RX_TTCKO`**: constants `0x1000`, `0`.
 - **`DRX_CAR_INT`**: the plan's; `RXAUTR` does not clear it as the chip
