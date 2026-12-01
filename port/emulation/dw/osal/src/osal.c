@@ -66,6 +66,12 @@
 #include "model.h"
 
 
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/* The model whose mutex this thread holds (model.h, e_lock()). */
+_Thread_local struct dw1000_emulation *e_held = NULL;
+#endif
+
+
 /* The host clock (<dw1000/dw1000_time.h>, through <dw1000/dw1000.h>).
  * CLOCK_MONOTONIC, as on the unix port. Read by the driver's dropped-send
  * check, for a delayed send's deadline and the suspicion of a drop, and

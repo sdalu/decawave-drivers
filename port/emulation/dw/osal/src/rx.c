@@ -31,6 +31,7 @@
  * mutex must be held.
  */
 void e_dblbuff_publish_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     uint32_t sys_status = E_REG_IC_READ32_KEY(e, SYS_STATUS);
 
     if (e->rbp_host) DW1000_SET_FLG(sys_status, SYS_STATUS_HSRBP);
@@ -49,6 +50,7 @@ void e_dblbuff_publish_locked(struct dw1000_emulation *e) {
  * command." The mutex must be held.
  */
 void e_dblbuff_toggle_host_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     e->rbp_host = !e->rbp_host;
     if (e->pending > 0)
 	e->pending--;
@@ -116,6 +118,7 @@ static bool e_rx_auto_reenable(struct dw1000_emulation *e, bool good) {
  * IC was on while writing it.
  */
 void e_dblbuff_advance_ic_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     if (!e->dblbuff)
 	return;
 
@@ -166,6 +169,7 @@ static void e_rx_plan_copy_locked(struct e_rx_plan *to,
  */
 static const struct e_rx_plan *
 e_rx_plan_take_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     if (e->rx_queue_len == 0)
 	return &e->rx_default;
 
@@ -266,6 +270,7 @@ static uint64_t e_ticks_per_psym(struct dw1000_emulation *e) {
  * be held.
  */
 void e_rx_arm_timeouts_locked(struct dw1000_emulation *e, uint64_t from_full) {
+    E_ASSERT_LOCKED(e);
     /* Every receiver turn-on passes through here, and only a turn-on
      * does: the host's RXENAB, a delayed receive coming due, the
      * WAIT4RESP receiver at the end of a send, and the three RXAUTR
@@ -323,6 +328,7 @@ void e_rx_arm_timeouts_locked(struct dw1000_emulation *e, uint64_t from_full) {
  * NOT be held; the caller has already moved the state.
  */
 static int e_rx_engage(struct dw1000_emulation *e) {
+    E_ASSERT_UNLOCKED(e);
     EMU_DEBUG("rx_start: requesting rx start (sending RX_CONFIG packet)");
     struct dw1000_driver_iopkt iopkt = {
 	 .drvid           = (uintptr_t) e,
@@ -412,6 +418,7 @@ int dw1000_emulation_recv(struct dw1000_emulation *e) {
 
 /* A delayed receive has come due. */
 void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
+    E_ASSERT_UNLOCKED(e);
     e_lock(e);
     if (!E_IS_STATE(e, RX_WAIT) ||
 	!e_deadline_current_locked(e, E_DEADLINE_RX, seq)) {
@@ -435,6 +442,7 @@ void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
  */
 void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
 			  uint64_t flag) {
+    E_ASSERT_UNLOCKED(e);
     bool edge;
 
     e_lock(e);
@@ -530,6 +538,7 @@ static bool e_lde_complete(struct dw1000_emulation *e) {
 }
 
 void e_deadline_fire_lde(struct dw1000_emulation *e, uint64_t seq) {
+    E_ASSERT_UNLOCKED(e);
     bool edge;
 
     e_lock(e);
@@ -554,6 +563,7 @@ void e_deadline_fire_lde(struct dw1000_emulation *e, uint64_t seq) {
 bool e_rx_arrival_locked(struct dw1000_emulation *e,
 			 struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
 			 bool *edge, bool *taken) {
+    E_ASSERT_LOCKED(e);
     // Frame length
     int framelen = iopktlen - offsetof(struct dw1000_driver_iopkt,rx.frame);
     DW1000_ASSERT((framelen >= 2) && (framelen <= DW1000_LEN_RX_BUFFER),

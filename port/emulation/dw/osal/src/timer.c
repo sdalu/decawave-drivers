@@ -30,6 +30,7 @@
  */
 bool e_deadline_current_locked(struct dw1000_emulation *e, int which,
 			       uint64_t seq) {
+    E_ASSERT_LOCKED(e);
     return !e->deadline[which].armed && (e->deadline[which].seq == seq);
 }
 
@@ -38,6 +39,7 @@ bool e_deadline_current_locked(struct dw1000_emulation *e, int which,
  */
 void e_deadline_arm_locked(struct dw1000_emulation *e, int which,
 			   uint64_t at, uint64_t arg) {
+    E_ASSERT_LOCKED(e);
     DW1000_ASSERT(which >= 0 && which < E_DEADLINE_COUNT,
 		  "deadline index in range");
     e->deadline[which].armed = true;
@@ -61,6 +63,7 @@ void e_deadline_arm_locked(struct dw1000_emulation *e, int which,
  * the stamp it took.
  */
 void e_deadline_disarm_locked(struct dw1000_emulation *e, int which) {
+    E_ASSERT_LOCKED(e);
     DW1000_ASSERT(which >= 0 && which < E_DEADLINE_COUNT,
 		  "deadline index in range");
     e->deadline[which].armed = false;
@@ -71,6 +74,7 @@ void e_deadline_disarm_locked(struct dw1000_emulation *e, int which) {
  * each slot cancelled as e_deadline_disarm_locked() does it.
  */
 void e_deadline_disarm_all_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     for (int i = 0 ; i < E_DEADLINE_COUNT ; i++) {
 	e_deadline_disarm_locked(e, i);
     }
@@ -83,6 +87,7 @@ void e_deadline_disarm_all_locked(struct dw1000_emulation *e) {
  */
 static int
 e_deadline_next_locked(struct dw1000_emulation *e, uint64_t now_full) {
+    E_ASSERT_LOCKED(e);
     int     best  = -1;
     int64_t bestd = 0;
 
@@ -105,6 +110,7 @@ e_deadline_next_locked(struct dw1000_emulation *e, uint64_t now_full) {
  * may cancel the operation in the gap.
  */
 static void e_timer_hold_gap_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     if (!e->timer_hold)
 	return;
 
@@ -138,8 +144,7 @@ void *e_timer_thread(void *args) {
 	    /* Not yet. Sleep on the clock the deadline is expressed in,
 	     * until signalled or until it reaches the deadline.
 	     */
-	    e_clock->wait_until(e_clock->arg, &e->timer_cond, &e->mutex,
-				e->deadline[next].at);
+	    e_clock_wait_until(e, &e->timer_cond, e->deadline[next].at);
 	    // Re-derive everything: the slot may have been disarmed.
 	    continue;
 	}
@@ -192,6 +197,7 @@ void *e_timer_thread(void *args) {
  * must be held.
  */
 static bool e_timer_quiet_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     if (!e->timer_running || e->timer_stop)
 	return true;
     if (e->timer_taken != e->timer_actions)

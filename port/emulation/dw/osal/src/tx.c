@@ -75,6 +75,7 @@ static uint64_t e_tx_ton(struct dw1000_emulation *e) {
  */
 static int e_tx_deliver(struct dw1000_emulation *e,
 			struct dw1000_driver_iopkt *pkt, size_t len) {
+    E_ASSERT_UNLOCKED(e);
     /* Not const: rsvc_i() takes void*, and adding a cast here to keep a
      * const that the call cannot honour would say less than this does.
      */
@@ -116,7 +117,8 @@ static int e_tx_engage(struct dw1000_emulation *e) {
  * returned for the caller to fire once the mutex is released. The mutex
  * must be held.
  */
-static bool e_tx_enable_flags(struct dw1000_emulation *e) {
+static bool e_tx_enable_flags_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     // 40 bits: TXPUTE is bit 34, and the 32-bit accessors would drop it
     uint64_t sys_status = E_REG_IC_READ40_KEY(e, SYS_STATUS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_TXFRB);
@@ -143,6 +145,7 @@ static bool e_tx_enable_flags(struct dw1000_emulation *e) {
  * behind the host's back.
  */
 void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
+    E_ASSERT_UNLOCKED(e);
     struct dw1000_driver_iopkt pkt;
     size_t                     len;
     bool                       edge;
@@ -156,7 +159,7 @@ void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
     }
     if (E_IS_STATE(e, TX_WAIT)) {
 	E_SET_STATE(e, TX);
-	edge = e_tx_enable_flags(e);
+	edge = e_tx_enable_flags_locked(e);
 	e_deadline_arm_locked(e, E_DEADLINE_TX, e->tx_rmarker, 0);
 	e_unlock(e);
 
@@ -306,7 +309,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 
     if (!delayed) {
 	e->tx_rawst = 0;
-	bool edge = e_tx_enable_flags(e);
+	bool edge = e_tx_enable_flags_locked(e);
 	e_unlock(e);
 
 	if (edge) e_irq_fire(e);
@@ -365,6 +368,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
  */
 bool e_tx_done_locked(struct dw1000_emulation *e,
 		      struct dw1000_driver_iopkt *iopkt) {
+    E_ASSERT_LOCKED(e);
     EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ", seq=%" PRIu32 ")",
 	      (uint64_t)iopkt->tx_done.timestamp,
 	      (uint32_t)iopkt->tx_done.seq);

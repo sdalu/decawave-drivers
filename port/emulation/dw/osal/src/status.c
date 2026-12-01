@@ -59,10 +59,12 @@ _Static_assert((E_MSK_SYS_STATUS_SWING & ~(0xffu << (8 * E_SYS_STATUS_SWING_BYTE
  * The mutex must be held for all three.
  */
 void e_rx_live_set_locked(struct dw1000_emulation *e, uint32_t sys_status) {
+    E_ASSERT_LOCKED(e);
     e->rx_live = sys_status & E_MSK_SYS_STATUS_SWING;
 }
 
 void e_rx_live_clear_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     e->rx_live = 0;
 }
 
@@ -84,6 +86,7 @@ void e_rx_live_clear_locked(struct dw1000_emulation *e) {
  */
 void e_status_live_view_locked(struct dw1000_emulation *e, size_t offset,
 			       uint8_t *data, size_t length) {
+    E_ASSERT_LOCKED(e);
     if (!e->dblbuff || (e->rbp_host != e->rbp_ic) || (e->pending != 0))
 	return;
     if ((offset > E_SYS_STATUS_SWING_BYTE) ||
@@ -133,6 +136,7 @@ void e_status_live_view_locked(struct dw1000_emulation *e, size_t offset,
  * Called before anything reads SYS_STATUS. The mutex must be held.
  */
 void e_status_derived_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     uint64_t now      = e_clock_full();
     uint64_t sys_stat = E_REG_IC_READ40_KEY(e, SYS_STATUS);
     bool     hpdwarn  = false;
@@ -200,6 +204,7 @@ bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
  * held; nothing here leaves the model.
  */
 bool e_irq_update_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
     // HPDWARN and TXPUTE are conditions; settle them before reading.
     e_status_derived_locked(e);
 
@@ -243,6 +248,7 @@ bool e_irq_update_locked(struct dw1000_emulation *e) {
  * dropped, nobody being left to deliver it.
  */
 void e_irq_fire(struct dw1000_emulation *e) {
+    E_ASSERT_UNLOCKED(e);
     if (e->line_cb == NULL)
 	return;
 
