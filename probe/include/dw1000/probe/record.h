@@ -151,12 +151,12 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  *    prints `-`. That is a deliberate departure, and the only one a
  *    reader could notice without being told.
  *
- * Temperature and voltage have no failure path (the driver's read is a
- * void function), so the initiator's pair, the recording end's, is
- * present in every record.
+ * Temperature and voltage are absent when the driver refuses the read
+ * (dw1000_read_temp_vbat() returns false while a send is pending); each
+ * end reads its die once per exchange and does not retry.
  *
- * The sixteen receive diagnostics have no failure path either (the read
- * is a void function too), so one is absent only for the first reason:
+ * The sixteen receive diagnostics have no failure path (the read is a
+ * void function), so one is absent only for the first reason:
  * it never travelled. Each has its own bit all the same, so that a
  * field is absent in the one way every other field is.
  */

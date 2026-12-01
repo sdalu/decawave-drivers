@@ -66,9 +66,12 @@
  * forced: both are races by construction, and a test that produced one
  * on demand would be pinning its own scheduler.
  *
- * The medium is a thread and the two rules it must keep are smoke.c's,
- * for the same reasons given at the top of that file: the line callback
- * only signals, and every request is answered.
+ * The medium is a thread and the rule it must keep is smoke.c's, for
+ * the reason given at the top of that file: every request is answered.
+ * The line callback runs on the model's own IRQ thread, once per edge,
+ * with no lock held (port/emulation/README.md, Threads), so it may call
+ * the driver; here it only signals, because the probe's roles take the
+ * events themselves, on their own thread (osal.h).
  *
  * The whole run is under alarm(20).
  */
@@ -655,12 +658,13 @@ static dw1000_config_t *cfgp;
 /* When set by a step, every edge of the interrupt line is lost before
  * the latch, as an edge the host's GPIO missed is: the role sees an
  * event only by a pass of its own. Atomic, the step's thread setting
- * what the reader thread reads. */
+ * what the model's IRQ thread reads. */
 static atomic_bool edges_lost;
 
-/* On the rsvc reader thread, inside the model's own mutex: it may only
- * say that something happened, which is the probe OSAL's latch. The
- * role waiting on it takes the events itself. */
+/* On the model's IRQ thread, once per edge, in order, with no lock
+ * held: it could call the driver, and here only says that something
+ * happened, which is the probe OSAL's latch. The role waiting on it
+ * takes the events itself, on its own thread. */
 static void
 line_cb(int line, void *args)
 {

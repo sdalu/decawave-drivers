@@ -105,17 +105,11 @@ void dw1000_sleep(uint32_t us);
  * The permanent reason is the RTOS ones: there the wake context is an
  * interrupt handler, and a blocking SPI transaction is not something an
  * interrupt handler may start. That holds for every such OSAL and will
- * not change. A host OSAL has its own reasons, which are not the same
- * reasons and do not move together: under the emulation medium the wake
- * context is the socket reader thread, and a driver call from it issues
- * a request and then blocks waiting for a reply that only that same
- * thread could have delivered: a hang, not an error.
- *
- * That OSAL is itself the argument for stating the rule once rather than
- * per platform. It had TWO independent reasons for this prohibition, a
- * lock and the reader thread; one was removed and the other was not, and
- * for a while it was believed both had gone. A contract resting on any
- * particular OSAL's internals would have been quietly wrong in between.
+ * not change. A host OSAL may well allow a driver call from its wake
+ * context (the emulation's line callback runs on a thread of its own,
+ * with no lock held), and the rule holds there all the same: it rests on
+ * the probe's design, one thread owning the chip, not on any OSAL's
+ * internals, so it is stated once rather than per platform.
  * This one does not vary per OSAL, and the probe is written once against
  * it.
  *

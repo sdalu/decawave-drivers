@@ -18,32 +18,53 @@ split the way they are.
 ```text
 probe/
   DESIGN.md              the reasoning
-  include/dw1000/probe/  the API: record, role, settle, exchange, solo,
-                         callbacks, osal
-  src/                   role.c, record.c, settle.c
-                                     (no <dw1000/dw1000.h>)
-                         exchange.c  the two-node exchange
-                         capture.c   the event pass, the radio
-                                     callbacks, the capture ring
-                                     and its counts
-                         solo.c      tx, rx, temperature, and the
-                                     read-backs (both drive the chip)
-                         stress.c    the tx role's preemption stress
+  include/dw1000/probe/  the API
+                         record.h     the record, the line formats, the
+                                      status values
+                         role.h       the role names
+                         settle.h     the settle rule and its parameters
+                         radio.h      the radio options, their checks and
+                                      the SETUP line
+                         exchange.h   twr_init, twr_resp and their
+                                      parameters
+                         solo.h       tx, rx, temperature, the read-backs
+                         callbacks.h  the four radio callbacks, with the
+                                      receiver re-arm
+                         osal.h       what a host supplies
+  src/                   role.c, record.c, settle.c, fmt.h, random.h
+                                      (no <dw1000/dw1000.h>)
+                         fmt.h        the `-` rule for a string field
+                                      (private)
+                         random.h     the generator of the tx jitter and
+                                      the stress (private)
+                         radio.c      the radio options' spelling and
+                                      checks, and the SETUP line
+                         exchange.c   the two-node exchange
+                         capture.c    the event pass, the radio
+                                      callbacks, the capture ring, the
+                                      counts and the CIR read
+                         capture.h    the ring and the counts (private)
+                         solo.c       tx, rx, temperature, and the
+                                      read-backs
+                         stress.c     the tx role's preemption stress
+                         stress.h     its entry points (private)
   port/{posix,zephyr}/osal/src/osal.c
   app/unix/              the Raspberry Pi application, and build.sh
 ```
 
-The split is the point. `record.c`, `role.c` and `settle.c` are free of
-`<dw1000/dw1000.h>`, so the line format and the settle rule can be
-proved with no chip, no driver and no radio at all, which is what
-`make tests` does. `exchange.c`, `capture.c`, `solo.c` and `stress.c` are not
-free of it: they
-drive the chip. The probe's OSAL implements `include/dw1000/probe/osal.h`
-and nothing else.
+The split is the point. `record.c`, `role.c`, `settle.c`, `fmt.h` and
+`random.h` are free of `<dw1000/dw1000.h>`, so the line format and the
+settle rule can be proved with no chip, no driver and no radio at all,
+which is what `make tests` does. `radio.c`, `exchange.c`, `capture.c`,
+`solo.c` and `stress.c` are not free of it: they drive the chip. The
+probe's OSAL implements `include/dw1000/probe/osal.h` and nothing
+else: sleep, wait and wake, threads and pinning, and the line sink.
 
-The same `src/` runs under Zephyr: the Zephyr application
-(`zephyr-redskin/probe/`) is this code with a different probe OSAL and a
-shell around it, not a second implementation. Every role and every
+The probe's state (the capture ring, the counts, the stress) is
+file-static: one chip instance per process.
+
+The same `src/` runs under Zephyr: the Zephyr application is this code
+with a different probe OSAL and a shell around it, not a second implementation. Every role and every
 read-back lives here, so the two applications differ only in how a
 value reaches the role; see [Two platforms, one instrument](#two-platforms-one-instrument).
 
@@ -286,6 +307,10 @@ POLLs it answered (the warm-up included) and `ok=` the REPORTs it
 sent. The initiator's `ok=` is the count of its records with
 `status=ok`.
 
+Every line ends with its provenance, `node=` (the `--node` name) and,
+where there is one, `role=`, then `run=`. The `run=` value is `-` in
+every line, because no API carries a run id yet.
+
 The `TWRR` line says what the responder made of an exchange, so that a
 loss can be given a direction, which the initiator's record alone
 cannot do:
@@ -364,8 +389,9 @@ counts the recorded exchanges, `xseq` every one, the warm-up included,
 so with two warm-up exchanges `seq=0` is `xseq=2`. Both ends must run
 a probe with the same frame header.
 Every role's first line is `SETUP`, the radio the run had, read back
-off the chip, so that runs at different settings stay apart in a
-capture:
+off the chip (`pac` apart, which the chip holds only as a tuned word, so
+it comes from the driver's applied configuration), so that runs at
+different settings stay apart in a capture:
 
 ```text
 SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 node=rpi-d role=twr_resp run=-
@@ -403,14 +429,35 @@ latency line),
 then the frames behind their slot; `rx: N frames received over S s` and `rx: N frames REJECTED
 by the chip`, the second separating corrupt frames from no frames.
 
-A `status` other than `ok` says what was missing rather than dropping
-the exchange silently: `no-response` (the POLL went, nothing came
-back), `no-report` (the exchange went through FINAL and the REPORT
-never arrived, which leaves no distance at all, every estimate needing
-the responder's instants), `no-t-rf` (a double-sided exchange whose
-REPORT carried no `t_rf`, the responder having run single-sided facing
-a double-sided initiator; `ss_mm` is judged on its own and printed when
-it could be computed).
+`status` names the first link that failed in the chain POLL, RESPONSE,
+FINAL, REPORT, the instants, the arithmetic, so that an attempt that
+does not resolve still says what was missing rather than dropping the
+exchange silently. `ok` means no link failed; `no-<thing>` is a frame
+or an instant that did not leave or arrive; `bad-<thing>` is arithmetic
+that failed on instants that were all there. In the order of
+precedence, the first that applies being the status:
+
+- `no-poll`: the POLL could not be sent (no transmit completion, `t_sp`
+  absent);
+- `no-response`: the POLL went and no RESPONSE came by the deadline;
+- `no-final`: the RESPONSE came and the FINAL could not be sent (`t_sf`
+  absent);
+- `no-report`: the FINAL went (single-sided: the RESPONSE came) and no
+  REPORT, which leaves no distance at all, every estimate needing the
+  responder's instants;
+- `no-t-rf`: double-sided, and the REPORT carried no `t_rf`, the
+  responder having run single-sided facing a double-sided initiator; set
+  whatever `ss_mm` is, which is judged on its own and printed when it
+  could be computed;
+- `bad-distance`: every instant the exchange needs is there and a
+  distance it yields is not: one past 32 bits of tenths of a millimetre,
+  or `sym_mm` and `asym_mm` with four intervals summing to zero or a
+  product too large for 64 bits;
+- `ok`: none of the above, every distance the exchange yields is
+  printed (`ss_mm` single-sided, all three double-sided).
+
+The status never says which values a record carries: the `-` marks do,
+`ok` apart, which promises every distance the exchange yields.
 `resp_temp` and `resp_vbat` are absent when the responder's die read was
 refused. The `drop_*` counters
 on the `STATS` line separate "not heard" from "heard and rejected", and
@@ -468,7 +515,7 @@ are the probe's.
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
-| role options | before the role | after it; also `--own=` `--peer=`; no `--lead`, `--io`, `--cpu` yet |
+| role options | before the role | after it; the two addresses are options too; no `--lead`, `--io`, `--cpu` yet |
 | a setting lasts | one invocation, defaults every time | until changed: settings stick |
 | run length | unbounded: the line buffer grows | the 64-line buffer: twr counts up to 60, `rx`/`temperature` up to 62 s, the settle give-up up to 62 windows |
 

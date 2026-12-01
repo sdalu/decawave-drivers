@@ -7,11 +7,8 @@ lives beside this file: `probe/src/`,
 `probe/app/unix/`. For building and running it, read
 [`README.md`](README.md).
 
-This document is design and contract. The campaign that used the
-instrument (the stages, the measured results and the bench-side
-findings) is `PROBE-CAMPAIGN.md` in the bench repository. Numbers
-quoted here are quoted because a rule rests on them; the record of what
-was measured when is there, and the driver-side record is
+This document is design and contract. Numbers quoted here are quoted
+because a rule rests on them; the driver-side record is
 [`../AUDIT.md`](../AUDIT.md).
 
 The Zephyr application's own hard-won facts (the CDC-ACM console
@@ -204,6 +201,9 @@ reasons:
   variable loop. That is **host glue**, not bench knowledge, and putting
   it in the shells would mean a second lab rewriting plumbing that has
   nothing to do with its bench.
+  The probe OSAL's whole surface is a sleep, the wait and its wake,
+  threads (start, join) and pinning (pin, unpin), and the line sink
+  (`<dw1000/probe/osal.h>`).
 
 So the line is three-way:
 
@@ -222,8 +222,9 @@ instants and the distance formulas; applying the radio configuration and
 the antenna delays, reading transmit power back off the chip, and
 logging the configuration at boot; temperature and voltage sampling; the
 record, with its field set, units, provenance slots and line formatting,
-`-` for a missing value included; the record buffer, bounded by the
-exchange count, and the dump-after-run ordering; the settle algorithm's
+`-` for a missing value included; the rule that a run's lines are handed
+to the shell's `emit_line` and written only after the run (the buffer
+itself is the shell's); the settle algorithm's
 windowed means, consecutive-window test and give-up; the set of roles
 and the identifiers they print; the four radio event callbacks the
 shell registers, with the receiver re-arm they do and the counts they
@@ -232,34 +233,59 @@ parameter struct's fields, units, defaults and validation; and the
 driver version on the `STATS` line.
 
 **`probe/port/<port>/osal/` holds the host glue**, and knows nothing about any
-bench: wait for an interrupt or a timeout, a sleep,
-and the line sink that a record is written to.
+bench: wait for an interrupt or a timeout, a sleep, threads and pinning
+(the tx role's stress runs on them), and the line sink that a record is
+written to.
 
 **The shell holds the values**: own and peer address; channel, PRF, PAC,
 preamble length, both codes, bitrate, the SFD bit, both antenna delays
 and the requested power; the sampling interval and duration; the node
-name and run id; the exchange count; the settle window length and count,
+name (the origin has a slot for a run id, but no API carries one yet, so
+`run=` prints `-`); the exchange count; the settle window length and count,
 its threshold and its give-up time; the command surface and the mapping
 of verbs to roles; how the parameter struct gets filled; and the pin and
 build wiring.
 
-Two rows are worth their own sentence, because the obvious placement is
+Four rows are worth their own sentence, because the obvious placement is
 the wrong one:
 
 - **Formatting is core, not shell.** The line must be byte-identical
   everywhere, and the record is proved under emulation, where no shell
   exists. A formatter in the shells would be written twice and would
   drift.
-- **Buffering is core, not transport.** Buffer-then-dump is a
-  correctness rule of the instrument, not a convenience of the console.
-  In the shells it would be duplicated, and nothing would stop a third
-  consumer writing an inline-emitting shell that manufactures exactly
-  the artifact the rule exists to prevent.
+- **The buffering rule is core; the buffer is the shell's.**
+  Buffer-then-dump is a correctness rule of the instrument, not a
+  convenience of the console. The roles state it: they hand every line
+  of a run to an `emit_line` callback and call `dw1000_emit()`
+  themselves only for `SETUP`, `READY` and, in CIR mode, the `CIR` lines
+  between exchanges (`<dw1000/probe/exchange.h>`). The buffer behind
+  `emit_line`, its size and its dump after the run are the shell's, a
+  host memory-budget decision: the Pi's grows, a board's holds a fixed
+  number of lines and refuses a run it cannot hold. A shell that wrote
+  inline from its callback would manufacture exactly the artifact the
+  rule exists to prevent, which the contract names and no test catches.
+- **The radio callbacks are the probe's, not each application's.**
+  `frame_wait()`'s correctness depends on which callback re-arms the
+  receiver, so the re-arm contract belongs to the probe
+  (`<dw1000/probe/callbacks.h>`, in `capture.c`); the shell only
+  registers the four functions in the driver's configuration.
+- **The TWR roles take a parameter struct.** `struct
+  dw1000_probe_twr_params` has a `DW1000_PROBE_TWR_PARAMS_DEFAULT` and a
+  `dw1000_probe_twr_params_valid()`, as the settle rule has its own pair
+  and the radio its default and its checks: the shell chooses the
+  values, and the probe owns their meaning, units and limits.
 
 This split line is the one judgment call here that no test will catch.
 If it is wrong, the symptom is slow: either bench assumptions accumulate
 in a general library, or the two shells start duplicating what `probe/`
 should have held.
+
+**One chip instance per process.** The probe's state is file-static: the
+capture ring and its counts (`capture.c`), the reception account and the
+receiver re-arm mark (`exchange.c`), the stress (`stress.c`). A role is
+the only thread that runs the event pass, which is why none of it takes
+a lock, and a second `dw1000_t` in the same process would share all of
+it. Two chips are two processes.
 
 ### Devicetree: the probe writes its own overlays
 
@@ -557,8 +583,20 @@ Two deliberate departures from the reference:
   that exactly would make the probe a *regression* on the one statistic
   boards already provide, the resolved count. The probe emits a line
   per attempt, carrying whatever instants arrived.
+
+  `status=` names the first link that failed in the chain POLL,
+  RESPONSE, FINAL, REPORT, the instants, the arithmetic: `ok` when none
+  did, `no-<thing>` for a lost frame or instant, `bad-<thing>` for
+  failed arithmetic (the values are in `<dw1000/probe/record.h>`, in
+  that precedence order). It never says which values exist: the `-`
+  marks do, except that `ok` promises every distance the exchange
+  yields is printed. A separate `distances=` key would restate the
+  presence marks and could contradict `status=`; a partial-distance
+  status was refused because `bad-distance` already keeps `ss_mm` in its
+  cases.
 - **Provenance.** The record says where it came from: `node`, `role`
-  and `run`. Transmit power is not on the TWR line; it rides the
+  and `run`; `run` prints `-` in every line, because no API carries a
+  run id yet. Transmit power is not on the TWR line; it rides the
   `STATS` summary, as in the reference, so that one parser still serves
   both.
 
@@ -610,7 +648,9 @@ The second took far longer, and the reason is that the boot log carried
 the antenna delay and nothing else. So every run states its **full**
 radio configuration (channel, PRF, bitrate, preamble length, PAC, both
 codes, the SFD, both antenna delays and the transmit power) in one
-line, in a fixed order, read back off the chip: the `SETUP` line each
+line, in a fixed order, read back off the chip (the PAC apart: the chip
+holds a tuned `DRX_TUNE2` word and not the size, so `pac` comes from the
+driver's applied configuration): the `SETUP` line each
 role emits before anything else, with the conditions it reads under
 (`dblbuff`, `rxauto`, `send`, `cir`) after the radio. A difference then costs a diff rather
 than an afternoon, the next such field cannot hide by being one nobody
@@ -650,9 +690,12 @@ between channels: give such a run its own `--antenna-delay`.
 absolute only after the OTP calibration reading is applied, and the
 driver applies it, so reporting one node's reading alongside another's
 is a claim the driver already supports. Note that
-`dw1000_read_temp_vbat()` is `void` and has no failure path, so `-` in a
-temperature field can only mean the value never travelled (a peer's
-reading absent from a REPORT frame), never that a sensor read failed.
+`dw1000_read_temp_vbat()` returns `bool` and refuses (false, nothing
+written to the chip) while a send is pending, so `-` in a temperature or
+voltage field means the value never travelled (a peer's reading absent
+from a REPORT frame) or that the read was refused: the responder reads
+once, when it has just received the POLL, and the initiator once, when
+its exchange is over, and neither retries.
 
 ## Interface
 
@@ -798,23 +841,30 @@ nothing to work from and the record prints `-` for the power fields.
 That is the model being honest: a schema-valid fabricated power estimate
 would be far worse than an obviously absent one.
 
-**The line callback must never call the driver.** The callback runs on
-the port's reader thread, and a driver call from it that enables the
-receiver or starts a transmit issues a request and waits for a reply,
-and the only thread that reads replies is the one now sitting inside the
-callback. The wait is bounded, so this is a five-second stall and an
-error rather than a permanent hang, but a node that spends those seconds
-has already lost whatever timing it had.
-`dw1000_process_events()` takes that path in double-buffered mode, so
-this is the ordinary case and not a corner of it. The probe is immune by
-construction (`<dw1000/probe/osal.h>` forbids touching the chip from
-the wake context), and the rule must survive anyone who thinks it is
-merely tidy. The port has had two independent reasons for the
-prohibition; one was fixed and the other was not, and for a while both
-were believed gone. That is why the contract states the rule without
-resting it on any port's internals.
+**The line callback runs on the model's IRQ thread, and may call the
+driver.** The model counts each rising edge of its interrupt line, and
+its own IRQ thread calls the line callback once per edge, in order,
+never concurrently with itself and holding no lock, where a real port's
+IRQ thread stands. A driver call from it that waits on the medium is
+answered by the medium's reader, which is free, so
+`dw1000_process_events()` may run there, double buffered included. An
+edge is delivered after the call that raised it has returned, and
+`dw1000_emulation_irq_drain()` waits for the edges still owed. What the
+callback may not do is run the driver while another thread does: the
+driver takes no lock, so a node that calls it from the callback and from
+a thread of its own serialises the two itself
+([`../port/emulation/README.md`](../port/emulation/README.md), Threads).
 
-**The same hazard has an on-board form.** Anything that
+The probe does not use the permission, and the rule it is written
+against is not the emulation's. Its roles take the events on their own
+thread, and the wake the callback calls only sets the latch
+(`<dw1000/probe/osal.h>`): on a board the wake context is an interrupt
+handler, where a blocking SPI transaction is not allowed, and that holds
+for every such OSAL. So the contract states the rule without resting it
+on any port's internals, and a probe that runs on both stays correct on
+the host that allows more.
+
+**The chip's status register has a hazard of its own on a board.** Anything that
 read-modify-writes the status register from both an interrupt handler
 and the main loop can lose an edge: the derived interrupt state ends up
 describing neither read, and a rising edge disappears. The symptom is a
@@ -832,13 +882,13 @@ get from `tx_done` to re-arming the receiver. Correctness under
 emulation is worth having; "fast enough" remains a hardware
 measurement, per platform, and a cross-platform pair is what finds it.
 
-**A model owns a thread and must be stopped, not dropped.** The shutdown
+**A model owns threads and must be stopped, not dropped.** The shutdown
 order does not commute: stop the model, close the connection, then
 destroy the model, and none of the three from the line callback. A test
 that creates one model and exits is fine (threads die with the
 process), but anything that creates and discards models in a loop,
 sweeping a
-parameter say, leaks a thread apiece. **This is the one to watch, and it
+parameter say, leaks its threads apiece. **This is the one to watch, and it
 will not look like itself**: it surfaces as a failure to create the nth
 model, far from the call that leaked the first.
 
