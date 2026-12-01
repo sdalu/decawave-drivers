@@ -29,6 +29,15 @@ builds `tests-validate`, `tests-emulation`, `tests-probe` and
 `tests-sniffer` and runs them. `make check WERROR=yes
 && make tests WERROR=yes` is the CI form (`DESIGN.md`).
 
+## Writing documents and comments
+
+This is not literature. Documents (README, DESIGN, the chip notes) and
+code comments are short, precise, technical and easy to understand:
+one fact per sentence, the exact name or number rather than a
+description of it. Where a shape is faster to see than to read (a
+sequence, a state machine, a register or frame layout, a timing), draw
+it: a text figure, a table.
+
 ## Traps
 
 - **`make tests` needs no chip and no Pi.** It runs entirely against
