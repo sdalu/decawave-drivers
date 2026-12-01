@@ -283,7 +283,9 @@ parses addresses out of it is reading bytes that cannot be trusted.
 
 `sniffer/dissectors/ieee802154` is a worked example, useful in its own
 right (every frame here is 802.15.4-shaped) and the reference for
-writing another: it registers both ways from one source file, uses all
+writing another: it parses the 802.15.4-2003 and -2006 headers (frame
+versions 0 and 1) and takes any other version for a frame it cannot
+account for; it registers both ways from one source file, uses all
 three hooks, and its `Makefile` documents the interface a dissector tree
 must present. A dissector for a protocol *inside* the frame belongs in
 that protocol's own repository, so that it includes the layout's real

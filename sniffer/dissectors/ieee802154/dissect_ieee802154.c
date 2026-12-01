@@ -53,7 +53,10 @@
  *   bit  4       frame pending
  *   bit  5       acknowledgement request
  *   bit  6       PAN id compression
- *   bits 7..9    reserved
+ *   bits 7..9    reserved in 2003 and 2006, and not read here;
+ *                802.15.4-2015 gives them meanings (sequence number
+ *                suppression among them) and a different header,
+ *                which is why a version 2 frame is refused below
  *   bits 10..11  destination addressing mode
  *   bits 12..13  frame version
  *   bits 14..15  source addressing mode
@@ -66,6 +69,13 @@
 #define FCF_DSTMODE(f)		(((f) >> 10) & 0x3u)
 #define FCF_VERSION(f)		(((f) >> 12) & 0x3u)
 #define FCF_SRCMODE(f)		(((f) >> 14) & 0x3u)
+
+/* The frame versions whose header layout _parse() implements: 0 is
+ * 802.15.4-2003, 1 is 802.15.4-2006. Version 2 (2015) changes the
+ * layout (a suppressible sequence number, a different PAN id
+ * compression), and 3 is reserved. */
+#define VERSION_2003		0u
+#define VERSION_2006		1u
 
 #define ADDR_NONE		0u
 #define ADDR_RESERVED		1u
@@ -141,7 +151,9 @@ _u16(const uint8_t *p, size_t off)
  * why it is stated here as well as in dissect.h.
  *
  * Returns false on anything it cannot account for, which the hooks below
- * turn into "not my frame" rather than into a guess.
+ * turn into "not my frame" rather than into a guess: a frame version
+ * other than 2003 and 2006 included, since the layout walked here is
+ * theirs.
  */
 static bool
 _parse(const struct dissect_frame *f, struct mhr *m)
@@ -158,6 +170,10 @@ _parse(const struct dissect_frame *f, struct mhr *m)
     m->fcf      = _u16(f->data, 0);
     m->seq      = f->data[2];
     m->type     = FCF_TYPE(m->fcf);
+
+    if ((FCF_VERSION(m->fcf) != VERSION_2003) &&
+	(FCF_VERSION(m->fcf) != VERSION_2006))
+	return false;
     m->dst_mode = FCF_DSTMODE(m->fcf);
     m->src_mode = FCF_SRCMODE(m->fcf);
 

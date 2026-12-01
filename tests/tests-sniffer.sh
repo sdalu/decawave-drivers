@@ -8,7 +8,8 @@
 # wants libpopt: a sniffer is a Linux program for a Pi, and this script
 # is run wherever the tree is. So six of its nine translation units
 # are built here (capture.c, wire.c, pcapng.c, dissect.c and forward.c need
-# none of that; cmdline.c needs only libpopt), by eight tests:
+# none of that; cmdline.c needs only libpopt), and the reference
+# dissector beside them, by nine tests:
 #
 #   capture   the frame ring on one thread: the read-out seam,
 #             oldest-first delivery, the overrun accounting, truncation,
@@ -35,6 +36,9 @@
 #             not written again while the others go on; and forward_run(),
 #             the forwarding thread's loop: drained after the finish,
 #             ended by --count and by no output left
+#   ieee802154  the reference dissector's header parse, on hand-built
+#             frames: that the 2003 and 2006 frame versions are described
+#             and accepted and any other version is neither
 #   drain     drain.h, loop()'s one wake-up of the chip's events, run
 #             against a stub uwb_wait_events() and uwb_process_events():
 #             that a poll(2) timeout drains what an edge left pending
@@ -167,7 +171,7 @@ elif $cc -I/usr/local/include -o "$tmp/popt" "$tmp/popt.c" \
 fi
 
 status=0
-for t in capture ring pcapng dissect forward drain badcrc cmdline; do
+for t in capture ring pcapng dissect forward ieee802154 drain badcrc cmdline; do
     args=
     xcflags=
     xlibs=
@@ -180,6 +184,9 @@ for t in capture ring pcapng dissect forward drain badcrc cmdline; do
     dissect) src="$app/dissect.c"; args=$fixtures ;;
     forward) src="$app/forward.c $app/capture.c $app/dissect.c"
 	     xlibs=-pthread ;;
+    ieee802154)
+	     src="$top/sniffer/dissectors/ieee802154/dissect_ieee802154.c"
+	     xcflags="-I$top/sniffer/dissectors/ieee802154" ;;
     drain)   src=                             ;;
     badcrc)  src="$app/capture.c $drv"
 	     xcflags="$sfdopt"
