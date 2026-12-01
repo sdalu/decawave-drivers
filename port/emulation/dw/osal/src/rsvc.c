@@ -31,7 +31,7 @@
 #include <sys/uio.h>
 #include <stddef.h>
 #include <assert.h>
-#include <stdatomic.h>
+#include <poll.h>
 #include <pthread.h>
 #if defined(__FreeBSD__)
 #include <pthread_np.h>
@@ -151,9 +151,10 @@ struct rsvc {
     uint8_t connected   : 1;		// status of the connection to the
     uint8_t running     : 1;		//  remote service, intermediate states
     uint8_t initialized : 1;		//  are: connected, running, initialized
-    atomic_bool stopping;		// asked to stop; written by
-					//  rsvc_close(), read by the reader
-					//  each time round the loop
+    int wake[2];			// self-pipe: rsvc_close() writes to
+					//  wake[1] and closes it, the reader
+					//  polls wake[0] beside fd and leaves
+					//  its loop when it turns readable
 
     bool handler_active;		// the reader is inside a handler,
     uint16_t handler_type;		//  of this type; guarded by mutex
@@ -332,23 +333,39 @@ rsvc_loop(void *args)
     while(1) {
 	rsvc_inprogress_t *inprogress;
 	ssize_t size, datasize;
-	
-	// Read packet 
-	RSVC_DEBUG("loop: waiting for packet (read)");
-	struct msghdr msg = { .msg_iov = iov, .msg_iovlen = 2 };
-    read_again:
-	size = recvmsg(rsvc->fd, &msg, 0);
-	if ((size < 0) && (errno == EINTR))
-	    goto read_again;
 
-	/* Asked to stop. Checked here, before the asserts below, because
-	 * the datagram that woke us is the empty one rsvc_close() sent to
-	 * do exactly that and it carries no header.
+	/* Wait on the socket and on the wake pipe together: a blocking
+	 * recvmsg() would notice neither a flag nor a closed descriptor.
 	 */
-	if (atomic_load(&rsvc->stopping)) {
+	RSVC_DEBUG("loop: waiting for packet (poll)");
+	struct pollfd pfd[2] = {
+	    { .fd = rsvc->fd,      .events = POLLIN },
+	    { .fd = rsvc->wake[0], .events = POLLIN },
+	};
+	if (poll(pfd, 2, -1) < 0) {
+	    if (errno == EINTR)
+		continue;
+	    RSVC_DEBUG("loop: poll failed (%s)", strerror(errno));
+	    break;
+	}
+
+	/* Asked to stop: rsvc_close() wrote to the pipe and closed its
+	 * write end, so it reads as readable or as hung up. Checked first,
+	 * so that a stop is not held back by a stream of datagrams.
+	 */
+	if (pfd[1].revents != 0) {
 	    RSVC_DEBUG("loop: asked to stop");
 	    break;
 	}
+	if (pfd[0].revents == 0)
+	    continue;
+
+	// Read packet; poll() said it is there, so this does not block
+	struct msghdr msg = { .msg_iov = iov, .msg_iovlen = 2 };
+	size = recvmsg(rsvc->fd, &msg, MSG_DONTWAIT);
+	if ((size < 0) && ((errno == EINTR) || (errno == EAGAIN) ||
+			   (errno == EWOULDBLOCK)))
+	    continue;
 
 	/* The connection is gone. That is not a programming error to
 	 * abort on: the server is another process, and a simulation ends
@@ -648,6 +665,7 @@ rsvc_open(char *socket_path, char *nickname, int *err)
 	goto failed;
     TAILQ_INIT(&rsvc->inprogress);
     rsvc->fd = -1;
+    rsvc->wake[0] = rsvc->wake[1] = -1;
     rsvc->nickname = nickname;
     rsvc->reply_timeout_ms = RSVC_REPLY_TIMEOUT_MS;
     
@@ -713,6 +731,14 @@ rsvc_open(char *socket_path, char *nickname, int *err)
 
     // Mark as connected
     rsvc->connected = 1;
+
+    // The pipe rsvc_close() wakes the reader through
+    if (pipe(rsvc->wake) < 0) {
+	rsvc->wake[0] = rsvc->wake[1] = -1;
+	RSVC_DEBUG("open: creating wake pipe failed");
+	RSVC_ERROR_SET(err, THREAD);
+	goto failed;
+    }
 
     
     /* Register internal management function and start thread
@@ -793,19 +819,23 @@ rsvc_close(rsvc_t *rsvc)
      * caller starts freeing what a handler reads as soon as this
      * returns, so the join is what makes both safe.
      *
-     * A blocking recvmsg() does not notice a flag, so the reader is
-     * woken by an empty datagram to its own address.
+     * The reader polls the wake pipe beside the socket. A byte written
+     * to it makes it readable; closing its write end then makes it hang
+     * up, which POSIX poll() reports too, so the reader wakes even if
+     * the write could not be made.
      */
     if (rsvc->running) {
-	atomic_store(&rsvc->stopping, true);
-
-	int wake = socket(AF_UNIX, SOCK_DGRAM, 0);
-	if (wake >= 0) {
-	    (void)sendto(wake, "", 0, 0,
-			 (struct sockaddr *)&rsvc->clt_addr,
-			 sizeof(rsvc->clt_addr));
-	    close(wake);
-	}
+	ssize_t n;
+	do {
+	    n = write(rsvc->wake[1], "", 1);
+	} while ((n < 0) && (errno == EINTR));
+	if (n < 0)
+	    fprintf(stderr, "[RSVC] waking the reader: write: %s\n",
+		    strerror(errno));
+	if (close(rsvc->wake[1]) < 0)
+	    fprintf(stderr, "[RSVC] waking the reader: close: %s\n",
+		    strerror(errno));
+	rsvc->wake[1] = -1;
 
 	pthread_join(rsvc->thread, NULL);
 	pthread_cond_destroy(&rsvc->handler_done);
@@ -813,10 +843,18 @@ rsvc_close(rsvc_t *rsvc)
 	rsvc->running = 0;
     }
 
-    /* After the join: the reader was the only other user of the fd. */
+    /* After the join: the reader was the only other user of the fd and
+     * of the pipe.
+     */
     if (rsvc->fd >= 0) {
 	close(rsvc->fd);
 	rsvc->fd = -1;
+    }
+    for (size_t i = 0 ; i < 2 ; i++) {
+	if (rsvc->wake[i] >= 0) {
+	    close(rsvc->wake[i]);
+	    rsvc->wake[i] = -1;
+	}
     }
 
     if (rsvc->connected) {
