@@ -1,0 +1,332 @@
+/*
+ * Copyright (c) 2024-2026
+ * Stephane D'Alu, Inria Chroma team, INSA Lyon, CITI Lab.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * The register model's own state, shared by the modules of
+ * port/emulation/dw/osal/src: struct dw1000_emulation and what it is
+ * built from, the chip states, and the functions one module calls in
+ * another. Private: nothing outside this directory includes it.
+ */
+
+#ifndef DW1000_EMULATION_MODEL_H
+#define DW1000_EMULATION_MODEL_H
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <pthread.h>
+#include <time.h>
+
+#include "dw1000/osal.h"
+#include "dw1000/dw1000.h"
+#include "dw1000/dw1000_reg.h"
+#include "dw1000/dw1000_bswap.h"
+#include "dw1000/emulation.h"
+#include "rsvc.h"
+#include "emu_log.h"
+#include "emulation.h"
+
+
+/* What a deadline, once reached, makes the model do. One slot each, so
+ * that arming a second receive timeout replaces the first rather than
+ * queueing behind it, which is what the chip does, the timeouts being
+ * counters and not a list.
+ */
+#define E_DEADLINE_TX		0	/* a delayed send starts, sends */
+#define E_DEADLINE_RX		1	/* a delayed receive turns on   */
+#define E_DEADLINE_RXTO		2	/* a receive timeout expires    */
+#define E_DEADLINE_LDE		3	/* an LDE run finishes          */
+#define E_DEADLINE_COUNT	4
+
+struct e_deadline {
+    bool	armed;
+    uint64_t	at;		/* device time, 64 bits (see
+				 * e_clock_forward): which lap of the
+				 * 40-bit counter is meant, not just
+				 * where in it */
+    uint64_t	arg;		/* E_DEADLINE_RXTO: the status flag */
+    uint64_t	seq;		/* bumped on every arm; see below   */
+};
+
+/* A receive plan as the model keeps it: struct dw1000_emulation_rx_plan
+ * with the accumulator content copied in, so that the caller's buffer
+ * need not outlive the call.
+ */
+struct e_rx_plan {
+    bool				   phy_fail;
+    int32_t				   car_int;
+    struct dw1000_emulation_rx_diagnostics diag;
+    uint32_t				   lde_delay;
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    uint8_t				   acc[DW1000_LEN_ACC_MEM];
+#endif
+};
+
+#define E_RX_QUEUE_MAX		8	/* dw1000_emulation_rx_next() */
+
+struct dw1000_emulation {
+    bool drop_next_start;               /* dw1000_emulation_drop_next_start() */
+    unsigned rf_writes_in_send;         /* dw1000_emulation_rf_writes_in_send() */
+
+    /* The receive plans, dw1000_emulation_rx_default() and
+     * dw1000_emulation_rx_next(), guarded by the mutex. A frame takes
+     * the queue's head if there is one, else the default
+     * (e_rx_plan_take()). All zero after a reset.
+     */
+    struct e_rx_plan	rx_default;
+    struct e_rx_plan	rx_queue[E_RX_QUEUE_MAX];
+    unsigned		rx_queue_head;  /* index of the oldest plan       */
+    unsigned		rx_queue_len;
+
+    /* The LDE phase of a frame whose plan gave it a non-zero lde_delay:
+     * the payload, RX_FINFO and the status bits but LDEDONE at RSVC_RX,
+     * then RX_TIME, RX_TTCKI, RX_TTCKO, LDEDONE and the IC pointer
+     * lde_delay ticks later, through E_DEADLINE_LDE. The four fields
+     * below carry that frame's numbers, its plan's diagnostics among
+     * them, from the first step to the second.
+     */
+    uint64_t		lde_rx_stamp;   /* RX_TIME.RX_STAMP, when it fires */
+    uint64_t		lde_rx_rawst;   /* RX_TIME.RX_RAWST, likewise      */
+    struct dw1000_emulation_rx_diagnostics
+			lde_rx_diag;    /* RX_TIME's and RX_FQUAL's rest   */
+    bool		lde_crc_ok;     /* only a good CRC moves ICRBP     */
+
+    pthread_mutex_t	mutex;
+    rsvc_t 		*rsvc;
+    void               (*line_cb)(int line, void *args);
+    void                *line_args;
+    int 		state;
+    bool                irq;
+
+    /* The double receive buffer of UM 4.3. `dblbuff` is DIS_DRXB
+     * inverted, tracked as the host writes SYS_CFG; `rbp_host` moves on
+     * the HRBPT command and `rbp_ic` on each frame received with a good
+     * CRC, and both are mirrored into the HSRBP and ICRBP status bits
+     * where a host reads them. `pending` counts frames the IC has put
+     * in a buffer that the host has not released yet: at two, both
+     * buffers are full and the next frame is an overrun.
+     */
+    bool		dblbuff;
+    int			rbp_host;
+    int			rbp_ic;
+    unsigned		pending;
+
+    /* The chip's own flags of its last completed reception: the swinging
+     * status bits it wrote for that frame (RXDFR|RXFCG|LDEDONE, or
+     * RXDFR|RXFCE|LDEDONE for a bad CRC), kept beside the two register
+     * sets rather than in either of them.
+     *
+     * DW1000.md, "With the buffer pointers aligned, the swinging status
+     * bits are the chip's flags, not the buffer's" (measured on rpi-c
+     * and rpi-d): with the two pointers on one buffer, what a host
+     * reads in those bits is this record and not that buffer's latched
+     * set, a status write does not clear it, and the next receiver
+     * enable resets it. TRXOFF does not, nor does HRBPT.
+     */
+    uint32_t		rx_live;
+
+    /* Set the first time the medium server cannot be reached. A running
+     * simulation ends by taking the server down while its nodes are
+     * still going, so this is the ordinary end of a run: it is said once
+     * and then the model goes quiet, rather than a line per frame for
+     * however long the node takes to notice it is over.
+     */
+    bool		medium_gone;
+
+    /* The deadline thread. The chip meets a programmed time by counting
+     * its own clock; the model has no tick to count, so it sleeps until
+     * the host clock says the moment has come. One thread serves every
+     * deadline: at most one send and one receive are ever outstanding.
+     */
+    pthread_t		timer;
+    pthread_cond_t	timer_cond;
+    bool		timer_running;
+    bool		timer_stop;
+    struct e_deadline	deadline[E_DEADLINE_COUNT];
+    uint64_t		deadline_seq;
+
+    /* The IRQ thread, which is the only caller of line_cb. A rising edge
+     * is raised on whichever thread changed the status: the rsvc reader
+     * (a frame, a completion), the deadline thread, or the host's own,
+     * inside its SPI write. Called there, a line_cb that ran the driver
+     * would block the reader on a reply only the reader can read, or
+     * re-enter the driver from its own SPI call. So e_irq_fire() only
+     * counts the edge into irq_pending, and this thread takes them one
+     * at a time and calls line_cb for each, in order, with no lock held,
+     * as a port's IRQ thread does. An edge carries nothing but its
+     * occurrence, so a count is the whole queue.
+     *
+     * Guarded by irq_mutex, which is never held across line_cb and
+     * never taken with the model's mutex held.
+     */
+    pthread_t		irq_thread;
+    pthread_mutex_t	irq_mutex;
+    pthread_cond_t	irq_cond;
+    unsigned		irq_pending;
+    bool		irq_stop;
+    /* For dw1000_emulation_irq_drain(): set while line_cb runs, and
+     * irq_drained broadcast each time the thread runs out of edges.
+     */
+    bool		irq_busy;
+    pthread_cond_t	irq_drained;
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    /* dw1000_emulation_timer_hold(), guarded by the mutex. The thread
+     * waits on timer_cond while it holds; timer_held_cond is the
+     * test's, to learn that a deadline is held.
+     */
+    bool		timer_hold;
+    bool		timer_held;
+    pthread_cond_t	timer_held_cond;
+    /* Deadline actions run to their end since the model was created,
+     * for dw1000_emulation_timer_wait_actions(); guarded by the mutex,
+     * and broadcast on timer_held_cond.
+     */
+    unsigned		timer_actions;
+    /* Deadlines taken out of their slot, guarded by the mutex: an action
+     * is in flight, its hold gap included, while this is ahead of
+     * timer_actions. For dw1000_emulation_settle().
+     */
+    unsigned		timer_taken;
+#endif
+
+    /* A delayed send, held between the TXDLYS command and the moment it
+     * goes out. The frame is taken from TX_BUFFER when the command is
+     * issued rather than when it is sent, which is what the host is told
+     * to expect: it may not touch the buffer while a send is pending.
+     */
+    struct dw1000_driver_iopkt	tx_pkt;
+    size_t			tx_pktlen;
+    bool			tx_delayed;
+
+    /* The number of the last send built, put in its TX request; the
+     * server echoes it in the TX_DONE, which is applied only when it
+     * names this send. Guarded by the mutex.
+     */
+    uint32_t			tx_seq;
+    uint64_t			tx_rawst;	/* RMARKER, from DX_TIME  */
+    uint64_t			tx_start;	/* ... less Ton, 64 bits  */
+    uint64_t			tx_rmarker;	/* tx_start plus Ton      */
+
+    struct e_register   reg[DW1000_COUNT_REGISTERS];
+
+    E_DEFINE_REGISTER_SINGLE(DEV_ID    );
+    E_DEFINE_REGISTER_SINGLE(EUI       );
+    E_DEFINE_REGISTER_SINGLE(PANADR    );
+    E_DEFINE_REGISTER_SINGLE(SYS_CFG   );
+    E_DEFINE_REGISTER_SINGLE(SYS_TIME  );
+    E_DEFINE_REGISTER_SINGLE(TX_FCTRL  );
+    E_DEFINE_REGISTER_SINGLE(TX_BUFFER );
+    E_DEFINE_REGISTER_SINGLE(DX_TIME   );
+    E_DEFINE_REGISTER_SINGLE(RX_FWTO   );
+    E_DEFINE_REGISTER_SINGLE(SYS_CTRL  );
+    E_DEFINE_REGISTER_SINGLE(SYS_MASK  );
+    E_DEFINE_REGISTER_DOUBLE(SYS_STATUS);
+    E_DEFINE_REGISTER_DOUBLE(RX_FINFO  );
+    E_DEFINE_REGISTER_DOUBLE(RX_BUFFER );
+    E_DEFINE_REGISTER_DOUBLE(RX_FQUAL  );
+    E_DEFINE_REGISTER_DOUBLE(RX_TTCKI  );
+    E_DEFINE_REGISTER_DOUBLE(RX_TTCKO  );
+    E_DEFINE_REGISTER_DOUBLE(RX_TIME   );
+    E_DEFINE_REGISTER_SINGLE(TX_TIME   );
+    E_DEFINE_REGISTER_SINGLE(TX_ANTD   );
+    E_DEFINE_REGISTER_SINGLE(SYS_STATE );
+    E_DEFINE_REGISTER_SINGLE(ACK_RESP_T);
+    E_DEFINE_REGISTER_SINGLE(RX_SNIFF  );
+    E_DEFINE_REGISTER_SINGLE(TX_POWER  );
+    E_DEFINE_REGISTER_SINGLE(CHAN_CTRL );
+    E_DEFINE_REGISTER_SINGLE(USR_SFD   );
+    E_DEFINE_REGISTER_SINGLE(AGC_CTRL  );
+    E_DEFINE_REGISTER_SINGLE(EXT_SYNC  );
+    E_DEFINE_REGISTER_SINGLE(ACC_MEM   );
+    E_DEFINE_REGISTER_SINGLE(GPIO_CTRL );
+    E_DEFINE_REGISTER_SINGLE(DRX_CONF  );
+    E_DEFINE_REGISTER_SINGLE(RF_CONF   );
+    E_DEFINE_REGISTER_SINGLE(TX_CAL    );
+    E_DEFINE_REGISTER_SINGLE(FS_CTRL   );
+    E_DEFINE_REGISTER_SINGLE(AON       );
+    E_DEFINE_REGISTER_SINGLE(OTP_IF    );
+    E_DEFINE_REGISTER_SINGLE(LDE_IF    );
+    E_DEFINE_REGISTER_SINGLE(DIG_DIAG  );
+    E_DEFINE_REGISTER_SINGLE(PMSC      );
+};
+
+
+#define E_STATE_OFF		0
+#define E_STATE_WAKEUP		1
+#define E_STATE_INIT		2
+#define E_STATE_IDLE		3
+#define E_STATE_SLEEP		4
+#define E_STATE_DEEPSLEEP	5
+#define E_STATE_TX		6
+#define E_STATE_RX		7
+#define E_STATE_SNOOZE		8
+#define E_STATE_TX_WAIT		9	/* TXDLYS armed, DX_TIME not reached */
+#define E_STATE_RX_WAIT		10	/* RXDLYE armed, DX_TIME not reached */
+
+#define E_GET_STATE_STR(e)						\
+    (e_state[E_GET_STATE(e)])
+
+#define E_IS_STATE(e, _state)						\
+    ((e)->state == E_STATE_##_state)
+
+#define E_GET_STATE(e)							\
+    ((e)->state)
+
+#define E_SET_STATE(e, _state)						\
+    do {								\
+	EMU_DEBUG("changing state from %s to " #_state " (%s)",	\
+		    E_GET_STATE_STR(e), __func__);			\
+	(e)->state = E_STATE_##_state;					\
+    } while(0)
+
+
+/*-- clock.c -----------------------------------------------------------*/
+
+extern const struct dw1000_emulation_clock *e_clock;
+extern atomic_int e_models;
+
+uint64_t e_clock_full(void);
+void e_until_ms(uint32_t timeout_ms, struct timespec *until);
+uint64_t e_clock_forward(uint64_t now_full, uint64_t at);
+
+
+/*-- Deadlines ---------------------------------------------------------*/
+
+/* Arm, disarm, and wait. Every one of these needs the model's mutex held
+ * by the caller; the thread itself drops it only to run an action.
+ */
+void e_deadline_arm(struct dw1000_emulation *e, int which,
+			   uint64_t at, uint64_t arg);
+void e_deadline_disarm(struct dw1000_emulation *e, int which);
+void e_deadline_disarm_all(struct dw1000_emulation *e);
+bool e_deadline_current(struct dw1000_emulation *e, int which,
+			uint64_t seq);
+void *e_timer_thread(void *args);
+
+
+/*-- osal.c ------------------------------------------------------------*/
+
+/* What a deadline does when it comes due. Called with the model's mutex
+ * released, because two of the three end up in a blocking socket call.
+ */
+void e_deadline_fire_tx  (struct dw1000_emulation *e, uint64_t seq);
+void e_deadline_fire_rx  (struct dw1000_emulation *e, uint64_t seq);
+void e_deadline_fire_lde (struct dw1000_emulation *e, uint64_t seq);
+void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
+				 uint64_t flag);
+
+bool e_irq_drain_until(struct dw1000_emulation *e,
+		       const struct timespec *until);
+
+
+/*-- reg.c -------------------------------------------------------------*/
+
+/* e_reg_write() and e_reg_read() are declared in emulation.h. */
+void e_reg_attach(struct dw1000_emulation *e);
+
+#endif

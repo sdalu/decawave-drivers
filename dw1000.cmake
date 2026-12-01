@@ -171,6 +171,9 @@ set(DW1000_OSAL_EMULATION_INCLUDE_DIR
     ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/include)
 set(DW1000_OSAL_EMULATION_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/osal.c
+    ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/reg.c
+    ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/clock.c
+    ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/timer.c
     ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/rsvc.c)
 
 set(DW1000_OSAL_MYNEWT_INCLUDE_DIR
