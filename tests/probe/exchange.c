@@ -62,9 +62,12 @@
  * and double buffered, and a third frame in one exchange printed as a
  * lost CIR. The default build checks that the mode is refused there.
  *
- * WHAT THIS DOES NOT COVER. `drop_unwatched` and `drop_overrun` are not
- * forced: both are races by construction, and a test that produced one
- * on demand would be pinning its own scheduler.
+ * WHAT THIS DOES NOT COVER. The exchange's `drop_unwatched` and
+ * `drop_overrun` are not forced: both are races by construction, and a
+ * test that produced one on demand would be pinning its own scheduler.
+ * The receiver's own overrun is: the rx role's `overruns`, double
+ * buffered, with rx_ok held while a burst fills both buffers, counted
+ * apart from what the chip rejected.
  *
  * The medium is a thread and the rule it must keep is smoke.c's, for
  * the reason given at the top of that file: every request is answered.
@@ -245,6 +248,11 @@ struct stub {
      * receives from the FINAL on, set as the FINAL is delivered, so that
      * they differ from the POLL's. NULL leaves the POLL's in place. */
     const struct dw1000_emulation_rx_diagnostics *final_diag;
+
+    /* Who the last RX_CONFIG came from: where a frame the stub sends
+     * of its own accord, outside any request, goes (burst_entry()). */
+    struct sockaddr_un rx_peer;
+    socklen_t          rx_peerlen;
 };
 
 #define PEER_OFF        0
@@ -435,6 +443,55 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
     stub_deliver(s, peer, peerlen, f, sizeof(f));
 }
 
+/* A host that does not drain its receive buffers: armed by a step, the
+ * next rx_ok blocks once the probe's own callback has read its frame
+ * out, before the driver releases the buffer, until burst_entry() has
+ * sent its burst and releases it. Each side waits for the other at most
+ * RX_HOLD_US, so that a hold nobody releases, or a burst nobody holds
+ * for, fails its step instead of hanging the run. Guarded by its lock:
+ * the hold is on the role's thread, the release on the burst's. Not on
+ * the stub's: the driver asks the stub for the receiver (RX_CONFIG)
+ * before rx_ok, and a stub waiting for that hold would never answer. */
+#define RX_HOLD_US 500000u
+
+/* Between two frames of a burst, and after the last one before the
+ * release: the model takes each on its own thread, and has to have
+ * taken them all, the overrun included, before the node looks. */
+#define STUB_BURST_GAP_US    1000u
+#define STUB_BURST_SETTLE_US 50000u
+
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    bool     armed;     /* the next rx_ok holds                       */
+    bool     holding;   /* an rx_ok is held                           */
+    bool     released;  /* the burst has released it                 */
+    bool     timed_out; /* a side gave up waiting for the other       */
+    unsigned after;     /* rx_ok callbacks after the release          */
+} rx_hold = { .lock = PTHREAD_MUTEX_INITIALIZER,
+	      .cond = PTHREAD_COND_INITIALIZER };
+
+/* With rx_hold.lock held: wait until @p flag, a member of rx_hold, is
+ * set, for at most RX_HOLD_US. Returns whether it was. */
+static bool
+rx_hold_wait(const bool *flag)
+{
+    struct timespec until;
+
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec  += RX_HOLD_US / 1000000u;
+    until.tv_nsec += (long)(RX_HOLD_US % 1000000u) * 1000;
+    if (until.tv_nsec >= 1000000000) {
+	until.tv_sec++;
+	until.tv_nsec -= 1000000000;
+    }
+    while (!*flag)
+	if (pthread_cond_timedwait(&rx_hold.cond, &rx_hold.lock,
+				   &until) == ETIMEDOUT)
+	    return *flag;
+    return true;
+}
+
 static void
 stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    uint64_t id, const uint8_t *payload, size_t paylen)
@@ -584,6 +641,8 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
 	pthread_mutex_lock(&s->lock);
+	memcpy(&s->rx_peer, peer, peerlen);
+	s->rx_peerlen     = peerlen;
 	report            = s->report_pending;
 	report_seq        = s->pending_seq;
 	s->report_pending = false;
@@ -768,6 +827,28 @@ cb_rx_ok_rearm(dw1000_t *d, uint32_t status, size_t length, bool ranging)
 {
     dw1000_probe_cb_rx_ok(d, status, length, ranging);
     rearm_heard++;
+}
+
+/* For the overrun run: the probe's rx_ok, then rx_hold's hold when it
+ * is armed, and a count of the frames heard after its release. A test
+ * wrapper, registered in its place for that run only. */
+static void
+cb_rx_ok_hold(dw1000_t *d, uint32_t status, size_t length, bool ranging)
+{
+    dw1000_probe_cb_rx_ok(d, status, length, ranging);
+
+    pthread_mutex_lock(&rx_hold.lock);
+    if (rx_hold.released)
+	rx_hold.after++;
+    if (rx_hold.armed) {
+	rx_hold.armed   = false;
+	rx_hold.holding = true;
+	pthread_cond_broadcast(&rx_hold.cond);
+	if (!rx_hold_wait(&rx_hold.released))
+	    rx_hold.timed_out = true;
+	rx_hold.holding = false;
+    }
+    pthread_mutex_unlock(&rx_hold.lock);
 }
 
 /*----------------------------------------------------------------------*/
@@ -2753,6 +2834,153 @@ step_rx(struct stub *s)
     return temp_lines_increase();
 }
 
+/* Restart the node with double buffering @p on, as main() brought it up
+ * otherwise: the radio it had, and nothing else changed. */
+static const char *
+node_dblbuff(bool on)
+{
+    struct dw1000_radio radio = dw.radio;
+
+    cfgp->dblbuff = on;
+    dw1000_hardreset(&dw);
+    if (dw1000_initialise(&dw) != 0)
+	return "dw1000_initialise failed";
+    if (dw1000_configure(&dw, &radio) != 0)
+	return "dw1000_configure failed";
+    return NULL;
+}
+
+/* The burst of step_rx_overrun(), on a thread of its own, through the
+ * stub's socket to where the last RX_CONFIG came from: once the node's
+ * rx_ok holds, three frames, then a fourth queued for the next
+ * RX_CONFIG, then the hold released. Released whether or not the hold
+ * began, so that nothing is left waiting. */
+static void *
+burst_entry(void *arg)
+{
+    struct stub *s = arg;
+    struct sockaddr_un peer;
+    socklen_t peerlen;
+    bool held;
+
+    pthread_mutex_lock(&rx_hold.lock);
+    held = rx_hold_wait(&rx_hold.holding);
+    if (!held)
+	rx_hold.timed_out = true;
+    pthread_mutex_unlock(&rx_hold.lock);
+
+    if (held) {
+	for (uint32_t seq = 1; seq <= 3; seq++)
+	    enqueue(s, "dwp", 'P', seq, OWN_ADDR, PEER_ADDR, 12);
+	pthread_mutex_lock(&s->lock);
+	peer    = s->rx_peer;
+	peerlen = s->rx_peerlen;
+	pthread_mutex_unlock(&s->lock);
+	/* Whatever of the three the RX_CONFIG that came with the first
+	 * frame has not taken already. */
+	for (;;) {
+	    struct queued q;
+	    bool          have;
+
+	    pthread_mutex_lock(&s->lock);
+	    have = s->sent < s->queued;
+	    if (have)
+		q = s->queue[s->sent++];
+	    pthread_mutex_unlock(&s->lock);
+	    if (!have)
+		break;
+	    dw1000_sleep(STUB_BURST_GAP_US);
+	    stub_deliver(s, &peer, peerlen, q.data,
+			 q.len - DW1000_CRC_LENGTH);
+	}
+	dw1000_sleep(STUB_BURST_SETTLE_US);
+	enqueue(s, "dwp", 'P', 4, OWN_ADDR, PEER_ADDR, 12);
+    }
+
+    pthread_mutex_lock(&rx_hold.lock);
+    rx_hold.released = true;
+    pthread_cond_broadcast(&rx_hold.cond);
+    pthread_mutex_unlock(&rx_hold.lock);
+    return NULL;
+}
+
+/* Double buffered, a host that holds both buffers loses the frames that
+ * come next to an overrun (UM 4.3.5): the rx role counts it as such, not
+ * as frames the chip rejected, and the receiver hears again after it.
+ * The first frame's rx_ok holds; while it does, three more arrive: the
+ * second buffer takes one, and the two after it overrun. The fifth is
+ * delivered on the RX_CONFIG of the re-arm that follows. With RXAUTR
+ * as well as the double buffer: the model, as the chip does, overruns
+ * only when the receiver re-enables itself into a full pair (UM 5.3.2);
+ * without it the receiver stops after the second frame and the rest
+ * are lost to a receiver that is off, not to an overrun. */
+static const char *
+step_rx_overrun(struct stub *s)
+{
+    struct dw1000_probe_rx_result r;
+    const char *why, *back;
+    pthread_t burst;
+    bool timed_out;
+    unsigned after;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+    enqueue(s, "dwp", 'P', 0, OWN_ADDR, PEER_ADDR, 12);
+
+    pthread_mutex_lock(&rx_hold.lock);
+    rx_hold.armed     = true;
+    rx_hold.holding   = false;
+    rx_hold.released  = false;
+    rx_hold.timed_out = false;
+    rx_hold.after     = 0;
+    pthread_mutex_unlock(&rx_hold.lock);
+
+    memset(&r, 0, sizeof(r));
+    cfgp->rxauto = 1;
+    why = node_dblbuff(true);
+    if (why == NULL && pthread_create(&burst, NULL, burst_entry, s) != 0)
+	why = "the burst thread could not be started";
+    if (why == NULL) {
+	cfgp->cb.rx_ok = cb_rx_ok_hold;
+	nlines = 0;
+	r = dw1000_probe_rx_run(&dw, 1, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+				"T1", collect);
+	cfgp->cb.rx_ok = dw1000_probe_cb_rx_ok;
+	/* Done within its two waits, both shorter than the run. */
+	pthread_join(burst, NULL);
+    }
+
+    /* Every path: no hold left armed, the queue empty, and the node
+     * single buffered again, without RXAUTR. */
+    pthread_mutex_lock(&rx_hold.lock);
+    rx_hold.armed = false;
+    timed_out     = rx_hold.timed_out;
+    after         = rx_hold.after;
+    pthread_mutex_unlock(&rx_hold.lock);
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+    cfgp->rxauto = 0;
+    back = node_dblbuff(false);
+
+    if (why != NULL)
+	return why;
+    if (back != NULL)
+	return back;
+    if (r.failed)
+	return "the receiver did not start";
+    if (timed_out)
+	return "the hold or the burst waited out its time";
+    if (r.overruns == 0 || r.rejected != 0)
+	return REASON("overruns=%u rejected=%u, wanted some and 0",
+		      (unsigned)r.overruns, (unsigned)r.rejected);
+    if (after == 0)
+	return REASON("no frame heard after the overrun (received=%u)",
+		      (unsigned)r.received);
+    return NULL;
+}
+
 static const char *
 step_rx_settle(struct stub *s)
 {
@@ -3231,22 +3459,6 @@ cir_line_check(unsigned k, uint32_t xseq, const char *frame,
     return NULL;
 }
 
-/* Restart the node with double buffering @p on, as main() brought it up
- * otherwise: the radio it had, and nothing else changed. */
-static const char *
-cir_dblbuff(bool on)
-{
-    struct dw1000_radio radio = dw.radio;
-
-    cfgp->dblbuff = on;
-    dw1000_hardreset(&dw);
-    if (dw1000_initialise(&dw) != 0)
-	return "dw1000_initialise failed";
-    if (dw1000_configure(&dw, &radio) != 0)
-	return "dw1000_configure failed";
-    return NULL;
-}
-
 /* Two exchanges, four frames each, the stand-in answering: two CIR lines
  * an exchange, RESPONSE then REPORT, each written once the exchange's
  * two sends are out and before the next exchange's POLL. Double
@@ -3261,7 +3473,7 @@ init_cir_run(struct stub *s, bool dblbuff)
     const char *why;
     unsigned k;
 
-    if (dblbuff && (why = cir_dblbuff(true)) != NULL)
+    if (dblbuff && (why = node_dblbuff(true)) != NULL)
 	return why;
 
     p.cir = true;
@@ -3282,7 +3494,7 @@ init_cir_run(struct stub *s, bool dblbuff)
     cir_stub = NULL;
     model_cir = NULL;
     dw1000_emulation_rx_default(g_emulation, NULL);
-    if (dblbuff && (why = cir_dblbuff(false)) != NULL)
+    if (dblbuff && (why = node_dblbuff(false)) != NULL)
 	return why;
 
     if (r.attempted != 2 || r.ok != 2)
@@ -3621,6 +3833,8 @@ main(void)
     step("tx samples between sends",  step_tx_samples_between_sends(&stub));
     step("tx delayed under load",     step_tx_delayed_load(&stub));
     step("rx counts, and rejections", step_rx(&stub));
+    step("rx counts an overrun apart, and hears after it",
+	 step_rx_overrun(&stub));
     step("rx ends when settled",      step_rx_settle(&stub));
     step("temperature samples",       step_temperature(&stub));
     step("an interval below the tick is honoured",
