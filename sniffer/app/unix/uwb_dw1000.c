@@ -352,6 +352,7 @@ uwb_init(struct uwb_config *uwb_cfg)
     struct bitters_gpio_cfg dw1000_reset_cfg  = {
         .dir       = BITTERS_GPIO_DIR_OUTPUT,
 	.mode      = BITTERS_GPIO_MODE_OPEN_DRAIN,
+	.bias      = BITTERS_GPIO_BIAS_DISABLED, /* never pulled high */
 	.defval    = 1,
 	.label     = "dw1000-reset",
     };

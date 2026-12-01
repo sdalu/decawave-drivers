@@ -306,6 +306,7 @@ bring_up(struct probe_options *o)
     struct bitters_gpio_cfg reset_cfg = {
         .dir    = BITTERS_GPIO_DIR_OUTPUT,
         .mode   = BITTERS_GPIO_MODE_OPEN_DRAIN,
+        .bias   = BITTERS_GPIO_BIAS_DISABLED, /* never pulled high */
         .defval = 1, /* released: RSTn floats, the chip holds it high */
         .label  = "dw1000-reset",
     };
