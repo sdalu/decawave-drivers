@@ -120,6 +120,23 @@ for p in $ports; do
     done
 done
 
+# --- the emulation's test-only air medium is really there -------------
+# Compiled by the emulation tests beside the port, so an empty answer
+# would build them without it and fail at the link, far from the cause.
+siminc=`$m siminc`
+if [ -z "$siminc" ]; then
+    echo "  manifest: siminc is empty"; bad=1
+elif [ ! -d "$top/$siminc" ]; then
+    echo "  manifest: siminc is not a directory: $siminc"; bad=1
+fi
+simsrc=`$m simsrc`
+if [ -z "$simsrc" ]; then
+    echo "  manifest: simsrc is empty"; bad=1
+fi
+for f in $simsrc; do
+    [ -f "$top/$f" ] || { echo "  manifest: simsrc names nothing: $f"; bad=1; }
+done
+
 # --- and `make sources` names every port source absolutely -------------
 # A consumer builds from its own directory, so a relative word in
 # DW1000_OSAL_SOURCES names a file that is not there: every word of

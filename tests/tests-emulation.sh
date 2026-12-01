@@ -1,10 +1,11 @@
 #!/bin/sh
 # port/emulation is the one port that needs nothing installed: no
 # vendor tree, no chip, and (since each test under tests/emulation
-# carries its own medium) no server either. So it is the one port this
-# tree can actually *run* the driver against, rather than merely
-# compile, and that is what this does: build the core, the port and each
-# test into a temporary directory, and run it.
+# carries its medium, tests/emulation/fixture.c or its own) no server
+# either. So it is the one port this tree can actually *run* the driver
+# against, rather than merely compile, and that is what this does: build
+# the core, the port, the fixture and each test into a temporary
+# directory, and run it.
 #
 # Three tests, each saying in its own header comment what it covers:
 #   smoke   a frame out and a frame back, the four callbacks, a bad FCS,
@@ -127,7 +128,8 @@ for t in $tests; do
     esac
 
     if ! $cc $cflags $sfdopt $extra $inc -DDW1000_VERSION_GIT="\"$gitver\"" \
-	    -pthread -o "$tmp/$t" "$top/tests/emulation/$file.c" $src \
+	    -pthread -o "$tmp/$t" "$top/tests/emulation/$file.c" \
+	    "$top/tests/emulation/fixture.c" $src \
 	    $libs > "$tmp/build.log" 2>&1; then
 	sed 's/^/  /' "$tmp/build.log"
 	echo "emulation: the $t test does not build"

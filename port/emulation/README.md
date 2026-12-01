@@ -529,12 +529,26 @@ edge (see Threads).
 
 `tests/emulation/`, each file a medium and a node in one process; `sh
 tests/tests-emulation.sh` builds and runs them, nothing installed, no
-server started. Each build also compiles `sim/`, with `sim/include` and
-`dw/osal/src` on its include path.
+server started. Each build also compiles `sim/` and
+`tests/emulation/fixture.c`, with `sim/include` and `dw/osal/src` on its
+include path.
 
-- `smoke.c`: its medium answers every request, loops a node's frame
-  back; covers send, receive, bad FCS, ranging frame, the callback
-  calling the driver, teardown, receive plans.
+`fixture.h` is the medium the tests share:
+
+| Form      | Created by         | Node on                          | Frames and completions                |
+|-----------|--------------------|----------------------------------|---------------------------------------|
+| `fx`      | `fx_create_live()` | the air (`create_air()`)         | inline; a delay on the courier thread |
+| `fx_wire` | `fx_wire_start()`  | its socket (`create()`)          | datagrams from its server thread      |
+
+Both keep the last frame sent, complete it with TX_STAMP
+`ROUNDUP(now) + TX_ANTD`, and hand it back on `RX_CONFIG` stamped `now`
+(`dw1000_emulation_clock()`). A step changes that under `fx_lock()` or
+`fx_wire_lock()`.
+
+- `smoke.c`: on `fx`, except four steps on `fx_wire` (malformed
+  datagrams, a descriptor released on close, destroy before close, the
+  clock seam); covers send, receive, bad FCS, ranging frame, the
+  callback calling the driver, teardown, receive plans.
 - `timing.c`: its medium stamps with `dw1000_emulation_clock()`, holds
   frames; covers `SYS_TIME`, delayed send and receive, timeouts; steps
   on the frozen test clock.

@@ -10,14 +10,14 @@
  * medium, all three in one process, with no chip and no server to
  * start.
  *
- * The medium is a thread rather than a program because that is the whole
- * point of the exercise: the port has no hardware behind it, so what is
- * left to check is that a node and a medium speaking the protocol of
- * port/emulation/README.md carry a frame between them and agree on its
- * timestamps. The thread binds the server socket, answers every request,
- * and loops the node's own transmitted frame straight back at it, which
- * is enough to drive TX, RX, and a bad FCS through the driver's four
- * callbacks.
+ * The port has no hardware behind it, so what is left to check is that
+ * a node and its medium carry a frame between them and agree on its
+ * timestamps. The medium is the fixture (fixture.h): it loops the
+ * node's own transmitted frame straight back at it, which is enough to
+ * drive TX, RX, and a bad FCS through the driver's four callbacks. Most
+ * steps run on the air (fx_create_live()); the four that need a socket,
+ * malformed datagrams and a connection's teardown, and the clock seam,
+ * run on the wire (fx_wire_start()).
  *
  * The IRQ line callback runs on the model's own IRQ thread, once per
  * edge, with no lock held (port/emulation/README.md, Threads), so it may
@@ -31,16 +31,6 @@
  * the content a receive plan gives a frame, zeros while the
  * receiver is on, and the frame's content again once a receiver that
  * heard nothing is turned off.
- *
- * One rule the model imposes on any medium:
- *
- *  - the rsvc client blocks until its reply comes. The wait is
- *    bounded now (rsvc_set_reply_timeout(), five seconds by default), so
- *    a request left unanswered is an error rather than a hang. But
- *    five seconds is a diagnosis, not a schedule, and a node that spends
- *    them has already lost whatever timing it had. So the stub still
- *    answers every type it is sent, with status -1 for one it does not
- *    know, and never by staying silent.
  *
  * The whole run is under alarm(20) for the hangs that remain possible.
  */
@@ -71,320 +61,8 @@
 #include "rsvc.h"
 
 #include "../common/check.h"
+#include "fixture.h"
 #include "stub.h"
-
-
-
-/*----------------------------------------------------------------------*/
-/* Frame check sequence                                                 */
-/*----------------------------------------------------------------------*/
-
-
-/*----------------------------------------------------------------------*/
-/* The stub medium                                                      */
-/*----------------------------------------------------------------------*/
-
-/* One millisecond of the device clock, which is what the fake clock
- * advances by every time it stamps something. Nothing in the test
- * measures a duration; the step only has to be visible and to keep the
- * timestamps ordered.
- */
-#define STUB_CLOCK_START        0x0000010000000ull
-#define STUB_CLOCK_STEP         63897600ull
-#define STUB_CLOCK_MASK         ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
-
-#define STUB_SEED               0x5EEDF00Du
-
-struct stub {
-    int      fd;                        /* the bound server socket */
-    char     path[sizeof(((struct sockaddr_un *)0)->sun_path)];
-
-    /* Everything below is written by the stub thread and read by the
-     * main thread once a step has completed, under this mutex.
-     */
-    pthread_mutex_t lock;
-
-    uint64_t clock;                     /* 40-bit fake clock */
-
-    uint8_t  frame[DW1000_FRAME_MAXSIZE]; /* the last frame transmitted */
-    size_t   framelen;
-    bool     ranging;
-    bool     have_frame;
-    unsigned delivered;                 /* RX deliveries so far */
-    bool     malformed;                 /* answer RX_CONFIG with datagrams
-                                         * no medium should send, and no
-                                         * frame */
-    bool     silent;                    /* answer RX_CONFIG and deliver
-                                         * nothing: a receiver that hears
-                                         * no frame */
-
-    struct sockaddr_un peer;            /* who sent RSVC_OPEN last */
-    socklen_t          peerlen;         /* 0 until one has */
-
-    uint64_t tx_done_time;              /* what the last TX_DONE carried */
-    uint64_t rx_time;                   /* ... and the last RX */
-};
-
-/* Take the clock's current value and move it on. */
-static uint64_t
-stub_stamp(struct stub *s)
-{
-    uint64_t now = s->clock;
-    s->clock = (s->clock + STUB_CLOCK_STEP) & STUB_CLOCK_MASK;
-    return now;
-}
-
-/* Interrupt datagrams the protocol does not allow: too short to hold the
- * type, an RX that stops inside its header, an RX with a one-byte frame
- * (no room for the FCS), an RX whose frame is longer than the model's
- * packet carries, and a TX_DONE without its timestamp. The node has to
- * drop each and carry on.
- */
-static void
-stub_send_malformed(struct stub *s, const struct sockaddr_un *peer,
-		    socklen_t peerlen)
-{
-    struct dw1000_driver_iopkt pkt;
-    const size_t frame_off = offsetof(struct dw1000_driver_iopkt, rx.frame);
-    size_t big = sizeof(pkt.rx.frame) + 1;
-
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.type = DW1000_RSVC_RX;
-
-    /* Nothing at all, then the id without the type */
-    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-	      RSVC_HDR_FLG_INTERRUPT, NULL, 0);
-    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-	      RSVC_HDR_FLG_INTERRUPT, &pkt, DW1000_DRIVER_PKT_HDRLEN - 1);
-
-    /* The type and no body, then a body that stops before the frame */
-    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-	      RSVC_HDR_FLG_INTERRUPT, &pkt, DW1000_DRIVER_PKT_HDRLEN);
-    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-	      RSVC_HDR_FLG_INTERRUPT, &pkt, frame_off);
-
-    /* A frame shorter than its FCS */
-    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-	      RSVC_HDR_FLG_INTERRUPT, &pkt, frame_off + 1);
-
-    /* A frame longer than the packet holds, when the medium can carry
-     * one: its payload is capped by RSVC_DATA_MAXLEN.
-     */
-    if (frame_off + big <= RSVC_DATA_MAXLEN) {
-	uint8_t buf[RSVC_DATA_MAXLEN];
-
-	memset(buf, 0, sizeof(buf));
-	memcpy(buf, &pkt, frame_off);
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-		  RSVC_HDR_FLG_INTERRUPT, buf, frame_off + big);
-    }
-
-    /* A completion that stops before its timestamp */
-    pkt.type = DW1000_RSVC_TX_DONE;
-    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-	      RSVC_HDR_FLG_INTERRUPT, &pkt, DW1000_DRIVER_PKT_HDRLEN);
-    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-	      RSVC_HDR_FLG_INTERRUPT, &pkt,
-	      offsetof(struct dw1000_driver_iopkt, tx_done.timestamp) + 4);
-
-    /* A type nobody defined */
-    pkt.type = 0xee;
-    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-	      RSVC_HDR_FLG_INTERRUPT, &pkt, DW1000_DRIVER_PKT_HDRLEN);
-}
-
-/* An RSVC_UWB_IO request: TX, which the stub completes and remembers,
- * or RX_CONFIG, which hands the remembered frame back.
- */
-static void
-stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
-	    uint64_t id, const uint8_t *payload, size_t paylen)
-{
-    struct dw1000_driver_iopkt in, out;
-
-    /* Copied out of the datagram rather than cast onto it: the payload
-     * starts 11 bytes into the buffer, so a pointer into it would be a
-     * misaligned pointer to a packed struct.
-     */
-    memset(&in, 0, sizeof(in));
-    memcpy(&in, payload, paylen < sizeof(in) ? paylen : sizeof(in));
-
-    switch (in.type) {
-    case DW1000_RSVC_TX: {
-	size_t framelen = paylen -
-	    offsetof(struct dw1000_driver_iopkt, tx.frame);
-	uint64_t stamp;
-
-	pthread_mutex_lock(&s->lock);
-	memcpy(s->frame, in.tx.frame, framelen);
-	s->framelen   = framelen;
-	s->ranging    = (in.tx.flags & DW1000_RSVC_FLG_RANGING) != 0;
-	s->have_frame = true;
-
-	/* The port asserts that TX_STAMP minus its own TX_ANTD lands on a
-	 * 512-tick boundary, so the rounding happens before the antenna
-	 * delay the node supplied is added back on.
-	 */
-	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
-	        & STUB_CLOCK_MASK;
-	s->tx_done_time = stamp;
-	pthread_mutex_unlock(&s->lock);
-
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
-
-	memset(&out, 0, sizeof(out));
-	out.drvid             = in.drvid;
-	out.type              = DW1000_RSVC_TX_DONE;
-	out.tx_done.timestamp = stamp;
-	out.tx_done.seq       = in.tx.seq;
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-		  RSVC_HDR_FLG_INTERRUPT, &out,
-		  offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
-		  sizeof(out.tx_done.seq));
-	break;
-    }
-
-    case DW1000_RSVC_RX_CONFIG: {
-	bool     deliver;
-	size_t   framelen = 0;
-	uint64_t stamp    = 0;
-
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
-
-	pthread_mutex_lock(&s->lock);
-	deliver = s->malformed;
-	pthread_mutex_unlock(&s->lock);
-	if (deliver) {
-	    stub_send_malformed(s, peer, peerlen);
-	    break;
-	}
-
-	memset(&out, 0, sizeof(out));
-	pthread_mutex_lock(&s->lock);
-	deliver = s->have_frame && !s->silent;
-	if (deliver) {
-	    s->delivered++;
-	    /* The second frame this medium ever delivers is delivered
-	     * damaged, so that the driver's rx_error path is walked as
-	     * well as its rx_ok one.
-	     */
-	    if (s->delivered == 2)
-		s->frame[s->framelen - 1] ^= 0xFF;
-
-	    framelen = s->framelen;
-	    stamp    = stub_stamp(s);
-	    s->rx_time = stamp;
-
-	    /* The RX interrupt carries no node-local pointer, and the
-	     * ranging flag is the sender's, echoed back.
-	     */
-	    out.drvid        = 0;
-	    out.type         = DW1000_RSVC_RX;
-	    out.rx.flags     = s->ranging ? DW1000_RSVC_FLG_RANGING : 0;
-	    out.rx.timestamp = stamp;
-	    memcpy(out.rx.frame, s->frame, framelen);
-	}
-	pthread_mutex_unlock(&s->lock);
-
-	if (deliver)
-	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-		      RSVC_HDR_FLG_INTERRUPT, &out,
-		      offsetof(struct dw1000_driver_iopkt, rx.frame) +
-		      framelen);
-	break;
-    }
-
-    default:
-	fprintf(stderr, "stub: unknown UWB packet type 0x%02x\n", in.type);
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, -1, 0, NULL, 0);
-	break;
-    }
-}
-
-static void *
-stub_medium(void *args)
-{
-    struct stub *s = args;
-    bool running = true;
-
-    while (running) {
-	uint8_t buf[sizeof(struct rsvc_inhdr) +
-		    RSVC_NICKNAME_MAXLEN + 1 + RSVC_DATA_MAXLEN];
-	struct sockaddr_un peer;
-	socklen_t peerlen = sizeof(peer);
-	struct rsvc_inhdr hdr;
-	uint8_t *payload;
-	size_t   paylen;
-	ssize_t  n;
-
-	n = recvfrom(s->fd, buf, sizeof(buf), 0,
-		     (struct sockaddr *)&peer, &peerlen);
-	if (n < 0) {
-	    if (errno == EINTR)
-		continue;
-	    fprintf(stderr, "stub: recvfrom: %s\n", strerror(errno));
-	    break;
-	}
-	if ((size_t)n < sizeof(hdr)) {
-	    fprintf(stderr, "stub: short datagram (%zd bytes)\n", n);
-	    continue;
-	}
-
-	memcpy(&hdr, buf, sizeof(hdr));
-	payload = buf + sizeof(hdr);
-	paylen  = (size_t)n - sizeof(hdr);
-
-	/* The nickname sits between the header and the payload, and only
-	 * RSVC_OPEN carries one. Nothing here looks a node up, so it is
-	 * stepped over rather than read.
-	 */
-	if (hdr.flags & RSVC_HDR_FLG_INCLUDE_NICKNAME) {
-	    size_t nicklen = strnlen((char *)payload, paylen);
-	    if (nicklen < paylen)
-		nicklen++;              /* the NUL */
-	    payload += nicklen;
-	    paylen  -= nicklen;
-	}
-
-	switch (hdr.type) {
-	case RSVC_OPEN:
-	    pthread_mutex_lock(&s->lock);
-	    s->peer    = peer;
-	    s->peerlen = peerlen;
-	    pthread_mutex_unlock(&s->lock);
-	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
-	    break;
-
-	case RSVC_SEED_GET: {
-	    uint32_t seed = STUB_SEED;
-	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0,
-		      &seed, sizeof(seed));
-	    break;
-	}
-
-	case RSVC_UWB_IO:
-	    if (paylen < DW1000_DRIVER_PKT_HDRLEN) {
-		fprintf(stderr, "stub: short UWB packet (%zu bytes)\n", paylen);
-		stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
-		break;
-	    }
-	    stub_uwb_io(s, &peer, peerlen, hdr.id, payload, paylen);
-	    break;
-
-	case RSVC_CLOSE:
-	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
-	    running = false;
-	    break;
-
-	default:
-	    fprintf(stderr, "stub: unknown service type 0x%04x\n", hdr.type);
-	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
-	    break;
-	}
-    }
-
-    return NULL;
-}
 
 
 /*----------------------------------------------------------------------*/
@@ -571,23 +249,31 @@ line_cb(int line, void *args)
     pthread_mutex_unlock(&evt.lock);
 }
 
-static struct dw1000_emulation *emup;      /* for the drain below */
+static struct dw1000_emulation *emup;      /* the air node */
+static struct dw1000_emulation *wire_emup; /* the wire node */
 
 #define DRAIN_TIMEOUT_MS 2000
+
+static void
+drain(struct dw1000_emulation *e)
+{
+    if ((e != NULL) && !dw1000_emulation_irq_drain(e, DRAIN_TIMEOUT_MS))
+	fprintf(stderr, "smoke: the line callback did not drain in %d ms\n",
+		DRAIN_TIMEOUT_MS);
+}
 
 /* Forget what the callbacks recorded, before the step that will fill it
  * in again. The interrupt flag goes too: a step waits for the interrupt
  * its own action raises. The line callback runs after the call that
- * raised the edge has returned, so the edges already raised are
- * delivered first, or one the previous action raised would land after
- * the clear and pass for one of the next action's.
+ * raised the edge has returned, so the edges already raised by either
+ * node are delivered first, or one the previous action raised would land
+ * after the clear and pass for one of the next action's.
  */
 static void
 evt_reset(void)
 {
-    if ((emup != NULL) && !dw1000_emulation_irq_drain(emup, DRAIN_TIMEOUT_MS))
-	fprintf(stderr, "smoke: the line callback did not drain in %d ms\n",
-		DRAIN_TIMEOUT_MS);
+    drain(emup);
+    drain(wire_emup);
 
     pthread_mutex_lock(&evt.lock);
     evt.irq = false;
@@ -648,10 +334,9 @@ static const uint8_t payload[PAYLOAD_LEN] = {
 };
 
 static const char *
-step_tx(dw1000_t *dw, struct stub *s)
+step_tx(dw1000_t *dw, struct fx *f)
 {
-    uint8_t  frame[DW1000_FRAME_MAXSIZE];
-    size_t   framelen;
+    struct fx_counts c;
     uint64_t sent, reported;
     uint16_t fcs, want;
 
@@ -667,28 +352,25 @@ step_tx(dw1000_t *dw, struct stub *s)
 	return REASON("TXFRS not in the tx_done status (0x%08" PRIx32 ")",
 		      evt.tx_done_status);
 
-    pthread_mutex_lock(&s->lock);
-    framelen = s->framelen;
-    memcpy(frame, s->frame, framelen);
-    sent = s->tx_done_time;
-    pthread_mutex_unlock(&s->lock);
+    c    = fx_counts(f);
+    sent = c.tx_done_time;
 
     reported = dw1000_tx_get_rmarker_time(dw);
     if (reported != sent)
 	return REASON("TX_STAMP is 0x%010" PRIx64 ", the medium sent"
 		      " 0x%010" PRIx64, reported, sent);
 
-    if (framelen != FRAME_LEN)
+    if (c.framelen != FRAME_LEN)
 	return REASON("the medium saw %zu frame bytes, want %d",
-		      framelen, FRAME_LEN);
-    if (memcmp(frame, payload, PAYLOAD_LEN) != 0)
+		      c.framelen, FRAME_LEN);
+    if (memcmp(c.frame, payload, PAYLOAD_LEN) != 0)
 	return "the frame the medium saw is not the payload";
 
     /* The chip appends the FCS, the driver never sees it: so it is the
      * model's work that is being checked here.
      */
-    fcs  = (uint16_t)frame[PAYLOAD_LEN] |
-	   ((uint16_t)frame[PAYLOAD_LEN + 1] << 8);
+    fcs  = (uint16_t)c.frame[PAYLOAD_LEN] |
+	   ((uint16_t)c.frame[PAYLOAD_LEN + 1] << 8);
     want = crc16_ccitt(payload, PAYLOAD_LEN);
     if (fcs != want)
 	return REASON("FCS is 0x%04" PRIx16 ", want 0x%04" PRIx16, fcs, want);
@@ -696,8 +378,11 @@ step_tx(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* The frame the medium holds, received intact and stamped as the
+ * medium sent it: @p f's, or @p w's when @p f is NULL.
+ */
 static const char *
-step_rx_good(dw1000_t *dw, struct stub *s)
+step_rx_good(dw1000_t *dw, struct fx *f, struct fx_wire *w)
 {
     uint8_t  data[PAYLOAD_LEN];
     uint64_t sent, reported;
@@ -719,9 +404,7 @@ step_rx_good(dw1000_t *dw, struct stub *s)
     if (memcmp(data, payload, PAYLOAD_LEN) != 0)
 	return "the frame read back is not the one that was sent";
 
-    pthread_mutex_lock(&s->lock);
-    sent = s->rx_time;
-    pthread_mutex_unlock(&s->lock);
+    sent = (f != NULL ? fx_counts(f) : fx_wire_counts(w)).rx_time;
 
     reported = dw1000_rx_get_rmarker_time(dw);
     if (reported != sent)
@@ -732,7 +415,7 @@ step_rx_good(dw1000_t *dw, struct stub *s)
 }
 
 /* The second frame the medium delivers is damaged in its stored copy
- * (stub_uwb_io), and stays so: the frame the medium holds is then the
+ * (corrupt_nth), and stays so: the frame the medium holds is then the
  * payload, its FCS and the last FCS byte inverted, for this step and for
  * the next one, which delivers it again.
  */
@@ -740,9 +423,9 @@ static uint8_t bad_frame[FRAME_LEN];
 static uint32_t bad_status;
 
 static const char *
-step_rx_bad_crc(dw1000_t *dw, struct stub *s)
+step_rx_bad_crc(dw1000_t *dw, struct fx *f)
 {
-    uint64_t sent;
+    struct fx_counts c;
 
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
@@ -769,10 +452,8 @@ step_rx_bad_crc(dw1000_t *dw, struct stub *s)
 	return REASON("rx_bad_frame reports %zu bytes, want %d",
 		      evt.rx_bad_length, FRAME_LEN);
 
-    pthread_mutex_lock(&s->lock);
-    memcpy(bad_frame, s->frame, FRAME_LEN);
-    sent = s->rx_time;
-    pthread_mutex_unlock(&s->lock);
+    c = fx_counts(f);
+    memcpy(bad_frame, c.frame, FRAME_LEN);
 
     if (memcmp(evt.rx_bad_data, bad_frame, FRAME_LEN) != 0)
 	return "the frame read in rx_bad_frame is not the one the medium"
@@ -781,10 +462,10 @@ step_rx_bad_crc(dw1000_t *dw, struct stub *s)
 	bad_frame[FRAME_LEN - 1] ==
 	    (uint8_t)(crc16_ccitt(payload, PAYLOAD_LEN) >> 8))
 	return "the medium's frame is not the payload with a damaged FCS";
-    if (evt.rx_bad_stamp != sent)
+    if (evt.rx_bad_stamp != c.rx_time)
 	return REASON("RX_STAMP read in rx_bad_frame is 0x%010" PRIx64
 		      ", the medium sent 0x%010" PRIx64,
-		      evt.rx_bad_stamp, sent);
+		      evt.rx_bad_stamp, c.rx_time);
 
     bad_status = evt.rx_error_status;
     return NULL;
@@ -794,10 +475,8 @@ step_rx_bad_crc(dw1000_t *dw, struct stub *s)
  * with the word it had before.
  */
 static const char *
-step_rx_bad_crc_no_callback(dw1000_t *dw, struct stub *s, dw1000_config_t *cfg)
+step_rx_bad_crc_no_callback(dw1000_t *dw, dw1000_config_t *cfg)
 {
-    (void)s;
-
     cfg->cb.rx_bad_frame = NULL;
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
@@ -822,19 +501,20 @@ step_rx_bad_crc_no_callback(dw1000_t *dw, struct stub *s, dw1000_config_t *cfg)
 
 /* Datagrams a medium should never send, while the receiver is on: the
  * node must survive them, raise no reception, and still take the good
- * frame that follows.
+ * frame that follows. On the wire, the only medium that can send them.
  */
 static const char *
-step_rx_malformed(dw1000_t *dw, struct stub *s)
+step_rx_malformed(dw1000_t *dw, struct fx_wire *w)
 {
+    uint8_t  good[FRAME_LEN];
+    uint16_t fcs = crc16_ccitt(payload, PAYLOAD_LEN);
     uint32_t st;
     const uint32_t rxflags = DW1000_FLG_SYS_STATUS_RXDFR |
 			     DW1000_FLG_SYS_STATUS_RXFCG |
 			     DW1000_FLG_SYS_STATUS_RXFCE;
 
-    pthread_mutex_lock(&s->lock);
-    s->malformed = true;
-    pthread_mutex_unlock(&s->lock);
+    fx_wire_lock(w)->malformed = true;
+    fx_wire_unlock(w);
 
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
@@ -852,23 +532,21 @@ step_rx_malformed(dw1000_t *dw, struct stub *s)
 	return REASON("a malformed datagram set reception flags"
 		      " (SYS_STATUS 0x%08" PRIx32 ")", st);
 
-    /* The damaged delivery of step_rx_bad_crc flipped a byte of the
-     * stored frame for good; flipping it back makes the next one good.
-     */
-    pthread_mutex_lock(&s->lock);
-    s->malformed = false;
-    s->frame[s->framelen - 1] ^= 0xFF;
-    pthread_mutex_unlock(&s->lock);
+    fx_wire_lock(w)->malformed = false;
+    fx_wire_unlock(w);
 
-    /* Back to the good frame on the same node */
+    /* Back to a good frame on the same node */
+    memcpy(good, payload, PAYLOAD_LEN);
+    good[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    good[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+    fx_wire_queue_rx(w, good, sizeof(good));
     dw1000_txrx_off(dw);
-    return step_rx_good(dw, s);
+    return step_rx_good(dw, NULL, w);
 }
 
 static const char *
-step_tx_ranging(dw1000_t *dw, struct stub *s)
+step_tx_ranging(dw1000_t *dw, struct fx *f)
 {
-    bool ranging;
 
     evt_reset();
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
@@ -879,10 +557,7 @@ step_tx_ranging(dw1000_t *dw, struct stub *s)
     if (!evt.tx_done)
 	return "the tx_done callback was not called";
 
-    pthread_mutex_lock(&s->lock);
-    ranging = s->ranging;
-    pthread_mutex_unlock(&s->lock);
-    if (!ranging)
+    if (!fx_counts(f).ranging)
 	return "the medium was not told the frame was a ranging one";
 
     evt_reset();
@@ -926,23 +601,21 @@ deadline_in(struct timespec *ts, unsigned ms)
 }
 
 /* The line callback runs the driver itself, and rx_ok re-enables the
- * receiver from inside that pass: a driver call that waits on the medium
- * (RX_CONFIG), made from the thread the line callback runs on. Both
- * frames must reach rx_ok within the bound. A callback on the rsvc
- * reader thread cannot do it, the reader being the only thread that
- * reads the reply; the bound then runs out, and the step waits for the
- * stuck pass to come back (rsvc's reply timeout) before it reports, so
- * that nothing runs the driver beside the steps that follow.
+ * receiver from inside that pass: a driver call that reaches the medium
+ * (RX_CONFIG), made from the thread the line callback runs on, the air
+ * delivering the second frame on that thread. Both frames must reach
+ * rx_ok within the bound. When they do not, the step waits for a stuck
+ * pass to come back before it reports, so that nothing runs the driver
+ * beside the steps that follow.
  */
 #define DIRECT_TIMEOUT_MS       3000
 #define DIRECT_SETTLE_MS        8000
 
 static const char *
-step_rx_from_line_callback(dw1000_t *dw, struct stub *s)
+step_rx_from_line_callback(dw1000_t *dw)
 {
     struct timespec deadline;
     const char     *why = NULL;
-    (void)s;
 
     evt_reset();
     pthread_mutex_lock(&direct.lock);
@@ -1033,12 +706,11 @@ rx_plan_frame(dw1000_t *dw, const char *which,
  * the held edge arrives and rx_ok runs.
  */
 static const char *
-step_irq_hold(dw1000_t *dw, struct stub *s)
+step_irq_hold(dw1000_t *dw)
 {
     const char *why = NULL;
     uint32_t    st  = 0;
 
-    (void)s;
     evt_reset();
     dw1000_emulation_irq_hold(emup, true);
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
@@ -1074,7 +746,7 @@ step_irq_hold(dw1000_t *dw, struct stub *s)
 #endif
 
 static const char *
-step_rx_plans_per_frame(dw1000_t *dw, struct stub *s)
+step_rx_plans_per_frame(dw1000_t *dw, struct fx *f)
 {
     static const struct dw1000_emulation_rx_diagnostics queued = {
 	.rxpacc   = 0x301, .rxpacc_nosat = 0x302,
@@ -1089,9 +761,8 @@ step_rx_plans_per_frame(dw1000_t *dw, struct stub *s)
     const char *why = NULL;
 
     /* A good frame for the medium to deliver on every receive. */
-    pthread_mutex_lock(&s->lock);
-    s->silent = false;
-    pthread_mutex_unlock(&s->lock);
+    fx_lock(f)->silent = false;
+    fx_unlock(f);
     evt_reset();
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 		       DW1000_TX_IMMEDIATE) != 0)
@@ -1183,7 +854,7 @@ acc_read_whole(dw1000_t *dw, const uint8_t *want)
  * with the receiver off again (single buffered), the accumulator is the
  * plan's content, whole and through a window. */
 static const char *
-step_acc_after_frame(dw1000_t *dw, struct stub *s)
+step_acc_after_frame(dw1000_t *dw, struct fx *f)
 {
     uint8_t     win[9];
     const char *why;
@@ -1192,9 +863,8 @@ step_acc_after_frame(dw1000_t *dw, struct stub *s)
     dw1000_emulation_rx_default(emup, &(struct dw1000_emulation_rx_plan){
 	.accumulator = acc_frame, .accumulator_len = sizeof(acc_frame) });
 
-    pthread_mutex_lock(&s->lock);
-    s->silent = false;
-    pthread_mutex_unlock(&s->lock);
+    fx_lock(f)->silent = false;
+    fx_unlock(f);
 
     evt_reset();
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
@@ -1224,11 +894,10 @@ step_acc_after_frame(dw1000_t *dw, struct stub *s)
 
 /* The receiver on, nothing heard: the accumulator reads as zeros. */
 static const char *
-step_acc_receiver_on(dw1000_t *dw, struct stub *s)
+step_acc_receiver_on(dw1000_t *dw, struct fx *f)
 {
-    pthread_mutex_lock(&s->lock);
-    s->silent = true;
-    pthread_mutex_unlock(&s->lock);
+    fx_lock(f)->silent = true;
+    fx_unlock(f);
 
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
@@ -1239,7 +908,7 @@ step_acc_receiver_on(dw1000_t *dw, struct stub *s)
 /* The same receiver turned off with nothing received, the plan changed
  * meanwhile: the accumulator is the frame's CIR still. */
 static const char *
-step_acc_enable_then_off(dw1000_t *dw, struct stub *s)
+step_acc_enable_then_off(dw1000_t *dw, struct fx *f)
 {
     const char *why;
 
@@ -1249,9 +918,8 @@ step_acc_enable_then_off(dw1000_t *dw, struct stub *s)
     dw1000_txrx_off(dw);
     why = acc_read_whole(dw, acc_frame);
 
-    pthread_mutex_lock(&s->lock);
-    s->silent = false;
-    pthread_mutex_unlock(&s->lock);
+    fx_lock(f)->silent = false;
+    fx_unlock(f);
     dw1000_emulation_rx_default(emup, NULL);
     return why;
 }
@@ -1277,32 +945,6 @@ step_hardreset(dw1000_t *dw)
 /*----------------------------------------------------------------------*/
 /* Plumbing                                                             */
 /*----------------------------------------------------------------------*/
-
-static bool
-stub_start(struct stub *s, const char *path, pthread_t *thread)
-{
-    struct sockaddr_un addr;
-
-    memset(s, 0, sizeof(*s));
-    s->fd    = -1;
-    s->clock = STUB_CLOCK_START;
-    pthread_mutex_init(&s->lock, NULL);
-
-    if ((size_t)snprintf(s->path, sizeof(s->path), "%s", path) >=
-	sizeof(s->path))
-	return false;
-
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, s->path, strlen(s->path));
-
-    if ((s->fd = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0)
-	return false;
-    if (bind(s->fd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
-	return false;
-
-    return pthread_create(thread, NULL, stub_medium, s) == 0;
-}
 
 /* A clock that is real time plus a fixed offset of 2^39 ticks. */
 #define OFFSET_TICKS (1ull << 39)
@@ -1401,45 +1043,29 @@ open_fds(void)
     return n;
 }
 
-/* A medium of its own on @p path, for a step that closes its connection:
- * the stub exits when it is told RSVC_CLOSE.
- */
-static rsvc_t *
-teardown_open(struct stub *s, pthread_t *thread, const char *path)
-{
-    unlink(path);
-    if (!stub_start(s, path, thread))
-	return NULL;
-    return rsvc_open((char *)path, (char *)"teardown", NULL);
-}
-
-static void
-teardown_finish(struct stub *s, pthread_t thread, const char *path)
-{
-    pthread_join(thread, NULL);
-    close(s->fd);
-    unlink(path);
-}
-
 /* rsvc_close() gives back the descriptor rsvc_open() took, and a second
  * rsvc_close() on the same context is harmless.
  */
 static const char *
-step_close_releases_fd(const char *path)
+step_close_releases_fd(void)
 {
     const int rounds = 8;
     int before = open_fds();
 
     for (int i = 0; i < rounds; i++) {
-	struct stub stub;
-	pthread_t   thread;
-	rsvc_t     *rs = teardown_open(&stub, &thread, path);
+	struct fx_wire *w = fx_wire_start("teardown");
+	rsvc_t         *rs;
 
-	if (rs == NULL)
+	if (w == NULL)
+	    return REASON("no medium on round %d", i);
+	rs = rsvc_open((char *)fx_wire_path(w), (char *)"teardown", NULL);
+	if (rs == NULL) {
+	    fx_wire_stop(w);
 	    return REASON("rsvc_open failed on round %d", i);
+	}
 	rsvc_close(rs);
 	rsvc_close(rs);
-	teardown_finish(&stub, thread, path);
+	fx_wire_stop(w);
 	/* The context is deliberately not freed: it is opaque here. */
     }
 
@@ -1451,8 +1077,8 @@ step_close_releases_fd(const char *path)
 }
 
 struct flood {
-    struct stub *stub;
-    atomic_bool  stop;
+    struct fx_wire *wire;
+    atomic_bool     stop;
 };
 
 /* RX interrupt datagrams to the node without pause: a frame as short as
@@ -1462,28 +1088,13 @@ static void *
 flooder(void *arg)
 {
     struct flood *f = arg;
-    struct dw1000_driver_iopkt pkt;
-    const size_t frame_off = offsetof(struct dw1000_driver_iopkt, rx.frame);
-    uint8_t buf[sizeof(struct rsvc_outhdr) + sizeof(pkt)];
-    struct rsvc_outhdr hdr = {
-	.type  = RSVC_UWB_IO,
-	.flags = RSVC_HDR_FLG_INTERRUPT,
-    };
-    uint16_t fcs;
-    size_t len = sizeof(hdr) + frame_off + 3;
+    uint8_t       frame[3] = { 0x42 };
+    uint16_t      fcs      = crc16_ccitt(frame, 1);
 
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.type          = DW1000_RSVC_RX;
-    pkt.rx.frame[0]   = 0x42;
-    fcs               = crc16_ccitt(pkt.rx.frame, 1);
-    pkt.rx.frame[1]   = (uint8_t)(fcs & 0xff);
-    pkt.rx.frame[2]   = (uint8_t)(fcs >> 8);
-    memcpy(buf, &hdr, sizeof(hdr));
-    memcpy(buf + sizeof(hdr), &pkt, frame_off + 3);
-
+    frame[1] = (uint8_t)(fcs & 0xff);
+    frame[2] = (uint8_t)(fcs >> 8);
     while (!atomic_load(&f->stop)) {
-	(void)sendto(f->stub->fd, buf, len, MSG_DONTWAIT,
-		     (struct sockaddr *)&f->stub->peer, f->stub->peerlen);
+	fx_wire_send_rx(f->wire, frame, sizeof(frame));
 	usleep(50);
     }
     return NULL;
@@ -1495,14 +1106,17 @@ flooder(void *arg)
  * smoke_asan build) a call that does is reported and the run fails.
  */
 static const char *
-step_destroy_before_close(const char *path)
+step_destroy_before_close(void)
 {
-    struct stub   stub;
-    struct flood  flood = { .stub = &stub };
-    pthread_t     thread, flood_thread;
-    rsvc_t       *rs = teardown_open(&stub, &thread, path);
+    struct flood  flood = { .wire = fx_wire_start("teardown") };
+    pthread_t     flood_thread;
+    rsvc_t       *rs;
     struct dw1000_emulation *em;
 
+    if (flood.wire == NULL)
+	return "no medium";
+    rs = rsvc_open((char *)fx_wire_path(flood.wire), (char *)"teardown",
+		   NULL);
     if (rs == NULL)
 	return "rsvc_open failed";
     em = dw1000_emulation_create(rs, NULL, NULL);
@@ -1521,39 +1135,60 @@ step_destroy_before_close(const char *path)
     atomic_store(&flood.stop, true);
     pthread_join(flood_thread, NULL);
     rsvc_close(rs);
-    teardown_finish(&stub, thread, path);
+    fx_wire_stop(flood.wire);
     return NULL;
 }
 
-int
-main(void)
+
+/*----------------------------------------------------------------------*/
+/* Main                                                                 */
+/*----------------------------------------------------------------------*/
+
+/* A driver on a model: its lines and SPI name the model, its config
+ * the four callbacks.
+ */
+struct node {
+    struct dw1000_ioline irq;
+    struct dw1000_ioline reset;
+    dw1000_spi_driver_t  spi;
+    dw1000_config_t      config;
+    dw1000_t             dw;
+};
+
+/* Any legal radio will do here: channel 5 at 64 MHz PRF, 6.8 Mbps. Its
+ * 128-symbol preamble is a proprietary length and .proprietary.sfd a
+ * proprietary field, so it builds with the driver's defaults
+ * (DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH and _SFD on), as every test
+ * here does.
+ */
+static struct dw1000_radio radio = {   /* dw1000_configure() takes no const */
+    .channel  = 5,
+    .prf      = DW1000_PRF_64MHZ,
+    .rx_pac   = DW1000_PAC8,
+    .tx_plen  = DW1000_PLEN_128,
+    .tx_pcode = 10,
+    .rx_pcode = 10,
+    .bitrate  = DW1000_BITRATE_6800KBPS,
+    .tx_power = DW1000_TX_POWER_AUTO,
+    .proprietary.sfd = 0,
+};
+
+/* @p n driven on @p e, reset, initialised and configured. */
+static bool
+node_start(struct node *n, struct dw1000_emulation *e, const char *name)
 {
-    char dir[128];
-    char sockpath[sizeof(((struct sockaddr_un *)0)->sun_path)];
-    struct stub  stub;
-    pthread_t    stub_thread;
-    rsvc_t      *rsvc;
-    struct dw1000_emulation *emulation;
-    uint32_t     seed;
-    size_t       seedlen = sizeof(seed);
-    struct stat  st;
-    dw1000_t     dw;
-
-    static struct dw1000_ioline ioline_irq = {
-	.line = DW1000_IOLINE_IRQ,
-    };
-    static struct dw1000_ioline ioline_reset = {
-	.line = DW1000_IOLINE_RESET,
-    };
-    static dw1000_spi_driver_t spi;
-
     /* The wakeup line is left unset: driving it aborts the process
      * (osal.c says so itself), and NULL is DW1000_IOLINE_NONE.
      */
-    static dw1000_config_t config = {
-	.spi              = &spi,
-	.irq              = &ioline_irq,
-	.reset            = &ioline_reset,
+    n->irq   = (struct dw1000_ioline){ .line = DW1000_IOLINE_IRQ,
+				       .emulation = e };
+    n->reset = (struct dw1000_ioline){ .line = DW1000_IOLINE_RESET,
+				       .emulation = e };
+    n->spi   = (dw1000_spi_driver_t){ .emulation = e };
+    n->config = (dw1000_config_t){
+	.spi              = &n->spi,
+	.irq              = &n->irq,
+	.reset            = &n->reset,
 	.wakeup           = NULL,
 	.leds             = 0,
 	.lde_loading      = 1,
@@ -1568,112 +1203,108 @@ main(void)
 	.cb.rx_timeout    = cb_rx_timeout,
     };
 
-    /* Any legal radio will do here: channel 5 at 64 MHz PRF, 6.8 Mbps.
-     * Its 128-symbol preamble is a proprietary length and .proprietary.sfd
-     * a proprietary field, so it builds with the driver's defaults
-     * (DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH and _SFD on), as every test
-     * here does.
-     */
-    struct dw1000_radio radio = {
-	.channel  = 5,
-	.prf      = DW1000_PRF_64MHZ,
-	.rx_pac   = DW1000_PAC8,
-	.tx_plen  = DW1000_PLEN_128,
-	.tx_pcode = 10,
-	.rx_pcode = 10,
-	.bitrate  = DW1000_BITRATE_6800KBPS,
-	.tx_power = DW1000_TX_POWER_AUTO,
-	.proprietary.sfd = 0,
-    };
+    dw1000_init(&n->dw, &n->config);
+    dw1000_hardreset(&n->dw);
+    if (dw1000_initialise(&n->dw) != 0) {
+	fprintf(stderr, "smoke: dw1000_initialise failed on the %s\n", name);
+	return false;
+    }
+    if (dw1000_configure(&n->dw, &radio) != 0) {
+	fprintf(stderr, "smoke: dw1000_configure failed on the %s\n", name);
+	return false;
+    }
+    return true;
+}
+
+int
+main(void)
+{
+    static struct node live, wired;
+    struct fx      *f;
+    struct fx_wire *wire;
+    rsvc_t         *rsvc;
+    char            dir[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    char           *slash;
+    uint32_t        seed;
+    size_t          seedlen = sizeof(seed);
+    struct stat     st;
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     dw1000_emulation_clock_set(&offset_clock);
     signal(SIGALRM, on_alarm);
     alarm(20);
 
-    if (!make_socket_dir("smoke", dir, sizeof(dir), sockpath, sizeof(sockpath))) {
-	fprintf(stderr, "smoke: cannot make a socket directory\n");
-	return 1;
-    }
+    /* The air: the second frame it delivers is damaged (step_rx_bad_crc) */
+    f    = fx_create_live(line_cb, NULL);
+    emup = fx_emulation(f);
+    fx_lock(f)->corrupt_nth = 2;
+    fx_unlock(f);
 
-    /* Before rsvc_open(), which sends RSVC_OPEN and waits for the
-     * reply.
+    /* The wire, before rsvc_open(), which sends RSVC_OPEN and waits for
+     * the reply.
      */
-    if (!stub_start(&stub, sockpath, &stub_thread)) {
-	fprintf(stderr, "smoke: cannot start the stub medium: %s\n",
-		strerror(errno));
+    if ((wire = fx_wire_start("smoke")) == NULL) {
+	fprintf(stderr, "smoke: cannot start the wire: %s\n", strerror(errno));
 	return 1;
     }
-
-    if ((rsvc = rsvc_open(sockpath, (char *)"smoke", NULL)) == NULL) {
+    snprintf(dir, sizeof(dir), "%s", fx_wire_path(wire));
+    if ((slash = strrchr(dir, '/')) != NULL)
+	*slash = '\0';
+    if ((rsvc = rsvc_open((char *)fx_wire_path(wire), (char *)"smoke",
+			  NULL)) == NULL) {
 	fprintf(stderr, "smoke: rsvc_open failed\n");
 	return 1;
     }
-
-    emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
-    emup      = emulation;
-    ioline_irq.emulation   = emulation;
-    ioline_reset.emulation = emulation;
-    spi.emulation          = emulation;
-
+    wire_emup = dw1000_emulation_create(rsvc, line_cb, NULL);
     if (rsvc_o(rsvc, RSVC_SEED_GET, &seed, &seedlen) < 0) {
 	fprintf(stderr, "smoke: RSVC_SEED_GET failed\n");
 	return 1;
     }
 
-    dw1000_init(&dw, &config);
-    dw1000_hardreset(&dw);
-    if (dw1000_initialise(&dw) != 0) {
-	fprintf(stderr, "smoke: dw1000_initialise failed\n");
+    if (!node_start(&live, emup, "air") ||
+	!node_start(&wired, wire_emup, "wire"))
 	return 1;
-    }
-    if (dw1000_configure(&dw, &radio) != 0) {
-	fprintf(stderr, "smoke: dw1000_configure failed\n");
-	return 1;
-    }
 
-    step("tx",          step_tx(&dw, &stub));
-    step("rx good",     step_rx_good(&dw, &stub));
-    step("rx bad crc",  step_rx_bad_crc(&dw, &stub));
+    step("tx",          step_tx(&live.dw, f));
+    step("rx good",     step_rx_good(&live.dw, f, NULL));
+    step("rx bad crc",  step_rx_bad_crc(&live.dw, f));
     step("rx bad crc, no rx_bad_frame",
-			step_rx_bad_crc_no_callback(&dw, &stub, &config));
-    step("rx malformed", step_rx_malformed(&dw, &stub));
-    step("tx ranging",  step_tx_ranging(&dw, &stub));
+			step_rx_bad_crc_no_callback(&live.dw, &live.config));
+    step("rx malformed", step_rx_malformed(&wired.dw, wire));
+    step("tx ranging",  step_tx_ranging(&live.dw, f));
     step("rx from the line callback",
-			step_rx_from_line_callback(&dw, &stub));
+			step_rx_from_line_callback(&live.dw));
     step("rx plans, one per frame",
-			step_rx_plans_per_frame(&dw, &stub));
+			step_rx_plans_per_frame(&live.dw, f));
 #if defined(DW1000_EMULATION_TEST_HOOKS)
-    step("irq hold",    step_irq_hold(&dw, &stub));
+    step("irq hold",    step_irq_hold(&live.dw));
 #endif
 #if DW1000_WITH_ACCUMULATOR
-    step("accumulator after a frame", step_acc_after_frame(&dw, &stub));
+    step("accumulator after a frame", step_acc_after_frame(&live.dw, f));
     step("accumulator with the receiver on",
-			step_acc_receiver_on(&dw, &stub));
+			step_acc_receiver_on(&live.dw, f));
     step("accumulator after an enable with nothing received",
-			step_acc_enable_then_off(&dw, &stub));
+			step_acc_enable_then_off(&live.dw, f));
 #endif
 
-    step("hardreset releases the reset line", step_hardreset(&dw));
+    step("hardreset releases the reset line", step_hardreset(&live.dw));
     step("placeholder registers take their accesses",
-			step_placeholder_registers(&dw));
+			step_placeholder_registers(&live.dw));
     step("clock seam", step_clock_seam());
 
-    {
-	char path2[sizeof(sockpath)];
+    step("close releases its descriptor", step_close_releases_fd());
+    step("destroy before close", step_destroy_before_close());
 
-	snprintf(path2, sizeof(path2), "%s/medium2", dir);
-	step("close releases its descriptor", step_close_releases_fd(path2));
-	step("destroy before close", step_destroy_before_close(path2));
-    }
-
-    dw1000_txrx_off(&dw);
+    dw1000_txrx_off(&live.dw);
+    dw1000_txrx_off(&wired.dw);
+    drain(emup);
+    drain(wire_emup);
+    fx_destroy(f);
+    dw1000_emulation_destroy(wire_emup);
     rsvc_close(rsvc);
-    pthread_join(stub_thread, NULL);
-    close(stub.fd);
+    fx_wire_stop(wire);
 
-    unlink(sockpath);
-    step("cleanup", (rmdir(dir) == 0 && stat(dir, &st) < 0 && errno == ENOENT)
+    step("cleanup", (stat(dir, &st) < 0 && errno == ENOENT)
 		    ? NULL
 		    : REASON("the socket directory %s is still there", dir));
 
