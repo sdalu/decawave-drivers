@@ -336,7 +336,7 @@ _report_stats(const char *what)
     const struct uwb_rx_errors     *re = uwb_rx_errors();
 
     WARN("%s: captured %" PRIu64 " good and %" PRIu64
-	 " bad (FCS failed), forwarded %" PRIu64
+	 " bad (FCS failed), taken from the ring %" PRIu64
 	 ", ring high-water %" PRIu64 "/%u",
 	 what, cs.captured, cs.captured_bad, cs.consumed, cs.high_water,
 	 CAPTURE_RING_DEPTH);

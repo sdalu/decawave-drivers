@@ -108,9 +108,9 @@ struct capture_meta {
  * when the ring lost frames between them, the same reading as
  * @p lost_chip.
  *
- * @p wall is the host clock at read-out, not the chip's: it carries the
- * jitter of the read, and says when the host got the frame, not when it
- * arrived. @p meta.rx_time is the chip's own arrival instant, exact to
+ * @p wall is the host clock at the start of the receive callback, not
+ * the chip's: it carries the jitter of the callback's start, and says
+ * when the host got the frame, not when it arrived. @p meta.rx_time is the chip's own arrival instant, exact to
  * about 15.65 ps but only 40 bits wide (it wraps every 17.2 s) and
  * knowing no calendar: it is the one to use between two frames of the
  * same capture, and pcapng.c derives its packet timestamps from it,
@@ -120,11 +120,13 @@ struct capture_frame {
     uint8_t  data[DW1000_FRAME_MAXSIZE];
     size_t   length;		/**< bytes held in @p data               */
     size_t   reported;		/**< bytes the driver reported           */
-    uint32_t seq;		/**< 0-based, monotonic, never reused    */
+    uint32_t seq;		/**< 0-based, monotonic; the low 32 bits
+				     of the ring's count, so it wraps
+				     at 2^32, here and on the wire        */
     uint32_t flags;		/**< CAPTURE_F_*                         */
     uint64_t      lost_chip;	/**< chip losses before it, cumulative   */
     uint64_t      lost_ring;	/**< ring losses before it, cumulative   */
-    struct timespec wall;	/**< CLOCK_REALTIME at read-out          */
+    struct timespec wall;	/**< CLOCK_REALTIME, callback start     */
     struct capture_meta meta;	/**< valid iff CAPTURE_F_METADATA        */
 };
 

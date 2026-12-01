@@ -385,8 +385,8 @@ written.
 
 The packet timestamp is the chip's `rx_time`, not the host's read-out
 instant (`frame_timestamp()` in `pcapng.c`). The host clock
-(`frame->wall`, `CLOCK_REALTIME` when the frame leaves the ring) carries
-the scheduling jitter of that read, while the
+(`frame->wall`, `CLOCK_REALTIME` at the start of the receive callback)
+carries the scheduling jitter of that start, while the
 chip's stamp is exact to 1/(128 * 499.2 MHz), about 15.65 ps; the gaps
 between frames are what a reader of the file measures. The chip's
 counter is 40 bits (it wraps every 17.2 s) and has no calendar, so the
@@ -397,16 +397,16 @@ clock's own delta. The anchor is renewed on a frame that
 - comes more than 1 s after the previous frame by the host clock: with
   several wraps possible the closest one is no longer a safe pick, so a
   gap that long is where the wrap count becomes ambiguous;
-- derives a time more than 2 ms from its own host time: the transmitter's
-  and this host's crystals differ by a few tens of ppm, which is 2 ms
+- derives a time more than 2 ms from its own host time: the receiver
+  chip's clock and this host's clock differ by a few tens of ppm, which is 2 ms
   after about a minute or two, and a stepped host clock shows the same
   way, so the bound keeps the file near the real time while the
   intervals inside one anchor stay the chip's;
 - falls more than 1e14 ns from the anchor: a bound on the conversion's
   64-bit arithmetic, not on the clocks.
 
-A renewal can move the time backwards (a transmitter crystal faster than
-this host's runs ahead of the host clock until the 2 ms bound is hit),
+A renewal can move the time backwards (a chip clock faster than this
+host's runs ahead of the host clock until the 2 ms bound is hit),
 so a timestamp not after the previous one in the file is written as the
 previous plus 1 ns, and the anchor is kept as computed: no packet is
 stamped earlier than the one before it.

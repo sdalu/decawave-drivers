@@ -64,8 +64,8 @@
  *    58     2  std_noise
  *    60     2  max_noise
  *    62     2  reserved, written as zero, ignored on read
- *    64     4  carrier_integrator, DRX_CAR_INT, signed, raw    (version 2)
- *    68     4  carrier_drift, parts per 10^12, signed,         (version 2)
+ *    64     4  carrier_integrator, DRX_CAR_INT, signed, raw
+ *    68     4  carrier_drift, parts per 10^12, signed,
  *              WIRE_DRIFT_NONE when the integrator was cleared
  *
  * Two signs, and they are opposite. clock_offset and carrier_integrator

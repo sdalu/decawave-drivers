@@ -347,8 +347,8 @@ format_uwbs_comment(char *out, size_t outsz, const struct capture_frame *frame)
     return pos;
 }
 
-/* The packet timestamp. The host clock is read when a frame is taken
- * out of the ring, so it carries the scheduling jitter of that read;
+/* The packet timestamp. The host clock is read at the start of the
+ * receive callback, so it carries the scheduling jitter of that start;
  * the chip's own RX_STAMP does not, and is exact to about 15.65 ps. The
  * chip counter is only 40 bits (it wraps every 17.2 s) and knows no
  * calendar, so the timestamp is the host clock at an anchor frame plus

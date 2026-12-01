@@ -193,7 +193,8 @@ Ctrl-C (or a `TERM`) stops the reader rather than killing the program
 outright; the forwarder then sends what the ring still holds, and the
 run prints its reception account on the way out:
 how many frames were captured (good and bad-FCS counted apart) and
-forwarded, how deep the ring ever
+taken from the ring (which includes those the filter dropped and those
+no output delivered; `delivered` counts the rest), how deep the ring ever
 got, how many were lost to the ring falling behind or to the chip
 overrunning, and how many receive errors the chip reported, broken
 down by cause. Those two loss counts are kept apart because they are
