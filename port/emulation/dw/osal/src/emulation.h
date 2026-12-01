@@ -189,11 +189,6 @@ struct e_register {
 	};								\
     } while(0)
 
-#define _E_REG_ATTACH_TODO(_e, _idx)					\
-    do {								\
-	(void) a_##_idx;						\
-    } while(0)
-
 
 
 /*

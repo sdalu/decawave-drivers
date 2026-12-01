@@ -425,9 +425,9 @@ frame arrives                                   + lde_delay
   since holding them would hold `IRQS` high.
 - **Frame past `TX_BUFFER`** (`TXBOFFS + TFLEN > 1024`): the start is
   dropped with a warning.
-- **Frame filtering**: `FFEN`, `FF*`, `EUI`, `PANADR` stored only; no
-  frame rejected, no `AFFREJ`. The largest gap (UM §5.2.2: timeouts,
-  `ICRBP`).
+- **Frame filtering**: `FFEN`, `FF*`, `EUI`, `PANADR` stored and read
+  back only; no frame rejected, no `AFFREJ`. The largest gap (UM
+  §5.2.2: timeouts, `ICRBP`).
 - **Auto-acknowledgement** (`AUTOACK`, `AAT`, `ACK_RESP_T`, `W4R_TIM`):
   a `WAIT4RESP` receiver comes on at once.
 - **Sleep and wake**: `WAKEUP` aborts; `AON` is storage.
@@ -439,8 +439,9 @@ frame arrives                                   + lde_delay
   `RX_STAMP`, `FP_INDEX`, `FP_AMPL1` read 0.
 - **The LDE itself**: a length only, no algorithm, no `LDEERR`;
   `LDE_THRESH` read, unused.
-- **Placeholders**: `SYS_STATE`, `RX_SNIFF`, `ACK_RESP_T`, `DIG_DIAG`
-  (no `EVC_*` counts).
+- **Placeholders**: `SYS_STATE`.
+- **Stored, read back, driving nothing**: `RX_SNIFF`, `ACK_RESP_T`,
+  `DIG_DIAG` (the `EVC_*` counters count nothing and read 0).
 - **Stored, driving nothing**: `CHAN_CTRL` (but `RXPRF`), `USR_SFD`,
   `AGC_CTRL`, `EXT_SYNC`, `RF_CONF`, `FS_CTRL`, `AON`, `PMSC`,
   `TX_POWER`, `OTP_IF`, `DRX_CONF` (but `DRX_PRETOC`, `DRX_TUNE2`,

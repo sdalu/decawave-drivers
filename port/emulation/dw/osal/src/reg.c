@@ -153,7 +153,7 @@ E_DEFINE_ACCESS(LDE_IF,     E_ACCESS(   2,  RO  ),  // 0x0000 LDE_THRESH
 		            E_ACCESS(   2,  RW  ),  // 0x1806 LDE_CFG2
 		            E_ACCESS(4092, NONE ),  // 0x1808 - (Undocumented)
 		            E_ACCESS(   2,  RW  )); // 0x2804 LDE_REPC
-E_DEFINE_ACCESS(DIAG,       E_ACCESS(   4, SRW  ),  // 0x00 EVC_CTRL
+E_DEFINE_ACCESS(DIG_DIAG,   E_ACCESS(   4, SRW  ),  // 0x00 EVC_CTRL
 		            E_ACCESS(   2,  RO  ),  // 0x04 EVC_PHE
 		            E_ACCESS(   2,  RO  ),  // 0x06 EVC_RSE
 		            E_ACCESS(   2,  RO  ),  // 0x08 EVC_FCG
@@ -167,7 +167,8 @@ E_DEFINE_ACCESS(DIAG,       E_ACCESS(   4, SRW  ),  // 0x00 EVC_CTRL
 		            E_ACCESS(   2,  RO  ),  // 0x18 EVC_HPW
 		            E_ACCESS(   2,  RO  ),  // 0x1A EVC_TPW
 		            E_ACCESS(   8, NONE ),  // 0x1C EVC_RES1
-		            E_ACCESS(   2,  RW  )); // 0x24 DIAG_TMC
+		            E_ACCESS(   2,  RW  ),  // 0x24 DIAG_TMC
+		            E_ACCESS(   3, NONE )); // 0x26 - (Undocumented)
 E_DEFINE_ACCESS(PMSC,       E_ACCESS(   4,  RW  ),  // 0x00 PMSC_CTRL0
 		            E_ACCESS(   4,  RW  ),  // 0x04 PMSC_CTRL1
 		            E_ACCESS(   4, NONE ),  // 0x08 PMSC_RES1
@@ -379,13 +380,13 @@ e_reg_attach(struct dw1000_emulation *e) {
     E_REG_ATTACH(e, LDE_IF,      SINGLE);
     E_REG_ATTACH(e, PMSC,        SINGLE); // PMSC_CTRL1 LDERUNE only
 
-    E_REG_ATTACH(e, EUI,         TODO);
-    E_REG_ATTACH(e, PANADR,      TODO);
+    E_REG_ATTACH(e, EUI,         SINGLE);
+    E_REG_ATTACH(e, PANADR,      SINGLE);
     E_REG_ATTACH(e, SYS_STATE,   SINGLE);
-    E_REG_ATTACH(e, RX_SNIFF,    TODO);
-    E_REG_ATTACH(e, ACK_RESP_T,  TODO);
+    E_REG_ATTACH(e, RX_SNIFF,    SINGLE);
+    E_REG_ATTACH(e, ACK_RESP_T,  SINGLE);
     E_REG_ATTACH(e, ACC_MEM,     SINGLE); // read through e_acc_read()
-    E_REG_ATTACH(e, DIAG,        TODO);
+    E_REG_ATTACH(e, DIG_DIAG,    SINGLE);
 
 
     e->reg[DW1000_REG_SYS_STATUS].passthrough = reg_p_SYS_STATUS;

@@ -1324,6 +1324,33 @@ static const struct dw1000_emulation_clock offset_clock = {
     .wait_until = offset_wait_until,
 };
 
+/* Registers the model stores and drives nothing from: a host access must
+ * neither abort the model nor lose the value. The event counters are
+ * reached through the raw DIG_DIAG bank, the way the driver does, because
+ * no emulation build sets DW1000_WITH_EVENT_COUNTERS.
+ */
+static const char *
+step_placeholder_registers(dw1000_t *dw)
+{
+    dw1000_tx_set_rx_activation_delay(dw, 0);
+    if (_dw1000_reg_read32(dw, DW1000_REG_ACK_RESP_T, DW1000_OFF_NONE) &
+	DW1000_MSK_ACK_RESP_T_W4R_TIM)
+	return "ACK_RESP_T W4R_TIM is not 0 after being set to 0";
+
+    _dw1000_reg_write32(dw, DW1000_REG_PANADR, DW1000_OFF_NONE, 0x12345678u);
+    if (_dw1000_reg_read32(dw, DW1000_REG_PANADR, DW1000_OFF_NONE) !=
+	0x12345678u)
+	return "PANADR did not read back what was written";
+
+    _dw1000_reg_write16(dw, DW1000_REG_DIG_DIAG, DW1000_OFF_EVC_CTRL,
+			DW1000_FLG_EVC_CTRL_EVC_CLR);
+    _dw1000_reg_write16(dw, DW1000_REG_DIG_DIAG, DW1000_OFF_EVC_CTRL,
+			DW1000_FLG_EVC_CTRL_EVC_EN);
+    if (_dw1000_reg_read16(dw, DW1000_REG_DIG_DIAG, DW1000_OFF_EVC_PHE) != 0)
+	return "an event counter is not 0: the model counts nothing";
+    return NULL;
+}
+
 /* The model's clock is the installed one: within 1 s of real time plus
  * the offset, masked to 40 bits.
  */
@@ -1614,6 +1641,8 @@ main(void)
 #endif
 
     step("hardreset releases the reset line", step_hardreset(&dw));
+    step("placeholder registers take their accesses",
+			step_placeholder_registers(&dw));
     step("clock seam", step_clock_seam());
 
     {
