@@ -355,6 +355,13 @@ manual notes a host is unlikely ever to catch. Writing 1 to either does
 nothing, here as on the chip. A model that latched them would refuse
 every delayed operation after the first late one.
 
+A delayed send runs in two phases. At the transmitter's start, the
+programmed time less the preamble and SFD airtime, the model enters TX
+and clears `TXPRS`, `TXPHS` and `TXFRS` (setting `TXFRB`), as
+`DW1000.md` measured the chip doing; nothing reaches the medium yet. At
+the RMARKER the frame goes to the medium. A `TRXOFF` or a reset between
+the two cancels the send, and nothing goes out.
+
 A delayed send's own timestamps are exact. UM §3.3 makes the RMARKER
 the programmed time by construction, so `TX_TIME.TX_RAWST` is `DX_TIME`
 with its low nine bits cleared and `TX_STAMP` is that plus `TX_ANTD`;

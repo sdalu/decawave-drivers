@@ -140,7 +140,7 @@ e_spi_trace(const char *dir, uint8_t reg, size_t offset,
  * queueing behind it, which is what the chip does, the timeouts being
  * counters and not a list.
  */
-#define E_DEADLINE_TX		0	/* a delayed send comes due     */
+#define E_DEADLINE_TX		0	/* a delayed send starts, sends */
 #define E_DEADLINE_RX		1	/* a delayed receive turns on   */
 #define E_DEADLINE_RXTO		2	/* a receive timeout expires    */
 #define E_DEADLINE_LDE		3	/* an LDE run finishes          */
@@ -298,6 +298,7 @@ struct dw1000_emulation {
     uint32_t			tx_seq;
     uint64_t			tx_rawst;	/* RMARKER, from DX_TIME  */
     uint64_t			tx_start;	/* ... less Ton, 64 bits  */
+    uint64_t			tx_rmarker;	/* tx_start plus Ton      */
     
     struct e_register   reg[DW1000_COUNT_REGISTERS];
 
@@ -1937,6 +1938,7 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
     e->tx_delayed = false;
     e->tx_rawst   = 0;
     e->tx_start   = 0;
+    e->tx_rmarker = 0;
     e->tx_pktlen  = 0;
 
     /* The line is deasserted by the reset, and the model's memory of its
@@ -2434,17 +2436,15 @@ static int e_tx_engage(struct dw1000_emulation *e) {
 
 /* The transmitter enable, as the four transmit event flags see it. UM
  * 7.2.17 has TXFRB, TXPRS, TXPHS and TXFRS "automatically cleared at
- * the next transmitter enable"; for a delayed send that enable is not
- * the TXSTRT write (DW1000.md: a standing TXFRS reads set at least 4.5 ms
- * into a 5 ms wait). The model takes the programmed instant; the chip's
- * own moment, power-up or preamble start before it, is not established,
- * so the model may show the previous flags up to a preamble airtime
- * longer than the chip. TXFRB is then set, the frame
- * beginning. Then IRQS is settled, as the chip would: the flags cleared
- * may have held the line up, and this send's completion must be a
- * rising edge of its own. TXFRB set can raise the line for a host that
- * has unmasked MTXFRB, so the edge is returned for the caller to fire
- * once the mutex is released. The mutex must be held.
+ * the next transmitter enable"; for a delayed send that enable is the
+ * transmitter's start, Ton ahead of the RMARKER (DW1000.md: TXPRS, TXPHS
+ * and TXFRS read clear together from there, the PMSC in TX, TXFRB set).
+ * TXFRB is then set, the frame beginning. Then IRQS is settled, as the
+ * chip would: the flags cleared may have held the line up, and this
+ * send's completion must be a rising edge of its own. TXFRB set can
+ * raise the line for a host that has unmasked MTXFRB, so the edge is
+ * returned for the caller to fire once the mutex is released. The mutex
+ * must be held.
  */
 static bool e_tx_enable_flags(struct dw1000_emulation *e) {
     // 40 bits: TXPUTE is bit 34, and the 32-bit accessors would drop it
@@ -2457,11 +2457,18 @@ static bool e_tx_enable_flags(struct dw1000_emulation *e) {
     return e_irq_update(e);
 }
 
-/* A delayed send has come due.
+/* A delayed send has come due, in two phases on the one slot.
+ *
+ * At the transmitter's start (TX_WAIT): the model enters TX and the
+ * transmit flags take the enable (DW1000.md), nothing goes to the
+ * medium, and the slot is re-armed for the RMARKER. At the RMARKER (TX,
+ * the re-armed slot current): the frame goes to the medium, so that
+ * the server sees it at the instant TX_STAMP names. A TRXOFF or a reset
+ * between the two disarms the slot, and the second phase sends nothing.
  *
  * The check and the commitment are one hold. Splitting them (test the
- * state, drop the mutex, retake it and move to TX) left a window in
- * which a TRXOFF could find nothing armed (the slot having already been
+ * state, drop the mutex, retake it and move on) left a window in which
+ * a TRXOFF could find nothing armed (the slot having already been
  * dequeued), set the model idle, and then have the frame go out anyway
  * behind the host's back.
  */
@@ -2471,19 +2478,30 @@ static void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
     bool                       edge;
 
     pthread_mutex_lock(&e->mutex);
-    if (!E_IS_STATE(e, TX_WAIT) || !e_deadline_current(e, E_DEADLINE_TX, seq)) {
+    if (!e_deadline_current(e, E_DEADLINE_TX, seq)) {
 	// TRXOFF got here first, or this send has already been replaced.
 	EMU_DEBUG("tx: delayed send no longer current, dropped");
 	pthread_mutex_unlock(&e->mutex);
 	return;
     }
-    E_SET_STATE(e, TX);
-    edge = e_tx_enable_flags(e);
-    pkt  = e->tx_pkt;
-    len  = e->tx_pktlen;
+    if (E_IS_STATE(e, TX_WAIT)) {
+	E_SET_STATE(e, TX);
+	edge = e_tx_enable_flags(e);
+	e_deadline_arm(e, E_DEADLINE_TX, e->tx_rmarker, 0);
+	pthread_mutex_unlock(&e->mutex);
+
+	if (edge) e_irq_fire(e);
+	return;
+    }
+    if (!E_IS_STATE(e, TX)) {
+	EMU_DEBUG("tx: delayed send no longer current, dropped");
+	pthread_mutex_unlock(&e->mutex);
+	return;
+    }
+    pkt = e->tx_pkt;
+    len = e->tx_pktlen;
     pthread_mutex_unlock(&e->mutex);
 
-    if (edge) e_irq_fire(e);
     e_tx_deliver(e, &pkt, len);
 }
 
@@ -2562,8 +2580,8 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 
 
     /* The transmit flags are not touched yet: an immediate send's enable
-     * is below, a delayed send's is the programmed instant
-     * (e_tx_enable_flags()).
+     * is below, a delayed send's is the transmitter's start, Ton ahead
+     * of the programmed instant (e_deadline_fire_tx()).
      */
 
     // Sys Ctrl
@@ -2655,11 +2673,12 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
      * that, which is a different lap from the one the RMARKER alone
      * would have picked.
      */
-    e->tx_start = e_clock_forward(now, start);
-    e->tx_rawst = dx;
+    e->tx_start   = e_clock_forward(now, start);
+    e->tx_rmarker = e->tx_start + ton;
+    e->tx_rawst   = dx;
 
     E_SET_STATE(e, TX_WAIT);
-    e_deadline_arm(e, E_DEADLINE_TX, e->tx_start + ton, 0);
+    e_deadline_arm(e, E_DEADLINE_TX, e->tx_start, 0);
 
     EMU_DEBUG("tx_start: delayed, preamble in %" PRId64 " ticks,"
 	      " RMARKER at 0x%010" PRIx64,

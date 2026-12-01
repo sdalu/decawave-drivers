@@ -1429,33 +1429,31 @@ sys_state_pmsc(dw1000_t *dw)
     return (v >> 16) & 0x1F;
 }
 
-/* A delayed send clears the transmit flags at its programmed instant,
- * not at the TXSTRT write. UM 7.2.17 has TXFRB, TXPRS, TXPHS and TXFRS
- * "automatically cleared at the next transmitter enable"; measured
- * (DW1000.md), a standing TXFRS reads set through the whole wait and
- * is set again once the send has gone out, so the chip clears it when
- * the transmitter starts and not at the command. The model clears the
- * four and sets TXFRB at the RMARKER, the DX_TIME instant. Where the
- * chip's enable falls between the start of power-up, the start of the
- * preamble Ton before the RMARKER, and the RMARKER itself is not
- * established here: the measurement brackets it only between 4.5 ms
- * into a 5 ms wait and 9 ms, so the model may show the previous send's
- * flags for up to Ton, or Ton and the power-up, longer than the chip.
+/* A delayed send clears the transmit flags at the transmitter's start,
+ * not at the TXSTRT write nor at DX_TIME. UM 7.2.17 has TXFRB, TXPRS,
+ * TXPHS and TXFRS "automatically cleared at the next transmitter
+ * enable"; measured (DW1000.md, a delayed send clears its transmit
+ * flags at the transmitter's start), TXPRS, TXPHS and TXFRS read clear
+ * together from one preamble and SFD (Ton) ahead of the RMARKER, the
+ * PMSC in TX, and TXFRB reads set from that edge on. The frame itself
+ * reaches the medium at the RMARKER, the DX_TIME instant.
  *
  * The start is written to SYS_CTRL by hand: dw1000_tx_start() clears
  * the four itself before a delayed start, so through it the model's
  * own timing would never show. A send left unprocessed provides the
- * four set; TXFRB is then cleared by hand, so that the instant moves
+ * four set; TXFRB is then cleared by hand, so that the start moves
  * all four, TXFRB one way and the completion's three the other.
  *
- * On the frozen clock: read at the command, halfway through the wait,
- * and one tick short of the instant, TXFRB clear and the three standing
- * in TX_WAIT; at the instant, TXFRB set and the three clear in TX. The
- * stub holds the delayed frame's completion until the step releases it,
- * so at the instant the frame is on the air and nothing else has moved.
+ * On the frozen clock: read at the command, halfway to the start, and
+ * one tick short of it, TXFRB clear and the three standing in TX_WAIT;
+ * at the start, TXFRB set and the three clear in TX; at the RMARKER,
+ * one send. The stub holds the delayed frame's completion until the
+ * step releases it, so once sent the frame is on the air and nothing
+ * else has moved.
  */
 #define TX_FLAGS_LEAD_MS	20	/* the wait the flags are read in */
 #define TX_FLAGS_HOLD_MS	100	/* the stub's hold of the completion */
+#define TX_TON			(136ull * 508 * 128) /* radio's Ton, ticks */
 
 /* The flags and the state, one read each, against what @p when wants. */
 static const char *
@@ -1488,7 +1486,7 @@ flags_at_instant_frozen(dw1000_t *dw, struct stub *s)
     const char    *why      = NULL;
     uint32_t       st;
     unsigned       before, count;
-    uint64_t       now, dx;
+    uint64_t       now, dx, wait;
     int64_t        ahead;
 
     cfgp->rx_keep_on = 0;
@@ -1531,29 +1529,33 @@ flags_at_instant_frozen(dw1000_t *dw, struct stub *s)
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TXDLYS);
 
+    wait = (uint64_t)ahead - TX_TON;
+
     if ((why = flags_are(dw, done, 2, "at the command")) != NULL)
 	goto done;
-    if ((why = advance((uint64_t)ahead / 2)) != NULL)
+    if ((why = advance(wait / 2)) != NULL)
 	goto done;
-    if ((why = flags_are(dw, done, 2, "halfway through the wait")) != NULL)
+    if ((why = flags_are(dw, done, 2, "halfway to the start")) != NULL)
 	goto done;
-    if ((why = advance((uint64_t)ahead - (uint64_t)ahead / 2 - 1)) != NULL)
+    if ((why = advance(wait - wait / 2 - 1)) != NULL)
 	goto done;
-    if ((why = flags_are(dw, done, 2, "a tick before the instant")) != NULL)
+    if ((why = flags_are(dw, done, 2, "a tick before the start")) != NULL)
+	goto done;
+    if ((why = advance(1)) != NULL)
+	goto done;
+    if ((why = flags_are(dw, txfrb, 4, "at the start")) != NULL)
 	goto done;
 
-    if ((why = advance(1)) != NULL)
+    if ((why = advance(TX_TON)) != NULL)
 	goto done;
     pthread_mutex_lock(&s->lock);
     count = s->tx_count;
     pthread_mutex_unlock(&s->lock);
     if (count != before + 1) {
-	why = REASON("the medium saw %u sends at the instant, want 1",
+	why = REASON("the medium saw %u sends at the RMARKER, want 1",
 		     count - before);
 	goto done;
     }
-    if ((why = flags_are(dw, txfrb, 4, "at the instant")) != NULL)
-	goto done;
 
     /* The completion, released, is a rising edge of its own. */
     if (!stub_wait_held(s, IRQ_TIMEOUT_MS)) {
@@ -1578,9 +1580,192 @@ step_tx_delayed_flags_at_instant(dw1000_t *dw, struct stub *s)
     return frozen(flags_at_instant_frozen, dw, s);
 }
 
+/* The medium's count of sends, compared with @p want at @p when. */
+static const char *
+sends_are(struct stub *s, unsigned before, unsigned want, const char *when)
+{
+    unsigned count;
+
+    pthread_mutex_lock(&s->lock);
+    count = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+    if (count - before != want)
+	return REASON("the medium saw %u sends %s, want %u",
+		      count - before, when, want);
+    return NULL;
+}
+
+/* A delayed send in two phases (DW1000.md, a delayed send clears its
+ * transmit flags at the transmitter's start): at the transmitter's
+ * start, Ton ahead of the RMARKER, the state goes to TX and TXPRS, TXPHS
+ * and TXFRS clear, with nothing yet on the medium; the frame reaches the
+ * medium at the RMARKER, once. A send left unprocessed provides the
+ * four flags standing; the start is written by hand, as above.
+ */
+static const char *
+two_phases_frozen(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t txfrb    = DW1000_FLG_SYS_STATUS_TXFRB;
+    const uint32_t tx_flags = txfrb |
+			      DW1000_FLG_SYS_STATUS_TXPRS |
+			      DW1000_FLG_SYS_STATUS_TXPHS |
+			      DW1000_FLG_SYS_STATUS_TXFRS;
+    const char    *why      = NULL;
+    unsigned       before;
+    uint64_t       now, dx, wait;
+
+    cfgp->rx_keep_on = 0;
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_idle(dw);
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the first send was refused";
+	goto done;
+    }
+    if (!wait_line(IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for the first send's completion";
+	goto done;
+    }
+
+    pthread_mutex_lock(&s->lock);
+    s->hold_for_step = true;
+    before           = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+
+    now  = dw1000_get_system_time(dw);
+    dx   = (now + MSEC(TX_FLAGS_LEAD_MS))
+	 & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    wait = (uint64_t)delta(now, dx & ~0x1FFull) - TX_TON;
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    dw1000_txrx_set_time(dw, dx);
+    _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
+		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TXDLYS);
+
+    if ((why = advance(wait - 1)) != NULL)
+	goto done;
+    if ((why = flags_are(dw, tx_flags, 2, "a tick before the start")) != NULL)
+	goto done;
+    if ((why = advance(1)) != NULL)
+	goto done;
+    if ((why = flags_are(dw, txfrb, 4, "at the start")) != NULL)
+	goto done;
+    if ((why = sends_are(s, before, 0, "at the start")) != NULL)
+	goto done;
+    if ((why = advance(TX_TON - 1)) != NULL)
+	goto done;
+    if ((why = sends_are(s, before, 0, "a tick before the RMARKER")) != NULL)
+	goto done;
+    if ((why = advance(1)) != NULL)
+	goto done;
+    if ((why = sends_are(s, before, 1, "at the RMARKER")) != NULL)
+	goto done;
+
+    if (!stub_wait_held(s, IRQ_TIMEOUT_MS)) {
+	why = "the stub holds no completion for the delayed send";
+	goto done;
+    }
+    stub_release_tx_done(s);
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS))
+	why = "no completion for the delayed send";
+
+done:
+    stub_release_tx_done(s);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_tx_delayed_two_phases(dw1000_t *dw, struct stub *s)
+{
+    return frozen(two_phases_frozen, dw, s);
+}
+
+/* A TRXOFF between the two phases cancels the send: past the
+ * transmitter's start the model is in TX with TXFRB alone, and the
+ * TRXOFF there leaves nothing to go out at the RMARKER. It disarms the
+ * slot the first phase re-armed for the RMARKER, and a second phase
+ * already taken from that slot finds the state no longer TX. The TRXOFF is
+ * written to SYS_CTRL by hand, so that no driver clear of the status
+ * can be what keeps TXFRS down; the transmit flags are cleared first,
+ * so that a TXFRS read after is this send's.
+ */
+static const char *
+trxoff_between_phases_frozen(dw1000_t *dw, struct stub *s)
+{
+    const uint32_t txfrb    = DW1000_FLG_SYS_STATUS_TXFRB;
+    const uint32_t tx_flags = txfrb |
+			      DW1000_FLG_SYS_STATUS_TXPRS |
+			      DW1000_FLG_SYS_STATUS_TXPHS |
+			      DW1000_FLG_SYS_STATUS_TXFRS;
+    const char    *why      = NULL;
+    unsigned       before;
+    uint64_t       now, dx, wait;
+    uint32_t       st;
+
+    cfgp->rx_keep_on = 0;
+    pthread_mutex_lock(&s->lock);
+    s->deliver          = false;
+    s->tx_done_delay_ms = 0;
+    s->hold_for_step    = true;
+    before              = s->tx_count;
+    pthread_mutex_unlock(&s->lock);
+
+    dw1000_txrx_idle(dw);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE, tx_flags);
+
+    now  = dw1000_get_system_time(dw);
+    dx   = (now + MSEC(TX_FLAGS_LEAD_MS))
+	 & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    wait = (uint64_t)delta(now, dx & ~0x1FFull) - TX_TON;
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    dw1000_txrx_set_time(dw, dx);
+    _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
+		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TXDLYS);
+
+    if ((why = advance(wait + 1)) != NULL)
+	goto done;
+    if ((why = flags_are(dw, txfrb, 4, "past the start")) != NULL)
+	goto done;
+
+    _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
+		       DW1000_FLG_SYS_CTRL_TRXOFF);
+
+    if ((why = advance(TX_TON)) != NULL)
+	goto done;
+    if ((why = sends_are(s, before, 0, "past the RMARKER")) != NULL)
+	goto done;
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (st & DW1000_FLG_SYS_STATUS_TXFRS) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " past the RMARKER: TXFRS"
+		     " set for a cancelled send", st);
+	goto done;
+    }
+    if (sys_state_pmsc(dw) != 1)
+	why = REASON("PMSC reads %u past the RMARKER, not 1 (IDLE)",
+		     sys_state_pmsc(dw));
+
+done:
+    stub_release_tx_done(s);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_tx_delayed_trxoff_between_phases(dw1000_t *dw, struct stub *s)
+{
+    return frozen(trxoff_between_phases_frozen, dw, s);
+}
+
 /* TXFRB raises the line for a host that has unmasked it. UM 7.2.16 gives
  * TXFRB its own mask bit, MTXFRB, so a delayed send's frame beginning,
- * set at the programmed instant, is an interrupt of its own. Only MTXFRB
+ * set at the transmitter's start, is an interrupt of its own. Only MTXFRB
  * is unmasked here, so nothing else can be what raised the line, and the
  * completion that follows (TXFRS, masked) cannot either.
  *
@@ -7458,6 +7643,10 @@ main(void)
     step("tx delayed after late",step_tx_delayed_after_late(&dw, &stub));
     step("tx delayed, flags cleared at the instant",
 	 step_tx_delayed_flags_at_instant(&dw, &stub));
+    step("tx delayed, two phases",
+	 step_tx_delayed_two_phases(&dw, &stub));
+    step("tx delayed, TRXOFF between the phases",
+	 step_tx_delayed_trxoff_between_phases(&dw, &stub));
     step("tx delayed, TXFRB interrupt",
 	 step_tx_delayed_txfrb_interrupt(&dw, &stub));
     step("tx embed timestamp",   step_tx_embed_timestamp(&dw, &stub));
