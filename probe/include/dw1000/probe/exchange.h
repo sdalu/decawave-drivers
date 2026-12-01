@@ -117,7 +117,12 @@ struct dw1000_probe_twr_params {
                                initiator does not hammer the channel back
                                to back, counted from the end of an
                                exchange; in CIR mode the CIR lines are
-                               written inside it                          */
+                               written inside it. The responder waits
+                               @p poll_timeout_us for each POLL after the
+                               first, so the gap plus the most an
+                               attempt can take must stay below it:
+                               dw1000_probe_twr_params_valid() states
+                               that bound and refuses a gap past it       */
     uint32_t first_poll_timeout_us;
                           /**< how long a responder waits for the FIRST
                                POLL of a run. Generous, because the gap it
@@ -137,11 +142,17 @@ struct dw1000_probe_twr_params {
     uint32_t poll_timeout_us;
                           /**< the same for every POLL after the first, by
                                which time the initiator is known to be
-                               running: its own gap between exchanges is
-                               20 ms plus at most four frame budgets of
-                               its own, so two seconds is two orders of
-                               margin. What it buys is that an initiator
-                               which stops mid-run leaves a short tail of
+                               running: between two of its POLLs there is
+                               at most its gap and the longest an attempt
+                               can take (see @p gap_us and
+                               dw1000_probe_twr_params_valid(), which
+                               refuses a gap that this wait cannot
+                               cover), some 0.2 s with the defaults, so
+                               two seconds is an order of margin; the
+                               check covers the initiator's gap only
+                               when the responder is given it too. What
+                               it buys is that an initiator which stops
+                               mid-run leaves a short tail of
                                no-poll records and a STATS line, instead
                                of a responder that never returns          */
     uint32_t report_delay_us;
@@ -155,7 +166,25 @@ struct dw1000_probe_twr_params {
                                arms it by hand, which a board takes the
                                better part of a millisecond to do. Two
                                milliseconds covers both with room, and
-                               costs the exchange nothing it measures     */
+                               costs the exchange nothing it measures.
+                               A single-sided run in CIR mode takes
+                               @p report_delay_cir_us instead          */
+    uint32_t report_delay_cir_us;
+                          /**< the pause before REPORT, used instead of
+                               @p report_delay_us by both ends (the
+                               responder's pause, the initiator's
+                               deadline for REPORT) when the run is
+                               single-sided and in CIR mode: the
+                               initiator then reads the RESPONSE's CIR
+                               (about 1.7 ms of SPI on a Pi) before it
+                               arms its receiver for REPORT, which the
+                               shorter pause leaves almost no room for.
+                               Four milliseconds covers the read and the
+                               arming; that margin is unconfirmed on a
+                               Pi. The longer pause applies only when
+                               both ends run in CIR mode (`--cir` at
+                               each): a responder without it pauses
+                               @p report_delay_us                         */
     bool     cir;         /**< CIR mode: the channel impulse response of
                                every frame of an exchange this node
                                receives (initiator: RESPONSE and REPORT;
@@ -184,6 +213,7 @@ struct dw1000_probe_twr_params {
       .first_poll_timeout_us = 60000000U,                               \
       .poll_timeout_us       = 2000000U,                                \
       .report_delay_us       = 2000U,                                   \
+      .report_delay_cir_us   = 4000U,                                   \
       .cir                   = false }
 
 /**
@@ -192,7 +222,12 @@ struct dw1000_probe_twr_params {
  * Refused: a count below 1; a negative warm-up (the run's total is
  * warm-up plus count, and a negative warm-up would overflow the
  * saturation of that sum); any timing of 0; a frame timeout above 65535
- * (the chip's 16-bit field); and CIR mode in a build without the
+ * (the chip's 16-bit field); a gap the responder's wait for the next
+ * POLL cannot cover, that is a @p gap_us that, added to the longest an
+ * attempt can take, reaches @p poll_timeout_us (the attempt bounded as
+ * two transmit completions of the probe's settle window, POLL and
+ * FINAL, two frame timeouts, RESPONSE and REPORT, and the pause before
+ * REPORT that the run uses); and CIR mode in a build without the
  * driver's accumulator read. The addresses are not compared: only the
  * initiator has a peer, and dw1000_probe_twr_init_run() refuses equal
  * ones.

@@ -223,17 +223,24 @@ frame_xseq(const uint8_t *buf)
 
 /* Why a captured frame was not the one being waited for. Every
  * condition has to hold for a frame to be ours, so which one gets the
- * blame cannot change whether a frame is accepted: the order below is a
- * reporting choice alone, each reason narrower than the one before it,
- * so that the first that fits is the informative one. */
+ * blame cannot change whether a frame is accepted: the order below, the
+ * order frame_classify() asks in, is a reporting choice alone, so that a
+ * frame is blamed on the narrowest reason that fits. A frame too short
+ * for a header is short at once, nothing else in it being readable; one
+ * with a header is asked its type, destination, source and exchange
+ * first, and its payload's length last, so that a header-only frame of
+ * another pair, or of ours from another exchange, is blamed on what
+ * makes it someone else's rather than on the payload it does not need
+ * to carry. */
 enum frame_verdict {
     FRAME_MATCH = 0,
     FRAME_DROP_FOREIGN,     /* no "dwp" mark: somebody else's traffic    */
-    FRAME_DROP_SHORT,       /* ours, too short for the awaited payload   */
     FRAME_DROP_TYPE,        /* ours, the wrong kind of frame             */
     FRAME_DROP_DST,         /* ours, addressed to another node           */
     FRAME_DROP_SRC,         /* ours, from another node                   */
     FRAME_DROP_SEQ,         /* ours, a different exchange                */
+    FRAME_DROP_SHORT,       /* ours, too short for a header, or for the
+                               awaited payload                           */
     FRAME_VERDICT__COUNT
 };
 
@@ -254,9 +261,8 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
     if (len < 3 || buf[0] != 'd' || buf[1] != 'w' || buf[2] != 'p')
         return FRAME_DROP_FOREIGN;
     /* The driver's length counts the CRC the chip appends, which is no
-     * payload. */
-    if (len < DW1000_CRC_LENGTH ||
-        len - DW1000_CRC_LENGTH < FRAME_HDR_LEN + min_len)
+     * payload. The header is what the next four checks read. */
+    if (len < DW1000_CRC_LENGTH || len - DW1000_CRC_LENGTH < FRAME_HDR_LEN)
         return FRAME_DROP_SHORT;
     if ((char)buf[3] != want_type)
         return FRAME_DROP_TYPE;
@@ -268,6 +274,8 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
     if (expected_seq != FRAME_SEQ_ANY &&
         frame_xseq(buf) != (uint32_t)expected_seq)
         return FRAME_DROP_SEQ;
+    if (len - DW1000_CRC_LENGTH < FRAME_HDR_LEN + min_len)
+        return FRAME_DROP_SHORT;
     return FRAME_MATCH;
 }
 
@@ -283,6 +291,17 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
  * well under a millisecond, so this is generous slack for the host to
  * take the completion's interrupt, not a measured bound. */
 #define PROBE_EXCHANGE_TX_SETTLE_TIMEOUT_US 50000U
+
+/* The pause before REPORT this run takes, the same at both ends: the
+ * longer one when single-sided in CIR mode, where the initiator reads
+ * the RESPONSE's CIR before it arms for REPORT
+ * (dw1000_probe_twr_params::report_delay_cir_us). */
+static uint32_t
+report_delay_of(const struct dw1000_probe_twr_params *params)
+{
+    return params->ss && params->cir ? params->report_delay_cir_us
+                                     : params->report_delay_us;
+}
 
 
 /*======================================================================*/
@@ -384,8 +403,13 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
 
     memcpy(txbuf, buf, len);
 
-    /* Taken first, for the reason rx_arm() gives. */
-    _dw1000_probe_events_poll(dw);
+    /* Taken first, and whether or not a wake is latched:
+     * dw1000_txrx_off() drops every event the chip has raised, reported
+     * or not, so a frame whose interrupt has not reached the latch yet
+     * would be in no count. A frame completing between this pass and the
+     * off is still dropped; the pass narrows that window to a few SPI
+     * transactions. */
+    _dw1000_probe_events_pass(dw);
     tx_done_before = _dw1000_probe_tx_count();
     dw1000_txrx_off(dw);
     /* WAIT4RESP puts the receiver up with no call from here: a frame
@@ -526,8 +550,9 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t ok,
     uint32_t captured;
     uint8_t  requested;
 
-    /* Taken first, for the reason rx_arm() gives. */
-    _dw1000_probe_events_poll(dw);
+    /* Taken first, whether or not a wake is latched, for the reason
+     * frame_send() gives: dw1000_txrx_off() drops the pending events. */
+    _dw1000_probe_events_pass(dw);
     dw1000_txrx_off(dw);
     /* The tail of the run: anything captured that no wait examined is
      * unwatched, and counting it here, once the role has ended, is what
@@ -877,8 +902,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     report_encode(report_buf, xseq, poll_src, own_addr, poll, &fields);
 
     /* Not timed: see dw1000_probe_twr_params::report_delay_us. */
-    _dw1000_probe_events_sleep(dw, dw1000_now() +
-                               p->report_delay_us);
+    _dw1000_probe_events_sleep(dw, dw1000_now() + report_delay_of(p));
 
     /* Tested, so that a REPORT that never left the chip is told
      * apart from one the initiator did not hear: the initiator's
@@ -892,6 +916,18 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
 }
 
 
+/* The longest an initiator's attempt can take, POLL send to the end of
+ * the REPORT wait: two sends settled (POLL, FINAL), two frame waits
+ * (RESPONSE, REPORT) and the pause before REPORT. In 64 bits, where no
+ * sum of these fields can overflow. */
+static uint64_t
+attempt_max_us(const struct dw1000_probe_twr_params *params)
+{
+    return 2u * (uint64_t)PROBE_EXCHANGE_TX_SETTLE_TIMEOUT_US +
+           2u * (uint64_t)params->frame_timeout_us +
+           report_delay_of(params);
+}
+
 bool
 dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
 {
@@ -900,6 +936,11 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
            params->frame_timeout_us <= 65535U &&
            params->gap_us != 0 && params->first_poll_timeout_us != 0 &&
            params->poll_timeout_us != 0 && params->report_delay_us != 0 &&
+           params->report_delay_cir_us != 0 &&
+           /* The responder's wait for the next POLL covers the gap and
+            * the attempt before it. */
+           (uint64_t)params->gap_us + attempt_max_us(params) <
+               params->poll_timeout_us &&
            (!params->cir || DW1000_WITH_ACCUMULATOR);
 }
 
@@ -1083,7 +1124,7 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
 
     struct rx_capture report;
     dw1000_time_t report_deadline = dw1000_now() +
-        params->report_delay_us + params->frame_timeout_us;
+        report_delay_of(params) + params->frame_timeout_us;
 
     if (listening &&
         frame_wait(dw, FRAME_TYPE_REPORT, xseq, own_addr,

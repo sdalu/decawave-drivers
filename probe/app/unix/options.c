@@ -465,8 +465,21 @@ parse_positional(struct probe_options *o, char **args, int nargs)
         (!dw1000_probe_twr_params_valid(&o->twr) ||
          (o->role == DW1000_PROBE_ROLE_TWR_INIT &&
           o->twr.own_addr == o->twr.peer_addr))) {
-        fprintf(stderr, "%s: these twr values cannot run: the two "
-                "addresses must differ, the gap be above 0\n", prog);
+        /* The gap is the cause when the shortest one would run. */
+        struct dw1000_probe_twr_params shortest = o->twr;
+
+        shortest.gap_us = 1;
+        if (o->twr.gap_us != 0 &&
+            !dw1000_probe_twr_params_valid(&o->twr) &&
+            dw1000_probe_twr_params_valid(&shortest))
+            fprintf(stderr, "%s: these twr values cannot run: a gap of "
+                    "%lu ms leaves the responder's wait for the next POLL "
+                    "(%lu ms) too short\n", prog,
+                    (unsigned long)(o->twr.gap_us / 1000u),
+                    (unsigned long)(o->twr.poll_timeout_us / 1000u));
+        else
+            fprintf(stderr, "%s: these twr values cannot run: the two "
+                    "addresses must differ, the gap be above 0\n", prog);
         return EXIT_USAGE;
     }
     return PROBE_PARSE_GO_ON;

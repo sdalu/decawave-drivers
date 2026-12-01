@@ -198,6 +198,8 @@ struct stub {
                                   * responder's has                     */
     bool          report_far_sr; /* one-shot: the next REPORT's t_sr is
                                   * PEER_FAR_SR early                   */
+    bool          report_stray;  /* one-shot: in the next REPORT's place,
+                                  * a header-only 'T' for another node  */
     bool          report_pending;/* single-sided: on the next RX_CONFIG  */
     uint32_t      pending_seq;
 
@@ -623,9 +625,23 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 		    pthread_mutex_unlock(&s->lock);
 		}
 	    } else if (type == 'F' && s->peer == PEER_ANSWERS) {
+		bool stray;
+
+		pthread_mutex_lock(&s->lock);
+		stray = s->report_stray;
+		s->report_stray = false;
+		pthread_mutex_unlock(&s->lock);
 		dw1000_sleep(2000);
-		peer_report(s, peer, peerlen, seq, !s->report_no_rf,
-			    !s->report_no_die);
+		if (stray) {
+		    uint8_t f[12];
+
+		    peer_header(f, 'T', seq);
+		    f[5] = 0xff; f[6] = 0x00;	/* dst: nobody here */
+		    stub_deliver(s, peer, peerlen, f, sizeof(f));
+		} else {
+		    peer_report(s, peer, peerlen, seq, !s->report_no_rf,
+				!s->report_no_die);
+		}
 	    }
 	}
 	break;
@@ -1291,6 +1307,7 @@ peer_set(struct stub *s, int peer, bool ss)
     s->report_no_die  = false;
     s->report_no_rf   = false;
     s->report_far_sr  = false;
+    s->report_stray   = false;
     s->report_pending = false;
     s->gap_foreign    = false;
     pthread_mutex_unlock(&s->lock);
@@ -1635,6 +1652,33 @@ step_init_account(struct stub *s)
     return NULL;
 }
 
+/* A header-only frame addressed to another node, heard during the wait
+ * for REPORT, the stand-in sending it in the REPORT's place: blamed on
+ * its destination, the narrowest reason that fits, not on the REPORT
+ * payload it lacks. */
+static const char *
+step_init_report_wait_dst(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&s->lock);
+    s->report_stray = true;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
+				  "T1", collect);
+    peer_set(s, PEER_OFF, false);
+
+    if (r.attempted != 1 || nlines != 2 ||
+	strncmp(lines[1], "STATS ", 6) != 0)
+	return REASON("attempted=%u lines=%u", r.attempted, nlines);
+    if (field(lines[1], "drop_dst") != 1 ||
+	field(lines[1], "drop_short") != 0)
+	return REASON("wanted drop_dst=1 drop_short=0: %s", lines[1]);
+    return NULL;
+}
+
 /* A negative warm-up is refused before anything is sent: the run's total
  * is warm-up plus count, and a negative warm-up would overflow the
  * saturation test. */
@@ -1729,6 +1773,9 @@ step_twr_params_valid(struct stub *s)
     REFUSED("first_poll_timeout_us 0",  first_poll_timeout_us = 0);
     REFUSED("poll_timeout_us 0",        poll_timeout_us = 0);
     REFUSED("report_delay_us 0",        report_delay_us = 0);
+    REFUSED("report_delay_cir_us 0",    report_delay_cir_us = 0);
+    /* A gap the responder's wait for the next POLL cannot cover. */
+    REFUSED("gap_us = poll_timeout_us", gap_us = ok.poll_timeout_us);
 #if !DW1000_WITH_ACCUMULATOR
     REFUSED("CIR mode without the accumulator", cir = true);
 #endif
@@ -3656,6 +3703,61 @@ step_resp_cir_lost(struct stub *s)
 	return REASON("the lost CIR: %s", cir_lines[2]);
     return NULL;
 }
+
+/* Single-sided in CIR mode the responder pauses report_delay_cir_us
+ * before REPORT, not report_delay_us: the RESPONSE's request and the
+ * REPORT's, on the host's clock as the medium dates them, are at least
+ * that far apart. Set to 30 ms against 2 ms, so a lower bound alone
+ * tells them apart; the slack is for the two clocks, the medium's and
+ * the node's. */
+static const char *
+step_resp_cir_ss_report_delay(struct stub *s)
+{
+    const uint32_t xseq = 5;
+    struct dw1000_probe_twr_params p = *twr_params(1, true, 0);
+    struct dw1000_probe_twr_resp_result r;
+    uint64_t at[2] = { 0, 0 };
+    char     type[2] = { 0, 0 };
+    unsigned ntx;
+
+    p.cir                 = true;
+    p.report_delay_us     = 2000U;
+    p.report_delay_cir_us = 30000U;
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer   = PEER_OFF;
+    s->ntx    = 0;
+    pthread_mutex_unlock(&s->lock);
+    model_rx(&init_diag, 0, NULL);
+    enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
+    cir_nlines = 0;
+    nlines     = 0;
+
+    r = dw1000_probe_twr_resp_run(&dw, &p, "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    ntx = s->ntx;
+    if (ntx >= 2) {
+	at[0]   = s->tx_at[0];
+	at[1]   = s->tx_at[1];
+	type[0] = (char)s->tx_hdr[0][3];
+	type[1] = (char)s->tx_hdr[1][3];
+    }
+    pthread_mutex_unlock(&s->lock);
+    dw1000_emulation_rx_default(g_emulation, NULL);
+
+    if (r.polled != 1 || r.answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1",
+		      (unsigned)r.polled, (unsigned)r.answered);
+    if (ntx != 2 || type[0] != 'R' || type[1] != 'T')
+	return REASON("%u sends (%c, %c), want RESPONSE then REPORT", ntx,
+		      type[0] ? type[0] : '-', type[1] ? type[1] : '-');
+    if (at[1] - at[0] < 25000u)
+	return REASON("REPORT %" PRIu64 " us after RESPONSE, want at least"
+		      " the 30 ms report_delay_cir_us", at[1] - at[0]);
+    return NULL;
+}
 #else
 /* Without the accumulator a run in CIR mode is refused, at either end,
  * before anything is sent or emitted. */
@@ -3821,6 +3923,8 @@ main(void)
 	 step_init_foreign_src(&stub));
     step("the reception account partitions rx_frames",
 	 step_init_account(&stub));
+    step("initiator: a frame for another node while REPORT is awaited",
+	 step_init_report_wait_dst(&stub));
     step("initiator: negative warm-up", step_init_negative_warmup(&stub));
     step("twr parameters: each refusal", step_twr_params_valid(&stub));
     step("twr: equal addresses", step_equal_addresses(&stub));
@@ -3865,6 +3969,8 @@ main(void)
 	 step_init_cir_dblbuff(&stub));
     step("responder: CIR lines of POLL and FINAL", step_resp_cir(&stub));
     step("responder: a third CIR is printed lost", step_resp_cir_lost(&stub));
+    step("responder: single-sided CIR pauses report_delay_cir_us",
+	 step_resp_cir_ss_report_delay(&stub));
 #else
     step("CIR mode refused without the accumulator",
 	 step_cir_refused(&stub));
