@@ -62,7 +62,11 @@ struct dw1000_emulation;
 /* Debug / Assert                                                       */
 /*----------------------------------------------------------------------*/
 
-#define DW1000_ASSERT(x, reason) assert(x)
+/* The reason rides in the expression, so a failure prints it beside the
+ * condition; the "" makes a reason that is not a string literal a
+ * compile error. A host port: the text costs no memory that matters.
+ */
+#define DW1000_ASSERT(x, reason) assert((x) && "" reason)
 
 
 /*----------------------------------------------------------------------*/
