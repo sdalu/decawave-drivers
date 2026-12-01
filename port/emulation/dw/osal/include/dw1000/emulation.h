@@ -278,6 +278,19 @@ void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold);
 void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold);
 
 /**
+ * Make the model ignore RSTn held low: SPI reads and writes are served
+ * as if the line were released. For a test of a host that finds the
+ * chip answering while it holds the reset (a reset line not wired).
+ * Release still resets the model. Compiled only with
+ * DW1000_EMULATION_TEST_HOOKS; off until set, not touched by a reset.
+ *
+ * @param e		the emulation
+ * @param ignore	true to ignore the hold, false to honour it
+ */
+void dw1000_emulation_reset_ignore_hold(struct dw1000_emulation *e,
+					bool ignore);
+
+/**
  * Wait for the model's thread to be holding a deadline it has taken
  * (dw1000_emulation_timer_hold()).
  *

@@ -440,16 +440,49 @@ _dw1000_ioline_clear(dw1000_ioline_t line) {
     }
 }
 
+/* While RSTn is held low the chip does not answer: every SPI read
+ * returns 0xff bytes, every write is lost (measured: DEV_ID reads
+ * 0xffffffff while held, 0xdeca0130 after release). Under the mutex,
+ * as the SPI paths read it.
+ */
+static bool e_reset_held_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    if (e->reset_hold_ignored)
+	return false;
+#endif
+    return e->reset_held;
+}
+
 void
 _dw1000_ioline_pull_low(dw1000_ioline_t line) {
-    (void)line;   // the model resets on release
+    if (line->line != DW1000_IOLINE_RESET)
+	return;
+    struct dw1000_emulation *e = line->emulation;
+    e_lock(e);
+    e->reset_held = true;
+    e_unlock(e);
 }
 
 void
 _dw1000_ioline_release(dw1000_ioline_t line) {
-    if (line->line == DW1000_IOLINE_RESET)
-	dw1000_emulation_reset(line->emulation);
+    if (line->line != DW1000_IOLINE_RESET)
+	return;
+    struct dw1000_emulation *e = line->emulation;
+    e_lock(e);
+    e->reset_held = false;
+    e_unlock(e);
+    dw1000_emulation_reset(e);
 }
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+void dw1000_emulation_reset_ignore_hold(struct dw1000_emulation *e,
+					bool ignore) {
+    e_lock(e);
+    e->reset_hold_ignored = ignore;
+    e_unlock(e);
+}
+#endif
 
 
 void _dw1000_spi_send(dw1000_spi_driver_t *spi,
@@ -469,6 +502,11 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
     bool send = false;
     bool recv = false;
     e_lock(e);
+
+    if (e_reset_held_locked(e)) {
+	e_unlock(e);
+	return;
+    }
 
     /* The temperature and voltage read writes RF_CONF and TC_SARC,
      * which UM 3.1 has the host configure in IDLE only: not while a send
@@ -614,6 +652,13 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
     _dw1000_spi_header_decode(hdr, hdrlen, &reg, &offset, &write);
 
     e_lock(e);
+
+    if (e_reset_held_locked(e)) {
+	memset(data, 0xff, datalen);
+	E_SPI_TRACE("R", reg, offset, data, datalen);
+	e_unlock(e);
+	return;
+    }
 
     /* SYS_TIME free-runs on the chip, so it is not storage the host wrote
      * and the model happens to keep: it is whatever the clock says at the

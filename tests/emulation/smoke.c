@@ -942,6 +942,54 @@ step_hardreset(dw1000_t *dw)
 }
 
 
+/* While RSTn is held low the chip does not answer: DEV_ID reads all
+ * ones and a write is lost. Release resets the model, so TX_FCTRL is
+ * back to its reset value whatever was written while held.
+ */
+static const char *
+step_reset_held(dw1000_t *dw)
+{
+    _dw1000_reg_write32(dw, DW1000_REG_TX_FCTRL, DW1000_OFF_NONE, 0);
+    _dw1000_ioline_pull_low(dw->config->reset);
+    uint32_t held = _dw1000_reg_read32(dw, DW1000_REG_DEV_ID,
+				       DW1000_OFF_NONE);
+    _dw1000_reg_write32(dw, DW1000_REG_PANADR, DW1000_OFF_NONE,
+			0x12345678);
+    _dw1000_ioline_release(dw->config->reset);
+
+    if (held != 0xffffffff)
+	return "DEV_ID answered while the reset line was held";
+    if (_dw1000_reg_read32(dw, DW1000_REG_DEV_ID, DW1000_OFF_NONE)
+	    != 0xdeca0130)
+	return "DEV_ID is not the chip's after the release";
+    if (_dw1000_reg_read32(dw, DW1000_REG_PANADR, DW1000_OFF_NONE)
+	    == 0x12345678)
+	return "a write made while held reached the model";
+    if (_dw1000_reg_read32(dw, DW1000_REG_TX_FCTRL, DW1000_OFF_NONE) == 0)
+	return "the release did not reset the model";
+    return NULL;
+}
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/* dw1000_emulation_reset_ignore_hold(): the model answers while held,
+ * as a chip whose reset line is not wired would. */
+static const char *
+step_reset_hold_ignored(dw1000_t *dw)
+{
+    dw1000_emulation_reset_ignore_hold(emup, true);
+    _dw1000_ioline_pull_low(dw->config->reset);
+    uint32_t held = _dw1000_reg_read32(dw, DW1000_REG_DEV_ID,
+				       DW1000_OFF_NONE);
+    _dw1000_ioline_release(dw->config->reset);
+    dw1000_emulation_reset_ignore_hold(emup, false);
+
+    if (held != 0xdeca0130)
+	return "DEV_ID did not answer with the hold ignored";
+    return NULL;
+}
+#endif
+
+
 /*----------------------------------------------------------------------*/
 /* Plumbing                                                             */
 /*----------------------------------------------------------------------*/
@@ -1288,6 +1336,12 @@ main(void)
 #endif
 
     step("hardreset releases the reset line", step_hardreset(&live.dw));
+    step("reset line held: no answer, release resets",
+			step_reset_held(&live.dw));
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    step("reset line held, hold ignored: the model answers",
+			step_reset_hold_ignored(&live.dw));
+#endif
     step("placeholder registers take their accesses",
 			step_placeholder_registers(&live.dw));
     step("clock seam", step_clock_seam());

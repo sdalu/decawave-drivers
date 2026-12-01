@@ -524,6 +524,16 @@ spi.emulation          = emulation;   /* SPI bus    */
 `_dw1000_spi_send/recv()` read that field to find their model. `line_cb(DW1000_IOLINE_IRQ, args)` is the IRQ
 edge (see Threads).
 
+The RESET line, as the chip answers it:
+
+| RSTn | SPI read | SPI write |
+|---|---|---|
+| held (`pull_low`) | 0xff bytes (DEV_ID 0xffffffff) | lost |
+| released (`release`) | the model, reset | the model |
+
+`dw1000_emulation_reset_ignore_hold(e, ignore)` (test hooks) makes the
+model answer while held, as a chip whose reset line is not wired.
+
 
 ## Tests
 

@@ -73,6 +73,10 @@ struct e_rx_plan {
 
 struct dw1000_emulation {
     bool drop_next_start;               /* dw1000_emulation_drop_next_start() */
+    bool reset_held;                    /* RSTn pulled low, not yet released */
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    bool reset_hold_ignored;            /* dw1000_emulation_reset_ignore_hold() */
+#endif
     unsigned rf_writes_in_send;         /* dw1000_emulation_rf_writes_in_send() */
 
     /* The receive plans, dw1000_emulation_rx_default() and
