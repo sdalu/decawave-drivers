@@ -230,13 +230,17 @@ struct dissect_stats {
  */
 int dissect_register(const struct dissector *d);
 
+/** The longest PATH:args args dissect_load() keeps, in bytes. */
+#define DISSECT_ARGS_MAX	127u
+
 /**
  * Load a dissector from a shared object. It shadows the compiled-in
  * dissector of the same name, if there is one (see struct dissector).
  *
  * @param[in] spec	PATH, or PATH:args
  * @return 0 loaded, negative on failure (the reason is reported; a name
- *         another loaded dissector already holds is a failure)
+ *         another loaded dissector already holds is a failure, and so
+ *         are args longer than DISSECT_ARGS_MAX, as -E2BIG)
  */
 int dissect_load(const char *spec);
 

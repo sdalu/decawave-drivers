@@ -696,7 +696,11 @@ int main(int argc, const char* argv[]) {
 	SNIFFER_DISSECT_INIT();
 #endif
 	for (int i = 0; i < config.dissectors; i++) {
-	    if (dissect_load(config.dissector[i]) < 0) {
+	    int rc = dissect_load(config.dissector[i]);
+	    if (rc == -E2BIG)
+		DIE("dissector %s: arguments are longer than the %u bytes"
+		    " allowed", config.dissector[i], DISSECT_ARGS_MAX);
+	    if (rc < 0) {
 		DIE("failed to load dissector: %s", config.dissector[i]);
 	    }
 	}

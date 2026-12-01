@@ -49,7 +49,7 @@ struct entry {
     const struct dissector *d;
     void                   *handle;	/* dlopen handle, NULL if linked in */
     const char             *args;	/* from PATH:args, NULL if none     */
-    char                    argbuf[128];
+    char                    argbuf[DISSECT_ARGS_MAX + 1];
 };
 
 static struct entry        table[DISSECT_MAX];
@@ -242,6 +242,13 @@ dissect_load(const char *spec)
 	memcpy(path, spec, plen);
 	path[plen] = '\0';
 	args = colon + 1;
+	/* Refused rather than cut: a types= list that lost its tail
+	 * would make the plugin filter differently than asked. */
+	if (strlen(args) > DISSECT_ARGS_MAX) {
+	    _warn("cannot load '%s': arguments longer than %u bytes",
+		  path, (unsigned)DISSECT_ARGS_MAX);
+	    return -E2BIG;
+	}
     } else {
 	if (strlen(spec) >= sizeof(path)) {
 	    _warn("cannot load: path longer than %zu bytes", sizeof(path) - 1);
@@ -312,7 +319,7 @@ dissect_load(const char *spec)
      * be in a test. */
     table[slot].handle = handle;
     if (args != NULL) {
-	snprintf(table[slot].argbuf, sizeof(table[slot].argbuf), "%s", args);
+	memcpy(table[slot].argbuf, args, strlen(args) + 1);
 	table[slot].args = table[slot].argbuf;
     }
 

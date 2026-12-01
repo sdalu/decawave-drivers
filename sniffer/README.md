@@ -245,6 +245,7 @@ uwb-sniffer --dissector=./sniffer/dissectors/ieee802154/ieee802154.so \
 colon: `--dissector=./ieee802154.so:types=data,ack`. The path must
 contain a `/`; a bare name is refused rather than looked for on the
 library path, since this program normally runs privileged.
+The arguments are at most 127 bytes; longer ones are refused, not cut.
 `--list-dissectors` prints what is registered and exits without touching
 the radio. Each line gives the dissector's name, its version, its route
 (`loaded` or `compiled-in`), its hooks (`accept`, `describe`) and, where

@@ -792,6 +792,40 @@ case_load(const char *dir)
 }
 
 
+/* PATH:args with args of n bytes: the longest the entry holds is
+ * accepted, one byte more is refused whole, not cut. */
+static const char *
+case_load_args_limit(const char *dir)
+{
+    char path[1024];
+    char args[160];
+    int  rc;
+
+    reset();
+    snprintf(path, sizeof(path), "%s/dissect_plugin_ok.so:", dir);
+    const size_t plen = strlen(path);
+
+    memset(args, 'x', sizeof(args));
+    memcpy(path + plen, args, DISSECT_ARGS_MAX);
+    path[plen + DISSECT_ARGS_MAX] = '\0';
+    if ((rc = dissect_load(path)) != 0)
+	return REASON("args of %d bytes refused: %d", DISSECT_ARGS_MAX, rc);
+    if (dissect_count() != 1)
+	return "a load with the longest args was not counted";
+
+    reset();
+    memcpy(path + plen, args, DISSECT_ARGS_MAX + 4);
+    path[plen + DISSECT_ARGS_MAX + 4] = '\0';
+    if ((rc = dissect_load(path)) != -E2BIG)
+	return REASON("args of %d bytes: %d, want -E2BIG (%d)",
+		      DISSECT_ARGS_MAX + 4, rc, -E2BIG);
+    if (dissect_count() != 0)
+	return "a load refused for its args was counted";
+
+    return NULL;
+}
+
+
 /*----------------------------------------------------------------------*/
 /* 7. Shadowing, and deferring to the shadowed dissector                 */
 /*----------------------------------------------------------------------*/
@@ -964,6 +998,8 @@ main(int argc, char **argv)
 					     case_load_refusals(dir));
 	step("load: a real shared object, its args and its unloading",
 					     case_load(dir));
+	step("load: args past the entry's room are refused, not cut",
+					     case_load_args_limit(dir));
 	step("order: loaded dissectors describe before compiled-in",
 					     case_order(dir));
 	step("filter: a loaded and a compiled-in dissector, either selected",
