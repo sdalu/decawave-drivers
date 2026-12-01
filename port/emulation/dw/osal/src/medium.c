@@ -27,9 +27,9 @@ void e_medium_ok(struct dw1000_emulation *e) {
     /* medium_gone is guarded by the mutex, the read included: an
      * unlocked test races e_medium_lost()'s write.
      */
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     e->medium_gone = false;
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 }
 
 /* The medium server is unreachable.
@@ -41,7 +41,7 @@ void e_medium_ok(struct dw1000_emulation *e) {
 bool e_medium_lost(struct dw1000_emulation *e) {
     bool first;
 
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     first = !e->medium_gone;
     e->medium_gone = true;
 
@@ -51,9 +51,9 @@ bool e_medium_lost(struct dw1000_emulation *e) {
      * waiting for a report that cannot arrive, and drop the deadlines
      * with it.
      */
-    e_deadline_disarm_all(e);
+    e_deadline_disarm_all_locked(e);
     E_SET_STATE(e, IDLE);
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     return first;
 }
@@ -122,17 +122,17 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	return;
     }
 
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
 
     // Dispatch according to type
     switch (iopkt->type) {
     case DW1000_RSVC_RX:
-	if (!e_rx_arrival(e, iopkt, iopktlen, &edge, &taken))
+	if (!e_rx_arrival_locked(e, iopkt, iopktlen, &edge, &taken))
 	    goto done;
 	break;
 	
     case DW1000_RSVC_TX_DONE:
-	if (!e_tx_done(e, iopkt))
+	if (!e_tx_done_locked(e, iopkt))
 	    goto done;
 	break;
 
@@ -144,12 +144,12 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
     }
 
 
-    edge = e_irq_update(e);
+    edge = e_irq_update_locked(e);
     if (taken)
-	e_dblbuff_advance_ic(e);
+	e_dblbuff_advance_ic_locked(e);
 
  done:
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     if (edge) e_irq_fire(e);
 }

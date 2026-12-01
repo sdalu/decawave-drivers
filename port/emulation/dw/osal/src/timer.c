@@ -28,16 +28,16 @@
  * which means the host cancelled the operation (and perhaps started
  * another) while the action was on its way. The mutex must be held.
  */
-bool e_deadline_current(struct dw1000_emulation *e, int which,
-			uint64_t seq) {
+bool e_deadline_current_locked(struct dw1000_emulation *e, int which,
+			       uint64_t seq) {
     return !e->deadline[which].armed && (e->deadline[which].seq == seq);
 }
 
 /* Arm a deadline. The mutex must be held. Re-arming a slot replaces what
  * was there: the chip's timeouts are counters, not a queue.
  */
-void e_deadline_arm(struct dw1000_emulation *e, int which,
-		    uint64_t at, uint64_t arg) {
+void e_deadline_arm_locked(struct dw1000_emulation *e, int which,
+			   uint64_t at, uint64_t arg) {
     DW1000_ASSERT(which >= 0 && which < E_DEADLINE_COUNT,
 		  "deadline index in range");
     e->deadline[which].armed = true;
@@ -60,7 +60,7 @@ void e_deadline_arm(struct dw1000_emulation *e, int which,
  * thread's own take clears the flag alone, since its action carries
  * the stamp it took.
  */
-void e_deadline_disarm(struct dw1000_emulation *e, int which) {
+void e_deadline_disarm_locked(struct dw1000_emulation *e, int which) {
     DW1000_ASSERT(which >= 0 && which < E_DEADLINE_COUNT,
 		  "deadline index in range");
     e->deadline[which].armed = false;
@@ -68,11 +68,11 @@ void e_deadline_disarm(struct dw1000_emulation *e, int which) {
 }
 
 /* Everything programmed is off the books: what TRXOFF and the reset do,
- * each slot cancelled as e_deadline_disarm() does it.
+ * each slot cancelled as e_deadline_disarm_locked() does it.
  */
-void e_deadline_disarm_all(struct dw1000_emulation *e) {
+void e_deadline_disarm_all_locked(struct dw1000_emulation *e) {
     for (int i = 0 ; i < E_DEADLINE_COUNT ; i++) {
-	e_deadline_disarm(e, i);
+	e_deadline_disarm_locked(e, i);
     }
 }
 
@@ -81,7 +81,8 @@ void e_deadline_disarm_all(struct dw1000_emulation *e) {
  * so it is the smallest non-negative distance from now and not the
  * smallest number.
  */
-static int e_deadline_next(struct dw1000_emulation *e, uint64_t now_full) {
+static int
+e_deadline_next_locked(struct dw1000_emulation *e, uint64_t now_full) {
     int     best  = -1;
     int64_t bestd = 0;
 
@@ -103,14 +104,14 @@ static int e_deadline_next(struct dw1000_emulation *e, uint64_t now_full) {
  * must be held; the wait releases it, as the action does, so the host
  * may cancel the operation in the gap.
  */
-static void e_timer_hold_gap(struct dw1000_emulation *e) {
+static void e_timer_hold_gap_locked(struct dw1000_emulation *e) {
     if (!e->timer_hold)
 	return;
 
     e->timer_held = true;
     pthread_cond_broadcast(&e->timer_held_cond);
     while (e->timer_hold && !e->timer_stop)
-	pthread_cond_wait(&e->timer_cond, &e->mutex);
+	e_cond_wait(e, &e->timer_cond);
     e->timer_held = false;
 }
 #endif
@@ -121,14 +122,14 @@ static void e_timer_hold_gap(struct dw1000_emulation *e) {
 void *e_timer_thread(void *args) {
     struct dw1000_emulation *e = args;
 
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     while (!e->timer_stop) {
 	uint64_t now  = e_clock_full();
-	int      next = e_deadline_next(e, now);
+	int      next = e_deadline_next_locked(e, now);
 
 	if (next < 0) {
 	    // Nothing armed: sleep until something is, or until shutdown.
-	    pthread_cond_wait(&e->timer_cond, &e->mutex);
+	    e_cond_wait(e, &e->timer_cond);
 	    continue;
 	}
 
@@ -161,10 +162,10 @@ void *e_timer_thread(void *args) {
 	e->deadline[next].armed = false;
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 	e->timer_taken++;
-	e_timer_hold_gap(e);
+	e_timer_hold_gap_locked(e);
 #endif
 
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	switch (next) {
 	case E_DEADLINE_TX:   e_deadline_fire_tx  (e, seq);      break;
 	case E_DEADLINE_RX:   e_deadline_fire_rx  (e, seq);      break;
@@ -172,13 +173,13 @@ void *e_timer_thread(void *args) {
 	case E_DEADLINE_LDE:  e_deadline_fire_lde (e, seq);      break;
 	default:              EMU_FATAL("unknown deadline %d", next);
 	}
-	pthread_mutex_lock(&e->mutex);
+	e_lock(e);
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 	e->timer_actions++;
 	pthread_cond_broadcast(&e->timer_held_cond);
 #endif
     }
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     return NULL;
 }
@@ -190,7 +191,7 @@ void *e_timer_thread(void *args) {
  * not inside rsvc_i(), which only an action calls from it. The mutex
  * must be held.
  */
-static bool e_timer_quiet(struct dw1000_emulation *e) {
+static bool e_timer_quiet_locked(struct dw1000_emulation *e) {
     if (!e->timer_running || e->timer_stop)
 	return true;
     if (e->timer_taken != e->timer_actions)
@@ -204,22 +205,22 @@ static bool e_timer_quiet(struct dw1000_emulation *e) {
     return true;
 }
 
-/* e_timer_quiet(), waited for until @p until (CLOCK_REALTIME): the
+/* e_timer_quiet_locked(), waited for until @p until (CLOCK_REALTIME): the
  * thread broadcasts timer_held_cond at the end of every action.
  */
 static bool e_timer_quiet_until(struct dw1000_emulation *e,
 				const struct timespec *until) {
     bool quiet;
 
-    pthread_mutex_lock(&e->mutex);
-    while (!(quiet = e_timer_quiet(e))) {
-	if (pthread_cond_timedwait(&e->timer_held_cond, &e->mutex,
-				   until) == ETIMEDOUT) {
-	    quiet = e_timer_quiet(e);
+    e_lock(e);
+    while (!(quiet = e_timer_quiet_locked(e))) {
+	if (e_cond_timedwait(e, &e->timer_held_cond,
+			     until) == ETIMEDOUT) {
+	    quiet = e_timer_quiet_locked(e);
 	    break;
 	}
     }
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     return quiet;
 }
@@ -240,9 +241,9 @@ bool dw1000_emulation_settle(struct dw1000_emulation *e,
 	 * quiet together. Taken one after the other, never nested, as
 	 * the two locks always are.
 	 */
-	pthread_mutex_lock(&e->mutex);
-	bool timer_quiet = e_timer_quiet(e);
-	pthread_mutex_unlock(&e->mutex);
+	e_lock(e);
+	bool timer_quiet = e_timer_quiet_locked(e);
+	e_unlock(e);
 
 	pthread_mutex_lock(&e->irq_mutex);
 	bool irq_quiet = e->irq_stop ||
@@ -266,10 +267,10 @@ bool dw1000_emulation_settle(struct dw1000_emulation *e,
 
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold) {
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     e->timer_hold = hold;
     pthread_cond_signal(&e->timer_cond);
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 }
 
 bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
@@ -285,22 +286,22 @@ bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
 	until.tv_sec  += 1;
     }
 
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     while (!e->timer_held) {
-	if (pthread_cond_timedwait(&e->timer_held_cond, &e->mutex,
-				   &until) == ETIMEDOUT)
+	if (e_cond_timedwait(e, &e->timer_held_cond,
+			     &until) == ETIMEDOUT)
 	    break;
     }
     held = e->timer_held;
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     return held;
 }
 
 unsigned dw1000_emulation_timer_actions(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     unsigned count = e->timer_actions;
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
     return count;
 }
 
@@ -318,14 +319,14 @@ bool dw1000_emulation_timer_wait_actions(struct dw1000_emulation *e,
 	until.tv_sec  += 1;
     }
 
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     while (e->timer_actions < count) {
-	if (pthread_cond_timedwait(&e->timer_held_cond, &e->mutex,
-				   &until) == ETIMEDOUT)
+	if (e_cond_timedwait(e, &e->timer_held_cond,
+			     &until) == ETIMEDOUT)
 	    break;
     }
     ran = e->timer_actions >= count;
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     return ran;
 }

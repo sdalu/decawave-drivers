@@ -58,11 +58,11 @@ _Static_assert((E_MSK_SYS_STATUS_SWING & ~(0xffu << (8 * E_SYS_STATUS_SWING_BYTE
  *
  * The mutex must be held for all three.
  */
-void e_rx_live_set(struct dw1000_emulation *e, uint32_t sys_status) {
+void e_rx_live_set_locked(struct dw1000_emulation *e, uint32_t sys_status) {
     e->rx_live = sys_status & E_MSK_SYS_STATUS_SWING;
 }
 
-void e_rx_live_clear(struct dw1000_emulation *e) {
+void e_rx_live_clear_locked(struct dw1000_emulation *e) {
     e->rx_live = 0;
 }
 
@@ -82,8 +82,8 @@ void e_rx_live_clear(struct dw1000_emulation *e) {
  * (`pending` 2); there the set the host is on is that buffer's own latch
  * and must read as such, or the frame waiting in it could never be seen.
  */
-void e_status_live_view(struct dw1000_emulation *e, size_t offset,
-			uint8_t *data, size_t length) {
+void e_status_live_view_locked(struct dw1000_emulation *e, size_t offset,
+			       uint8_t *data, size_t length) {
     if (!e->dblbuff || (e->rbp_host != e->rbp_ic) || (e->pending != 0))
 	return;
     if ((offset > E_SYS_STATUS_SWING_BYTE) ||
@@ -132,7 +132,7 @@ void e_status_live_view(struct dw1000_emulation *e, size_t offset,
  *
  * Called before anything reads SYS_STATUS. The mutex must be held.
  */
-void e_status_derived(struct dw1000_emulation *e) {
+void e_status_derived_locked(struct dw1000_emulation *e) {
     uint64_t now      = e_clock_full();
     uint64_t sys_stat = E_REG_IC_READ40_KEY(e, SYS_STATUS);
     bool     hpdwarn  = false;
@@ -199,9 +199,9 @@ bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
 /* Recompute IRQS and report the rising edge. The model's mutex must be
  * held; nothing here leaves the model.
  */
-bool e_irq_update(struct dw1000_emulation *e) {
+bool e_irq_update_locked(struct dw1000_emulation *e) {
     // HPDWARN and TXPUTE are conditions; settle them before reading.
-    e_status_derived(e);
+    e_status_derived_locked(e);
 
     /* Re-compute IRQS.
      *

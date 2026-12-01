@@ -76,7 +76,7 @@ struct dw1000_emulation {
     /* The receive plans, dw1000_emulation_rx_default() and
      * dw1000_emulation_rx_next(), guarded by the mutex. A frame takes
      * the queue's head if there is one, else the default
-     * (e_rx_plan_take()). All zero after a reset.
+     * (e_rx_plan_take_locked()). All zero after a reset.
      */
     struct e_rx_plan	rx_default;
     struct e_rx_plan	rx_queue[E_RX_QUEUE_MAX];
@@ -299,6 +299,29 @@ extern char *e_state[];
 #define E_TICKS_PER_PSYM_64MHZ	(508 * 128)
 
 
+/* The model's mutex: every lock, unlock and wait on e->mutex goes
+ * through these, so that the one place can check who holds it.
+ */
+static inline void e_lock(struct dw1000_emulation *e) {
+    pthread_mutex_lock(&e->mutex);
+}
+
+static inline void e_unlock(struct dw1000_emulation *e) {
+    pthread_mutex_unlock(&e->mutex);
+}
+
+static inline void e_cond_wait(struct dw1000_emulation *e,
+                               pthread_cond_t *cond) {
+    pthread_cond_wait(cond, &e->mutex);
+}
+
+static inline int e_cond_timedwait(struct dw1000_emulation *e,
+                                   pthread_cond_t *cond,
+                                   const struct timespec *abstime) {
+    return pthread_cond_timedwait(cond, &e->mutex, abstime);
+}
+
+
 /*-- clock.c -----------------------------------------------------------*/
 
 extern const struct dw1000_emulation_clock *e_clock;
@@ -313,12 +336,12 @@ uint64_t e_clock_forward(uint64_t now_full, uint64_t at);
 /* Arm, disarm, and wait. Every one of these needs the model's mutex held
  * by the caller; the thread itself drops it only to run an action.
  */
-void e_deadline_arm(struct dw1000_emulation *e, int which,
-                    uint64_t at, uint64_t arg);
-void e_deadline_disarm(struct dw1000_emulation *e, int which);
-void e_deadline_disarm_all(struct dw1000_emulation *e);
-bool e_deadline_current(struct dw1000_emulation *e, int which,
-                        uint64_t seq);
+void e_deadline_arm_locked(struct dw1000_emulation *e, int which,
+                           uint64_t at, uint64_t arg);
+void e_deadline_disarm_locked(struct dw1000_emulation *e, int which);
+void e_deadline_disarm_all_locked(struct dw1000_emulation *e);
+bool e_deadline_current_locked(struct dw1000_emulation *e, int which,
+                               uint64_t seq);
 void *e_timer_thread(void *args);
 
 /* What a deadline does when it comes due. Called with the model's mutex
@@ -337,42 +360,43 @@ void e_reg_attach(struct dw1000_emulation *e);
 
 /*-- status.c ----------------------------------------------------------*/
 
-/* The interrupt line, in two halves. e_irq_update() recomputes IRQS from
- * SYS_STATUS and SYS_MASK and reports whether the line just went from low
- * to high; it touches registers, so it runs with the model's mutex held.
+/* The interrupt line, in two halves. e_irq_update_locked() recomputes
+ * IRQS from SYS_STATUS and SYS_MASK and reports whether the line just
+ * went from low to high; it touches registers, so it runs with the
+ * model's mutex held.
  * e_irq_fire() hands that edge to the IRQ thread, and is called with the
  * mutex *released*: it takes the IRQ thread's own lock, and the two are
  * never nested.
  */
-bool e_irq_update(struct dw1000_emulation *e);
+bool e_irq_update_locked(struct dw1000_emulation *e);
 void e_irq_fire(struct dw1000_emulation *e);
 void *e_irq_thread(void *args);
 
 bool e_irq_drain_until(struct dw1000_emulation *e,
                        const struct timespec *until);
 
-void e_rx_live_set(struct dw1000_emulation *e, uint32_t sys_status);
-void e_rx_live_clear(struct dw1000_emulation *e);
-void e_status_live_view(struct dw1000_emulation *e, size_t offset,
-                        uint8_t *data, size_t length);
-void e_status_derived(struct dw1000_emulation *e);
+void e_rx_live_set_locked(struct dw1000_emulation *e, uint32_t sys_status);
+void e_rx_live_clear_locked(struct dw1000_emulation *e);
+void e_status_live_view_locked(struct dw1000_emulation *e, size_t offset,
+                               uint8_t *data, size_t length);
+void e_status_derived_locked(struct dw1000_emulation *e);
 
 /*-- rx.c --------------------------------------------------------------*/
 
 int dw1000_emulation_recv(struct dw1000_emulation *e);
-void e_rx_arm_timeouts(struct dw1000_emulation *e, uint64_t from_full);
-void e_dblbuff_publish(struct dw1000_emulation *e);
-void e_dblbuff_toggle_host(struct dw1000_emulation *e);
-void e_dblbuff_advance_ic(struct dw1000_emulation *e);
-bool e_rx_arrival(struct dw1000_emulation *e,
-                  struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
-                  bool *edge, bool *taken);
+void e_rx_arm_timeouts_locked(struct dw1000_emulation *e, uint64_t from_full);
+void e_dblbuff_publish_locked(struct dw1000_emulation *e);
+void e_dblbuff_toggle_host_locked(struct dw1000_emulation *e);
+void e_dblbuff_advance_ic_locked(struct dw1000_emulation *e);
+bool e_rx_arrival_locked(struct dw1000_emulation *e,
+                         struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
+                         bool *edge, bool *taken);
 
 /*-- tx.c --------------------------------------------------------------*/
 
 int dw1000_emulation_send(struct dw1000_emulation *e);
-bool e_tx_done(struct dw1000_emulation *e,
-               struct dw1000_driver_iopkt *iopkt);
+bool e_tx_done_locked(struct dw1000_emulation *e,
+                      struct dw1000_driver_iopkt *iopkt);
 
 /*-- medium.c ----------------------------------------------------------*/
 

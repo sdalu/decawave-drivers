@@ -2275,8 +2275,8 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
      * last reception, which no status write clears and which the next
      * receiver enable resets (DW1000.md, "With the buffer pointers
      * aligned, the swinging status bits are the chip's flags, not the
-     * buffer's"; modelled in port/emulation, dw/
-     * osal/src/osal.c, e_rx_live_set()). What that leaves in SYS_STATUS
+     * buffer's"; modelled in port/emulation, dw/osal/src/status.c,
+     * e_rx_live_set_locked()). What that leaves in SYS_STATUS
      * is exactly the stale aligned word the driver's own strip
      * discards, RXFCG with no detect bit beside it, and the two further
      * passes below are what show it discarded.

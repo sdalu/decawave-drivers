@@ -234,11 +234,11 @@ void dw1000_emulation_stop(struct dw1000_emulation *e) {
     if ((e == NULL) || !e->timer_running)
 	return;
 
-    pthread_mutex_lock(&e->mutex);
-    e_deadline_disarm_all(e);
+    e_lock(e);
+    e_deadline_disarm_all_locked(e);
     e->timer_stop = true;
     pthread_cond_signal(&e->timer_cond);
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     pthread_join(e->timer, NULL);
 
@@ -292,7 +292,7 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
      * during dw1000_emulation_create() too: nothing else exists yet to
      * hold it.
      */
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
 
     E_SET_STATE(e, IDLE);
 
@@ -300,7 +300,7 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
      * delayed send armed before the reset would still fire afterwards,
      * into a model that has forgotten it.
      */
-    e_deadline_disarm_all(e);
+    e_deadline_disarm_all_locked(e);
     e->tx_delayed = false;
     e->tx_rawst   = 0;
     e->tx_start   = 0;
@@ -324,7 +324,7 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
     e->pending  = 0;
 
     // Nothing has been received, so there are no flags of a last one
-    e_rx_live_clear(e);
+    e_rx_live_clear_locked(e);
 
     /* No receive plan survives the reset, queued or standing: a plan a
      * step forgot to take back must not follow the chip through a hard
@@ -393,7 +393,7 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
 
     E_REG_IC_WRITE32_KEY(e, sys_status, SYS_STATUS);
 
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 }
 
 
@@ -457,7 +457,7 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 
     bool send = false;
     bool recv = false;
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
 
     /* The temperature and voltage read writes RF_CONF and TC_SARC,
      * which UM 3.1 has the host configure in IDLE only: not while a send
@@ -500,7 +500,7 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 	if (want != e->dblbuff) {
 	    e->dblbuff = want;
 	    EMU_DEBUG("dblbuff: %s", want ? "enabled" : "disabled");
-	    e_dblbuff_publish(e);
+	    e_dblbuff_publish_locked(e);
 	}
     }
 
@@ -514,7 +514,7 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 	if (DW1000_GET_FLG(sys_ctrl, SYS_CTRL_HRBPT)) {
 	    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_HRBPT);
 	    E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	    e_dblbuff_toggle_host(e);
+	    e_dblbuff_toggle_host_locked(e);
 	}
 
 	if (DW1000_GET_FLG(sys_ctrl, SYS_CTRL_TRXOFF)) {
@@ -523,7 +523,7 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 	     * receive still counting down, and the receive timeout that
 	     * would have ended the reception being cancelled here.
 	     */
-	    e_deadline_disarm_all(e);
+	    e_deadline_disarm_all_locked(e);
 	    // Return to IDLE state
 	    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
 	    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
@@ -544,7 +544,7 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 	}
 	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
     }
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     if (send) dw1000_emulation_send(e);
     if (recv) dw1000_emulation_recv(e);
@@ -554,9 +554,9 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
      * it was not, and a frame arriving on the rsvc reader thread between
      * the two reads here left IRQS describing neither status.
      */
-    pthread_mutex_lock(&e->mutex);
-    bool edge = e_irq_update(e);
-    pthread_mutex_unlock(&e->mutex);
+    e_lock(e);
+    bool edge = e_irq_update_locked(e);
+    e_unlock(e);
 
     if (edge) e_irq_fire(e);
 }
@@ -602,7 +602,7 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
 
     _dw1000_spi_header_decode(hdr, hdrlen, &reg, &offset, &write);
 
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
 
     /* SYS_TIME free-runs on the chip, so it is not storage the host wrote
      * and the model happens to keep: it is whatever the clock says at the
@@ -617,7 +617,7 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
      * the moment the host looks.
      */
     if (reg == DW1000_REG_SYS_STATUS)
-	e_status_derived(e);
+	e_status_derived_locked(e);
 
     /* SYS_STATE is the model's own state, spelled the way the chip was
      * seen to spell it. User Manual 2.12 documents none of it (register
@@ -652,14 +652,14 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
      * out, the storage untouched.
      */
     if (reg == DW1000_REG_SYS_STATUS)
-	e_status_live_view(e, offset, data, datalen);
+	e_status_live_view_locked(e, offset, data, datalen);
 
     /* After the read has been served, the live view included: the bytes
      * traced are the ones the host got.
      */
     E_SPI_TRACE("R", reg, offset, data, datalen);
 
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 }
 
 void _dw1000_spi_low_speed(dw1000_spi_driver_t *spi) {

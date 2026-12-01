@@ -30,7 +30,7 @@
  * sets and a host reads the same answer whichever set it is on. The
  * mutex must be held.
  */
-void e_dblbuff_publish(struct dw1000_emulation *e) {
+void e_dblbuff_publish_locked(struct dw1000_emulation *e) {
     uint32_t sys_status = E_REG_IC_READ32_KEY(e, SYS_STATUS);
 
     if (e->rbp_host) DW1000_SET_FLG(sys_status, SYS_STATUS_HSRBP);
@@ -48,7 +48,7 @@ void e_dblbuff_publish(struct dw1000_emulation *e) {
  * status bit will be cleared as soon as the host issues the HRBPT
  * command." The mutex must be held.
  */
-void e_dblbuff_toggle_host(struct dw1000_emulation *e) {
+void e_dblbuff_toggle_host_locked(struct dw1000_emulation *e) {
     e->rbp_host = !e->rbp_host;
     if (e->pending > 0)
 	e->pending--;
@@ -57,7 +57,7 @@ void e_dblbuff_toggle_host(struct dw1000_emulation *e) {
     DW1000_CLR_FLG(sys_status, SYS_STATUS_RXOVRR);
     E_REG_IC_WRITE32_KEY(e, sys_status, SYS_STATUS);
 
-    e_dblbuff_publish(e);
+    e_dblbuff_publish_locked(e);
     EMU_DEBUG("dblbuff: HRBPT, host now on set %d (ic %d, %u pending)",
 	      e->rbp_host, e->rbp_ic, e->pending);
 }
@@ -115,13 +115,13 @@ static bool e_rx_auto_reenable(struct dw1000_emulation *e, bool good) {
  * about the frame, its status bits included, belongs to the set the
  * IC was on while writing it.
  */
-void e_dblbuff_advance_ic(struct dw1000_emulation *e) {
+void e_dblbuff_advance_ic_locked(struct dw1000_emulation *e) {
     if (!e->dblbuff)
 	return;
 
     e->rbp_ic = !e->rbp_ic;
     e->pending++;
-    e_dblbuff_publish(e);
+    e_dblbuff_publish_locked(e);
     EMU_DEBUG("dblbuff: frame taken, ic now on set %d (host %d, %u pending)",
 	      e->rbp_ic, e->rbp_host, e->pending);
 }
@@ -144,8 +144,8 @@ static void e_rx_plan_check(const struct dw1000_emulation_rx_plan *plan) {
 /* Copy the caller's plan into the model's form, @p plan NULL being the
  * zero plan. The mutex must be held.
  */
-static void e_rx_plan_copy(struct e_rx_plan *to,
-			   const struct dw1000_emulation_rx_plan *plan) {
+static void e_rx_plan_copy_locked(struct e_rx_plan *to,
+				  const struct dw1000_emulation_rx_plan *plan) {
     memset(to, 0, sizeof(*to));
     if (plan == NULL)
 	return;
@@ -164,7 +164,8 @@ static void e_rx_plan_copy(struct e_rx_plan *to,
  * the default. The mutex must be held, and the plan is read before it is
  * released: a popped slot is free for the next dw1000_emulation_rx_next().
  */
-static const struct e_rx_plan *e_rx_plan_take(struct dw1000_emulation *e) {
+static const struct e_rx_plan *
+e_rx_plan_take_locked(struct dw1000_emulation *e) {
     if (e->rx_queue_len == 0)
 	return &e->rx_default;
 
@@ -178,24 +179,24 @@ void dw1000_emulation_rx_default(struct dw1000_emulation *e,
 				 const struct dw1000_emulation_rx_plan *plan) {
     e_rx_plan_check(plan);
 
-    pthread_mutex_lock(&e->mutex);
-    e_rx_plan_copy(&e->rx_default, plan);
-    pthread_mutex_unlock(&e->mutex);
+    e_lock(e);
+    e_rx_plan_copy_locked(&e->rx_default, plan);
+    e_unlock(e);
 }
 
 void dw1000_emulation_rx_next(struct dw1000_emulation *e,
 			      const struct dw1000_emulation_rx_plan *plan) {
     e_rx_plan_check(plan);
 
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     if (e->rx_queue_len >= E_RX_QUEUE_MAX) {
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	EMU_FATAL("receive plan queue full (%d plans)", E_RX_QUEUE_MAX);
     }
     unsigned tail = (e->rx_queue_head + e->rx_queue_len) % E_RX_QUEUE_MAX;
-    e_rx_plan_copy(&e->rx_queue[tail], plan);
+    e_rx_plan_copy_locked(&e->rx_queue[tail], plan);
     e->rx_queue_len++;
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 }
 
 
@@ -264,7 +265,7 @@ static uint64_t e_ticks_per_psym(struct dw1000_emulation *e) {
  * both stop the reception, so a single slot holds them. The mutex must
  * be held.
  */
-void e_rx_arm_timeouts(struct dw1000_emulation *e, uint64_t from_full) {
+void e_rx_arm_timeouts_locked(struct dw1000_emulation *e, uint64_t from_full) {
     /* Every receiver turn-on passes through here, and only a turn-on
      * does: the host's RXENAB, a delayed receive coming due, the
      * WAIT4RESP receiver at the end of a send, and the three RXAUTR
@@ -273,7 +274,7 @@ void e_rx_arm_timeouts(struct dw1000_emulation *e, uint64_t from_full) {
      * "With the buffer pointers aligned, the swinging status bits are
      * the chip's flags, not the buffer's").
      */
-    e_rx_live_clear(e);
+    e_rx_live_clear_locked(e);
 
     uint32_t sys_cfg  = E_REG_IC_READ32_KEY(e, SYS_CFG);
     uint16_t pretoc   = E_REG_IC_READ16_KEY(e, DRX_CONF, DRX_PRETOC);
@@ -309,9 +310,9 @@ void e_rx_arm_timeouts(struct dw1000_emulation *e, uint64_t from_full) {
 	EMU_DEBUG("rx: arming %s in %" PRIu64 " ticks",
 		  (flag == DW1000_FLG_SYS_STATUS_RXPTO) ? "RXPTO" : "RXRFTO",
 		  at - from_full);
-	e_deadline_arm(e, E_DEADLINE_RXTO, at, flag);
+	e_deadline_arm_locked(e, E_DEADLINE_RXTO, at, flag);
     } else {
-	e_deadline_disarm(e, E_DEADLINE_RXTO);
+	e_deadline_disarm_locked(e, E_DEADLINE_RXTO);
     }
 }
 
@@ -349,7 +350,7 @@ static int e_rx_engage(struct dw1000_emulation *e) {
 
 int dw1000_emulation_recv(struct dw1000_emulation *e) {
     EMU_DEBUG("rx_start: enter (state=%s)", E_GET_STATE_STR(e));
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
 
     // Auto-clear RX enable flag as command taken into account
     uint32_t sys_ctrl  = E_REG_IC_READ32_KEY(e, SYS_CTRL);
@@ -390,37 +391,38 @@ int dw1000_emulation_recv(struct dw1000_emulation *e) {
 	 *
 	 * So nothing is refused here and nothing is latched; the receive
 	 * is armed on whichever lap the counter reaches DX_TIME, and
-	 * e_status_derived() answers HPDWARN from the distance to it.
+	 * e_status_derived_locked() answers HPDWARN from the distance to it.
 	 */
 	E_SET_STATE(e, RX_WAIT);
-	e_deadline_arm(e, E_DEADLINE_RX, at, 0);
+	e_deadline_arm_locked(e, E_DEADLINE_RX, at, 0);
 	EMU_DEBUG("rx_start: delayed to 0x%010" PRIx64 " (in %" PRIu64
 		  " ticks)", dx, at - now);
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	return 0;
     }
 
     // Mark as RX state
     E_SET_STATE(e, RX);
-    e_rx_arm_timeouts(e, e_clock_full());
+    e_rx_arm_timeouts_locked(e, e_clock_full());
 
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     return e_rx_engage(e);
 }
 
 /* A delayed receive has come due. */
 void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
-    pthread_mutex_lock(&e->mutex);
-    if (!E_IS_STATE(e, RX_WAIT) || !e_deadline_current(e, E_DEADLINE_RX, seq)) {
+    e_lock(e);
+    if (!E_IS_STATE(e, RX_WAIT) ||
+	!e_deadline_current_locked(e, E_DEADLINE_RX, seq)) {
 	// Cancelled between the deadline expiring and this running.
 	EMU_DEBUG("rx: delayed receive no longer current, dropped");
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	return;
     }
     E_SET_STATE(e, RX);
-    e_rx_arm_timeouts(e, e_clock_full());
-    pthread_mutex_unlock(&e->mutex);
+    e_rx_arm_timeouts_locked(e, e_clock_full());
+    e_unlock(e);
 
     e_rx_engage(e);
 }
@@ -435,16 +437,17 @@ void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
 			  uint64_t flag) {
     bool edge;
 
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     /* The state check alone is not enough here. A receiver that was
      * turned off and straight back on is in state RX either way, and
      * this timeout belongs to the session that was cancelled: firing
      * it would end the new one early, and leave the new session's own
      * timeout to expire later into nothing.
      */
-    if (!E_IS_STATE(e, RX) || !e_deadline_current(e, E_DEADLINE_RXTO, seq)) {
+    if (!E_IS_STATE(e, RX) ||
+	!e_deadline_current_locked(e, E_DEADLINE_RXTO, seq)) {
 	EMU_DEBUG("rx: timeout no longer current, dropped");
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	return;
     }
 
@@ -456,8 +459,8 @@ void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
 	      (flag == DW1000_FLG_SYS_STATUS_RXPTO) ? "RXPTO" : "RXRFTO");
 
     E_SET_STATE(e, IDLE);
-    edge = e_irq_update(e);
-    pthread_mutex_unlock(&e->mutex);
+    edge = e_irq_update_locked(e);
+    e_unlock(e);
 
     if (edge) e_irq_fire(e);
 }
@@ -474,7 +477,7 @@ void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
  * advance below is.
  *
  * A TRXOFF between the two phases disarms this deadline
- * (e_deadline_disarm_all()) and nothing here runs: no LDEDONE, RX_TIME
+ * (e_deadline_disarm_all_locked()) and nothing here runs: no LDEDONE, RX_TIME
  * left holding the previous frame's stamp, ICRBP where it was. That is
  * the cut.
  */
@@ -519,9 +522,9 @@ static bool e_lde_complete(struct dw1000_emulation *e) {
 
     EMU_DEBUG("lde: run finished (stamp=0x%010" PRIx64 ")", e->lde_rx_stamp);
 
-    edge = e_irq_update(e);
+    edge = e_irq_update_locked(e);
     if (e->lde_crc_ok)
-	e_dblbuff_advance_ic(e);
+	e_dblbuff_advance_ic_locked(e);
 
     return edge;
 }
@@ -529,15 +532,15 @@ static bool e_lde_complete(struct dw1000_emulation *e) {
 void e_deadline_fire_lde(struct dw1000_emulation *e, uint64_t seq) {
     bool edge;
 
-    pthread_mutex_lock(&e->mutex);
-    if (!e_deadline_current(e, E_DEADLINE_LDE, seq)) {
+    e_lock(e);
+    if (!e_deadline_current_locked(e, E_DEADLINE_LDE, seq)) {
 	EMU_DEBUG("lde: run no longer current, dropped");
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	return;
     }
 
     edge = e_lde_complete(e);
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     if (edge) e_irq_fire(e);
 }
@@ -548,9 +551,9 @@ void e_deadline_fire_lde(struct dw1000_emulation *e, uint64_t seq) {
  * is not on, *edge left alone, or failed in its header or overrun,
  * *edge set. *taken is set when a good frame is to move the IC on.
  */
-bool e_rx_arrival(struct dw1000_emulation *e,
-		  struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
-		  bool *edge, bool *taken) {
+bool e_rx_arrival_locked(struct dw1000_emulation *e,
+			 struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
+			 bool *edge, bool *taken) {
     // Frame length
     int framelen = iopktlen - offsetof(struct dw1000_driver_iopkt,rx.frame);
     DW1000_ASSERT((framelen >= 2) && (framelen <= DW1000_LEN_RX_BUFFER),
@@ -586,13 +589,13 @@ bool e_rx_arrival(struct dw1000_emulation *e,
      * counter, so RXRFTO will not be set. Same for the preamble
      * timeout, which UM 7.2.40.9 ends at preamble detection.
      */
-    e_deadline_disarm(e, E_DEADLINE_RXTO);
+    e_deadline_disarm_locked(e, E_DEADLINE_RXTO);
 
     /* The frame's receive plan, taken here, once: everything below
      * that the frame reports, and its LDE phase, comes from it. A
      * frame lost to a receiver that is off takes none.
      */
-    const struct e_rx_plan *plan = e_rx_plan_take(e);
+    const struct e_rx_plan *plan = e_rx_plan_take_locked(e);
 
     /* Asked for by the plan's phy_fail: this one ends in the PHY
      * header.
@@ -633,12 +636,12 @@ bool e_rx_arrival(struct dw1000_emulation *e,
 	 * Without it the chip goes idle and waits for the host.
 	 */
 	if (e_rx_auto_reenable(e, false)) {
-	    e_rx_arm_timeouts(e, e_clock_full());
+	    e_rx_arm_timeouts_locked(e, e_clock_full());
 	} else {
 	    E_SET_STATE(e, IDLE);
 	}
 
-	*edge = e_irq_update(e);
+	*edge = e_irq_update_locked(e);
 	return false;
     }
 
@@ -662,12 +665,12 @@ bool e_rx_arrival(struct dw1000_emulation *e,
 	 * again".
 	 */
 	if (e_rx_auto_reenable(e, false)) {
-	    e_rx_arm_timeouts(e, e_clock_full());
+	    e_rx_arm_timeouts_locked(e, e_clock_full());
 	} else {
 	    E_SET_STATE(e, IDLE);
 	}
 
-	*edge = e_irq_update(e);
+	*edge = e_irq_update_locked(e);
 	return false;
     }
     
@@ -790,8 +793,8 @@ bool e_rx_arrival(struct dw1000_emulation *e,
 	e->lde_rx_rawst = rx_rawst;
 	e->lde_rx_diag  = plan->diag;
 	e->lde_crc_ok   = crc_ok;
-	e_deadline_arm(e, E_DEADLINE_LDE,
-		       e_clock_full() + plan->lde_delay, 0);
+	e_deadline_arm_locked(e, E_DEADLINE_LDE,
+			      e_clock_full() + plan->lde_delay, 0);
     }
 
     // Write status
@@ -803,7 +806,7 @@ bool e_rx_arrival(struct dw1000_emulation *e,
      * the reception completes, and undone by the next receiver
      * enable, the RXAUTR one below included.
      */
-    e_rx_live_set(e, sys_status);
+    e_rx_live_set_locked(e, sys_status);
 
     EMU_DEBUG("RSVC INT <RX_DONE> commited to registers");
 
@@ -819,7 +822,7 @@ bool e_rx_arrival(struct dw1000_emulation *e,
      * the host.
      */
     if (e_rx_auto_reenable(e, crc_ok)) {
-	e_rx_arm_timeouts(e, e_clock_full());
+	e_rx_arm_timeouts_locked(e, e_clock_full());
     } else {
 	E_SET_STATE(e, IDLE);
     }

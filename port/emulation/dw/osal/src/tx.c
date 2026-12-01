@@ -22,15 +22,15 @@
 
 
 void dw1000_emulation_drop_next_start(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     e->drop_next_start = true;
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 }
 
 unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     unsigned count = e->rf_writes_in_send;
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
     return count;
 }
 
@@ -95,11 +95,11 @@ static int e_tx_deliver(struct dw1000_emulation *e,
 
 /* Move to TX and take a copy of the frame, under one hold. */
 static int e_tx_engage(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
     E_SET_STATE(e, TX);
     struct dw1000_driver_iopkt pkt = e->tx_pkt;
     size_t                     len = e->tx_pktlen;
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     return e_tx_deliver(e, &pkt, len);
 }
@@ -124,7 +124,7 @@ static bool e_tx_enable_flags(struct dw1000_emulation *e) {
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPHS);
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXFRS);
     E_REG_IC_WRITE40_KEY(e, sys_status, SYS_STATUS);
-    return e_irq_update(e);
+    return e_irq_update_locked(e);
 }
 
 /* A delayed send has come due, in two phases on the one slot.
@@ -147,37 +147,37 @@ void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
     size_t                     len;
     bool                       edge;
 
-    pthread_mutex_lock(&e->mutex);
-    if (!e_deadline_current(e, E_DEADLINE_TX, seq)) {
+    e_lock(e);
+    if (!e_deadline_current_locked(e, E_DEADLINE_TX, seq)) {
 	// TRXOFF got here first, or this send has already been replaced.
 	EMU_DEBUG("tx: delayed send no longer current, dropped");
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	return;
     }
     if (E_IS_STATE(e, TX_WAIT)) {
 	E_SET_STATE(e, TX);
 	edge = e_tx_enable_flags(e);
-	e_deadline_arm(e, E_DEADLINE_TX, e->tx_rmarker, 0);
-	pthread_mutex_unlock(&e->mutex);
+	e_deadline_arm_locked(e, E_DEADLINE_TX, e->tx_rmarker, 0);
+	e_unlock(e);
 
 	if (edge) e_irq_fire(e);
 	return;
     }
     if (!E_IS_STATE(e, TX)) {
 	EMU_DEBUG("tx: delayed send no longer current, dropped");
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	return;
     }
     pkt = e->tx_pkt;
     len = e->tx_pktlen;
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
 
     e_tx_deliver(e, &pkt, len);
 }
 
 
 int dw1000_emulation_send(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
+    e_lock(e);
 
     uint32_t tx_fctrl   = E_REG_IC_READ32_KEY(e, TX_FCTRL);
     uint32_t sys_ctrl   = E_REG_IC_READ32_KEY(e, SYS_CTRL);
@@ -199,7 +199,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
 	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	return 0;
     }
 
@@ -218,7 +218,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
 	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	return 0;
     }
 
@@ -234,7 +234,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
 	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 	return 0;
     }
 
@@ -307,7 +307,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
     if (!delayed) {
 	e->tx_rawst = 0;
 	bool edge = e_tx_enable_flags(e);
-	pthread_mutex_unlock(&e->mutex);
+	e_unlock(e);
 
 	if (edge) e_irq_fire(e);
 	return e_tx_engage(e);
@@ -327,7 +327,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
     /* UM 3.3: "it is the internal start time mentioned above that is used
      * when deciding whether to set the HPDWARN event", and UM 7.2.17
      * makes HPDWARN a condition rather than an event, so nothing is
-     * set here. e_status_derived() answers it from how far the start
+     * set here. e_status_derived_locked() answers it from how far the start
      * time still is, every time SYS_STATUS is read, and TRXOFF clears it
      * by disarming.
      *
@@ -348,13 +348,13 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
     e->tx_rawst   = dx;
 
     E_SET_STATE(e, TX_WAIT);
-    e_deadline_arm(e, E_DEADLINE_TX, e->tx_start, 0);
+    e_deadline_arm_locked(e, E_DEADLINE_TX, e->tx_start, 0);
 
     EMU_DEBUG("tx_start: delayed, preamble in %" PRId64 " ticks,"
 	      " RMARKER at 0x%010" PRIx64,
 	      (int64_t)(e->tx_start - now), dx);
 
-    pthread_mutex_unlock(&e->mutex);
+    e_unlock(e);
     return 0;
 }
 
@@ -363,8 +363,8 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
  * Returns false when the completion is ignored, the model left as it
  * was and the interrupt line not recomputed.
  */
-bool e_tx_done(struct dw1000_emulation *e,
-	       struct dw1000_driver_iopkt *iopkt) {
+bool e_tx_done_locked(struct dw1000_emulation *e,
+		      struct dw1000_driver_iopkt *iopkt) {
     EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ", seq=%" PRIu32 ")",
 	      (uint64_t)iopkt->tx_done.timestamp,
 	      (uint32_t)iopkt->tx_done.seq);
@@ -453,7 +453,7 @@ bool e_tx_done(struct dw1000_emulation *e,
 	 * W4R_TIM, the programmable turnaround delay of ACK_RESP_T,
 	 * is not modelled: the receiver comes on immediately.
 	 */
-	e_rx_arm_timeouts(e, e_clock_full());
+	e_rx_arm_timeouts_locked(e, e_clock_full());
     } else {
 	E_SET_STATE(e, IDLE);
     }
