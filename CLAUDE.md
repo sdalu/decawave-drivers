@@ -12,6 +12,7 @@ applications that consume it: a ranging probe and a UWB sniffer.
 - `VENDOR-SOURCES.md` — where the vendor drivers AUDIT.md compares with come from
 - `DW1000.md` — what the chip itself has been found to do
 - `INVESTIGATE.md` — open questions about the chip and the bench
+- `TODO.md` — designs not built yet: the problem, the design, the cost
 - `probe/README.md`, `probe/DESIGN.md` — the ranging probe
 - `sniffer/README.md`, `sniffer/DESIGN.md` — the UWB sniffer
 - `port/emulation/README.md` — the chip model the suite runs against

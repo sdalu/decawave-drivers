@@ -288,7 +288,8 @@ assert                                      not yet             exactly at D
   clock, and the clock advanced to the earliest pending deadline
   whenever every thread (the role, the model's deadline and IRQ
   threads, the stub) is idle.
-- Neither the model nor the probe's ports have one.
+- Neither the model nor the probe's ports have one; `TODO.md` holds
+  its design.
 
 ### Delayed send and receive
 
