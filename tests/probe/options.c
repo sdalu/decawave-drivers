@@ -1,0 +1,603 @@
+/*
+ * Copyright (c) 2026
+ * Stephane D'Alu, Inria Chroma / Inria Agora, INSA Lyon, CITI Lab.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * The Unix probe's argv (probe/app/unix/options.c), with no Pi and no
+ * bitters: parse_args() on argv arrays, the struct probe_options it
+ * fills and the code it returns. It checks:
+ *
+ *  - the defaults a bare run starts from;
+ *  - every verb and role, and the positional arguments each takes,
+ *    one too few and one too many refused (twr_init 3: own, peer,
+ *    count; twr_resp 2: own, count);
+ *  - twr_init refusing own == peer, and a bad address, count or seconds;
+ *  - every option's accepted forms with the value stored, and each
+ *    refused form: a bad value DIEs, checked in a forked child by its
+ *    exit status and the first words of its stderr;
+ *  - an option given to a role it does not apply to, refused;
+ *  - the radio options reaching the probe's own parser, and its refusals;
+ *  - --help and --version, and "--" ending the options;
+ *  - an unknown option and an unknown verb, with their exit codes and
+ *    their message's first words.
+ *
+ * One line per case; a failing case says why on its own line. Run by
+ * tests/tests-probe.sh.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <dw1000/dw1000.h>
+#include <dw1000/probe/radio.h>
+#include <dw1000/probe/role.h>
+#include <dw1000/probe/settle.h>
+#include <dw1000/probe/solo.h>
+
+#include "options.h"
+
+#include "../common/check.h"
+
+/* An argv, "probe" first, and its argc. */
+#define ARGV(...)  ((char *[]){ "probe", __VA_ARGS__, NULL })
+#define ARGC(v)    argc_of(v)
+
+static int
+argc_of(char **v)
+{
+    int n = 0;
+
+    while (v[n] != NULL)
+        n++;
+    return n;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* Running parse_args()                                                 */
+/*----------------------------------------------------------------------*/
+
+/* What one parse said: its code, stdout, stderr; and for a run that
+ * DIEd, the child's exit status (-1 when it did not exit). */
+struct parsed {
+    int  rc;
+    int  status;
+    char out[8192];
+    char err[1024];
+};
+
+static struct parsed     p;
+static struct probe_options o;
+
+static void
+slurp(FILE *f, char *buf, size_t size)
+{
+    size_t n;
+
+    rewind(f);
+    n = fread(buf, 1, size - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+}
+
+/* parse_args() on argv, its stdout and stderr captured. When dies, it
+ * runs in a forked child instead, since DIE exits: the child's exit
+ * status goes to p.status, and o is left untouched. */
+static void
+parse(char **argv, bool dies)
+{
+    FILE *fo = tmpfile();
+    FILE *fe = tmpfile();
+    int   so, se;
+
+    memset(&p, 0, sizeof(p));
+    p.status = -1;
+    if (fo == NULL || fe == NULL) {
+        snprintf(p.err, sizeof(p.err), "no temporary file");
+        return;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    if (dies) {
+        pid_t pid = fork();
+        int   ws;
+
+        if (pid == 0) {
+            struct probe_options child;
+
+            dup2(fileno(fo), STDOUT_FILENO);
+            dup2(fileno(fe), STDERR_FILENO);
+            parse_args(ARGC(argv), argv, &child);
+            fflush(NULL);
+            _exit(99);              /* it returned: it did not DIE */
+        }
+        if (pid > 0 && waitpid(pid, &ws, 0) == pid && WIFEXITED(ws))
+            p.status = WEXITSTATUS(ws);
+    } else {
+        so = dup(STDOUT_FILENO);
+        se = dup(STDERR_FILENO);
+        dup2(fileno(fo), STDOUT_FILENO);
+        dup2(fileno(fe), STDERR_FILENO);
+        p.rc = parse_args(ARGC(argv), argv, &o);
+        fflush(stdout);
+        fflush(stderr);
+        dup2(so, STDOUT_FILENO);
+        dup2(se, STDERR_FILENO);
+        close(so);
+        close(se);
+    }
+    slurp(fo, p.out, sizeof(p.out));
+    slurp(fe, p.err, sizeof(p.err));
+}
+
+static bool
+starts(const char *s, const char *prefix)
+{
+    return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+
+/* A captured text up to its first newline, for a one-line reason:
+ * "%.*s" takes the two. */
+#define LINE(s)  (int)strcspn((s), "\n"), (s)
+
+/* A run that goes on: GO_ON and nothing said. */
+#define WANT_GO_ON()                                                    \
+    do {                                                                \
+        if (p.rc != PROBE_PARSE_GO_ON)                                  \
+            return REASON("rc %d, stderr '%.*s'", p.rc, LINE(p.err)); \
+        if (p.err[0] != '\0' || p.out[0] != '\0')                       \
+            return REASON("said '%.*s%.*s'", LINE(p.out), LINE(p.err)); \
+    } while (0)
+
+/* A refusal: EXIT_USAGE and stderr opening with prefix. */
+#define WANT_USAGE(prefix)                                              \
+    do {                                                                \
+        if (p.rc != EXIT_USAGE)                                         \
+            return REASON("rc %d, want EXIT_USAGE", p.rc);              \
+        if (!starts(p.err, (prefix)))                                   \
+            return REASON("stderr '%.*s', want '%s'", LINE(p.err), (prefix)); \
+    } while (0)
+
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        if (!(cond))                                                    \
+            return REASON("%s", #cond);                                 \
+    } while (0)
+
+
+/*----------------------------------------------------------------------*/
+/* 1. Defaults                                                          */
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_defaults(void)
+{
+    const struct dw1000_probe_settle_params sd =
+        DW1000_PROBE_SETTLE_PARAMS_DEFAULT;
+    struct dw1000_probe_radio rd;
+
+    parse(ARGV("rx", "5"), false);
+    WANT_GO_ON();
+    CHECK(strcmp(o.prog, "probe") == 0);
+    CHECK(o.twr.warmup == 5 && !o.warmup_set && !o.twr.ss && !o.twr.cir);
+    CHECK(o.gap_us == DW1000_PROBE_TX_GAP_US && !o.gap_set);
+    CHECK(o.jitter_us == 0);
+    CHECK(o.delayed.lead_us == 0 && o.delayed.io == DW1000_PROBE_IO_NONE);
+    CHECK(o.delayed.cpu_busy_us == 0 && o.delayed.cpu_period_us == 0);
+    CHECK(!o.settle && !o.rt);
+    CHECK(o.settle_params.interval_ms == sd.interval_ms);
+    CHECK(o.settle_params.window_s == sd.window_s);
+    CHECK(o.settle_params.windows == sd.windows);
+    CHECK(o.settle_params.threshold_cdeg == sd.threshold_cdeg);
+    CHECK(o.settle_params.give_up_s == sd.give_up_s);
+    CHECK(o.power == DW1000_TX_POWER_AUTO);
+    CHECK(o.dblbuff);
+    /* 154.6 m round trip: 16475 ticks each way. */
+    CHECK(o.radio.tx_antenna_delay == 16475);
+    CHECK(o.radio.rx_antenna_delay == 16475);
+    dw1000_probe_radio_default(&rd, 16475, 16475);
+    CHECK(o.radio.channel == rd.channel && o.radio.prf_mhz == rd.prf_mhz);
+    CHECK(o.radio.bitrate_kbps == rd.bitrate_kbps);
+    CHECK(o.radio.preamble == rd.preamble && o.radio.pac == rd.pac);
+    CHECK(o.radio.tx_code == rd.tx_code && o.radio.rx_code == rd.rx_code);
+    CHECK(o.radio.sfd_decawave == rd.sfd_decawave);
+    /* No --node: the host's name, never empty. */
+    CHECK(o.node_name[0] != '\0');
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* 2. Verbs, roles and their positional arguments                       */
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_readbacks(void)
+{
+    static const struct {
+        const char *verb;
+        enum action action;
+    } rb[] = {
+        { "info",   ACTION_INFO   },
+        { "config", ACTION_CONFIG },
+        { "power",  ACTION_POWER  },
+    };
+
+    for (size_t i = 0; i < sizeof(rb) / sizeof(rb[0]); i++) {
+        parse(ARGV((char *)rb[i].verb), false);
+        WANT_GO_ON();
+        CHECK(o.action == rb[i].action && !o.is_twr);
+        CHECK(strcmp(o.verb, rb[i].verb) == 0);
+
+        parse(ARGV((char *)rb[i].verb, "1"), false);
+        WANT_USAGE("usage: probe ");
+    }
+    return NULL;
+}
+
+static const char *
+case_twr_init(void)
+{
+    parse(ARGV("twr_init", "1", "0x2", "3"), false);
+    WANT_GO_ON();
+    CHECK(o.action == ACTION_ROLE && o.role == DW1000_PROBE_ROLE_TWR_INIT);
+    CHECK(o.is_twr);
+    CHECK(o.twr.own_addr == 1 && o.twr.peer_addr == 2);
+    CHECK(o.count == 3 && o.twr.count == 3);
+
+    parse(ARGV("twr_init", "1", "2"), false);
+    WANT_USAGE("usage: probe ");
+    parse(ARGV("twr_init", "1", "2", "3", "4"), false);
+    WANT_USAGE("usage: probe ");
+    return NULL;
+}
+
+static const char *
+case_twr_resp(void)
+{
+    parse(ARGV("twr_resp", "0xc939", "7"), false);
+    WANT_GO_ON();
+    CHECK(o.action == ACTION_ROLE && o.role == DW1000_PROBE_ROLE_TWR_RESP);
+    CHECK(o.is_twr);
+    CHECK(o.twr.own_addr == 0xc939);
+    CHECK(o.count == 7 && o.twr.count == 7);
+
+    parse(ARGV("twr_resp", "1"), false);
+    WANT_USAGE("usage: probe ");
+    parse(ARGV("twr_resp", "1", "2", "3"), false);
+    WANT_USAGE("usage: probe ");
+    return NULL;
+}
+
+static const char *
+case_twr_refusals(void)
+{
+    parse(ARGV("twr_init", "5", "5", "3"), false);
+    WANT_USAGE("probe: these twr values cannot run");
+    parse(ARGV("twr_init", "1", "zz", "3"), false);
+    WANT_USAGE("probe: invalid address");
+    parse(ARGV("twr_resp", "0", "3"), false);
+    WANT_USAGE("probe: invalid address");
+    parse(ARGV("twr_resp", "1", "0"), false);
+    WANT_USAGE("probe: invalid count '0'");
+    return NULL;
+}
+
+static const char *
+case_tx(void)
+{
+    parse(ARGV("tx", "4"), false);
+    WANT_GO_ON();
+    CHECK(o.role == DW1000_PROBE_ROLE_TX && !o.is_twr && o.count == 4);
+
+    parse(ARGV("tx"), false);
+    WANT_USAGE("usage: probe ");
+    parse(ARGV("tx", "1", "2"), false);
+    WANT_USAGE("usage: probe ");
+    parse(ARGV("tx", "-1"), false);
+    WANT_USAGE("probe: invalid count '-1'");
+    return NULL;
+}
+
+static const char *
+case_rx(void)
+{
+    parse(ARGV("rx", "5"), false);
+    WANT_GO_ON();
+    CHECK(o.role == DW1000_PROBE_ROLE_RX && o.seconds == 5);
+
+    parse(ARGV("rx"), false);
+    WANT_USAGE("usage: probe ");
+    parse(ARGV("rx", "0"), false);
+    WANT_USAGE("probe: invalid seconds '0'");
+    parse(ARGV("--settle", "rx"), false);
+    WANT_GO_ON();
+    CHECK(o.settle && o.seconds == 0);
+    parse(ARGV("--settle", "rx", "5"), false);
+    WANT_USAGE("usage: probe ");
+    return NULL;
+}
+
+static const char *
+case_temperature(void)
+{
+    parse(ARGV("temperature"), false);
+    WANT_GO_ON();
+    CHECK(o.role == DW1000_PROBE_ROLE_TEMPERATURE && o.seconds == 0);
+    parse(ARGV("temperature", "0"), false);
+    WANT_GO_ON();
+    parse(ARGV("temperature", "10"), false);
+    WANT_GO_ON();
+    CHECK(o.seconds == 10);
+    parse(ARGV("temperature", "1", "2"), false);
+    WANT_USAGE("usage: probe ");
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* 3. The probe's own options                                           */
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_options_twr(void)
+{
+    parse(ARGV("--ss", "--warmup=7", "--gap=30",
+               "twr_init", "1", "2", "3"), false);
+    WANT_GO_ON();
+    CHECK(o.twr.ss && o.twr.warmup == 7 && o.warmup_set);
+    CHECK(o.gap_us == 30000 && o.gap_set && o.twr.gap_us == 30000);
+    parse(ARGV("--warmup=0", "twr_init", "1", "2", "3"), false);
+    WANT_GO_ON();
+    CHECK(o.twr.warmup == 0);
+    parse(ARGV("--ss", "twr_resp", "1", "3"), false);
+    WANT_GO_ON();
+    CHECK(o.twr.ss);
+    return NULL;
+}
+
+static const char *
+case_options_tx(void)
+{
+    parse(ARGV("--gap=15", "--jitter=100", "tx", "1"), false);
+    WANT_GO_ON();
+    CHECK(o.gap_us == 15000 && o.jitter_us == 100);
+
+    parse(ARGV("--lead=5000", "--io", "--cpu=100/1000", "tx", "1"), false);
+    WANT_GO_ON();
+    CHECK(o.delayed.lead_us == 5000 && o.delayed.io == DW1000_PROBE_IO_KEEP);
+    CHECK(o.delayed.cpu_busy_us == 100 && o.delayed.cpu_period_us == 1000);
+    parse(ARGV("--lead=40000", "--io=keep", "tx", "1"), false);
+    WANT_GO_ON();
+    CHECK(o.delayed.lead_us == 40000 && o.delayed.io == DW1000_PROBE_IO_KEEP);
+    parse(ARGV("--lead=1", "--io=rearm", "tx", "1"), false);
+    WANT_GO_ON();
+    CHECK(o.delayed.io == DW1000_PROBE_IO_REARM);
+    return NULL;
+}
+
+static const char *
+case_options_rx(void)
+{
+    parse(ARGV("--settle-window=10", "--settle-windows=3",
+               "--settle-threshold=0.5", "--settle-give-up=1000",
+               "rx"), false);
+    WANT_GO_ON();
+    CHECK(o.settle);
+    CHECK(o.settle_params.window_s == 10 && o.settle_params.windows == 3);
+    CHECK(o.settle_params.threshold_cdeg == 50);
+    CHECK(o.settle_params.give_up_s == 1000);
+    /* Each --settle-* implies --settle. */
+    static char *each[] = { "--settle-window=30", "--settle-windows=4",
+                            "--settle-threshold=0.2",
+                            "--settle-give-up=900" };
+    for (size_t i = 0; i < sizeof(each) / sizeof(each[0]); i++) {
+        parse(ARGV(each[i], "rx"), false);
+        WANT_GO_ON();
+        CHECK(o.settle);
+    }
+    return NULL;
+}
+
+static const char *
+case_options_any(void)
+{
+    uint8_t power;
+
+    parse(ARGV("--rt", "--power=12.5", "--node=bench1", "--no-dblbuff",
+               "tx", "1"), false);
+    WANT_GO_ON();
+    CHECK(o.rt && !o.dblbuff);
+    CHECK(dw1000_probe_parse_power("12.5", &power) && o.power == power);
+    CHECK(o.power != DW1000_TX_POWER_AUTO);
+    CHECK(strcmp(o.node_name, "bench1") == 0);
+    parse(ARGV("--no-dblbuff", "--dblbuff", "--power=auto", "tx", "1"),
+          false);
+    WANT_GO_ON();
+    CHECK(o.dblbuff && o.power == DW1000_TX_POWER_AUTO);
+    return NULL;
+}
+
+/* Each refused value DIEs: EXIT_ERROR, and the message names it. */
+static const char *
+case_options_refused(void)
+{
+    static const struct {
+        const char *arg;
+        const char *says;
+    } bad[] = {
+        { "--warmup=x",           "invalid --warmup value 'x'"           },
+        { "--warmup=100001",      "invalid --warmup value '100001'"      },
+        { "--warmup=-1",          "invalid --warmup value '-1'"          },
+        { "--gap=",               "invalid --gap value ''"               },
+        { "--gap=4294968",        "invalid --gap value '4294968'"        },
+        { "--jitter=0",           "invalid --jitter value '0'"           },
+        { "--lead=0",             "invalid --lead value '0' (1..40000)"  },
+        { "--lead=40001",         "invalid --lead value '40001'"         },
+        { "--cpu=100",            "invalid --cpu value '100'"            },
+        { "--cpu=0/1000",         "invalid --cpu value '0/1000'"         },
+        { "--cpu=1000/1000",      "invalid --cpu value '1000/1000'"      },
+        { "--cpu=1/1000001",      "invalid --cpu value '1/1000001'"      },
+        { "--settle-window=0",    "invalid --settle-window value '0'"    },
+        { "--settle-windows=1",  "invalid --settle-windows value '1' (2..16)"},
+        { "--settle-windows=17",  "invalid --settle-windows value '17'"  },
+        { "--settle-threshold=x", "invalid --settle-threshold value 'x'" },
+        { "--settle-give-up=0",   "invalid --settle-give-up value '0'"   },
+        { "--power=31",           "invalid --power value '31'"           },
+        { "--power=12.3",         "invalid --power value '12.3'"         },
+        { "--node=a b",          "invalid --node value 'a b' (no whitespace)"},
+        { "--node=a\tb",          "invalid --node value"                 },
+#if !DW1000_WITH_ACCUMULATOR
+        { "--cir",                "--cir needs the driver's accumulator" },
+#endif
+    };
+
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        parse(ARGV((char *)bad[i].arg, "tx", "1"), true);
+        if (p.status != EXIT_ERROR || !starts(p.err, bad[i].says))
+            return REASON("%s: exit %d, stderr '%.*s'", bad[i].arg,
+                          p.status, LINE(p.err));
+    }
+    return NULL;
+}
+
+/* An option meant for one role, given to another: refused. */
+static const char *
+case_options_misplaced(void)
+{
+    static char *const pairs[][4] = {
+        { "--ss",             "tx",       "1",  NULL },
+        { "--warmup=3",       "twr_resp", "1",  "3"  },
+        { "--gap=10",         "rx",       "5",  NULL },
+        { "--jitter=10",      "rx",       "5",  NULL },
+        { "--lead=100",       "rx",       "5",  NULL },
+        { "--io",             "tx",       "1",  NULL },
+        { "--cpu=1/10",       "tx",       "1",  NULL },
+        { "--settle",         "tx",       "1",  NULL },
+        { "--settle-window=5", "temperature", NULL, NULL },
+    };
+
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+        char *argv[6] = { "probe", pairs[i][0], pairs[i][1], pairs[i][2],
+                          pairs[i][3], NULL };
+        char  want[96];
+
+        parse(argv, false);
+        snprintf(want, sizeof(want),
+                 "probe: an option given does not apply to '%s'",
+                 pairs[i][1]);
+        if (p.rc != EXIT_USAGE || !starts(p.err, want))
+            return REASON("%s %s: rc %d, stderr '%.*s'", pairs[i][0],
+                          pairs[i][1], p.rc, LINE(p.err));
+    }
+    parse(ARGV("--jitter=10", "--lead=100", "tx", "1"), false);
+    WANT_USAGE("probe: an option given does not apply to 'tx'");
+    parse(ARGV("--settle-give-up=1", "rx"), false);
+    WANT_USAGE("probe: these settle values cannot settle");
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* 4. The radio's options, the probe library's                          */
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_radio(void)
+{
+    parse(ARGV("--channel=2", "--code=9", "--antenna-delay=16000",
+               "--tx-antenna-delay=16001", "tx", "1"), false);
+    WANT_GO_ON();
+    CHECK(o.radio.channel == 2);
+    CHECK(o.radio.tx_code == 9 && o.radio.rx_code == 9);
+    CHECK(o.radio.tx_antenna_delay == 16001);
+    CHECK(o.radio.rx_antenna_delay == 16000);
+
+    parse(ARGV("--channel=6", "tx", "1"), false);
+    WANT_USAGE("probe: --channel=6: ");
+    parse(ARGV("--sfd=nonsense", "tx", "1"), false);
+    WANT_USAGE("probe: --sfd=nonsense: ");
+    /* Each value alone is fine; the combination is resolved after. */
+    parse(ARGV("--prf=16", "--code=10", "tx", "1"), false);
+    WANT_USAGE("probe: ");
+    CHECK(strstr(p.err, "--prf") == NULL);
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* 5. --help, --version, "--", the unknown                              */
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_help_version(void)
+{
+    parse(ARGV("--help"), false);
+    CHECK(p.rc == EXIT_OK);
+    CHECK(starts(p.out, "usage: probe [options] <role> <arguments>\n"));
+    CHECK(p.err[0] == '\0');
+
+    /* main() prints the version, since its bitters half is main()'s. */
+    parse(ARGV("--version"), false);
+    CHECK(p.rc == PROBE_PARSE_VERSION);
+    CHECK(p.out[0] == '\0' && p.err[0] == '\0');
+    return NULL;
+}
+
+static const char *
+case_double_dash(void)
+{
+    parse(ARGV("--ss", "--", "twr_resp", "1", "3"), false);
+    WANT_GO_ON();
+    CHECK(o.twr.ss && o.role == DW1000_PROBE_ROLE_TWR_RESP);
+
+    /* After "--", an option is read as the verb. */
+    parse(ARGV("--", "--settle", "rx"), false);
+    WANT_USAGE("probe: unknown role '--settle'");
+    return NULL;
+}
+
+static const char *
+case_unknown(void)
+{
+    parse(ARGV("--bogus", "tx", "1"), false);
+    WANT_USAGE("probe: unknown option --bogus\nusage: probe ");
+    parse(ARGV("dance", "1"), false);
+    WANT_USAGE("probe: unknown role 'dance'\nusage: probe ");
+    parse(ARGV("--rt"), false);
+    WANT_USAGE("usage: probe ");
+    return NULL;
+}
+
+
+int
+main(void)
+{
+    step("defaults",                       case_defaults());
+    step("read-backs info, config, power", case_readbacks());
+    step("twr_init: own, peer, count",     case_twr_init());
+    step("twr_resp: own, count",           case_twr_resp());
+    step("twr: equal addresses, bad values", case_twr_refusals());
+    step("tx: count",                      case_tx());
+    step("rx: seconds, or --settle",       case_rx());
+    step("temperature: seconds or none",   case_temperature());
+    step("options: twr",                   case_options_twr());
+    step("options: tx",                    case_options_tx());
+    step("options: rx --settle-*",         case_options_rx());
+    step("options: every role",            case_options_any());
+    step("options: refused values DIE",    case_options_refused());
+    step("options: given to the wrong role", case_options_misplaced());
+    step("radio options pass through",     case_radio());
+    step("--help, --version",              case_help_version());
+    step("\"--\" ends the options",        case_double_dash());
+    step("unknown option, unknown verb",   case_unknown());
+
+    return failures == 0 ? 0 : 1;
+}

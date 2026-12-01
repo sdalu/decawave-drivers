@@ -17,7 +17,7 @@
 # the check, the same way format.c already links port/emulation's clock
 # in without calling it just to prove that builds too.
 #
-# THREE TESTS, each saying in its own header comment what it covers:
+# FOUR TESTS, each saying in its own header comment what it covers:
 #   format    the lines, the arithmetic behind them and the settle rule,
 #             no radio
 #   exchange  the roles against port/emulation: that a responder run
@@ -25,6 +25,9 @@
 #             line says what the receiver heard and why none of it was
 #             used; and the roles a node runs alone (tx, rx, rx under the
 #             settle rule, temperature)
+#   options   the Unix probe's argv (probe/app/unix/options.c, free of
+#             bitters): parse_args() on argv arrays, the options it
+#             stores and the codes and messages it refuses with
 #   osal      the probe's POSIX OSAL alone: clock, latch, threads and
 #             pinning. The clock is the driver port's dw1000_now(), so
 #             port/emulation is linked in for it, and the test sees only
@@ -86,8 +89,11 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # a build step that discovers its own inputs is what check-manifest.sh
 # exists to punish.
 status=0
-for t in format exchange exchange_profiling exchange_cir; do
+for t in format options exchange exchange_profiling exchange_cir; do
     case $t in
+    options)            file=options
+			extra="-I$top/probe/app/unix
+			       $top/probe/app/unix/options.c" ;;
     exchange)           file=exchange
 			extra=         ;;
     exchange_profiling) file=exchange
