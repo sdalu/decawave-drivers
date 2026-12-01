@@ -62,9 +62,17 @@
  * and double buffered, and a third frame in one exchange printed as a
  * lost CIR. The default build checks that the mode is refused there.
  *
+ * And, in that build, that a frame completed after the role's last wait,
+ * its interrupt edge held back by the model, is counted in the STATS
+ * line rather than dropped by the receiver's turn-off: an initiator
+ * nobody answers, whose record line places the frame.
+ *
  * WHAT THIS DOES NOT COVER. The exchange's `drop_unwatched` and
- * `drop_overrun` are not forced: both are races by construction, and a
- * test that produced one on demand would be pinning its own scheduler.
+ * `drop_overrun` are not forced as races: both are races by
+ * construction, and a test that produced one on demand would be pinning
+ * its own scheduler; the held-edge step above places its frame instead.
+ * The same frame before frame_send()'s turn-off is not placed: no line
+ * of the role's falls between that send's last wait and its pass.
  * The receiver's own overrun is: the rx role's `overruns`, double
  * buffered, with rx_ok held while a burst fills both buffers, counted
  * apart from what the chip rejected.
@@ -1961,6 +1969,115 @@ step_init_nobody(struct stub *s)
 	return REASON("record: %s", lines[0]);
     return NULL;
 }
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/* For step_stats_takes_held_frame(): the stub to deliver through, set
+ * while the step's next line is to place the frame, and why placing it
+ * failed, NULL if it did not. */
+static struct stub *held_stub;
+static const char  *held_why;
+static uint32_t     held_status;
+
+/* Bounds on the hook's wait for the frame to stand in SYS_STATUS, and on
+ * the clean-up's waits for the model's threads. */
+#define HELD_POLLS     2000
+#define HELD_POLL_US   1000
+#define HELD_DRAIN_MS  1000
+
+/* The role's emit_line for that step: the line, then, once, on the
+ * role's own thread after its last wait's pass, a foreign frame with
+ * the interrupt line's edges held, waited for until it is complete in
+ * the registers. Nothing has told the role of it when this returns. */
+static void
+collect_then_held_frame(const char *line)
+{
+    struct sockaddr_un peer;
+    socklen_t peerlen;
+    uint8_t   f[12];
+    unsigned  i;
+
+    collect(line);
+    if (held_stub == NULL)
+	return;
+
+    pthread_mutex_lock(&held_stub->lock);
+    peer    = held_stub->rx_peer;
+    peerlen = held_stub->rx_peerlen;
+    pthread_mutex_unlock(&held_stub->lock);
+
+    dw1000_emulation_irq_hold(g_emulation, true);
+    peer_header(f, 'P', 0);
+    memcpy(f, "xyz", 3);
+    stub_deliver(held_stub, &peer, peerlen, f, sizeof(f));
+    held_stub = NULL;
+
+    for (i = 0; i < HELD_POLLS; i++) {
+	held_status = _dw1000_reg_read32(&dw, DW1000_REG_SYS_STATUS,
+					 DW1000_OFF_NONE);
+	if (held_status & DW1000_FLG_SYS_STATUS_RXFCG)
+	    return;
+	usleep(HELD_POLL_US);
+    }
+    held_why = "the frame did not complete";
+}
+
+/* A frame that completes, its edge not yet delivered, after the role's
+ * last wait and before stats_emit() turns the receiver off is in the
+ * STATS line: the event pass before dw1000_txrx_off() runs whether or
+ * not a wake is latched. An initiator nobody answers keeps the receiver
+ * WAIT4RESP put up, its frame wait timeout held on the model's thread so
+ * that it stays up; the record line is the role's last act before
+ * stats_emit(), and its emit_line places the frame. */
+static const char *
+step_stats_takes_held_frame(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+    unsigned ran;
+    bool     timer_held;
+    bool     have_peer;
+
+    peer_set(s, PEER_OFF, false);
+    pthread_mutex_lock(&s->lock);
+    have_peer = s->rx_peerlen != 0;
+    pthread_mutex_unlock(&s->lock);
+    if (!have_peer)
+	return "no RX_CONFIG yet: nowhere to deliver the frame";
+
+    nlines      = 0;
+    held_why    = NULL;
+    held_status = 0;
+    held_stub   = s;
+    dw1000_emulation_timer_hold(g_emulation, true);
+
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
+				  "T1", collect_then_held_frame);
+
+    held_stub = NULL;
+    ran        = dw1000_emulation_timer_actions(g_emulation);
+    timer_held = dw1000_emulation_timer_wait_held(g_emulation, 0);
+    dw1000_emulation_irq_hold(g_emulation, false);
+    dw1000_emulation_timer_hold(g_emulation, false);
+    if (timer_held &&
+	!dw1000_emulation_timer_wait_actions(g_emulation, ran + 1,
+					     HELD_DRAIN_MS))
+	return "the held frame wait timeout did not run once released";
+    if (!dw1000_emulation_irq_drain(g_emulation, HELD_DRAIN_MS))
+	return "the held edges were not delivered once released";
+    (void)dw1000_wait(0);
+
+    if (held_why != NULL)
+	return REASON("%s (SYS_STATUS 0x%08" PRIx32 ")", held_why,
+		      held_status);
+    if (r.attempted != 1 || nlines != 2 || strncmp(lines[1], "STATS ", 6) != 0)
+	return REASON("attempted=%u lines=%u, wanted 1 and a record and a "
+		      "STATS", (unsigned)r.attempted, nlines);
+    if (field(lines[1], "rx_frames") != 1 ||
+	field(lines[1], "drop_unwatched") != 1)
+	return REASON("the frame completed before the off is not counted:"
+		      " %s", lines[1]);
+    return NULL;
+}
+#endif
 
 /* A run past 65535 exchanges prints its true counts: the STATS line's
  * of=, ok= and rx_frames= are 32-bit, so a count that has gone past
@@ -3982,6 +4099,10 @@ main(void)
     step("initiator: no t_rf in REPORT", step_init_no_t_rf(&stub));
     step("initiator: a distance past int32_t", step_init_bad_distance(&stub));
     step("initiator: nobody answers", step_init_nobody(&stub));
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    step("a frame completed, its edge held, before STATS is counted",
+	 step_stats_takes_held_frame(&stub));
+#endif
     step("initiator: a count past 65535", step_init_count_wide());
     step("tx sends and is told",      step_tx(&stub));
     step("tx jitter, within its slot", step_tx_jitter(&stub));
