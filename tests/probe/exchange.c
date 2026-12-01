@@ -58,7 +58,7 @@
  * And CIR mode, in the build with DW1000_WITH_ACCUMULATOR and the
  * model's test hooks (tests/tests-probe.sh): each end's CIR lines, the
  * initiator's RESPONSE and REPORT, the responder's POLL and FINAL, the
- * content the model's fill knob gave, written between exchanges, single
+ * content the model's receive plan gave, written between exchanges, single
  * and double buffered, and a third frame in one exchange printed as a
  * lost CIR. The default build checks that the mode is refused there.
  *
@@ -289,6 +289,31 @@ static const struct dw1000_emulation_rx_diagnostics init_diag = {
     .fp_ampl3 = 11003, .std_noise = 59,   .cir_pwr = 22001,
 };
 
+/* The accumulator content the CIR steps give every frame, NULL for
+ * zeros. Written by the main thread outside a run; the stub reads it
+ * under its lock, while a run it set up is going. */
+static const uint8_t *model_cir;
+
+/* The model's default receive plan: @p diag (NULL for zeros), the
+ * integrator @p car_int and, in the CIR build, @p cir as the accumulator
+ * content (NULL for zeros). */
+static void
+model_rx(const struct dw1000_emulation_rx_diagnostics *diag,
+	 int32_t car_int, const uint8_t *cir)
+{
+    struct dw1000_emulation_rx_plan p = { .carrier_integrator = car_int };
+
+    if (diag != NULL)
+	p.diag = *diag;
+#if DW1000_WITH_ACCUMULATOR
+    p.accumulator     = cir;
+    p.accumulator_len = DW1000_LEN_ACC_MEM;
+#else
+    (void)cir;
+#endif
+    dw1000_emulation_rx_default(g_emulation, &p);
+}
+
 /* The host's monotonic clock in us, as the stub dates a TX request. */
 static uint64_t
 host_us(void)
@@ -429,6 +454,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	uint32_t        fin_xseq;
 	uint16_t        fin_src;
 	const struct dw1000_emulation_rx_diagnostics *fin_diag;
+	const uint8_t  *fin_cir;
 
 	for (b = 0; b < 5; b++)
 	    frame_stamp |= (uint64_t)in.tx.frame[b] << (8 * b);
@@ -448,6 +474,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	fin_xseq = s->final_xseq;
 	fin_src  = s->final_src;
 	fin_diag = fin ? s->final_diag : NULL;
+	fin_cir  = model_cir;
 	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
 		& STUB_CLOCK_MASK;
 	gap = s->gap_foreign && memcmp(in.tx.frame, "dwp", 3) == 0 &&
@@ -500,7 +527,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    /* Before the FINAL is delivered: the receiver reads the model's
 	     * values as the frame arrives, after the POLL's were read. */
 	    if (fin_diag != NULL)
-		dw1000_emulation_rx_diagnostics(g_emulation, fin_diag);
+		model_rx(fin_diag, 0, fin_cir);
 	    peer_header(f, 'F', fin_xseq);
 	    if (fin_src != 0) {
 		f[7] = (uint8_t)(fin_src & 0xff);
@@ -1224,7 +1251,7 @@ resp_twrr_run(struct stub *s, bool ss, bool with_final, uint32_t xseq)
     s->final_diag  = with_final ? &final_diag : NULL;
     pthread_mutex_unlock(&s->lock);
 
-    dw1000_emulation_rx_diagnostics(g_emulation, &init_diag);
+    model_rx(&init_diag, 0, NULL);
     enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
 
     nlines = 0;
@@ -1236,7 +1263,7 @@ resp_twrr_run(struct stub *s, bool ss, bool with_final, uint32_t xseq)
     s->final_after = false;
     s->final_diag  = NULL;
     pthread_mutex_unlock(&s->lock);
-    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
+    dw1000_emulation_rx_default(g_emulation, NULL);
     return r;
 }
 
@@ -1359,15 +1386,13 @@ step_init_resolves(struct stub *s)
     /* -1745 steps of the integrator: the responder 1.000 ppm fast on
      * channel 5 at 6.8 Mbps, the radio this file starts with (UM
      * 7.2.40.11, table 35: -0.5731e-3 ppm a step). */
-    dw1000_emulation_carrier_integrator(g_emulation, -1745);
-    dw1000_emulation_rx_diagnostics(g_emulation, &init_diag);
+    model_rx(&init_diag, -1745, NULL);
     peer_set(s, PEER_ANSWERS, false);
     nlines = 0;
     r = dw1000_probe_twr_init_run(&dw, twr_params(3, false, 1),
 				  "T1", collect);
     peer_set(s, PEER_OFF, false);
-    dw1000_emulation_carrier_integrator(g_emulation, 0);
-    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
+    dw1000_emulation_rx_default(g_emulation, NULL);
 
     if (r.attempted != 3 || r.ok != 3)
 	return REASON("attempted=%u ok=%u, wanted 3 and 3",
@@ -3111,8 +3136,8 @@ step_radio_line(struct stub *s)
 /*----------------------------------------------------------------------*/
 
 #if DW1000_WITH_ACCUMULATOR
-/* CIR mode against the model's accumulator, whose content is the fill
- * knob's (dw1000_emulation_accumulator()): each end writes one CIR line
+/* CIR mode against the model's accumulator, whose content is the
+ * default receive plan's (model_rx()): each end writes one CIR line
  * per frame of an exchange it received, the initiator RESPONSE and
  * REPORT, the responder POLL and FINAL, each with its frame's FP_INDEX
  * and RXPACC and the whole accumulator in base64, between two exchanges
@@ -3128,7 +3153,7 @@ cir_fill_set(void)
 {
     for (size_t i = 0; i < sizeof(cir_fill); i++)
 	cir_fill[i] = (uint8_t)(i * 13u + 5u);
-    dw1000_emulation_accumulator(g_emulation, cir_fill, sizeof(cir_fill));
+    model_cir = cir_fill;
 }
 
 static int
@@ -3241,7 +3266,7 @@ init_cir_run(struct stub *s, bool dblbuff)
 
     p.cir = true;
     cir_fill_set();
-    dw1000_emulation_rx_diagnostics(g_emulation, &init_diag);
+    model_rx(&init_diag, 0, model_cir);
     peer_set(s, PEER_ANSWERS, false);
     pthread_mutex_lock(&s->lock);
     s->ntx = 0;
@@ -3255,8 +3280,8 @@ init_cir_run(struct stub *s, bool dblbuff)
 
     peer_set(s, PEER_OFF, false);
     cir_stub = NULL;
-    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
-    dw1000_emulation_accumulator(g_emulation, NULL, 0);
+    model_cir = NULL;
+    dw1000_emulation_rx_default(g_emulation, NULL);
     if (dblbuff && (why = cir_dblbuff(false)) != NULL)
 	return why;
 
@@ -3305,7 +3330,7 @@ resp_cir_run(struct stub *s, uint32_t final_xseq,
 
     p.cir = true;
     cir_fill_set();
-    dw1000_emulation_rx_diagnostics(g_emulation, &init_diag);
+    model_rx(&init_diag, 0, model_cir);
     pthread_mutex_lock(&s->lock);
     s->peer        = PEER_OFF;
     s->ntx         = 0;
@@ -3326,8 +3351,8 @@ resp_cir_run(struct stub *s, uint32_t final_xseq,
     s->final_diag  = NULL;
     pthread_mutex_unlock(&s->lock);
     cir_stub = NULL;
-    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
-    dw1000_emulation_accumulator(g_emulation, NULL, 0);
+    model_cir = NULL;
+    dw1000_emulation_rx_default(g_emulation, NULL);
     return r;
 }
 

@@ -156,34 +156,49 @@ struct e_deadline {
     uint64_t	seq;		/* bumped on every arm; see below   */
 };
 
+/* A receive plan as the model keeps it: struct dw1000_emulation_rx_plan
+ * with the accumulator content copied in, so that the caller's buffer
+ * need not outlive the call.
+ */
+struct e_rx_plan {
+    bool				   phy_fail;
+    int32_t				   car_int;
+    struct dw1000_emulation_rx_diagnostics diag;
+    uint32_t				   lde_delay;
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    uint8_t				   acc[DW1000_LEN_ACC_MEM];
+#endif
+};
+
+#define E_RX_QUEUE_MAX		8	/* dw1000_emulation_rx_next() */
+
 struct dw1000_emulation {
     bool drop_next_start;               /* dw1000_emulation_drop_next_start() */
-    bool fail_next_frame;               /* dw1000_emulation_fail_next_frame() */
-    int32_t car_int;                    /* dw1000_emulation_carrier_integrator() */
-    struct dw1000_emulation_rx_diagnostics rx_diag; /* ..._rx_diagnostics() */
     unsigned rf_writes_in_send;         /* dw1000_emulation_rf_writes_in_send() */
 
-    /* The LDE phase, dw1000_emulation_lde_delay(). Zero (the reset
-     * value) keeps a reception atomic, the way it always was. Otherwise
-     * a reception completes in two steps: the payload, RX_FINFO and the
-     * status bits but LDEDONE at RSVC_RX, then RX_TIME, RX_TTCKI,
-     * RX_TTCKO, LDEDONE and the IC pointer `lde_delay` ticks later,
-     * through E_DEADLINE_LDE. The four fields below carry that frame's
-     * numbers from the first step to the second.
+    /* The receive plans, dw1000_emulation_rx_default() and
+     * dw1000_emulation_rx_next(), guarded by the mutex. A frame takes
+     * the queue's head if there is one, else the default
+     * (e_rx_plan_take()). All zero after a reset.
      */
-    uint32_t		lde_delay;      /* device ticks, 0 for atomic     */
+    struct e_rx_plan	rx_default;
+    struct e_rx_plan	rx_queue[E_RX_QUEUE_MAX];
+    unsigned		rx_queue_head;  /* index of the oldest plan       */
+    unsigned		rx_queue_len;
+
+    /* The LDE phase of a frame whose plan gave it a non-zero lde_delay:
+     * the payload, RX_FINFO and the status bits but LDEDONE at RSVC_RX,
+     * then RX_TIME, RX_TTCKI, RX_TTCKO, LDEDONE and the IC pointer
+     * lde_delay ticks later, through E_DEADLINE_LDE. The four fields
+     * below carry that frame's numbers, its plan's diagnostics among
+     * them, from the first step to the second.
+     */
     uint64_t		lde_rx_stamp;   /* RX_TIME.RX_STAMP, when it fires */
     uint64_t		lde_rx_rawst;   /* RX_TIME.RX_RAWST, likewise      */
     struct dw1000_emulation_rx_diagnostics
 			lde_rx_diag;    /* RX_TIME's and RX_FQUAL's rest   */
     bool		lde_crc_ok;     /* only a good CRC moves ICRBP     */
 
-    /* The channel impulse response the next frame leaves in the
-     * accumulator, dw1000_emulation_accumulator(). Zero, unless a test
-     * gave it a content; a reset leaves it alone, the knob being a
-     * test hook, and clears the accumulator itself.
-     */
-    uint8_t		acc_fill[DW1000_LEN_ACC_MEM];
     pthread_mutex_t	mutex;
     rsvc_t 		*rsvc;
     void               (*line_cb)(int line, void *args);
@@ -1804,51 +1819,76 @@ unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e) {
     return count;
 }
 
-void dw1000_emulation_fail_next_frame(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
-    e->fail_next_frame = true;
-    pthread_mutex_unlock(&e->mutex);
-}
-
-void dw1000_emulation_carrier_integrator(struct dw1000_emulation *e,
-					  int32_t value) {
-    pthread_mutex_lock(&e->mutex);
-    e->car_int = value;
-    pthread_mutex_unlock(&e->mutex);
-}
-
-void dw1000_emulation_rx_diagnostics(
-    struct dw1000_emulation *e,
-    const struct dw1000_emulation_rx_diagnostics *diag) {
-    pthread_mutex_lock(&e->mutex);
-    if (diag != NULL)
-	e->rx_diag = *diag;
-    else
-	memset(&e->rx_diag, 0, sizeof(e->rx_diag));
-    pthread_mutex_unlock(&e->mutex);
-}
-
-void dw1000_emulation_lde_delay(struct dw1000_emulation *e, uint32_t ticks) {
-    pthread_mutex_lock(&e->mutex);
-    e->lde_delay = ticks;
-    pthread_mutex_unlock(&e->mutex);
-}
-
+/* Refuse an accumulator content of the wrong length. Called before the
+ * mutex is taken, so that the fatal error leaves it free.
+ */
+static void e_rx_plan_check(const struct dw1000_emulation_rx_plan *plan) {
 #if defined(DW1000_EMULATION_TEST_HOOKS)
-void dw1000_emulation_accumulator(struct dw1000_emulation *e,
-				  const uint8_t *cir, size_t len) {
-    if ((cir != NULL) && (len != DW1000_LEN_ACC_MEM))
+    if ((plan != NULL) && (plan->accumulator != NULL) &&
+	(plan->accumulator_len != DW1000_LEN_ACC_MEM))
 	EMU_FATAL("an accumulator content of %zu octets, want %d",
-		  len, DW1000_LEN_ACC_MEM);
+		  plan->accumulator_len, DW1000_LEN_ACC_MEM);
+#else
+    (void)plan;
+#endif
+}
+
+/* Copy the caller's plan into the model's form, @p plan NULL being the
+ * zero plan. The mutex must be held.
+ */
+static void e_rx_plan_copy(struct e_rx_plan *to,
+			   const struct dw1000_emulation_rx_plan *plan) {
+    memset(to, 0, sizeof(*to));
+    if (plan == NULL)
+	return;
+
+    to->phy_fail  = plan->phy_fail;
+    to->car_int   = plan->carrier_integrator;
+    to->diag      = plan->diag;
+    to->lde_delay = plan->lde_delay;
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    if (plan->accumulator != NULL)
+	memcpy(to->acc, plan->accumulator, sizeof(to->acc));
+#endif
+}
+
+/* The plan of the frame arriving now: the queue's head, taken off it, or
+ * the default. The mutex must be held, and the plan is read before it is
+ * released: a popped slot is free for the next dw1000_emulation_rx_next().
+ */
+static const struct e_rx_plan *e_rx_plan_take(struct dw1000_emulation *e) {
+    if (e->rx_queue_len == 0)
+	return &e->rx_default;
+
+    const struct e_rx_plan *plan = &e->rx_queue[e->rx_queue_head];
+    e->rx_queue_head = (e->rx_queue_head + 1) % E_RX_QUEUE_MAX;
+    e->rx_queue_len--;
+    return plan;
+}
+
+void dw1000_emulation_rx_default(struct dw1000_emulation *e,
+				 const struct dw1000_emulation_rx_plan *plan) {
+    e_rx_plan_check(plan);
 
     pthread_mutex_lock(&e->mutex);
-    if (cir != NULL)
-	memcpy(e->acc_fill, cir, len);
-    else
-	memset(e->acc_fill, 0, sizeof(e->acc_fill));
+    e_rx_plan_copy(&e->rx_default, plan);
     pthread_mutex_unlock(&e->mutex);
 }
-#endif
+
+void dw1000_emulation_rx_next(struct dw1000_emulation *e,
+			      const struct dw1000_emulation_rx_plan *plan) {
+    e_rx_plan_check(plan);
+
+    pthread_mutex_lock(&e->mutex);
+    if (e->rx_queue_len >= E_RX_QUEUE_MAX) {
+	pthread_mutex_unlock(&e->mutex);
+	EMU_FATAL("receive plan queue full (%d plans)", E_RX_QUEUE_MAX);
+    }
+    unsigned tail = (e->rx_queue_head + e->rx_queue_len) % E_RX_QUEUE_MAX;
+    e_rx_plan_copy(&e->rx_queue[tail], plan);
+    e->rx_queue_len++;
+    pthread_mutex_unlock(&e->mutex);
+}
 
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold) {
@@ -1960,13 +2000,13 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
     // Nothing has been received, so there are no flags of a last one
     e_rx_live_clear(e);
 
-    /* The LDE phase goes back to its reset value, which is the atomic
-     * reception the model always had: a knob a step forgot to put back
-     * must not follow the chip through a hard reset.
+    /* No receive plan survives the reset, queued or standing: a plan a
+     * step forgot to take back must not follow the chip through a hard
+     * reset.
      */
-    e->lde_delay    = 0;
-    e->car_int      = 0;
-    memset(&e->rx_diag,     0, sizeof(e->rx_diag));
+    memset(&e->rx_default, 0, sizeof(e->rx_default));
+    e->rx_queue_head = 0;
+    e->rx_queue_len  = 0;
     memset(&e->lde_rx_diag, 0, sizeof(e->lde_rx_diag));
     e->lde_rx_stamp = 0;
     e->lde_rx_rawst = 0;
@@ -2288,8 +2328,8 @@ static void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
 /* An LDE run has finished: the frame gets its timestamp, LDEDONE, and
  * the IC pointer.
  *
- * Only reached when dw1000_emulation_lde_delay() has been given a
- * non-zero delay. UM 7.2.17 and table 7 put LDEDONE in the swinging
+ * Only reached for a frame whose receive plan gave it a non-zero
+ * lde_delay. UM 7.2.17 and table 7 put LDEDONE in the swinging
  * set, so it goes into the IC's set and into the chip's own record of
  * its last reception, beside the bits RSVC_RX already wrote there; UM
  * 4.3.2 moves ICRBP for a frame with a good CRC, which is what the
@@ -3070,8 +3110,14 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	 */
 	e_deadline_disarm(e, E_DEADLINE_RXTO);
 
-	/* Asked for by dw1000_emulation_fail_next_frame(): this one ends
-	 * in the PHY header.
+	/* The frame's receive plan, taken here, once: everything below
+	 * that the frame reports, and its LDE phase, comes from it. A
+	 * frame lost to a receiver that is off takes none.
+	 */
+	const struct e_rx_plan *plan = e_rx_plan_take(e);
+
+	/* Asked for by the plan's phy_fail: this one ends in the PHY
+	 * header.
 	 *
 	 * UM 4.3.3 and 7.2.17: the preamble was found, the SFD was found
 	 * and the PHY header was decoded and rejected, so RXPRD, RXSFDD
@@ -3089,13 +3135,12 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	 * All four bits are outside the swinging set of UM table 7 -- the
 	 * passthrough mask above carries them -- so they land in both
 	 * register sets and a host reads RXPHE whichever buffer it is on.
-	 * That is the point of the knob: it puts a receive error in the
+	 * That is the point of phy_fail: it puts a receive error in the
 	 * same status word as a good frame's RXFCG, which no error the
 	 * model raises on its own can do, RXFCE being part of the very
 	 * set RXFCG swings with.
 	 */
-	if (e->fail_next_frame) {
-	    e->fail_next_frame = false;
+	if (plan->phy_fail) {
 	    EMU_WARNING("frame failed in its PHY header on request (RXPHE)");
 
 	    uint32_t phe_status = E_REG_IC_READ32_KEY(e, SYS_STATUS);
@@ -3174,38 +3219,42 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	uint64_t rx_rawst = DW1000_CLOCK_ROUNDUP(rx_stamp + antenna_delay);
 
 	// Update RX_FINFO
-	// RXPACC is the knob's (dw1000_emulation_rx_diagnostics())
+	// RXPACC is the plan's
 	// Not supported: RXPSR, RXBR, RXNSPL
 	uint32_t rx_finfo = 0;
         DW1000_SET_VAL(rx_finfo, RX_FINFO_RXFLE_RXFLEN, framelen);
-	DW1000_SET_VAL(rx_finfo, RX_FINFO_RXPACC, (uint32_t)e->rx_diag.rxpacc);
+	DW1000_SET_VAL(rx_finfo, RX_FINFO_RXPACC, (uint32_t)plan->diag.rxpacc);
 	if (ranging) { DW1000_SET_FLG(rx_finfo, RX_FINFO_RNG); }
 	else         { DW1000_CLR_FLG(rx_finfo, RX_FINFO_RNG); }
 	E_REG_IC_WRITE32_KEY(e, rx_finfo, RX_FINFO);
 
-	// Update DRX_CAR_INT, the knob's value: the carrier recovery has
+	// Update DRX_CAR_INT, the plan's value: the carrier recovery has
 	// converged once the frame is demodulated, so it is written with
 	// the frame and not with the LDE run. One live instance, not in
 	// the swinging set (UM table 7), so the next frame overwrites it.
-	uint32_t car_int = (uint32_t)e->car_int & DW1000_MSK_DRX_CAR_INT;
+	uint32_t car_int = (uint32_t)plan->car_int & DW1000_MSK_DRX_CAR_INT;
 	uint8_t  car_int_b[DW1000_LEN_DRX_CAR_INT] = {
 	    (uint8_t)car_int, (uint8_t)(car_int >> 8), (uint8_t)(car_int >> 16)
 	};
 	E_REG_IC_WRITE_KEY(e, car_int_b, sizeof(car_int_b),
 			   DRX_CONF, DRX_CAR_INT);
-	// Update DRX_RXPACC_NOSAT, the knob's value, likewise: one live
+	// Update DRX_RXPACC_NOSAT, the plan's value, likewise: one live
 	// instance, outside the swinging set.
-	E_REG_IC_WRITE16_KEY(e, e->rx_diag.rxpacc_nosat,
+	E_REG_IC_WRITE16_KEY(e, plan->diag.rxpacc_nosat,
 			     DRX_CONF, DRX_RXPACC_NOSAT);
 
 	// Update RX_BUFFER
 	memcpy(E_REG_DATA_KEY(e, RX_BUFFER), iopkt->rx.frame, framelen);
 
-	/* The accumulator, the knob's CIR for every frame demodulated. One
-	 * memory, outside the swinging set of UM table 7, so the next frame
-	 * overwrites it whichever buffer the host is on.
+	/* The accumulator, the plan's CIR, zeros without the test hooks.
+	 * One memory, outside the swinging set of UM table 7, so the next
+	 * frame overwrites it whichever buffer the host is on.
 	 */
-	memcpy(e->reg_ACC_MEM, e->acc_fill, sizeof(e->reg_ACC_MEM));
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+	memcpy(e->reg_ACC_MEM, plan->acc, sizeof(e->reg_ACC_MEM));
+#else
+	memset(e->reg_ACC_MEM, 0, sizeof(e->reg_ACC_MEM));
+#endif
 
 	// Check CRC
         if (crc_ok) {
@@ -3219,8 +3268,8 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	/* The LDE run. UM 7.2.17 has LDEDONE say "LDE processing done"
 	 * and UM table 7 swings it with RXDFR, RXFCG and RXFCE; the LDE
 	 * is what writes RX_TIME, and UM 4.3.2 moves ICRBP for a frame
-	 * with a good CRC. Without the knob all of that happens here, as
-	 * it always did. With it, the run is a phase of its own: the
+	 * with a good CRC. With the plan's lde_delay 0 all of that happens
+	 * here. Otherwise the run is a phase of its own: the
 	 * frame is in, its payload and RX_FINFO are written and the
 	 * status says so, but LDEDONE stays clear, RX_TIME keeps what it
 	 * held for the previous frame into this buffer, and ICRBP does
@@ -3237,19 +3286,19 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	 * registers are written as for a run, except RX_STAMP, FP_INDEX
 	 * and FP_AMPL1, which read 0 as the bench measured (DW1000.md,
 	 * "With LDERUNE clear a good frame has no timestamp"), whatever
-	 * dw1000_emulation_rx_diagnostics() was given. A good frame
+	 * the plan's diagnostics hold. A good frame
 	 * moves ICRBP at once, as UM 4.3.2 says it does: with no run to
 	 * wait for, no phase is armed.
 	 */
 	const bool lde_run =
 	    (E_REG_IC_READ32_KEY(e, PMSC, PMSC_CTRL1) &
 	     DW1000_FLG_PMSC_CTRL1_LDERUNE) != 0;
-	if (!lde_run || (e->lde_delay == 0)) {
+	if (!lde_run || (plan->lde_delay == 0)) {
 	    if (lde_run)
 		DW1000_SET_FLG(sys_status, SYS_STATUS_LDEDONE);
 	    else
 		DW1000_CLR_FLG(sys_status, SYS_STATUS_LDEDONE);
-	    struct dw1000_emulation_rx_diagnostics diag = e->rx_diag;
+	    struct dw1000_emulation_rx_diagnostics diag = plan->diag;
 	    uint64_t stamp = rx_stamp;
 	    if (!lde_run) {
 		stamp         = 0;
@@ -3261,10 +3310,10 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	    DW1000_CLR_FLG(sys_status, SYS_STATUS_LDEDONE);
 	    e->lde_rx_stamp = rx_stamp;
 	    e->lde_rx_rawst = rx_rawst;
-	    e->lde_rx_diag  = e->rx_diag;
+	    e->lde_rx_diag  = plan->diag;
 	    e->lde_crc_ok   = crc_ok;
 	    e_deadline_arm(e, E_DEADLINE_LDE,
-			   e_clock_full() + e->lde_delay, 0);
+			   e_clock_full() + plan->lde_delay, 0);
 	}
 
 	// Write status
@@ -3284,7 +3333,7 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	 * does so after the interrupt has been worked out below. With an
 	 * LDE phase outstanding the move belongs to that phase, not here.
 	 */
-	taken = crc_ok && (!lde_run || (e->lde_delay == 0));
+	taken = crc_ok && (!lde_run || (plan->lde_delay == 0));
 
 	/* UM 5.3.2: with RXAUTR the receiver turns itself back on for
 	 * the next frame, and UM 7.2.14 restarts the frame wait

@@ -387,16 +387,56 @@ full length, the stamp and the diagnostics of any frame, and `RXFCE`
 raised in place of `RXFCG`: the state `cb.rx_bad_frame` reads. A test
 makes one by inverting a byte of the FCS in the frame its medium sends.
 
+### Receive plans
+
+What a frame reports beyond its payload and stamp is given by the test,
+as a receive plan (`struct dw1000_emulation_rx_plan` in
+`dw/osal/include/dw1000/emulation.h`): `phy_fail`, the
+`carrier_integrator`, the eight `diag` values, the `lde_delay` and,
+with the test hooks compiled in, the `accumulator` content. A zero plan
+is the chip's default behaviour. `dw1000_emulation_rx_default(e, plan)`
+sets the plan every frame takes when none is queued, until changed
+(`NULL` for the zero plan); `dw1000_emulation_rx_next(e, plan)` queues a
+plan for one frame, in order, eight at most (a ninth is fatal). Both
+copy the plan, accumulator content included. A reset empties the queue
+and zeroes the default.
+
+The one lifetime rule: a frame takes the head of the queue if there is
+one, else the default.
+
+```
+  rx_next(a)  rx_next(b)              rx_default(d)
+       |           |                        |
+       v           v                        v
+queue [ a ]-----[ b ]               default [ d ]
+       |           |                        |
+    frame 1     frame 2             frame 3, frame 4, ...
+```
+
+The plan is taken under the model's mutex when the frame arrives with
+the receiver on, and everything the frame reports comes from that one
+plan, its LDE phase included; a frame arriving with the receiver off
+takes none. Per field:
+
+- `phy_fail`: the frame fails in its PHY header (UM §4.3.3, §7.2.17):
+  `RXPRD`, `RXSFDD`, `RXPHD` and `RXPHE`, none of `RXDFR`, `RXFCG` and
+  `RXFCE`, nothing written to the receive registers, `ICRBP` unmoved,
+  and `RXAUTR` deciding whether the receiver hunts again or goes idle.
+  None of the four bits swings, so the error stands beside a good
+  frame's `RXFCG` whichever buffer the host is on.
+- `carrier_integrator`: `DRX_CAR_INT`, written as the frame is
+  demodulated.
+- `diag`: `RXPACC` with `RX_FINFO`, `DRX_RXPACC_NOSAT` with
+  `DRX_CAR_INT`, `FP_INDEX`, `FP_AMPL1` and `RX_FQUAL` where `RX_TIME`
+  is written, at the end of the LDE run.
+- `lde_delay`: the length of that run (below, in the double receive
+  buffer).
+- `accumulator`: the 4064 octets the frame leaves in `ACC_MEM` (0x25,
+  UM §7.2.38), zeros for `NULL`; any length but 4064 is fatal.
+
 ### The accumulator
 
-`ACC_MEM` (0x25, UM §7.2.38) holds what the test gave it: there is no
-signal to derive a channel impulse response from, so with the test
-hooks compiled in, `dw1000_emulation_accumulator(e, cir, len)` sets the
-4064 octets every frame demodulated from then on copies in (zeros until
-set; any length but 4064 is fatal). Setting it changes nothing the
-accumulator already holds, and a reset clears the accumulator but not
-the knob.
-
+`ACC_MEM` holds what the plan of the last frame demodulated gave it.
 A host read follows the chip as DW1000.md records it ("The accumulator
 reads as zeros while the receiver is on"): zeros while the model is in
 its receive state, the last frame's content once the receiver is off,
@@ -451,25 +491,25 @@ buffers held by the host, and there the host's set is that buffer's own
 latch as before. It is in `tests/emulation/dblbuff.c`, step
 `step_stale_frame_told_apart`.
 
-The LDE run is a phase of its own when
-`dw1000_emulation_lde_delay(e, ticks)` is given a non-zero length, and
-atomic (the default, and what a reset restores) when it is not. With a
-length set, a reception completes in two steps: at the frame's arrival
+The LDE run is a phase of its own when the frame's plan gives
+`lde_delay` a non-zero length, and atomic (the zero plan) when it does
+not. With a length set, a reception completes in two steps: at the frame's arrival
 the payload reaches `RX_BUFFER`, `RX_FINFO` is written and
 `RXPRD|RXSFDD|RXPHD|RXDFR` stand with `RXFCG` or `RXFCE`, while
 `LDEDONE` stays clear, `RX_TIME`, `RX_TTCKI` and `RX_TTCKO` keep what
 they held, and `ICRBP` does not move; `ticks` device clock ticks later
-the run finishes and writes all of that. A `TRXOFF` in between cancels
+the run finishes and writes all of that, with the diagnostics of the
+plan the frame took. A `TRXOFF` in between cancels
 it like every other deadline the model holds, and none of it ever
 happens, which is the cut of DW1000.md, "A TRXOFF between RXFCG and
 LDEDONE leaves the frame without its timestamp, and the IC pointer
 where it was" (measured 2026-09-19).
 
-The cut is all the knob claims. What the bench measured is that a
+The cut is all `lde_delay` claims. What the bench measured is that a
 reception a `TRXOFF` terminates after its payload and its CRC are in
 posts `RXFCG` and never posts `LDEDONE`; whether an untouched run ends
 before or after `RXFCG` is not measured, and the step is not a claim
-that it ends after. The knob gives the run a length only so that a
+that it ends after. The plan gives the run a length only so that a
 `TRXOFF` has somewhere to fall inside it. It is in
 `tests/emulation/dblbuff.c`, `step_lde_cut_frame_is_an_error`, which
 asks that the driver report such a frame through `rx_error` with
@@ -513,32 +553,30 @@ explicitly does send one, even if the receiver was already on.
 - **Sleep and wake**: the `WAKEUP` IO line still aborts the process,
   and `AON` is storage only.
 - `RX_TTCKI` and `RX_TTCKO` are still the constants `0x1000` and `0`.
-- `DRX_CAR_INT` is whatever `dw1000_emulation_carrier_integrator()`
-  was last given (0 after a reset), written with each frame as it is
-  demodulated: there are no clocks behind it, and `RXAUTR` does not
-  clear it as the chip's re-enable does (`DW1000.md`). Like the chip's, it is a
-  single register outside the swinging set, which is what the knob is
-  for: `tests/emulation/dblbuff.c` has a frame overwrite it while the
-  previous one is being read out.
+- `DRX_CAR_INT` is the frame's plan's, written with each frame as it
+  is demodulated: there are no clocks behind it, and `RXAUTR` does not
+  clear it as the chip's re-enable does (`DW1000.md`). Like the chip's,
+  it is a single register outside the swinging set, which is what the
+  plan field is for: `tests/emulation/dblbuff.c` has a frame overwrite
+  it while the previous one is being read out.
 - `RX_FINFO`'s `RXPSR`, `RXBR` and `RXNSPL` are 0. `RXPACC`,
   `DRX_RXPACC_NOSAT`, `RX_TIME`'s `FP_INDEX` and `FP_AMPL1`, and all of
-  `RX_FQUAL` are whatever `dw1000_emulation_rx_diagnostics()` was last
-  given (0 after a reset), the same for every frame: there is no signal
-  model behind them, so a receive power estimate computed from this
-  port is meaningless rather than merely imprecise. `RXPACC` is written
+  `RX_FQUAL` are the frame's plan's: there is no signal model behind
+  them, so a receive power estimate computed from this port is
+  meaningless rather than merely imprecise. `RXPACC` is written
   with `RX_FINFO` and `DRX_RXPACC_NOSAT` with `DRX_CAR_INT`; the other
-  six where `RX_TIME` is, at the end of the LDE length. The knob is for
+  six where `RX_TIME` is, at the end of the LDE length. The plan is for
   a test of which frame a value is read from: `tests/emulation/dblbuff.c`
   has a frame overwrite `DRX_RXPACC_NOSAT` while the previous one is
   being read out.
   With `LDERUNE` clear the LDE does not run and `RX_STAMP`, `FP_INDEX`
-  and `FP_AMPL1` read 0 whatever the knob holds, as DW1000.md records.
-- **The LDE itself.** `dw1000_emulation_lde_delay()` gives the run a
-  length and nothing else: there is no leading-edge algorithm behind
+  and `FP_AMPL1` read 0 whatever the plan holds, as DW1000.md records.
+- **The LDE itself.** A plan's `lde_delay` gives the run a length and
+  nothing else: there is no leading-edge algorithm behind
   it, `LDEERR` is never raised, `LDE_THRESH` and `LDE_RXANTD` are read
   but only the antenna delay is used, and the length is whatever the
-  knob was told rather than anything derived from the frame. What the
-  knob models is a window between `RXFCG` and the run's two products
+  plan was told rather than anything derived from the frame. What the
+  plan models is a window between `RXFCG` and the run's two products
   (`RX_TIME` and `ICRBP`), which is what a `TRXOFF` across it takes
   away; the window's existence on the chip is not itself a measurement.
 - `RX_TIME.RX_RAWST` is still derived by adding the receive antenna

@@ -323,7 +323,8 @@ and set by the raw receiving roles, which is why 43 000 traced duplex
 passes never showed the case. The reproduction is deterministic
 in the emulation instead: `tests/emulation/dblbuff.c`,
 `step_error_beside_a_good_frame`, delivers a good frame, then one
-failed in its PHY header through `dw1000_emulation_fail_next_frame()`,
+failed in its PHY header through a queued receive plan
+(`dw1000_emulation_rx_next()` with `phy_fail`),
 then a third from inside `rx_ok`, and asks that the third still be
 reported. A second step, `step_receiver_back_before_rx_error`, runs
 the same word with the policy on and asks that `rx_error` already

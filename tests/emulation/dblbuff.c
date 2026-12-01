@@ -508,7 +508,7 @@ static struct {
  */
 static struct {
     bool     active;
-    int32_t  next;              /* the knob, for the frame asked in rx_ok */
+    int32_t  next;              /* the default plan's, from rx_ok      */
     unsigned rx_ok;
     int32_t  cint_entry;        /* reported, entering rx_ok              */
     int32_t  cint_after;        /* ... once the next frame was in        */
@@ -525,7 +525,7 @@ static struct {
  */
 static struct {
     bool     active;
-    struct dw1000_emulation_rx_diagnostics next; /* the knob, in rx_ok */
+    struct dw1000_emulation_rx_diagnostics next; /* the plan, from rx_ok */
     unsigned rx_ok;
     dw1000_rxdiag_t entry;      /* reported, entering rx_ok              */
     dw1000_rxdiag_t after;      /* ... once the next frame was in        */
@@ -895,7 +895,8 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	int host, ic;
 	dw1000_rx_get_diagnostics(dw, &diag_probe.entry);
 	buffer_pointers(dw, &host, &ic);
-	dw1000_emulation_rx_diagnostics(g_emulation, &diag_probe.next);
+	dw1000_emulation_rx_default(g_emulation,
+	    &(struct dw1000_emulation_rx_plan){ .diag = diag_probe.next });
 	deliver_from_callback(dw, g_stub, 1);
 	diag_probe.next_taken = frame_taken(dw, ic);
 	dw1000_rx_get_diagnostics(dw, &diag_probe.after);
@@ -913,7 +914,9 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	int host, ic;
 	car_probe.cint_entry = dw1000_rx_get_carrier_integrator(dw);
 	buffer_pointers(dw, &host, &ic);
-	dw1000_emulation_carrier_integrator(g_emulation, car_probe.next);
+	dw1000_emulation_rx_default(g_emulation,
+	    &(struct dw1000_emulation_rx_plan){
+		.carrier_integrator = car_probe.next });
 	deliver_from_callback(dw, g_stub, 1);
 	car_probe.next_taken = frame_taken(dw, ic);
 	car_probe.cint_after = dw1000_rx_get_carrier_integrator(dw);
@@ -1687,7 +1690,7 @@ step_rx_start_keeps_a_queued_frame(dw1000_t *dw, struct stub *s)
  * gone with no callback and no counter.
  *
  * Three frames make the case: one good and unreported, one that fails in
- * its PHY header (dw1000_emulation_fail_next_frame(), the model raising
+ * its PHY header (a receive plan's phy_fail, the model raising
  * no such error on its own), and a third delivered from inside rx_ok,
  * where the receiver the branch has just re-enabled is listening. The
  * third one is the one that must survive, and this step asks only that
@@ -1727,13 +1730,14 @@ step_error_beside_a_good_frame_body(dw1000_t *dw, struct stub *s)
     printf("    status after frame 1        : 0x%08" PRIx32 "\n", st_one);
 
     /* Frame 2: fails in its PHY header, so RXPHE joins that RXFCG. */
-    dw1000_emulation_fail_next_frame(g_emulation);
+    dw1000_emulation_rx_next(g_emulation,
+	&(struct dw1000_emulation_rx_plan){ .phy_fail = true });
     if ((why = deliver(dw, s)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG |
 			      DW1000_FLG_SYS_STATUS_RXPHE, &st_two))
 	return REASON("RXPHE never stood beside RXFCG once handled"
-		      " (status 0x%08" PRIx32 "): the knob did not raise a"
+		      " (status 0x%08" PRIx32 "): the plan did not raise a"
 		      " PHY header error", st_two);
     printf("    status after frame 2        : 0x%08" PRIx32 "\n", st_two);
 
@@ -1857,7 +1861,8 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct stub *s)
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_one))
 	return REASON("no RXFCG for the first frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_one);
-    dw1000_emulation_fail_next_frame(g_emulation);
+    dw1000_emulation_rx_next(g_emulation,
+	&(struct dw1000_emulation_rx_plan){ .phy_fail = true });
     if ((why = deliver(dw, s)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG |
@@ -2130,7 +2135,7 @@ step_stale_frame_told_apart(dw1000_t *dw, struct stub *s)
  * driver to wait for and it waits for nothing: 46 waits of up to 1 ms,
  * 0 of them ever seeing the bit.
  *
- * dw1000_emulation_lde_delay() is what makes the window reachable here:
+ * A receive plan's lde_delay is what makes the window reachable here:
  * it gives the run a length so that a TRXOFF has somewhere to fall
  * inside it. One step, for what the driver does with such a frame.
  *
@@ -2178,8 +2183,9 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
      * the cut, which is the case the driver has to report without
      * toggling.
      */
-    dw1000_emulation_lde_delay(g_emulation,
-			       DW1000_TX_DELAYED_US(LDE_RUN_LONG_US));
+    dw1000_emulation_rx_default(g_emulation,
+	&(struct dw1000_emulation_rx_plan){
+	    .lde_delay = DW1000_TX_DELAYED_US(LDE_RUN_LONG_US) });
 
     pthread_mutex_lock(&s->lock);
     first = s->next_id;
@@ -2282,7 +2288,7 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
 		      " that are the frame's own", st_pass);
 
     /* And the next frame is a frame like any other. */
-    dw1000_emulation_lde_delay(g_emulation, 0);
+    dw1000_emulation_rx_default(g_emulation, NULL);
 
     pthread_mutex_lock(&s->lock);
     second = s->next_id;
@@ -2337,7 +2343,7 @@ step_lde_cut_frame_is_an_error(dw1000_t *dw, struct stub *s)
     g_config->rxauto = 1;
 
     lde_probe.active = false;
-    dw1000_emulation_lde_delay(g_emulation, 0);
+    dw1000_emulation_rx_default(g_emulation, NULL);
 
     return why;
 }
@@ -2388,8 +2394,9 @@ step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    dw1000_emulation_lde_delay(g_emulation,
-			       DW1000_TX_DELAYED_US(LDE_RUN_SHORT_US));
+    dw1000_emulation_rx_default(g_emulation,
+	&(struct dw1000_emulation_rx_plan){
+	    .lde_delay = DW1000_TX_DELAYED_US(LDE_RUN_SHORT_US) });
     dw1000_emulation_timer_hold(g_emulation, true);
 
     if (! deliver_and_catch(dw, s, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
@@ -2441,7 +2448,7 @@ step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct stub *s)
     g_config->rxauto = 1;
 
     dw1000_emulation_timer_hold(g_emulation, false);
-    dw1000_emulation_lde_delay(g_emulation, 0);
+    dw1000_emulation_rx_default(g_emulation, NULL);
 
     return why;
 }
@@ -2663,7 +2670,8 @@ carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
     car_probe.next = second;
     g_stub = s;
 
-    dw1000_emulation_carrier_integrator(g_emulation, first);
+    dw1000_emulation_rx_default(g_emulation,
+	&(struct dw1000_emulation_rx_plan){ .carrier_integrator = first });
     if ((why = deliver(dw, s)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
@@ -2674,7 +2682,7 @@ carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
     dw1000_process_events(dw);
     dw1000_process_events(dw);
     car_probe.active = false;
-    dw1000_emulation_carrier_integrator(g_emulation, 0);
+    dw1000_emulation_rx_default(g_emulation, NULL);
 
     printf("    integrator: entry %" PRId32 ", after %" PRId32
 	   ", live %" PRId32 ", next pass %" PRId32 "\n",
@@ -2800,7 +2808,8 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct stub *s)
     diag_probe.next = second;
     g_stub = s;
 
-    dw1000_emulation_rx_diagnostics(g_emulation, &first);
+    dw1000_emulation_rx_default(g_emulation,
+	&(struct dw1000_emulation_rx_plan){ .diag = first });
     if ((why = deliver(dw, s)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
@@ -2811,7 +2820,7 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct stub *s)
     dw1000_process_events(dw);
     dw1000_process_events(dw);
     diag_probe.active = false;
-    dw1000_emulation_rx_diagnostics(g_emulation, NULL);
+    dw1000_emulation_rx_default(g_emulation, NULL);
 
     printf("    entry: " DIAG_FMT "\n", DIAG_ARGS(diag_probe.entry));
     printf("    after: " DIAG_FMT "\n", DIAG_ARGS(diag_probe.after));

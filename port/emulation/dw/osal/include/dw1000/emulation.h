@@ -88,48 +88,37 @@ void dw1000_emulation_drop_next_start(struct dw1000_emulation *e);
  */
 unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e);
 
-/**
- * Fail the next frame delivered to the model in its PHY header, as the
- * chip does when the header does not decode (UM 4.3.2, 4.3.3, 7.2.17):
- * RXPRD, RXSFDD, RXPHD and RXPHE are raised and none of RXDFR, RXFCG
- * and RXFCE, ICRBP stays where it is and the receive buffer keeps what
- * it held; with RXAUTR set the receiver goes back to hunting preamble,
- * with it clear it goes idle. One frame only; the one after it is
- * received as usual.
+/*----------------------------------------------------------------------*/
+/* Receive plans                                                        */
+/*----------------------------------------------------------------------*/
+
+/*
+ * The model has no signal, no clocks and no leading-edge algorithm to
+ * derive what a frame reports from, so a test gives it: as a receive
+ * plan, one per frame. The plan is taken when the frame arrives with the
+ * receiver on, under the model's mutex, and everything that frame
+ * reports comes from it: a PHY header failure, DRX_CAR_INT, the
+ * diagnostics, the LDE phase and the accumulator. A frame arriving with
+ * the receiver off takes none.
  *
- * None of those four bits is part of the double buffered swinging set,
- * so the error stands in the status word whichever buffer the host is
- * on. For a test of a receive error read in the same word as a good
- * frame's RXFCG, which the model's own bad-FCS error cannot produce,
- * RXFCE swinging with RXFCG.
+ * The one lifetime rule: a frame takes the head of the queue if there is
+ * one, else the default.
+ *
+ *     rx_next(a)  rx_next(b)               rx_default(d)
+ *          |           |                         |
+ *          v           v                         v
+ *   queue [ a ]-----[ b ]               default [ d ]
+ *          |           |                         |
+ *       frame 1     frame 2              frame 3, frame 4, ...
+ *
+ * A plan filled with zeros is the chip's default behaviour, and the
+ * default after dw1000_emulation_create() and dw1000_emulation_reset(),
+ * which also empties the queue.
  */
-void dw1000_emulation_fail_next_frame(struct dw1000_emulation *e);
 
 /**
- * Set the carrier recovery integrator the model reports for the frames
- * it receives from now on (`DRX_CAR_INT`, UM 7.2.40.11), as the raw
- * register: 21 bits signed, positive for a local clock faster than the
- * sender's. The model has no clocks to derive it from, so it is a given.
- *
- * Written with each frame as it is demodulated, and once only: like the
- * chip's, the register is not in the double buffered swinging set, so
- * the next frame overwrites it whichever buffer the host is on. For a
- * test of a host reading the frame's integrator rather than the next
- * one's.
- *
- * Like the LDE knob below it stands until changed or the model is reset,
- * which sets it back to 0.
- *
- * @param e		the emulation
- * @param value		the integrator, sign-extended to 32 bits
- */
-void dw1000_emulation_carrier_integrator(struct dw1000_emulation *e,
-					 int32_t value);
-
-/**
- * The receive diagnostics the model reports for a frame: the raw
- * register values, each in the field and section the driver's
- * `dw1000_rxdiag_t` names.
+ * The receive diagnostics a frame reports: the raw register values,
+ * each in the field and section the driver's `dw1000_rxdiag_t` names.
  */
 struct dw1000_emulation_rx_diagnostics {
     uint16_t rxpacc;            /* RX_FINFO.RXPACC, 12 bits (UM 7.2.18) */
@@ -143,101 +132,109 @@ struct dw1000_emulation_rx_diagnostics {
 };
 
 /**
- * Set the receive diagnostics the model reports for the frames it
- * receives from now on. The model has no signal to derive them from, so
- * they are a given, and the same for every frame until changed.
- *
- * The model writes them with each frame: `RXPACC` with the rest of
- * `RX_FINFO` and `DRX_RXPACC_NOSAT` beside `DRX_CAR_INT`, as the frame
- * is demodulated; `FP_INDEX`, `FP_AMPL1` and `RX_FQUAL` where it writes
- * the rest of `RX_TIME`, so after the LDE length
- * dw1000_emulation_lde_delay() gives. Every register but
- * `DRX_RXPACC_NOSAT` is in the double buffered swinging set; that one
- * is a single register the next frame overwrites whichever buffer the
- * host is on. For a test of a host reading the frame's values rather
- * than the next one's.
- *
- * Like the knobs above it stands until changed or the model is reset,
- * which sets every value back to 0.
- *
- * @param e		the emulation
- * @param diag		the values, or NULL to set every one to 0
+ * What one frame reports.
  */
-void dw1000_emulation_rx_diagnostics(
-    struct dw1000_emulation *e,
-    const struct dw1000_emulation_rx_diagnostics *diag);
+struct dw1000_emulation_rx_plan {
+    /**
+     * Fail the frame in its PHY header, as the chip does when the header
+     * does not decode (UM 4.3.2, 4.3.3, 7.2.17): RXPRD, RXSFDD, RXPHD and
+     * RXPHE are raised and none of RXDFR, RXFCG and RXFCE, ICRBP stays
+     * where it is and the receive buffer keeps what it held; with RXAUTR
+     * set the receiver goes back to hunting preamble, with it clear it
+     * goes idle. None of the four bits is in the double buffered swinging
+     * set, so the error stands in the status word whichever buffer the
+     * host is on: a receive error read in the same word as a good
+     * frame's RXFCG, which the model's own bad-FCS error cannot produce.
+     * Nothing else of the plan is used.
+     */
+    bool phy_fail;
 
-/**
- * Give the LDE a run of its own, @p ticks device clock ticks long.
- *
- * Zero, the default and the value a reset restores, keeps a reception
- * atomic: everything the chip writes for a frame is written at once,
- * which is what the model always did. Otherwise every reception
- * completes in two steps.
- *
- * At the first the frame is in: the payload reaches `RX_BUFFER`,
- * `RX_FINFO` is written, `RXPRD`, `RXSFDD`, `RXPHD` and `RXDFR` are
- * raised with `RXFCG` or `RXFCE`, and the chip's record of its last
- * reception is set. `LDEDONE` stays clear, `RX_TIME` keeps the stamp it
- * held for the previous frame into that buffer, `RX_TTCKI` and
- * `RX_TTCKO` keep theirs, and `ICRBP` does not move.
- *
- * At the second, @p ticks later, the run finishes: the three timestamp
- * registers are written, `LDEDONE` is set in the buffer's set and in
- * the record, and a frame with a good CRC moves `ICRBP` on (UM 4.3.2).
- *
- * A `TRXOFF` between the two cancels the second, as it cancels every
- * other deadline the model holds: `LDEDONE` never comes, `RX_TIME`
- * keeps the previous frame's stamp and `ICRBP` stays where it was. That
- * is the cut of `DW1000.md`, "A TRXOFF between RXFCG and LDEDONE leaves
- * the frame without its timestamp, and the IC pointer where it was",
- * and the reason the knob exists: a host cannot otherwise be shown a
- * good frame whose timestamp is not its own.
- *
- * What the bench measured is the cut and only the cut (5 of 4482 and
- * 11 of 4415 deliveries over two duplex soaks): a reception a
- * `TRXOFF` terminates after its payload and CRC are in posts `RXFCG`
- * and never posts `LDEDONE`, whatever the host does next. Whether an
- * untouched run ends before or after `RXFCG` was not measured, and the
- * two steps of the model are not a claim that it ends after: the knob
- * gives the run a length only so that a `TRXOFF` has somewhere to fall
- * inside it.
- *
- * Unlike the two knobs above it is not a one-shot: it stands until it
- * is set back to 0 or the model is reset.
- *
- * @param e		the emulation
- * @param ticks		length of the run, in units of
- *			@p DW1000_TIME_CLOCK_HZ; 0 for an atomic reception
- */
-void dw1000_emulation_lde_delay(struct dw1000_emulation *e, uint32_t ticks);
+    /**
+     * DRX_CAR_INT (UM 7.2.40.11), the raw register sign-extended: 21
+     * bits, positive for a local clock faster than the sender's. Written
+     * as the frame is demodulated; outside the swinging set, so the next
+     * frame overwrites it whichever buffer the host is on.
+     */
+    int32_t carrier_integrator;
+
+    /**
+     * The receive diagnostics. RXPACC is written with the rest of
+     * RX_FINFO and DRX_RXPACC_NOSAT beside DRX_CAR_INT, as the frame is
+     * demodulated; FP_INDEX, FP_AMPL1 and RX_FQUAL where the rest of
+     * RX_TIME is, so at the end of the LDE phase. All but
+     * DRX_RXPACC_NOSAT are in the swinging set.
+     */
+    struct dw1000_emulation_rx_diagnostics diag;
+
+    /**
+     * The length of the LDE run, in units of @p DW1000_TIME_CLOCK_HZ;
+     * 0 keeps the reception atomic, everything written at once.
+     *
+     * Otherwise the reception completes in two steps. At the first the
+     * frame is in: the payload reaches `RX_BUFFER`, `RX_FINFO` is
+     * written, `RXPRD`, `RXSFDD`, `RXPHD` and `RXDFR` are raised with
+     * `RXFCG` or `RXFCE`, and the chip's record of its last reception is
+     * set; `LDEDONE` stays clear, `RX_TIME`, `RX_TTCKI` and `RX_TTCKO`
+     * keep what they held for the previous frame into that buffer, and
+     * `ICRBP` does not move. At the second, @p lde_delay later, the three
+     * timestamp registers are written, `LDEDONE` is set in the buffer's
+     * set and in the record, and a frame with a good CRC moves `ICRBP`
+     * on (UM 4.3.2).
+     *
+     * A `TRXOFF` between the two cancels the second, as it cancels every
+     * other deadline the model holds: `LDEDONE` never comes, `RX_TIME`
+     * keeps the previous frame's stamp and `ICRBP` stays where it was.
+     * That is the cut of `DW1000.md`, "A TRXOFF between RXFCG and LDEDONE
+     * leaves the frame without its timestamp, and the IC pointer where it
+     * was", and what the field is for: the bench measured the cut and
+     * only the cut, not whether an untouched run ends after `RXFCG`, so
+     * the length is not a claim that it does; it gives a `TRXOFF`
+     * somewhere to fall.
+     */
+    uint32_t lde_delay;
 
 #if defined(DW1000_EMULATION_TEST_HOOKS)
+    /**
+     * The channel impulse response the frame leaves in the accumulator
+     * (ACC_MEM, register 0x25, UM 7.2.38): @p DW1000_LEN_ACC_MEM octets,
+     * or NULL for zeros. Copied by the model when the plan is given;
+     * anything but @p DW1000_LEN_ACC_MEM in @p accumulator_len is a
+     * fatal error.
+     *
+     * A host read follows the chip as the bench measured it (DW1000.md,
+     * "The accumulator reads as zeros while the receiver is on"): zeros
+     * while the receiver is on, the last frame's content once it is off,
+     * a receiver enabled and turned off again with nothing received
+     * leaving that content in place. Every read starts with the chip's
+     * dummy octet, which reads 0.
+     */
+    const uint8_t *accumulator;
+    size_t         accumulator_len;
+#endif
+};
+
 /**
- * Set the channel impulse response the model gives the frames it
- * receives from now on: the content each one leaves in the accumulator
- * (ACC_MEM, register 0x25, UM 7.2.38). The model has no signal to
- * derive one from, so it is a given, the same for every frame until
- * changed.
- *
- * A frame copies it in as it is demodulated; setting it changes nothing
- * the accumulator already holds. A host read follows the chip as the
- * bench measured it (DW1000.md, "The accumulator reads as zeros while
- * the receiver is on"): zeros while the receiver is on, the last frame's
- * content once it is off, a receiver enabled and turned off again with
- * nothing received leaving that content in place. Every read starts
- * with the chip's dummy octet, which reads 0.
- *
- * Compiled only when DW1000_EMULATION_TEST_HOOKS is defined. Not touched
- * by a reset, which clears the accumulator itself.
+ * Set the plan every frame without a queued one takes, until changed.
+ * The plan is copied.
  *
  * @param e		the emulation
- * @param cir		@p DW1000_LEN_ACC_MEM octets, or NULL for zeros
- * @param len		the length of @p cir: anything but
- *			@p DW1000_LEN_ACC_MEM is a fatal error
+ * @param plan		the plan, or NULL for the zero plan
  */
-void dw1000_emulation_accumulator(struct dw1000_emulation *e,
-				  const uint8_t *cir, size_t len);
+void dw1000_emulation_rx_default(struct dw1000_emulation *e,
+				 const struct dw1000_emulation_rx_plan *plan);
+
+/**
+ * Queue a plan for one frame: the next frame takes the oldest plan
+ * queued. The plan is copied. More than 8 plans waiting is a fatal
+ * error.
+ *
+ * @param e		the emulation
+ * @param plan		the plan, or NULL for the zero plan
+ */
+void dw1000_emulation_rx_next(struct dw1000_emulation *e,
+			      const struct dw1000_emulation_rx_plan *plan);
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
 
 /**
  * Hold the model's thread in the gap between taking a due deadline off

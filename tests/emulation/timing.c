@@ -7404,8 +7404,9 @@ step_lde_off_good_frame(dw1000_t *dw, struct stub *s)
 	goto done;
     }
 
-    /* After the reset, which restores the knob to zero. */
-    dw1000_emulation_rx_diagnostics(emup, &knob);
+    /* After the reset, which empties the plans. */
+    dw1000_emulation_rx_default(emup,
+	&(struct dw1000_emulation_rx_plan){ .diag = knob });
 
     evt_reset();
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
@@ -7446,7 +7447,7 @@ step_lde_off_good_frame(dw1000_t *dw, struct stub *s)
     }
 
     /* No LDE run: RX_STAMP, FP_INDEX and FP_AMPL1 read 0 (DW1000.md),
-     * whatever the diagnostics knob holds.
+     * whatever the plan's diagnostics hold.
      */
     _dw1000_reg_read(dw, DW1000_REG_RX_TIME, DW1000_OFF_RX_TIME_RX_STAMP,
 		     (uint8_t *)&stamp, 5);
@@ -7469,7 +7470,7 @@ step_lde_off_good_frame(dw1000_t *dw, struct stub *s)
 		     evt.rx_ok ? 1 : 0, evt.rx_error ? 1 : 0, status);
 
 done:
-    dw1000_emulation_rx_diagnostics(emup, NULL);
+    dw1000_emulation_rx_default(emup, NULL);
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
     pthread_mutex_unlock(&s->lock);

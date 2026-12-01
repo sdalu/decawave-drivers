@@ -28,7 +28,7 @@
  *
  * Built a second time with DW1000_WITH_ACCUMULATOR and the model's test
  * hooks (tests/tests-emulation.sh), it reads the accumulator as well:
- * the content the model's fill knob gives a frame, zeros while the
+ * the content a receive plan gives a frame, zeros while the
  * receiver is on, and the frame's content again once a receiver that
  * heard nothing is turned off.
  *
@@ -970,6 +970,104 @@ step_rx_from_line_callback(dw1000_t *dw, struct stub *s)
     return why;
 }
 
+/* Whether the driver's eight values are @p want, field by field. */
+static bool
+rxdiag_is(const dw1000_rxdiag_t *got,
+	  const struct dw1000_emulation_rx_diagnostics *want)
+{
+    return got->rxpacc       == want->rxpacc       &&
+	   got->rxpacc_nosat == want->rxpacc_nosat &&
+	   got->fp_index     == want->fp_index     &&
+	   got->fp_ampl1     == want->fp_ampl1     &&
+	   got->fp_ampl2     == want->fp_ampl2     &&
+	   got->fp_ampl3     == want->fp_ampl3     &&
+	   got->std_noise    == want->std_noise    &&
+	   got->cir_pwr      == want->cir_pwr;
+}
+
+/* One reception of the frame the medium holds, which must reach rx_ok
+ * with @p want as its diagnostics. */
+static const char *
+rx_plan_frame(dw1000_t *dw, const char *which,
+	      const struct dw1000_emulation_rx_diagnostics *want)
+{
+    dw1000_rxdiag_t got;
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return REASON("dw1000_rx_start refused the %s frame", which);
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.rx_ok || evt.rx_error)
+	return REASON("the %s frame did not reach rx_ok alone", which);
+    dw1000_rx_get_diagnostics(dw, &got);
+    if (!rxdiag_is(&got, want))
+	return REASON("the %s frame reports rxpacc %u fp_index %u cir_pwr"
+		      " %u, want %u %u %u", which, (unsigned)got.rxpacc,
+		      (unsigned)got.fp_index, (unsigned)got.cir_pwr,
+		      (unsigned)want->rxpacc, (unsigned)want->fp_index,
+		      (unsigned)want->cir_pwr);
+    return NULL;
+}
+
+/* Receive plans, one per frame: two queued, a PHY header failure then a
+ * set of diagnostics, and a default with other diagnostics. Three
+ * frames: the first fails in its PHY header, the second reports the
+ * queued diagnostics, the third the default's. Every field differs
+ * between the two sets, so a frame given the wrong plan cannot pass. */
+static const char *
+step_rx_plans_per_frame(dw1000_t *dw, struct stub *s)
+{
+    static const struct dw1000_emulation_rx_diagnostics queued = {
+	.rxpacc   = 0x301, .rxpacc_nosat = 0x302,
+	.fp_index = 0x3303, .fp_ampl1 = 0x3304, .fp_ampl2 = 0x3305,
+	.fp_ampl3 = 0x3306, .std_noise = 0x3307, .cir_pwr = 0x3308,
+    };
+    static const struct dw1000_emulation_rx_diagnostics standing = {
+	.rxpacc   = 0x401, .rxpacc_nosat = 0x402,
+	.fp_index = 0x4403, .fp_ampl1 = 0x4404, .fp_ampl2 = 0x4405,
+	.fp_ampl3 = 0x4406, .std_noise = 0x4407, .cir_pwr = 0x4408,
+    };
+    const char *why = NULL;
+
+    /* A good frame for the medium to deliver on every receive. */
+    pthread_mutex_lock(&s->lock);
+    s->silent = false;
+    pthread_mutex_unlock(&s->lock);
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0)
+	return "dw1000_tx_send did not start the transmission";
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
+	return "the frame to receive was not sent";
+
+    dw1000_emulation_rx_default(emup,
+	&(struct dw1000_emulation_rx_plan){ .diag = standing });
+    dw1000_emulation_rx_next(emup,
+	&(struct dw1000_emulation_rx_plan){ .phy_fail = true });
+    dw1000_emulation_rx_next(emup,
+	&(struct dw1000_emulation_rx_plan){ .diag = queued });
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start refused the first frame";
+	goto done;
+    }
+    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || evt.rx_ok || !evt.rx_error ||
+	!(evt.rx_error_status & DW1000_FLG_SYS_STATUS_RXPHE)) {
+	why = REASON("the first frame did not fail in its PHY header"
+		     " (rx_ok %d, rx_error %d, status 0x%08" PRIx32 ")",
+		     evt.rx_ok ? 1 : 0, evt.rx_error ? 1 : 0,
+		     evt.rx_error_status);
+	goto done;
+    }
+    if ((why = rx_plan_frame(dw, "second", &queued)) != NULL)
+	goto done;
+    why = rx_plan_frame(dw, "third", &standing);
+
+done:
+    dw1000_emulation_rx_default(emup, NULL);
+    return why;
+}
+
 
 #if DW1000_WITH_ACCUMULATOR
 /*----------------------------------------------------------------------*/
@@ -979,9 +1077,9 @@ step_rx_from_line_callback(dw1000_t *dw, struct stub *s)
 /* What the bench measured of the accumulator, and the model follows: it
  * reads as zeros while the receiver is on, as the last frame's CIR once
  * it is off, and a receiver enabled and turned off again with nothing
- * received leaves that CIR in place. The content is the fill knob's
- * (dw1000_emulation_accumulator()), which only a frame copies in, so a
- * knob changed with no frame since does not show.
+ * received leaves that CIR in place. The content is the default receive
+ * plan's (dw1000_emulation_rx_default()), which only a frame copies in,
+ * so a plan changed with no frame since does not show.
  *
  * Read through the driver, so that the dummy octet the chip puts at the
  * head of every accumulator read is the model's to add and the driver's
@@ -1023,7 +1121,7 @@ acc_read_whole(dw1000_t *dw, const uint8_t *want)
 
 /* A frame sent, so that the medium holds a good one, then received:
  * with the receiver off again (single buffered), the accumulator is the
- * knob's content, whole and through a window. */
+ * plan's content, whole and through a window. */
 static const char *
 step_acc_after_frame(dw1000_t *dw, struct stub *s)
 {
@@ -1031,7 +1129,8 @@ step_acc_after_frame(dw1000_t *dw, struct stub *s)
     const char *why;
 
     acc_pattern(acc_frame, 3);
-    dw1000_emulation_accumulator(emup, acc_frame, sizeof(acc_frame));
+    dw1000_emulation_rx_default(emup, &(struct dw1000_emulation_rx_plan){
+	.accumulator = acc_frame, .accumulator_len = sizeof(acc_frame) });
 
     pthread_mutex_lock(&s->lock);
     s->silent = false;
@@ -1077,7 +1176,7 @@ step_acc_receiver_on(dw1000_t *dw, struct stub *s)
     return acc_read_whole(dw, NULL);
 }
 
-/* The same receiver turned off with nothing received, the knob changed
+/* The same receiver turned off with nothing received, the plan changed
  * meanwhile: the accumulator is the frame's CIR still. */
 static const char *
 step_acc_enable_then_off(dw1000_t *dw, struct stub *s)
@@ -1085,14 +1184,15 @@ step_acc_enable_then_off(dw1000_t *dw, struct stub *s)
     const char *why;
 
     acc_pattern(acc_later, 91);
-    dw1000_emulation_accumulator(emup, acc_later, sizeof(acc_later));
+    dw1000_emulation_rx_default(emup, &(struct dw1000_emulation_rx_plan){
+	.accumulator = acc_later, .accumulator_len = sizeof(acc_later) });
     dw1000_txrx_off(dw);
     why = acc_read_whole(dw, acc_frame);
 
     pthread_mutex_lock(&s->lock);
     s->silent = false;
     pthread_mutex_unlock(&s->lock);
-    dw1000_emulation_accumulator(emup, NULL, 0);
+    dw1000_emulation_rx_default(emup, NULL);
     return why;
 }
 #endif
@@ -1438,6 +1538,8 @@ main(void)
     step("tx ranging",  step_tx_ranging(&dw, &stub));
     step("rx from the line callback",
 			step_rx_from_line_callback(&dw, &stub));
+    step("rx plans, one per frame",
+			step_rx_plans_per_frame(&dw, &stub));
 #if DW1000_WITH_ACCUMULATOR
     step("accumulator after a frame", step_acc_after_frame(&dw, &stub));
     step("accumulator with the receiver on",
