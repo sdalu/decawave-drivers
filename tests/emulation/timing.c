@@ -1140,9 +1140,13 @@ step_tx_over_stale_rx_error(dw1000_t *dw, struct stub *s)
  * completion (the SPANK firmwares do) would otherwise be left deaf, the
  * refusal above being keyed on tx_pending, which the TXFRS branch clears
  * only after the good-frame one has run.
+ *
+ * On the frozen clock nothing here is timed: the frames and the
+ * completion are datagrams, waited for by their effect on the chip, and
+ * no receive timeout can come due between them.
  */
 static const char *
-step_rx_start_beside_completion(dw1000_t *dw, struct stub *s)
+rx_start_beside_completion_frozen(dw1000_t *dw, struct stub *s)
 {
     uint32_t status;
     int      i;
@@ -1220,6 +1224,12 @@ step_rx_start_beside_completion(dw1000_t *dw, struct stub *s)
 
     dw1000_txrx_off(dw);
     return NULL;
+}
+
+static const char *
+step_rx_start_beside_completion(dw1000_t *dw, struct stub *s)
+{
+    return frozen(rx_start_beside_completion_frozen, dw, s);
 }
 
 /* The receiver reset owed from an error handled over a send is applied
@@ -1931,10 +1941,12 @@ done:
 }
 
 /* rx_keep_on stops asking once the host has: after dw1000_txrx_off() an
- * event pass with nothing pending must not bring the receiver back.
+ * event pass with nothing pending must not bring the receiver back. On
+ * the frozen clock no receive timeout can come due between the start
+ * and the TRXOFF and leave the pass something to act on.
  */
 static const char *
-step_rx_keep_on_stops_at_txrx_off(dw1000_t *dw, struct stub *s)
+rx_keep_on_stops_frozen(dw1000_t *dw, struct stub *s)
 {
     const char *why = NULL;
     unsigned    pmsc;
@@ -1961,6 +1973,12 @@ step_rx_keep_on_stops_at_txrx_off(dw1000_t *dw, struct stub *s)
 done:
     cfgp->rx_keep_on = 0;
     return why;
+}
+
+static const char *
+step_rx_keep_on_stops_at_txrx_off(dw1000_t *dw, struct stub *s)
+{
+    return frozen(rx_keep_on_stops_frozen, dw, s);
 }
 
 /* A delayed send armed 5 ms ahead, which the chip drops, a plain one or,
@@ -5369,15 +5387,19 @@ step_late_frame_round_trip(dw1000_t *dw, struct stub *s)
 
 /* A delayed receive whose turn-on time has gone by: HPDWARN, and the
  * driver falls back to an immediate start (returning 1) unless told to
- * stay idle.
+ * stay idle. On the frozen clock the turn-on time is 5 ms behind the
+ * clock to the tick, and told to stay idle the receiver never asks the
+ * medium for anything.
  */
 static const char *
-step_rx_delayed_late(dw1000_t *dw, struct stub *s)
+rx_delayed_late_frozen(dw1000_t *dw, struct stub *s)
 {
     uint64_t dx;
+    unsigned before, after;
 
     pthread_mutex_lock(&s->lock);
     s->deliver = false;
+    before     = s->rxcfg_count;
     pthread_mutex_unlock(&s->lock);
 
     evt_reset();
@@ -5388,11 +5410,25 @@ step_rx_delayed_late(dw1000_t *dw, struct stub *s)
     dw1000_txrx_set_time(dw, dx);
 
     if (dw1000_rx_start(dw, DW1000_RX_DELAYED_START |
-			    DW1000_RX_IDLE_ON_DELAY_ERROR) != -1)
+			    DW1000_RX_IDLE_ON_DELAY_ERROR) != -1) {
+	dw1000_txrx_off(dw);
 	return "a delayed receive programmed in the past was accepted";
-
+    }
     dw1000_txrx_off(dw);
+
+    pthread_mutex_lock(&s->lock);
+    after = s->rxcfg_count;
+    pthread_mutex_unlock(&s->lock);
+    if (after != before)
+	return "the refused delayed receive asked the medium to receive";
+
     return NULL;
+}
+
+static const char *
+step_rx_delayed_late(dw1000_t *dw, struct stub *s)
+{
+    return frozen(rx_delayed_late_frozen, dw, s);
 }
 
 /* Less than a millisecond, on the model's clock, before @p dx comes:
@@ -5500,17 +5536,21 @@ step_rx_delayed(dw1000_t *dw, struct stub *s)
  * the software path would let an exchange pass in emulation that fails
  * on a fast link, or fail one that works.
  *
- * Two claims, and the second is the one that was missing: the receiver
- * comes on without dw1000_rx_start() being called, and the frame wait
- * timeout starts at that turn-on (UM 7.2.14, "each time the receiver is
- * enabled").
+ * Two claims: the receiver comes on without dw1000_rx_start() being
+ * called, and the frame wait timeout starts at that turn-on (UM 7.2.14,
+ * "each time the receiver is enabled").
+ *
+ * On the frozen clock the completion, and so the turn-on, lands at the
+ * send's own tick: nothing one tick short of the timeout's period,
+ * RXRFTO and the line at it.
  */
 static const char *
-step_wait4resp(dw1000_t *dw, struct stub *s)
+wait4resp_frozen(dw1000_t *dw, struct stub *s)
 {
-    unsigned rxcfg_before;
-    uint64_t started;
-    int64_t  elapsed;
+    const char *why;
+    unsigned    rxcfg_before;
+    uint64_t    started, rose;
+    uint32_t    st;
 
     pthread_mutex_lock(&s->lock);
     s->deliver = false;                 /* nobody answers */
@@ -5519,7 +5559,7 @@ step_wait4resp(dw1000_t *dw, struct stub *s)
 
     evt_reset();
     dw1000_rx_set_timeout_preamble(dw, 0);
-    dw1000_rx_set_timeout(dw, 19500);           /* ~20 ms */
+    dw1000_rx_set_timeout(dw, FWTO_UNITS);      /* ~20 ms */
 
     started = dw1000_get_system_time(dw);
 
@@ -5545,26 +5585,50 @@ step_wait4resp(dw1000_t *dw, struct stub *s)
     pthread_mutex_unlock(&s->lock);
 
     /* Nobody answers, so the frame wait timeout must end it, which it
-     * can only do if the turn-on armed it. Before this was fixed the
-     * host waited for ever here.
+     * can only do if the turn-on armed it: otherwise the host waits for
+     * ever here.
      */
     evt_reset();
+    if ((why = advance(FWTO_TICKS - 1)) != NULL)
+	return why;
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (st & DW1000_FLG_SYS_STATUS_RXRFTO)
+	return REASON("RXRFTO set a tick before %d units of 65536 ticks"
+		      " from the turn-on, %" PRIu64 " ticks", FWTO_UNITS,
+		      FWTO_TICKS);
+    if (line_state(NULL))
+	return "the line rose a tick before the frame wait timeout";
+
+    if ((why = advance(1)) != NULL)
+	return why;
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(st & DW1000_FLG_SYS_STATUS_RXRFTO))
+	return REASON("RXRFTO not set %" PRIu64 " ticks after the turn-on"
+		      " (SYS_STATUS 0x%08" PRIx32 "): the turn-on did not"
+		      " start the timeout", FWTO_TICKS, st);
+    if (!line_state(&rose))
+	return "no interrupt for the frame wait timeout after WAIT4RESP";
+    if (delta(started, rose) != (int64_t)FWTO_TICKS)
+	return REASON("RXRFTO raised the line %" PRId64 " ticks after the"
+		      " send, want %" PRIu64, delta(started, rose),
+		      FWTO_TICKS);
+
     if (!wait_irq(dw, IRQ_TIMEOUT_MS))
-	return "no interrupt for the frame wait timeout after WAIT4RESP;"
-	       " the turn-on did not start the timeout";
+	return "no interrupt for the frame wait timeout after WAIT4RESP";
     if (!evt.rx_timeout)
 	return "the rx_timeout callback was not called";
     if (!(evt.rx_timeout_status & DW1000_FLG_SYS_STATUS_RXRFTO))
 	return REASON("RXRFTO not in the status (0x%08" PRIx32 ")",
 		      evt.rx_timeout_status);
 
-    elapsed = delta(started, dw1000_get_system_time(dw));
-    if (elapsed < (int64_t)MSEC(18))
-	return REASON("the timeout came %" PRId64 " ticks after the send,"
-		      " and 19500 units of 65536 ticks is 20 ms", elapsed);
-
     dw1000_rx_set_timeout(dw, 0);
     return NULL;
+}
+
+static const char *
+step_wait4resp(dw1000_t *dw, struct stub *s)
+{
+    return frozen(wait4resp_frozen, dw, s);
 }
 
 /* A polling host acknowledges a delayed send with
@@ -6432,15 +6496,21 @@ done:
 /* A delayed receive requested over an immediate send on the air keeps
  * its mode and its deadline: once the send completes the receiver waits
  * for DX_TIME (PMSC 3, RX_WAIT) instead of listening at once (PMSC 5),
- * and it comes up at that time. The stub holds the completion, so that
- * the request finds the send on the air.
+ * and it comes up at that time. The stub holds the completion until the
+ * step releases it, so that the request finds the send on the air.
+ *
+ * On the frozen clock the receiver comes up at DX_TIME to the tick (its
+ * low nine bits cleared, as the chip's): one tick short of it the state
+ * is still RX_WAIT and the medium has not been asked to receive; at it,
+ * RX and one request.
  */
 static const char *
-step_delayed_rx_over_send_keeps_deadline(dw1000_t *dw, struct stub *s)
+delayed_rx_over_send_frozen(dw1000_t *dw, struct stub *s)
 {
     const char *why = NULL;
-    uint64_t    dx;
-    unsigned    pmsc;
+    uint64_t    now, dx;
+    int64_t     ahead;
+    unsigned    pmsc, before, count;
     int         rc;
 
     cfgp->rx_keep_on = 0;
@@ -6448,7 +6518,8 @@ step_delayed_rx_over_send_keeps_deadline(dw1000_t *dw, struct stub *s)
 
     pthread_mutex_lock(&s->lock);
     s->deliver          = false;
-    s->tx_done_delay_ms = 100;
+    s->tx_done_delay_ms = 0;
+    s->hold_for_step    = true;
     pthread_mutex_unlock(&s->lock);
 
     dw1000_txrx_idle(dw);
@@ -6461,9 +6532,9 @@ step_delayed_rx_over_send_keeps_deadline(dw1000_t *dw, struct stub *s)
 	goto done;
     }
 
-    /* Well past the held completion, with room for a loaded machine. */
-    dx = (dw1000_get_system_time(dw) + MSEC(400)) &
-	 ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    now   = dw1000_get_system_time(dw);
+    dx    = (now + MSEC(5)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    ahead = delta(now, dx & ~0x1FFull);
     dw1000_txrx_set_time(dw, dx);
     rc = dw1000_rx_start(dw, DW1000_RX_DELAYED_START);
     if (rc != 0) {
@@ -6472,6 +6543,14 @@ step_delayed_rx_over_send_keeps_deadline(dw1000_t *dw, struct stub *s)
 	goto done;
     }
 
+    if (!stub_wait_held(s, IRQ_TIMEOUT_MS)) {
+	why = "the stub holds no completion for the send";
+	goto done;
+    }
+    pthread_mutex_lock(&s->lock);
+    before = s->rxcfg_count;
+    pthread_mutex_unlock(&s->lock);
+    stub_release_tx_done(s);
     if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
 	why = "no completion for the send";
 	goto done;
@@ -6484,17 +6563,49 @@ step_delayed_rx_over_send_keeps_deadline(dw1000_t *dw, struct stub *s)
 	goto done;
     }
 
-    usleep(600000);
+    if ((why = advance((uint64_t)ahead - 1)) != NULL)
+	goto done;
     pmsc = sys_state_pmsc(dw);
-    if (pmsc != 5)
-	why = REASON("PMSC reads %u past DX_TIME, not 5 (RX)", pmsc);
+    pthread_mutex_lock(&s->lock);
+    count = s->rxcfg_count;
+    pthread_mutex_unlock(&s->lock);
+    if (pmsc != 3) {
+	why = REASON("PMSC reads %u a tick before DX_TIME, not 3 (RX_WAIT)",
+		     pmsc);
+	goto done;
+    }
+    if (count != before) {
+	why = "the receiver asked the medium to receive a tick before"
+	      " DX_TIME";
+	goto done;
+    }
+
+    if ((why = advance(1)) != NULL)
+	goto done;
+    pmsc = sys_state_pmsc(dw);
+    pthread_mutex_lock(&s->lock);
+    count = s->rxcfg_count;
+    pthread_mutex_unlock(&s->lock);
+    if (pmsc != 5) {
+	why = REASON("PMSC reads %u at DX_TIME, not 5 (RX)", pmsc);
+	goto done;
+    }
+    if (count != before + 1)
+	why = REASON("the medium was asked to receive %u times at DX_TIME,"
+		     " want 1", count - before);
 
 done:
-    pthread_mutex_lock(&s->lock);
-    s->tx_done_delay_ms = 0;
-    pthread_mutex_unlock(&s->lock);
+    /* A completion still held is let go: landing before the TRXOFF it
+     * completes the send, after it the model drops it. */
+    stub_release_tx_done(s);
     dw1000_txrx_off(dw);
     return why;
+}
+
+static const char *
+step_delayed_rx_over_send_keeps_deadline(dw1000_t *dw, struct stub *s)
+{
+    return frozen(delayed_rx_over_send_frozen, dw, s);
 }
 
 /* rx_keep_on, the receiver up: a delayed receive programmed in the
