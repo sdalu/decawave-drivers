@@ -102,6 +102,16 @@ _dw1000_ioline_clear(dw1000_ioline_t line) {
     (void)line;
 }
 
+static inline void
+_dw1000_ioline_pull_low(dw1000_ioline_t line) {
+    (void)line;
+}
+
+static inline void
+_dw1000_ioline_release(dw1000_ioline_t line) {
+    (void)line;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* SPI                                                                  */

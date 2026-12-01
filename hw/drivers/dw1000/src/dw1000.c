@@ -1184,10 +1184,11 @@ void dw1000_hardreset(dw1000_t *dw) {
 	return;
 
     // Perform hard reset
-    // DS §1.2: Reset pin must be de-asserter at least 10 ns.
-    _dw1000_ioline_clear(dw->config->reset);
+    // Datasheet §5.6.3.1: RSTn is pulled low at least T_RST_OK (10 ns),
+    // then released to high impedance; it is never driven high.
+    _dw1000_ioline_pull_low(dw->config->reset);
     _dw1000_delay_usec(1); // Be large, using 1µs instead of 10ns
-    _dw1000_ioline_set(dw->config->reset);
+    _dw1000_ioline_release(dw->config->reset);
 
     // Ensure wake up after reset
     if (dw->config->wakeup != DW1000_IOLINE_NONE)

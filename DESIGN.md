@@ -104,6 +104,7 @@ the macros, the source implements the SPI transfers. The whole contract:
 | `dw1000_ioline_t`                    | a GPIO line                  |
 | `DW1000_IOLINE_NONE`                 | sentinel for "not wired"     |
 | `_dw1000_ioline_set/clear()`         | drive it high or low         |
+| `_dw1000_ioline_pull_low/release()`  | reset line: low, then let go |
 | `_dw1000_delay_usec/msec()`          | busy wait, or sleep          |
 | `DW1000_ASSERT(cond, reason)`        | programming-error trap       |
 | `dw1000_spi_driver_t`                | bus handle, plus `int error` |

@@ -86,6 +86,17 @@ _dw1000_ioline_clear(dw1000_ioline_t line) {
     hal_gpio_write(line, 0);
 }
 
+/* Reset pair: drive low, then let go to high impedance (an input). */
+static inline void
+_dw1000_ioline_pull_low(dw1000_ioline_t line) {
+    hal_gpio_init_out(line, 0);
+}
+
+static inline void
+_dw1000_ioline_release(dw1000_ioline_t line) {
+    hal_gpio_init_in(line, HAL_GPIO_PULL_NONE);
+}
+
 
 
 /*----------------------------------------------------------------------*/

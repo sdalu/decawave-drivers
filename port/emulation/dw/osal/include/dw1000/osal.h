@@ -122,6 +122,8 @@ typedef struct dw1000_ioline {
 
 void _dw1000_ioline_set(dw1000_ioline_t line);
 void _dw1000_ioline_clear(dw1000_ioline_t line);
+void _dw1000_ioline_pull_low(dw1000_ioline_t line);
+void _dw1000_ioline_release(dw1000_ioline_t line);
 
 
 

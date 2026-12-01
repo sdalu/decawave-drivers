@@ -101,6 +101,50 @@ _dw1000_ioline_clear(dw1000_ioline_t line) {
     }
 }
 
+/* The reset line: pulled low, then let go to high impedance, never
+ * driven high (datasheet §5.6.3.1). The level is written before the
+ * pin turns output, so it never drives the previous high. Deck pins go
+ * through the deck API (pinMode's OUTPUT is push-pull, INPUT no pull),
+ * as the Loco deck driver resets its DW1000; GPIOC lines get the same
+ * GPIO_Init settings pinMode() uses. */
+static inline void
+_dw1000_ioline_reset_mode(dw1000_ioline_t line, int output) {
+    if (line > 0xFFFF) {
+	GPIO_TypeDef *port;
+	uint16_t      pin  = line & 0xFFFF;
+	switch(line >> 16) {
+	case 3: port = GPIOC; break;
+	default:
+	    /* No mapping for this port index: see _dw1000_ioline_set(). */
+	    DW1000_ASSERT(0, "unhandled GPIO port");
+	    return;
+	}
+	GPIO_InitTypeDef init = { 0 };
+	init.GPIO_Pin   = pin;
+	init.GPIO_Mode  = output ? GPIO_Mode_OUT : GPIO_Mode_IN;
+	init.GPIO_OType = GPIO_OType_PP;
+	init.GPIO_PuPd  = GPIO_PuPd_NOPULL;
+	init.GPIO_Speed = GPIO_Medium_Speed;
+	if (output)
+	    GPIO_WriteBit(port, pin, 0);
+	GPIO_Init(port, &init);
+    } else {
+	if (output)
+	    digitalWrite(line, LOW);
+	pinMode(line, output ? OUTPUT : INPUT);
+    }
+}
+
+static inline void
+_dw1000_ioline_pull_low(dw1000_ioline_t line) {
+    _dw1000_ioline_reset_mode(line, 1);
+}
+
+static inline void
+_dw1000_ioline_release(dw1000_ioline_t line) {
+    _dw1000_ioline_reset_mode(line, 0);
+}
+
 
 
 /*----------------------------------------------------------------------*/

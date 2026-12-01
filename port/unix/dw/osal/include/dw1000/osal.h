@@ -83,6 +83,18 @@ _dw1000_ioline_clear(dw1000_ioline_t line) {
     bitters_gpio_pin_write(line, 0);
 }
 
+/* The reset line is requested open-drain (BITTERS_GPIO_MODE_OPEN_DRAIN):
+ * bitters cannot reconfigure a requested line, so writing 1 lets go of it. */
+static inline void
+_dw1000_ioline_pull_low(dw1000_ioline_t line) {
+    bitters_gpio_pin_write(line, 0);
+}
+
+static inline void
+_dw1000_ioline_release(dw1000_ioline_t line) {
+    bitters_gpio_pin_write(line, 1);
+}
+
 
 
 /*----------------------------------------------------------------------*/

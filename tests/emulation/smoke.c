@@ -1243,6 +1243,22 @@ step_acc_enable_then_off(dw1000_t *dw, struct stub *s)
 }
 #endif
 
+/* RSTn is released, never set: only dw1000_hardreset() resets the model.
+ * TX_FCTRL is non-zero after a reset. */
+static const char *
+step_hardreset(dw1000_t *dw)
+{
+    _dw1000_reg_write32(dw, DW1000_REG_TX_FCTRL, DW1000_OFF_NONE, 0);
+    _dw1000_ioline_set(dw->config->reset);
+    if (_dw1000_reg_read32(dw, DW1000_REG_TX_FCTRL, DW1000_OFF_NONE) != 0)
+	return "a plain set of the reset line reset the model";
+
+    dw1000_hardreset(dw);
+    if (_dw1000_reg_read32(dw, DW1000_REG_TX_FCTRL, DW1000_OFF_NONE) == 0)
+	return "dw1000_hardreset did not reset the model";
+    return NULL;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* Plumbing                                                             */
@@ -1597,6 +1613,7 @@ main(void)
 			step_acc_enable_then_off(&dw, &stub));
 #endif
 
+    step("hardreset releases the reset line", step_hardreset(&dw));
     step("clock seam", step_clock_seam());
 
     {

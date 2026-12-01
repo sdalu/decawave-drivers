@@ -770,6 +770,10 @@ typedef struct dw1000_config {
     dw1000_ioline_t   irq;
     /**
      * @brief Reset line
+     *
+     * Pulled low, then released, never driven high: the port or
+     * board must let the line float when released (open-drain or
+     * input).
      */
     dw1000_ioline_t   reset;
     /**
@@ -1495,7 +1499,10 @@ void dw1000_init(dw1000_t *dw, const dw1000_config_t *cfg);
  *       need to be performed by calling @p dw1000_initialise
  *
  * @details Perform a hard reset of the DW1000,
- *          if not supported this is a no-op
+ *          if not supported this is a no-op. The reset line is
+ *          pulled low, then released (datasheet §5.6.3.1); the port
+ *          or board must let it float when released (open-drain
+ *          or input).
  *
  * @param[in]  dw       driver context
  */

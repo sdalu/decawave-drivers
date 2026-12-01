@@ -424,8 +424,7 @@ void
 _dw1000_ioline_set(dw1000_ioline_t line) {
     switch(line->line) {
     case DW1000_IOLINE_RESET:
-	dw1000_emulation_reset(line->emulation);
-	
+	// Reset is released, never set (datasheet §5.6.3.1)
         break;
     case DW1000_IOLINE_WAKEUP:
 	EMU_FATAL("unimplemented: wakeup line not implemented");
@@ -441,6 +440,17 @@ _dw1000_ioline_clear(dw1000_ioline_t line) {
     case DW1000_IOLINE_WAKEUP:
 	break;
     }
+}
+
+void
+_dw1000_ioline_pull_low(dw1000_ioline_t line) {
+    (void)line;   // the model resets on release
+}
+
+void
+_dw1000_ioline_release(dw1000_ioline_t line) {
+    if (line->line == DW1000_IOLINE_RESET)
+	dw1000_emulation_reset(line->emulation);
 }
 
 

@@ -76,6 +76,19 @@ _dw1000_ioline_clear(dw1000_ioline_t line) {
     palClearLine(line);
 }
 
+/* Reset pair: the level is cleared before the mode changes, so the pin
+ * never drives high; release returns it to high impedance. */
+static inline void
+_dw1000_ioline_pull_low(dw1000_ioline_t line) {
+    palClearLine(line);
+    palSetLineMode(line, PAL_MODE_OUTPUT_PUSHPULL);
+}
+
+static inline void
+_dw1000_ioline_release(dw1000_ioline_t line) {
+    palSetLineMode(line, PAL_MODE_INPUT);
+}
+
 
 
 /*----------------------------------------------------------------------*/

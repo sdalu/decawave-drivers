@@ -491,8 +491,8 @@ ioline_reset.emulation = emulation;   /* RESET line */
 spi.emulation          = emulation;   /* SPI bus    */
 ```
 
-`_dw1000_ioline_set/clear()` and `_dw1000_spi_send/recv()` read that
-field to find their model. `line_cb(DW1000_IOLINE_IRQ, args)` is the IRQ
+`_dw1000_ioline_set/clear()`, `_dw1000_ioline_pull_low/release()` and
+`_dw1000_spi_send/recv()` read that field to find their model. `line_cb(DW1000_IOLINE_IRQ, args)` is the IRQ
 edge (see Threads).
 
 

@@ -157,6 +157,21 @@ _dw1000_ioline_clear(dw1000_ioline_t line) {
 #endif
 }
 
+/* Reset pair: drive low, then let go to high impedance (an input). */
+#if KERNEL_VERSION_NUMBER < 0x020200
+#error "_dw1000_ioline_pull_low/_release need Zephyr 2.2 (gpio_pin_configure flags)"
+#endif
+
+static inline void
+_dw1000_ioline_pull_low(dw1000_ioline_t line) {
+    gpio_pin_configure(line->gpio_dev, line->gpio_pin, GPIO_OUTPUT_LOW);
+}
+
+static inline void
+_dw1000_ioline_release(dw1000_ioline_t line) {
+    gpio_pin_configure(line->gpio_dev, line->gpio_pin, GPIO_INPUT);
+}
+
 
 
 /*----------------------------------------------------------------------*/
