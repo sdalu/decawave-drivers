@@ -391,7 +391,9 @@ on stderr when the count moves: `lost N frame(s): forwarding fell behind
 the radio`. An overrun on the *chip* (both buffers held and a third
 frame arriving) loses frames too, but earlier and for a different
 reason, so it is counted and reported separately: the driver recovers it
-and reports it through the `rx_error` callback, which re-arms. That
+and reports it through the `rx_error` callback, which re-arms the
+receiver unless the driver keeps it on itself (`--no-rxauto` or
+`--no-dblbuff`). That
 callback is not optional under double buffering, as
 `dw1000_initialise()` refuses `dblbuff` without one.
 

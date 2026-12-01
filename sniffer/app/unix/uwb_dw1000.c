@@ -52,6 +52,11 @@ static void (*uwb_cb_rx_bad_frame)(
  */
 static struct uwb_rx_errors rx_errors;
 
+/* The rx_keep_on choice made at init: when set, the driver enables the
+ * receiver itself at the end of every event pass and the callbacks
+ * re-arm nothing (dw1000.h, rx_keep_on). */
+static bool driver_keeps_rx_on;
+
 /* The chip side of capture.c's read-out seam, in both its forms. Which
  * one uwb_capture_ops() hands back is the whole of what `--metadata`
  * and `--no-metadata` select: with read_meta NULL the callback spends no
@@ -182,8 +187,9 @@ _rx_bad_frame(dw1000_t *drv, uint32_t status, size_t length)
 
 
 /* Every receive error, the overrun included, arrives here, and re-arming
- * is the host's job for all of them: the driver's overrun recovery puts
- * the chip back in order and reports, but enables nothing.
+ * is the host's job for all of them unless the driver keeps the receiver
+ * on (driver_keeps_rx_on): the driver's overrun recovery puts the chip
+ * back in order and reports, but enables nothing.
  *
  * The response is the same whatever the reason. Counting the status word
  * is not about the response but about the report: an overrun (RXOVRR) means frames were received and
@@ -223,7 +229,11 @@ _rx_error(dw1000_t *drv, uint32_t status)
 		    DW1000_FLG_SYS_STATUS_RXOVRR)))
 	rx_errors.unexplained++;
 
-    dw1000_rx_start(drv, DW1000_RX_IMMEDIATE);
+    /* With rx_keep_on the driver re-enables the receiver at the end of
+     * this pass; a second enable from here would be the callback
+     * re-arming what dw1000.h says it re-arms nothing of. */
+    if (!driver_keeps_rx_on)
+	dw1000_rx_start(drv, DW1000_RX_IMMEDIATE);
 }
 
 
@@ -407,6 +417,7 @@ uwb_init(struct uwb_config *uwb_cfg)
 	 * the carrier integrator. */
 	cfg->rxauto     = uwb_cfg->rxauto ? 1 : 0;
 	cfg->rx_keep_on = (uwb_cfg->rxauto && uwb_cfg->dblbuff) ? 0 : 1;
+	driver_keeps_rx_on = (cfg->rx_keep_on != 0);
     }
 
     dw1000_init(drv, cfg);                             // DW creation
