@@ -320,6 +320,8 @@ TX_WAIT ─────┼──────────── TX ────�
 
 - Its own stamps are exact: `TX_RAWST` = `DX_TIME` with the low 9 bits
   clear, `TX_STAMP` = that + `TX_ANTD`; the server's stamp is discarded.
+  Delayed or not, `TX_ANTD` is the value the send was built with: a
+  rewrite while it is on the air changes neither stamp.
 - **The other nodes' view is not exact.** The server times their
   arrival from the instant the `TX` reached it, which carries the
   deadline thread's wake-up, tens of µs (metres). Fixing it needs the

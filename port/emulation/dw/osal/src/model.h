@@ -215,6 +215,7 @@ struct dw1000_emulation {
     uint64_t			tx_rawst;	/* RMARKER, from DX_TIME  */
     uint64_t			tx_start;	/* ... less Ton, 64 bits  */
     uint64_t			tx_rmarker;	/* tx_start plus Ton      */
+    uint16_t			tx_antd;	/* TX_ANTD, as built      */
 
     struct e_register   reg[DW1000_COUNT_REGISTERS];
 

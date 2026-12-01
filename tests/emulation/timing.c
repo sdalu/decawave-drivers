@@ -991,6 +991,106 @@ step_tx_delayed(dw1000_t *dw, struct stub *s)
     return frozen(tx_delayed_frozen, dw, s);
 }
 
+/* TX_ANTD rewritten between a send and its completion: the send keeps
+ * the antenna delay it was built with, the one the medium was told, so
+ * TX_STAMP and TX_RAWST are those of the old value. Delayed, TX_STAMP is
+ * DX_TIME plus the old delay; immediate, TX_RAWST is the medium's stamp
+ * less it. The new value is 512 ticks on, so that a model taking it would
+ * still find the raw stamp on its 512-tick boundary and report wrong
+ * stamps rather than stop.
+ */
+static const char *
+tx_antd_kept_frozen(dw1000_t *dw, struct stub *s)
+{
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    uint16_t       antd = _dw1000_reg_read16(dw, DW1000_REG_TX_ANTD,
+					     DW1000_OFF_NONE);
+    uint64_t       now, dx, want_raw, raw, stamp, medium;
+    int64_t        ahead;
+    const char    *why = NULL;
+
+    evt_reset();
+    pthread_mutex_lock(&s->lock);
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+
+    // Delayed: the stamps are worked out from DX_TIME at the completion
+    now      = dw1000_get_system_time(dw);
+    dx       = (now + MSEC(5)) & mask;
+    want_raw = dx & ~0x1FFull;
+    ahead    = delta(now, want_raw);
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    dw1000_txrx_set_time(dw, dx);
+    if (dw1000_tx_start(dw, DW1000_TX_DELAYED_START) != 0) {
+	why = "dw1000_tx_start refused a send programmed 5 ms ahead";
+	goto done;
+    }
+    _dw1000_reg_write16(dw, DW1000_REG_TX_ANTD, DW1000_OFF_NONE,
+			(uint16_t)(antd + 512));
+    if ((why = advance((uint64_t)ahead)) != NULL)
+	goto done;
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+	why = "no completion for the delayed send";
+	goto done;
+    }
+    stamp = dw1000_tx_get_rmarker_time(dw);
+    if (stamp != ((want_raw + antd) & mask)) {
+	why = REASON("delayed: TX_STAMP is 0x%010" PRIx64 ", want DX_TIME"
+		     " plus the antenna delay the send carried, 0x%010"
+		     PRIx64, stamp, (want_raw + antd) & mask);
+	goto done;
+    }
+
+    // Immediate: the medium's stamp, held until TX_ANTD has changed
+    _dw1000_reg_write16(dw, DW1000_REG_TX_ANTD, DW1000_OFF_NONE, antd);
+    evt_reset();
+    pthread_mutex_lock(&s->lock);
+    s->hold_for_step = true;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    if (dw1000_tx_start(dw, DW1000_TX_IMMEDIATE) != 0) {
+	why = "dw1000_tx_start refused an immediate send";
+	goto done;
+    }
+    if (!stub_wait_held(s, IRQ_TIMEOUT_MS)) {
+	why = "the stub holds no completion for the immediate send";
+	goto done;
+    }
+    _dw1000_reg_write16(dw, DW1000_REG_TX_ANTD, DW1000_OFF_NONE,
+			(uint16_t)(antd + 512));
+    pthread_mutex_lock(&s->lock);
+    medium = s->held_time;
+    pthread_mutex_unlock(&s->lock);
+    stub_release_tx_done(s);
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+	why = "no completion for the immediate send";
+	goto done;
+    }
+    raw   = tx_get_rawst(dw);
+    stamp = dw1000_tx_get_rmarker_time(dw);
+    if (raw != ((medium - antd) & mask))
+	why = REASON("immediate: TX_RAWST is 0x%010" PRIx64 ", want the"
+		     " medium's stamp less the antenna delay the send"
+		     " carried, 0x%010" PRIx64, raw, (medium - antd) & mask);
+    else if (stamp != medium)
+	why = REASON("immediate: TX_STAMP is 0x%010" PRIx64 ", want the"
+		     " medium's 0x%010" PRIx64, stamp, medium);
+
+done:
+    stub_release_tx_done(s);
+    _dw1000_reg_write16(dw, DW1000_REG_TX_ANTD, DW1000_OFF_NONE, antd);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_tx_antd_kept(dw1000_t *dw, struct stub *s)
+{
+    return frozen(tx_antd_kept_frozen, dw, s);
+}
+
 /* A delayed send programmed for a time already gone by. UM 3.3 raises
  * HPDWARN and leaves the decision to the host; the driver's decision is
  * to cancel and report -1.
@@ -7781,6 +7881,7 @@ main(void)
 
     step("sys_time runs",        step_sys_time(&dw, &stub));
     step("tx delayed",           step_tx_delayed(&dw, &stub));
+    step("tx antenna delay kept with the send", step_tx_antd_kept(&dw, &stub));
     step("tx delayed, late",     step_tx_delayed_late(&dw, &stub));
     step("tx delayed after late",step_tx_delayed_after_late(&dw, &stub));
     step("tx delayed, flags cleared at the instant",

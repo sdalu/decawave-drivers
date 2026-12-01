@@ -276,6 +276,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
     iopkt->type             = DW1000_RSVC_TX;
     iopkt->tx.flags         = flags;
     iopkt->tx.antenna_delay = E_REG_IC_READ16_KEY(e, TX_ANTD);
+    e->tx_antd              = iopkt->tx.antenna_delay;
     iopkt->tx.seq           = ++e->tx_seq;
 
     // Deal with CRC
@@ -397,7 +398,11 @@ bool e_tx_done_locked(struct dw1000_emulation *e,
 	return false;
     }
 
-    uint64_t antd = E_REG_IC_READ16_KEY(e, TX_ANTD);
+    /* The antenna delay this send was built with, the one the server
+     * was told and stamped with: a host may rewrite TX_ANTD while the
+     * frame is on the air, and the stamps are this send's.
+     */
+    uint64_t antd = e->tx_antd;
     uint64_t raw;
 
     if (e->tx_delayed) {
