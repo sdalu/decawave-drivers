@@ -393,6 +393,12 @@ clock's own delta. The anchor is renewed on a frame that
 - falls more than 1e14 ns from the anchor: a bound on the conversion's
   64-bit arithmetic, not on the clocks.
 
+A renewal can move the time backwards (a transmitter crystal faster than
+this host's runs ahead of the host clock until the 2 ms bound is hit),
+so a timestamp not after the previous one in the file is written as the
+previous plus 1 ns, and the anchor is kept as computed: no packet is
+stamped earlier than the one before it.
+
 A frame without metadata has no chip time: it takes the host time and
 drops the anchor, since the next frame cannot be placed against it. Units
 become nanoseconds as `units * 625 / 39936` (the exact ratio, rounded to

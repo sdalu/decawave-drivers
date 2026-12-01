@@ -951,6 +951,7 @@ case_epb_timestamp(void)
 #define MS_UNITS	UINT64_C(63897600)
 #define MS_NS		INT64_C(1000000)
 #define RX_WRAP		(UINT64_C(1) << 40)
+#define FAST_N		100500
 #define T0_NS		(INT64_C(1700000000) * INT64_C(1000000000))
 
 /* One frame to write: its chip stamp (NULL-free: @p meta says whether
@@ -1138,6 +1139,29 @@ case_chip_timestamps(void)
 	    tc[1999] - tc[1] > (uint64_t)(1998 * 5 * MS_NS) + 1000)
 	    return REASON("chain span %" PRIu64 " ns, want 9990000000 from"
 			  " the chip", tc[1999] - tc[1]);
+    }
+
+    /* A chip crystal 20 ppm faster than the host's, frames 1 ms apart:
+     * the chip time gains 20 ns a frame on the wall, so after 100 000
+     * frames it is 2 ms ahead and the bound forces a re-anchor, which
+     * steps back. No timestamp is earlier than, or equal to, the one
+     * before it. */
+    {
+	static struct ts_in fast[FAST_N];
+	static uint64_t     tf[FAST_N];
+
+	for (i = 0; i < FAST_N; i++) {
+	    fast[i].meta    = 1;
+	    fast[i].rx      = (i * (MS_UNITS + 1278)) & (RX_WRAP - 1u);
+	    fast[i].wall_ns = T0_NS + (int64_t)i * MS_NS;
+	}
+	if ((why = write_stamps("ts-fast.pcapng", fast, FAST_N, tf)) != NULL)
+	    return why;
+	for (i = 1; i < FAST_N; i++) {
+	    if (tf[i] <= tf[i - 1])
+		return REASON("frame %zu at %" PRIu64 " ns is not after the"
+			      " one before, %" PRIu64, i, tf[i], tf[i - 1]);
+	}
     }
     return NULL;
 }

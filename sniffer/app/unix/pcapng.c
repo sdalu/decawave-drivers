@@ -365,7 +365,8 @@ format_uwbs_comment(char *out, size_t outsz, const struct capture_frame *frame)
  *    conversion below would overflow 64 bits.
  * A frame without metadata has no chip time: it takes its host time and
  * the anchor is dropped, since the frames after it cannot be placed
- * against it. */
+ * against it. A renewal can step the time back; frame_timestamp()
+ * below keeps the file's order. */
 #define TS_GAP_NS	INT64_C(1000000000)
 #define TS_DRIFT_NS	INT64_C(2000000)
 #define TS_SPAN_NS	INT64_C(100000000000000)
@@ -385,6 +386,8 @@ static bool    ts_anchored;
 static int64_t ts_anchor_wall;	/* ns, CLOCK_REALTIME            */
 static uint64_t ts_anchor_rx;	/* chip units, 40 bits           */
 static int64_t ts_prev_wall;	/* ns, the previous frame's wall */
+static bool    ts_have_last;	/* a timestamp has been returned  */
+static uint64_t ts_last;	/* ns, the last one returned     */
 
 /* Chip units to nanoseconds, rounded to nearest, sign kept. The product
  * units * 625 cannot overflow: |units| stays below 2^46 here (TS_SPAN_NS
@@ -417,9 +420,9 @@ floor_div(int64_t a, int64_t b)
     return (a % b < 0) ? q - 1 : q;
 }
 
-/* The EPB timestamp of @p frame, in nanoseconds since the epoch. */
+/* The EPB timestamp of @p frame before the order is enforced. */
 static uint64_t
-frame_timestamp(const struct capture_frame *frame)
+frame_time(const struct capture_frame *frame)
 {
     int64_t wall = (int64_t)frame->wall.tv_sec * INT64_C(1000000000)
 		   + (int64_t)frame->wall.tv_nsec;
@@ -460,6 +463,24 @@ frame_timestamp(const struct capture_frame *frame)
 	return (uint64_t)wall;
     }
     return (uint64_t)derived;
+}
+
+/* The EPB timestamp of @p frame, in nanoseconds since the epoch. A
+ * re-anchor to the host clock can step back (a chip crystal faster than
+ * the host's runs ahead of it until the bound is hit), so a time not
+ * after the previous one is held one nanosecond past it: the file never
+ * shows a packet earlier than the one before it. The anchor stays as
+ * frame_time() computed it. */
+static uint64_t
+frame_timestamp(const struct capture_frame *frame)
+{
+    uint64_t t = frame_time(frame);
+
+    if (ts_have_last && (t <= ts_last))
+	t = ts_last + 1;
+    ts_last      = t;
+    ts_have_last = true;
+    return t;
 }
 
 static int
@@ -623,6 +644,7 @@ pcapng_open(const char *path, uint32_t snaplen)
 
     pcapng_file = f;
     ts_anchored = false;
+    ts_have_last = false;
     pcapng_live = f == stdout ||
 	(fstat(fileno(f), &st) == 0 && S_ISFIFO(st.st_mode));
 
