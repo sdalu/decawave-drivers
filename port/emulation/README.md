@@ -553,15 +553,21 @@ include path.
 Both keep the last frame sent, complete it with TX_STAMP
 `ROUNDUP(now) + TX_ANTD`, and hand it back on `RX_CONFIG` stamped `now`
 (`dw1000_emulation_clock()`). A step changes that under `fx_lock()` or
-`fx_wire_lock()`.
+`fx_wire_lock()`. On `fx`, `hold_for_step` holds the next completion
+until `fx_release_held()`; `hold_tx_done` holds it until the next send,
+and sends it just ahead of that one's. On `fx_wire`,
+`rx_frame_delay_ms` sends the frame that long after the answer, the
+server answering nothing else meanwhile. `fx_wire_vanish()` takes a
+server away as an exiting process does.
 
 - `smoke.c`: on `fx`, except four steps on `fx_wire` (malformed
   datagrams, a descriptor released on close, destroy before close, the
   clock seam); covers send, receive, bad FCS, ranging frame, the
   callback calling the driver, teardown, receive plans.
-- `timing.c`: its medium stamps with `dw1000_emulation_clock()`, holds
-  frames; covers `SYS_TIME`, delayed send and receive, timeouts; steps
-  on the frozen test clock.
+- `timing.c`: on `fx`, delivery off, except five steps on `fx_wire`
+  (the late frame fenced by a round trip, create/destroy cycles, the
+  unanswered call, the late reply, the vanishing server); covers `SYS_TIME`, delayed send and receive,
+  timeouts; steps on the frozen test clock.
 - `dblbuff.c`: its medium sends a burst of numbered frames per `RX_CONFIG`;
   covers the swinging set, overrun, the LDE cut.
 

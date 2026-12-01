@@ -46,8 +46,13 @@ struct fx_policy {
     bool     silent;            /* RX_CONFIG hands nothing back */
     bool     answer_tx;         /* a send is answered with its own frame
                                  * right after its completion */
-    bool     hold_tx_done;      /* not served yet: fatal when set */
-    bool     hold_for_step;     /* not served yet: fatal when set */
+    bool     hold_tx_done;      /* the next send's completion is held
+                                 * until the send after it, and sent
+                                 * just ahead of that one's own */
+    bool     hold_for_step;     /* the next send's completion is held
+                                 * until fx_release_held(); the fixture
+                                 * clears either hold as it takes one,
+                                 * inside the send */
     unsigned corrupt_nth;       /* the nth delivery damages the last byte
                                  * of the frame kept, for good; 0: none */
     uint64_t tx_done_delay;     /* ticks from the send to its completion */
@@ -64,6 +69,9 @@ struct fx_wire_policy {
                                  * medium may send, and no frame */
     bool     shutdown;          /* RSVC_CLOSE ends the server */
     unsigned reply_late_ms;     /* RX_CONFIG is answered this late */
+    unsigned rx_frame_delay_ms; /* the frame follows the answer this late;
+                                 * the server, single-threaded, answers
+                                 * nothing else meanwhile */
 };
 
 /* What the medium saw, a copy taken under its lock. */
@@ -71,11 +79,12 @@ struct fx_counts {
     unsigned tx;                /* sends */
     unsigned rx_config;         /* receiver enables */
     unsigned delivered;         /* frames handed back on RX_CONFIG */
-    unsigned held_sent;         /* not served yet: 0 */
+    unsigned held_sent;         /* held completions released */
     unsigned sent;              /* not served yet: 0 */
     unsigned landed;            /* not served yet: 0 */
     uint64_t tx_seen_at;        /* fx_now() at the last send */
-    uint64_t tx_done_time;      /* TX_STAMP of the last completion */
+    uint64_t tx_done_time;      /* TX_STAMP of the last completion, or
+                                 * of the send held, taken at the send */
     uint64_t rx_time;           /* RX_STAMP of the last frame */
     uint64_t last_rx_stamp;     /* the same */
     uint8_t  frame[DW1000_FRAME_MAXSIZE]; /* the frame kept, FCS included */
@@ -127,6 +136,13 @@ void fx_deliver(struct fx *f, uint64_t after,
 void fx_complete(struct fx *f, uint64_t after, uint32_t seq, uint16_t antd);
 
 /**
+ * The completion held (hold_tx_done, hold_for_step), now, with the stamp
+ * taken at its send, then its send's own frame if answer_tx was set at
+ * that send. A hold not taken yet is cancelled. Whether one was held.
+ */
+bool fx_release_held(struct fx *f);
+
+/**
  * A medium server on a socket in a fresh directory named for @p name
  * (make_socket_dir()), answering OPEN, SEED_GET, CLOSE, and UWB_IO by
  * its policy (deliver set). NULL on failure.
@@ -149,6 +165,11 @@ void fx_wire_queue_rx(struct fx_wire *w, const uint8_t *frame, size_t len);
 /** An RX interrupt with @p frame to the node that opened last, now, or
  *  dropped when its socket is full. */
 void fx_wire_send_rx(struct fx_wire *w, const uint8_t *frame, size_t len);
+
+/** The server goes away as an exiting process's does: its socket shut
+ *  down and closed, its path removed. A node still connected then fails
+ *  its sends. fx_wire_stop() still frees @p w. */
+void fx_wire_vanish(struct fx_wire *w);
 
 /** Stop the server, close its socket, remove its directory (a warning
  *  when it cannot), free @p w. */

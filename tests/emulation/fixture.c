@@ -64,6 +64,19 @@ struct fx_ev {
     uint16_t        antd;
 };
 
+/* A completion held back (hold_tx_done, hold_for_step), with its send's
+ * frame for the answer.
+ */
+struct fx_held {
+    uint32_t seq;
+    uint64_t stamp;                     /* taken at the send */
+    bool     by_step;                   /* fx_release_held() lets it go */
+    bool     answer;                    /* answer_tx, at the send */
+    bool     ranging;
+    size_t   len;
+    uint8_t  frame[DW1000_FRAME_MAXSIZE];
+};
+
 struct fx {
     struct dw1000_emulation *e;         /* set before any thread reads it */
 
@@ -71,6 +84,7 @@ struct fx {
     struct fx_policy policy;
     struct fx_counts counts;
     bool             have_frame;        /* counts.frame holds a send */
+    struct fx_held  *held;              /* the completion held, or NULL */
 
     pthread_mutex_t  clock;             /* guards queue, stop */
     pthread_cond_t   wake;              /* on CLOCK_MONOTONIC */
@@ -102,10 +116,16 @@ fx_deliver_now(struct fx *f, const uint8_t *frame, size_t len, bool ranging)
 /* The port asserts that TX_STAMP less its own TX_ANTD lands on a 512-tick
  * boundary: round first, then add the antenna delay the node supplied.
  */
+static uint64_t
+fx_tx_stamp(struct fx *f, uint16_t antd)
+{
+    return (DW1000_CLOCK_ROUNDUP(fx_now(f)) + antd) & FX_CLOCK_MASK;
+}
+
 static void
 fx_complete_now(struct fx *f, uint32_t seq, uint16_t antd)
 {
-    uint64_t stamp = (DW1000_CLOCK_ROUNDUP(fx_now(f)) + antd) & FX_CLOCK_MASK;
+    uint64_t stamp = fx_tx_stamp(f, antd);
 
     pthread_mutex_lock(&f->lock);
     f->counts.tx_done_time = stamp;
@@ -258,21 +278,57 @@ fx_complete(struct fx *f, uint64_t after, uint32_t seq, uint16_t antd)
 static void
 fx_policy_check(const struct fx_policy *p)
 {
-    if (p->hold_tx_done || p->hold_for_step)
-	fx_fatal("hold_tx_done and hold_for_step are not served yet");
     if (p->burst != 0 || p->corrupt != -1)
 	fx_fatal("burst and corrupt are not served yet");
 }
 
-/* A send: keep its frame, complete it, and answer it if asked. */
+/* The held completion, then its answer if its send asked for one. */
+static void
+fx_held_send(struct fx *f, struct fx_held *h)
+{
+    dw1000_emulation_air_tx_done(f->e, h->stamp, h->seq);
+    if (h->answer)
+	fx_deliver_now(f, h->frame, h->len, h->ranging);
+    free(h);
+}
+
+/* Hold the completion of @p tx, as the policy asks: called with f->lock
+ * held, and none taken yet.
+ */
+static void
+fx_hold(struct fx *f, const struct dw1000_emulation_tx *tx)
+{
+    struct fx_held *h = calloc(1, sizeof(*h));
+
+    if (h == NULL)
+	fx_fatal("out of memory holding a completion");
+    h->seq     = tx->seq;
+    h->stamp   = fx_tx_stamp(f, tx->antenna_delay);
+    h->by_step = f->policy.hold_for_step;
+    h->answer  = f->policy.answer_tx;
+    h->ranging = tx->ranging;
+    h->len     = tx->len;
+    memcpy(h->frame, tx->frame, tx->len);
+
+    f->counts.tx_done_time = h->stamp;
+    f->held                = h;
+    f->policy.hold_tx_done  = false;
+    f->policy.hold_for_step = false;
+}
+
+/* A send: keep its frame, then hold its completion, or complete it and
+ * answer it if asked. A completion held for the next send goes first.
+ */
 static void
 fx_air_tx(void *ctx, struct dw1000_emulation *e,
 	  const struct dw1000_emulation_tx *tx)
 {
-    struct fx *f   = ctx;
-    uint64_t   now = fx_now(f);
-    uint64_t   delay;
-    bool       answer;
+    struct fx      *f    = ctx;
+    uint64_t        now  = fx_now(f);
+    struct fx_held *late = NULL;
+    uint64_t        delay;
+    bool            answer;
+    bool            hold;
 
     (void)e;
     if (tx->len > sizeof(f->counts.frame))
@@ -288,8 +344,21 @@ fx_air_tx(void *ctx, struct dw1000_emulation *e,
     f->have_frame = true;
     delay  = f->policy.tx_done_delay;
     answer = f->policy.answer_tx;
+    hold   = f->held == NULL &&
+	     (f->policy.hold_tx_done || f->policy.hold_for_step);
+    if (f->held != NULL && !f->held->by_step) {
+	late    = f->held;
+	f->held = NULL;
+	f->counts.held_sent++;
+    }
+    if (hold)
+	fx_hold(f, tx);
     pthread_mutex_unlock(&f->lock);
 
+    if (late != NULL)
+	fx_held_send(f, late);
+    if (hold)
+	return;
     fx_complete(f, delay, tx->seq, tx->antenna_delay);
     if (answer)
 	fx_deliver(f, delay, tx->frame, tx->len, tx->ranging);
@@ -378,6 +447,7 @@ fx_destroy(struct fx *f)
 	f->queue = ev->next;
 	free(ev);
     }
+    free(f->held);
     pthread_cond_destroy(&f->wake);
     pthread_mutex_destroy(&f->clock);
     pthread_mutex_destroy(&f->lock);
@@ -410,6 +480,24 @@ fx_counts(struct fx *f)
     struct fx_counts c = f->counts;
     pthread_mutex_unlock(&f->lock);
     return c;
+}
+
+bool
+fx_release_held(struct fx *f)
+{
+    pthread_mutex_lock(&f->lock);
+    struct fx_held *h = f->held;
+    f->held                 = NULL;
+    f->policy.hold_tx_done  = false;
+    f->policy.hold_for_step = false;
+    if (h != NULL)
+	f->counts.held_sent++;
+    pthread_mutex_unlock(&f->lock);
+
+    if (h == NULL)
+	return false;
+    fx_held_send(f, h);
+    return true;
 }
 
 
@@ -528,7 +616,9 @@ fx_wire_tx(struct fx_wire *w, const struct sockaddr_un *peer,
 }
 
 /* An RX_CONFIG: answered by the policy, then the frame queued, else the
- * last TX frame, if any is due.
+ * last TX frame, if any is due. Whether a frame is due is decided as the
+ * request arrives: a step may change the policy as soon as its start
+ * returns, and that must not decide what this start gets.
  */
 static void
 fx_wire_rx_config(struct fx_wire *w, const struct sockaddr_un *peer,
@@ -536,10 +626,12 @@ fx_wire_rx_config(struct fx_wire *w, const struct sockaddr_un *peer,
 {
     struct dw1000_driver_iopkt out;
     unsigned late_ms;
+    unsigned delay_ms = 0;
     bool     malformed;
-    bool     deliver;
+    bool     deliver  = false;
     size_t   framelen = 0;
 
+    memset(&out, 0, sizeof(out));
     pthread_mutex_lock(&w->lock);
     w->counts.rx_config++;
     if (w->policy.swallow) {
@@ -548,6 +640,19 @@ fx_wire_rx_config(struct fx_wire *w, const struct sockaddr_un *peer,
     }
     late_ms   = w->policy.reply_late_ms;
     malformed = w->policy.malformed;
+    if (!malformed && w->queuedlen > 0) {
+	deliver  = true;
+	framelen = w->queuedlen;
+	memcpy(out.rx.frame, w->queued, framelen);
+	w->queuedlen = 0;
+    } else if (!malformed && w->policy.deliver && w->have_frame) {
+	deliver      = true;
+	framelen     = w->counts.framelen;
+	out.rx.flags = w->counts.ranging ? DW1000_RSVC_FLG_RANGING : 0;
+	memcpy(out.rx.frame, w->counts.frame, framelen);
+    }
+    if (deliver)
+	delay_ms = w->policy.rx_frame_delay_ms;
     pthread_mutex_unlock(&w->lock);
 
     if (late_ms)
@@ -558,37 +663,24 @@ fx_wire_rx_config(struct fx_wire *w, const struct sockaddr_un *peer,
 	fx_wire_send_malformed(w, peer, peerlen);
 	return;
     }
+    if (!deliver)
+	return;
+    if (delay_ms)
+	usleep(delay_ms * 1000);
 
-    memset(&out, 0, sizeof(out));
+    /* The RX interrupt carries no node-local pointer. */
+    out.drvid        = 0;
+    out.type         = DW1000_RSVC_RX;
+    out.rx.timestamp = dw1000_emulation_clock();
     pthread_mutex_lock(&w->lock);
-    if (w->queuedlen > 0) {
-	deliver  = true;
-	framelen = w->queuedlen;
-	memcpy(out.rx.frame, w->queued, framelen);
-	w->queuedlen = 0;
-    } else {
-	deliver = w->policy.deliver && w->have_frame;
-	if (deliver) {
-	    framelen     = w->counts.framelen;
-	    out.rx.flags = w->counts.ranging ? DW1000_RSVC_FLG_RANGING : 0;
-	    memcpy(out.rx.frame, w->counts.frame, framelen);
-	}
-    }
-    if (deliver) {
-	/* The RX interrupt carries no node-local pointer. */
-	out.drvid        = 0;
-	out.type         = DW1000_RSVC_RX;
-	out.rx.timestamp = dw1000_emulation_clock();
-	w->counts.rx_time       = out.rx.timestamp;
-	w->counts.last_rx_stamp = out.rx.timestamp;
-	w->counts.delivered++;
-    }
+    w->counts.rx_time       = out.rx.timestamp;
+    w->counts.last_rx_stamp = out.rx.timestamp;
+    w->counts.delivered++;
     pthread_mutex_unlock(&w->lock);
 
-    if (deliver)
-	stub_send(w->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-		  RSVC_HDR_FLG_INTERRUPT, &out,
-		  offsetof(struct dw1000_driver_iopkt, rx.frame) + framelen);
+    stub_send(w->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &out,
+	      offsetof(struct dw1000_driver_iopkt, rx.frame) + framelen);
 }
 
 static void
@@ -842,15 +934,24 @@ fx_wire_send_rx(struct fx_wire *w, const uint8_t *frame, size_t len)
 }
 
 void
-fx_wire_stop(struct fx_wire *w)
+fx_wire_vanish(struct fx_wire *w)
 {
+    if (w->fd < 0)
+	return;
     /* Wakes the server's recvfrom(), or does nothing to one that ended
      * on RSVC_CLOSE.
      */
     (void)shutdown(w->fd, SHUT_RDWR);
     pthread_join(w->thread, NULL);
     close(w->fd);
+    w->fd = -1;
     unlink(w->path);
+}
+
+void
+fx_wire_stop(struct fx_wire *w)
+{
+    fx_wire_vanish(w);
     if (rmdir(w->dir) != 0)
 	fprintf(stderr, "fx_wire: cannot remove %s: %s\n", w->dir,
 		strerror(errno));
