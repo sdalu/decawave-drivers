@@ -68,41 +68,24 @@ static uint64_t e_tx_ton(struct dw1000_emulation *e) {
 		                                : E_TICKS_PER_PSYM_16MHZ);
 }
 
-/* Hand the held frame to the medium server. The mutex must NOT be held;
- * the caller has already moved the state and taken its own copy of the
+/* Hand the held frame to the medium. The mutex must NOT be held; the
+ * caller has already moved the state and taken its own copy of the
  * packet, which is what keeps the decision to send and the send itself
  * from being separable.
  */
-static int e_tx_deliver(struct dw1000_emulation *e,
-			struct dw1000_driver_iopkt *pkt, size_t len) {
+static int e_tx_deliver(struct dw1000_emulation *e, struct emu_tx *tx) {
     E_ASSERT_UNLOCKED(e);
-    /* Not const: rsvc_i() takes void*, and adding a cast here to keep a
-     * const that the call cannot honour would say less than this does.
-     */
-    if (rsvc_i(e->rsvc, RSVC_UWB_IO, pkt, len) < 0) {
-	/* As for the receiver. The state matters more here: the caller
-	 * has already moved the model to TX, and without this it would
-	 * sit there waiting for a TX_DONE that cannot come, refusing
-	 * every later command on the "transmit in progress" check.
-	 */
-	if (e_medium_lost(e))
-	    EMU_WARNING("the medium server is not answering; this node"
-			" hears and says nothing until it does");
-	return -1;
-    }
-    e_medium_ok(e);
-    return 0;
+    return e->medium->tx(e->medium_ctx, e, tx);
 }
 
 /* Move to TX and take a copy of the frame, under one hold. */
 static int e_tx_engage(struct dw1000_emulation *e) {
     e_lock(e);
     E_SET_STATE(e, TX);
-    struct dw1000_driver_iopkt pkt = e->tx_pkt;
-    size_t                     len = e->tx_pktlen;
+    struct emu_tx tx = { .pkt = e->tx_pkt, .len = e->tx_pktlen };
     e_unlock(e);
 
-    return e_tx_deliver(e, &pkt, len);
+    return e_tx_deliver(e, &tx);
 }
 
 /* The transmitter enable, as the four transmit event flags see it. UM
@@ -146,9 +129,8 @@ static bool e_tx_enable_flags_locked(struct dw1000_emulation *e) {
  */
 void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
     E_ASSERT_UNLOCKED(e);
-    struct dw1000_driver_iopkt pkt;
-    size_t                     len;
-    bool                       edge;
+    struct emu_tx tx;
+    bool          edge;
 
     e_lock(e);
     if (!e_deadline_current_locked(e, E_DEADLINE_TX, seq)) {
@@ -171,11 +153,11 @@ void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
 	e_unlock(e);
 	return;
     }
-    pkt = e->tx_pkt;
-    len = e->tx_pktlen;
+    tx.pkt = e->tx_pkt;
+    tx.len = e->tx_pktlen;
     e_unlock(e);
 
-    e_tx_deliver(e, &pkt, len);
+    e_tx_deliver(e, &tx);
 }
 
 
@@ -272,7 +254,6 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
      */
     struct dw1000_driver_iopkt *iopkt = &e->tx_pkt;
     memset(iopkt, 0, sizeof(*iopkt));
-    iopkt->drvid            = (uintptr_t) e;
     iopkt->type             = DW1000_RSVC_TX;
     iopkt->tx.flags         = flags;
     iopkt->tx.antenna_delay = E_REG_IC_READ16_KEY(e, TX_ANTD);
@@ -363,16 +344,15 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 }
 
 
-/* The TX_DONE case of rsvc_uwb_handler(), with the model's mutex held.
- * Returns false when the completion is ignored, the model left as it
- * was and the interrupt line not recomputed.
+/* The transmit completion of emu_node_tx_done(), with the model's mutex
+ * held. Returns false when the completion is ignored, the model left as
+ * it was and the interrupt line not recomputed.
  */
 bool e_tx_done_locked(struct dw1000_emulation *e,
-		      struct dw1000_driver_iopkt *iopkt) {
+		      uint64_t stamp, uint32_t seq) {
     E_ASSERT_LOCKED(e);
     EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ", seq=%" PRIu32 ")",
-	      (uint64_t)iopkt->tx_done.timestamp,
-	      (uint32_t)iopkt->tx_done.seq);
+	      stamp, seq);
 
     /* Only if a transmission is actually in progress. A TRXOFF while
      * the frame was on its way to the server aborts it, and the chip
@@ -391,10 +371,10 @@ bool e_tx_done_locked(struct dw1000_emulation *e,
      * of the abandoned one would end it early with the wrong TXFRS
      * and timestamp.
      */
-    if (iopkt->tx_done.seq != e->tx_seq) {
+    if (seq != e->tx_seq) {
 	EMU_WARNING("transmit completion ignored (send %" PRIu32
 		    ", current %" PRIu32 ")",
-		    (uint32_t)iopkt->tx_done.seq, e->tx_seq);
+		    seq, e->tx_seq);
 	return false;
     }
 
@@ -423,8 +403,7 @@ bool e_tx_done_locked(struct dw1000_emulation *e,
 	 */
 	raw = e->tx_rawst;
     } else {
-	uint64_t tx_time = dw1000_le64_to_cpu(iopkt->tx_done.timestamp);
-	raw = (tx_time - antd) & E_CLOCK_MASK;
+	raw = (stamp - antd) & E_CLOCK_MASK;
 
 	// Assert that the transmission time as been generated
 	// taking into account clock transmission at a 512-tick boundary

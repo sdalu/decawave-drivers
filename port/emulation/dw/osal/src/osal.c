@@ -205,9 +205,10 @@ dw1000_emulation_create(rsvc_t *rsvc,
     pthread_cond_init(&e->timer_held_cond, NULL);
 #endif
 
-    e->rsvc      = rsvc;
-    e->line_cb   = line_cb;
-    e->line_args = line_args;
+    e->medium     = &emu_medium_rsvc;
+    e->medium_ctx = rsvc;
+    e->line_cb    = line_cb;
+    e->line_args  = line_args;
    
     E_SET_STATE(e, OFF);
 
@@ -215,7 +216,7 @@ dw1000_emulation_create(rsvc_t *rsvc,
 
     dw1000_emulation_reset(e);
 
-    if (!rsvc_register(e->rsvc, RSVC_UWB_IO, rsvc_uwb_handler, e)) {
+    if (!rsvc_register(rsvc, RSVC_UWB_IO, rsvc_uwb_handler, e)) {
 	EMU_FATAL("failed to register RSVC callback");
     }
 
@@ -262,14 +263,11 @@ void dw1000_emulation_destroy(struct dw1000_emulation *e) {
     if (e == NULL)
 	return;
 
-    /* Unregistered first: the reader calls rsvc_uwb_handler() with this
-     * model as its argument, and rsvc_unregister() returns only once
-     * no call is running, after which none starts. Nothing below can
-     * then be reached through the connection, whichever order the
-     * caller closes it in. Once rsvc_close() has run there is no
-     * reader and this is a no-op.
+    /* Detached first: once the medium makes no more calls into this
+     * model, nothing below can be reached through it, whichever order
+     * the caller closes the medium in.
      */
-    rsvc_unregister(e->rsvc, RSVC_UWB_IO);
+    e->medium->detach(e->medium_ctx, e);
 
     /* The model's own threads, if the caller has not stopped them. */
     dw1000_emulation_stop(e);

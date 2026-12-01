@@ -124,6 +124,10 @@ libs)     out=; for l in `cmvar DW1000_LIBS`; do out="$out -l$l"; done
 ports)    cmvar DW1000_OSAL_PORTS ;;
 inc)      portvar "$1" INCLUDE_DIR ;;
 src)      portvar "$1" SOURCES ;;
+# The emulation's test-only air medium: compiled by the tests beside
+# `src emulation`, never by a consumer of the port.
+siminc)   cmvar DW1000_EMULATION_SIM_INCLUDE_DIR ;;
+simsrc)   cmvar DW1000_EMULATION_SIM_SOURCES ;;
 
 # The probe: record and role, free of <dw1000/dw1000.h>, and its OSAL ports.
 # tests/tests-probe.sh asks here rather than naming probe/src or

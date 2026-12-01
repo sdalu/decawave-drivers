@@ -480,11 +480,28 @@ frame arrives                                   + lde_delay
 - `rx.c`: receiver, timeouts, double buffer, LDE phase, receive plans, a
   frame's arrival.
 - `tx.c`: immediate and delayed send, `TX_DONE`.
-- `medium.c`: the `RSVC_UWB_IO` handler: datagram checks, dispatch;
-  medium lost and back.
+- `medium.h`: `struct emu_medium` (`tx`, `rx_on`, `detach`), the frame
+  types `emu_tx` and `emu_rx`, the inputs `emu_node_rx()` and
+  `emu_node_tx_done()`.
+- `medium_rsvc.c`: the rsvc medium: `TX` and `RX_CONFIG` out, the
+  `RSVC_UWB_IO` handler (datagram checks, decode), medium lost and back;
+  the two inputs.
 - `rsvc.c`: the socket client: requests, replies, the reader thread.
 - `emulation.h`: register access macros (`E_REG_*`), private.
 - `emu_log.h`: `EMU_DEBUG`, `EMU_WARNING`, `EMU_FATAL`.
+
+Every `.c` there builds in a live node with no test-only define:
+`tests/check-emulation-live.sh` (`make check`) compiles them by glob.
+
+`sim/`, test-only, listed in `dw1000.cmake` as
+`DW1000_EMULATION_SIM_INCLUDE_DIR` and `DW1000_EMULATION_SIM_SOURCES`:
+
+- `include/dw1000/emulation_sim.h`: the air (`struct
+  dw1000_emulation_air`, `struct dw1000_emulation_tx`),
+  `dw1000_emulation_create_air()`, `dw1000_emulation_air_rx()`,
+  `dw1000_emulation_air_tx_done()`.
+- `src/air.h`: `emu_medium_air`.
+- `src/medium_air.c`: the air medium; the test is the medium.
 
 ## Using it from a node
 
@@ -512,7 +529,8 @@ edge (see Threads).
 
 `tests/emulation/`, each file a medium and a node in one process; `sh
 tests/tests-emulation.sh` builds and runs them, nothing installed, no
-server started.
+server started. Each build also compiles `sim/`, with `sim/include` and
+`dw/osal/src` on its include path.
 
 - `smoke.c`: its medium answers every request, loops a node's frame
   back; covers send, receive, bad FCS, ranging frame, the callback

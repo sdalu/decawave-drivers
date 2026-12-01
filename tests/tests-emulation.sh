@@ -63,10 +63,13 @@ sfdopt=-DDW1000_WITH_PROPRIETARY_SFD=1
 
 # From dw1000.cmake, like everything else that needs to know the files.
 m="sh $top/scripts/manifest.sh"
-inc="-I$top/`$m incdir` -I$top/`$m inc emulation`"
+oinc=$top/`$m inc emulation`
+# The air medium, test-only, includes the model's private headers from
+# the port's src.
+inc="-I$top/`$m incdir` -I$oinc -I$top/`$m siminc` -I`dirname "$oinc"`/src"
 src=
 # `lead` is optional and absent from `sources`; the timing test runs it.
-for f in `$m sources` `$m lead` `$m src emulation`; do
+for f in `$m sources` `$m lead` `$m src emulation` `$m simsrc`; do
     src="$src $top/$f"
 done
 libs=`$m libs`

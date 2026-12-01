@@ -177,8 +177,17 @@ set(DW1000_OSAL_EMULATION_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/status.c
     ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/tx.c
     ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/rx.c
-    ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/medium.c
+    ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/medium_rsvc.c
     ${CMAKE_CURRENT_LIST_DIR}/port/emulation/dw/osal/src/rsvc.c)
+
+# The emulation's test-only half: the air medium, which a test drives in
+# place of the medium server. Not part of the port: a test compiles it
+# beside DW1000_OSAL_EMULATION_SOURCES, with
+# port/emulation/dw/osal/src on its include path as well.
+set(DW1000_EMULATION_SIM_INCLUDE_DIR
+    ${CMAKE_CURRENT_LIST_DIR}/port/emulation/sim/include)
+set(DW1000_EMULATION_SIM_SOURCES
+    ${CMAKE_CURRENT_LIST_DIR}/port/emulation/sim/src/medium_air.c)
 
 set(DW1000_OSAL_MYNEWT_INCLUDE_DIR
     ${CMAKE_CURRENT_LIST_DIR}/port/mynewt/dw/osal/include)

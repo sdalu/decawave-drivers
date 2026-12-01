@@ -324,32 +324,14 @@ void e_rx_arm_timeouts_locked(struct dw1000_emulation *e, uint64_t from_full) {
 
 /*-- Receiver enable ---------------------------------------------------*/
 
-/* Put the receiver on the air and tell the medium server. The mutex must
- * NOT be held; the caller has already moved the state.
+/* Put the receiver on the air and tell the medium. The mutex must NOT be
+ * held; the caller has already moved the state.
  */
 static int e_rx_engage(struct dw1000_emulation *e) {
     E_ASSERT_UNLOCKED(e);
     EMU_DEBUG("rx_start: requesting rx start (sending RX_CONFIG packet)");
-    struct dw1000_driver_iopkt iopkt = {
-	 .drvid           = (uintptr_t) e,
-	 .type            = DW1000_RSVC_RX_CONFIG,
-	 .rx_config.flags = 0,
-    };
-    size_t pktlen = DW1000_DRIVER_PKTLEN_RX_CONFIG();
-
-    if (rsvc_i(e->rsvc, RSVC_UWB_IO, &iopkt, pktlen) < 0) {
-	/* The server has gone. Not fatal: a node outliving its medium is
-	 * how every simulation ends, and aborting there turns an orderly
-	 * shutdown into what looks like a crash. The receiver simply
-	 * never hears anything again, which is the truthful model of a
-	 * radio with nothing on the other end.
-	 */
-	if (e_medium_lost(e))
-	    EMU_WARNING("the medium server is not answering; this node"
-			" hears and says nothing until it does");
+    if (e->medium->rx_on(e->medium_ctx, e) < 0)
 	return -1;
-    }
-    e_medium_ok(e);
     EMU_DEBUG("rx_start: done");
     return 0;
 }
@@ -569,22 +551,21 @@ static bool e_rx_lde_pending_locked(const struct dw1000_emulation *e) {
 	   (e->deadline[E_DEADLINE_LDE].seq == e->lde_seq);
 }
 
-/* The RX case of rsvc_uwb_handler(), with the model's mutex held.
- * Returns false when the frame ends early: lost to a receiver that
- * is not on, *edge left alone, or failed in its header or overrun,
- * *edge set. *taken is set when a good frame is to move the IC on.
+/* The frame of emu_node_rx(), with the model's mutex held. Returns
+ * false when the frame ends early: lost to a receiver that is not on,
+ * *edge left alone, or failed in its header or overrun, *edge set.
+ * *taken is set when a good frame is to move the IC on.
  */
 bool e_rx_arrival_locked(struct dw1000_emulation *e,
-			 struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
-			 bool *edge, bool *taken) {
+			 const struct emu_rx *rx, bool *edge, bool *taken) {
     E_ASSERT_LOCKED(e);
-    // Frame length
-    int framelen = iopktlen - offsetof(struct dw1000_driver_iopkt,rx.frame);
-    DW1000_ASSERT((framelen >= 2) && (framelen <= DW1000_LEN_RX_BUFFER),
+    DW1000_ASSERT((rx->len >= 2) && (rx->len <= DW1000_LEN_RX_BUFFER),
 		  "frame length was checked on arrival");
-    
+    // Frame length, bounded by the receive buffer just above
+    int framelen = (int)rx->len;
+
     // Ranging
-    bool ranging = iopkt->rx.flags & DW1000_RSVC_FLG_RANGING;
+    bool ranging = rx->ranging;
 
     /* Compute the FCS and compare it with the two bytes the frame
      * carries. Read through memcpy: `frame` is a member of a packed
@@ -592,9 +573,9 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e,
      * into it is an unaligned access, undefined and a fault on the
      * architectures that trap it.
      */
-    uint16_t crc = e_crc16_ccitt(iopkt->rx.frame, framelen - 2);
+    uint16_t crc = e_crc16_ccitt(rx->frame, framelen - 2);
     uint16_t fcs;
-    memcpy(&fcs, &iopkt->rx.frame[framelen - 2], sizeof(fcs));
+    memcpy(&fcs, &rx->frame[framelen - 2], sizeof(fcs));
     bool crc_ok = crc == dw1000_le16_to_cpu(fcs);
     
     // Debug info
@@ -732,7 +713,7 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e,
 
     // Reception time
     // (adjusted to take into account antenna delay)
-    uint64_t rx_stamp = dw1000_le64_to_cpu(iopkt->rx.timestamp);
+    uint64_t rx_stamp = rx->stamp;
 
     // Raw transmission time
     // (which is on a 512-tick boudary)
@@ -765,7 +746,7 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e,
 			 DRX_CONF, DRX_RXPACC_NOSAT);
 
     // Update RX_BUFFER
-    memcpy(E_REG_DATA_KEY(e, RX_BUFFER), iopkt->rx.frame, framelen);
+    memcpy(E_REG_DATA_KEY(e, RX_BUFFER), rx->frame, framelen);
 
     /* The accumulator, the plan's CIR, zeros without the test hooks.
      * One memory, outside the swinging set of UM table 7, so the next

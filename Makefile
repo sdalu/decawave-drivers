@@ -152,7 +152,7 @@ portcheck:
 
 # --- checks -----------------------------------------------------------
 
-check: check-options check-manifest check-radio-options	## compile the option matrix (~5 min), check the manifest and the shared radio options
+check: check-options check-manifest check-radio-options check-emulation-live	## compile the option matrix (~5 min), check the manifest, the shared radio options and the emulation's live build
 
 # The matrix is 2^n over the options, so ten of them is 1024 compiles and
 # a few minutes; the script reports progress as it goes, and an eleventh
@@ -166,6 +166,9 @@ check-manifest:					## check dw1000.cmake still describes the tree
 
 check-radio-options:				## check the sniffer takes the probe's radio options
 	@sh tests/check-radio-options.sh
+
+check-emulation-live:				## build port/emulation as a live node does, by glob
+	@CC='$(CC)' sh tests/check-emulation-live.sh
 
 # --- building ---------------------------------------------------------
 
@@ -372,6 +375,7 @@ distclean: clean				## clean, plus the generated documentation
 	rm -rf doc/generated
 
 .PHONY: help portcheck check check-options check-manifest check-radio-options \
+	check-emulation-live \
 	tests-validate \
 	lib tests tests-emulation tests-probe tests-sniffer \
 	version version-full tag ports options sources doc clean distclean \

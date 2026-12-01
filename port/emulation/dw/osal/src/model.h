@@ -9,7 +9,8 @@
  * The register model's own state, shared by the modules of
  * port/emulation/dw/osal/src: struct dw1000_emulation and what it is
  * built from, the chip states, and the functions one module calls in
- * another. Private: nothing outside this directory includes it.
+ * another. Private to the model: its modules here and the test-only air
+ * medium (port/emulation/sim) include it, nothing else.
  */
 
 #ifndef DW1000_EMULATION_MODEL_H
@@ -30,6 +31,7 @@
 #include "rsvc.h"
 #include "emu_log.h"
 #include "emulation.h"
+#include "medium.h"
 
 
 /* What a deadline, once reached, makes the model do. One slot each, so
@@ -104,7 +106,8 @@ struct dw1000_emulation {
     uint64_t		lde_seq;
 
     pthread_mutex_t	mutex;
-    rsvc_t 		*rsvc;
+    const struct emu_medium *medium;	/* what the node sends on   */
+    void		*medium_ctx;	/* the medium's own, opaque */
     void               (*line_cb)(int line, void *args);
     void                *line_args;
     int 		state;
@@ -464,21 +467,13 @@ void e_dblbuff_publish_locked(struct dw1000_emulation *e);
 void e_dblbuff_toggle_host_locked(struct dw1000_emulation *e);
 void e_dblbuff_advance_ic_locked(struct dw1000_emulation *e);
 bool e_rx_arrival_locked(struct dw1000_emulation *e,
-                         struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
-                         bool *edge, bool *taken);
+                         const struct emu_rx *rx, bool *edge, bool *taken);
 
 /*-- tx.c --------------------------------------------------------------*/
 
 int dw1000_emulation_send(struct dw1000_emulation *e);
 bool e_tx_done_locked(struct dw1000_emulation *e,
-                      struct dw1000_driver_iopkt *iopkt);
-
-/*-- medium.c ----------------------------------------------------------*/
-
-void e_medium_ok(struct dw1000_emulation *e);
-bool e_medium_lost(struct dw1000_emulation *e);
-void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type,
-                      void *data, size_t length, void *args);
+                      uint64_t stamp, uint32_t seq);
 
 /*-- osal.c ------------------------------------------------------------*/
 
