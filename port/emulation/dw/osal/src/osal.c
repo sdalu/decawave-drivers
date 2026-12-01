@@ -142,32 +142,6 @@ e_spi_trace(const char *dir, uint8_t reg, size_t offset,
 #define TRACE_LEAVE() EMU_DEBUG("<-- %s", __func__);
 
 
-/* The interrupt line, in two halves. e_irq_update() recomputes IRQS from
- * SYS_STATUS and SYS_MASK and reports whether the line just went from low
- * to high; it touches registers, so it runs with the model's mutex held.
- * e_irq_fire() hands that edge to the IRQ thread, and is called with the
- * mutex *released*: it takes the IRQ thread's own lock, and the two are
- * never nested.
- */
-static bool e_irq_update(struct dw1000_emulation *e);
-static void e_irq_fire(struct dw1000_emulation *e);
-static void *e_irq_thread(void *args);
-
-
-/* The swinging bits of SYS_STATUS: the four of UM table 7, the ones the
- * passthrough mask above leaves out of the write that reaches both sets.
- * All four live in byte 1 of the register, which is what lets a host
- * read or write be patched a byte at a time below.
- */
-#define E_MSK_SYS_STATUS_SWING						\
-    (DW1000_FLG_SYS_STATUS_LDEDONE | DW1000_FLG_SYS_STATUS_RXDFR |	\
-     DW1000_FLG_SYS_STATUS_RXFCG   | DW1000_FLG_SYS_STATUS_RXFCE)
-
-#define E_SYS_STATUS_SWING_BYTE	1
-
-_Static_assert((E_MSK_SYS_STATUS_SWING & ~(0xffu << (8 * E_SYS_STATUS_SWING_BYTE))) == 0,
-	       "the swinging bits are confined to one byte of SYS_STATUS");
-
 _Static_assert(sizeof(struct dw1000_driver_iopkt) <= RSVC_DATA_MAXLEN,
 	       "the largest packet fits an rsvc datagram");
 
@@ -183,7 +157,7 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type,
  * reception, and the driver has none of its own.
  * From zephyr lib/crc/crc16_sw.c
  */
-static uint16_t
+uint16_t
 e_crc16_ccitt(const uint8_t *src, size_t len)
 {
     uint16_t seed = 0x0000;
@@ -304,7 +278,7 @@ static void e_dblbuff_advance_ic(struct dw1000_emulation *e) {
 }
 
 
-static char *e_state[] = {
+char *e_state[] = {
     [E_STATE_OFF      ] = "OFF",
     [E_STATE_WAKEUP   ] = "WAKEUP",
     [E_STATE_INIT     ] = "INIT",
@@ -319,81 +293,7 @@ static char *e_state[] = {
 };
 
 
-/*-- The chip's flags of its last reception ----------------------------*/
-
-/* DW1000.md, "With the buffer pointers aligned, the swinging status bits
- * are the chip's flags, not the buffer's" (measured on rpi-c and
- * rpi-d, double buffered with RXAUTR clear). One of its three
- * observations is modelled here, the third: with the two pointers on
- * one buffer the host reads the chip's own flags. Of the other two, the
- * clear that takes with the receiver off is what the register sets
- * already did, and the clear that does not take with the receiver on is
- * not modelled at all (port/emulation/README.md, "Still not modelled").
- *
- * The record is set where a reception completes, cleared on every
- * receiver turn-on, and read at the host's own access: a status write,
- * a TRXOFF and an HRBPT all leave it alone. It is deliberately not put
- * into either register set. Writing it into storage would make the
- * chip's flags part of a buffer's latch, which is the very thing the
- * measurement says they are not, and would carry them into IRQS, whose
- * behaviour with the pointers aligned nothing measured.
- *
- * The mutex must be held for all three.
- */
-static void e_rx_live_set(struct dw1000_emulation *e, uint32_t sys_status) {
-    e->rx_live = sys_status & E_MSK_SYS_STATUS_SWING;
-}
-
-static void e_rx_live_clear(struct dw1000_emulation *e) {
-    e->rx_live = 0;
-}
-
-/* What a host read of SYS_STATUS shows in those bits.
- *
- * With the pointers on one buffer and nothing outstanding they are the
- * record, whatever the set the host is on holds; the rest of the word,
- * and every access with the pointers apart, is the storage as before.
- * Patched in the bytes on their way out rather than in the storage
- * itself, for the reason above. @p offset and @p length are the host's,
- * so a read of part of the register is covered too.
- *
- * "Nothing outstanding" is what the measured case is: the IC parked on
- * the buffer a toggle has just released, no frame waiting to be read.
- * The other way the two pointers come together is the wrap-around of UM
- * 4.3.5, both buffers held by the host and the IC back where it started
- * (`pending` 2); there the set the host is on is that buffer's own latch
- * and must read as such, or the frame waiting in it could never be seen.
- */
-static void e_status_live_view(struct dw1000_emulation *e, size_t offset,
-			       uint8_t *data, size_t length) {
-    if (!e->dblbuff || (e->rbp_host != e->rbp_ic) || (e->pending != 0))
-	return;
-    if ((offset > E_SYS_STATUS_SWING_BYTE) ||
-	((offset + length) <= E_SYS_STATUS_SWING_BYTE))
-	return;
-
-    const uint8_t mask = (uint8_t)(E_MSK_SYS_STATUS_SWING >>
-				   (8 * E_SYS_STATUS_SWING_BYTE));
-    const uint8_t live = (uint8_t)(e->rx_live >>
-				   (8 * E_SYS_STATUS_SWING_BYTE));
-    uint8_t      *byte = &data[E_SYS_STATUS_SWING_BYTE - offset];
-
-    *byte = (uint8_t)((*byte & ~mask) | (live & mask));
-}
-
-
 /*-- Airtime and timing constants --------------------------------------*/
-
-/* One preamble symbol, in device clock ticks.
- *
- * UM table 60: a preamble symbol is 496 chips at 16 MHz PRF and 508 at
- * 64 MHz, the chip rate being 499.2 MHz. The device clock runs at 128
- * times the chip rate, so a symbol is a whole number of ticks and the
- * 993.59 ns and 1017.63 ns of the table are that number rounded for
- * print.
- */
-#define E_TICKS_PER_PSYM_16MHZ	(496 * 128)
-#define E_TICKS_PER_PSYM_64MHZ	(508 * 128)
 
 /* One RX_FWTO unit, in device clock ticks.
  *
@@ -401,75 +301,6 @@ static void e_status_live_view(struct dw1000_emulation *e, size_t offset,
  * UWB clock, or 1.026 us". 512 chips times 128 ticks per chip.
  */
 #define E_TICKS_PER_FWTO	(512 * 128)
-
-/* The transmitter power-up time.
- *
- * UM 3.3 puts it at "a few microseconds" and gives no number; it is what
- * separates a delayed send that goes out cleanly from one that raises
- * TXPUTE, its preamble truncated while the transmitter comes up. Five
- * microseconds is this model's choice, not the manual's.
- */
-#define E_TX_POWERUP_TICKS	((uint64_t)DW1000_USEC_TO_CLOCK(5))
-
-
-/*-- HPDWARN and TXPUTE ------------------------------------------------*/
-
-/* Both are conditions, not events, and the model must not latch them.
- *
- * UM 7.2.17 on HPDWARN: "READ ONLY. It will clear when the delayed TX/RX
- * is cancelled or when the delay remaining is no longer greater than
- * half a period of the system clock." And on TXPUTE: "READ ONLY. It will
- * clear as soon as the DW1000 begins to send preamble, (or if the DW1000
- * is returned to idle)."
- *
- * So neither is set once and left; each is recomputed from how far the
- * armed operation still is from starting, which is what makes a
- * cancelled operation clear HPDWARN by itself (TRXOFF disarms, nothing
- * is pending, the bit reads zero), and what makes a marginal delay stop
- * warning once the counter has caught up with it.
- *
- * That the deadline is carried at 64 bits is what makes this expressible:
- * "more than half a period away" is a real distance here, where at 40
- * bits it would be indistinguishable from "just behind us".
- *
- * Called before anything reads SYS_STATUS. The mutex must be held.
- */
-static void e_status_derived(struct dw1000_emulation *e) {
-    uint64_t now      = e_clock_full();
-    uint64_t sys_stat = E_REG_IC_READ40_KEY(e, SYS_STATUS);
-    bool     hpdwarn  = false;
-    bool     txpute   = false;
-    int64_t  togo     = 0;
-    bool     pending  = false;
-
-    if (E_IS_STATE(e, TX_WAIT) && e->deadline[E_DEADLINE_TX].armed) {
-	togo    = (int64_t)(e->tx_start - now);
-	pending = true;
-    } else if (E_IS_STATE(e, RX_WAIT) && e->deadline[E_DEADLINE_RX].armed) {
-	togo    = (int64_t)(e->deadline[E_DEADLINE_RX].at - now);
-	pending = true;
-    }
-
-    if (pending) {
-	// "more than half a period of the system clock away"
-	hpdwarn = togo > (int64_t)(1ull << (DW1000_TIME_CLOCK_BITS - 1));
-
-	/* The transmitter is powering up: past the command, not yet at
-	 * the start of preamble, and with less than the power-up time to
-	 * go. The manual notes a host is unlikely ever to catch this,
-	 * the window being a few symbol times; it is just as narrow here.
-	 */
-	txpute = E_IS_STATE(e, TX_WAIT) && !hpdwarn &&
-	         (togo > 0) && ((uint64_t)togo < E_TX_POWERUP_TICKS);
-    }
-
-    if (hpdwarn) DW1000_SET_FLG(sys_stat, SYS_STATUS_HPDWARN);
-    else         DW1000_CLR_FLG(sys_stat, SYS_STATUS_HPDWARN);
-    if (txpute)  DW1000_SET_FLG(sys_stat, SYS_STATUS_TXPUTE);
-    else         DW1000_CLR_FLG(sys_stat, SYS_STATUS_TXPUTE);
-
-    E_REG_IC_WRITE40_KEY(e, sys_stat, SYS_STATUS);
-}
 
 
 
@@ -480,7 +311,7 @@ static void e_status_derived(struct dw1000_emulation *e) {
  * that a server which stalls once and recovers is reported once per
  * spell rather than once ever.
  */
-static void e_medium_ok(struct dw1000_emulation *e) {
+void e_medium_ok(struct dw1000_emulation *e) {
     /* medium_gone is guarded by the mutex, the read included: an
      * unlocked test races e_medium_lost()'s write.
      */
@@ -495,7 +326,7 @@ static void e_medium_ok(struct dw1000_emulation *e) {
  * mutex itself: the callers are the paths that talk to the server, and
  * those run with it released.
  */
-static bool e_medium_lost(struct dw1000_emulation *e) {
+bool e_medium_lost(struct dw1000_emulation *e) {
     bool first;
 
     pthread_mutex_lock(&e->mutex);
@@ -612,44 +443,6 @@ void dw1000_emulation_destroy(struct dw1000_emulation *e) {
     pthread_mutex_destroy(&e->mutex);
     free(e);
     atomic_fetch_sub(&e_models, 1);
-}
-
-/* dw1000_emulation_irq_drain(), bounded by @p until (CLOCK_REALTIME). */
-bool e_irq_drain_until(struct dw1000_emulation *e,
-			      const struct timespec *until) {
-    bool drained;
-
-    pthread_mutex_lock(&e->irq_mutex);
-    while (!e->irq_stop && (e->irq_busy || (e->irq_pending > 0))) {
-	if (pthread_cond_timedwait(&e->irq_drained, &e->irq_mutex,
-				   until) == ETIMEDOUT)
-	    break;
-    }
-    drained = e->irq_stop || (!e->irq_busy && (e->irq_pending == 0));
-    pthread_mutex_unlock(&e->irq_mutex);
-
-    return drained;
-}
-
-bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
-				uint32_t timeout_ms) {
-    struct timespec until;
-
-    e_until_ms(timeout_ms, &until);
-    return e_irq_drain_until(e, &until);
-}
-
-void dw1000_emulation_drop_next_start(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
-    e->drop_next_start = true;
-    pthread_mutex_unlock(&e->mutex);
-}
-
-unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
-    unsigned count = e->rf_writes_in_send;
-    pthread_mutex_unlock(&e->mutex);
-    return count;
 }
 
 /* Refuse an accumulator content of the wrong length. Called before the
@@ -892,7 +685,7 @@ static uint64_t e_ticks_per_psym(struct dw1000_emulation *e) {
  * both stop the reception, so a single slot holds them. The mutex must
  * be held.
  */
-static void e_rx_arm_timeouts(struct dw1000_emulation *e, uint64_t from_full) {
+void e_rx_arm_timeouts(struct dw1000_emulation *e, uint64_t from_full) {
     /* Every receiver turn-on passes through here, and only a turn-on
      * does: the host's RXENAB, a delayed receive coming due, the
      * WAIT4RESP receiver at the end of a send, and the three RXAUTR
@@ -1171,330 +964,6 @@ void e_deadline_fire_lde(struct dw1000_emulation *e, uint64_t seq) {
 }
 
 
-/*-- Transmit ----------------------------------------------------------*/
-
-/* Airtime of the preamble and the SFD, in device clock ticks: what the
- * chip has to already be transmitting before the RMARKER.
- *
- * APS022 5.4 calls it Ton, and UM 3.3 says the chip derives its internal
- * transmitter start time for a delayed send by subtracting exactly this
- * from the programmed time. Read out of TX_FCTRL rather than taken from
- * the driver, which is the point of a register model.
- *
- * The SFD is the standard one, 64 symbols at 110 kbps and 8 otherwise
- * (UM 4.1.3). A host that has selected the proprietary SFD through
- * CHAN_CTRL.DWSFD gets a Ton short by up to 56 symbols here, which moves
- * the TXPUTE boundary and nothing else.
- */
-static uint64_t e_tx_ton(struct dw1000_emulation *e) {
-    static const uint16_t plen_symbols[16] = {
-	   0,   64, 1024, 4096,    0,  128, 1536,    0,
-	   0,  256, 2048,    0,    0,  512,    0,    0,
-    };
-
-    uint32_t tx_fctrl = E_REG_IC_READ32_KEY(e, TX_FCTRL);
-    unsigned plen     = (tx_fctrl >> DW1000_SFT_TX_FCTRL_TXPSR) & 0xF;
-    unsigned bitrate  = (tx_fctrl >> DW1000_SFT_TX_FCTRL_TXBR ) & 0x3;
-    unsigned prf      = (tx_fctrl >> DW1000_SFT_TX_FCTRL_TXPRF) & 0x3;
-
-    uint64_t symbols  = plen_symbols[plen]
-	              + ((bitrate == DW1000_BITRATE_110KBPS) ? 64 : 8);
-
-    return symbols * ((prf == DW1000_PRF_64MHZ) ? E_TICKS_PER_PSYM_64MHZ
-		                                : E_TICKS_PER_PSYM_16MHZ);
-}
-
-/* Hand the held frame to the medium server. The mutex must NOT be held;
- * the caller has already moved the state and taken its own copy of the
- * packet, which is what keeps the decision to send and the send itself
- * from being separable.
- */
-static int e_tx_deliver(struct dw1000_emulation *e,
-			struct dw1000_driver_iopkt *pkt, size_t len) {
-    /* Not const: rsvc_i() takes void*, and adding a cast here to keep a
-     * const that the call cannot honour would say less than this does.
-     */
-    if (rsvc_i(e->rsvc, RSVC_UWB_IO, pkt, len) < 0) {
-	/* As for the receiver. The state matters more here: the caller
-	 * has already moved the model to TX, and without this it would
-	 * sit there waiting for a TX_DONE that cannot come, refusing
-	 * every later command on the "transmit in progress" check.
-	 */
-	if (e_medium_lost(e))
-	    EMU_WARNING("the medium server is not answering; this node"
-			" hears and says nothing until it does");
-	return -1;
-    }
-    e_medium_ok(e);
-    return 0;
-}
-
-/* Move to TX and take a copy of the frame, under one hold. */
-static int e_tx_engage(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
-    E_SET_STATE(e, TX);
-    struct dw1000_driver_iopkt pkt = e->tx_pkt;
-    size_t                     len = e->tx_pktlen;
-    pthread_mutex_unlock(&e->mutex);
-
-    return e_tx_deliver(e, &pkt, len);
-}
-
-/* The transmitter enable, as the four transmit event flags see it. UM
- * 7.2.17 has TXFRB, TXPRS, TXPHS and TXFRS "automatically cleared at
- * the next transmitter enable"; for a delayed send that enable is the
- * transmitter's start, Ton ahead of the RMARKER (DW1000.md: TXPRS, TXPHS
- * and TXFRS read clear together from there, the PMSC in TX, TXFRB set).
- * TXFRB is then set, the frame beginning. Then IRQS is settled, as the
- * chip would: the flags cleared may have held the line up, and this
- * send's completion must be a rising edge of its own. TXFRB set can
- * raise the line for a host that has unmasked MTXFRB, so the edge is
- * returned for the caller to fire once the mutex is released. The mutex
- * must be held.
- */
-static bool e_tx_enable_flags(struct dw1000_emulation *e) {
-    // 40 bits: TXPUTE is bit 34, and the 32-bit accessors would drop it
-    uint64_t sys_status = E_REG_IC_READ40_KEY(e, SYS_STATUS);
-    DW1000_SET_FLG(sys_status, SYS_STATUS_TXFRB);
-    DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPRS);
-    DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPHS);
-    DW1000_CLR_FLG(sys_status, SYS_STATUS_TXFRS);
-    E_REG_IC_WRITE40_KEY(e, sys_status, SYS_STATUS);
-    return e_irq_update(e);
-}
-
-/* A delayed send has come due, in two phases on the one slot.
- *
- * At the transmitter's start (TX_WAIT): the model enters TX and the
- * transmit flags take the enable (DW1000.md), nothing goes to the
- * medium, and the slot is re-armed for the RMARKER. At the RMARKER (TX,
- * the re-armed slot current): the frame goes to the medium, so that
- * the server sees it at the instant TX_STAMP names. A TRXOFF or a reset
- * between the two disarms the slot, and the second phase sends nothing.
- *
- * The check and the commitment are one hold. Splitting them (test the
- * state, drop the mutex, retake it and move on) left a window in which
- * a TRXOFF could find nothing armed (the slot having already been
- * dequeued), set the model idle, and then have the frame go out anyway
- * behind the host's back.
- */
-void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
-    struct dw1000_driver_iopkt pkt;
-    size_t                     len;
-    bool                       edge;
-
-    pthread_mutex_lock(&e->mutex);
-    if (!e_deadline_current(e, E_DEADLINE_TX, seq)) {
-	// TRXOFF got here first, or this send has already been replaced.
-	EMU_DEBUG("tx: delayed send no longer current, dropped");
-	pthread_mutex_unlock(&e->mutex);
-	return;
-    }
-    if (E_IS_STATE(e, TX_WAIT)) {
-	E_SET_STATE(e, TX);
-	edge = e_tx_enable_flags(e);
-	e_deadline_arm(e, E_DEADLINE_TX, e->tx_rmarker, 0);
-	pthread_mutex_unlock(&e->mutex);
-
-	if (edge) e_irq_fire(e);
-	return;
-    }
-    if (!E_IS_STATE(e, TX)) {
-	EMU_DEBUG("tx: delayed send no longer current, dropped");
-	pthread_mutex_unlock(&e->mutex);
-	return;
-    }
-    pkt = e->tx_pkt;
-    len = e->tx_pktlen;
-    pthread_mutex_unlock(&e->mutex);
-
-    e_tx_deliver(e, &pkt, len);
-}
-
-
-int dw1000_emulation_send(struct dw1000_emulation *e) {
-    pthread_mutex_lock(&e->mutex);
-
-    uint32_t tx_fctrl   = E_REG_IC_READ32_KEY(e, TX_FCTRL);
-    uint32_t sys_ctrl   = E_REG_IC_READ32_KEY(e, SYS_CTRL);
-    int      len        = DW1000_GET_VAL(tx_fctrl, TX_FCTRL_TFLE_TFLEN);
-    int      offset     = DW1000_GET_VAL(tx_fctrl, TX_FCTRL_TXBOFFS   );
-    int      ranging    = DW1000_GET_FLG(tx_fctrl, TX_FCTRL_TR        );
-    bool     delayed    = DW1000_GET_FLG(sys_ctrl, SYS_CTRL_TXDLYS    );
-    /* WAIT4RESP is not read here: it is acted upon when the server
-     * reports the frame sent (DW1000_RSVC_TX_DONE).
-     */
-
-    /* Asked for by dw1000_emulation_drop_next_start(): the start is
-     * taken and nothing happens, as under Errata TX-1.
-     */
-    if (e->drop_next_start) {
-	e->drop_next_start = false;
-	EMU_WARNING("transmit start dropped on request");
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
-	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	pthread_mutex_unlock(&e->mutex);
-	return 0;
-    }
-
-    /* A TXSTRT written while the receiver is on is dropped, no flag
-     * raised and nothing sent: measured on ruby-dw1000's bench, 200
-     * raw starts into a listening receiver with no traffic, 200
-     * dropped (SYS_STATE 0x4x050500 before and after, the chip still
-     * receiving), which is also how one send in six thousand was lost
-     * with RXAUTR set. The driver's contract is IDLE before a send, and
-     * a host that breaks it now loses the frame the way the chip loses
-     * it, rather than the run.
-     */
-    if (E_IS_STATE(e, RX) || E_IS_STATE(e, RX_WAIT)) {
-	EMU_WARNING("transmit start dropped (state=%s)", E_GET_STATE_STR(e));
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
-	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	pthread_mutex_unlock(&e->mutex);
-	return 0;
-    }
-
-    /* A frame that runs past the end of TX_BUFFER (TXBOFFS + TFLEN
-     * above 1024): what the chip does with it is not modelled, so the
-     * start is dropped like the others the model cannot honour, and
-     * the buffer is never read past its end.
-     */
-    if (offset + len > DW1000_LEN_TX_BUFFER) {
-	EMU_WARNING("transmit start dropped (TXBOFFS %d + TFLEN %d runs"
-		    " past TX_BUFFER; not modelled)", offset, len);
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
-	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	pthread_mutex_unlock(&e->mutex);
-	return 0;
-    }
-
-    // Sanity check
-    DW1000_ASSERT(E_IS_STATE(e, IDLE),
-		  "transmit started from idle");
-    DW1000_ASSERT(! DW1000_GET_FLG(sys_ctrl, SYS_CTRL_RXENAB),
-		  "transmit started with the receiver off");
-
-
-    uint8_t flags = 0;
-    if (ranging) flags |= DW1000_RSVC_FLG_RANGING;
-
-
-    /* The transmit flags are not touched yet: an immediate send's enable
-     * is below, a delayed send's is the transmitter's start, Ton ahead
-     * of the programmed instant (e_deadline_fire_tx()).
-     */
-
-    // Sys Ctrl
-    // - Suppress auto-FCS transmission
-    bool sfcst = DW1000_GET_FLG(sys_ctrl, SYS_CTRL_SFCST);
-    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
-    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
-    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
-    E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-
-    /* Build the frame now, not when it goes out. The chip reads TX_BUFFER
-     * as it transmits, but a host is told not to touch the buffer while a
-     * send is pending, so taking a copy here differs from the chip only
-     * for a host that has already broken that rule.
-     */
-    struct dw1000_driver_iopkt *iopkt = &e->tx_pkt;
-    memset(iopkt, 0, sizeof(*iopkt));
-    iopkt->drvid            = (uintptr_t) e;
-    iopkt->type             = DW1000_RSVC_TX;
-    iopkt->tx.flags         = flags;
-    iopkt->tx.antenna_delay = E_REG_IC_READ16_KEY(e, TX_ANTD);
-    iopkt->tx.seq           = ++e->tx_seq;
-
-    // Deal with CRC
-    DW1000_ASSERT(len >= 2, "frame long enough to hold the FCS");
-    uint16_t crc16;
-    if (sfcst) {
-	// CRC has been provided, copy
-	memcpy(iopkt->tx.frame, &E_REG_DATA_KEY(e, TX_BUFFER)[offset], len);
-	// memcpy, not a cast: see the receive path for why
-	uint16_t fcs;
-	memcpy(&fcs, &iopkt->tx.frame[len - 2], sizeof(fcs));
-	crc16 = dw1000_le16_to_cpu(fcs);
-    } else {
-	// Compute CRC16 CCITT
-	crc16 = e_crc16_ccitt(&E_REG_DATA_KEY(e, TX_BUFFER)[offset], len - 2);
-
-	// Copy data and CRC
-	uint16_t crc16_le = dw1000_cpu_to_le16(crc16);
-        memcpy(iopkt->tx.frame, &E_REG_DATA_KEY(e, TX_BUFFER)[offset], len - 2);
-	memcpy(&iopkt->tx.frame[len-2], (uint8_t *)&crc16_le, 2);
-    }
-
-    e->tx_pktlen  = DW1000_DRIVER_PKTLEN_TX(len);
-    e->tx_delayed = delayed;
-
-    EMU_DEBUG("tx_start: %s packet"
-	      " (offset=%d, size=%d, auto-crc=%c"
-	      " crc16=0x%04" PRIx16 ")",
-	      delayed ? "holding" : "sending",
-	      offset, len, sfcst ? 'N': 'Y', crc16);
-
-    if (!delayed) {
-	e->tx_rawst = 0;
-	bool edge = e_tx_enable_flags(e);
-	pthread_mutex_unlock(&e->mutex);
-
-	if (edge) e_irq_fire(e);
-	return e_tx_engage(e);
-    }
-
-    /* Delayed send. UM 3.3: the programmed time is the RMARKER, "the raw
-     * TX time, TX_RAWST ... before the antenna delay is added", its low
-     * nine bits ignored. The chip works back from it by Ton to an
-     * internal start time, waits for the counter to reach that, and
-     * begins preamble.
-     */
-    uint64_t now   = e_clock_full();
-    uint64_t dx    = E_REG_IC_READ40_KEY(e, DX_TIME) & ~0x1FFull;
-    uint64_t ton   = e_tx_ton(e);
-    uint64_t start = (dx - ton) & E_CLOCK_MASK;
-
-    /* UM 3.3: "it is the internal start time mentioned above that is used
-     * when deciding whether to set the HPDWARN event", and UM 7.2.17
-     * makes HPDWARN a condition rather than an event, so nothing is
-     * set here. e_status_derived() answers it from how far the start
-     * time still is, every time SYS_STATUS is read, and TRXOFF clears it
-     * by disarming.
-     *
-     * Neither flag cancels anything. UM 3.3 is explicit that a long delay
-     * may be intended, that HPDWARN "can be ignored and the transmission
-     * will begin at the allotted time", and that stopping it is the
-     * host's move, by TRXOFF. So the send is armed either way and the
-     * driver's own policy decides.
-     *
-     * The lap is chosen on the start time and not on the RMARKER. For a
-     * start time just behind us the chip waits almost a whole period for
-     * the counter to come round to it, and the RMARKER follows Ton after
-     * that, which is a different lap from the one the RMARKER alone
-     * would have picked.
-     */
-    e->tx_start   = e_clock_forward(now, start);
-    e->tx_rmarker = e->tx_start + ton;
-    e->tx_rawst   = dx;
-
-    E_SET_STATE(e, TX_WAIT);
-    e_deadline_arm(e, E_DEADLINE_TX, e->tx_start, 0);
-
-    EMU_DEBUG("tx_start: delayed, preamble in %" PRId64 " ticks,"
-	      " RMARKER at 0x%010" PRIx64,
-	      (int64_t)(e->tx_start - now), dx);
-
-    pthread_mutex_unlock(&e->mutex);
-    return 0;
-}
-
-
 void
 _dw1000_spi_header_decode(uint8_t *hdr, size_t hlen,
 			  uint8_t *reg, size_t *offset, bool *write)
@@ -1769,6 +1238,7 @@ void _dw1000_spi_high_speed(dw1000_spi_driver_t *spi) {
     (void)spi;
     // No-op
 }
+
 
 
 void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, void *args) {
@@ -2115,103 +1585,11 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 	break;
     }
 	
-    case DW1000_RSVC_TX_DONE: {
-	EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ", seq=%" PRIu32 ")",
-		  (uint64_t)iopkt->tx_done.timestamp,
-		  (uint32_t)iopkt->tx_done.seq);
-
-	/* Only if a transmission is actually in progress. A TRXOFF while
-	 * the frame was on its way to the server aborts it, and the chip
-	 * then raises no TXFRS and calls nothing back; without this check
-	 * the late reply would report a frame the host has cancelled, and
-	 * would drag whatever state the host has since reached (a fresh
-	 * receive, say) back to IDLE behind its back.
-	 */
-	if (! E_IS_STATE(e, TX)) {
-	    EMU_WARNING("transmit completion ignored (state=%s)",
-			E_GET_STATE_STR(e));
+    case DW1000_RSVC_TX_DONE:
+	if (!e_tx_done(e, iopkt))
 	    goto done;
-	}
-	/* The same, when the host has started another send since: the
-	 * model is in TX again, but for that send. The late completion
-	 * of the abandoned one would end it early with the wrong TXFRS
-	 * and timestamp.
-	 */
-	if (iopkt->tx_done.seq != e->tx_seq) {
-	    EMU_WARNING("transmit completion ignored (send %" PRIu32
-			", current %" PRIu32 ")",
-			(uint32_t)iopkt->tx_done.seq, e->tx_seq);
-	    goto done;
-	}
-
-	uint64_t antd = E_REG_IC_READ16_KEY(e, TX_ANTD);
-	uint64_t raw;
-
-	if (e->tx_delayed) {
-	    /* A delayed send does not need to be told when it happened:
-	     * UM 3.3 says the chip works its transmitter start time
-	     * backwards from the programmed time precisely so that the
-	     * RMARKER lands on it, so TX_RAWST *is* DX_TIME with its low
-	     * nine bits cleared, and TX_STAMP is that plus the antenna
-	     * delay. The server's own stamp is discarded here; it carries
-	     * the scheduling jitter of the moment this node got round to
-	     * sending the request, which the chip would not have.
-	     *
-	     * That jitter is not gone, only moved: it is still in the
-	     * arrival times the server computes for every *other* node,
-	     * which have no such register to be corrected from. Closing
-	     * that needs a field on the wire, and the protocol has none;
-	     * see port/emulation/README.md.
-	     */
-	    raw = e->tx_rawst;
-	} else {
-	    uint64_t tx_time = dw1000_le64_to_cpu(iopkt->tx_done.timestamp);
-	    raw = (tx_time - antd) & E_CLOCK_MASK;
-
-	    // Assert that the transmission time as been generated
-	    // taking into account clock transmission at a 512-tick boundary
-	    DW1000_ASSERT(raw == DW1000_CLOCK_ROUNDUP(raw),
-			  "transmit timestamp on a 512-tick boundary");
-	}
-
-	E_REG_IC_WRITE40_KEY(e, (raw + antd) & E_CLOCK_MASK,
-			     TX_TIME, TX_TIME_TX_STAMP);
-	E_REG_IC_WRITE40_KEY(e, raw, TX_TIME, TX_TIME_TX_RAWST);
-	e->tx_delayed = false;
-	
-	// Mark every part of the packet as transmitted
-        uint32_t sys_status = E_REG_IC_READ32_KEY(e, SYS_STATUS);
-	DW1000_SET_FLG(sys_status, SYS_STATUS_TXPRS);
-	DW1000_SET_FLG(sys_status, SYS_STATUS_TXPHS);
-	DW1000_SET_FLG(sys_status, SYS_STATUS_TXFRS);
-	E_REG_IC_WRITE32_KEY(e, sys_status, SYS_STATUS);
-
-	// Check if we need to move to RX or IDLE 
-	uint32_t sys_ctrl = E_REG_IC_READ32_KEY(e, SYS_CTRL);
-	bool rx_enable = DW1000_GET_FLG(sys_ctrl, SYS_CTRL_WAIT4RESP);
-
-	if (rx_enable) {
-	    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_WAIT4RESP);
-	    E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	    E_SET_STATE(e, RX);
-
-	    /* This is a receiver turn-on like any other, so the timeouts
-	     * start counting here too: UM 7.2.14 says the frame wait
-	     * timeout starts "each time the receiver is enabled", and
-	     * without this a host that armed RX_FWTO and sent with
-	     * WAIT4RESP would wait for a reply that never times out.
-	     *
-	     * W4R_TIM, the programmable turnaround delay of ACK_RESP_T,
-	     * is not modelled: the receiver comes on immediately.
-	     */
-	    e_rx_arm_timeouts(e, e_clock_full());
-	} else {
-	    E_SET_STATE(e, IDLE);
-	}
-	
 	break;
-    }
-	
+
     default:
 	/* Types were filtered on arrival, so this is the model's own
 	 * bug.
@@ -2231,94 +1609,5 @@ void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, vo
 }
 
 
-/* Recompute IRQS and report the rising edge. The model's mutex must be
- * held; nothing here leaves the model.
- */
-static bool e_irq_update(struct dw1000_emulation *e) {
-    // HPDWARN and TXPUTE are conditions; settle them before reading.
-    e_status_derived(e);
-
-    /* Re-compute IRQS.
-     *
-     * From the HOST's set, not the IC's. UM 7.2.17 defines IRQS over the
-     * status bits as the host sees them ("whenever a status bit ... is
-     * activated and the corresponding bit in [SYS_MASK] is enabled"),
-     * and four of those bits are per-buffer. Taking them from the IC's
-     * set means that with both buffers full, the second frame's RXFCG
-     * sits in the set the host is on while the IC has already swung back
-     * to the other, so IRQS reads zero and the edge never comes: the
-     * frame is stranded until a third one arrives. That is also why the
-     * whole mask/clear/unmask/HRBPT dance of UM 4.3.3 exists: the line
-     * follows the bits the host can see.
-     */
-    uint32_t sys_status = E_REG_HOST_READ32_KEY(e, SYS_STATUS);
-    uint32_t sys_mask   = E_REG_IC_READ32_KEY(e, SYS_MASK);
-    bool     irqs       = (sys_status & sys_mask) != 0;
-
-    /* Written back as byte 0 alone. The whole word came from the host's
-     * set and this is IC-side write, so writing it all back would push
-     * that set's per-buffer bits into the other one. Byte 0 is entirely
-     * passthrough (it holds no per-buffer bit), so one write reaches
-     * both sets and disturbs nothing.
-     */
-    uint8_t byte0 = (uint8_t)sys_status;
-    if (irqs) { byte0 |=  (uint8_t)DW1000_FLG_SYS_STATUS_IRQS; }
-    else      { byte0 &= ~(uint8_t)DW1000_FLG_SYS_STATUS_IRQS; }
-    E_REG_IC_WRITE_KEY(e, &byte0, 1, SYS_STATUS);
-
-    // The line is level-sensitive on the chip; what a host sees is the
-    // edge, so only the low-to-high transition is reported.
-    bool edge = !e->irq && irqs;
-    e->irq = irqs;
-    return edge;
-}
-
-/* Drive the line: one edge for the IRQ thread. The model's mutex must
- * NOT be held. An edge raised once dw1000_emulation_stop() has begun is
- * dropped, nobody being left to deliver it.
- */
-static void e_irq_fire(struct dw1000_emulation *e) {
-    if (e->line_cb == NULL)
-	return;
-
-    pthread_mutex_lock(&e->irq_mutex);
-    if (!e->irq_stop) {
-	e->irq_pending++;
-	pthread_cond_signal(&e->irq_cond);
-    }
-    pthread_mutex_unlock(&e->irq_mutex);
-}
-
-/* The IRQ thread: one line_cb call per edge counted, in order, never two
- * at once, and none with a lock held, so that the callback may call the
- * driver. Edges still counted at stop are dropped.
- */
-static void *e_irq_thread(void *args) {
-    struct dw1000_emulation *e = args;
-
-    pthread_mutex_lock(&e->irq_mutex);
-    for (;;) {
-	while (!e->irq_stop && (e->irq_pending == 0))
-	    pthread_cond_wait(&e->irq_cond, &e->irq_mutex);
-	if (e->irq_stop)
-	    break;
-	e->irq_pending--;
-	e->irq_busy = true;
-	pthread_mutex_unlock(&e->irq_mutex);
-
-	EMU_DEBUG("posting interrupt");
-	e->line_cb(DW1000_IOLINE_IRQ, e->line_args);
-
-	pthread_mutex_lock(&e->irq_mutex);
-	e->irq_busy = false;
-	if (e->irq_pending == 0)
-	    pthread_cond_broadcast(&e->irq_drained);
-    }
-    e->irq_pending = 0;
-    pthread_cond_broadcast(&e->irq_drained);
-    pthread_mutex_unlock(&e->irq_mutex);
-
-    return NULL;
-}
 
 

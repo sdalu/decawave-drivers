@@ -268,6 +268,8 @@ struct dw1000_emulation {
 #define E_STATE_TX_WAIT		9	/* TXDLYS armed, DX_TIME not reached */
 #define E_STATE_RX_WAIT		10	/* RXDLYE armed, DX_TIME not reached */
 
+extern char *e_state[];
+
 #define E_GET_STATE_STR(e)						\
     (e_state[E_GET_STATE(e)])
 
@@ -283,6 +285,18 @@ struct dw1000_emulation {
 		    E_GET_STATE_STR(e), __func__);			\
 	(e)->state = E_STATE_##_state;					\
     } while(0)
+
+
+/* One preamble symbol, in device clock ticks.
+ *
+ * UM table 60: a preamble symbol is 496 chips at 16 MHz PRF and 508 at
+ * 64 MHz, the chip rate being 499.2 MHz. The device clock runs at 128
+ * times the chip rate, so a symbol is a whole number of ticks and the
+ * 993.59 ns and 1017.63 ns of the table are that number rounded for
+ * print.
+ */
+#define E_TICKS_PER_PSYM_16MHZ	(496 * 128)
+#define E_TICKS_PER_PSYM_64MHZ	(508 * 128)
 
 
 /*-- clock.c -----------------------------------------------------------*/
@@ -320,8 +334,40 @@ void e_deadline_fire_lde (struct dw1000_emulation *e, uint64_t seq);
 void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
 				 uint64_t flag);
 
+uint16_t e_crc16_ccitt(const uint8_t *src, size_t len);
+void e_medium_ok(struct dw1000_emulation *e);
+bool e_medium_lost(struct dw1000_emulation *e);
+void e_rx_arm_timeouts(struct dw1000_emulation *e, uint64_t from_full);
+
+
+/*-- tx.c --------------------------------------------------------------*/
+
+int dw1000_emulation_send(struct dw1000_emulation *e);
+bool e_tx_done(struct dw1000_emulation *e,
+	       struct dw1000_driver_iopkt *iopkt);
+
+
+/*-- status.c ----------------------------------------------------------*/
+
+/* The interrupt line, in two halves. e_irq_update() recomputes IRQS from
+ * SYS_STATUS and SYS_MASK and reports whether the line just went from low
+ * to high; it touches registers, so it runs with the model's mutex held.
+ * e_irq_fire() hands that edge to the IRQ thread, and is called with the
+ * mutex *released*: it takes the IRQ thread's own lock, and the two are
+ * never nested.
+ */
+bool e_irq_update(struct dw1000_emulation *e);
+void e_irq_fire(struct dw1000_emulation *e);
+void *e_irq_thread(void *args);
+
 bool e_irq_drain_until(struct dw1000_emulation *e,
 		       const struct timespec *until);
+
+void e_rx_live_set(struct dw1000_emulation *e, uint32_t sys_status);
+void e_rx_live_clear(struct dw1000_emulation *e);
+void e_status_live_view(struct dw1000_emulation *e, size_t offset,
+			uint8_t *data, size_t length);
+void e_status_derived(struct dw1000_emulation *e);
 
 
 /*-- reg.c -------------------------------------------------------------*/
