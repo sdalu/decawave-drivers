@@ -262,14 +262,14 @@ usage(FILE *out, const char *prog)
         "\n"
         "roles:\n"
         "  twr_init <own_addr> <peer_addr> <count>\n"
-        "  twr_resp <own_addr> <peer_addr> <count>\n"
+        "  twr_resp <own_addr> <count>\n"
         "              the two-node exchange; addresses in hex accepted\n"
         "              (0xc939); the initiator records (TWR lines); for\n"
         "              twr_resp, count is the most POLLs to answer, the\n"
         "              initiator's warm-up included, and it stops when\n"
         "              the initiator stops; twr_resp\n"
-        "              answers whoever polls it, so its peer_addr is\n"
-        "              unused, but required for symmetry\n"
+        "              answers whoever polls it, so it takes no\n"
+        "              peer address; twr_init refuses own == peer\n"
         "  tx <count>  transmit count frames, --gap apart; with --lead,\n"
         "              each a delayed send carrying its timestamp\n"
         "  rx <seconds>\n"
@@ -613,8 +613,8 @@ parse_positional(struct probe_options *o, char **args, int nargs)
 
     if (o->action == ACTION_ROLE) {
         switch (o->role) {
-        case DW1000_PROBE_ROLE_TWR_INIT:
-        case DW1000_PROBE_ROLE_TWR_RESP:  want = 3;                  break;
+        case DW1000_PROBE_ROLE_TWR_INIT:  want = 3;                  break;
+        case DW1000_PROBE_ROLE_TWR_RESP:  want = 2;                  break;
         case DW1000_PROBE_ROLE_TX:        want = 1;                  break;
         case DW1000_PROBE_ROLE_RX:        want = o->settle ? 0 : 1;  break;
         case DW1000_PROBE_ROLE_TEMPERATURE:
@@ -628,12 +628,15 @@ parse_positional(struct probe_options *o, char **args, int nargs)
     }
 
     if (o->is_twr) {
+        const bool init = o->role == DW1000_PROBE_ROLE_TWR_INIT;
+
         if (!dw1000_probe_parse_addr(args[0], &o->twr.own_addr) ||
-            !dw1000_probe_parse_addr(args[1], &o->twr.peer_addr)) {
+            (init &&
+             !dw1000_probe_parse_addr(args[1], &o->twr.peer_addr))) {
             fprintf(stderr, "%s: invalid address\n", prog);
             return EXIT_USAGE;
         }
-        args += 2;
+        args += init ? 2 : 1;
     }
     if (o->is_twr ||
         (o->action == ACTION_ROLE && o->role == DW1000_PROBE_ROLE_TX)) {
@@ -657,7 +660,10 @@ parse_positional(struct probe_options *o, char **args, int nargs)
      * between two exchanges. */
     if (o->is_twr && o->gap_set)
         o->twr.gap_us = o->gap_us;
-    if (o->is_twr && !dw1000_probe_twr_params_valid(&o->twr)) {
+    if (o->is_twr &&
+        (!dw1000_probe_twr_params_valid(&o->twr) ||
+         (o->role == DW1000_PROBE_ROLE_TWR_INIT &&
+          o->twr.own_addr == o->twr.peer_addr))) {
         fprintf(stderr, "%s: these twr values cannot run: the two "
                 "addresses must differ, the gap be above 0\n", prog);
         return EXIT_USAGE;

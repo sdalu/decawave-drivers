@@ -1552,9 +1552,44 @@ step_init_negative_warmup(struct stub *s)
     return NULL;
 }
 
+/* Equal addresses: the initiator has no peer to range and refuses before
+ * anything is sent; the responder takes no peer, answers whoever polls it
+ * and runs as usual (here: nobody polls, so it ends with its STATS line). */
+static const char *
+step_equal_addresses(struct stub *s)
+{
+    struct dw1000_probe_twr_params p;
+    struct dw1000_probe_twr_init_result ri;
+    struct dw1000_probe_twr_resp_result rr;
+
+    peer_set(s, PEER_OFF, false);
+    p = *twr_params(1, false, 0);
+    p.peer_addr = p.own_addr;
+    nlines = 0;
+    ri = dw1000_probe_twr_init_run(&dw, &p, "T1", collect);
+    if (!ri.failed || ri.attempted != 0 || nlines != 0)
+	return REASON("initiator, equal addresses: failed=%d attempted=%u, "
+		      "%u lines", (int)ri.failed, ri.attempted, nlines);
+
+    p.peer_addr = 0;
+    nlines = 0;
+    rr = dw1000_probe_twr_resp_run(&dw, &p, "T1", collect);
+    if (rr.failed || nlines != 1 || strncmp(lines[0], "STATS ", 6) != 0)
+	return REASON("responder, peer_addr 0: failed=%d, %u lines",
+		      (int)rr.failed, nlines);
+
+    p.peer_addr = p.own_addr;
+    nlines = 0;
+    rr = dw1000_probe_twr_resp_run(&dw, &p, "T1", collect);
+    if (rr.failed || nlines != 1 || strncmp(lines[0], "STATS ", 6) != 0)
+	return REASON("responder, peer_addr == own_addr: failed=%d, %u lines",
+		      (int)rr.failed, nlines);
+    return NULL;
+}
+
 /* The parameters' own check, with no frame: each refusal dw1000_probe_
- * twr_params_valid() lists, one at a time, and the defaults accepted once
- * the addresses differ. */
+ * twr_params_valid() lists, one at a time, and the defaults accepted;
+ * equal addresses are no concern of it (the roles decide). */
 static const char *
 step_twr_params_valid(struct stub *s)
 {
@@ -1566,6 +1601,10 @@ step_twr_params_valid(struct stub *s)
     ok.peer_addr = PEER_ADDR;
     if (!dw1000_probe_twr_params_valid(&ok))
 	return REASON("the defaults with distinct addresses were refused");
+    p = ok;
+    p.peer_addr = ok.own_addr;
+    if (!dw1000_probe_twr_params_valid(&p))
+	return REASON("equal addresses were refused by the params check");
 
 #define REFUSED(what, assign)                                           \
     do {                                                                \
@@ -1584,7 +1623,6 @@ step_twr_params_valid(struct stub *s)
     REFUSED("first_poll_timeout_us 0",  first_poll_timeout_us = 0);
     REFUSED("poll_timeout_us 0",        poll_timeout_us = 0);
     REFUSED("report_delay_us 0",        report_delay_us = 0);
-    REFUSED("equal addresses",          peer_addr = ok.own_addr);
 #if !DW1000_WITH_ACCUMULATOR
     REFUSED("CIR mode without the accumulator", cir = true);
 #endif
@@ -3533,6 +3571,7 @@ main(void)
 	 step_init_account(&stub));
     step("initiator: negative warm-up", step_init_negative_warmup(&stub));
     step("twr parameters: each refusal", step_twr_params_valid(&stub));
+    step("twr: equal addresses", step_equal_addresses(&stub));
     step("initiator: single-sided",   step_init_ss(&stub));
     step("initiator: REPORT lost",    step_init_no_report(&stub));
     step("initiator: no die in REPORT", step_init_no_die(&stub));

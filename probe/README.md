@@ -83,7 +83,7 @@ bitters reaches the GPIO and SPI character devices directly.
 
 ```text
 probe [options] twr_init <own_addr> <peer_addr> <count>
-probe [options] twr_resp <own_addr> <peer_addr> <count>
+probe [options] twr_resp <own_addr> <count>
 probe [options] tx <count>
 probe [options] rx <seconds>
 probe [options] --settle rx
@@ -91,8 +91,8 @@ probe [options] temperature [<seconds>]
 probe [options] info | config | power
 
   own_addr    this node's address, hex accepted (0xc939)
-  peer_addr   the peer's; twr_resp answers whoever polled it, so its
-              value is unused, but required for symmetry
+  peer_addr   the responder's (twr_init only, and not own_addr);
+              twr_resp answers whoever polls it and takes none
   count       exchanges (twr_*) or frames (tx) to run
   seconds     how long to listen (rx) or sample (temperature); a
               temperature run with none takes one reading
@@ -167,7 +167,7 @@ at least the initiator's count plus the warm-up.
 
 ```sh
 # on the responder
-probe --node=rpi-d twr_resp 0xd000 0xc000 1000
+probe --node=rpi-d twr_resp 0xd000 1000
 
 # on the initiator: it records
 probe --node=rpi-c twr_init 0xc000 0xd000 30

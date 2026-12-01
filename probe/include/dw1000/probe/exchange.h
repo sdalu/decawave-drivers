@@ -97,8 +97,9 @@ struct dw1000_probe_twr_params {
     long     warmup;      /**< twr_init: exchanges run first and never
                                counted; ignored by twr_resp               */
     uint16_t own_addr;    /**< this node's address                        */
-    uint16_t peer_addr;   /**< the other node's address; twr_resp answers
-                               whoever sent the POLL and does not use it  */
+    uint16_t peer_addr;   /**< twr_init: the responder's address, which
+                               must differ from own_addr; ignored by
+                               twr_resp, which answers whoever polls it   */
 
     uint32_t frame_timeout_us;
                           /**< default per-frame wait: ample at bench
@@ -191,8 +192,10 @@ struct dw1000_probe_twr_params {
  * Refused: a count below 1; a negative warm-up (the run's total is
  * warm-up plus count, and a negative warm-up would overflow the
  * saturation of that sum); any timing of 0; a frame timeout above 65535
- * (the chip's 16-bit field); the same address for both nodes; and CIR
- * mode in a build without the driver's accumulator read.
+ * (the chip's 16-bit field); and CIR mode in a build without the
+ * driver's accumulator read. The addresses are not compared: only the
+ * initiator has a peer, and dw1000_probe_twr_init_run() refuses equal
+ * ones.
  */
 bool dw1000_probe_twr_params_valid(
     const struct dw1000_probe_twr_params *params);
@@ -255,9 +258,9 @@ bool dw1000_probe_twr_params_valid(
  * @param dw         the driver instance
  * @param params     valid (dw1000_probe_twr_params_valid()); @p count is
  *                   the most POLLs to answer, warm-up included, @p ss
- *                   must agree with the initiator, @p warmup and
- *                   @p peer_addr are not used: RESPONSE answers whoever
- *                   sent the POLL. Invalid: dw1000_probe_twr_resp_result::
+ *                   must agree with the initiator, @p warmup
+ *                   is not used, and the responder answers whoever
+ *                   polls it, whatever @p peer_addr holds. Invalid: dw1000_probe_twr_resp_result::
  *                   failed, nothing emitted
  * @param node_name  the origin `node=` every emitted line carries
  * @param emit_line  called with each `TWRR` line and the closing `STATS`
@@ -281,7 +284,9 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
  * @param dw         the driver instance
  * @param params     valid (dw1000_probe_twr_params_valid()); @p warmup
  *                   exchanges run first and never counted, to get the
- *                   link (and the chip) into steady state. Invalid:
+ *                   link (and the chip) into steady state;
+ *                   @p own_addr must differ from @p peer_addr. Invalid
+ *                   or equal addresses:
  *                   dw1000_probe_twr_init_result::failed, nothing sent or
  *                   emitted
  * @param node_name  the origin `node=` every emitted line carries

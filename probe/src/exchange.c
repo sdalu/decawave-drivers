@@ -900,7 +900,6 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
            params->frame_timeout_us <= 65535U &&
            params->gap_us != 0 && params->first_poll_timeout_us != 0 &&
            params->poll_timeout_us != 0 && params->report_delay_us != 0 &&
-           params->own_addr != params->peer_addr &&
            (!params->cir || DW1000_WITH_ACCUMULATOR);
 }
 
@@ -1175,8 +1174,10 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     long    i;
 
     /* Refused before the SETUP line: a negative warm-up would overflow
-     * the saturation below and run for ever. */
-    if (!dw1000_probe_twr_params_valid(params)) {
+     * the saturation below and run for ever, and an initiator whose
+     * peer is itself has nobody to range. */
+    if (!dw1000_probe_twr_params_valid(params) ||
+        params->own_addr == params->peer_addr) {
         result.failed = true;
         return result;
     }
