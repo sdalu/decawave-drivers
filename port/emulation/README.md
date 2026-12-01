@@ -528,6 +528,7 @@ server started.
 | `smoke`             | `smoke.c`   | —                                           |
 | `smoke_accumulator` | `smoke.c`   | `DW1000_WITH_ACCUMULATOR`, test hooks       |
 | `smoke_asan`        | `smoke.c`   | `-fsanitize=address` (destroy before close) |
+| `smoke_tsan`        | `smoke.c`   | `-fsanitize=thread`, any report fails it    |
 | `timing`            | `timing.c`  | —                                           |
 | `timing_dblbuff`    | `timing.c`  | `TIMING_DBLBUFF`                            |
 | `timing_profiling`  | `timing.c`  | three `DW1000_WITH_*` options               |

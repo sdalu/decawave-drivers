@@ -27,6 +27,9 @@
 # smoke is built a third time as smoke_asan with -fsanitize=address:
 # the destroy-before-close step fails there, and only there, when the
 # reader calls into the freed model.
+# smoke is built a fourth time as smoke_tsan with -fsanitize=thread: a
+# data race between the model's threads, or between them and the node,
+# fails it, any ThreadSanitizer report counting even when the steps pass.
 #
 # dblbuff is built twice. Errata 1.4 RX-1 needs a TX write past index 127,
 # which the 127 byte standard frame cannot reach, so the second build
@@ -79,7 +82,7 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # Not a glob over tests/emulation: tests/check-manifest.sh exists to
 # punish a build step that discovers its own inputs, and a test added
 # here should be added here deliberately.
-tests="smoke smoke_accumulator smoke_asan timing timing_dblbuff
+tests="smoke smoke_accumulator smoke_asan smoke_tsan timing timing_dblbuff
        timing_profiling timing_chipclock dblbuff dblbuff_longframe"
 
 status=0
@@ -103,6 +106,8 @@ for t in $tests; do
 		       extra=-DDW1000_HOST_CLOCK=0 ;;
     smoke_asan)	       file=smoke
 		       extra="-fsanitize=address -g" ;;
+    smoke_tsan)	       file=smoke
+		       extra="-fsanitize=thread -g" ;;
     *)		       file=$t
 		       extra= ;;
     esac
@@ -127,7 +132,10 @@ for t in $tests; do
 	continue
     fi
 
-    if "$tmp/$t" > "$tmp/run.log" 2>&1; then
+    # ThreadSanitizer's exit status is a setting (TSAN_OPTIONS exitcode),
+    # its report is not
+    if "$tmp/$t" > "$tmp/run.log" 2>&1 &&
+       ! grep -q 'WARNING: ThreadSanitizer' "$tmp/run.log"; then
 	echo "emulation: $t test passed"
     else
 	sed 's/^/  /' "$tmp/run.log"
