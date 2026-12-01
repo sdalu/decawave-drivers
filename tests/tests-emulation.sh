@@ -8,7 +8,9 @@
 #
 # Three tests, each saying in its own header comment what it covers:
 #   smoke   a frame out and a frame back, the four callbacks, a bad FCS,
-#           and in its second build the accumulator
+#           the teardown of a connection (its descriptor, the model
+#           destroyed before the connection is closed), and in its
+#           second build the accumulator
 #   timing  the parts that need a clock (SYS_TIME, delayed send and
 #           receive, the lead measurement and its statistics, the
 #           too-late counters, RXRFTO and RXPTO) and the create/destroy
@@ -22,6 +24,10 @@
 # smoke is built twice: the second build turns on the driver's
 # accumulator read and the model's test hooks, whose fill knob gives the
 # accumulator a content, and runs three more steps on it.
+# smoke is built a third time as smoke_asan with -fsanitize=address:
+# the destroy-before-close step fails there, and only there, when the
+# reader calls into the freed model.
+#
 # dblbuff is built twice. Errata 1.4 RX-1 needs a TX write past index 127,
 # which the 127 byte standard frame cannot reach, so the second build
 # turns proprietary long frames on and the file compiles one extra step.
@@ -73,8 +79,8 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # Not a glob over tests/emulation: tests/check-manifest.sh exists to
 # punish a build step that discovers its own inputs, and a test added
 # here should be added here deliberately.
-tests="smoke smoke_accumulator timing timing_dblbuff timing_profiling
-       timing_chipclock dblbuff dblbuff_longframe"
+tests="smoke smoke_accumulator smoke_asan timing timing_dblbuff
+       timing_profiling timing_chipclock dblbuff dblbuff_longframe"
 
 status=0
 for t in $tests; do
@@ -95,6 +101,8 @@ for t in $tests; do
 			      -DDW1000_WITH_TEMP_COMPENSATION=1" ;;
     timing_chipclock)  file=timing
 		       extra=-DDW1000_HOST_CLOCK=0 ;;
+    smoke_asan)	       file=smoke
+		       extra="-fsanitize=address -g" ;;
     *)		       file=$t
 		       extra= ;;
     esac

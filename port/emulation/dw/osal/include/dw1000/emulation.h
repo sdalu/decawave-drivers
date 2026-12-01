@@ -353,21 +353,12 @@ void dw1000_emulation_stop(struct dw1000_emulation *e);
 /**
  * Release the model.
  *
- * Shutting down has an order, and it is not negotiable, because the
- * model and the rsvc connection each hold a thread that calls into the
- * other:
- *
- *   1. @p dw1000_emulation_stop(e)  : after this the model makes no
- *                                      further calls on the connection;
- *   2. @p rsvc_close(rsvc)          : after this the reader thread has
- *                                      been joined, so no frame can
- *                                      arrive in the model;
- *   3. @p dw1000_emulation_destroy(e).
- *
- * Step 1 is done for you if it has not been done already, which is safe
- * whenever nothing is arriving. Step 2 is not: destroying the model
- * while the connection is open leaves the reader thread able to deliver
- * a frame into freed memory.
+ * The model and the rsvc connection each hold a thread that calls into
+ * the other. Destroying the model first stops it (dw1000_emulation_stop()
+ * if not done already) and unregisters its handler, waiting for one the
+ * reader is running, so no frame reaches freed memory; rsvc_close() may
+ * then come before or after it. Not safe: destroying and closing from
+ * two threads at once, or either from the line callback.
  *
  * @param e		the emulation, or NULL
  */

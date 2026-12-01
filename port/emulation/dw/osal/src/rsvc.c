@@ -151,8 +151,13 @@ struct rsvc {
     uint8_t connected   : 1;		// status of the connection to the
     uint8_t running     : 1;		//  remote service, intermediate states
     uint8_t initialized : 1;		//  are: connected, running, initialized
-    volatile uint8_t stopping : 1;	// asked to stop; the reader checks
-					//  it each time round the loop
+    atomic_bool stopping;		// asked to stop; written by
+					//  rsvc_close(), read by the reader
+					//  each time round the loop
+
+    bool handler_active;		// the reader is inside a handler,
+    uint16_t handler_type;		//  of this type; guarded by mutex
+    pthread_cond_t handler_done;	// signalled when the handler returns
     
     uint64_t seq_id;			// global sequence id
 
@@ -268,12 +273,33 @@ rsvc_set_reply_timeout(rsvc_t *rsvc, unsigned ms)
 bool
 rsvc_unregister(rsvc_t *rsvc, uint16_t type)
 {
+    /* After rsvc_close() there is no reader and the lock is destroyed;
+     * the table is then single-threaded and already empty.
+     */
+    if (!rsvc->running) {
+	rsvc_interrupt_descriptor_t *idesc = rsvc_interrupt_lookup(rsvc, type);
+
+	if (idesc != NULL)
+	    idesc->used = false;
+	return idesc != NULL;
+    }
+
     RSVC_LOCK(rsvc);
 
     rsvc_interrupt_descriptor_t *idesc = rsvc_interrupt_lookup(rsvc, type);
 
     if (idesc != NULL)
 	idesc->used = false;
+
+    /* A handler already dispatched is still running on the reader, with
+     * the arguments it was registered with: wait for it, so that the
+     * caller may free them on return. A handler unregistering itself is
+     * that very call and would wait for itself.
+     */
+    if (rsvc->running && !pthread_equal(pthread_self(), rsvc->thread)) {
+	while (rsvc->handler_active && (rsvc->handler_type == type))
+	    pthread_cond_wait(&rsvc->handler_done, &rsvc->mutex);
+    }
 
     RSVC_UNLOCK(rsvc);
 
@@ -319,7 +345,7 @@ rsvc_loop(void *args)
 	 * the datagram that woke us is the empty one rsvc_close() sent to
 	 * do exactly that and it carries no header.
 	 */
-	if (rsvc->stopping) {
+	if (atomic_load(&rsvc->stopping)) {
 	    RSVC_DEBUG("loop: asked to stop");
 	    break;
 	}
@@ -362,14 +388,31 @@ rsvc_loop(void *args)
 	    RSVC_LOCK(rsvc);
 	    rsvc_interrupt_descriptor_t *idesc =
 		rsvc_interrupt_lookup(rsvc, hdr.type);
+	    rsvc_interrupt_handler_t handler = NULL;
+	    void *handler_args = NULL;
+	    if (idesc != NULL) {
+		handler      = idesc->handler;
+		handler_args = idesc->args;
+		rsvc->handler_active = true;
+		rsvc->handler_type   = hdr.type;
+	    }
 	    RSVC_UNLOCK(rsvc);
 	    // A type nobody registered: nobody is waiting for it, drop it
-	    if (idesc == NULL) {
+	    if (handler == NULL) {
 		RSVC_DEBUG("loop: interrupt 0x%04x has no handler, dropped",
 			   hdr.type);
 		continue;
 	    }
-	    idesc->handler(rsvc, hdr.type, &data, datasize, idesc->args);
+
+	    /* Called without the lock: a handler may call back into the
+	     * connection. rsvc_unregister() waits on handler_active.
+	     */
+	    handler(rsvc, hdr.type, &data, datasize, handler_args);
+
+	    RSVC_LOCK(rsvc);
+	    rsvc->handler_active = false;
+	    pthread_cond_broadcast(&rsvc->handler_done);
+	    RSVC_UNLOCK(rsvc);
 
 	// Reply to one of our request?
 	} else {
@@ -680,7 +723,15 @@ rsvc_open(char *socket_path, char *nickname, int *err)
 	goto failed;
     }
 
+    if (pthread_cond_init(&rsvc->handler_done, NULL) != 0) {
+	pthread_mutex_destroy(&rsvc->mutex);
+	RSVC_DEBUG("open: creating condition variable failed");
+	RSVC_ERROR_SET(err, THREAD);
+	goto failed;
+    }
+
     if (pthread_create(&rsvc->thread, NULL, rsvc_loop, rsvc) != 0) {
+	pthread_cond_destroy(&rsvc->handler_done);
 	pthread_mutex_destroy(&rsvc->mutex);
 	RSVC_DEBUG("open: creating thread failed");
 	RSVC_ERROR_SET(err, THREAD);
@@ -733,27 +784,20 @@ rsvc_close(rsvc_t *rsvc)
 
     /* Stop the reader, and wait for it.
      *
-     * It used to be pthread_cancel() followed straight away by
-     * pthread_mutex_destroy(), with no join. Three things were wrong
-     * with that, and the third is fatal rather than untidy:
+     * The reader is asked to stop and joined rather than cancelled: it
+     * may be inside a registered handler, and a handler that holds a
+     * lock of its own (the emulation model holds one across every
+     * register access) would never release it if cancelled there, nor
+     * would a cancelled fprintf() leave the stream usable. The mutex
+     * may not be destroyed while a thread can still hold it, and the
+     * caller starts freeing what a handler reads as soon as this
+     * returns, so the join is what makes both safe.
      *
-     *  - the reader can be cancelled anywhere, including inside a
-     *    registered interrupt handler, and a handler that holds a lock
-     *    of its own (the emulation model holds one across every register
-     *    access) never releases it. Every later acquisition then blocks
-     *    for ever. fprintf() is a cancellation point, so a handler that
-     *    merely logs is enough to land there.
-     *  - destroying a mutex that a thread may still hold is undefined.
-     *  - without a join, the reader may still be running when this
-     *    returns and the caller starts freeing what the handler reads.
-     *
-     * So it is asked to stop instead, and woken by an empty datagram to
-     * its own address: a blocking readv() will not notice a flag on
-     * its own. Then joined, after which nothing else is touching any of
-     * this.
+     * A blocking recvmsg() does not notice a flag, so the reader is
+     * woken by an empty datagram to its own address.
      */
     if (rsvc->running) {
-	rsvc->stopping = 1;
+	atomic_store(&rsvc->stopping, true);
 
 	int wake = socket(AF_UNIX, SOCK_DGRAM, 0);
 	if (wake >= 0) {
@@ -764,8 +808,15 @@ rsvc_close(rsvc_t *rsvc)
 	}
 
 	pthread_join(rsvc->thread, NULL);
+	pthread_cond_destroy(&rsvc->handler_done);
 	pthread_mutex_destroy(&rsvc->mutex);
 	rsvc->running = 0;
+    }
+
+    /* After the join: the reader was the only other user of the fd. */
+    if (rsvc->fd >= 0) {
+	close(rsvc->fd);
+	rsvc->fd = -1;
     }
 
     if (rsvc->connected) {

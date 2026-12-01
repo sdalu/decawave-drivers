@@ -46,9 +46,11 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -115,6 +117,9 @@ struct stub {
     bool     silent;                    /* answer RX_CONFIG and deliver
                                          * nothing: a receiver that hears
                                          * no frame */
+
+    struct sockaddr_un peer;            /* who sent RSVC_OPEN last */
+    socklen_t          peerlen;         /* 0 until one has */
 
     uint64_t tx_done_time;              /* what the last TX_DONE carried */
     uint64_t rx_time;                   /* ... and the last RX */
@@ -343,6 +348,10 @@ stub_medium(void *args)
 
 	switch (hdr.type) {
 	case RSVC_OPEN:
+	    pthread_mutex_lock(&s->lock);
+	    s->peer    = peer;
+	    s->peerlen = peerlen;
+	    pthread_mutex_unlock(&s->lock);
 	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
 	    break;
 
@@ -1173,6 +1182,146 @@ step_clock_seam(void)
     return NULL;
 }
 
+/*----------------------------------------------------------------------*/
+/* Tearing a connection down                                            */
+/*----------------------------------------------------------------------*/
+
+/* Descriptors open in this process: every number the table holds. */
+static int
+open_fds(void)
+{
+    int n = 0;
+
+    for (int fd = 0; fd < getdtablesize(); fd++)
+	if (fcntl(fd, F_GETFD) != -1)
+	    n++;
+    return n;
+}
+
+/* A medium of its own on @p path, for a step that closes its connection:
+ * the stub exits when it is told RSVC_CLOSE.
+ */
+static rsvc_t *
+teardown_open(struct stub *s, pthread_t *thread, const char *path)
+{
+    unlink(path);
+    if (!stub_start(s, path, thread))
+	return NULL;
+    return rsvc_open((char *)path, (char *)"teardown", NULL);
+}
+
+static void
+teardown_finish(struct stub *s, pthread_t thread, const char *path)
+{
+    pthread_join(thread, NULL);
+    close(s->fd);
+    unlink(path);
+}
+
+/* rsvc_close() gives back the descriptor rsvc_open() took, and a second
+ * rsvc_close() on the same context is harmless.
+ */
+static const char *
+step_close_releases_fd(const char *path)
+{
+    const int rounds = 8;
+    int before = open_fds();
+
+    for (int i = 0; i < rounds; i++) {
+	struct stub stub;
+	pthread_t   thread;
+	rsvc_t     *rs = teardown_open(&stub, &thread, path);
+
+	if (rs == NULL)
+	    return REASON("rsvc_open failed on round %d", i);
+	rsvc_close(rs);
+	rsvc_close(rs);
+	teardown_finish(&stub, thread, path);
+	/* The context is deliberately not freed: it is opaque here. */
+    }
+
+    int after = open_fds();
+    if (after != before)
+	return REASON("%d descriptors open before %d open and close"
+		      " rounds, %d after", before, rounds, after);
+    return NULL;
+}
+
+struct flood {
+    struct stub *stub;
+    atomic_bool  stop;
+};
+
+/* RX interrupt datagrams to the node without pause: a frame as short as
+ * the model accepts (a payload byte and its FCS).
+ */
+static void *
+flooder(void *arg)
+{
+    struct flood *f = arg;
+    struct dw1000_driver_iopkt pkt;
+    const size_t frame_off = offsetof(struct dw1000_driver_iopkt, rx.frame);
+    uint8_t buf[sizeof(struct rsvc_outhdr) + sizeof(pkt)];
+    struct rsvc_outhdr hdr = {
+	.type  = RSVC_UWB_IO,
+	.flags = RSVC_HDR_FLG_INTERRUPT,
+    };
+    uint16_t fcs;
+    size_t len = sizeof(hdr) + frame_off + 3;
+
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.type          = DW1000_RSVC_RX;
+    pkt.rx.frame[0]   = 0x42;
+    fcs               = crc16_ccitt(pkt.rx.frame, 1);
+    pkt.rx.frame[1]   = (uint8_t)(fcs & 0xff);
+    pkt.rx.frame[2]   = (uint8_t)(fcs >> 8);
+    memcpy(buf, &hdr, sizeof(hdr));
+    memcpy(buf + sizeof(hdr), &pkt, frame_off + 3);
+
+    while (!atomic_load(&f->stop)) {
+	(void)sendto(f->stub->fd, buf, len, MSG_DONTWAIT,
+		     (struct sockaddr *)&f->stub->peer, f->stub->peerlen);
+	usleep(50);
+    }
+    return NULL;
+}
+
+/* The model is stopped and destroyed while the medium keeps delivering
+ * frames, and only then is the connection closed. The reader must not
+ * call into the freed model; built with -fsanitize=address (the
+ * smoke_asan build) a call that does is reported and the run fails.
+ */
+static const char *
+step_destroy_before_close(const char *path)
+{
+    struct stub   stub;
+    struct flood  flood = { .stub = &stub };
+    pthread_t     thread, flood_thread;
+    rsvc_t       *rs = teardown_open(&stub, &thread, path);
+    struct dw1000_emulation *em;
+
+    if (rs == NULL)
+	return "rsvc_open failed";
+    em = dw1000_emulation_create(rs, NULL, NULL);
+    if (em == NULL)
+	return "dw1000_emulation_create failed";
+
+    atomic_init(&flood.stop, false);
+    if (pthread_create(&flood_thread, NULL, flooder, &flood) != 0)
+	return "cannot start the flooding thread";
+    usleep(20000);
+
+    dw1000_emulation_stop(em);
+    dw1000_emulation_destroy(em);
+    usleep(20000);	/* frames keep arriving with no model */
+
+    atomic_store(&flood.stop, true);
+    pthread_join(flood_thread, NULL);
+    rsvc_close(rs);
+    teardown_finish(&stub, thread, path);
+    return NULL;
+}
+
 int
 main(void)
 {
@@ -1298,6 +1447,14 @@ main(void)
 #endif
 
     step("clock seam", step_clock_seam());
+
+    {
+	char path2[sizeof(sockpath)];
+
+	snprintf(path2, sizeof(path2), "%s/medium2", dir);
+	step("close releases its descriptor", step_close_releases_fd(path2));
+	step("destroy before close", step_destroy_before_close(path2));
+    }
 
     dw1000_txrx_off(&dw);
     rsvc_close(rsvc);

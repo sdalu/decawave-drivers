@@ -632,10 +632,18 @@ connection's thread calls the model:
    in the model.
 3. `dw1000_emulation_destroy(e)` frees it.
 
-Step 1 is done for you if you skip it, which is safe only when nothing
-is arriving. Step 2 is not, and destroying the model with the connection
-still open leaves the reader able to deliver a frame into freed memory.
-None of the three may be called from the line callback.
+`dw1000_emulation_destroy(e)` first unregisters the model's handler
+with `rsvc_unregister()`, which returns only once no handler call of
+that type is running, and then does step 1 itself if the caller has not.
+So destroying the model before `rsvc_close()`, with frames still
+arriving, is safe: frames that arrive after the unregistration are
+dropped, and the reader never calls into freed memory. Either order of
+steps 2 and 3 is therefore valid. Still not safe: calling
+`dw1000_emulation_destroy()` and `rsvc_close()` concurrently from two
+threads, and calling any of the three from the line callback. A handler
+may unregister its own type, which skips the wait. `rsvc_close()` closes the connection's descriptor after joining
+the reader, and a second call on the same context does nothing.
+`rsvc_unregister()` after `rsvc_close()` finds the table empty.
 
 ## Using it from a node
 

@@ -74,7 +74,9 @@ rsvc_t *rsvc_open(char *socket_path, char *nickname, int *error);
 
 
 /**
- * Close the connection with the remote service.
+ * Close the connection with the remote service: stop and join the reader
+ * thread, then close the descriptor. A second call on the same context
+ * does nothing.
  *
  * @param rsvc		pointer to rsvc context
  */
@@ -184,6 +186,11 @@ bool rsvc_register(rsvc_t *rsvc, uint16_t type,
 
 /**
  *  Unregister the interrupt handler specified by type.
+ *
+ * Returns only once no call of that handler is running, so the caller
+ * may free the handler's arguments on return. A handler unregistering
+ * its own type does not wait for itself. After rsvc_close() there is
+ * no handler left to unregister.
  *
  * @param rsvc		pointer to rsvc context
  * @param type		type of service

@@ -1660,17 +1660,16 @@ void dw1000_emulation_destroy(struct dw1000_emulation *e) {
     if (e == NULL)
 	return;
 
-    /* Step 1, if the caller has not done it. Step 2 is the caller's and
-     * cannot be done here: the connection is theirs, and closing it is
-     * what joins the thread that would otherwise deliver a frame into
-     * the memory freed below.
-     *
-     * rsvc_unregister() is deliberately not called. It only marks the
-     * handler unused, and does not wait for one already dispatched, so
-     * it buys nothing that rsvc_close() has not already bought, and
-     * calling it after rsvc_close() would be locking a mutex that
-     * rsvc_close() has destroyed.
+    /* Unregistered first: the reader calls rsvc_uwb_handler() with this
+     * model as its argument, and rsvc_unregister() returns only once
+     * no call is running, after which none starts. Nothing below can
+     * then be reached through the connection, whichever order the
+     * caller closes it in. Once rsvc_close() has run there is no
+     * reader and this is a no-op.
      */
+    rsvc_unregister(e->rsvc, RSVC_UWB_IO);
+
+    /* The model's own threads, if the caller has not stopped them. */
     dw1000_emulation_stop(e);
 
     pthread_cond_destroy(&e->timer_cond);
