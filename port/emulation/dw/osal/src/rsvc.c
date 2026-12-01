@@ -9,9 +9,9 @@
  * Client for the remote service (rsvc) protocol: a datagram unix socket
  * to a server, with a reader thread.
  *
- * A call writes its request and blocks on a semaphore until the reader
- * thread matches a reply by sequence id, so several threads may call at
- * once. A frame the server sends unprompted carries the interrupt flag
+ * A call writes its request and waits on a condition variable until the
+ * reader thread matches a reply by sequence id, so several threads may
+ * call at once. A frame the server sends unprompted carries the interrupt flag
  * and is handed to the handler registered for its service type.
  */
 
@@ -37,7 +37,6 @@
 #if defined(__FreeBSD__)
 #include <pthread_np.h>
 #endif
-#include <semaphore.h>
 #include <time.h>
 #include <sys/queue.h>
 
@@ -132,7 +131,7 @@ typedef struct rsvc_interrupt_descriptor {
  * Structure for listing in-progress remote service operations
  */
 typedef struct rsvc_inprogress {
-    sem_t 	  sem;		// semaphore for blocking on reply
+    bool	  done;		// the reply is written; guarded by mutex
     uint16_t	  type;		// type of service requested
     uint64_t 	  id;		// id to match reply to request
     int8_t	  status;	// status of request (sucess, failure, ...)
@@ -160,7 +159,11 @@ struct rsvc {
     bool handler_active;		// the reader is inside a handler,
     uint16_t handler_type;		//  of this type; guarded by mutex
     pthread_cond_t handler_done;	// signalled when the handler returns
-    
+    pthread_cond_t reply;		// broadcast when a reply is written,
+					//  on CLOCK_MONOTONIC: a step of the
+					//  wall clock must neither cut a
+					//  reply wait short nor stretch it
+
     uint64_t seq_id;			// id of the last request sent
 
     char *nickname;			// node nickname
@@ -218,24 +221,6 @@ static inline void
 rsvc_unlock(rsvc_t *rsvc) {
     int rc = pthread_mutex_unlock(&rsvc->mutex);
     assert(rc == 0);
-}
-
-
-/*
- * Wait on @p sem until the CLOCK_MONOTONIC instant @p deadline: a step of
- * the wall clock must neither cut a reply wait short nor stretch it.
- */
-static int
-rsvc_sem_wait_until(sem_t *sem, const struct timespec *deadline)
-{
-#if defined(__FreeBSD__)
-    return sem_clockwait_np(sem, CLOCK_MONOTONIC, TIMER_ABSTIME,
-			    deadline, NULL);
-#elif defined(__GLIBC__)
-    return sem_clockwait(sem, CLOCK_MONOTONIC, deadline);
-#else
-#error "no semaphore wait against CLOCK_MONOTONIC on this platform"
-#endif
 }
 
 
@@ -476,7 +461,9 @@ rsvc_loop(void *args)
 	    // Sanity check
 	    assert((inprogress->datalen != NULL) || (inprogress->data == NULL));
 
-	    // Transfer information to the in-progress structure
+	    /* Claimed: off the list, the entry is the reader's to write
+	     * until it is marked done, and its caller waits for that.
+	     */
 	    inprogress->status = hdr.status;
 
 	    if (inprogress->data) {
@@ -484,9 +471,15 @@ rsvc_loop(void *args)
 		    *inprogress->datalen = datasize;
 		memcpy(inprogress->data, &data, *inprogress->datalen);
 	    }
-	    
-	    // Unlock waiting thread
-	    sem_post(&inprogress->sem);
+
+	    /* Under the lock the caller reads `done` with, and the last
+	     * touch of the entry: it lives on the caller's stack, which the
+	     * caller may leave as soon as it sees it.
+	     */
+	    RSVC_LOCK(rsvc);
+	    inprogress->done = true;
+	    pthread_cond_broadcast(&rsvc->reply);
+	    RSVC_UNLOCK(rsvc);
 	}
 
 	RSVC_DEBUG("loop: remote service data processed");
@@ -532,8 +525,6 @@ rsvc_call_extended(rsvc_t *rsvc, uint16_t type,
 	.datalen = outlen,
     };
 
-    rc = sem_init(&inprogress.sem, 0, 0);
-    assert(rc == 0);
     RSVC_LOCK(rsvc);
     // From 1: id 0 is the server's, on the frames it sends unprompted
     hdr.id = inprogress.id = ++rsvc->seq_id;
@@ -565,7 +556,6 @@ rsvc_call_extended(rsvc_t *rsvc, uint16_t type,
 	TAILQ_REMOVE(&rsvc->inprogress, &inprogress, entries);
 	RSVC_UNLOCK(rsvc);
 
-	sem_destroy(&inprogress.sem);
 	return RSVC_ERR_IO;
     }
 
@@ -576,20 +566,13 @@ rsvc_call_extended(rsvc_t *rsvc, uint16_t type,
      * with nothing to wake it, and because a node's whole job happens
      * on these calls, that is a hang rather than an error.
      *
-     * The deadline is absolute so that an EINTR resumes the same wait
-     * rather than restarting it, which is what a relative timeout would
-     * do and would make a stream of signals defeat the bound entirely.
+     * The deadline is absolute, so that a spurious wake-up resumes the
+     * same wait rather than restarting it.
      */
-    if (rsvc->reply_timeout_ms == 0) {
-    wait_forever:
-	if (sem_wait(&inprogress.sem) < 0) {
-	    assert(errno == EINTR);
-	    goto wait_forever;
-	}
-    } else {
-	struct timespec deadline;
-	bool            expired = false;
+    struct timespec deadline = { 0 };
+    bool            bounded  = rsvc->reply_timeout_ms != 0;
 
+    if (bounded) {
 	clock_gettime(CLOCK_MONOTONIC, &deadline);
 	deadline.tv_sec  += rsvc->reply_timeout_ms / 1000;
 	deadline.tv_nsec += (long)(rsvc->reply_timeout_ms % 1000) * 1000000L;
@@ -597,60 +580,48 @@ rsvc_call_extended(rsvc_t *rsvc, uint16_t type,
 	    deadline.tv_nsec -= 1000000000L;
 	    deadline.tv_sec  += 1;
 	}
-
-	while (rsvc_sem_wait_until(&inprogress.sem, &deadline) < 0) {
-	    if (errno == EINTR)
-		continue;
-	    assert(errno == ETIMEDOUT);
-	    expired = true;
-	    break;
-	}
-
-	if (expired) {
-	    /* The wait ran out, but possibly at the very moment the
-	     * reader was claiming this request, so who owns the entry has
-	     * to be settled before anything is torn down. The list is
-	     * that answer, and it is only meaningful under the lock:
-	     *
-	     *  - still on it: the reader has not reached it, never will
-	     *    now, and it is ours to remove and report.
-	     *  - gone from it: the reader took it, under this same lock,
-	     *    and is on its way to sem_post(). It holds a pointer to
-	     *    `inprogress`, which lives on this stack, so returning
-	     *    here would pull the semaphore out from under it. Wait
-	     *    for the post, which is a few instructions away, and
-	     *    treat the call as the success it turned out to be.
-	     */
-	    bool ours = false;
-	    rsvc_inprogress_t *ip;
-
-	    RSVC_LOCK(rsvc);
-	    TAILQ_FOREACH(ip, &rsvc->inprogress, entries) {
-		if (ip == &inprogress) {
-		    TAILQ_REMOVE(&rsvc->inprogress, &inprogress, entries);
-		    ours = true;
-		    break;
-		}
-	    }
-	    RSVC_UNLOCK(rsvc);
-
-	    if (ours) {
-		RSVC_DEBUG("call: no reply to type 0x%04x within %u ms",
-			   type, rsvc->reply_timeout_ms);
-		sem_destroy(&inprogress.sem);
-		return RSVC_ERR_TIMEOUT;
-	    }
-
-	claim_again:
-	    if (sem_wait(&inprogress.sem) < 0) {
-		assert(errno == EINTR);
-		goto claim_again;
-	    }
-	}
     }
 
-    /* Process reply
-     */
+    RSVC_LOCK(rsvc);
+    while (!inprogress.done) {
+	if (!bounded) {
+	    pthread_cond_wait(&rsvc->reply, &rsvc->mutex);
+	    continue;
+	}
+	rc = pthread_cond_timedwait(&rsvc->reply, &rsvc->mutex, &deadline);
+	if (rc == 0)
+	    continue;
+	assert(rc == ETIMEDOUT);
+
+	/* The wait ran out, but possibly after the reader claimed this
+	 * request, so who owns the entry is settled here, under the lock
+	 * the reader claims it with:
+	 *
+	 *  - still on the list: the reader has not reached it, never will
+	 *    now, and it is ours to remove and report.
+	 *  - gone from it: the reader took it and is writing the reply
+	 *    into `inprogress`, which lives on this stack, so returning
+	 *    here would pull it out from under the reader. Wait for the
+	 *    reply, which is a few instructions away, and treat the call
+	 *    as the success it turned out to be.
+	 */
+	rsvc_inprogress_t *ip;
+
+	TAILQ_FOREACH(ip, &rsvc->inprogress, entries) {
+	    if (ip == &inprogress)
+		break;
+	}
+	if (ip != NULL) {
+	    TAILQ_REMOVE(&rsvc->inprogress, &inprogress, entries);
+	    RSVC_UNLOCK(rsvc);
+	    RSVC_DEBUG("call: no reply to type 0x%04x within %u ms",
+		       type, rsvc->reply_timeout_ms);
+	    return RSVC_ERR_TIMEOUT;
+	}
+	bounded = false;
+    }
+    RSVC_UNLOCK(rsvc);
+
     /* Not removed from the list here: rsvc_loop() already took it out
      * when it matched the reply, and it had to: leaving it in would
      * let a second datagram with the same id match a waiter that has
@@ -661,12 +632,6 @@ rsvc_call_extended(rsvc_t *rsvc, uint16_t type,
      * deadline thread issues a TX or an RX_CONFIG of its own while the
      * host thread is in a call.
      */
-
-    // Properly destroy semaphore
-    //  (before stack allocated data is removed)
-    rc = sem_destroy(&inprogress.sem);
-    assert(rc == 0);
-
     return inprogress.status;
 }
 
@@ -777,7 +742,25 @@ rsvc_open(char *socket_path, char *nickname, int *err)
 	goto failed;
     }
 
+    pthread_condattr_t reply_attr;
+    bool reply_ok = false;
+
+    if (pthread_condattr_init(&reply_attr) == 0) {
+	reply_ok = (pthread_condattr_setclock(&reply_attr,
+					      CLOCK_MONOTONIC) == 0) &&
+		   (pthread_cond_init(&rsvc->reply, &reply_attr) == 0);
+	pthread_condattr_destroy(&reply_attr);
+    }
+    if (!reply_ok) {
+	pthread_cond_destroy(&rsvc->handler_done);
+	pthread_mutex_destroy(&rsvc->mutex);
+	RSVC_DEBUG("open: creating reply condition variable failed");
+	RSVC_ERROR_SET(err, THREAD);
+	goto failed;
+    }
+
     if (pthread_create(&rsvc->thread, NULL, rsvc_loop, rsvc) != 0) {
+	pthread_cond_destroy(&rsvc->reply);
 	pthread_cond_destroy(&rsvc->handler_done);
 	pthread_mutex_destroy(&rsvc->mutex);
 	RSVC_DEBUG("open: creating thread failed");
@@ -859,6 +842,7 @@ rsvc_close(rsvc_t *rsvc)
 	rsvc->wake[1] = -1;
 
 	pthread_join(rsvc->thread, NULL);
+	pthread_cond_destroy(&rsvc->reply);
 	pthread_cond_destroy(&rsvc->handler_done);
 	pthread_mutex_destroy(&rsvc->mutex);
 	rsvc->running = 0;

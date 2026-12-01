@@ -34,7 +34,7 @@
  *
  * One rule the model imposes on any medium:
  *
- *  - the rsvc client blocks on a semaphore for a reply. The wait is
+ *  - the rsvc client blocks until its reply comes. The wait is
  *    bounded now (rsvc_set_reply_timeout(), five seconds by default), so
  *    a request left unanswered is an error rather than a hang. But
  *    five seconds is a diagnosis, not a schedule, and a node that spends
