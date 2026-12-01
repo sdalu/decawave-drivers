@@ -206,13 +206,17 @@ for t in capture ring pcapng dissect forward ieee802154 log drain badcrc \
     eth_addr) src="$app/eth_addr.c" ;;
     cmdline)
 	# cmdline.c includes config.h, which includes bitters/rpi.h for
-	# macros only uwb_dw1000.c expands, so an empty one stands in.
+	# macros only uwb_dw1000.c expands, so an empty one stands in; and
+	# bitters/version.h for its version check, which a stub that
+	# accepts any version passes.
 	if [ -z "$popt" ]; then
 	    echo "sniffer: cmdline test NOT RUN (libpopt is not installed)"
 	    continue
 	fi
 	mkdir -p "$tmp/stub/bitters"
 	: > "$tmp/stub/bitters/rpi.h"
+	echo '#define BITTERS_VERSION_AT_LEAST(maj, min, pat) 1' \
+	    > "$tmp/stub/bitters/version.h"
 	# log.c: DIE gives the logger its bound before exiting.
 	src="$app/cmdline.c $app/log.c $top/`$m validate`"
 	xcflags="-I$tmp/stub $popt_cflags"
