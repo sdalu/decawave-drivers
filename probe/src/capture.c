@@ -119,6 +119,8 @@ static struct rx_capture rx_ring[RX_RING];
 static uint32_t          rx_frame_seq;   /* frames captured, monotonic */
 static uint32_t          tx_done_seq;
 static uint32_t          rx_error_seq;   /* frames the chip rejected     */
+static uint32_t          rx_reject_seq[DW1000_PROBE_REJECT__COUNT];
+                                         /* ... by first reason         */
 static uint32_t          rx_ovrr_seq;    /* receiver overruns (RXOVRR)   */
 
 /* Called from rx_ok, before the receiver is re-armed: single buffered,
@@ -323,6 +325,27 @@ dw1000_probe_cb_rx_timeout(dw1000_t *dw, uint32_t status)
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
+dw1000_probe_reject_t
+dw1000_probe_reject_reason(uint32_t status)
+{
+    static const struct {
+        uint32_t              flag;
+        dw1000_probe_reject_t reason;
+    } order[] = {
+        { DW1000_FLG_SYS_STATUS_RXSFDTO, DW1000_PROBE_REJECT_SFDTO    },
+        { DW1000_FLG_SYS_STATUS_RXPHE,   DW1000_PROBE_REJECT_PHE      },
+        { DW1000_FLG_SYS_STATUS_RXRFSL,  DW1000_PROBE_REJECT_RFSL     },
+        { DW1000_FLG_SYS_STATUS_RXFCE,   DW1000_PROBE_REJECT_FCE      },
+        { DW1000_FLG_SYS_STATUS_LDEERR,  DW1000_PROBE_REJECT_LDE      },
+        { DW1000_FLG_SYS_STATUS_AFFREJ,  DW1000_PROBE_REJECT_FILTERED },
+    };
+
+    for (size_t i = 0; i < sizeof(order) / sizeof(order[0]); i++)
+        if (status & order[i].flag)
+            return order[i].reason;
+    return DW1000_PROBE_REJECT_CUT;
+}
+
 void
 dw1000_probe_cb_rx_error(dw1000_t *dw, uint32_t status)
 {
@@ -330,10 +353,12 @@ dw1000_probe_cb_rx_error(dw1000_t *dw, uint32_t status)
      * buffers were held: counted apart, or it would read as frames
      * rejected for a bad CRC, PHR or SFD. The rest is counted for the
      * rx role's account of what the chip rejected. */
-    if (status & DW1000_FLG_SYS_STATUS_RXOVRR)
+    if (status & DW1000_FLG_SYS_STATUS_RXOVRR) {
         rx_ovrr_seq++;
-    else
+    } else {
         rx_error_seq++;
+        rx_reject_seq[dw1000_probe_reject_reason(status)]++;
+    }
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
@@ -355,6 +380,12 @@ uint32_t
 _dw1000_probe_rx_error_count(void)
 {
     return rx_error_seq;
+}
+
+uint32_t
+_dw1000_probe_rx_reject_count(dw1000_probe_reject_t reason)
+{
+    return reason < DW1000_PROBE_REJECT__COUNT ? rx_reject_seq[reason] : 0;
 }
 
 uint32_t

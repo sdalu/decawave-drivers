@@ -590,7 +590,8 @@ dw1000_probe_stats_format(char *buf, size_t len,
 	" ok=%lu of=%lu"
 	" rx_frames=%lu drop_unwatched=%lu drop_overrun=%lu drop_foreign=%lu"
 	" drop_short=%lu drop_type=%lu drop_dst=%lu drop_src=%lu drop_seq=%lu"
-	" rx_rejected=%lu node=%s run=%s",
+	" rx_rejected=%lu rej_sfdto=%lu rej_phe=%lu rej_rfsl=%lu rej_fce=%lu"
+	" rej_lde=%lu rej_filtered=%lu rej_cut=%lu node=%s run=%s",
 	dw1000_probe_role_name(origin->role),
 	fmt_tx_power_applied(b_applied, sizeof(b_applied), stats->tx_power_db_x10),
 	fmt_tx_power_req(b_req, sizeof(b_req), stats->tx_power_req_db_x10),
@@ -607,8 +608,31 @@ dw1000_probe_stats_format(char *buf, size_t len,
 	(unsigned long)stats->drop_src,
 	(unsigned long)stats->drop_seq,
 	(unsigned long)stats->rx_rejected,
+	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_SFDTO],
+	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_PHE],
+	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_RFSL],
+	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_FCE],
+	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_LDE],
+	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_FILTERED],
+	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_CUT],
 	fmt_str(origin->node),
 	fmt_str(origin->run));
+}
+
+const char *
+dw1000_probe_reject_name(dw1000_probe_reject_t reason)
+{
+    switch (reason) {
+    case DW1000_PROBE_REJECT_SFDTO:    return "sfdto";
+    case DW1000_PROBE_REJECT_PHE:      return "phe";
+    case DW1000_PROBE_REJECT_RFSL:     return "rfsl";
+    case DW1000_PROBE_REJECT_FCE:      return "fce";
+    case DW1000_PROBE_REJECT_LDE:      return "lde";
+    case DW1000_PROBE_REJECT_FILTERED: return "filtered";
+    case DW1000_PROBE_REJECT_CUT:      return "cut";
+    case DW1000_PROBE_REJECT__COUNT:   break;
+    }
+    return "invalid";
 }
 
 const char *

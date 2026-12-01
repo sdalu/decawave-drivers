@@ -52,6 +52,8 @@ struct rx_capture {
 uint32_t _dw1000_probe_rx_count(void);         /* frames delivered      */
 uint32_t _dw1000_probe_tx_count(void);         /* transmits completed   */
 uint32_t _dw1000_probe_rx_error_count(void);   /* frames rejected       */
+uint32_t _dw1000_probe_rx_reject_count(dw1000_probe_reject_t reason);
+                                               /* ... by first reason   */
 uint32_t _dw1000_probe_rx_ovrr_count(void);    /* receiver overruns
                                                 * (RXOVRR), not the
                                                 * ring's: see below     */

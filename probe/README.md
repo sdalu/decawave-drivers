@@ -321,6 +321,18 @@ for was set aside. `rx_rejected=` counts the receptions the chip
 rejected (a bad header or CRC, an SFD timeout, a lost Reed-Solomon
 sync), which never reach `rx_frames`. So a lost REPORT shows as one more rejection when it
 arrived unreadable, and as nothing at all when it never arrived.
+The `rej_` keys split `rx_rejected` by the first reason the chip gave,
+in the order a frame meets the checks, and sum to it:
+
+| Key            | Status bit | The frame                                  |
+|----------------|------------|--------------------------------------------|
+| `rej_sfdto`    | RXSFDTO    | a preamble, but no SFD after it            |
+| `rej_phe`      | RXPHE      | a PHY header that failed its check         |
+| `rej_rfsl`     | RXRFSL     | a payload the Reed-Solomon decoder lost    |
+| `rej_fce`      | RXFCE      | a payload that failed its CRC              |
+| `rej_lde`      | LDEERR     | no leading edge found, so no timestamp     |
+| `rej_filtered` | AFFREJ     | refused by frame filtering                 |
+| `rej_cut`      | none       | good, but its timestamp run was cut short  |
 
 Every line ends with its provenance, `node=` (the `--node` name) and,
 where there is one, `role=`, then `run=`. The `run=` value is `-` in

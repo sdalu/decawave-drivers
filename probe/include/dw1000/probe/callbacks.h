@@ -66,6 +66,7 @@
 #include <stdint.h>
 
 #include <dw1000/dw1000.h>
+#include <dw1000/probe/record.h>
 
 /**
  * @brief dw1000_config_t.cb.tx_done: count the completion, then re-arm
@@ -94,6 +95,16 @@ void dw1000_probe_cb_rx_timeout(dw1000_t *dw, uint32_t status);
  *        in @p status) or else a rejection, then re-arm.
  */
 void dw1000_probe_cb_rx_error(dw1000_t *dw, uint32_t status);
+
+/**
+ * @brief Why the chip rejected a reception, from the status word the
+ *        rx_error callback is handed: the first of its error bits in
+ *        the order a frame meets them (dw1000_probe_reject_t), and
+ *        DW1000_PROBE_REJECT_CUT for a word with none, the only other
+ *        word the driver hands rx_error. Not for an overrun (RXOVRR),
+ *        which the callback counts apart.
+ */
+dw1000_probe_reject_t dw1000_probe_reject_reason(uint32_t status);
 
 /** @} */
 

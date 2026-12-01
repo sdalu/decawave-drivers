@@ -726,7 +726,38 @@ size_t dw1000_probe_cir_format(char *buf, size_t len,
  * dw1000_probe_cb_rx_error()). `rx_frames=0 rx_rejected=0` says nothing
  * reached the antenna; `rx_frames=0` with rejections says frames came
  * and none could be read.
+ *
+ * The seven `rej_` keys split `rx_rejected` by the first reason the
+ * chip gave (dw1000_probe_reject_reason()), so they sum to it.
  */
+
+/** Why the chip rejected a reception, in the order a frame meets the
+ *  checks; the order of the `rej_` keys on the STATS line. */
+typedef enum {
+    DW1000_PROBE_REJECT_SFDTO,     /**< `rej_sfdto`: no SFD after the
+                                        preamble (RXSFDTO)              */
+    DW1000_PROBE_REJECT_PHE,       /**< `rej_phe`: the PHY header's
+                                        SECDED check failed (RXPHE)     */
+    DW1000_PROBE_REJECT_RFSL,      /**< `rej_rfsl`: the Reed-Solomon
+                                        decoder lost sync (RXRFSL)      */
+    DW1000_PROBE_REJECT_FCE,       /**< `rej_fce`: the payload's CRC
+                                        failed (RXFCE)                  */
+    DW1000_PROBE_REJECT_LDE,       /**< `rej_lde`: the leading-edge
+                                        detection failed (LDEERR)       */
+    DW1000_PROBE_REJECT_FILTERED,  /**< `rej_filtered`: refused by
+                                        frame filtering (AFFREJ)        */
+    DW1000_PROBE_REJECT_CUT,       /**< `rej_cut`: none of these, the
+                                        frame whose timestamp was cut
+                                        (RXFCG with LDEDONE clear)      */
+    DW1000_PROBE_REJECT__COUNT
+} dw1000_probe_reject_t;
+
+/**
+ * @brief The STATS key suffix of @p reason ("sfdto", "phe", ...), or
+ *        "invalid".
+ */
+const char *dw1000_probe_reject_name(dw1000_probe_reject_t reason);
+
 struct dw1000_probe_stats {
     int16_t     tx_power_db_x10;     /**< APPLIED power, read back from the
                                           chip, tenths of a dB: the grid is
@@ -765,6 +796,8 @@ struct dw1000_probe_stats {
 
     /* Outside the account: no frame the chip rejects is delivered. */
     uint32_t    rx_rejected;         /**< receptions the chip rejected      */
+    uint32_t    rx_rejected_by[DW1000_PROBE_REJECT__COUNT];
+                                     /**< the same, by first reason         */
 };
 
 /**

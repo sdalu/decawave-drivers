@@ -323,6 +323,8 @@ static struct {
 
 static uint32_t heard_start;    /* rx_frame_seq when the run began       */
 static uint32_t rejected_start; /* the chip's rejections then            */
+static uint32_t rejected_by_start[DW1000_PROBE_REJECT__COUNT];
+                                /* ... by first reason                   */
 static uint32_t heard_upto;     /* how far the account has followed it   */
 
 /* rx_frame_seq when this file last put the receiver up (rx_arm(), a send
@@ -348,6 +350,9 @@ heard_reset(void)
     heard_start    = _dw1000_probe_rx_count();
     heard_upto     = heard_start;
     rejected_start = _dw1000_probe_rx_error_count();
+    for (int r = 0; r < DW1000_PROBE_REJECT__COUNT; r++)
+        rejected_by_start[r] =
+            _dw1000_probe_rx_reject_count((dw1000_probe_reject_t)r);
 }
 
 
@@ -589,6 +594,10 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t ok,
     stats.drop_src       = heard.drop[FRAME_DROP_SRC];
     stats.drop_seq       = heard.drop[FRAME_DROP_SEQ];
     stats.rx_rejected    = _dw1000_probe_rx_error_count() - rejected_start;
+    for (int r = 0; r < DW1000_PROBE_REJECT__COUNT; r++)
+        stats.rx_rejected_by[r] =
+            _dw1000_probe_rx_reject_count((dw1000_probe_reject_t)r) -
+            rejected_by_start[r];
 
     dw1000_probe_stats_format(line, sizeof(line), &stats, origin);
     emit_line(line);

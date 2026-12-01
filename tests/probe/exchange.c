@@ -1088,6 +1088,13 @@ step_account(struct stub *s)
 	{ "drop_dst",       1 },
 	{ "drop_overrun",   0 },
 	{ "rx_rejected",    1 },
+	{ "rej_sfdto",      0 },
+	{ "rej_phe",        0 },
+	{ "rej_rfsl",       0 },
+	{ "rej_fce",        1 },
+	{ "rej_lde",        0 },
+	{ "rej_filtered",   0 },
+	{ "rej_cut",        0 },
 	{ "of",             0 },
     };
     unsigned i;
@@ -1126,6 +1133,43 @@ step_account(struct stub *s)
 			  expect[i].key, got, expect[i].want, lines[0]);
     }
 
+    return NULL;
+}
+
+/* A rejection is counted under the first reason its status word gives,
+ * in the order the frame meets them: no SFD, the header, the
+ * Reed-Solomon sync, the CRC, the leading edge, the filter; a word with
+ * none of these is the frame whose timestamp was cut (RXFCG with
+ * LDEDONE clear). */
+static const char *
+step_reject_reason(void)
+{
+    static const struct {
+	uint32_t              status;
+	dw1000_probe_reject_t want;
+    } cases[] = {
+	{ DW1000_FLG_SYS_STATUS_RXSFDTO, DW1000_PROBE_REJECT_SFDTO    },
+	{ DW1000_FLG_SYS_STATUS_RXPHE,   DW1000_PROBE_REJECT_PHE      },
+	{ DW1000_FLG_SYS_STATUS_RXRFSL,  DW1000_PROBE_REJECT_RFSL     },
+	{ DW1000_FLG_SYS_STATUS_RXFCE,   DW1000_PROBE_REJECT_FCE      },
+	{ DW1000_FLG_SYS_STATUS_LDEERR,  DW1000_PROBE_REJECT_LDE      },
+	{ DW1000_FLG_SYS_STATUS_AFFREJ,  DW1000_PROBE_REJECT_FILTERED },
+	{ DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXPRD,
+	  DW1000_PROBE_REJECT_CUT },
+	{ DW1000_FLG_SYS_STATUS_RXPHE | DW1000_FLG_SYS_STATUS_RXFCE,
+	  DW1000_PROBE_REJECT_PHE },
+	{ DW1000_FLG_SYS_STATUS_RXFCE | DW1000_FLG_SYS_STATUS_LDEERR,
+	  DW1000_PROBE_REJECT_FCE },
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+	dw1000_probe_reject_t got = dw1000_probe_reject_reason(cases[i].status);
+
+	if (got != cases[i].want)
+	    return REASON("status 0x%08" PRIx32 ": %s, wanted %s",
+			  cases[i].status, dw1000_probe_reject_name(got),
+			  dw1000_probe_reject_name(cases[i].want));
+    }
     return NULL;
 }
 
@@ -4078,6 +4122,8 @@ main(void)
 
     step("a run nobody answers ends", step_silence(&stub));
     step("and says what it heard",    step_account(&stub));
+    step("a rejection counts under its first reason",
+	 step_reject_reason());
     step("a header short of its CRC", step_short_header(&stub));
     step("a single-buffered responder answers after a foreign frame",
 	 step_resp_after_foreign(&stub));
