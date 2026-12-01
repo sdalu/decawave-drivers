@@ -140,7 +140,8 @@ _publish(struct capture_forwarded *fw,
 enum forward_end
 forward_run(const struct forward_opts *opts,
 	    struct forward_sink *sinks, size_t nsinks,
-	    unsigned long count, atomic_bool *stop)
+	    unsigned long count, atomic_bool *stop,
+	    const volatile atomic_bool *abandon)
 {
     struct capture_frame     frame;
     struct capture_forwarded fw = { 0 };
@@ -153,13 +154,23 @@ forward_run(const struct forward_opts *opts,
     _publish(&fw, sinks, nsinks);
 
     for (;;) {
+	if (atomic_load(abandon))
+	    return FORWARD_END_ABANDONED;
+
 	int rc = capture_wait(FORWARD_WAIT_MS);
 	if (rc == -ESHUTDOWN)
 	    return FORWARD_END_DRAINED;
 	if (rc < 0)
 	    continue;			/* a timeout: wait again */
 
-	while (capture_get(&frame)) {
+	for (;;) {
+	    /* Before each frame, so the second signal costs at most the
+	     * one in hand. */
+	    if (atomic_load(abandon))
+		return FORWARD_END_ABANDONED;
+	    if (!capture_get(&frame))
+		break;
+
 	    switch (forward_frame(opts, sinks, nsinks, &frame)) {
 	    case FORWARD_FILTERED:		/* counted by dissect.c */
 		break;

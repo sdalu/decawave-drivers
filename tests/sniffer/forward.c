@@ -30,7 +30,8 @@
  *  - forward_run(), against a ring filled before it is called: after
  *    capture_finish() it forwards everything left and ends drained, even
  *    with the stop flag already set (a signal), and leaves a clear flag
- *    clear; --count ends it at that many delivered frames, sets the flag
+ *    clear; with the abandon flag set it ends as abandoned before the
+ *    first frame and leaves the whole ring; --count ends it at that many delivered frames, sets the flag
  *    and leaves the rest in the ring; with every output failed it ends at
  *    once and sets the flag; and it publishes, before any frame and after
  *    each, the delivered count, each sink's written,
@@ -100,11 +101,15 @@ _close(void *ctx)
 
 static struct forward_sink sinks[NSINKS];
 
+/* The abandon flag forward_run() is given; _reset() clears it. */
+static atomic_bool abandon;
+
 static void
 _reset(void)
 {
     memset(recs, 0, sizeof(recs));
     order = 0;
+    atomic_init(&abandon, false);
     for (int i = 0; i < NSINKS; i++) {
 	memset(&sinks[i], 0, sizeof(sinks[i]));
 	sinks[i].name   = names[i];
@@ -441,6 +446,40 @@ _fill(unsigned n)
     return NULL;
 }
 
+/* The second signal: the flag is set before the first frame is taken,
+ * and the frames, finished ring or not, stay where they are. */
+static const char *
+run_abandons(void)
+{
+    struct forward_opts      o = { .filter = false, .want_line = false };
+    struct capture_forwarded c;
+    struct capture_frame     f;
+    atomic_bool              stop;
+    const char              *why;
+    unsigned                 left = 0;
+
+    _reset();
+    if ((why = _fill(5)) != NULL)
+	return why;
+    atomic_init(&stop, true);
+    capture_finish();
+    atomic_store(&abandon, true);
+
+    if (forward_run(&o, sinks, NSINKS, 0, &stop, &abandon) !=
+	FORWARD_END_ABANDONED)
+	return "did not end as abandoned";
+    c = capture_stats().fwd;
+    if (c.delivered != 0)
+	return REASON("delivered %lu after the abandon flag", c.delivered);
+    if ((why = _all_called(0)) != NULL)
+	return why;
+    while (capture_get(&f))
+	left++;
+    if (left != 5)
+	return REASON("%u frames left in the ring, want 5", left);
+    return NULL;
+}
+
 static const char *
 run_drains_on_finish(void)
 {
@@ -458,7 +497,8 @@ run_drains_on_finish(void)
     atomic_init(&stop, true);
     capture_finish();
 
-    if (forward_run(&o, sinks, NSINKS, 0, &stop) != FORWARD_END_DRAINED)
+    if (forward_run(&o, sinks, NSINKS, 0, &stop, &abandon) !=
+	FORWARD_END_DRAINED)
 	return "did not end as drained after capture_finish()";
     c = capture_stats().fwd;
     if (c.delivered != 5)
@@ -477,7 +517,8 @@ run_drains_on_finish(void)
 	return why;
     atomic_init(&stop, false);
     capture_finish();
-    if (forward_run(&o, sinks, NSINKS, 0, &stop) != FORWARD_END_DRAINED)
+    if (forward_run(&o, sinks, NSINKS, 0, &stop, &abandon) !=
+	FORWARD_END_DRAINED)
 	return "did not end as drained (flag clear)";
     if (atomic_load(&stop))
 	return "set the flag on a drained ending";
@@ -498,7 +539,8 @@ run_honours_count(void)
 	return why;
     atomic_init(&stop, false);
 
-    if (forward_run(&o, sinks, NSINKS, 3, &stop) != FORWARD_END_COUNT)
+    if (forward_run(&o, sinks, NSINKS, 3, &stop, &abandon) !=
+	FORWARD_END_COUNT)
 	return "did not end on the count";
     c = capture_stats().fwd;
     if (c.delivered != 3)
@@ -525,7 +567,7 @@ run_stops_with_no_output(void)
 	return why;
     atomic_init(&stop, false);
 
-    if (forward_run(&o, sinks, NSINKS, 0, &stop) !=
+    if (forward_run(&o, sinks, NSINKS, 0, &stop, &abandon) !=
 	FORWARD_END_NO_OUTPUT)
 	return "did not end with every output failed";
     c = capture_stats().fwd;
@@ -554,7 +596,7 @@ run_publishes(void)
 	return why;
     atomic_init(&stop, false);
     capture_finish();
-    forward_run(&o, sinks, NSINKS, 0, &stop);
+    forward_run(&o, sinks, NSINKS, 0, &stop, &abandon);
     c = capture_stats().fwd;
     if (c.nsinks != NSINKS)
 	return REASON("published %zu sinks before any frame, want %d",
@@ -568,7 +610,7 @@ run_publishes(void)
     if ((why = _fill(2)) != NULL)
 	return why;
     capture_finish();
-    forward_run(&o, sinks, NSINKS, 0, &stop);
+    forward_run(&o, sinks, NSINKS, 0, &stop, &abandon);
     c = capture_stats().fwd;
     if ((c.sink[0].written != 2) || c.sink[0].failed ||
 	(c.sink[0].dropped != 4))
@@ -590,7 +632,7 @@ run_publishes(void)
     if ((why = _fill(3)) != NULL)
 	return why;
     capture_finish();
-    forward_run(&o, sinks, NSINKS, 0, &stop);
+    forward_run(&o, sinks, NSINKS, 0, &stop, &abandon);
     c = capture_stats().fwd;
     if (c.delivered != 0)
 	return REASON("delivered %lu with every frame filtered", c.delivered);
@@ -638,6 +680,8 @@ main(void)
     step("forward_close() closes all, reports a failure", close_all());
     step("run: a finished ring is drained, a set flag notwithstanding",
 	 run_drains_on_finish());
+    step("run: the abandon flag leaves the ring as it is",
+	 run_abandons());
     step("run: --count ends the run and sets the flag",
 	 run_honours_count());
     step("run: no output left ends the run and sets the flag",

@@ -113,6 +113,8 @@ enum forward_end {
     FORWARD_END_DRAINED,	/**< capture_finish(), and the ring is empty  */
     FORWARD_END_COUNT,		/**< @p count frames were delivered          */
     FORWARD_END_NO_OUTPUT,	/**< every output sink has failed            */
+    FORWARD_END_ABANDONED,	/**< @p abandon was set; the rest stays in
+				     the ring                                */
 };
 
 /**
@@ -120,13 +122,17 @@ enum forward_end {
  * they arrive and run each through forward_frame(), until there is
  * nothing more to do.
  *
- * It ends one of three ways. When the producer has called
+ * It ends one of four ways. When the producer has called
  * capture_finish(), it forwards everything still in the ring and returns
  * FORWARD_END_DRAINED: that is how a signal ends a run, and a @p stop
  * already set by the signal does not cut the drain short. When @p count
  * is not 0 and that many frames were delivered, or when no output sink
  * is left open, it sets @p stop, so the producer leaves its loop at its
  * next wake-up, and returns at once, leaving the rest in the ring.
+ * When @p abandon is set (the second signal: the drain is given up) it
+ * returns FORWARD_END_ABANDONED before taking another frame, whatever is
+ * left in the ring and whether or not capture_finish() was called; the
+ * frame in hand is finished first, however long its sinks take.
  *
  * After every frame it publishes its counts through capture_forwarded():
  * frames delivered, each sink's written, dropped and failed,
@@ -144,12 +150,14 @@ enum forward_end {
  * @param[in]     count		--count: delivered frames to stop at, 0
  *				for no limit
  * @param[out]    stop		set when this side ends the run
+ * @param[in]     abandon	set by the caller to give up the drain
  * @return			why it returned
  */
 enum forward_end
 forward_run(const struct forward_opts *opts,
 	    struct forward_sink *sinks, size_t nsinks,
-	    unsigned long count, atomic_bool *stop);
+	    unsigned long count, atomic_bool *stop,
+	    const volatile atomic_bool *abandon);
 
 #endif
 

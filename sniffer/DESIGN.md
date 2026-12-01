@@ -464,9 +464,27 @@ ways a run ends:
   and returns at once, leaving whatever is in the ring. The reader sees
   the flag at its next wake-up, within the poll timeout.
 
-Either way `main()` joins the forwarder before printing the final
-account and closing the outputs. `SIGPIPE` stays ignored for the whole
-process.
+Either way `main()` waits for the forwarder before printing the final
+account and closing the outputs. It sleeps in 50 ms steps until the
+forwarder has set `forwarder_done` as its last act, then joins it.
+`SIGPIPE` stays ignored for the whole process.
+
+A second `SIGINT` or `SIGTERM` gives up the drain, because the drain
+lasts as long as the slowest output and a reader that stopped reading
+would make it endless. `_on_signal()` counts the signals in an atomic
+and sets `abandon_requested` on the second. The forwarder checks that
+flag before each frame and returns `FORWARD_END_ABANDONED`, leaving the
+ring as it is. The main thread's wait ends on the flag too, and then
+`_abandon()` prints the account from one `capture_stats()` snapshot,
+the left-in-the-ring count (captured and bad, less consumed and
+overrun), and ends with `_exit()`. It does not join, since the
+forwarder may be blocked in a write, and it does not call `exit()`,
+which would flush the stdio streams and wait for the lock the forwarder
+holds mid-write. The sinks are not closed, so a pcapng file may end in
+a cut block; the exit status is `EXIT_ERROR` when an output had failed
+by the forwarder's last publish. The wait and `_exit()` are in `main.c`,
+which the suite does not run; `tests/sniffer/forward.c` covers the
+forwarder's end.
 
 The account is printed by the reader, periodically under `--stats N`
 and once at the end, and both read the same thing: one

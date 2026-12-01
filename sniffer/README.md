@@ -190,6 +190,16 @@ fixed by different things: a ring loss means the host fell behind its
 own forwarding, a chip overrun means the host fell behind the radio
 itself.
 
+A second Ctrl-C (or `TERM`) abandons the drain: the forwarder stops at
+the next frame, the run prints the same account without waiting for it,
+adds a line `abandoned: N frame(s) left in the ring`, and exits at once,
+with the same status as a run that finished. Use it when the first one
+hangs because the reader of a pipe or the link is slow or has stopped
+reading. The frames still in the ring are not sent, and a pcapng file
+may end in a cut block when the forwarder was in the middle of writing
+one; the first Ctrl-C keeps the file whole. A third signal changes
+nothing.
+
 Frame filtering is always off. There is no flag to turn it on: this
 program never writes the PAN id or the addresses hardware filtering
 matches against, so the only effect a filter switch could have is to

@@ -114,10 +114,28 @@ static_assert(ATOMIC_BOOL_LOCK_FREE == 2,
 	      "the stop flag is written from a signal handler");
 static atomic_bool stop_requested;
 
+/* The second SIGINT or SIGTERM gives up the drain. The first only asks
+ * for the stop above, and the run then waits for the forwarder to send
+ * what the ring holds; a reader that is slow, or has stopped reading,
+ * would hold that wait for as long as it likes. The count is of both
+ * signals together; the flag is set by the second and stays set, and a
+ * third changes nothing. Lock-free for the same reason as the stop flag.
+ */
+static_assert(ATOMIC_INT_LOCK_FREE == 2,
+	      "the signal count is written from a signal handler");
+static atomic_uint signal_count;
+static atomic_bool abandon_requested;
+
+/* Set by the forwarding thread as its last act, so that the main thread
+ * can wait for it without a join, which has no timeout. */
+static atomic_bool forwarder_done;
+
 static void
 _on_signal(int sig) {
     (void)sig;
     atomic_store(&stop_requested, true);
+    if (atomic_fetch_add(&signal_count, 1) >= 1)
+	atomic_store(&abandon_requested, true);
 }
 
 
@@ -480,10 +498,59 @@ _forwarder(void *arg)
 	     strerror(err));
 
     if (forward_run(&fw->opts, sinks, nsinks, fw->count,
-		    &stop_requested) == FORWARD_END_NO_OUTPUT)
+		    &stop_requested, &abandon_requested) ==
+	FORWARD_END_NO_OUTPUT)
 	WARN("every output has failed: ending the run");
 
+    atomic_store(&forwarder_done, true);
     return NULL;
+}
+
+
+/* How often the main thread looks at the forwarder's done flag and the
+ * abandon flag while the forwarder drains: the delay a finished drain or
+ * a second signal can cost. */
+#define FORWARDER_WAIT_NS	50000000L
+
+/* The end of a run whose drain was given up. The forwarder may be
+ * blocked inside a write to a reader that stopped reading, holding the
+ * stdio lock of its output, so nothing here joins it, takes a sink's
+ * lock or closes anything: the account comes from the one snapshot the
+ * ring publishes (the forwarder's last counts included), and the process
+ * ends with _exit(), which flushes no stdio stream. stderr is unbuffered,
+ * so the account is out before it. A pcapng file may end in a cut block.
+ *
+ * What was left is what the chip delivered and the consumer neither took
+ * nor lost to an overrun it had noticed: captured and captured_bad, less
+ * consumed and overrun. Frames overwritten but not yet noticed by the
+ * consumer are counted as left.
+ *
+ * The status is the one a finished run gives: EXIT_ERROR when the
+ * reader's loop had failed (@p run_failed, said as DIE would) or an
+ * output had failed by the forwarder's last publish.
+ */
+_Noreturn static void
+_abandon(bool run_failed)
+{
+    _report_stats("total");
+
+    const struct capture_stats cs = capture_stats();
+    const unsigned long        in = cs.captured + cs.captured_bad;
+    const unsigned long        gone = cs.consumed + cs.overrun;
+
+    WARN("abandoned: %lu frame(s) left in the ring",
+	 (in > gone) ? in - gone : 0ul);
+
+    bool failed = run_failed;
+    for (size_t i = 0; i < nsinks; i++) {
+	if (sinks[i].output && cs.fwd.sink[i].failed)
+	    failed = true;
+    }
+
+    if (run_failed)
+	WARN("failed to run");
+
+    _exit(failed ? EXIT_ERROR : EXIT_OK);
 }
 
 
@@ -848,6 +915,19 @@ int main(int argc, const char* argv[]) {
     int rc = loop();
 
     capture_finish();
+
+    /* Wait for the forwarder to finish the drain, or for the second
+     * signal, whichever comes first. A signal landing here interrupts
+     * the sleep, which is fine: both flags are looked at again. */
+    while (!atomic_load(&forwarder_done) &&
+	   !atomic_load(&abandon_requested)) {
+	const struct timespec nap = { .tv_sec = 0,
+				      .tv_nsec = FORWARDER_WAIT_NS };
+	nanosleep(&nap, NULL);
+    }
+
+    if (!atomic_load(&forwarder_done))
+	_abandon(rc < 0);		/* does not return */
 
     terr = pthread_join(forwarder, NULL);
     if (terr != 0) {
