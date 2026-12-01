@@ -347,6 +347,23 @@ bool e_tx_done(struct dw1000_emulation *e,
 	       struct dw1000_driver_iopkt *iopkt);
 
 
+/*-- rx.c --------------------------------------------------------------*/
+
+int dw1000_emulation_recv(struct dw1000_emulation *e);
+void e_dblbuff_publish(struct dw1000_emulation *e);
+void e_dblbuff_toggle_host(struct dw1000_emulation *e);
+void e_dblbuff_advance_ic(struct dw1000_emulation *e);
+bool e_rx_arrival(struct dw1000_emulation *e,
+		  struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
+		  bool *edge, bool *taken);
+
+
+/*-- medium.c ----------------------------------------------------------*/
+
+void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type,
+		      void *data, size_t length, void *args);
+
+
 /*-- status.c ----------------------------------------------------------*/
 
 /* The interrupt line, in two halves. e_irq_update() recomputes IRQS from
