@@ -440,6 +440,15 @@ cb_tx_done(dw1000_t *dw, uint32_t status)
     evt.tx_done_status = status;
 }
 
+/* The driver has no lock of its own, so a node that calls it from the
+ * line callback and from its own thread serialises the two: held around
+ * every driver call either thread makes while the line callback runs the
+ * driver (step_rx_from_line_callback()). rx_ok's re-enable runs inside
+ * the line callback's pass, which already holds it. Not direct.lock,
+ * which rx_ok takes from inside that pass.
+ */
+static pthread_mutex_t driver_lock = PTHREAD_MUTEX_INITIALIZER;
+
 /* The line callback's second mode, for step_rx_from_line_callback(): it
  * runs the driver itself, as a real port's IRQ thread does, and rx_ok
  * re-enables the receiver once from inside that pass. Guarded by
@@ -545,7 +554,9 @@ line_cb(int line, void *args)
     dw1000_t *dw = direct.dw;
     pthread_mutex_unlock(&direct.lock);
     if (dw != NULL) {
+	pthread_mutex_lock(&driver_lock);
 	dw1000_process_events(dw);
+	pthread_mutex_unlock(&driver_lock);
 
 	pthread_mutex_lock(&direct.lock);
 	direct.passes++;
@@ -942,7 +953,10 @@ step_rx_from_line_callback(dw1000_t *dw, struct stub *s)
     direct.rearm_rc = 0;
     pthread_mutex_unlock(&direct.lock);
 
-    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+    pthread_mutex_lock(&driver_lock);
+    int rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    pthread_mutex_unlock(&driver_lock);
+    if (rc != 0) {
 	pthread_mutex_lock(&direct.lock);
 	direct.dw = NULL;
 	pthread_mutex_unlock(&direct.lock);
