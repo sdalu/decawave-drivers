@@ -306,6 +306,32 @@ case_overrun_one(void)
 /* 6. Overrun: 40 puts, no gets in between				*/
 /*----------------------------------------------------------------------*/
 
+/*----------------------------------------------------------------------*/
+/* overrun is booked when the producer writes over an unread frame, not
+ * when the consumer next takes one: a forwarder stuck in a write takes
+ * nothing, and the account (the --stats line, the frames left on an
+ * abandoned stop) must still say what the ring has lost. */
+static const char *
+case_overrun_booked_at_put(void)
+{
+    struct capture_stats st;
+    unsigned i;
+
+    capture_init(&ops_no_meta);
+    for (i = 0; i < 40; i++)
+	capture_put(20, false);
+
+    st = capture_stats();
+    if (st.overrun != 40 - 16)
+	return REASON("overrun=%lu after 40 puts and no get, want %d",
+		      st.overrun, 40 - 16);
+    if (st.captured - st.consumed - st.overrun != 16)
+	return REASON("%lu frames unaccounted after 40 puts, want 16 in the ring",
+		      st.captured - st.consumed - st.overrun);
+
+    return NULL;
+}
+
 static const char *
 case_overrun_deep(void)
 {
@@ -1043,6 +1069,7 @@ main(void)
     step("get on an empty ring",		  case_get_empty());
     step("overrun: 17 puts, ring of 16",	   case_overrun_one());
     step("overrun: 40 puts, no gets",		   case_overrun_deep());
+    step("overrun booked with no get at all",	   case_overrun_booked_at_put());
     step("truncation",				   case_truncation());
     step("high_water: drained one at a time",	   case_high_water_one_at_a_time());
     step("high_water: 5 puts before any get",	   case_high_water_burst());

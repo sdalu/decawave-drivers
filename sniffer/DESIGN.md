@@ -321,9 +321,10 @@ Both counts ride on each frame, stamped where they are accounted. The
 chip's is stamped at capture time: `_rx_error()` calls
 `capture_note_chip_loss()` when `RXOVRR` is set, and `capture_put()`
 stamps the running total on the frame (`capture_frame.lost_chip`). The
-ring's is stamped at get time: `capture_get()` accounts the overrun and
-stamps the running total on the frame it hands back
-(`capture_frame.lost_ring`). Either field steps between two frames
+ring's is booked by the producer as it writes over an unread frame, so
+the account is current while the forwarder is stuck in a write, and
+stamped at get time: `capture_get()` stamps the running total on the
+frame it hands back (`capture_frame.lost_ring`). Either field steps between two frames
 exactly where frames were lost between them, so a receiver sees which
 frame a loss preceded. `wire_encode()` and the sinks read both from the
 frame; nothing on the forwarding side reads a counter of its own.

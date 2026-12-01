@@ -158,8 +158,9 @@ struct capture_forwarded {
  * @p overrun is the only way a frame this program received is lost here,
  * exactly as it is in probe/src/exchange.c: the producer never refuses a
  * frame, so a consumer that falls more than the ring's depth behind
- * loses the oldest entries and finds out on its next read. The consumer
- * is the forwarding thread, so this counts frames the outputs and the
+ * loses the oldest entries. The producer books the loss as it writes
+ * over them, so the count is current even while the consumer is stuck
+ * in a write and takes nothing. The consumer is the forwarding thread, so this counts frames the outputs and the
  * dissectors were too slow to take.
  *
  * @p lost_chip is the chip's count, kept here because capture_put()

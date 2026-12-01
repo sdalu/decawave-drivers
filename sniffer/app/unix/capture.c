@@ -178,6 +178,26 @@ capture_note_chip_loss(void)
 /* The one read-out, for the good frame and the bad one alike: the two
  * callbacks differ in the flags they start from and in the counter they
  * move, and in nothing the ring or the chip can see. */
+/* Anything the producer has already written over, or has claimed and is
+ * writing over now, is gone: the ring is RX_RING deep, so a consumer
+ * further behind than that has lost the oldest entries, and this is the
+ * only way a frame received by this program is lost. Booked here, under
+ * the lock, by the producer as it claims a slot, so the account says
+ * what the ring has lost even while the consumer is stuck in a write
+ * and takes nothing; capture_get() calls it too, where it finds nothing
+ * left to book. Called with rx_lock held. */
+static void
+_book_overrun(void)
+{
+    unsigned long front  = rx_frame_seq + (rx_claimed ? 1 : 0);
+    unsigned long oldest = front > RX_RING ? front - RX_RING : 0;
+
+    if (rx_read_upto < oldest) {
+	stats.overrun += oldest - rx_read_upto;
+	rx_read_upto   = oldest;
+    }
+}
+
 static void
 _put(size_t length, uint32_t flags)
 {
@@ -190,6 +210,7 @@ _put(size_t length, uint32_t flags)
     unsigned long seq       = rx_frame_seq;
     unsigned long lost_chip = stats.lost_chip;
     rx_claimed = true;
+    _book_overrun();
     pthread_mutex_unlock(&rx_lock);
 
     struct capture_frame *slot = &rx_ring[seq % RX_RING];
@@ -283,17 +304,7 @@ capture_get(struct capture_frame *out)
 	return false;
     }
 
-    /* Anything the producer has already written over, or has claimed and
-     * is writing over now, is gone: the ring is RX_RING deep, so a
-     * consumer further behind than that has lost the oldest entries,
-     * and this is the only way a frame received by this program is lost.
-     * Same accounting as probe's frame_wait(). */
-    unsigned long front  = rx_frame_seq + (rx_claimed ? 1 : 0);
-    unsigned long oldest = front > RX_RING ? front - RX_RING : 0;
-    if (rx_read_upto < oldest) {
-	stats.overrun += oldest - rx_read_upto;
-	rx_read_upto   = oldest;
-    }
+    _book_overrun();
 
     /* Oldest first, one per call, so a burst leaves in arrival order
      * instead of collapsing to its last member. Copied out rather than

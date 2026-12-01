@@ -520,10 +520,10 @@ _forwarder(void *arg)
  * ends with _exit(), which flushes no stdio stream. stderr is unbuffered,
  * so the account is out before it. A pcapng file may end in a cut block.
  *
- * What was left is what the chip delivered and the consumer neither took
- * nor lost to an overrun it had noticed: captured and captured_bad, less
- * consumed and overrun. Frames overwritten but not yet noticed by the
- * consumer are counted as left.
+ * What was left is what the chip delivered, neither taken by the
+ * consumer nor lost to an overrun: captured and captured_bad, less
+ * consumed and overrun. That is at most the ring's depth, since the
+ * producer books an overrun as it writes over a frame.
  *
  * The status is the one a finished run gives: EXIT_ERROR when the
  * reader's loop had failed (@p run_failed, said as DIE would) or an
@@ -577,6 +577,7 @@ int loop(void) {
 
     unsigned long reported_lost_ring = 0;
     unsigned long reported_lost_chip = 0;
+    time_t        next_loss_warning  = 0;
     struct timespec next_stats;
 
     clock_gettime(CLOCK_MONOTONIC, &next_stats);
@@ -603,15 +604,28 @@ int loop(void) {
 	 */
 	struct capture_stats cs = capture_stats();
 
-	if (cs.overrun != reported_lost_ring) {
-	    WARN("lost %lu frame(s): forwarding fell behind the radio",
-		 cs.overrun - reported_lost_ring);
-	    reported_lost_ring = cs.overrun;
-	}
-	if (cs.lost_chip != reported_lost_chip) {
-	    WARN("lost %lu frame(s): the chip overran (both buffers held)",
-		 cs.lost_chip - reported_lost_chip);
-	    reported_lost_chip = cs.lost_chip;
+	/* At most one line a second for each loss, carrying every frame
+	 * lost since the last one: losses are booked frame by frame as
+	 * they happen, and a stalled output loses the radio's whole rate,
+	 * which one line per wake-up would turn into a flood on stderr.
+	 * The total account counts whatever the last second left. */
+	struct timespec mono;
+	clock_gettime(CLOCK_MONOTONIC, &mono);
+	if ((mono.tv_sec >= next_loss_warning) &&
+	    ((cs.overrun != reported_lost_ring) ||
+	     (cs.lost_chip != reported_lost_chip))) {
+	    next_loss_warning = mono.tv_sec + 1;
+
+	    if (cs.overrun != reported_lost_ring) {
+		WARN("lost %lu frame(s): forwarding fell behind the radio",
+		     cs.overrun - reported_lost_ring);
+		reported_lost_ring = cs.overrun;
+	    }
+	    if (cs.lost_chip != reported_lost_chip) {
+		WARN("lost %lu frame(s): the chip overran (both buffers held)",
+		     cs.lost_chip - reported_lost_chip);
+		reported_lost_chip = cs.lost_chip;
+	    }
 	}
 
 	if (config.stats > 0) {
