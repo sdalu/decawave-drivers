@@ -13,7 +13,6 @@
  * which formats nothing itself. Declared in <dw1000/dw1000_send.h>.
  */
 
-#include "dw1000/osal.h"
 #include "dw1000/dw1000.h"
 #include "dw1000/dw1000_send.h"
 

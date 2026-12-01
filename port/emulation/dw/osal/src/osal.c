@@ -43,7 +43,6 @@
 
 
 #include <assert.h>
-#include <errno.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -53,12 +52,10 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <time.h>
-#include <sys/queue.h>
 
 #include "dw1000/osal.h"
 #include "dw1000/dw1000.h"
 #include "dw1000/dw1000_reg.h"
-#include "dw1000/dw1000_bswap.h"
 #include "dw1000/emulation.h"
 #include "rsvc.h"
 #include "emu_log.h"
