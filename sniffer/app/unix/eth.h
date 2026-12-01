@@ -59,6 +59,10 @@ int eth_init(char *ifname, uint16_t proto, uint8_t *hwaddr);
  * @param[in] hdrlen	size of @p hdr, 0 when there is none
  * @param[in] data	data to be send
  * @param[in] datalen	size of the data to send
+ * @return		0, or a negative errno. -ENOBUFS, -EAGAIN and
+ *			-EINTR (a busy link) are returned without a
+ *			warning, for the caller to count and report once;
+ *			any other failure is warned about here.
  */
 int eth_send(const uint8_t *dst,
 	     const void *hdr, size_t hdrlen, const void *data, size_t datalen);

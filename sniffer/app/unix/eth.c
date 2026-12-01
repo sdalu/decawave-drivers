@@ -65,8 +65,9 @@ _is_valid_interface(int fd, char *ifname, const char **errmsg)
     strncpy(ifreq.ifr_name, ifname, IFNAMSIZ);
     if (ioctl(fd, SIOCGIFFLAGS, &ifreq) < 0) {
 	if (errmsg) { *errmsg = errmsg_failed; }
+	int saved = errno;
 	WARN_ERRNO("failed to get information about %s", ifname);
-	return -errno;
+	return -saved;
     } 
     if (!(ifreq.ifr_flags & IFF_UP      ) ||
 	!(ifreq.ifr_flags & IFF_RUNNING )) {
@@ -170,8 +171,9 @@ eth_init(char *ifname, uint16_t proto, uint8_t *hwaddr)
     
     /* Open RAW socket to send on */
     if ((ctx->fd = socket(AF_PACKET, SOCK_RAW, htons(ctx->proto))) < 0) {
+	int saved = errno;
 	WARN_ERRNO("failed to open raw socket for ethernet");
-	return -errno;
+	return -saved;
     }
 
     /* Get the index of the interface to send on. ctx->ifname is IFNAMSIZ
@@ -182,8 +184,8 @@ eth_init(char *ifname, uint16_t proto, uint8_t *hwaddr)
 		   "ifr_name and ctx->ifname differ in size");
     memcpy(if_idx.ifr_name, ctx->ifname, sizeof(if_idx.ifr_name));
     if (ioctl(ctx->fd, SIOCGIFINDEX, &if_idx) < 0) {
-	WARN_ERRNO("failed to get interface index");
 	int saved = errno;
+	WARN_ERRNO("failed to get interface index");
 	close(ctx->fd);
 	ctx->fd = -1;
 	return -saved;
@@ -194,8 +196,8 @@ eth_init(char *ifname, uint16_t proto, uint8_t *hwaddr)
     struct ifreq if_mac = { 0 };
     memcpy(if_mac.ifr_name, ctx->ifname, sizeof(if_mac.ifr_name));
     if (ioctl(ctx->fd, SIOCGIFHWADDR, &if_mac) < 0) {
-	WARN_ERRNO("failed to get MAC address");
 	int saved = errno;
+	WARN_ERRNO("failed to get MAC address");
 	close(ctx->fd);
 	ctx->fd = -1;
 	return -saved;
@@ -260,8 +262,12 @@ eth_send(const uint8_t *dstaddr,
     };
 
     if (sendmsg(ctx->fd, &msg, 0) < 0) {
-	WARN_ERRNO("failed to send ethernet frame");
-	return -errno;
+	int saved = errno;
+
+	/* A busy link is the caller's to count and report once. */
+	if ((saved != ENOBUFS) && (saved != EAGAIN) && (saved != EINTR))
+	    WARN_ERRNO("failed to send ethernet frame");
+	return -saved;
     }
 
     return 0;
