@@ -341,7 +341,7 @@ Each item is something the bench needed and could not get from a board.
    add up: a baseline with nothing else running, +io (the receiver on,
    a peer's `tx` flooding it) and +cpu (a thread above the sender,
    busy a set share of every period). The stress is written once in
-   `solo.c` over the probe OSAL's threads and pinning
+   `stress.c` over the probe OSAL's threads and pinning
    (`dw1000_thread_start()`, `dw1000_pin()`), so a
    Pi and a board run the same load. Contention for the bus alone is not offered: the
    sender is the one thread that owns the chip, its events included,

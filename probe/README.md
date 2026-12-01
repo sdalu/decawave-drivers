@@ -125,7 +125,9 @@ probe [options] info | config | power
                     node receives, a CIR line each (below)
   --gap=MS          tx: between frames, on an absolute schedule
                     (default 10); twr_init: between exchanges, from the
-                    end of one to the next (default 20)
+                    end of one to the next (default 20), refused when
+                    the responder's 2 s wait for the next POLL cannot
+                    cover it
   --lead=US         tx: each frame a delayed send this far after the
                     read that dates it, its timestamp embedded, a late
                     one retried at 1.5 times the lead; above the
@@ -247,18 +249,20 @@ stack prints):
 
 ```text
 tx: S/5000 started, L late, B busy, R refused, C completed, T consumed, lead 300 us, load io, cpu 300/1000 us
-tx: X consumed by a send, Y by a receiver start
+tx: P stress periods missed
 tx: H frames heard between the sends
 Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
+tx: X consumed by a send, Y by a receiver start
 tx: K frames more than G us behind the slot, the furthest M us
 ```
 
 C counts the completions the driver reported, T those taken over before
 they were reported (`dw1000_tx_get_consumed()`): the previous frame went
 out, and no `tx_done` came for it. C and T together are the frames that
-went out, so S less both is completions that never came. The second
-line splits T by what took the completion over: X the next send, Y a
-receiver start (the `--io=rearm` callbacks re-arm one).
+went out, so S less both is completions that never came. The
+`consumed by a send` line splits T by what took the completion over: X
+the next send, Y a receiver start (the `--io=rearm` callbacks re-arm
+one). The stress line comes with `--cpu`, the heard line with `--io`.
 
 The percentiles are 4.1 us buckets' upper edges; the max is exact. A
 `--gap` not above the lead and the frame's airtime is a frame still
@@ -505,6 +509,9 @@ initiator has to cover the write at both ends, the responder writing
 its own before it listens for the next POLL; a gap too short shows as
 `no-response` records. `--cir` needs the driver's accumulator read,
 which `build.sh` compiles in; a build without it refuses `--cir`.
+A single-sided CIR run pauses 4 ms before REPORT instead of 2 ms, at
+both ends, so the initiator's CIR read is done before the REPORT comes;
+both ends must be given `--cir` for the two pauses to agree.
 
 ## Two platforms, one instrument
 
@@ -530,7 +537,7 @@ gaps alone and says afterwards if lines were lost.
 
 ## What `make tests` proves
 
-`make tests-probe` runs three tests, none needing hardware:
+`make tests-probe` runs four tests, none needing hardware:
 
 - **format**: the line format, the arithmetic behind it and the settle
   rule (a still die, a die dithering a whole LSB between readings, a
@@ -560,6 +567,10 @@ gaps alone and says afterwards if lines were lost.
   refuses the mode. It overrides the POLL budgets,
   because a gate cannot prove a wait terminates by waiting out a
   sixty-second one.
+- **options**: the Unix shell's command surface (`parse_args()`, in
+  `app/unix/options.c`): every verb and its arguments, every option's
+  accepted and refused values, a value given twice, and each refusal's
+  message and exit code.
 - **osal**: the probe's POSIX OSAL alone (`port/posix`, which the Pi
   application and the tests both use): the clock, wait and wake, a
   thread at the caller's priority, a `SCHED_FIFO` thread above it

@@ -122,18 +122,11 @@ static const dw1000_config_t dw1000_config = {
     .leds_blink_time  = 3,
     .lde_loading      = 1,
     .rxauto           = 0,     // A sender leaves the chip's re-enable off: see hw/drivers/dw1000/README.md
-    /* Not an experiment any more, and for the responder not a choice:
-     * benched, 4 interleaved rounds of 30
-     * exchanges per combination, a single-buffered responder resolved
-     * 0 of 120: it hears the POLL and the FINAL and never the REPORT.
-     * Double buffered it resolved 120 of 120. AUDIT.md carries the
-     * table.
-     *
-     * The initiator does have a choice, which --no-dblbuff exposes, and
-     * it costs about 2.3 cm on asym_mm (and slightly more spread). The
-     * guide's older 6 to 10 cm figure is not reproduced here, and the
-     * experiment that would attribute it (both ends single buffered)
-     * cannot be run, because that configuration does not resolve. */
+    /* Double buffered by default; --no-dblbuff gives the other mode to
+     * compare against. Every combination of the two ends' buffering
+     * resolves (120 of 120 each), and each single-buffered end moves
+     * asym_mm by about 2 cm, about 5 cm with both (DW1000.md has the
+     * table). Runs are compared in one mode. */
     .dblbuff          = PROBE_DBLBUFF_DEFAULT,
     .tx_antenna_delay = DW1000_METER_TO_CLOCK(PROBE_ANTENNA_DELAY_ROUNDTRIP_M) / 2,
     .rx_antenna_delay = DW1000_METER_TO_CLOCK(PROBE_ANTENNA_DELAY_ROUNDTRIP_M) / 2,
