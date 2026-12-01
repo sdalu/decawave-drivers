@@ -1121,7 +1121,7 @@ case_chip_timestamps(void)
 	chain[i].meta    = 1;
 	chain[i].rx      = units & (RX_WRAP - 1u);
 	chain[i].wall_ns = T0_NS + ideal + ideal / 50000
-			   + ((i % 3) - 1) * 300000;
+			   + ((int64_t)(i % 3) - 1) * 300000;
     }
     {
 	static uint64_t tc[2000];
