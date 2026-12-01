@@ -66,6 +66,11 @@ for one frame's copy at most, and the mutex inherits priority, so a
 forwarder preempted while holding it is run at the reader's priority
 until it lets go.
 
+The ring's sequence counters and every count in `capture_stats()` are
+64 bits, so the arithmetic that books an overrun cannot wrap on a 32-bit
+host. The wire header keeps its 32-bit fields: `seq` takes the low 32
+bits of the count, and the two loss counts saturate at 32 bits.
+
 The depth of sixteen is measured rather than guessed. `capture_stats()`
 reports `high_water`, the deepest the ring was ever seen to be (at most
 sixteen), alongside `overrun`, the count of frames the ring lost by

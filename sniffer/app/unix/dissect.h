@@ -212,9 +212,9 @@ typedef const struct dissector *(*dissect_plugin_fn)(void);
  * What the dissectors did, for the reception account.
  */
 struct dissect_stats {
-    unsigned long described;	/**< frames some dissector recognised   */
-    unsigned long unrecognised;	/**< frames no dissector claimed        */
-    unsigned long dropped;	/**< frames the selected accept() refused */
+    uint64_t      described;	/**< frames some dissector recognised   */
+    uint64_t      unrecognised;	/**< frames no dissector claimed        */
+    uint64_t      dropped;	/**< frames the selected accept() refused */
 };
 
 

@@ -344,7 +344,7 @@ step_good_then_bad(struct stub *s)
 
     st = capture_stats();
     if (st.captured != 1 || st.captured_bad != 1)
-	return REASON("captured %lu, captured_bad %lu, want 1 and 1",
+	return REASON("captured %" PRIu64 ", captured_bad %" PRIu64 ", want 1 and 1",
 		      st.captured, st.captured_bad);
 
     /* The good one first */

@@ -39,6 +39,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdbool.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -117,7 +118,7 @@ _producer(void *arg)
 {
     struct producer *p = arg;
 
-    unsigned long seen = 0;
+    uint64_t      seen = 0;
 
     for (unsigned i = 0; i < p->frames; i++) {
 	/* A consumer that keeps up, made so by construction rather than
@@ -147,7 +148,7 @@ _producer(void *arg)
 struct consumed {
     unsigned      got;
     uint32_t      last_seq;
-    unsigned long last_lost;
+    uint64_t      last_lost;
 };
 
 /* Takes frames until the producer has finished and the ring is empty,
@@ -183,7 +184,7 @@ _consume(long gap_us, struct consumed *c)
 	    }
 
 	    uint32_t      prev_seq  = first ? UINT32_MAX : c->last_seq;
-	    unsigned long prev_lost = first ? 0 : c->last_lost;
+	    uint64_t      prev_lost = first ? 0 : c->last_lost;
 	    uint32_t      gap       = f.seq - prev_seq - 1u;
 
 	    if (!first && (f.seq <= c->last_seq)) {
@@ -191,7 +192,7 @@ _consume(long gap_us, struct consumed *c)
 			 f.seq, c->last_seq);
 	    }
 	    if (f.lost_ring - prev_lost != gap) {
-		return REASON("seq %u: lost_ring stepped by %lu, the gap is %u",
+		return REASON("seq %u: lost_ring stepped by %" PRIu64 ", the gap is %u",
 			 f.seq, f.lost_ring - prev_lost, gap);
 	    }
 
@@ -258,24 +259,24 @@ slow_consumer(void)
     if (p.went_back)
 	return "the published delivered count went backwards";
     if (st.fwd.delivered != c.got)
-	return REASON("published delivered %lu, got %u",
+	return REASON("published delivered %" PRIu64 ", got %u",
 		      st.fwd.delivered, c.got);
     if (st.overrun == 0)
 	return "a slow consumer saw no overrun";
     if (st.captured != p.frames)
-	return REASON("captured %lu, want %u", st.captured, p.frames);
+	return REASON("captured %" PRIu64 ", want %u", st.captured, p.frames);
     if (st.consumed + st.overrun != st.captured)
-	return REASON("consumed(%lu) + overrun(%lu) != captured(%lu)",
+	return REASON("consumed(%" PRIu64 ") + overrun(%" PRIu64 ") != captured(%" PRIu64 ")",
 		      st.consumed, st.overrun, st.captured);
     if (c.got != st.consumed)
-	return REASON("got %u, consumed says %lu", c.got, st.consumed);
+	return REASON("got %u, consumed says %" PRIu64, c.got, st.consumed);
     if (c.last_seq != p.frames - 1)
 	return REASON("last seq got %u, want %u", c.last_seq, p.frames - 1);
     if (c.last_lost != st.overrun)
-	return REASON("last lost_ring %lu, overrun %lu",
+	return REASON("last lost_ring %" PRIu64 ", overrun %" PRIu64,
 		      c.last_lost, st.overrun);
     if (st.high_water != CAPTURE_RING_DEPTH)
-	return REASON("high_water %lu, want %u",
+	return REASON("high_water %" PRIu64 ", want %u",
 		      st.high_water, CAPTURE_RING_DEPTH);
     return NULL;
 }
@@ -298,11 +299,11 @@ fast_consumer(void)
     struct capture_stats st = capture_stats();
 
     if (st.overrun != 0)
-	return REASON("a fast consumer lost %lu", st.overrun);
+	return REASON("a fast consumer lost %" PRIu64, st.overrun);
     if (c.got != p.frames)
 	return REASON("got %u of %u", c.got, p.frames);
     if (c.last_lost != 0)
-	return REASON("lost_ring %lu on the last frame", c.last_lost);
+	return REASON("lost_ring %" PRIu64 " on the last frame", c.last_lost);
     return NULL;
 }
 
@@ -324,7 +325,7 @@ contended(void)
     struct capture_stats st = capture_stats();
 
     if (st.consumed + st.overrun != st.captured)
-	return REASON("consumed(%lu) + overrun(%lu) != captured(%lu)",
+	return REASON("consumed(%" PRIu64 ") + overrun(%" PRIu64 ") != captured(%" PRIu64 ")",
 		      st.consumed, st.overrun, st.captured);
     if (c.last_seq != p.frames - 1)
 	return REASON("last seq got %u, want %u", c.last_seq, p.frames - 1);

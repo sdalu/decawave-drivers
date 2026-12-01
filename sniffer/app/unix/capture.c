@@ -103,9 +103,9 @@ static pthread_mutex_t rx_lock;
 static pthread_cond_t  rx_cond;			/* a frame, or finished    */
 
 /* All guarded by rx_lock. */
-static unsigned long        rx_frame_seq;	/* frames published        */
+static uint64_t             rx_frame_seq;	/* frames published        */
 static bool                 rx_claimed;		/* slot rx_frame_seq taken */
-static unsigned long        rx_read_upto;	/* frames consumed         */
+static uint64_t             rx_read_upto;	/* frames consumed         */
 static bool                 rx_finished;	/* no more puts            */
 static struct capture_stats stats;
 
@@ -167,6 +167,20 @@ capture_init(const struct capture_ops *ops)
     return 0;
 }
 
+#ifdef CAPTURE_TEST
+/* The ring's counters are 64 bits so that the front and oldest sums in
+ * _book_overrun() cannot wrap in any run; a test cannot capture 2^32
+ * frames, so it starts the counters near the 32-bit edge instead. */
+void
+capture_test_start_at(uint64_t n)
+{
+    pthread_mutex_lock(&rx_lock);
+    rx_frame_seq = n;
+    rx_read_upto = n;
+    pthread_mutex_unlock(&rx_lock);
+}
+#endif
+
 void
 capture_note_chip_loss(void)
 {
@@ -189,8 +203,8 @@ capture_note_chip_loss(void)
 static void
 _book_overrun(void)
 {
-    unsigned long front  = rx_frame_seq + (rx_claimed ? 1 : 0);
-    unsigned long oldest = front > RX_RING ? front - RX_RING : 0;
+    uint64_t front  = rx_frame_seq + (rx_claimed ? 1 : 0);
+    uint64_t oldest = front > RX_RING ? front - RX_RING : 0;
 
     if (rx_read_upto < oldest) {
 	stats.overrun += oldest - rx_read_upto;
@@ -207,8 +221,8 @@ _put(size_t length, uint32_t flags)
      * From here until the publish below the forwarder treats the slot as
      * written over (see the invariant at the top of this file). */
     pthread_mutex_lock(&rx_lock);
-    unsigned long seq       = rx_frame_seq;
-    unsigned long lost_chip = stats.lost_chip;
+    uint64_t seq       = rx_frame_seq;
+    uint64_t lost_chip = stats.lost_chip;
     rx_claimed = true;
     _book_overrun();
     pthread_mutex_unlock(&rx_lock);
@@ -225,7 +239,7 @@ _put(size_t length, uint32_t flags)
 
     slot->flags     = flags;
     slot->reported  = length;
-    slot->seq       = (uint32_t)seq;
+    slot->seq       = (uint32_t)seq;	/* the low 32 bits of the count */
     slot->lost_chip = lost_chip;
 
     /* The reported length is not trusted into a fixed slot. In standard
@@ -272,7 +286,7 @@ _put(size_t length, uint32_t flags)
      * never had. Taken here because this is the only place the depth
      * grows. Capped at the depth: a forwarder further behind than that
      * has already lost the difference, which overrun counts. */
-    unsigned long depth = rx_frame_seq - rx_read_upto;
+    uint64_t depth = rx_frame_seq - rx_read_upto;
     if (depth > RX_RING)
 	depth = RX_RING;
     if (depth > stats.high_water)

@@ -44,6 +44,7 @@
 
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -66,7 +67,7 @@ struct rec {
     int           result;	/* what write() returns              */
     char          note[64];
     bool          had_note;
-    unsigned long ring, chip;
+    uint64_t ring, chip;
     int           closed;
     int           close_result;
 };
@@ -328,7 +329,7 @@ fail_midway(void)
     if ((recs[1].calls != 4) || (recs[2].calls != 4))
 	return "a healthy sink missed a frame";
     if (sinks[0].written != 1)
-	return REASON("written counts %lu, wanted 1", sinks[0].written);
+	return REASON("written counts %" PRIu64 ", wanted 1", sinks[0].written);
     if (sinks[1].written != 4)
 	return "a healthy sink's written count is wrong";
     if (forward_close(sinks, NSINKS) != 0)
@@ -389,7 +390,7 @@ loss_counts(void)
     forward_frame(&o, sinks, NSINKS, &f);
     for (int i = 0; i < NSINKS; i++)
 	if ((recs[i].ring != 7) || (recs[i].chip != 11))
-	    return REASON("sink %d got ring %lu chip %lu",
+	    return REASON("sink %d got ring %" PRIu64 " chip %" PRIu64,
 			  i, recs[i].ring, recs[i].chip);
     return NULL;
 }
@@ -471,7 +472,7 @@ run_abandons(void)
 	return "did not end as abandoned";
     c = capture_stats().fwd;
     if (c.delivered != 0)
-	return REASON("delivered %lu after the abandon flag", c.delivered);
+	return REASON("delivered %" PRIu64 " after the abandon flag", c.delivered);
     if ((why = _all_called(0)) != NULL)
 	return why;
     while (capture_get(&f))
@@ -503,7 +504,7 @@ run_drains_on_finish(void)
 	return "did not end as drained after capture_finish()";
     c = capture_stats().fwd;
     if (c.delivered != 5)
-	return REASON("delivered %lu of 5", c.delivered);
+	return REASON("delivered %" PRIu64 " of 5", c.delivered);
     if ((why = _all_called(5)) != NULL)
 	return why;
     if (capture_get(&f))
@@ -545,7 +546,7 @@ run_honours_count(void)
 	return "did not end on the count";
     c = capture_stats().fwd;
     if (c.delivered != 3)
-	return REASON("delivered %lu, wanted 3", c.delivered);
+	return REASON("delivered %" PRIu64 ", wanted 3", c.delivered);
     if (!atomic_load(&stop))
 	return "the count did not set the stop flag";
     if (!capture_get(&f) || (f.seq != 3))
@@ -578,7 +579,7 @@ run_dropped_not_counted(void)
     if ((c.delivered != 0) || (c.sink[0].written != 0) ||
 	(c.sink[0].dropped != 5) || (c.sink[1].dropped != 5) ||
 	c.sink[0].failed)
-	return REASON("delivered %lu, sink 0 written %lu dropped %lu failed"
+	return REASON("delivered %" PRIu64 ", sink 0 written %" PRIu64 " dropped %" PRIu64 " failed"
 		      " %d; want 0, 0, 5, 0", c.delivered,
 		      c.sink[0].written, c.sink[0].dropped, c.sink[0].failed);
 
@@ -619,7 +620,7 @@ run_stops_with_no_output(void)
     if (!atomic_load(&stop))
 	return "no output left did not set the stop flag";
     if ((c.delivered != 0) || (recs[2].calls != 1))
-	return REASON("delivered %lu, -v sink called %d times; wanted 0, 1",
+	return REASON("delivered %" PRIu64 ", -v sink called %d times; wanted 0, 1",
 		      c.delivered, recs[2].calls);
     return NULL;
 }
@@ -631,7 +632,7 @@ run_publishes(void)
     struct forward_opts      o = { .filter = false, .want_line = false };
     struct capture_forwarded c;
     atomic_bool              stop;
-    unsigned long            before_dropped;
+    uint64_t                 before_dropped;
     const char              *why;
 
     /* Nothing forwarded: every sink is still accounted, at zero. */
@@ -658,7 +659,7 @@ run_publishes(void)
     c = capture_stats().fwd;
     if ((c.sink[0].written != 0) || c.sink[0].failed ||
 	(c.sink[0].dropped != 4))
-	return REASON("sink 0: written %lu failed %d dropped %lu;"
+	return REASON("sink 0: written %" PRIu64 " failed %d dropped %" PRIu64 ";"
 		      " want 0, 0, 4", c.sink[0].written,
 		      c.sink[0].failed, c.sink[0].dropped);
     if (!c.sink[1].failed || (c.sink[1].written != 0))
@@ -666,7 +667,7 @@ run_publishes(void)
     /* Frame 1 is not delivered (sink 1 failed on it); the others are
      * dropped by sink 0. */
     if (c.delivered != 0)
-	return REASON("delivered %lu, want 0", c.delivered);
+	return REASON("delivered %" PRIu64 ", want 0", c.delivered);
 
     /* The filter on: the test dissector refuses the fake chip's frames,
      * and its own count of them reaches the publish. */
@@ -679,12 +680,12 @@ run_publishes(void)
     forward_run(&o, sinks, NSINKS, 0, &stop, &abandon);
     c = capture_stats().fwd;
     if (c.delivered != 0)
-	return REASON("delivered %lu with every frame filtered", c.delivered);
+	return REASON("delivered %" PRIu64 " with every frame filtered", c.delivered);
     if (c.dissect.dropped != dissect_stats()->dropped)
-	return REASON("dissect dropped %lu published, %lu in dissect.c",
+	return REASON("dissect dropped %" PRIu64 " published, %" PRIu64 " in dissect.c",
 		      c.dissect.dropped, dissect_stats()->dropped);
     if (c.dissect.dropped != before_dropped + 3)
-	return REASON("dissect dropped %lu, want %lu",
+	return REASON("dissect dropped %" PRIu64 ", want %" PRIu64,
 		      c.dissect.dropped, before_dropped + 3);
     return NULL;
 }

@@ -70,6 +70,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -155,8 +156,8 @@ case_init_resets(void)
     st = capture_stats();
     if (st.captured || st.consumed || st.overrun ||
 	st.truncated || st.high_water || st.lost_chip)
-	return REASON("stats not zeroed: captured=%lu consumed=%lu"
-		      " overrun=%lu truncated=%lu high_water=%lu",
+	return REASON("stats not zeroed: captured=%" PRIu64 " consumed=%" PRIu64
+		      " overrun=%" PRIu64 " truncated=%" PRIu64 " high_water=%" PRIu64,
 		      st.captured, st.consumed, st.overrun,
 		      st.truncated, st.high_water);
     if (capture_get(&f))
@@ -278,12 +279,12 @@ case_overrun_one(void)
     if (f.seq != 1)
 	return REASON("first seq after 17 puts is %u, want 1", f.seq);
     if (f.lost_ring != 1)
-	return REASON("first frame after 17 puts lost_ring = %lu, want 1",
+	return REASON("first frame after 17 puts lost_ring = %" PRIu64 ", want 1",
 		      f.lost_ring);
 
     st = capture_stats();
     if (st.overrun != 1)
-	return REASON("overrun=%lu after 17 puts, want 1", st.overrun);
+	return REASON("overrun=%" PRIu64 " after 17 puts, want 1", st.overrun);
 
     n = 1; /* the get above */
     while (capture_get(&f))
@@ -293,9 +294,9 @@ case_overrun_one(void)
 
     st = capture_stats();
     if (st.captured != 17)
-	return REASON("captured=%lu, want 17", st.captured);
+	return REASON("captured=%" PRIu64 ", want 17", st.captured);
     if (st.consumed + st.overrun != st.captured)
-	return REASON("consumed(%lu) + overrun(%lu) != captured(%lu)",
+	return REASON("consumed(%" PRIu64 ") + overrun(%" PRIu64 ") != captured(%" PRIu64 ")",
 		      st.consumed, st.overrun, st.captured);
 
     return NULL;
@@ -305,6 +306,47 @@ case_overrun_one(void)
 /*----------------------------------------------------------------------*/
 /* 6. Overrun: 40 puts, no gets in between				*/
 /*----------------------------------------------------------------------*/
+
+/*----------------------------------------------------------------------*/
+/* The counters are 64 bits: 24 puts across the 32-bit edge lose 8	*/
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_counters_past_32_bits(void)
+{
+    struct capture_frame f;
+    struct capture_stats st;
+    const uint64_t       start = (UINT64_C(1) << 32) - 3;
+    unsigned             i;
+
+    capture_init(&ops_no_meta);
+    capture_test_start_at(start);
+    for (i = 0; i < 24; i++)
+	capture_put(20, false);
+
+    st = capture_stats();
+    if (st.overrun != 8)
+	return REASON("overrun=%" PRIu64 " across the 32-bit edge, want 8",
+		      (unsigned long)st.overrun);
+
+    for (i = 0; i < 16; i++) {
+	if (!capture_get(&f))
+	    return REASON("ring empty at get %u, want 16 frames", i);
+	if (f.seq != (uint32_t)(start + 8 + i))
+	    return REASON("get %u: seq=%u, want %u", i, f.seq,
+			  (uint32_t)(start + 8 + i));
+    }
+    if (capture_get(&f))
+	return "a frame came out twice, or one too many";
+
+    st = capture_stats();
+    if (st.consumed != 16 || st.overrun != 8)
+	return REASON("consumed=%" PRIu64 " overrun=%" PRIu64 ", want 16 and 8",
+		      (unsigned long)st.consumed, (unsigned long)st.overrun);
+
+    return NULL;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* overrun is booked when the producer writes over an unread frame, not
@@ -323,10 +365,10 @@ case_overrun_booked_at_put(void)
 
     st = capture_stats();
     if (st.overrun != 40 - 16)
-	return REASON("overrun=%lu after 40 puts and no get, want %d",
+	return REASON("overrun=%" PRIu64 " after 40 puts and no get, want %d",
 		      st.overrun, 40 - 16);
     if (st.captured - st.consumed - st.overrun != 16)
-	return REASON("%lu frames unaccounted after 40 puts, want 16 in the ring",
+	return REASON("%" PRIu64 " frames unaccounted after 40 puts, want 16 in the ring",
 		      st.captured - st.consumed - st.overrun);
 
     return NULL;
@@ -348,12 +390,12 @@ case_overrun_deep(void)
     if (f.seq != 24)
 	return REASON("first seq after 40 puts is %u, want 24", f.seq);
     if (f.lost_ring != 24)
-	return REASON("first frame after 40 puts lost_ring = %lu, want 24",
+	return REASON("first frame after 40 puts lost_ring = %" PRIu64 ", want 24",
 		      f.lost_ring);
 
     st = capture_stats();
     if (st.overrun != 40 - 16)
-	return REASON("overrun=%lu after 40 puts, want %d",
+	return REASON("overrun=%" PRIu64 " after 40 puts, want %d",
 		      st.overrun, 40 - 16);
 
     n = 1;
@@ -364,9 +406,9 @@ case_overrun_deep(void)
 
     st = capture_stats();
     if (st.captured != 40)
-	return REASON("captured=%lu, want 40", st.captured);
+	return REASON("captured=%" PRIu64 ", want 40", st.captured);
     if (st.consumed + st.overrun != st.captured)
-	return REASON("consumed(%lu) + overrun(%lu) != captured(%lu)",
+	return REASON("consumed(%" PRIu64 ") + overrun(%" PRIu64 ") != captured(%" PRIu64 ")",
 		      st.consumed, st.overrun, st.captured);
 
     return NULL;
@@ -401,7 +443,7 @@ case_truncation(void)
 
     st = capture_stats();
     if (st.truncated != 1)
-	return REASON("stats.truncated=%lu, want 1", st.truncated);
+	return REASON("stats.truncated=%" PRIu64 ", want 1", st.truncated);
 
     return NULL;
 }
@@ -427,7 +469,7 @@ case_high_water_one_at_a_time(void)
 
     st = capture_stats();
     if (st.high_water != 1)
-	return REASON("high_water=%lu, want 1", st.high_water);
+	return REASON("high_water=%" PRIu64 ", want 1", st.high_water);
 
     return NULL;
 }
@@ -444,7 +486,7 @@ case_high_water_burst(void)
 
     st = capture_stats();
     if (st.high_water != 5)
-	return REASON("high_water=%lu after 5 puts with no gets, want 5",
+	return REASON("high_water=%" PRIu64 " after 5 puts with no gets, want 5",
 		      st.high_water);
 
     return NULL;
@@ -578,15 +620,15 @@ case_chip_loss_stamp(void)
 	return "capture_get() ran dry";
 
     if (a.lost_chip != 0)
-	return REASON("first frame lost_chip = %lu, want 0", a.lost_chip);
+	return REASON("first frame lost_chip = %" PRIu64 ", want 0", a.lost_chip);
     if (b.lost_chip != 2)
-	return REASON("frame after two losses lost_chip = %lu, want 2",
+	return REASON("frame after two losses lost_chip = %" PRIu64 ", want 2",
 		      b.lost_chip);
     if (c.lost_chip != b.lost_chip)
-	return REASON("no loss between frames, but %lu then %lu",
+	return REASON("no loss between frames, but %" PRIu64 " then %" PRIu64,
 		      b.lost_chip, c.lost_chip);
     if (d.lost_chip != 3)
-	return REASON("cumulative lost_chip = %lu, want 3", d.lost_chip);
+	return REASON("cumulative lost_chip = %" PRIu64 ", want 3", d.lost_chip);
 
     capture_init(&ops_no_meta);
     capture_put(10, false);
@@ -1002,9 +1044,9 @@ case_bad_fcs(void)
 
     st = capture_stats();
     if (st.captured != 2)
-	return REASON("captured = %lu, want 2 (good frames only)", st.captured);
+	return REASON("captured = %" PRIu64 ", want 2 (good frames only)", st.captured);
     if (st.captured_bad != 1)
-	return REASON("captured_bad = %lu, want 1", st.captured_bad);
+	return REASON("captured_bad = %" PRIu64 ", want 1", st.captured_bad);
 
     if (!capture_get(&f) || (f.flags & CAPTURE_F_BAD_FCS))
 	return "the first, good, frame is missing or flagged bad";
@@ -1069,6 +1111,8 @@ main(void)
     step("get on an empty ring",		  case_get_empty());
     step("overrun: 17 puts, ring of 16",	   case_overrun_one());
     step("overrun: 40 puts, no gets",		   case_overrun_deep());
+    step("counters past 2^32: overrun booked, each frame once",
+					     case_counters_past_32_bits());
     step("overrun booked with no get at all",	   case_overrun_booked_at_put());
     step("truncation",				   case_truncation());
     step("high_water: drained one at a time",	   case_high_water_one_at_a_time());

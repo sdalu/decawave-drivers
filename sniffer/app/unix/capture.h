@@ -122,8 +122,8 @@ struct capture_frame {
     size_t   reported;		/**< bytes the driver reported           */
     uint32_t seq;		/**< 0-based, monotonic, never reused    */
     uint32_t flags;		/**< CAPTURE_F_*                         */
-    unsigned long lost_chip;	/**< chip losses before it, cumulative   */
-    unsigned long lost_ring;	/**< ring losses before it, cumulative   */
+    uint64_t      lost_chip;	/**< chip losses before it, cumulative   */
+    uint64_t      lost_ring;	/**< ring losses before it, cumulative   */
     struct timespec wall;	/**< CLOCK_REALTIME at read-out          */
     struct capture_meta meta;	/**< valid iff CAPTURE_F_METADATA        */
 };
@@ -133,8 +133,8 @@ struct capture_frame {
 
 /** One sink's figures, as the forwarder last published them. */
 struct capture_sink_stats {
-    unsigned long written;	/**< frames the sink accepted           */
-    unsigned long dropped;	/**< frames it let pass (a busy link)   */
+    uint64_t      written;	/**< frames the sink accepted           */
+    uint64_t      dropped;	/**< frames it let pass (a busy link)   */
     bool          failed;	/**< it failed and was closed           */
 };
 
@@ -146,7 +146,7 @@ struct capture_sink_stats {
  * threads already share.
  */
 struct capture_forwarded {
-    unsigned long delivered;	/**< accepted by every open sink        */
+    uint64_t      delivered;	/**< accepted by every open sink        */
     size_t        nsinks;	/**< entries used in @p sink            */
     struct capture_sink_stats sink[CAPTURE_SINKS_MAX]; /**< in sink order */
     struct dissect_stats      dissect; /**< dissect_stats(), copied     */
@@ -172,15 +172,15 @@ struct capture_forwarded {
  * the traffic, which @p overrun then confirms.
  */
 struct capture_stats {
-    unsigned long captured;	/**< good frames read off the chip      */
-    unsigned long captured_bad;	/**< frames read off the chip that failed
+    uint64_t      captured;	/**< good frames read off the chip      */
+    uint64_t      captured_bad;	/**< frames read off the chip that failed
 				     their CRC, counted apart: not in
 				     @p captured                          */
-    unsigned long consumed;	/**< frames handed to the consumer      */
-    unsigned long overrun;	/**< frames overwritten before that     */
-    unsigned long truncated;	/**< frames longer than a slot          */
-    unsigned long high_water;	/**< deepest the ring has been          */
-    unsigned long lost_chip;	/**< chip overruns noted so far         */
+    uint64_t      consumed;	/**< frames handed to the consumer      */
+    uint64_t      overrun;	/**< frames overwritten before that     */
+    uint64_t      truncated;	/**< frames longer than a slot          */
+    uint64_t      high_water;	/**< deepest the ring has been          */
+    uint64_t      lost_chip;	/**< chip overruns noted so far         */
     struct capture_forwarded fwd; /**< the forwarder's last publish     */
 };
 
@@ -293,6 +293,15 @@ bool capture_get(struct capture_frame *out);
  *			nothing more will arrive
  */
 int capture_wait(int timeout_ms);
+
+#ifdef CAPTURE_TEST
+/**
+ * Test only: start the ring's sequence counters at @p n, on an empty
+ * ring, so a test reaches the 32-bit edge without capturing 2^32
+ * frames. Call it after capture_init().
+ */
+void capture_test_start_at(uint64_t n);
+#endif
 
 /**
  * Say the producer has stopped: no capture_put() follows.

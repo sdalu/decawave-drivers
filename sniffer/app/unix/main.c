@@ -335,16 +335,17 @@ _report_stats(const char *what)
     const struct capture_forwarded *fw = &cs.fwd;
     const struct uwb_rx_errors     *re = uwb_rx_errors();
 
-    WARN("%s: captured %lu good and %lu bad (FCS failed), forwarded %lu,"
-	 " ring high-water %lu/%u",
+    WARN("%s: captured %" PRIu64 " good and %" PRIu64
+	 " bad (FCS failed), forwarded %" PRIu64
+	 ", ring high-water %" PRIu64 "/%u",
 	 what, cs.captured, cs.captured_bad, cs.consumed, cs.high_water,
 	 CAPTURE_RING_DEPTH);
 
-    WARN("%s: delivered %lu", what, fw->delivered);
+    WARN("%s: delivered %" PRIu64, what, fw->delivered);
 
     /* The one place the filter's drops are counted: dissect.c's. */
     if (filter_set)
-	WARN("%s: filter '%s' (%s): dropped %lu", what, filter_info.name,
+	WARN("%s: filter '%s' (%s): dropped %" PRIu64, what, filter_info.name,
 	     filter_info.loaded ? "loaded" : "compiled-in",
 	     fw->dissect.dropped);
 
@@ -353,23 +354,23 @@ _report_stats(const char *what)
 	const struct capture_sink_stats *ss = &fw->sink[i];
 
 	if (sinks[i].output)
-	    WARN("%s: %s: %lu written%s", what, sinks[i].name,
+	    WARN("%s: %s: %" PRIu64 " written%s", what, sinks[i].name,
 		 ss->written, ss->failed ? ", FAILED" : "");
 	if (ss->dropped)
-	    WARN("%s: %s: %lu dropped (link busy)", what, sinks[i].name,
+	    WARN("%s: %s: %" PRIu64 " dropped (link busy)", what, sinks[i].name,
 		 ss->dropped);
     }
 
     if (cs.overrun || cs.truncated)
-	WARN("%s: lost %lu to the ring (forwarding fell behind),"
-	     " truncated %lu",
+	WARN("%s: lost %" PRIu64 " to the ring (forwarding fell behind),"
+	     " truncated %" PRIu64,
 	     what, cs.overrun, cs.truncated);
 
     if (dissect_count() > 0) {
 	/* described and unrecognised only move when a line was actually
 	 * wanted (that is, under -v or -w): a run with neither never asks
 	 * a dissector to describe anything, so they stay at zero. */
-	WARN("%s: dissected %lu, unrecognised %lu",
+	WARN("%s: dissected %" PRIu64 ", unrecognised %" PRIu64,
 	     what, fw->dissect.described, fw->dissect.unrecognised);
     }
 
@@ -544,11 +545,11 @@ _abandon(bool run_failed)
     _report_stats("total");
 
     const struct capture_stats cs = capture_stats();
-    const unsigned long        in = cs.captured + cs.captured_bad;
-    const unsigned long        gone = cs.consumed + cs.overrun;
+    const uint64_t             in = cs.captured + cs.captured_bad;
+    const uint64_t             gone = cs.consumed + cs.overrun;
 
-    WARN("abandoned: %lu frame(s) left in the ring",
-	 (in > gone) ? in - gone : 0ul);
+    WARN("abandoned: %" PRIu64 " frame(s) left in the ring",
+	 (in > gone) ? in - gone : UINT64_C(0));
 
     bool failed = run_failed;
     for (size_t i = 0; i < nsinks; i++) {
@@ -585,8 +586,8 @@ int loop(void) {
      */
     uwb_rx_start();
 
-    unsigned long reported_lost_ring = 0;
-    unsigned long reported_lost_chip = 0;
+    uint64_t      reported_lost_ring = 0;
+    uint64_t      reported_lost_chip = 0;
     time_t        next_loss_warning  = 0;
     struct timespec next_stats;
 
@@ -627,12 +628,12 @@ int loop(void) {
 	    next_loss_warning = mono.tv_sec + 1;
 
 	    if (cs.overrun != reported_lost_ring) {
-		WARN("lost %lu frame(s): forwarding fell behind the radio",
+		WARN("lost %" PRIu64 " frame(s): forwarding fell behind the radio",
 		     cs.overrun - reported_lost_ring);
 		reported_lost_ring = cs.overrun;
 	    }
 	    if (cs.lost_chip != reported_lost_chip) {
-		WARN("lost %lu frame(s): the chip overran (both buffers held)",
+		WARN("lost %" PRIu64 " frame(s): the chip overran (both buffers held)",
 		     cs.lost_chip - reported_lost_chip);
 		reported_lost_chip = cs.lost_chip;
 	    }

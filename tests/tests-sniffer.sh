@@ -186,7 +186,8 @@ for t in capture ring pcapng dissect forward ieee802154 log drain badcrc \
     case $t in
     # capture.c guards its ring with a pthread mutex, so every test that
     # links it is built with -pthread, as build.sh builds the program.
-    capture) src="$app/capture.c $app/wire.c"; xlibs=-pthread ;;
+    capture) src="$app/capture.c $app/wire.c"; xlibs=-pthread
+	     xcflags=-DCAPTURE_TEST ;;
     ring)    src="$app/capture.c";             xlibs=-pthread ;;
     pcapng)  src="$app/pcapng.c $app/wire.c"  ;;
     dissect) src="$app/dissect.c"; args=$fixtures ;;

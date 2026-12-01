@@ -59,8 +59,8 @@ struct forward_sink {
     bool          failed;	/**< a write failed; the sink is closed      */
     bool          closed;	/**< close() has run                         */
     bool          close_failed;	/**< close() returned negative          */
-    unsigned long written;	/**< frames this sink accepted               */
-    unsigned long dropped;	/**< frames write() returned
+    uint64_t      written;	/**< frames this sink accepted               */
+    uint64_t      dropped;	/**< frames write() returned
 				     *   FORWARD_SINK_DROPPED for                */
 };
 
