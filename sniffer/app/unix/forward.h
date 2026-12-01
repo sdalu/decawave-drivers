@@ -14,6 +14,10 @@
 
 #include "capture.h"
 
+/** What a sink's write() returns for a frame it let pass without failing
+ *  (the ethernet link's busy drops): not written, not a failure. */
+#define FORWARD_SINK_DROPPED	1
+
 /**
  * Where a frame goes: the pcapng file, the ethernet link, the -v line.
  *
@@ -33,10 +37,12 @@ struct forward_sink {
      * @param[in] ctx	this sink's context
      * @param[in] frame	the captured frame
      * @param[in] note	the dissector's line for it, or NULL
-     * @return		0, or negative if the frame was not delivered
-     *			(the sink has already said why). A failure is
-     *			final: forward_frame() closes the sink and never
-     *			calls it again.
+     * @return		0 when written, FORWARD_SINK_DROPPED when the
+     *			sink dropped the frame and stays open (counted
+     *			in @c dropped), or negative if the sink failed
+     *			(it has already said why). A failure is final:
+     *			forward_frame() closes the sink and never calls
+     *			it again.
      */
     int (*write)(void *ctx, const struct capture_frame *frame,
 		 const char *note);
@@ -49,22 +55,21 @@ struct forward_sink {
      */
     int (*close)(void *ctx);
 
-    /** A count the sink keeps of frames it let pass without failing
-     *  (the ethernet link's busy drops), or NULL. Read by forward_run()
-     *  on the forwarding thread, the thread the sink's write runs on. */
-    const unsigned long *dropped;
-
     /* State kept by forward.c; main.c leaves it zeroed. */
     bool          failed;	/**< a write failed; the sink is closed      */
     bool          closed;	/**< close() has run                         */
     bool          close_failed;	/**< close() returned negative          */
     unsigned long written;	/**< frames this sink accepted               */
+    unsigned long dropped;	/**< frames write() returned
+				     *   FORWARD_SINK_DROPPED for                */
 };
 
 /** What became of one frame. */
 enum forward_result {
     FORWARD_FILTERED,		/**< the dissect filter dropped it          */
     FORWARD_DELIVERED,		/**< every open sink accepted it            */
+    FORWARD_DROPPED,		/**< no sink failed, but an open output
+				     *   dropped it                            */
     FORWARD_NOT_DELIVERED,	/**< at least one sink failed on it         */
 };
 
@@ -86,8 +91,13 @@ struct forward_opts {
  * failure and not one per frame. The dissector's line is looked up only
  * when @p opts->want_line is set and a dissector is registered.
  *
- * @return	FORWARD_FILTERED, FORWARD_DELIVERED, or
- *		FORWARD_NOT_DELIVERED when a sink failed on this frame
+ * A sink that returns FORWARD_SINK_DROPPED stays open; the frame is
+ * counted in its dropped and not in its written.
+ *
+ * @return	FORWARD_FILTERED, FORWARD_DELIVERED (every open sink wrote
+ *		it), FORWARD_DROPPED (no sink failed, an open output
+ *		dropped it), or FORWARD_NOT_DELIVERED when a sink failed
+ *		on this frame
  */
 enum forward_result
 forward_frame(const struct forward_opts *opts,
@@ -111,7 +121,8 @@ int forward_close(struct forward_sink *sinks, size_t nsinks);
 /** Why forward_run() returned. */
 enum forward_end {
     FORWARD_END_DRAINED,	/**< capture_finish(), and the ring is empty  */
-    FORWARD_END_COUNT,		/**< @p count frames were delivered          */
+    FORWARD_END_COUNT,		/**< @p count frames were delivered
+				     *   (dropped ones do not count)            */
     FORWARD_END_NO_OUTPUT,	/**< every output sink has failed            */
     FORWARD_END_ABANDONED,	/**< @p abandon was set; the rest stays in
 				     the ring                                */

@@ -174,7 +174,8 @@ again, and the other outputs go on. When no output is left the run
 ends with a warning saying so, and prints the reception account, which
 lists per output the frames written and whether it failed. A busy
 ethernet link (a full queue or an interrupted send) is not a failure:
-those frames are dropped and counted in the account. The exit status is
+those frames are dropped, counted in the account, and not counted by
+--count. The exit status is
 2 when any output failed during the run or closing one failed, and 0
 otherwise.
 

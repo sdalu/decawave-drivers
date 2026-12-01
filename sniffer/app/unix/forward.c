@@ -76,9 +76,15 @@ forward_frame(const struct forward_opts *opts,
 
 	if (s->failed)
 	    continue;
-	if (s->write(s->ctx, frame, note) < 0) {
+	int rc = s->write(s->ctx, frame, note);
+
+	if (rc < 0) {
 	    _fail(s);
 	    res = FORWARD_NOT_DELIVERED;
+	} else if (rc == FORWARD_SINK_DROPPED) {
+	    s->dropped++;
+	    if (s->output && (res == FORWARD_DELIVERED))
+		res = FORWARD_DROPPED;
 	} else {
 	    s->written++;
 	}
@@ -128,8 +134,7 @@ _publish(struct capture_forwarded *fw,
     fw->nsinks = nsinks;
     for (size_t i = 0; i < nsinks; i++) {
 	fw->sink[i].written = sinks[i].written;
-	fw->sink[i].dropped =
-	    (sinks[i].dropped != NULL) ? *sinks[i].dropped : 0;
+	fw->sink[i].dropped = sinks[i].dropped;
 	fw->sink[i].failed  = sinks[i].failed;
     }
     fw->dissect = *dissect_stats();
@@ -177,6 +182,7 @@ forward_run(const struct forward_opts *opts,
 	    case FORWARD_DELIVERED:
 		fw.delivered++;
 		break;
+	    case FORWARD_DROPPED:
 	    case FORWARD_NOT_DELIVERED:
 		break;
 	    }

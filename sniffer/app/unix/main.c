@@ -287,11 +287,10 @@ static size_t              nsinks;
 /* The ethernet sink's context: where to send. */
 struct eth_sink {
     const uint8_t *dst;
-    unsigned long  dropped;	/* frames the link refused for now */
+    bool           warned;	/* the busy link has been reported */
 };
 
-/* Context of the ethernet sink. Its drop count reaches the account
- * through the sink's dropped pointer, read on the forwarding thread. */
+/* Context of the ethernet sink. forward.c counts its drops. */
 static struct eth_sink     eth_ctx;
 
 /* The forwarding thread's arguments. What it counts it publishes into
@@ -437,10 +436,12 @@ _sink_eth(void *ctx, const struct capture_frame *frame, const char *note)
     if ((serr == -ENOBUFS) || (serr == -EAGAIN) || (serr == -EINTR)) {
 	/* A full queue or an interrupted call passes; the sink stays
 	 * open and the frame is only counted as dropped. */
-	if (es->dropped++ == 0)
+	if (!es->warned) {
+	    es->warned = true;
 	    WARN("ethernet link busy (%s): dropping frames (counted)",
 		 strerror(-serr));
-	return 0;
+	}
+	return FORWARD_SINK_DROPPED;
     }
     if (serr < 0) {
 	WARN("failed sending ethernet frame (%s)", strerror(-serr));
@@ -471,8 +472,7 @@ _sinks_init(void)
 	es->dst = config.dst_addr;
 	sinks[nsinks++] = (struct forward_sink){
 	    .name = "ethernet", .output = true,
-	    .ctx = es, .write = _sink_eth, .close = NULL,
-	    .dropped = &es->dropped };
+	    .ctx = es, .write = _sink_eth, .close = NULL };
     }
 }
 

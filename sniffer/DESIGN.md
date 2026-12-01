@@ -284,15 +284,20 @@ policy lives in `forward.c` so the host tests reach it: each sink is open
 or failed; on a sink's first write failure `forward_frame()` marks it
 failed and closes it, and a failed sink is never written again, so a dead
 output costs one warning and not one per frame. `forward_frame()` returns
-one of three outcomes, `FORWARD_FILTERED`, `FORWARD_DELIVERED` (every
-sink open at the call accepted it) or `FORWARD_NOT_DELIVERED` (a sink
-failed on it), and `--count` counts delivered frames only, so a count
-means frames that reached their outputs. The `-v` line is a sink flagged
+one of four outcomes, `FORWARD_FILTERED`, `FORWARD_DELIVERED` (every
+sink open at the call wrote it), `FORWARD_DROPPED` (no sink failed, but an
+open output dropped it) or `FORWARD_NOT_DELIVERED` (a sink failed on it),
+and `--count` counts delivered frames only, so a count means frames that
+reached their outputs. A sink's `write` returns 0 for written,
+`FORWARD_SINK_DROPPED` for a frame it let pass without failing, and a
+negative value for a failure; `forward.c` keeps each sink's written and
+dropped counts. The `-v` line is a sink flagged
 as not an output: it cannot fail and does not keep a run alive.
 `forward_outputs_open()` says how many outputs are left, and
 `forward_run()` ends the run, with one warning, when it reaches zero. The ethernet sink
 treats `ENOBUFS`, `EAGAIN` and `EINTR` as a busy link, not a failure: the
-frame is counted as dropped for that sink and the sink stays open.
+frame is dropped (`FORWARD_SINK_DROPPED`), counted for that sink and not
+as delivered, and the sink stays open.
 After the account is printed, `main()` returns `EXIT_ERROR` when any
 sink failed or `forward_close()` failed, so a script can tell a capture
 that lost an output from a clean one.

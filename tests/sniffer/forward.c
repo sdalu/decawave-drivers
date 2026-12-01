@@ -31,7 +31,8 @@
  *    capture_finish() it forwards everything left and ends drained, even
  *    with the stop flag already set (a signal), and leaves a clear flag
  *    clear; with the abandon flag set it ends as abandoned before the
- *    first frame and leaves the whole ring; --count ends it at that many delivered frames, sets the flag
+ *    first frame and leaves the whole ring; --count ends it at that many delivered frames (frames an output
+ *    dropped do not count), sets the flag
  *    and leaves the rest in the ring; with every output failed it ends at
  *    once and sets the flag; and it publishes, before any frame and after
  *    each, the delivered count, each sink's written,
@@ -553,6 +554,50 @@ run_honours_count(void)
 }
 
 static const char *
+run_dropped_not_counted(void)
+{
+    struct forward_opts      o = { .filter = false, .want_line = false };
+    struct capture_forwarded c;
+    atomic_bool              stop;
+    const char              *why;
+
+    /* Both outputs drop every frame without failing: nothing is
+     * written, so --count 3 over 5 frames is never reached. */
+    _reset();
+    recs[0].result = FORWARD_SINK_DROPPED;
+    recs[1].result = FORWARD_SINK_DROPPED;
+    if ((why = _fill(5)) != NULL)
+	return why;
+    capture_finish();
+    atomic_init(&stop, false);
+
+    if (forward_run(&o, sinks, NSINKS, 3, &stop, &abandon) !=
+	FORWARD_END_DRAINED)
+	return "a run of dropped frames reached the count";
+    c = capture_stats().fwd;
+    if ((c.delivered != 0) || (c.sink[0].written != 0) ||
+	(c.sink[0].dropped != 5) || (c.sink[1].dropped != 5) ||
+	c.sink[0].failed)
+	return REASON("delivered %lu, sink 0 written %lu dropped %lu failed"
+		      " %d; want 0, 0, 5, 0", c.delivered,
+		      c.sink[0].written, c.sink[0].dropped, c.sink[0].failed);
+
+    /* One output drops, the other writes: not delivered either. */
+    _reset();
+    recs[0].result = FORWARD_SINK_DROPPED;
+    {
+	struct capture_frame f = _frame(9);
+
+	if (forward_frame(&o, sinks, NSINKS, &f) != FORWARD_DROPPED)
+	    return "a frame dropped by one output was not FORWARD_DROPPED";
+    }
+    if ((sinks[0].dropped != 1) || (sinks[0].written != 0) ||
+	(sinks[1].written != 1))
+	return "per-sink drop and write counts are wrong";
+    return NULL;
+}
+
+static const char *
 run_stops_with_no_output(void)
 {
     struct forward_opts      o = { .filter = false, .want_line = false };
@@ -586,7 +631,6 @@ run_publishes(void)
     struct forward_opts      o = { .filter = false, .want_line = false };
     struct capture_forwarded c;
     atomic_bool              stop;
-    unsigned long            busy = 4;
     unsigned long            before_dropped;
     const char              *why;
 
@@ -606,23 +650,23 @@ run_publishes(void)
      * publish, with the written counts. */
     _reset();
     recs[1].result = -1;
-    sinks[0].dropped = &busy;
-    if ((why = _fill(2)) != NULL)
+    recs[0].result = FORWARD_SINK_DROPPED;
+    if ((why = _fill(4)) != NULL)
 	return why;
     capture_finish();
     forward_run(&o, sinks, NSINKS, 0, &stop, &abandon);
     c = capture_stats().fwd;
-    if ((c.sink[0].written != 2) || c.sink[0].failed ||
+    if ((c.sink[0].written != 0) || c.sink[0].failed ||
 	(c.sink[0].dropped != 4))
 	return REASON("sink 0: written %lu failed %d dropped %lu;"
-		      " want 2, 0, 4", c.sink[0].written,
+		      " want 0, 0, 4", c.sink[0].written,
 		      c.sink[0].failed, c.sink[0].dropped);
     if (!c.sink[1].failed || (c.sink[1].written != 0))
 	return "sink 1's failure did not reach the publish";
-    /* Frame 1 is not delivered (sink 1 failed on it); frame 2 is, by
-     * every sink still open. */
-    if (c.delivered != 1)
-	return REASON("delivered %lu, want 1", c.delivered);
+    /* Frame 1 is not delivered (sink 1 failed on it); the others are
+     * dropped by sink 0. */
+    if (c.delivered != 0)
+	return REASON("delivered %lu, want 0", c.delivered);
 
     /* The filter on: the test dissector refuses the fake chip's frames,
      * and its own count of them reaches the publish. */
@@ -684,6 +728,8 @@ main(void)
 	 run_abandons());
     step("run: --count ends the run and sets the flag",
 	 run_honours_count());
+    step("run: dropped frames are not delivered and not counted",
+	 run_dropped_not_counted());
     step("run: no output left ends the run and sets the flag",
 	 run_stops_with_no_output());
     step("run: its counts, each sink's and the dissectors' are published",
