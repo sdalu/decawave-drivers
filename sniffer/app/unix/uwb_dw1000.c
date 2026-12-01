@@ -342,7 +342,8 @@ uwb_init(struct uwb_config *uwb_cfg)
      * the file's magic number.
      */
     INFO("Don't forget to run at boot-time:"
-	 " raspi-gpio set %d,%d pu", dw1000_reset.id, dw1000_wakeup.id);
+	 " raspi-gpio set %d pn; raspi-gpio set %d pu",
+	 dw1000_reset.id, dw1000_wakeup.id);
 
     
     /*
@@ -350,6 +351,7 @@ uwb_init(struct uwb_config *uwb_cfg)
      */
     struct bitters_gpio_cfg dw1000_reset_cfg  = {
         .dir       = BITTERS_GPIO_DIR_OUTPUT,
+	.mode      = BITTERS_GPIO_MODE_OPEN_DRAIN,
 	.defval    = 1,
 	.label     = "dw1000-reset",
     };

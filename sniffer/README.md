@@ -464,8 +464,10 @@ On a Raspberry Pi, connect the DecaWave module to these pins:
 | 23  | SCLK    | SPI clock         |
 | 24  | CS      | SPI chip select   |
 
-Reset and wakeup want a pull-up held across boot, which the Pi does not
-do by itself; `uwb_init()` prints the `raspi-gpio set` line to put in a
+The reset pin wants no pull: the chip drives RSTn high itself, and the
+Pi's boot default on it is a pull-down. The wakeup pin wants a pull-up
+held across boot, which the Pi does not do by itself. `uwb_init()` prints
+the `raspi-gpio set` lines (`pn` for reset, `pu` for wakeup) to put in a
 boot-time script.
 
 This is the one pin map in use, shared with `probe/app/unix/config.h`

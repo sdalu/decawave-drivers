@@ -305,7 +305,8 @@ bring_up(struct probe_options *o)
 
     struct bitters_gpio_cfg reset_cfg = {
         .dir    = BITTERS_GPIO_DIR_OUTPUT,
-        .defval = 1, /* active-low: inactive is high */
+        .mode   = BITTERS_GPIO_MODE_OPEN_DRAIN,
+        .defval = 1, /* released: RSTn floats, the chip holds it high */
         .label  = "dw1000-reset",
     };
     struct bitters_gpio_cfg irq_cfg = {
@@ -407,6 +408,9 @@ tear_down(void)
         WARN_ERRNO("unable to disable the irq pin for dw1000");
     if (bitters_gpio_pin_disable(&dw1000_wakeup) < 0)
         WARN_ERRNO("unable to disable the wakeup pin for dw1000");
+    /* Release RSTn first: the line state after close is undefined. */
+    if (bitters_gpio_pin_write(&dw1000_reset, 1) < 0)
+        WARN_ERRNO("unable to release the reset pin for dw1000");
     if (bitters_gpio_pin_disable(&dw1000_reset) < 0)
         WARN_ERRNO("unable to disable the reset pin for dw1000");
 }
