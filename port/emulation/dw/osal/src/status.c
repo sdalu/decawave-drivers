@@ -210,10 +210,11 @@ void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold) {
 #endif
 
 
-/* Recompute IRQS at @p now and report the rising edge. The model's
- * mutex must be held; nothing here leaves the model.
+/* Recompute IRQS at @p now and count the rising edge in out.irq_edges,
+ * for e_out_drain() to deliver. The model's mutex must be held; nothing
+ * here leaves the model.
  */
-bool e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now) {
+void e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now) {
     E_ASSERT_LOCKED(e);
     // HPDWARN and TXPUTE are conditions; settle them before reading.
     e_status_derived_locked(e, now);
@@ -247,24 +248,25 @@ bool e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now) {
     E_REG_IC_WRITE_KEY(e, &byte0, 1, SYS_STATUS);
 
     // The line is level-sensitive on the chip; what a host sees is the
-    // edge, so only the low-to-high transition is reported.
-    bool edge = !e->irq && irqs;
+    // edge, so only the low-to-high transition is counted.
+    if (!e->irq && irqs)
+	e->out.irq_edges++;
     e->irq = irqs;
-    return edge;
 }
 
-/* Drive the line: one edge for the IRQ thread. The model's mutex must
- * NOT be held. An edge raised once dw1000_emulation_stop() has begun is
- * dropped, nobody being left to deliver it.
+/* Drive the line: @p edges for the IRQ thread, from e_out_drain(). The
+ * model's mutex must NOT be held. An edge raised once
+ * dw1000_emulation_stop() has begun is dropped, nobody being left to
+ * deliver it.
  */
-void e_irq_fire(struct dw1000_emulation *e) {
+void e_irq_fire(struct dw1000_emulation *e, unsigned edges) {
     E_ASSERT_UNLOCKED(e);
-    if (e->line_cb == NULL)
+    if ((e->line_cb == NULL) || (edges == 0))
 	return;
 
     pthread_mutex_lock(&e->irq_mutex);
     if (!e->irq_stop) {
-	e->irq_pending++;
+	e->irq_pending += edges;
 	pthread_cond_signal(&e->irq_cond);
     }
     pthread_mutex_unlock(&e->irq_mutex);

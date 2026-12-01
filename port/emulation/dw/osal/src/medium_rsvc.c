@@ -10,7 +10,8 @@
  * server, a datagram the server sends checked and handed to the receiver
  * or the transmitter, and the latch that says whether the server is
  * still answering. Also the two inputs every medium delivers,
- * emu_node_rx() and emu_node_tx_done().
+ * emu_node_rx() and emu_node_tx_done(), each one hold and then the
+ * drain.
  */
 
 #include <stdbool.h>
@@ -22,53 +23,17 @@
 #include "medium.h"
 
 
-/* The medium server answered a call. Clears the unreachable latch, so
- * that a server which stalls once and recovers is reported once per
- * spell rather than once ever.
- */
-static void e_medium_ok(struct dw1000_emulation *e) {
-    /* medium_gone is guarded by the mutex, the read included: an
-     * unlocked test races e_medium_lost()'s write.
-     */
-    e_lock(e);
-    e->medium_gone = false;
-    e_unlock(e);
-}
-
-/* The medium server is unreachable.
+/* Send one packet to the server, and keep the latch. A server that has
+ * gone is not fatal: a node outliving its medium is how every
+ * simulation ends, and aborting there turns an orderly shutdown into
+ * what looks like a crash. The call returns -1, and e_out_drain() puts
+ * the model idle.
  *
- * Returns true the first time, so the caller can say so once. Takes the
- * mutex itself: the callers are the paths that talk to the server, and
- * those run with it released.
- */
-static bool e_medium_lost(struct dw1000_emulation *e) {
-    bool first;
-
-    e_lock(e);
-    first = !e->medium_gone;
-    e->medium_gone = true;
-
-
-    /* Nothing is on the air any more, and nothing is going to complete.
-     * Say so in the model's own state rather than leaving it in TX or RX
-     * waiting for a report that cannot arrive, and drop the deadlines
-     * with it.
-     */
-    e_deadline_disarm_all_locked(e);
-    E_SET_STATE(e, IDLE);
-    e_unlock(e);
-
-    return first;
-}
-
-/* Send one packet to the server. A server that has gone is not fatal: a
- * node outliving its medium is how every simulation ends, and aborting
- * there turns an orderly shutdown into what looks like a crash. The
- * model goes IDLE (e_medium_lost()): a receiver then never hears
- * anything again, which is the truthful model of a radio with nothing on
- * the other end, and a transmitter does not sit in TX waiting for a
- * TX_DONE that cannot come, refusing every later command on the
- * "transmit in progress" check.
+ * The latch says it once per spell: set the first time the server does
+ * not answer, cleared when it answers again, so that a server which
+ * stalls once and recovers is reported once per spell rather than once
+ * ever. medium_gone is guarded by the mutex, taken after the call: it
+ * is never held across rsvc_i().
  */
 static int e_medium_rsvc_send(rsvc_t *rsvc, struct dw1000_emulation *e,
 			      struct dw1000_driver_iopkt *pkt, size_t len) {
@@ -76,14 +41,17 @@ static int e_medium_rsvc_send(rsvc_t *rsvc, struct dw1000_emulation *e,
     /* Not const: rsvc_i() takes void*, and adding a cast here to keep a
      * const that the call cannot honour would say less than this does.
      */
-    if (rsvc_i(rsvc, RSVC_UWB_IO, pkt, len) < 0) {
-	if (e_medium_lost(e))
-	    EMU_WARNING("the medium server is not answering; this node"
-			" hears and says nothing until it does");
-	return -1;
-    }
-    e_medium_ok(e);
-    return 0;
+    bool gone = rsvc_i(rsvc, RSVC_UWB_IO, pkt, len) < 0;
+
+    e_lock(e);
+    bool first = gone && !e->medium_gone;
+    e->medium_gone = gone;
+    e_unlock(e);
+
+    if (first)
+	EMU_WARNING("the medium server is not answering; this node"
+		    " hears and says nothing until it does");
+    return gone ? -1 : 0;
 }
 
 static int e_medium_rsvc_tx(void *ctx, struct dw1000_emulation *e,
@@ -120,7 +88,6 @@ const struct emu_medium emu_medium_rsvc = {
 
 
 void emu_node_rx(struct dw1000_emulation *e, const struct emu_rx *rx) {
-    bool edge  = false;
     bool taken = false;
 
     if ((rx->len < 2) || (rx->len > DW1000_LEN_RX_BUFFER)) {
@@ -131,30 +98,25 @@ void emu_node_rx(struct dw1000_emulation *e, const struct emu_rx *rx) {
 
     e_lock(e);
     emu_time_t now = e_clock_full();
-    if (!e_rx_arrival_locked(e, now, rx, &edge, &taken))
-	goto done;
-
-    edge = e_irq_update_locked(e, now);
-    if (taken)
-	e_dblbuff_advance_ic_locked(e);
-
- done:
+    if (e_rx_arrival_locked(e, now, rx, &taken)) {
+	e_irq_update_locked(e, now);
+	if (taken)
+	    e_dblbuff_advance_ic_locked(e);
+    }
     e_unlock(e);
 
-    if (edge) e_irq_fire(e);
+    e_out_drain(e);
 }
 
 void emu_node_tx_done(struct dw1000_emulation *e,
 		      uint64_t stamp, uint32_t seq) {
-    bool edge = false;
-
     e_lock(e);
     emu_time_t now = e_clock_full();
     if (e_tx_done_locked(e, now, stamp, seq))
-	edge = e_irq_update_locked(e, now);
+	e_irq_update_locked(e, now);
     e_unlock(e);
 
-    if (edge) e_irq_fire(e);
+    e_out_drain(e);
 }
 
 

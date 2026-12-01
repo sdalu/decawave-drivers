@@ -171,19 +171,30 @@ should be is not established.
 
 ```text
 host ──────── SPI, IO line ─────┐
-rsvc reader ─ RX, TX_DONE ──────┼──► model (mutex) ──edge──► count
-deadline ──── DX_TIME, timeouts ┘                              │
-                                                               ▼
-IRQ thread ◄──────────────────────────────────────────── one per edge
+rsvc reader ─ RX, TX_DONE ──────┼──► model (mutex) ──► queued outputs
+deadline ──── DX_TIME, timeouts ┘                        │
+                                                         ▼ drain, no lock
+                                       1. frame, RX_CONFIG ──► medium
+                                       2. edges ─────────────► count
+                                                                 │
+                                                                 ▼
+IRQ thread ◄─────────────────────────────────────────────── one per edge
     │
-    └──► line_cb ──► driver ──► SPI ──► model ──► rsvc_i() ──► server
-                                                     ▲            │
-                                                     └── reader ◄─┘
+    └──► line_cb ──► driver ──► SPI ──► model ──► drain ──► rsvc_i() ──► server
+                                                                ▲             │
+                                                                └── reader ◄──┘
 ```
 
-- A rising `SYS_STATUS.IRQS` is counted; the IRQ thread calls the line
-  callback once per edge, in order, never twice at once, with no lock
-  held.
+- **One hold per call.** A call into the model (an SPI write, a frame, a
+  `TX_DONE`, a deadline action) changes the model under the mutex and
+  queues what goes out: the frame, the `RX_CONFIG`, the rising edges of
+  `SYS_STATUS.IRQS`. An SPI write is one hold: the register, the
+  command it carries, the start, and `IRQS`.
+- **Then the drain**, with no lock held: the frame and the `RX_CONFIG`
+  to the medium first, then the edges to the IRQ thread. A medium that
+  fails puts the model idle; it never aborts the node.
+- The IRQ thread calls the line callback once per edge, in order, never
+  twice at once, with no lock held.
 - **The callback may call the driver**, `dw1000_process_events()`
   included: a call that reaches `rsvc_i()` is answered by the reader,
   which is free. The driver has no lock of its own, so a node calling it
@@ -487,9 +498,11 @@ frame arrives                                   + lde_delay
 `dw1000.cmake`:
 
 - `model.h`: `struct dw1000_emulation`, states, deadline slots, receive
-  plans; the prototypes shared between the files below.
+  plans, the output queue (`struct emu_out`); the prototypes shared
+  between the files below.
 - `osal.c`: OSAL glue: `dw1000_now()`, SPI header decode, IO lines,
-  `ACC_MEM` read; `create`, `stop`, `destroy`, `reset`.
+  `ACC_MEM` read; `create`, `stop`, `destroy`, `reset`; the drain of
+  the queued outputs (`e_out_drain()`) and the medium-lost transition.
 - `reg.c`: register access tables, swinging sets, `e_reg_write()`,
   `e_reg_read()`.
 - `status.c`: `SYS_STATUS` live and derived views, the IRQ line and its
@@ -503,8 +516,8 @@ frame arrives                                   + lde_delay
   types `emu_tx` and `emu_rx`, the inputs `emu_node_rx()` and
   `emu_node_tx_done()`.
 - `medium_rsvc.c`: the rsvc medium: `TX` and `RX_CONFIG` out, the
-  `RSVC_UWB_IO` handler (datagram checks, decode), medium lost and back;
-  the two inputs.
+  `RSVC_UWB_IO` handler (datagram checks, decode), the unreachable
+  latch; the two inputs.
 - `rsvc.c`: the socket client: requests, replies, the reader thread.
 - `emulation.h`: register access macros (`E_REG_*`), private.
 - `emu_log.h`: `EMU_DEBUG`, `EMU_WARNING`, `EMU_FATAL`.

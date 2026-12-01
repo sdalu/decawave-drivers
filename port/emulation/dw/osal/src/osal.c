@@ -173,6 +173,67 @@ e_crc16_ccitt(const uint8_t *src, size_t len)
 }
 
 
+/*-- Outputs -----------------------------------------------------------*/
+
+/* The medium is unreachable. Nothing is on the air any more, and nothing
+ * is going to complete: the model says so in its own state rather than
+ * sitting in TX or RX waiting for a report that cannot arrive, and the
+ * deadlines go with it. A receiver then never hears anything again,
+ * which is the truthful model of a radio with nothing on the other end,
+ * and a transmitter does not refuse every later command on the
+ * "transmit in progress" check. The mutex must be held.
+ */
+static void e_medium_lost_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
+    e_deadline_disarm_all_locked(e);
+    E_SET_STATE(e, IDLE);
+}
+
+/* One output at a time, each taken under the mutex and acted on without
+ * it: the frame, then a receiver enable, until both are gone; then the
+ * edges, in one count. A medium call that fails is a return value here,
+ * on every thread: the model goes idle (e_medium_lost_locked()) and the
+ * node lives on, a node outliving its medium being how a simulation
+ * ends.
+ */
+void e_out_drain(struct dw1000_emulation *e) {
+    E_ASSERT_UNLOCKED(e);
+    for (;;) {
+	struct emu_tx tx;
+	bool          send   = false;
+	bool          rx_on  = false;
+	unsigned      edges  = 0;
+
+	e_lock(e);
+	if (e->out.tx_ready) {
+	    tx               = e->out.tx;
+	    e->out.tx_ready  = false;
+	    send             = true;
+	} else if (e->out.rx_on > 0) {
+	    e->out.rx_on--;
+	    rx_on            = true;
+	} else {
+	    edges            = e->out.irq_edges;
+	    e->out.irq_edges = 0;
+	}
+	e_unlock(e);
+
+	if (!send && !rx_on) {
+	    e_irq_fire(e, edges);
+	    return;
+	}
+
+	int rc = send ? e->medium->tx(e->medium_ctx, e, &tx)
+		      : e->medium->rx_on(e->medium_ctx, e);
+	if (rc < 0) {
+	    e_lock(e);
+	    e_medium_lost_locked(e);
+	    e_unlock(e);
+	}
+    }
+}
+
+
 char *e_state[] = {
     [E_STATE_OFF      ] = "OFF",
     [E_STATE_WAKEUP   ] = "WAKEUP",
@@ -395,6 +456,12 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
     E_REG_IC_WRITE32_KEY(e, sys_status, SYS_STATUS);
 
     e_unlock(e);
+
+    /* The reset queues nothing, but what another thread's transition
+     * queued before it may still be waiting: sent now, so that the next
+     * send never finds a frame in the queue.
+     */
+    e_out_drain(e);
 }
 
 
@@ -499,8 +566,6 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 
     E_SPI_TRACE("W", reg, offset, data, datalen);
 
-    bool send = false;
-    bool recv = false;
     e_lock(e);
 
     if (e_reset_held_locked(e)) {
@@ -508,7 +573,9 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 	return;
     }
 
-    // One instant for the write and the command it starts.
+    /* One hold and one instant for the write, the command it carries,
+     * the start, and IRQS; what they queue is drained after it.
+     */
     emu_time_t now = e_clock_full();
 
     /* The temperature and voltage read writes RF_CONF and TC_SARC,
@@ -558,6 +625,8 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 
     if (reg == DW1000_REG_SYS_CTRL) {
 	uint32_t sys_ctrl = E_REG_IC_READ32_KEY(e, SYS_CTRL);
+	bool     send     = false;
+	bool     recv     = false;
 
 	/* HRBPT is a command bit, self-clearing, and independent of the
 	 * rest of SYS_CTRL: the driver writes it on its own in the last
@@ -591,30 +660,23 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 	    send = true;
 	} else if (DW1000_GET_FLG(sys_ctrl, SYS_CTRL_RXENAB)) {
 	    recv = true;
-
-		
 	}
 	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
+
+	if (send) e_tx_start_locked(e, now);
+	if (recv) e_rx_enable_locked(e, now);
     }
-    e_unlock(e);
 
-    if (send) dw1000_emulation_send(e, now);
-    if (recv) dw1000_emulation_recv(e, now);
-
-    // IRQS is worked out after the medium call, at the instant it returns.
-    if (send || recv)
-	now = e_clock_full();
-
-    /* IRQS is derived from SYS_STATUS and SYS_MASK, so recomputing it is a
-     * read-modify-write of a register and belongs under the mutex, which
-     * it was not, and a frame arriving on the rsvc reader thread between
-     * the two reads here left IRQS describing neither status.
+    /* IRQS is derived from SYS_STATUS and SYS_MASK, so recomputing it is
+     * a read-modify-write of a register, in the write's own hold: a frame
+     * arriving on the rsvc reader thread between the two reads would
+     * leave IRQS describing neither status. Before anything the write
+     * queued leaves the model.
      */
-    e_lock(e);
-    bool edge = e_irq_update_locked(e, now);
+    e_irq_update_locked(e, now);
     e_unlock(e);
 
-    if (edge) e_irq_fire(e);
+    e_out_drain(e);
 }
 
 /* The accumulator as a host reads it.

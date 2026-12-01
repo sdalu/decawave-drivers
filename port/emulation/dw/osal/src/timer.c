@@ -123,7 +123,8 @@ static void e_timer_hold_gap_locked(struct dw1000_emulation *e) {
 #endif
 
 /* The thread. It owns nothing: it waits for the earliest armed deadline,
- * disarms it, and runs its action with the mutex dropped.
+ * disarms it, runs its action (one hold of its own), and drains what the
+ * action queued with the mutex dropped.
  */
 void *e_timer_thread(void *args) {
     struct dw1000_emulation *e = args;
@@ -152,9 +153,9 @@ void *e_timer_thread(void *args) {
 
 	/* Due. Take it out of the way, and carry its stamp to the action.
 	 *
-	 * The action has to drop the mutex (two of the three end up in
-	 * a blocking socket call), and the host can do anything in that
-	 * gap, including a TRXOFF that cancels this operation and a fresh
+	 * The action takes the mutex for a hold of its own, after this
+	 * one is dropped, and the host can do anything in that gap,
+	 * including a TRXOFF that cancels this operation and a fresh
 	 * command that starts another one. Checking the model's state is
 	 * not enough to tell those apart: a receive cancelled and
 	 * immediately re-enabled is in state RX either way, and the stale
@@ -181,6 +182,7 @@ void *e_timer_thread(void *args) {
 	case E_DEADLINE_LDE:  e_deadline_fire_lde (e, now, seq);      break;
 	default:              EMU_FATAL("unknown deadline %d", next);
 	}
+	e_out_drain(e);
 	e_lock(e);
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 	e->timer_actions++;

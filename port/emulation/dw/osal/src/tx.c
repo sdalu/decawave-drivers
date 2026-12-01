@@ -68,24 +68,20 @@ static uint64_t e_tx_ton(struct dw1000_emulation *e) {
 		                                : E_TICKS_PER_PSYM_16MHZ);
 }
 
-/* Hand the held frame to the medium. The mutex must NOT be held; the
- * caller has already moved the state and taken its own copy of the
- * packet, which is what keeps the decision to send and the send itself
- * from being separable.
+/* Queue a copy of the held frame for the medium (struct emu_out), in
+ * the hold that decided to send it: the decision and the frame that goes
+ * out cannot be separated, and e_out_drain() sends it once the hold is
+ * over. Every entry point that runs a transition, the reset included,
+ * drains before it returns, and a send starts only from IDLE, so a
+ * second frame never finds the first still queued.
+ * The mutex must be held.
  */
-static int e_tx_deliver(struct dw1000_emulation *e, struct emu_tx *tx) {
-    E_ASSERT_UNLOCKED(e);
-    return e->medium->tx(e->medium_ctx, e, tx);
-}
-
-/* Move to TX and take a copy of the frame, under one hold. */
-static int e_tx_engage(struct dw1000_emulation *e) {
-    e_lock(e);
-    E_SET_STATE(e, TX);
-    struct emu_tx tx = { .pkt = e->tx_pkt, .len = e->tx_pktlen };
-    e_unlock(e);
-
-    return e_tx_deliver(e, &tx);
+static void e_tx_queue_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
+    DW1000_ASSERT(!e->out.tx_ready, "one frame queued at a time");
+    e->out.tx.pkt   = e->tx_pkt;
+    e->out.tx.len   = e->tx_pktlen;
+    e->out.tx_ready = true;
 }
 
 /* The transmitter enable, as the four transmit event flags see it. UM
@@ -96,11 +92,10 @@ static int e_tx_engage(struct dw1000_emulation *e) {
  * TXFRB is then set, the frame beginning. Then IRQS is settled, as the
  * chip would: the flags cleared may have held the line up, and this
  * send's completion must be a rising edge of its own. TXFRB set can
- * raise the line for a host that has unmasked MTXFRB, so the edge is
- * returned for the caller to fire once the mutex is released. The mutex
- * must be held.
+ * raise the line for a host that has unmasked MTXFRB; the edge is
+ * counted with the others. The mutex must be held.
  */
-static bool e_tx_enable_flags_locked(struct dw1000_emulation *e,
+static void e_tx_enable_flags_locked(struct dw1000_emulation *e,
 				     emu_time_t now) {
     E_ASSERT_LOCKED(e);
     // 40 bits: TXPUTE is bit 34, and the 32-bit accessors would drop it
@@ -110,7 +105,7 @@ static bool e_tx_enable_flags_locked(struct dw1000_emulation *e,
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPHS);
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXFRS);
     E_REG_IC_WRITE40_KEY(e, sys_status, SYS_STATUS);
-    return e_irq_update_locked(e, now);
+    e_irq_update_locked(e, now);
 }
 
 /* A delayed send has come due, in two phases on the one slot.
@@ -131,8 +126,6 @@ static bool e_tx_enable_flags_locked(struct dw1000_emulation *e,
 void e_deadline_fire_tx(struct dw1000_emulation *e, emu_time_t now,
 			uint64_t seq) {
     E_ASSERT_UNLOCKED(e);
-    struct emu_tx tx;
-    bool          edge;
 
     e_lock(e);
     if (!e_deadline_current_locked(e, E_DEADLINE_TX, seq)) {
@@ -143,11 +136,9 @@ void e_deadline_fire_tx(struct dw1000_emulation *e, emu_time_t now,
     }
     if (E_IS_STATE(e, TX_WAIT)) {
 	E_SET_STATE(e, TX);
-	edge = e_tx_enable_flags_locked(e, now);
+	e_tx_enable_flags_locked(e, now);
 	e_deadline_arm_locked(e, E_DEADLINE_TX, e->tx_rmarker, 0);
 	e_unlock(e);
-
-	if (edge) e_irq_fire(e);
 	return;
     }
     if (!E_IS_STATE(e, TX)) {
@@ -155,16 +146,16 @@ void e_deadline_fire_tx(struct dw1000_emulation *e, emu_time_t now,
 	e_unlock(e);
 	return;
     }
-    tx.pkt = e->tx_pkt;
-    tx.len = e->tx_pktlen;
+    e_tx_queue_locked(e);
     e_unlock(e);
-
-    e_tx_deliver(e, &tx);
 }
 
 
-int dw1000_emulation_send(struct dw1000_emulation *e, emu_time_t now) {
-    e_lock(e);
+/* TXSTRT, in the hold of the SYS_CTRL write that carries it. The mutex
+ * must be held.
+ */
+void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
+    E_ASSERT_LOCKED(e);
 
     uint32_t tx_fctrl   = E_REG_IC_READ32_KEY(e, TX_FCTRL);
     uint32_t sys_ctrl   = E_REG_IC_READ32_KEY(e, SYS_CTRL);
@@ -186,8 +177,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e, emu_time_t now) {
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
 	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	e_unlock(e);
-	return 0;
+	return;
     }
 
     /* A TXSTRT written while the receiver is on is dropped, no flag
@@ -205,8 +195,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e, emu_time_t now) {
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
 	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	e_unlock(e);
-	return 0;
+	return;
     }
 
     /* A frame that runs past the end of TX_BUFFER (TXBOFFS + TFLEN
@@ -221,8 +210,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e, emu_time_t now) {
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
 	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	e_unlock(e);
-	return 0;
+	return;
     }
 
     // Sanity check
@@ -291,13 +279,15 @@ int dw1000_emulation_send(struct dw1000_emulation *e, emu_time_t now) {
 	      delayed ? "holding" : "sending",
 	      offset, len, sfcst ? 'N': 'Y', crc16);
 
+    /* An immediate send: the enable, TX and the frame queued, in this
+     * one hold.
+     */
     if (!delayed) {
 	e->tx_rawst = 0;
-	bool edge = e_tx_enable_flags_locked(e, now);
-	e_unlock(e);
-
-	if (edge) e_irq_fire(e);
-	return e_tx_engage(e);
+	e_tx_enable_flags_locked(e, now);
+	E_SET_STATE(e, TX);
+	e_tx_queue_locked(e);
+	return;
     }
 
     /* Delayed send. UM 3.3: the programmed time is the RMARKER, "the raw
@@ -339,9 +329,6 @@ int dw1000_emulation_send(struct dw1000_emulation *e, emu_time_t now) {
     EMU_DEBUG("tx_start: delayed, preamble in %" PRId64 " ticks,"
 	      " RMARKER at 0x%010" PRIx64,
 	      (int64_t)(e->tx_start - now), dx);
-
-    e_unlock(e);
-    return 0;
 }
 
 

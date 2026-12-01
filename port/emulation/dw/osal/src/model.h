@@ -79,6 +79,19 @@ struct e_rx_plan {
 
 #define E_RX_QUEUE_MAX		8	/* dw1000_emulation_rx_next() */
 
+/* What a transition leaves for after the hold: the IRQ edges it raised,
+ * the frame it sends, the receiver enables it tells the medium of. A
+ * transition only writes here, under the mutex; e_out_drain() takes each
+ * under the mutex and acts on it with the mutex released, so no
+ * transition calls the medium or wakes the IRQ thread itself.
+ */
+struct emu_out {
+    unsigned		irq_edges;	/* rising edges of IRQS        */
+    bool		tx_ready;	/* `tx` holds a frame to send  */
+    struct emu_tx	tx;		/* at most one queued          */
+    unsigned		rx_on;		/* RX_CONFIG owed to the medium */
+};
+
 struct dw1000_emulation {
     bool drop_next_start;               /* dw1000_emulation_drop_next_start() */
     bool reset_held;                    /* RSTn pulled low, not yet released */
@@ -124,6 +137,7 @@ struct dw1000_emulation {
     void                *line_args;
     int 		state;
     bool                irq;
+    struct emu_out	out;		/* guarded by the mutex */
 
     /* The double receive buffer of UM 4.3. `dblbuff` is DIS_DRXB
      * inverted, tracked as the host writes SYS_CFG; `rbp_host` moves on
@@ -152,7 +166,8 @@ struct dw1000_emulation {
      */
     uint32_t		rx_live;
 
-    /* Set the first time the medium server cannot be reached. A running
+    /* The rsvc medium's latch: set the first time the medium server
+     * cannot be reached, cleared when it answers again. A running
      * simulation ends by taking the server down while its nodes are
      * still going, so this is the ordinary end of a run: it is said once
      * and then the model goes quiet, rather than a line per frame for
@@ -177,11 +192,12 @@ struct dw1000_emulation {
      * (a frame, a completion), the deadline thread, or the host's own,
      * inside its SPI write. Called there, a line_cb that ran the driver
      * would block the reader on a reply only the reader can read, or
-     * re-enter the driver from its own SPI call. So e_irq_fire() only
-     * counts the edge into irq_pending, and this thread takes them one
-     * at a time and calls line_cb for each, in order, with no lock held,
-     * as a port's IRQ thread does. An edge carries nothing but its
-     * occurrence, so a count is the whole queue.
+     * re-enter the driver from its own SPI call. So the edge is counted
+     * in out.irq_edges, e_out_drain() moves the count into irq_pending
+     * (e_irq_fire()), and this thread takes them one at a time and calls
+     * line_cb for each, in order, with no lock held, as a port's IRQ
+     * thread does. An edge carries nothing but its occurrence, so a
+     * count is the whole queue.
      *
      * Guarded by irq_mutex, which is never held across line_cb and
      * never taken with the model's mutex held.
@@ -434,8 +450,9 @@ bool e_deadline_current_locked(struct dw1000_emulation *e, int which,
                                uint64_t seq);
 void *e_timer_thread(void *args);
 
-/* What a deadline does when it comes due. Called with the model's mutex
- * released, because two of the three end up in a blocking socket call.
+/* What a deadline does when it comes due. Each takes the mutex for its
+ * one hold and queues its outputs (struct emu_out); the deadline thread
+ * drains them once the action has returned.
  */
 void e_deadline_fire_tx  (struct dw1000_emulation *e, emu_time_t now,
                           uint64_t seq);
@@ -453,15 +470,15 @@ void e_reg_attach(struct dw1000_emulation *e);
 /*-- status.c ----------------------------------------------------------*/
 
 /* The interrupt line, in two halves. e_irq_update_locked() recomputes
- * IRQS from SYS_STATUS and SYS_MASK and reports whether the line just
- * went from low to high; it touches registers, so it runs with the
- * model's mutex held.
- * e_irq_fire() hands that edge to the IRQ thread, and is called with the
- * mutex *released*: it takes the IRQ thread's own lock, and the two are
- * never nested.
+ * IRQS from SYS_STATUS and SYS_MASK and counts a low-to-high transition
+ * in out.irq_edges; it touches registers, so it runs with the model's
+ * mutex held.
+ * e_irq_fire() hands @p edges to the IRQ thread. Only e_out_drain()
+ * calls it, with the mutex *released*: it takes the IRQ thread's own
+ * lock, and the two are never nested.
  */
-bool e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now);
-void e_irq_fire(struct dw1000_emulation *e);
+void e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now);
+void e_irq_fire(struct dw1000_emulation *e, unsigned edges);
 void *e_irq_thread(void *args);
 
 bool e_irq_drain_until(struct dw1000_emulation *e,
@@ -475,22 +492,30 @@ void e_status_derived_locked(struct dw1000_emulation *e, emu_time_t now);
 
 /*-- rx.c --------------------------------------------------------------*/
 
-int dw1000_emulation_recv(struct dw1000_emulation *e, emu_time_t now);
+void e_rx_enable_locked(struct dw1000_emulation *e, emu_time_t now);
 void e_rx_arm_timeouts_locked(struct dw1000_emulation *e, uint64_t from_full);
 void e_dblbuff_publish_locked(struct dw1000_emulation *e);
 void e_dblbuff_toggle_host_locked(struct dw1000_emulation *e);
 void e_dblbuff_advance_ic_locked(struct dw1000_emulation *e);
 bool e_rx_arrival_locked(struct dw1000_emulation *e, emu_time_t now,
-                         const struct emu_rx *rx, bool *edge, bool *taken);
+                         const struct emu_rx *rx, bool *taken);
 
 /*-- tx.c --------------------------------------------------------------*/
 
-int dw1000_emulation_send(struct dw1000_emulation *e, emu_time_t now);
+void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now);
 bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
                       uint64_t stamp, uint32_t seq);
 
 /*-- osal.c ------------------------------------------------------------*/
 
 uint16_t e_crc16_ccitt(const uint8_t *src, size_t len);
+
+/* Act on what the transitions queued (struct emu_out): every frame and
+ * receiver enable to the medium first, then the edges to the IRQ thread.
+ * Called by every entry point that runs a transition, once its hold is
+ * over: the mutex must NOT be held. A medium that fails leaves the model
+ * idle, every deadline disarmed; it never aborts the node.
+ */
+void e_out_drain(struct dw1000_emulation *e);
 
 #endif

@@ -324,21 +324,22 @@ void e_rx_arm_timeouts_locked(struct dw1000_emulation *e, uint64_t from_full) {
 
 /*-- Receiver enable ---------------------------------------------------*/
 
-/* Put the receiver on the air and tell the medium. The mutex must NOT be
- * held; the caller has already moved the state.
+/* The receiver is on the air: queue the RX_CONFIG that tells the medium
+ * (struct emu_out), for e_out_drain() to send once the hold is over. The
+ * mutex must be held; the caller has already moved the state.
  */
-static int e_rx_engage(struct dw1000_emulation *e) {
-    E_ASSERT_UNLOCKED(e);
-    EMU_DEBUG("rx_start: requesting rx start (sending RX_CONFIG packet)");
-    if (e->medium->rx_on(e->medium_ctx, e) < 0)
-	return -1;
-    EMU_DEBUG("rx_start: done");
-    return 0;
+static void e_rx_queue_on_locked(struct dw1000_emulation *e) {
+    E_ASSERT_LOCKED(e);
+    EMU_DEBUG("rx_start: requesting rx start (queueing RX_CONFIG)");
+    e->out.rx_on++;
 }
 
-int dw1000_emulation_recv(struct dw1000_emulation *e, emu_time_t now) {
+/* RXENAB, in the hold of the SYS_CTRL write that carries it. The mutex
+ * must be held.
+ */
+void e_rx_enable_locked(struct dw1000_emulation *e, emu_time_t now) {
+    E_ASSERT_LOCKED(e);
     EMU_DEBUG("rx_start: enter (state=%s)", E_GET_STATE_STR(e));
-    e_lock(e);
 
     // Auto-clear RX enable flag as command taken into account
     uint32_t sys_ctrl  = E_REG_IC_READ32_KEY(e, SYS_CTRL);
@@ -384,17 +385,13 @@ int dw1000_emulation_recv(struct dw1000_emulation *e, emu_time_t now) {
 	e_deadline_arm_locked(e, E_DEADLINE_RX, at, 0);
 	EMU_DEBUG("rx_start: delayed to 0x%010" PRIx64 " (in %" PRIu64
 		  " ticks)", dx, at - now);
-	e_unlock(e);
-	return 0;
+	return;
     }
 
     // Mark as RX state
     E_SET_STATE(e, RX);
     e_rx_arm_timeouts_locked(e, now);
-
-    e_unlock(e);
-
-    return e_rx_engage(e);
+    e_rx_queue_on_locked(e);
 }
 
 /* A delayed receive has come due. */
@@ -415,9 +412,8 @@ void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
      */
     E_SET_STATE(e, RX);
     e_rx_arm_timeouts_locked(e, e->deadline[E_DEADLINE_RX].at);
+    e_rx_queue_on_locked(e);
     e_unlock(e);
-
-    e_rx_engage(e);
 }
 
 /* A receive timeout has expired: raise its bit and stop receiving.
@@ -429,7 +425,6 @@ void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
 void e_deadline_fire_rxto(struct dw1000_emulation *e, emu_time_t now,
 			  uint64_t seq, uint64_t flag) {
     E_ASSERT_UNLOCKED(e);
-    bool edge;
 
     e_lock(e);
     /* The state check alone is not enough here. A receiver that was
@@ -453,10 +448,8 @@ void e_deadline_fire_rxto(struct dw1000_emulation *e, emu_time_t now,
 	      (flag == DW1000_FLG_SYS_STATUS_RXPTO) ? "RXPTO" : "RXRFTO");
 
     E_SET_STATE(e, IDLE);
-    edge = e_irq_update_locked(e, now);
+    e_irq_update_locked(e, now);
     e_unlock(e);
-
-    if (edge) e_irq_fire(e);
 }
 
 
@@ -504,9 +497,7 @@ static void e_rx_write_timing(struct dw1000_emulation *e, uint64_t stamp,
     e_rx_write_diag(e, d);
 }
 
-static bool e_lde_complete(struct dw1000_emulation *e, emu_time_t now) {
-    bool edge;
-
+static void e_lde_complete(struct dw1000_emulation *e, emu_time_t now) {
     e->lde_seq = 0;
     e_rx_write_timing(e, e->lde_rx_stamp, e->lde_rx_rawst, &e->lde_rx_diag);
 
@@ -517,17 +508,14 @@ static bool e_lde_complete(struct dw1000_emulation *e, emu_time_t now) {
 
     EMU_DEBUG("lde: run finished (stamp=0x%010" PRIx64 ")", e->lde_rx_stamp);
 
-    edge = e_irq_update_locked(e, now);
+    e_irq_update_locked(e, now);
     if (e->lde_crc_ok)
 	e_dblbuff_advance_ic_locked(e);
-
-    return edge;
 }
 
 void e_deadline_fire_lde(struct dw1000_emulation *e, emu_time_t now,
 			 uint64_t seq) {
     E_ASSERT_UNLOCKED(e);
-    bool edge;
 
     e_lock(e);
     if (!e_deadline_current_locked(e, E_DEADLINE_LDE, seq)) {
@@ -536,10 +524,8 @@ void e_deadline_fire_lde(struct dw1000_emulation *e, emu_time_t now,
 	return;
     }
 
-    edge = e_lde_complete(e, now);
+    e_lde_complete(e, now);
     e_unlock(e);
-
-    if (edge) e_irq_fire(e);
 }
 
 
@@ -553,11 +539,11 @@ static bool e_rx_lde_pending_locked(const struct dw1000_emulation *e) {
 
 /* The frame of emu_node_rx(), with the model's mutex held. Returns
  * false when the frame ends early: lost to a receiver that is not on,
- * *edge left alone, or failed in its header or overrun, *edge set.
+ * IRQS left alone, or failed in its header or overrun, IRQS recomputed.
  * *taken is set when a good frame is to move the IC on.
  */
 bool e_rx_arrival_locked(struct dw1000_emulation *e, emu_time_t now,
-			 const struct emu_rx *rx, bool *edge, bool *taken) {
+			 const struct emu_rx *rx, bool *taken) {
     E_ASSERT_LOCKED(e);
     DW1000_ASSERT((rx->len >= 2) && (rx->len <= DW1000_LEN_RX_BUFFER),
 		  "frame length was checked on arrival");
@@ -662,7 +648,7 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e, emu_time_t now,
 	    E_SET_STATE(e, IDLE);
 	}
 
-	*edge = e_irq_update_locked(e, now);
+	e_irq_update_locked(e, now);
 	return false;
     }
 
@@ -691,7 +677,7 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e, emu_time_t now,
 	    E_SET_STATE(e, IDLE);
 	}
 
-	*edge = e_irq_update_locked(e, now);
+	e_irq_update_locked(e, now);
 	return false;
     }
     
