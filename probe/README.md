@@ -247,13 +247,15 @@ probe --node=rpi-c --gap=2 --lead=300 --io --cpu=300/1000 tx 5000
 
 The run ends with the role's summary, what it heard under `--io`, and
 the driver's own line (`dw1000_tx_latency_format()`, the bytes every
-stack prints):
+stack prints), and under `DW1000_WITH_PROFILING_TXSTRT` its second
+line (`dw1000_tx_latency_to_txstrt_format()`), the latency to TXSTRT:
 
 ```text
 tx: S/5000 started, L late, B busy, R refused, C completed, T consumed, lead 300 us, load io, cpu 300/1000 us
 tx: P stress periods missed
 tx: H frames heard between the sends
 Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
+Delayed send latency: to TXSTRT p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k)
 tx: X consumed by a send, Y by a receiver start
 tx: K frames more than G us behind the slot, the furthest M us
 ```

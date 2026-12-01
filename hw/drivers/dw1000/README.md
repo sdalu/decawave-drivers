@@ -672,6 +672,8 @@ were never tagged and are folded into 1.4.0.
   second latency histogram ended at a read right after the TXSTRT
   write: one more system time read per delayed send, after the
   transmit is started, and 1048 bytes more in `dw1000_t`.
+  `dw1000_tx_latency_to_txstrt_format()` prints it as the first part
+  of `dw1000_tx_latency_format()`'s line, as `to TXSTRT`.
 - No entry point is called from an interrupt handler (each does SPI),
   and the host serialises every call on one `dw1000_t`.
 - `dw1000_rx_get_diagnostics()` is new: a frame's raw `RXPACC`,

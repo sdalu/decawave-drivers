@@ -584,6 +584,11 @@ tx_report_delayed(const struct probe_options *o,
     dw1000_tx_get_latency(&dw0, &lat);
     dw1000_tx_latency_format(text, sizeof(text), &lat, &late);
     INFO("%s", text);
+#if DW1000_WITH_PROFILING_TXSTRT
+    dw1000_tx_get_latency_to_txstrt(&dw0, &lat);
+    dw1000_tx_latency_to_txstrt_format(text, sizeof(text), &lat);
+    INFO("%s", text);
+#endif
 #endif
 }
 

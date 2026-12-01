@@ -5403,6 +5403,52 @@ step_tx_latency_format(void)
 	return "a short buffer was not truncated the snprintf way";
     return NULL;
 }
+
+#if DW1000_WITH_PROFILING_TXSTRT
+/* The line to TXSTRT: the first part of the latency line, with "to
+ * TXSTRT" for "host" and no late counters, from the same histograms.
+ */
+static const char *
+step_tx_latency_to_txstrt_format(void)
+{
+    static const char *const want[4] = {
+	"Delayed send latency: to TXSTRT p50/p95/p99/max -/-/-/- us"
+	" (N=0, over 1050 us: 0)",
+	"Delayed send latency: to TXSTRT p50/p95/p99/max 1/1/1/1 us"
+	" (N=1, over 1050 us: 0)",
+	"Delayed send latency: to TXSTRT p50/p95/p99/max 5/2101/2101/2101 us"
+	" (N=2, over 1050 us: 1)",
+	"Delayed send latency: to TXSTRT p50/p95/p99/max 5/13/21/2101 us"
+	" (N=100, over 1050 us: 1)",
+    };
+    dw1000_tx_latency_t l[4];
+    char                line[160];
+
+    memset(l, 0, sizeof(l));
+    l[0].min = UINT32_MAX;
+    l[1] = (dw1000_tx_latency_t){ .samples = 1, .min = 1000, .max = 1000 };
+    l[1].bucket[0] = 1;
+    l[2] = (dw1000_tx_latency_t){ .samples = 2, .min = 1000,
+				  .max = 1u << 27, .overflow = 1 };
+    l[2].bucket[0] = 1;
+    l[3] = (dw1000_tx_latency_t){ .samples = 100, .min = 1000,
+				  .max = 1u << 27, .overflow = 1 };
+    l[3].bucket[0] = 90;
+    l[3].bucket[2] = 5;
+    l[3].bucket[4] = 4;
+
+    for (size_t i = 0 ; i < 4 ; i++) {
+	int n = dw1000_tx_latency_to_txstrt_format(line, sizeof(line), &l[i]);
+	if ((n < 0) || ((size_t)n != strlen(want[i])) ||
+	    (strcmp(line, want[i]) != 0))
+	    return REASON("case %zu: \"%s\" (%d)", i, line, n);
+    }
+    if ((dw1000_tx_latency_to_txstrt_format(line, 10, &l[3])
+	 != (int)strlen(want[3])) || (strlen(line) != 9))
+	return "a short buffer was not truncated the snprintf way";
+    return NULL;
+}
+#endif
 #endif
 
 /* A retry of 0 disables the retry: a first attempt the chip found too
@@ -7906,6 +7952,9 @@ main(void)
     step("tx late, retry disabled", step_tx_late_no_retry(&dw, &stub));
 #if DW1000_WITH_PROFILING
     step("tx latency line",      step_tx_latency_format());
+#if DW1000_WITH_PROFILING_TXSTRT
+    step("tx latency line to TXSTRT", step_tx_latency_to_txstrt_format());
+#endif
     step("tx latency saturates", step_tx_latency_saturates(&dw, &stub));
 #endif
     step("tx frame length wraps", step_tx_frame_length_wraps(&dw, &stub));

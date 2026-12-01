@@ -469,6 +469,29 @@ dw1000_tx_get_latency_to_txstrt(dw1000_t *dw, dw1000_tx_latency_t *out)
 int dw1000_tx_latency_format(char *buf, size_t len,
 			     const dw1000_tx_latency_t *lat,
 			     const dw1000_tx_late_counters_t *late);
+
+#if DW1000_WITH_PROFILING_TXSTRT || defined(__DOXYGEN__)
+/**
+ * @brief Format the latency to TXSTRT as one line
+ *
+ * @details The first part of @p dw1000_tx_latency_format()'s line,
+ *          read from the histogram to TXSTRT:
+ *
+ *          `Delayed send latency: to TXSTRT p50/p95/p99/max a/b/c/d us
+ *          (N=n, over 1050 us: k)`
+ *
+ *          on one line, no newline, with the same percentiles, max and
+ *          `-` for no sample; the late counters are not part of it.
+ *
+ * @param buf   where the line goes
+ * @param len   size of @p buf
+ * @param lat   the histogram, from @p dw1000_tx_get_latency_to_txstrt()
+ *
+ * @return what snprintf() returns
+ */
+int dw1000_tx_latency_to_txstrt_format(char *buf, size_t len,
+				       const dw1000_tx_latency_t *lat);
+#endif
 #endif
 
 #endif

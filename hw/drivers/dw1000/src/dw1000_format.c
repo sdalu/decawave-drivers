@@ -98,19 +98,39 @@ _dw1000_tx_latency_rank_usec(const dw1000_tx_latency_t *lat, uint32_t rank)
     return _dw1000_ticks_to_usec_ceil(lat->max);
 }
 
+// The figures of the latency line shared by both formats: the range
+// the buckets cover, rounded to the nearest microsecond, and p50, p95,
+// p99 and max. Without a sample the percentiles are left alone and
+// false comes back.
+static bool
+_dw1000_tx_latency_figures(const dw1000_tx_latency_t *lat,
+			   unsigned long *range, unsigned long pct[4])
+{
+    const uint64_t ticks =
+	(uint64_t)DW1000_TX_LATENCY_BUCKETS << DW1000_TX_LATENCY_SHIFT;
+
+    *range = (unsigned long)((ticks * 1000000 + DW1000_TIME_CLOCK_HZ / 2)
+			     / DW1000_TIME_CLOCK_HZ);
+    if (lat->samples == 0)
+	return false;
+
+    // The rank of percentile p is ceil(p * N / 100)
+    const uint64_t n = lat->samples;
+    pct[0] = _dw1000_tx_latency_rank_usec(lat, (uint32_t)((n * 50 + 99) / 100));
+    pct[1] = _dw1000_tx_latency_rank_usec(lat, (uint32_t)((n * 95 + 99) / 100));
+    pct[2] = _dw1000_tx_latency_rank_usec(lat, (uint32_t)((n * 99 + 99) / 100));
+    pct[3] = _dw1000_ticks_to_usec_ceil(lat->max);
+    return true;
+}
+
 int
 dw1000_tx_latency_format(char *buf, size_t len,
 			 const dw1000_tx_latency_t *lat,
 			 const dw1000_tx_late_counters_t *late)
 {
-    // The range the buckets cover, rounded to the nearest microsecond
-    const uint64_t      ticks =
-	(uint64_t)DW1000_TX_LATENCY_BUCKETS << DW1000_TX_LATENCY_SHIFT;
-    const unsigned long range =
-	(unsigned long)((ticks * 1000000 + DW1000_TIME_CLOCK_HZ / 2)
-			/ DW1000_TIME_CLOCK_HZ);
+    unsigned long range, pct[4];
 
-    if (lat->samples == 0)
+    if (!_dw1000_tx_latency_figures(lat, &range, pct))
 	return snprintf(buf, len,
 	    "Delayed send latency: host p50/p95/p99/max -/-/-/- us"
 	    " (N=0, over %lu us: %lu), sends %lu, late first %lu,"
@@ -119,20 +139,36 @@ dw1000_tx_latency_format(char *buf, size_t len,
 	    (unsigned long)late->sends, (unsigned long)late->late_first,
 	    (unsigned long)late->late_retry);
 
-    // The rank of percentile p is ceil(p * N / 100)
-    const uint64_t n = lat->samples;
     return snprintf(buf, len,
 	"Delayed send latency: host p50/p95/p99/max %lu/%lu/%lu/%lu us"
 	" (N=%lu, over %lu us: %lu), sends %lu, late first %lu,"
 	" late retry %lu",
-	_dw1000_tx_latency_rank_usec(lat, (uint32_t)((n * 50 + 99) / 100)),
-	_dw1000_tx_latency_rank_usec(lat, (uint32_t)((n * 95 + 99) / 100)),
-	_dw1000_tx_latency_rank_usec(lat, (uint32_t)((n * 99 + 99) / 100)),
-	_dw1000_ticks_to_usec_ceil(lat->max),
+	pct[0], pct[1], pct[2], pct[3],
 	(unsigned long)lat->samples, range, (unsigned long)lat->overflow,
 	(unsigned long)late->sends, (unsigned long)late->late_first,
 	(unsigned long)late->late_retry);
 }
+
+#if DW1000_WITH_PROFILING_TXSTRT
+int
+dw1000_tx_latency_to_txstrt_format(char *buf, size_t len,
+				   const dw1000_tx_latency_t *lat)
+{
+    unsigned long range, pct[4];
+
+    if (!_dw1000_tx_latency_figures(lat, &range, pct))
+	return snprintf(buf, len,
+	    "Delayed send latency: to TXSTRT p50/p95/p99/max -/-/-/- us"
+	    " (N=0, over %lu us: %lu)",
+	    range, (unsigned long)lat->overflow);
+
+    return snprintf(buf, len,
+	"Delayed send latency: to TXSTRT p50/p95/p99/max %lu/%lu/%lu/%lu us"
+	" (N=%lu, over %lu us: %lu)",
+	pct[0], pct[1], pct[2], pct[3],
+	(unsigned long)lat->samples, range, (unsigned long)lat->overflow);
+}
+#endif
 #endif
 
 #endif
