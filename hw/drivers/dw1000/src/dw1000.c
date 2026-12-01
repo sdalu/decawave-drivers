@@ -1200,6 +1200,39 @@ void dw1000_hardreset(dw1000_t *dw) {
 }
 
 
+int dw1000_hardreset_check(dw1000_t *dw, uint32_t *held_id,
+			   uint32_t *after_id) {
+    const dw1000_config_t *cfg = dw->config;
+    uint32_t held, after;
+
+    if (cfg->reset == DW1000_IOLINE_NONE)
+	return -3;
+
+    _dw1000_spi_low_speed(cfg->spi);
+
+    // Held long enough that the read below is surely inside it.
+    _dw1000_ioline_pull_low(cfg->reset);
+    _dw1000_delay_msec(1);
+    held = _dw1000_reg_read32(dw, DW1000_REG_DEV_ID, 0);
+    _dw1000_ioline_release(cfg->reset);
+
+    if (cfg->wakeup != DW1000_IOLINE_NONE)
+	_dw1000_ioline_set(cfg->wakeup);
+
+    // As dw1000_hardreset(): 5 ms is the manual's, 8 ms the margin.
+    _dw1000_delay_msec(8);
+    after = _dw1000_reg_read32(dw, DW1000_REG_DEV_ID, 0);
+
+    if (held_id  != NULL) *held_id  = held;
+    if (after_id != NULL) *after_id = after;
+
+    if (held == DW1000_ID_DEVICE)
+	return -1;
+    if (after != DW1000_ID_DEVICE)
+	return -2;
+    return 0;
+}
+
 int dw1000_initialise(dw1000_t *dw) {
     // We won't bother to read default register value. We assume
     // values are at their defaults due to reset performed inside

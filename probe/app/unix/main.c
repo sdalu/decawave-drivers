@@ -342,8 +342,21 @@ bring_up(struct probe_options *o)
     dw1000_init(&dw0, &dw1000_config_run);
     /* init -> hardreset -> initialise, as every other host of this
      * driver brings the DW1000 up, the sniffer's included
-     * (sniffer/app/unix/uwb_dw1000.c). */
-    dw1000_hardreset(&dw0);
+     * (sniffer/app/unix/uwb_dw1000.c). The reset is the checked one: a
+     * chip the reset line does not reach starts each run in whatever
+     * state the last one left it, which no measurement may rest on. */
+    {
+        uint32_t held_id = 0, after_id = 0;
+        int      rc = dw1000_hardreset_check(&dw0, &held_id, &after_id);
+
+        INFO("reset: held DEV_ID=0x%08" PRIx32 " released DEV_ID=0x%08" PRIx32,
+             held_id, after_id);
+        if (rc == -1)
+            DIE("the reset line does not reach the DW1000: it answered"
+                " while held");
+        if (rc == -2)
+            DIE("DW1000 not identified after reset");
+    }
     if (dw1000_initialise(&dw0) < 0)
         DIE("DW1000 not identified");
 

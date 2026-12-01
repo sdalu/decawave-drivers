@@ -3111,6 +3111,52 @@ node_dblbuff(bool on)
     return NULL;
 }
 
+/* The probe's start: the reset line held, the chip silent; released,
+ * the chip a DW1000 again. The node is then brought back up as it was. */
+static const char *
+step_reset_check(void)
+{
+    uint32_t held = 0, after = 0;
+    int      rc   = dw1000_hardreset_check(&dw, &held, &after);
+    const char *why;
+
+    /* Back up first, whatever the verdict: the steps after this one
+     * want the node as it was. */
+    if ((why = node_dblbuff(cfgp->dblbuff)) != NULL)
+	return why;
+    if (rc != 0)
+	return REASON("dw1000_hardreset_check: %d, held DEV_ID=0x%08" PRIx32
+		      " released DEV_ID=0x%08" PRIx32, rc, held, after);
+    if (held == 0xDECA0130u || after != 0xDECA0130u)
+	return REASON("held DEV_ID=0x%08" PRIx32 " released DEV_ID=0x%08"
+		      PRIx32, held, after);
+    return NULL;
+}
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/* ... and a line that does not reach the chip is caught: with the model
+ * answering through the hold, as a board whose RSTn is not wired would,
+ * the check says so instead of reporting a reset. */
+static const char *
+step_reset_check_unwired(void)
+{
+    uint32_t held = 0, after = 0;
+    int      rc;
+    const char *why;
+
+    dw1000_emulation_reset_ignore_hold(g_emulation, true);
+    rc = dw1000_hardreset_check(&dw, &held, &after);
+    dw1000_emulation_reset_ignore_hold(g_emulation, false);
+
+    if ((why = node_dblbuff(cfgp->dblbuff)) != NULL)
+	return why;
+    if (rc != -1 || held != 0xDECA0130u)
+	return REASON("an unwired reset line: %d, held DEV_ID=0x%08" PRIx32
+		      ", wanted -1 and 0xdeca0130", rc, held);
+    return NULL;
+}
+#endif
+
 /* The burst of step_rx_overrun(), on a thread of its own, through the
  * stub's socket to where the last RX_CONFIG came from: once the node's
  * rx_ok holds, three frames, then a fourth queued for the next
@@ -4120,6 +4166,12 @@ main(void)
 	return 1;
     }
 
+    step("the reset line silences the chip while held",
+	 step_reset_check());
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    step("a reset line that does not reach the chip is caught",
+	 step_reset_check_unwired());
+#endif
     step("a run nobody answers ends", step_silence(&stub));
     step("and says what it heard",    step_account(&stub));
     step("a rejection counts under its first reason",

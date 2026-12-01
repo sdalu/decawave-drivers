@@ -1510,6 +1510,38 @@ void dw1000_hardreset(dw1000_t *dw);
 
 
 /**
+ * @brief A hard reset that proves the reset line reaches the chip
+ *
+ * @details The reset line is pulled low and held 1 ms, and DEV_ID is
+ *          read while it is held: the chip, in reset, must not answer.
+ *          The line is then released, and DEV_ID read again 8 ms later:
+ *          the chip must answer 0xDECA0130. On a Raspberry Pi with
+ *          bitters, DEV_ID read 0xffffffff while held (measured
+ *          2026-12-01 on one node, 3 of 3); that value is what was
+ *          read there, not what the datasheet promises, which says
+ *          nothing of the SPI interface in reset. Any value but
+ *          0xDECA0130 is taken as no answer.
+ *
+ *          The chip is left as dw1000_hardreset() leaves it: reset,
+ *          the wake-up line set, to be initialised with
+ *          @p dw1000_initialise. The SPI bus is set to its low speed.
+ *
+ * @param[in]  dw        driver context
+ * @param[out] held_id   DEV_ID as read while the line was held, or
+ *                       NULL
+ * @param[out] after_id  DEV_ID as read after release, or NULL
+ *
+ * @retval  0   held: no answer; released: the DW1000 answered
+ * @retval -1   the chip answered while the line was held: the reset
+ *              line does not reach it
+ * @retval -2   the chip did not answer after the release
+ * @retval -3   no reset line is configured; nothing was done
+ */
+int dw1000_hardreset_check(dw1000_t *dw, uint32_t *held_id,
+			   uint32_t *after_id);
+
+
+/**
  * @brief Perform initialisation/reset of the DW1000
  *
  * @note  The SPI bus frequency will be momentary set to
