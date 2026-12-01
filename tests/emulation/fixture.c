@@ -272,14 +272,40 @@ fx_complete(struct fx *f, uint64_t after, uint32_t seq, uint16_t antd)
     fx_ev_queue(f, ev, after);
 }
 
-/* The knobs whose code path lands with the test that needs it: set
- * early, they would be ignored, and the step would pass for nothing.
+#define FX_BURST_PAYLOAD_LEN    (FX_BURST_FRAME_LEN - DW1000_CRC_LENGTH)
+
+size_t
+fx_burst_frame(uint8_t *frame, unsigned id)
+{
+    uint16_t fcs;
+
+    memset(frame, 0xA5, FX_BURST_PAYLOAD_LEN);
+    frame[0] = (uint8_t)id;
+    fcs = crc16_ccitt(frame, FX_BURST_PAYLOAD_LEN);
+    frame[FX_BURST_PAYLOAD_LEN    ] = (uint8_t)(fcs & 0xFF);
+    frame[FX_BURST_PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+
+    return FX_BURST_FRAME_LEN;
+}
+
+/* The burst an RX_CONFIG asked for, back to back, each stamped now and
+ * counted landed once the node has taken it.
  */
 static void
-fx_policy_check(const struct fx_policy *p)
+fx_burst_send(struct fx *f, unsigned first, unsigned n, int corrupt)
 {
-    if (p->burst != 0 || p->corrupt != -1)
-	fx_fatal("burst and corrupt are not served yet");
+    for (unsigned i = 0; i < n; i++) {
+	uint8_t frame[FX_BURST_FRAME_LEN];
+	size_t  len = fx_burst_frame(frame, first + i);
+
+	if (corrupt >= 0 && (unsigned)corrupt == i)
+	    frame[len - 1] ^= 0xFF;
+	fx_deliver_now(f, frame, len, false);
+
+	pthread_mutex_lock(&f->lock);
+	f->counts.landed++;
+	pthread_mutex_unlock(&f->lock);
+    }
 }
 
 /* The held completion, then its answer if its send asked for one. */
@@ -335,7 +361,6 @@ fx_air_tx(void *ctx, struct dw1000_emulation *e,
 	fx_fatal("the node sent a frame longer than a frame");
 
     pthread_mutex_lock(&f->lock);
-    fx_policy_check(&f->policy);
     memcpy(f->counts.frame, tx->frame, tx->len);
     f->counts.framelen   = tx->len;
     f->counts.ranging    = tx->ranging;
@@ -364,7 +389,9 @@ fx_air_tx(void *ctx, struct dw1000_emulation *e,
 	fx_deliver(f, delay, tx->frame, tx->len, tx->ranging);
 }
 
-/* A receiver enable: hand the frame kept back, unless told not to. */
+/* A receiver enable: the burst asked for, if any, then the frame kept,
+ * unless told not to. Both burst knobs go back to none either way.
+ */
 static void
 fx_air_rx_on(void *ctx, struct dw1000_emulation *e)
 {
@@ -374,11 +401,18 @@ fx_air_rx_on(void *ctx, struct dw1000_emulation *e)
     bool       ranging = false;
     bool       deliver;
     uint64_t   delay   = 0;
+    unsigned   burst, first;
+    int        corrupt;
 
     (void)e;
     pthread_mutex_lock(&f->lock);
-    fx_policy_check(&f->policy);
     f->counts.rx_config++;
+    burst   = f->policy.burst;
+    corrupt = f->policy.corrupt;
+    first   = f->counts.sent;
+    f->counts.sent   += burst;
+    f->policy.burst   = 0;
+    f->policy.corrupt = -1;
     deliver = f->policy.deliver && !f->policy.silent && f->have_frame;
     if (deliver) {
 	f->counts.delivered++;
@@ -391,6 +425,7 @@ fx_air_rx_on(void *ctx, struct dw1000_emulation *e)
     }
     pthread_mutex_unlock(&f->lock);
 
+    fx_burst_send(f, first, burst, corrupt);
     if (deliver)
 	fx_deliver(f, delay, frame, len, ranging);
 }

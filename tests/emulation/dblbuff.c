@@ -15,17 +15,19 @@
  * the driver's event loop, so the steps read SYS_STATUS, RX_FINFO and
  * RX_BUFFER directly and say where each byte came from.
  *
- * Its medium delivers a burst: on one RX_CONFIG it sends as many frames
- * as the step asked for, back to back, each carrying its own number in
- * its first payload byte and a good FCS. That is what an overrun needs
- * and what a single-frame medium cannot produce, and it only works
- * because the model now honours RXAUTR, without which the receiver
- * would be idle again before the second frame arrived.
+ * It runs on the air (fx_create_live(), fixture.h), whose echo of a send
+ * is off: a frame reaches the node only in a burst. On one RX_CONFIG the
+ * air sends as many frames as the step asked for (fx_policy.burst), back
+ * to back, each carrying its own number in its first payload byte and a
+ * good FCS, all of them landed before the enable that asked returns.
+ * That is what an overrun needs and what a single-frame medium cannot
+ * produce, and it only works because the model now honours RXAUTR,
+ * without which the receiver would be idle again before the second
+ * frame arrived.
  *
  * The rules smoke.c states about any medium hold here too.
  */
 
-#include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <pthread.h>
@@ -36,286 +38,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/un.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "dw1000/dw1000.h"
 #include "dw1000/dw1000_send.h"
 #include "dw1000/emulation.h"
 #include "dw1000/osal.h"
-#include "rsvc.h"
 
 #include "../common/check.h"
+#include "fixture.h"
 #include "stub.h"
-
-
-#define STUB_SEED                       0x0DB1F00Du
-
-
-/*----------------------------------------------------------------------*/
-/* Frame check sequence                                                 */
-/*----------------------------------------------------------------------*/
-
-
-/*----------------------------------------------------------------------*/
-/* The stub medium                                                      */
-/*----------------------------------------------------------------------*/
-
-#define BURST_PAYLOAD_LEN       20
-#define BURST_FRAME_LEN         (BURST_PAYLOAD_LEN + DW1000_CRC_LENGTH)
-
-struct stub {
-    int      fd;
-    char     path[sizeof(((struct sockaddr_un *)0)->sun_path)];
-
-    pthread_mutex_t lock;
-
-    unsigned burst;                     /* frames to send on RX_CONFIG */
-    unsigned next_id;                   /* first payload byte of the next */
-    unsigned sent;                      /* frames actually sent */
-    unsigned on_wire;                   /* ... counted once each has
-					 * left the stub's socket */
-    int      corrupt;                   /* index in the burst to damage,
-					 * or -1 for none */
-
-    /* Signalled whenever a counter above or `held` below changes, for
-     * the bounded waits on them.
-     */
-    pthread_cond_t  changed;
-
-    /* When set, the completion of the next send is held back until the
-     * step releases it (stub_release_tx_done()), so that a step can act
-     * on the chip while the frame is still on the air.
-     * step_stale_frame_told_apart() is the one step here that needs a
-     * send it can run an event pass under. The stub clears it as it
-     * holds one.
-     */
-    bool     hold_for_step;
-    bool     held;                      /* a completion is held */
-    struct dw1000_driver_iopkt held_out;
-    struct sockaddr_un held_peer;       /* where it goes, when released */
-    socklen_t held_peerlen;
-
-    /* The device time the stub stamped the last burst frame with, which
-     * is what the model writes into RX_TIME.RX_STAMP for it
-     * (port/emulation/README.md, "Timestamp convention"): the only way
-     * a step can say whether the stamp a callback read is this frame's
-     * or an older one's.
-     */
-    uint64_t last_rx_stamp;
-};
-
-/* One burst frame: payload[0] is its number, the rest is filler, and the
- * last two bytes are the FCS the model will check.
- */
-static size_t
-burst_frame(uint8_t *frame, unsigned id)
-{
-    uint16_t fcs;
-
-    memset(frame, 0xA5, BURST_PAYLOAD_LEN);
-    frame[0] = (uint8_t)id;
-    fcs = crc16_ccitt(frame, BURST_PAYLOAD_LEN);
-    frame[BURST_PAYLOAD_LEN    ] = (uint8_t)(fcs & 0xFF);
-    frame[BURST_PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
-
-    return BURST_FRAME_LEN;
-}
-
-static void
-stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
-	    uint64_t id, const uint8_t *payload, size_t paylen)
-{
-    struct dw1000_driver_iopkt in, out;
-
-    memset(&in, 0, sizeof(in));
-    memcpy(&in, payload, paylen < sizeof(in) ? paylen : sizeof(in));
-
-    switch (in.type) {
-    case DW1000_RSVC_TX: {
-	uint64_t now = dw1000_emulation_clock();
-	uint64_t stamp;
-	bool     hold;
-
-	/* The model asserts, for an immediate send, that TX_STAMP less
-	 * its own TX_ANTD lands on a 512-tick boundary. So round first,
-	 * then add the antenna delay the node supplied, which is the
-	 * convention port/emulation/README.md states (timing.c's stub
-	 * does the same, and for the same reason).
-	 */
-	stamp = (DW1000_CLOCK_ROUNDUP(now) + in.tx.antenna_delay)
-	        & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
-
-	pthread_mutex_lock(&s->lock);
-	hold = s->hold_for_step && !s->held;
-	pthread_mutex_unlock(&s->lock);
-
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
-
-	memset(&out, 0, sizeof(out));
-	out.drvid             = in.drvid;
-	out.type              = DW1000_RSVC_TX_DONE;
-	out.tx_done.timestamp = stamp;
-	out.tx_done.seq       = in.tx.seq;
-
-	/* The frame stays on the air until the step lets it go: nothing
-	 * else is delivered meanwhile, which is what a step running an
-	 * event pass over its own send wants: the only frame in play is
-	 * the one already buffered.
-	 */
-	if (hold) {
-	    pthread_mutex_lock(&s->lock);
-	    s->held_out      = out;
-	    s->held_peer     = *peer;
-	    s->held_peerlen  = peerlen;
-	    s->held          = true;
-	    s->hold_for_step = false;
-	    pthread_cond_broadcast(&s->changed);
-	    pthread_mutex_unlock(&s->lock);
-	    break;
-	}
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-		  RSVC_HDR_FLG_INTERRUPT, &out,
-		  offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
-		  sizeof(out.tx_done.seq));
-	break;
-    }
-
-    case DW1000_RSVC_RX_CONFIG: {
-	unsigned n, first;
-	int      corrupt;
-
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
-
-	pthread_mutex_lock(&s->lock);
-	n       = s->burst;
-	first   = s->next_id;
-	corrupt = s->corrupt;
-	s->next_id += n;
-	s->burst    = 0;
-	s->corrupt  = -1;
-	s->sent    += n;
-	pthread_cond_broadcast(&s->changed);
-	pthread_mutex_unlock(&s->lock);
-
-	for (unsigned i = 0 ; i < n ; i++) {
-	    size_t framelen;
-
-	    memset(&out, 0, sizeof(out));
-	    out.drvid        = 0;
-	    out.type         = DW1000_RSVC_RX;
-	    out.rx.flags     = 0;
-	    out.rx.timestamp = dw1000_emulation_clock();
-	    framelen = burst_frame(out.rx.frame, first + i);
-
-	    pthread_mutex_lock(&s->lock);
-	    s->last_rx_stamp = out.rx.timestamp;
-	    pthread_mutex_unlock(&s->lock);
-
-	    // Damage the FCS of the nominated frame, if any.
-	    if (corrupt >= 0 && (unsigned)corrupt == i)
-		out.rx.frame[framelen - 1] ^= 0xFF;
-
-	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-		      RSVC_HDR_FLG_INTERRUPT, &out,
-		      offsetof(struct dw1000_driver_iopkt, rx.frame) +
-		      framelen);
-
-	    pthread_mutex_lock(&s->lock);
-	    s->on_wire++;
-	    pthread_cond_broadcast(&s->changed);
-	    pthread_mutex_unlock(&s->lock);
-	}
-	break;
-    }
-
-    default:
-	fprintf(stderr, "stub: unknown UWB packet type 0x%02x\n", in.type);
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, -1, 0, NULL, 0);
-	break;
-    }
-}
-
-static void *
-stub_medium(void *args)
-{
-    struct stub *s = args;
-    bool running = true;
-
-    while (running) {
-	uint8_t buf[sizeof(struct rsvc_inhdr) +
-		    RSVC_NICKNAME_MAXLEN + 1 + RSVC_DATA_MAXLEN];
-	struct sockaddr_un peer;
-	socklen_t peerlen = sizeof(peer);
-	struct rsvc_inhdr hdr;
-	uint8_t *payload;
-	size_t   paylen;
-	ssize_t  n;
-
-	n = recvfrom(s->fd, buf, sizeof(buf), 0,
-		     (struct sockaddr *)&peer, &peerlen);
-	if (n < 0) {
-	    if (errno == EINTR)
-		continue;
-	    fprintf(stderr, "stub: recvfrom: %s\n", strerror(errno));
-	    break;
-	}
-	if ((size_t)n < sizeof(hdr)) {
-	    fprintf(stderr, "stub: short datagram (%zd bytes)\n", n);
-	    continue;
-	}
-
-	memcpy(&hdr, buf, sizeof(hdr));
-	payload = buf + sizeof(hdr);
-	paylen  = (size_t)n - sizeof(hdr);
-
-	if (hdr.flags & RSVC_HDR_FLG_INCLUDE_NICKNAME) {
-	    size_t nicklen = strnlen((char *)payload, paylen);
-	    if (nicklen < paylen)
-		nicklen++;
-	    payload += nicklen;
-	    paylen  -= nicklen;
-	}
-
-	switch (hdr.type) {
-	case RSVC_OPEN:
-	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
-	    break;
-
-	case RSVC_SEED_GET: {
-	    uint32_t seed = STUB_SEED;
-	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0,
-		      &seed, sizeof(seed));
-	    break;
-	}
-
-	case RSVC_UWB_IO:
-	    if (paylen < DW1000_DRIVER_PKT_HDRLEN) {
-		fprintf(stderr, "stub: short UWB packet (%zu bytes)\n", paylen);
-		stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
-		break;
-	    }
-	    stub_uwb_io(s, &peer, peerlen, hdr.id, payload, paylen);
-	    break;
-
-	case RSVC_CLOSE:
-	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
-	    running = false;
-	    break;
-
-	default:
-	    fprintf(stderr, "stub: unknown service type 0x%04x\n", hdr.type);
-	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, -1, 0, NULL, 0);
-	    break;
-	}
-    }
-
-    return NULL;
-}
 
 
 /*----------------------------------------------------------------------*/
@@ -541,16 +273,10 @@ static struct {
 static struct dw1000_emulation *g_emulation;
 
 /* The medium, reachable from inside a callback: the third frame is asked
- * for there rather than by the step, which is the whole point.
+ * for there rather than by the step, which is the whole point. Set by
+ * main().
  */
-static struct stub *g_stub;
-
-/* The node's connection to the medium, for the one round trip that says
- * every frame the stub sent before it has been handled: the reader
- * thread hands each frame to the model before it reads the next
- * datagram, a reply included. Set by main().
- */
-static rsvc_t *g_rsvc;
+static struct fx *g_fx;
 
 /* Bounds on waiting for an event: a step that hangs tells nobody
  * anything, so each wait gives up after this long and its caller turns
@@ -562,65 +288,26 @@ static rsvc_t *g_rsvc;
 /* How long the held-deadline hooks may take (dw1000/emulation.h). */
 #define HOLD_WAIT_MS            2000
 
-/* How long the medium's own thread may take to send what it was asked
- * for, and to release a completion it holds. Absolute, on the host
- * clock, for pthread_cond_timedwait().
- */
-static void
-deadline_in_ms(unsigned ms, struct timespec *at)
-{
-    clock_gettime(CLOCK_REALTIME, at);
-    at->tv_sec  += ms / 1000;
-    at->tv_nsec += (long)(ms % 1000) * 1000000L;
-    if (at->tv_nsec >= 1000000000L) {
-	at->tv_sec++;
-	at->tv_nsec -= 1000000000L;
-    }
-}
-
-/* Until the stub has sent every frame it was asked for: the burst
- * request answered (burst back to 0) and each frame counted once it has
- * left its socket. False at the bound.
- */
-static bool
-stub_wait_sent(struct stub *s)
-{
-    struct timespec at;
-    bool            sent;
-
-    deadline_in_ms(EVENT_TIMEOUT_MS, &at);
-    pthread_mutex_lock(&s->lock);
-    while (!(sent = (s->on_wire == s->next_id) && (s->burst == 0))) {
-	if (pthread_cond_timedwait(&s->changed, &s->lock, &at) == ETIMEDOUT) {
-	    sent = (s->on_wire == s->next_id) && (s->burst == 0);
-	    break;
-	}
-    }
-    pthread_mutex_unlock(&s->lock);
-    return sent;
-}
-
-/* Until every frame the stub has been asked for so far has been handled
+/* Until every frame the medium has been asked for so far has been handled
  * by the model, whether it landed or was dropped, and the model has done
  * everything that set off: a frame dropped with nothing listening leaves
- * no mark to wait for. The stub counts each frame once it has left its
- * socket; one round trip on the connection after the last of them is
- * then answered only once the reader thread has handed every one of them
- * to the model, and the model settling covers the interrupt edges they
- * raised. False when the stub had not sent them all, the round trip
- * failed, or the model did not settle. Frozen or thawed alike: no
+ * no mark to wait for. The air hands each burst frame to the model inside
+ * the receiver enable that asked for it, so a burst still asked for, or
+ * one not all landed, was never served; the model settling covers the
+ * interrupt edges the frames raised. False when the burst was not all
+ * handed over or the model did not settle. Frozen or thawed alike: no
  * deadline is armed by a frame in the atomic LDE mode, and one armed
  * under the frozen clock is not due.
  */
 static bool
-frames_landed(struct stub *s)
+frames_landed(struct fx *f)
 {
-    uint32_t seed;
-    size_t   seedlen = sizeof(seed);
+    const unsigned   asked = fx_lock(f)->burst;
+    struct fx_counts c;
 
-    if (!stub_wait_sent(s))
-	return false;
-    if (rsvc_o(g_rsvc, RSVC_SEED_GET, &seed, &seedlen) < 0)
+    fx_unlock(f);
+    c = fx_counts(f);
+    if (asked != 0 || c.landed != c.sent)
 	return false;
     return dw1000_emulation_settle(g_emulation, EVENT_TIMEOUT_MS);
 }
@@ -645,14 +332,14 @@ frame_taken(dw1000_t *dw, int ic_before)
 {
     int host, ic;
 
-    if (!frames_landed(g_stub))
+    if (!frames_landed(g_fx))
 	return false;
     buffer_pointers(dw, &host, &ic);
     return ic != ic_before;
 }
 
 /* A step whose model time matters runs on the frozen test clock: it
- * freezes, drives the driver, waits for the stub, and moves the clock to
+ * freezes, drives the driver, waits for the model, and moves the clock to
  * each armed deadline, so that what it asserts is an exact tick count and
  * nothing it waits for can be outrun by the model. It thaws before it
  * returns, every way out. A step that arms no deadline of its own runs
@@ -676,13 +363,13 @@ advance(uint64_t ticks)
 
 /* Runs @p fn with the clock frozen. */
 static const char *
-frozen(const char *(*fn)(dw1000_t *, struct stub *),
-       dw1000_t *dw, struct stub *s)
+frozen(const char *(*fn)(dw1000_t *, struct fx *),
+       dw1000_t *dw, struct fx *f)
 {
     const char *why;
 
     dw1000_emulation_clock_freeze();
-    why = fn(dw, s);
+    why = fn(dw, f);
     dw1000_emulation_clock_thaw();
     return why;
 }
@@ -699,11 +386,10 @@ frozen(const char *(*fn)(dw1000_t *, struct stub *),
  * makes the burst arrive.
  */
 static void
-deliver_from_callback(dw1000_t *dw, struct stub *s, unsigned n)
+deliver_from_callback(dw1000_t *dw, struct fx *f, unsigned n)
 {
-    pthread_mutex_lock(&s->lock);
-    s->burst = n;
-    pthread_mutex_unlock(&s->lock);
+    fx_lock(f)->burst = n;
+    fx_unlock(f);
 
     _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 			DW1000_FLG_SYS_CTRL_RXENAB);
@@ -735,7 +421,7 @@ err_probe_rx_ok(dw1000_t *dw, uint32_t status)
     err_probe.id_ok       = buffered_frame_id(dw);
     buffer_pointers(dw, &err_probe.host_in, &err_probe.ic_in);
 
-    deliver_from_callback(dw, g_stub, 1);
+    deliver_from_callback(dw, g_fx, 1);
     err_probe.third_taken = frame_taken(dw, err_probe.ic_in);
     err_probe.st_cb_third = sys_status(dw);
 
@@ -748,9 +434,8 @@ err_probe_rx_ok(dw1000_t *dw, uint32_t status)
     if (err_probe.window) {
 	int host;
 	buffer_pointers(dw, &host, &err_probe.ic_third);
-	pthread_mutex_lock(&g_stub->lock);
-	g_stub->burst = 1;
-	pthread_mutex_unlock(&g_stub->lock);
+	fx_lock(g_fx)->burst = 1;
+	fx_unlock(g_fx);
     }
 }
 
@@ -825,11 +510,11 @@ cb_rx_error_probe(dw1000_t *dw, uint32_t status)
 	return;
 
     /* Is the receiver already back? PMSC_STATE says; and if it is, the
-     * fourth frame asked for in rx_ok has landed on that enable -- the
-     * medium answers at once, so usually before this callback is even
+     * fourth frame asked for in rx_ok has landed on that enable: the air
+     * hands it over inside the enable, so before this callback is
      * entered, which ICRBP having moved on since the third frame shows;
-     * else it lands while this callback runs. Either way it is inside
-     * the window the end-of-pass enable left open.
+     * frame_taken() still says whether a frame not in yet is. Either way
+     * it is inside the window the end-of-pass enable left open.
      */
     int host;
     err_probe.pmsc_in_error = pmsc_state(dw);
@@ -897,7 +582,7 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	buffer_pointers(dw, &host, &ic);
 	dw1000_emulation_rx_default(g_emulation,
 	    &(struct dw1000_emulation_rx_plan){ .diag = diag_probe.next });
-	deliver_from_callback(dw, g_stub, 1);
+	deliver_from_callback(dw, g_fx, 1);
 	diag_probe.next_taken = frame_taken(dw, ic);
 	dw1000_rx_get_diagnostics(dw, &diag_probe.after);
 	diag_probe.nosat_live =
@@ -917,7 +602,7 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	dw1000_emulation_rx_default(g_emulation,
 	    &(struct dw1000_emulation_rx_plan){
 		.carrier_integrator = car_probe.next });
-	deliver_from_callback(dw, g_stub, 1);
+	deliver_from_callback(dw, g_fx, 1);
 	car_probe.next_taken = frame_taken(dw, ic);
 	car_probe.cint_after = dw1000_rx_get_carrier_integrator(dw);
 	car_probe.drift      = dw1000_rx_get_carrier_drift(dw);
@@ -1029,11 +714,10 @@ restart(dw1000_t *dw)
 enum ptrs { PTRS_ANY, PTRS_EQUAL };
 
 static void
-start_burst(dw1000_t *dw, struct stub *s, unsigned n)
+start_burst(dw1000_t *dw, struct fx *f, unsigned n)
 {
-    pthread_mutex_lock(&s->lock);
-    s->burst = n;
-    pthread_mutex_unlock(&s->lock);
+    fx_lock(f)->burst = n;
+    fx_unlock(f);
 
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE | DW1000_RX_NO_DBLBUFF_SYNC);
 }
@@ -1047,14 +731,14 @@ start_burst(dw1000_t *dw, struct stub *s, unsigned n)
  * the burst never left.
  */
 static bool
-deliver_until(dw1000_t *dw, struct stub *s, unsigned n, uint32_t bits,
+deliver_until(dw1000_t *dw, struct fx *f, unsigned n, uint32_t bits,
 	      enum ptrs ptrs)
 {
     uint32_t st;
     int      host, ic;
 
-    start_burst(dw, s, n);
-    if (!frames_landed(s))
+    start_burst(dw, f, n);
+    if (!frames_landed(f))
 	return false;
 
     st = sys_status(dw);
@@ -1067,10 +751,10 @@ deliver_until(dw1000_t *dw, struct stub *s, unsigned n, uint32_t bits,
  * why the frame had not landed.
  */
 static const char *
-deliver(dw1000_t *dw, struct stub *s)
+deliver(dw1000_t *dw, struct fx *f)
 {
-    start_burst(dw, s, 1);
-    if (!frames_landed(s))
+    start_burst(dw, f, 1);
+    if (!frames_landed(f))
 	return "the frame the medium was asked for was not handled by the"
 	       " model";
     return NULL;
@@ -1081,88 +765,50 @@ deliver(dw1000_t *dw, struct stub *s)
  * standing and LDEDONE not. The word read is handed back either way.
  */
 static bool
-deliver_and_catch(dw1000_t *dw, struct stub *s, uint32_t bits, uint32_t *got)
+deliver_and_catch(dw1000_t *dw, struct fx *f, uint32_t bits, uint32_t *got)
 {
-    start_burst(dw, s, 1);
-    if (!frames_landed(s)) {
+    start_burst(dw, f, 1);
+    if (!frames_landed(f)) {
 	*got = sys_status(dw);
 	return false;
     }
     return status_stands(dw, bits, got);
 }
 
-/* Until the stub holds the completion hold_for_step asked for: it holds
- * it on its own thread, after it has answered the send. False at the
- * bound.
+/* Whether the medium holds the completion hold_for_step asked for: the
+ * air takes the hold inside the send that reaches it, and clears the
+ * flag as it does.
  */
 static bool
-stub_wait_held(struct stub *s)
+hold_taken(struct fx *f)
 {
-    struct timespec at;
-    bool            held;
+    const bool pending = fx_lock(f)->hold_for_step;
 
-    deadline_in_ms(EVENT_TIMEOUT_MS, &at);
-    pthread_mutex_lock(&s->lock);
-    while (!(held = s->held)) {
-	if (pthread_cond_timedwait(&s->changed, &s->lock, &at) == ETIMEDOUT) {
-	    held = s->held;
-	    break;
-	}
-    }
-    pthread_mutex_unlock(&s->lock);
-    return held;
+    fx_unlock(f);
+    return !pending;
 }
 
-/* Sends the completion the stub holds, and waits for the model to have
+/* Sends the completion the medium holds, and waits for the model to have
  * taken it and done what it set off. False when none was held or the
  * model did not settle.
  */
 static bool
-stub_release_tx_done(struct stub *s)
+release_tx_done(struct fx *f)
 {
-    struct dw1000_driver_iopkt late;
-    struct sockaddr_un         peer;
-    socklen_t                  peerlen;
-
-    pthread_mutex_lock(&s->lock);
-    if (!s->held) {
-	pthread_mutex_unlock(&s->lock);
+    if (!fx_release_held(f))
 	return false;
-    }
-    late    = s->held_out;
-    peer    = s->held_peer;
-    peerlen = s->held_peerlen;
-    s->held = false;
-    pthread_mutex_unlock(&s->lock);
-
-    stub_send(s->fd, &peer, peerlen, RSVC_UWB_IO, 0, 0,
-	      RSVC_HDR_FLG_INTERRUPT, &late,
-	      offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
-	      sizeof(late.tx_done.seq));
-    return frames_landed(s);
-}
-
-/* The stamp the stub gave the frame it sent last. */
-static uint64_t
-stub_last_stamp(struct stub *s)
-{
-    uint64_t stamp;
-
-    pthread_mutex_lock(&s->lock);
-    stamp = s->last_rx_stamp;
-    pthread_mutex_unlock(&s->lock);
-    return stamp;
+    return frames_landed(f);
 }
 
 /* Nothing received yet: the two pointers must agree, which is what UM
  * 4.3.1 requires before the receiver is enabled at all.
  */
 static const char *
-step_aligned_at_reset(dw1000_t *dw, struct stub *s)
+step_aligned_at_reset(dw1000_t *dw, struct fx *f)
 {
     int host, ic;
 
-    (void)s;
+    (void)f;
     buffer_pointers(dw, &host, &ic);
     if (host != ic)
 	return REASON("HSRBP is %d and ICRBP is %d before any frame",
@@ -1175,7 +821,7 @@ step_aligned_at_reset(dw1000_t *dw, struct stub *s)
  * there is a frame waiting.
  */
 static const char *
-step_one_frame_moves_ic(dw1000_t *dw, struct stub *s)
+step_one_frame_moves_ic(dw1000_t *dw, struct fx *f)
 {
     int host, ic, id;
     const char *why;
@@ -1183,7 +829,7 @@ step_one_frame_moves_ic(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
 
     buffer_pointers(dw, &host, &ic);
@@ -1210,7 +856,7 @@ step_one_frame_moves_ic(dw1000_t *dw, struct stub *s)
  * host must reach them one at a time, in order.
  */
 static const char *
-step_two_frames_two_sets(dw1000_t *dw, struct stub *s)
+step_two_frames_two_sets(dw1000_t *dw, struct fx *f)
 {
     int host, ic, first, second;
     const char *why;
@@ -1218,7 +864,7 @@ step_two_frames_two_sets(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    if (! deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL))
+    if (! deliver_until(dw, f, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL))
 	return REASON("a burst of two left no RXFCG with the pointers"
 		      " together once handled (status 0x%08" PRIx32 ")",
 		      sys_status(dw));
@@ -1253,7 +899,7 @@ step_two_frames_two_sets(dw1000_t *dw, struct stub *s)
  * sets RXOVRR and abandons it.
  */
 static const char *
-step_overrun(dw1000_t *dw, struct stub *s)
+step_overrun(dw1000_t *dw, struct fx *f)
 {
     unsigned before, after;
     const char *why;
@@ -1261,11 +907,9 @@ step_overrun(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    pthread_mutex_lock(&s->lock);
-    before = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    before = fx_counts(f).sent;
 
-    if (! deliver_until(dw, s, 3, DW1000_FLG_SYS_STATUS_RXOVRR, PTRS_ANY))
+    if (! deliver_until(dw, f, 3, DW1000_FLG_SYS_STATUS_RXOVRR, PTRS_ANY))
 	return REASON("a third frame with both buffers full did not set"
 		      " RXOVRR once handled (status 0x%08" PRIx32 ")",
 		      sys_status(dw));
@@ -1292,9 +936,7 @@ step_overrun(dw1000_t *dw, struct stub *s)
     clear_rx_status(dw);
     hrbpt(dw);
 
-    pthread_mutex_lock(&s->lock);
-    after = s->sent;
-    pthread_mutex_unlock(&s->lock);
+    after = fx_counts(f).sent;
     if (after != before + 3)
 	return REASON("the medium sent %u frames in total, expected %u",
 		      after, before + 3);
@@ -1311,7 +953,7 @@ step_overrun(dw1000_t *dw, struct stub *s)
  * whatever they last were. What matters is that they stop moving.
  */
 static const char *
-step_single_buffered(dw1000_t *dw, struct stub *s)
+step_single_buffered(dw1000_t *dw, struct fx *f)
 {
     int host0, ic0, host1, ic1, id;
     unsigned first;
@@ -1327,15 +969,13 @@ step_single_buffered(dw1000_t *dw, struct stub *s)
 
     buffer_pointers(dw, &host0, &ic0);
 
-    pthread_mutex_lock(&s->lock);
-    first = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
 
     /* The second frame arrives with nothing listening and is dropped,
      * which leaves no mark of its own: deliver_until() waits for the
      * model to have handled the whole burst, the dropped frame included.
      */
-    if (! deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_ANY))
+    if (! deliver_until(dw, f, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_ANY))
 	return REASON("a burst of two left no RXFCG once handled"
 		      " (status 0x%08" PRIx32 ")", sys_status(dw));
 
@@ -1377,7 +1017,7 @@ step_single_buffered(dw1000_t *dw, struct stub *s)
  * until a third one arrives. That is what this pins.
  */
 static const char *
-step_second_frame_interrupts(dw1000_t *dw, struct stub *s)
+step_second_frame_interrupts(dw1000_t *dw, struct fx *f)
 {
     uint32_t mask, st;
     unsigned first;
@@ -1386,15 +1026,13 @@ step_second_frame_interrupts(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    pthread_mutex_lock(&s->lock);
-    first = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
 
     mask = _dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
     if (!(mask & DW1000_FLG_SYS_STATUS_RXFCG))
 	return "RXFCG is masked, so this step would prove nothing";
 
-    if (! deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL))
+    if (! deliver_until(dw, f, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL))
 	return REASON("a burst of two left no RXFCG with the pointers"
 		      " together once handled (status 0x%08" PRIx32 ")",
 		      sys_status(dw));
@@ -1437,7 +1075,7 @@ step_second_frame_interrupts(dw1000_t *dw, struct stub *s)
  * damaged one landed in.
  */
 static const char *
-step_bad_crc_keeps_buffer(dw1000_t *dw, struct stub *s)
+step_bad_crc_keeps_buffer(dw1000_t *dw, struct fx *f)
 {
     int host_before, ic_before, host_after, ic_after, id;
     unsigned first;
@@ -1448,12 +1086,11 @@ step_bad_crc_keeps_buffer(dw1000_t *dw, struct stub *s)
 
     buffer_pointers(dw, &host_before, &ic_before);
 
-    pthread_mutex_lock(&s->lock);
-    first      = s->next_id;
-    s->corrupt = 0;             /* damage the first of the two */
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
+    fx_lock(f)->corrupt = 0;      /* damage the first of the two */
+    fx_unlock(f);
 
-    if (! deliver_until(dw, s, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_ANY))
+    if (! deliver_until(dw, f, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_ANY))
 	return REASON("a damaged frame then a good one left no RXFCG"
 		      " once handled (status 0x%08" PRIx32 ")",
 		      sys_status(dw));
@@ -1508,12 +1145,12 @@ step_bad_crc_keeps_buffer(dw1000_t *dw, struct stub *s)
  * second driver context against the same model without disturbing it.
  */
 static const char *
-step_dblbuff_needs_rx_error(dw1000_t *dw, struct stub *s)
+step_dblbuff_needs_rx_error(dw1000_t *dw, struct fx *f)
 {
     dw1000_config_t cfg = *g_config;
     dw1000_t        other;
 
-    (void)dw; (void)s;
+    (void)dw; (void)f;
 
     cfg.cb.rx_error = NULL;
     dw1000_init(&other, &cfg);
@@ -1560,7 +1197,7 @@ step_dblbuff_needs_rx_error(dw1000_t *dw, struct stub *s)
  * by the time rx_ok runs.
  */
 static const char *
-step_hold_survives_txrx_off(dw1000_t *dw, struct stub *s)
+step_hold_survives_txrx_off(dw1000_t *dw, struct fx *f)
 {
     unsigned    first;
     int         host, ic;
@@ -1569,11 +1206,9 @@ step_hold_survives_txrx_off(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    pthread_mutex_lock(&s->lock);
-    first = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
 
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
 
     memset(&rx_probe, 0, sizeof(rx_probe));
@@ -1626,7 +1261,7 @@ step_hold_survives_txrx_off(dw1000_t *dw, struct stub *s)
  * reached.
  */
 static const char *
-step_rx_start_keeps_a_queued_frame(dw1000_t *dw, struct stub *s)
+step_rx_start_keeps_a_queued_frame(dw1000_t *dw, struct fx *f)
 {
     unsigned    first;
     int         host, ic, rc;
@@ -1635,11 +1270,9 @@ step_rx_start_keeps_a_queued_frame(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    pthread_mutex_lock(&s->lock);
-    first = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
 
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
 
     /* The premise: a frame is queued and unprocessed, so the pointers
@@ -1704,7 +1337,7 @@ step_rx_start_keeps_a_queued_frame(dw1000_t *dw, struct stub *s)
  * alongside the double buffer anyway.
  */
 static const char *
-step_error_beside_a_good_frame_body(dw1000_t *dw, struct stub *s)
+step_error_beside_a_good_frame_body(dw1000_t *dw, struct fx *f)
 {
     unsigned    first;
     int         host, ic;
@@ -1714,15 +1347,12 @@ step_error_beside_a_good_frame_body(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    pthread_mutex_lock(&s->lock);
-    first = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
 
     memset(&err_probe, 0, sizeof(err_probe));
-    g_stub = s;
 
     /* Frame 1: good, completed into the host's buffer, unreported. */
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_one))
 	return REASON("no RXFCG for the first frame once handled"
@@ -1732,7 +1362,7 @@ step_error_beside_a_good_frame_body(dw1000_t *dw, struct stub *s)
     /* Frame 2: fails in its PHY header, so RXPHE joins that RXFCG. */
     dw1000_emulation_rx_next(g_emulation,
 	&(struct dw1000_emulation_rx_plan){ .phy_fail = true });
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG |
 			      DW1000_FLG_SYS_STATUS_RXPHE, &st_two))
@@ -1819,11 +1449,11 @@ step_error_beside_a_good_frame_body(dw1000_t *dw, struct stub *s)
 }
 
 static const char *
-step_error_beside_a_good_frame(dw1000_t *dw, struct stub *s)
+step_error_beside_a_good_frame(dw1000_t *dw, struct fx *f)
 {
     /* The probe rides callbacks every later step runs as well, so it is
      * put down on every way out of the body, a failing one included. */
-    const char *why = step_error_beside_a_good_frame_body(dw, s);
+    const char *why = step_error_beside_a_good_frame_body(dw, f);
     err_probe.active = false;
     return why;
 }
@@ -1839,7 +1469,7 @@ step_error_beside_a_good_frame(dw1000_t *dw, struct stub *s)
  * between the reset and the end of the pass.
  */
 static const char *
-step_receiver_back_before_rx_error_body(dw1000_t *dw, struct stub *s)
+step_receiver_back_before_rx_error_body(dw1000_t *dw, struct fx *f)
 {
     unsigned    first;
     int         host, ic;
@@ -1849,21 +1479,18 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    pthread_mutex_lock(&s->lock);
-    first = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
 
     memset(&err_probe, 0, sizeof(err_probe));
-    g_stub = s;
 
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_one))
 	return REASON("no RXFCG for the first frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_one);
     dw1000_emulation_rx_next(g_emulation,
 	&(struct dw1000_emulation_rx_plan){ .phy_fail = true });
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG |
 			      DW1000_FLG_SYS_STATUS_RXPHE, &st_two))
@@ -1925,12 +1552,12 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct stub *s)
 }
 
 static const char *
-step_receiver_back_before_rx_error(dw1000_t *dw, struct stub *s)
+step_receiver_back_before_rx_error(dw1000_t *dw, struct fx *f)
 {
     /* The receiver is the driver's to keep on for this step only; the
      * host's dw1000_rx_start() in deliver() records the wish. */
     g_config->rx_keep_on = 1;
-    const char *why = step_receiver_back_before_rx_error_body(dw, s);
+    const char *why = step_receiver_back_before_rx_error_body(dw, f);
     g_config->rx_keep_on = 0;
 
     /* As in step_error_beside_a_good_frame(): the probe is put down on
@@ -1966,7 +1593,7 @@ step_receiver_back_before_rx_error(dw1000_t *dw, struct stub *s)
  * second time with this one's flags.
  */
 static const char *
-step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
+step_stale_frame_told_apart_body(dw1000_t *dw, struct fx *f)
 {
     const uint32_t swing  = DW1000_FLG_SYS_STATUS_RXDFR |
 			    DW1000_FLG_SYS_STATUS_RXFCG |
@@ -1986,15 +1613,13 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
     memset(&stale_probe, 0, sizeof(stale_probe));
     memset(payload, 0x5A, sizeof(payload));
 
-    pthread_mutex_lock(&s->lock);
-    first = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
 
     /* Frame 1. With RXAUTR clear the chip idles once it is in, which is
      * the bench's setting and what leaves the host to read it out over
      * its own send.
      */
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
 	return REASON("no RXFCG for the frame once handled"
@@ -2011,16 +1636,15 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
      * so the frame's RXFCG is still there, and with no TXFRS beside it:
      * the completion is a pass of its own.
      */
-    pthread_mutex_lock(&s->lock);
-    s->hold_for_step = true;
-    pthread_mutex_unlock(&s->lock);
+    fx_lock(f)->hold_for_step = true;
+    fx_unlock(f);
 
     stale_probe.active = true;
     rc = dw1000_tx_send(dw, payload, sizeof(payload), DW1000_TX_IMMEDIATE);
     if (rc != 0)
 	return REASON("the send over the buffered frame was refused (%d)",
 		      rc);
-    if (! stub_wait_held(s))
+    if (! hold_taken(f))
 	return "the medium did not hold the send's completion";
 
     /* The pass over the send. */
@@ -2062,7 +1686,7 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
     /* The send lands. The medium held its completion and delivers
      * nothing else meanwhile, so this is the frame leaving the air.
      */
-    if (! stub_release_tx_done(s))
+    if (! release_tx_done(f))
 	return "the held completion was not delivered and handled";
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_TXFRS, &st_txfrs))
 	return REASON("no TXFRS for the held send once it was released"
@@ -2099,7 +1723,7 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct stub *s)
 }
 
 static const char *
-step_stale_frame_told_apart(dw1000_t *dw, struct stub *s)
+step_stale_frame_told_apart(dw1000_t *dw, struct fx *f)
 {
     /* RXAUTR clear for this step only, which is how the bench measured
      * it: the receiver that comes back by itself resets the flags at
@@ -2107,14 +1731,12 @@ step_stale_frame_told_apart(dw1000_t *dw, struct stub *s)
      * need the burst, and the burst needs RXAUTR.
      */
     g_config->rxauto = 0;
-    const char *why = step_stale_frame_told_apart_body(dw, s);
+    const char *why = step_stale_frame_told_apart_body(dw, f);
     g_config->rxauto = 1;
 
     stale_probe.active = false;
-    pthread_mutex_lock(&s->lock);
-    s->hold_for_step = false;
-    s->held          = false;
-    pthread_mutex_unlock(&s->lock);
+    fx_lock(f)->hold_for_step = false;
+    fx_unlock(f);
 
     return why;
 }
@@ -2161,7 +1783,7 @@ step_stale_frame_told_apart(dw1000_t *dw, struct stub *s)
 #define LDE_RUN_LONG_US         20000
 
 static const char *
-step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
+step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct fx *f)
 {
     const uint64_t run    = DW1000_TX_DELAYED_US(LDE_RUN_LONG_US);
     const uint32_t good   = DW1000_MSK_SYS_STATUS_ALL_RX_GOOD;
@@ -2187,13 +1809,11 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
 	&(struct dw1000_emulation_rx_plan){
 	    .lde_delay = DW1000_TX_DELAYED_US(LDE_RUN_LONG_US) });
 
-    pthread_mutex_lock(&s->lock);
-    first = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
 
     lde_probe.active = true;
 
-    if (! deliver_and_catch(dw, s, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
+    if (! deliver_and_catch(dw, f, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
 	return REASON("no RXFCG for the frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_frame);
     printf("    status at RXFCG            : 0x%08" PRIx32 "\n", st_frame);
@@ -2290,17 +1910,15 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
     /* And the next frame is a frame like any other. */
     dw1000_emulation_rx_default(g_emulation, NULL);
 
-    pthread_mutex_lock(&s->lock);
-    second = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    second = fx_counts(f).sent;
 
     /* deliver() runs the dw1000_rx_start() this needs: the error route
      * re-arms nothing on its own, no more than it does after an RXPHE,
      * and the host asks for the receiver as it always does.
      */
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
-    stamp = stub_last_stamp(s);
+    stamp = fx_counts(f).last_rx_stamp;
     dw1000_process_events(dw);
 
     /* The first rx_ok of the step, the cut frame having had none. */
@@ -2336,10 +1954,10 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct stub *s)
 }
 
 static const char *
-step_lde_cut_frame_is_an_error(dw1000_t *dw, struct stub *s)
+step_lde_cut_frame_is_an_error(dw1000_t *dw, struct fx *f)
 {
     g_config->rxauto = 0;
-    const char *why = frozen(step_lde_cut_frame_is_an_error_body, dw, s);
+    const char *why = frozen(step_lde_cut_frame_is_an_error_body, dw, f);
     g_config->rxauto = 1;
 
     lde_probe.active = false;
@@ -2385,7 +2003,7 @@ release_held_action(void)
 }
 
 static const char *
-step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct stub *s)
+step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct fx *f)
 {
     int         host, ic, host_before, ic_before;
     uint32_t    st_frame, st_after;
@@ -2399,7 +2017,7 @@ step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct stub *s)
 	    .lde_delay = DW1000_TX_DELAYED_US(LDE_RUN_SHORT_US) });
     dw1000_emulation_timer_hold(g_emulation, true);
 
-    if (! deliver_and_catch(dw, s, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
+    if (! deliver_and_catch(dw, f, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
 	return REASON("no RXFCG for the frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_frame);
 
@@ -2452,7 +2070,7 @@ step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct stub *s)
 #define LDE_SECOND_FP_INDEX     0x222
 
 static const char *
-step_frame_during_lde_dropped_body(dw1000_t *dw, struct stub *s)
+step_frame_during_lde_dropped_body(dw1000_t *dw, struct fx *f)
 {
     const uint64_t run = DW1000_TX_DELAYED_US(LDE_RUN_LONG_US);
     unsigned    first;
@@ -2471,13 +2089,11 @@ step_frame_during_lde_dropped_body(dw1000_t *dw, struct stub *s)
 	&(struct dw1000_emulation_rx_plan){
 	    .lde_delay = run, .diag.fp_index = LDE_SECOND_FP_INDEX });
 
-    pthread_mutex_lock(&s->lock);
-    first = s->next_id;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
     buffer_pointers(dw, &host_before, &ic_before);
 
-    start_burst(dw, s, 2);
-    if (!frames_landed(s))
+    start_burst(dw, f, 2);
+    if (!frames_landed(f))
 	return "the two frames the medium was asked for were not handled";
 
     id = buffered_frame_id(dw);
@@ -2525,19 +2141,19 @@ step_frame_during_lde_dropped_body(dw1000_t *dw, struct stub *s)
 }
 
 static const char *
-step_frame_during_lde_dropped(dw1000_t *dw, struct stub *s)
+step_frame_during_lde_dropped(dw1000_t *dw, struct fx *f)
 {
-    const char *why = frozen(step_frame_during_lde_dropped_body, dw, s);
+    const char *why = frozen(step_frame_during_lde_dropped_body, dw, f);
 
     dw1000_txrx_off(dw);
     return why;
 }
 
 static const char *
-step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct stub *s)
+step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct fx *f)
 {
     g_config->rxauto = 0;
-    const char *why = frozen(step_trxoff_cancels_lde_on_its_way_body, dw, s);
+    const char *why = frozen(step_trxoff_cancels_lde_on_its_way_body, dw, f);
     g_config->rxauto = 1;
 
     dw1000_emulation_timer_hold(g_emulation, false);
@@ -2559,13 +2175,13 @@ step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct stub *s)
 #define RX_FWTO_SHORT_TICKS     ((uint64_t)RX_FWTO_SHORT_UNITS * 512 * 128)
 
 static const char *
-step_trxoff_cancels_rxto_on_its_way_body(dw1000_t *dw, struct stub *s)
+step_trxoff_cancels_rxto_on_its_way_body(dw1000_t *dw, struct fx *f)
 {
     const char *why;
     uint32_t    st;
     unsigned    pmsc;
 
-    (void)s;
+    (void)f;
     if ((why = restart(dw)) != NULL)
 	return why;
 
@@ -2608,9 +2224,9 @@ done:
 }
 
 static const char *
-step_trxoff_cancels_rxto_on_its_way(dw1000_t *dw, struct stub *s)
+step_trxoff_cancels_rxto_on_its_way(dw1000_t *dw, struct fx *f)
 {
-    return frozen(step_trxoff_cancels_rxto_on_its_way_body, dw, s);
+    return frozen(step_trxoff_cancels_rxto_on_its_way_body, dw, f);
 }
 
 
@@ -2630,14 +2246,14 @@ step_trxoff_cancels_rxto_on_its_way(dw1000_t *dw, struct stub *s)
  * erratum is unreachable in the configuration everything here ships in.
  */
 static const char *
-step_errata_rx1(dw1000_t *dw, struct stub *s)
+step_errata_rx1(dw1000_t *dw, struct fx *f)
 {
     const char *why;
 
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
 
     memset(&rx_probe, 0, sizeof(rx_probe));
@@ -2669,7 +2285,7 @@ step_errata_rx1(dw1000_t *dw, struct stub *s)
  * buffer as the chip would, so the refusal is what is checked.
  */
 static const char *
-step_errata_rx1_unreported(dw1000_t *dw, struct stub *s)
+step_errata_rx1_unreported(dw1000_t *dw, struct fx *f)
 {
     static uint8_t big[200];
     const char *why;
@@ -2678,7 +2294,7 @@ step_errata_rx1_unreported(dw1000_t *dw, struct stub *s)
     if ((why = restart(dw)) != NULL)
 	return why;
 
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
     if (! ((st = sys_status(dw)) & DW1000_FLG_SYS_STATUS_RXFCG))
 	return REASON("no frame stands before the send (SYS_STATUS"
@@ -2702,33 +2318,6 @@ step_errata_rx1_unreported(dw1000_t *dw, struct stub *s)
 /* Harness                                                              */
 /*----------------------------------------------------------------------*/
 
-static bool
-stub_start(struct stub *s, const char *path, pthread_t *thread)
-{
-    struct sockaddr_un addr;
-
-    memset(s, 0, sizeof(*s));
-    s->fd      = -1;
-    s->corrupt = -1;
-    pthread_mutex_init(&s->lock, NULL);
-    pthread_cond_init(&s->changed, NULL);
-
-    if ((size_t)snprintf(s->path, sizeof(s->path), "%s", path) >=
-	sizeof(s->path))
-	return false;
-
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, s->path, strlen(s->path));
-
-    if ((s->fd = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0)
-	return false;
-    if (bind(s->fd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
-	return false;
-
-    return pthread_create(thread, NULL, stub_medium, s) == 0;
-}
-
 /* The carrier integrator is not in the swinging set (UM table 7), so a
  * frame that lands in the other buffer while rx_ok reads this one out
  * overwrites it. The driver samples it in the pass, as it does
@@ -2749,7 +2338,7 @@ stub_start(struct stub *s, const char *path, pthread_t *thread)
  * must be NAN, not a 0 that reads as no offset.
  */
 static const char *
-carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
+carrier_integrator_is_the_frames(dw1000_t *dw, struct fx *f)
 {
     const int32_t first  = -1000;
     const int32_t second =  2000;
@@ -2761,11 +2350,10 @@ carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
 
     memset(&car_probe, 0, sizeof(car_probe));
     car_probe.next = second;
-    g_stub = s;
 
     dw1000_emulation_rx_default(g_emulation,
 	&(struct dw1000_emulation_rx_plan){ .carrier_integrator = first });
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
 	return REASON("no RXFCG for the first frame once handled"
@@ -2827,12 +2415,12 @@ carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
  * is asked for, rxauto set and double buffered.
  */
 static const char *
-step_carrier_integrator_is_the_frames(dw1000_t *dw, struct stub *s)
+step_carrier_integrator_is_the_frames(dw1000_t *dw, struct fx *f)
 {
     const char *why;
 
     g_config->rxauto = 0;
-    why = carrier_integrator_is_the_frames(dw, s);
+    why = carrier_integrator_is_the_frames(dw, f);
     g_config->rxauto = 1;
     if (why != NULL)
 	return why;
@@ -2879,7 +2467,7 @@ diag_is(const dw1000_rxdiag_t *got,
  * pass after it must report the second set.
  */
 static const char *
-step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct stub *s)
+step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct fx *f)
 {
     static const struct dw1000_emulation_rx_diagnostics first = {
 	.rxpacc   = 0x101, .rxpacc_nosat = 0x102,
@@ -2899,11 +2487,10 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct stub *s)
 
     memset(&diag_probe, 0, sizeof(diag_probe));
     diag_probe.next = second;
-    g_stub = s;
 
     dw1000_emulation_rx_default(g_emulation,
 	&(struct dw1000_emulation_rx_plan){ .diag = first });
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
 	return REASON("no RXFCG for the first frame once handled"
@@ -2951,10 +2538,11 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct stub *s)
  * run is rx_error alone, with the word the first run saw.
  */
 static const char *
-bad_frame_run(dw1000_t *dw, struct stub *s, bool with_cb, uint32_t *word)
+bad_frame_run(dw1000_t *dw, struct fx *f, bool with_cb, uint32_t *word)
 {
-    uint8_t     want[BURST_FRAME_LEN];
+    uint8_t     want[FX_BURST_FRAME_LEN];
     uint32_t    st;
+    uint64_t    stamp;
     unsigned    first;
     const char *why;
 
@@ -2967,15 +2555,13 @@ bad_frame_run(dw1000_t *dw, struct stub *s, bool with_cb, uint32_t *word)
 	return why;
 
     memset(&bad_probe, 0, sizeof(bad_probe));
-    g_stub = s;
     g_config->cb.rx_bad_frame = with_cb ? cb_rx_bad_probe : NULL;
 
-    pthread_mutex_lock(&s->lock);
-    first      = s->next_id;
-    s->corrupt = 0;
-    pthread_mutex_unlock(&s->lock);
+    first = fx_counts(f).sent;
+    fx_lock(f)->corrupt = 0;
+    fx_unlock(f);
 
-    if ((why = deliver(dw, s)) != NULL)
+    if ((why = deliver(dw, f)) != NULL)
 	return why;
     if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCE, &st))
 	return REASON("no RXFCE for the damaged frame once handled"
@@ -3007,19 +2593,20 @@ bad_frame_run(dw1000_t *dw, struct stub *s, bool with_cb, uint32_t *word)
 	return REASON("rx_bad_frame got 0x%08" PRIx32 ", rx_error got"
 		      " 0x%08" PRIx32, bad_probe.bad_status,
 		      bad_probe.error_status);
-    if (bad_probe.length != BURST_FRAME_LEN)
+    if (bad_probe.length != FX_BURST_FRAME_LEN)
 	return REASON("rx_bad_frame reports %zu bytes, want %d",
-		      bad_probe.length, BURST_FRAME_LEN);
+		      bad_probe.length, FX_BURST_FRAME_LEN);
 
-    burst_frame(want, first);
-    want[BURST_FRAME_LEN - 1] ^= 0xFF;
-    if (memcmp(bad_probe.data, want, BURST_FRAME_LEN) != 0)
+    fx_burst_frame(want, first);
+    want[FX_BURST_FRAME_LEN - 1] ^= 0xFF;
+    if (memcmp(bad_probe.data, want, FX_BURST_FRAME_LEN) != 0)
 	return "the frame read in rx_bad_frame is not the damaged frame"
 	       " the medium sent";
-    if (bad_probe.stamp != s->last_rx_stamp)
+    stamp = fx_counts(f).last_rx_stamp;
+    if (bad_probe.stamp != stamp)
 	return REASON("RX_STAMP read in rx_bad_frame is 0x%010" PRIx64
 		      ", the medium sent 0x%010" PRIx64, bad_probe.stamp,
-		      s->last_rx_stamp);
+		      stamp);
     if (bad_probe.host != bad_probe.ic)
 	return REASON("HSRBP %d and ICRBP %d differ at a bad frame",
 		      bad_probe.host, bad_probe.ic);
@@ -3027,14 +2614,14 @@ bad_frame_run(dw1000_t *dw, struct stub *s, bool with_cb, uint32_t *word)
 }
 
 static const char *
-step_rx_bad_frame(dw1000_t *dw, struct stub *s)
+step_rx_bad_frame(dw1000_t *dw, struct fx *f)
 {
     uint32_t    with, without;
     const char *why;
 
-    why = bad_frame_run(dw, s, true, &with);
+    why = bad_frame_run(dw, f, true, &with);
     if (why == NULL)
-	why = bad_frame_run(dw, s, false, &without);
+	why = bad_frame_run(dw, f, false, &without);
     g_config->cb.rx_bad_frame = NULL;
     g_config->rxauto = 1;
     if (why != NULL)
@@ -3048,15 +2635,8 @@ step_rx_bad_frame(dw1000_t *dw, struct stub *s)
 int
 main(void)
 {
-    char dir[128];
-    char sockpath[sizeof(((struct sockaddr_un *)0)->sun_path)];
-    struct stub  stub;
-    pthread_t    stub_thread;
-    rsvc_t      *rsvc;
+    struct fx   *f;
     struct dw1000_emulation *emulation;
-    uint32_t     seed;
-    size_t       seedlen = sizeof(seed);
-    struct stat  st;
     dw1000_t     dw;
 
     static struct dw1000_ioline ioline_irq   = { .line = DW1000_IOLINE_IRQ   };
@@ -3108,33 +2688,20 @@ main(void)
     signal(SIGALRM, on_alarm);
     alarm(60);
 
-    if (!make_socket_dir("dblbuff", dir, sizeof(dir), sockpath, sizeof(sockpath))) {
-	fprintf(stderr, "dblbuff: cannot make a socket directory\n");
-	return 1;
-    }
-    if (!stub_start(&stub, sockpath, &stub_thread)) {
-	fprintf(stderr, "dblbuff: cannot start the stub medium: %s\n",
-		strerror(errno));
-	return 1;
-    }
-    if ((rsvc = rsvc_open(sockpath, (char *)"dblbuff", NULL)) == NULL) {
-	fprintf(stderr, "dblbuff: rsvc_open failed\n");
-	return 1;
-    }
-
     /* Before any model exists, which is when a clock may be installed.
      * It runs as real time does until a step freezes it. */
     dw1000_emulation_clock_set(dw1000_emulation_clock_test());
 
-    emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
+    /* The air: a frame reaches the node only as part of a burst a step
+     * asked for, never as the echo of a send. */
+    f         = fx_create_live(line_cb, NULL);
+    emulation = fx_emulation(f);
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+
     ioline_irq.emulation   = emulation;
     ioline_reset.emulation = emulation;
     spi.emulation          = emulation;
-
-    if (rsvc_o(rsvc, RSVC_SEED_GET, &seed, &seedlen) < 0) {
-	fprintf(stderr, "dblbuff: RSVC_SEED_GET failed\n");
-	return 1;
-    }
 
     dw1000_init(&dw, &config);
     dw1000_hardreset(&dw);
@@ -3156,63 +2723,49 @@ main(void)
     g_config    = &config;
     g_radio     = radio;
     g_emulation = emulation;
-    g_rsvc      = rsvc;
+    g_fx        = f;
 
-    step("aligned at reset",        step_aligned_at_reset(&dw, &stub));
-    step("one frame moves ICRBP",   step_one_frame_moves_ic(&dw, &stub));
-    step("two frames, two sets",    step_two_frames_two_sets(&dw, &stub));
-    step("second frame interrupts", step_second_frame_interrupts(&dw, &stub));
-    step("bad crc keeps buffer",    step_bad_crc_keeps_buffer(&dw, &stub));
-    step("three frames overrun",    step_overrun(&dw, &stub));
-    step("single buffered",         step_single_buffered(&dw, &stub));
-    step("dblbuff needs rx_error",  step_dblbuff_needs_rx_error(&dw, &stub));
+    step("aligned at reset",        step_aligned_at_reset(&dw, f));
+    step("one frame moves ICRBP",   step_one_frame_moves_ic(&dw, f));
+    step("two frames, two sets",    step_two_frames_two_sets(&dw, f));
+    step("second frame interrupts", step_second_frame_interrupts(&dw, f));
+    step("bad crc keeps buffer",    step_bad_crc_keeps_buffer(&dw, f));
+    step("three frames overrun",    step_overrun(&dw, f));
+    step("single buffered",         step_single_buffered(&dw, f));
+    step("dblbuff needs rx_error",  step_dblbuff_needs_rx_error(&dw, f));
 #if DW1000_WITH_PROPRIETARY_LONG_FRAME
-    step("errata RX-1 long send",   step_errata_rx1(&dw, &stub));
+    step("errata RX-1 long send",   step_errata_rx1(&dw, f));
     step("errata RX-1 long send before the pass",
-                                    step_errata_rx1_unreported(&dw, &stub));
+                                    step_errata_rx1_unreported(&dw, f));
 #endif
     step("frame held across txrx_off",
-                                    step_hold_survives_txrx_off(&dw, &stub));
+                                    step_hold_survives_txrx_off(&dw, f));
     step("a queued frame survives rx_start",
-                                    step_rx_start_keeps_a_queued_frame(&dw, &stub));
+                                    step_rx_start_keeps_a_queued_frame(&dw, f));
     step("an error beside a good frame",
-                                    step_error_beside_a_good_frame(&dw, &stub));
+                                    step_error_beside_a_good_frame(&dw, f));
     step("the receiver is back before rx_error",
-                                    step_receiver_back_before_rx_error(&dw, &stub));
+                                    step_receiver_back_before_rx_error(&dw, f));
     step("a stale frame is told apart",
-                                    step_stale_frame_told_apart(&dw, &stub));
+                                    step_stale_frame_told_apart(&dw, f));
     step("a cut LDE run is an error",
-                                    step_lde_cut_frame_is_an_error(&dw, &stub));
+                                    step_lde_cut_frame_is_an_error(&dw, f));
     step("a TRXOFF cancels an LDE run already on its way",
-                                    step_trxoff_cancels_lde_on_its_way(&dw, &stub));
+                                    step_trxoff_cancels_lde_on_its_way(&dw, f));
     step("a frame during an LDE run is dropped",
-                                    step_frame_during_lde_dropped(&dw, &stub));
+                                    step_frame_during_lde_dropped(&dw, f));
     step("a TRXOFF cancels a frame wait timeout already on its way",
-                                    step_trxoff_cancels_rxto_on_its_way(&dw, &stub));
+                                    step_trxoff_cancels_rxto_on_its_way(&dw, f));
     step("the carrier integrator is the frame's",
-                                    step_carrier_integrator_is_the_frames(&dw, &stub));
+                                    step_carrier_integrator_is_the_frames(&dw, f));
     step("the receive diagnostics are the frame's",
-                                    step_rx_diagnostics_are_the_frames(&dw, &stub));
+                                    step_rx_diagnostics_are_the_frames(&dw, f));
 
     step("a bad frame reaches rx_bad_frame before rx_error",
-                                    step_rx_bad_frame(&dw, &stub));
+                                    step_rx_bad_frame(&dw, f));
 
     dw1000_txrx_off(&dw);
-    /* The three steps, in the order dw1000/emulation.h insists on:
-     * stop the model's thread, close the connection (which joins the
-     * reader), and only then free the model.
-     */
-    dw1000_emulation_stop(emulation);
-    rsvc_close(rsvc);
-    dw1000_emulation_destroy(emulation);
-
-    pthread_join(stub_thread, NULL);
-    close(stub.fd);
-
-    unlink(sockpath);
-    step("cleanup", (rmdir(dir) == 0 && stat(dir, &st) < 0 && errno == ENOENT)
-		    ? NULL
-		    : REASON("the socket directory %s is still there", dir));
+    fx_destroy(f);
 
     return failures == 0 ? 0 : 1;
 }

@@ -555,7 +555,9 @@ Both keep the last frame sent, complete it with TX_STAMP
 (`dw1000_emulation_clock()`). A step changes that under `fx_lock()` or
 `fx_wire_lock()`. On `fx`, `hold_for_step` holds the next completion
 until `fx_release_held()`; `hold_tx_done` holds it until the next send,
-and sends it just ahead of that one's. On `fx_wire`,
+and sends it just ahead of that one's; `burst` makes the next
+`RX_CONFIG` first hand back that many numbered frames
+(`fx_burst_frame()`), `corrupt` naming one to damage. On `fx_wire`,
 `rx_frame_delay_ms` sends the frame that long after the answer, the
 server answering nothing else meanwhile. `fx_wire_vanish()` takes a
 server away as an exiting process does.
@@ -568,7 +570,7 @@ server away as an exiting process does.
   (the late frame fenced by a round trip, create/destroy cycles, the
   unanswered call, the late reply, the vanishing server); covers `SYS_TIME`, delayed send and receive,
   timeouts; steps on the frozen test clock.
-- `dblbuff.c`: its medium sends a burst of numbered frames per `RX_CONFIG`;
+- `dblbuff.c`: on `fx`, delivery off, every frame from a `burst`;
   covers the swinging set, overrun, the LDE cut.
 
 | Build               | Source      | Adds                                        |

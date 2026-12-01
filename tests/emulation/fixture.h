@@ -22,6 +22,8 @@
  *              ROUNDUP(now) + TX_ANTD, the stamp the model asserts on
  *   RX_CONFIG  the frame kept is handed back, stamped now
  *
+ * A burst (fx_policy.burst) is served on the air only.
+ *
  * Every stamp is fx_now(), the model's clock (dw1000_emulation_clock()).
  * No lock of the fixture is held while it calls into a node.
  */
@@ -57,8 +59,11 @@ struct fx_policy {
                                  * of the frame kept, for good; 0: none */
     uint64_t tx_done_delay;     /* ticks from the send to its completion */
     uint64_t rx_frame_delay;    /* ticks from RX_CONFIG to the frame */
-    unsigned burst;             /* not served yet: fatal when not 0 */
-    int      corrupt;           /* not served yet: fatal when not -1 */
+    unsigned burst;             /* the next RX_CONFIG first hands this
+                                 * many fx_burst_frame()s back, numbered
+                                 * on from fx_counts.sent; then 0 */
+    int      corrupt;           /* the index in that burst whose last
+                                 * byte is damaged, -1 for none; then -1 */
 };
 
 /* What the wire does, set between fx_wire_lock() and fx_wire_unlock(). */
@@ -80,12 +85,14 @@ struct fx_counts {
     unsigned rx_config;         /* receiver enables */
     unsigned delivered;         /* frames handed back on RX_CONFIG */
     unsigned held_sent;         /* held completions released */
-    unsigned sent;              /* not served yet: 0 */
-    unsigned landed;            /* not served yet: 0 */
+    unsigned sent;              /* burst frames asked for, counted at
+                                 * the RX_CONFIG: the next one's number */
+    unsigned landed;            /* burst frames handed to the node */
     uint64_t tx_seen_at;        /* fx_now() at the last send */
     uint64_t tx_done_time;      /* TX_STAMP of the last completion, or
                                  * of the send held, taken at the send */
-    uint64_t rx_time;           /* RX_STAMP of the last frame */
+    uint64_t rx_time;           /* RX_STAMP of the last frame, burst
+                                 * frames included */
     uint64_t last_rx_stamp;     /* the same */
     uint8_t  frame[DW1000_FRAME_MAXSIZE]; /* the frame kept, FCS included */
     size_t   framelen;
@@ -114,6 +121,19 @@ void fx_unlock(struct fx *f);
 
 /** What the air saw. */
 struct fx_counts fx_counts(struct fx *f);
+
+/* A burst frame's length, FCS included. */
+#define FX_BURST_FRAME_LEN      22
+
+/**
+ * Burst frame number @p id, as the air sends it undamaged: its first
+ * byte is @p id's low byte, the next 19 are 0xA5, the last two a good
+ * FCS.
+ *
+ * @param frame		FX_BURST_FRAME_LEN bytes, written
+ * @return FX_BURST_FRAME_LEN
+ */
+size_t fx_burst_frame(uint8_t *frame, unsigned id);
 
 /** The model's clock, the one every stamp is taken on. */
 uint64_t fx_now(struct fx *f);
