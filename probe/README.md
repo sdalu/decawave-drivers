@@ -409,7 +409,12 @@ The roles a node runs alone emit `TEMP` lines instead: elapsed seconds,
 the die in hundredths of a degree, the supply in millivolts, at the
 start, once a second and at the end. Under `--settle`, `rx` emits a
 `SETTLE` line per window in their place, closing on `state=settled` or
-`state=gave-up`:
+`state=gave-up`. The `TEMP` lines of `rx`, and of `tx` under `--io`, are
+all read with the receiver on, the first after it is started and the
+last before it is stopped, so the series has no step; such a reading
+carries the driver's offset for it (`dw1000_read_temp_vbat()`:
+temperature 1.7 to 3.4 C high, supply 425 to 650 mV low). `temperature`
+reads with the radio stopped. A settle run:
 
 ```text
 TEMP 0.0 3012 3298 node=rpi-d run=-

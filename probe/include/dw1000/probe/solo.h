@@ -41,6 +41,16 @@
  * per-interval `TEMP` lines, which bounds its line count by the give-up
  * time rather than by the readings (dw1000_probe_settle_lines()).
  *
+ * WHICH STATE THE READS TAKE. Every `TEMP` line of the rx role, and of the
+ * tx role under @c io, is read with the receiver on: the opening sample
+ * after the receiver is started, the closing one before it is stopped, so
+ * that the series has no receiver-state step. Such a read carries the
+ * offset dw1000_read_temp_vbat() states for it (temperature 1.7 to 3.4 C
+ * high, VBAT 425 to 650 mV low). The temperature role reads with the
+ * radio stopped, and the tx role without @c io between its sends, with
+ * the receiver off (a read waits while a send is pending). A run whose
+ * receiver does not start emits no `TEMP` line.
+ *
  * @addtogroup PROBE
  * @{
  */

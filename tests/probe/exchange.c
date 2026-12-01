@@ -2881,6 +2881,54 @@ step_rx(struct stub *s)
     return temp_lines_increase();
 }
 
+/* The chip's receiver state at each TEMP line of a run: PMSC_STATE (SYS_STATE
+ * bits 16..20, UM 7.2.35) read as the line is emitted, right after the
+ * reading it dates. 3 is RX_WAIT, the first microseconds after an enable,
+ * and 5 is RX. */
+#define PMSC_STATES_MAX 16
+static unsigned pmsc_at[PMSC_STATES_MAX];
+static unsigned npmsc;
+
+static void
+collect_pmsc(const char *line)
+{
+    uint32_t v = _dw1000_reg_read32(&dw, DW1000_REG_SYS_STATE,
+				    DW1000_OFF_NONE);
+
+    if (npmsc < PMSC_STATES_MAX)
+	pmsc_at[npmsc] = (v >> 16) & 0x1F;
+    npmsc++;
+    collect(line);
+}
+
+/* Every TEMP line of an rx run is read with the receiver on, the opening
+ * one after it is started and the closing one before it is stopped, so
+ * that the series has no receiver-state step (dw1000_read_temp_vbat():
+ * the offset belongs to a receiver-on read, the series stays alike). */
+static const char *
+step_rx_temp_receiver_on(struct stub *s)
+{
+    struct dw1000_probe_rx_result r;
+    unsigned i;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    nlines = npmsc = 0;
+    r = dw1000_probe_rx_run(&dw, 1, 250, "T1", collect_pmsc);
+    if (r.failed)
+	return "the receiver did not start";
+    if (nlines < 3 || npmsc != nlines || npmsc > PMSC_STATES_MAX)
+	return REASON("%u lines, %u states, wanted three or more alike",
+		      nlines, npmsc);
+    for (i = 0; i < npmsc; i++)
+	if (pmsc_at[i] != 5 && pmsc_at[i] != 3)
+	    return REASON("TEMP line %u read with the receiver off (PMSC %u): "
+			  "%s", i, pmsc_at[i], lines[i]);
+    return NULL;
+}
+
 /* Restart the node with double buffering @p on, as main() brought it up
  * otherwise: the radio it had, and nothing else changed. */
 static const char *
@@ -3954,6 +4002,8 @@ main(void)
     step("rx counts, and rejections", step_rx(&stub));
     step("rx counts an overrun apart, and hears after it",
 	 step_rx_overrun(&stub));
+    step("rx reads every TEMP with the receiver on",
+	 step_rx_temp_receiver_on(&stub));
     step("rx ends when settled",      step_rx_settle(&stub));
     step("temperature samples",       step_temperature(&stub));
     step("an interval below the tick is honoured",
