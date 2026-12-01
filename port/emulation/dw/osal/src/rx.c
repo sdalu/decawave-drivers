@@ -432,7 +432,7 @@ void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
  * auto-re-enable settings say.
  */
 void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
-				 uint64_t flag) {
+			  uint64_t flag) {
     bool edge;
 
     pthread_mutex_lock(&e->mutex);
@@ -549,8 +549,8 @@ void e_deadline_fire_lde(struct dw1000_emulation *e, uint64_t seq) {
  * *edge set. *taken is set when a good frame is to move the IC on.
  */
 bool e_rx_arrival(struct dw1000_emulation *e,
-			 struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
-			 bool *edge, bool *taken) {
+		  struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
+		  bool *edge, bool *taken) {
     // Frame length
     int framelen = iopktlen - offsetof(struct dw1000_driver_iopkt,rx.frame);
     DW1000_ASSERT((framelen >= 2) && (framelen <= DW1000_LEN_RX_BUFFER),
@@ -611,7 +611,7 @@ bool e_rx_arrival(struct dw1000_emulation *e,
      * frame that fails in its header never asks for a buffer.
      *
      * All four bits are outside the swinging set of UM table 7 -- the
-     * passthrough mask above carries them -- so they land in both
+     * passthrough mask (reg.c) carries them -- so they land in both
      * register sets and a host reads RXPHE whichever buffer it is on.
      * That is the point of phy_fail: it puts a receive error in the
      * same status word as a good frame's RXFCG, which no error the

@@ -23,7 +23,7 @@
 
 
 /* The swinging bits of SYS_STATUS: the four of UM table 7, the ones the
- * passthrough mask above leaves out of the write that reaches both sets.
+ * passthrough mask (reg.c) leaves out of the write that reaches both sets.
  * All four live in byte 1 of the register, which is what lets a host
  * read or write be patched a byte at a time below.
  */
@@ -83,7 +83,7 @@ void e_rx_live_clear(struct dw1000_emulation *e) {
  * and must read as such, or the frame waiting in it could never be seen.
  */
 void e_status_live_view(struct dw1000_emulation *e, size_t offset,
-			       uint8_t *data, size_t length) {
+			uint8_t *data, size_t length) {
     if (!e->dblbuff || (e->rbp_host != e->rbp_ic) || (e->pending != 0))
 	return;
     if ((offset > E_SYS_STATUS_SWING_BYTE) ||
@@ -172,7 +172,7 @@ void e_status_derived(struct dw1000_emulation *e) {
 
 /* dw1000_emulation_irq_drain(), bounded by @p until (CLOCK_REALTIME). */
 bool e_irq_drain_until(struct dw1000_emulation *e,
-			      const struct timespec *until) {
+		       const struct timespec *until) {
     bool drained;
 
     pthread_mutex_lock(&e->irq_mutex);

@@ -308,22 +308,18 @@ uint64_t e_clock_full(void);
 void e_until_ms(uint32_t timeout_ms, struct timespec *until);
 uint64_t e_clock_forward(uint64_t now_full, uint64_t at);
 
-
-/*-- Deadlines ---------------------------------------------------------*/
+/*-- timer.c -----------------------------------------------------------*/
 
 /* Arm, disarm, and wait. Every one of these needs the model's mutex held
  * by the caller; the thread itself drops it only to run an action.
  */
 void e_deadline_arm(struct dw1000_emulation *e, int which,
-			   uint64_t at, uint64_t arg);
+                    uint64_t at, uint64_t arg);
 void e_deadline_disarm(struct dw1000_emulation *e, int which);
 void e_deadline_disarm_all(struct dw1000_emulation *e);
 bool e_deadline_current(struct dw1000_emulation *e, int which,
-			uint64_t seq);
+                        uint64_t seq);
 void *e_timer_thread(void *args);
-
-
-/*-- osal.c ------------------------------------------------------------*/
 
 /* What a deadline does when it comes due. Called with the model's mutex
  * released, because two of the three end up in a blocking socket call.
@@ -332,37 +328,12 @@ void e_deadline_fire_tx  (struct dw1000_emulation *e, uint64_t seq);
 void e_deadline_fire_rx  (struct dw1000_emulation *e, uint64_t seq);
 void e_deadline_fire_lde (struct dw1000_emulation *e, uint64_t seq);
 void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
-				 uint64_t flag);
+                          uint64_t flag);
 
-uint16_t e_crc16_ccitt(const uint8_t *src, size_t len);
-void e_medium_ok(struct dw1000_emulation *e);
-bool e_medium_lost(struct dw1000_emulation *e);
-void e_rx_arm_timeouts(struct dw1000_emulation *e, uint64_t from_full);
+/*-- reg.c -------------------------------------------------------------*/
 
-
-/*-- tx.c --------------------------------------------------------------*/
-
-int dw1000_emulation_send(struct dw1000_emulation *e);
-bool e_tx_done(struct dw1000_emulation *e,
-	       struct dw1000_driver_iopkt *iopkt);
-
-
-/*-- rx.c --------------------------------------------------------------*/
-
-int dw1000_emulation_recv(struct dw1000_emulation *e);
-void e_dblbuff_publish(struct dw1000_emulation *e);
-void e_dblbuff_toggle_host(struct dw1000_emulation *e);
-void e_dblbuff_advance_ic(struct dw1000_emulation *e);
-bool e_rx_arrival(struct dw1000_emulation *e,
-		  struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
-		  bool *edge, bool *taken);
-
-
-/*-- medium.c ----------------------------------------------------------*/
-
-void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type,
-		      void *data, size_t length, void *args);
-
+/* e_reg_write() and e_reg_read() are declared in emulation.h. */
+void e_reg_attach(struct dw1000_emulation *e);
 
 /*-- status.c ----------------------------------------------------------*/
 
@@ -378,18 +349,40 @@ void e_irq_fire(struct dw1000_emulation *e);
 void *e_irq_thread(void *args);
 
 bool e_irq_drain_until(struct dw1000_emulation *e,
-		       const struct timespec *until);
+                       const struct timespec *until);
 
 void e_rx_live_set(struct dw1000_emulation *e, uint32_t sys_status);
 void e_rx_live_clear(struct dw1000_emulation *e);
 void e_status_live_view(struct dw1000_emulation *e, size_t offset,
-			uint8_t *data, size_t length);
+                        uint8_t *data, size_t length);
 void e_status_derived(struct dw1000_emulation *e);
 
+/*-- rx.c --------------------------------------------------------------*/
 
-/*-- reg.c -------------------------------------------------------------*/
+int dw1000_emulation_recv(struct dw1000_emulation *e);
+void e_rx_arm_timeouts(struct dw1000_emulation *e, uint64_t from_full);
+void e_dblbuff_publish(struct dw1000_emulation *e);
+void e_dblbuff_toggle_host(struct dw1000_emulation *e);
+void e_dblbuff_advance_ic(struct dw1000_emulation *e);
+bool e_rx_arrival(struct dw1000_emulation *e,
+                  struct dw1000_driver_iopkt *iopkt, size_t iopktlen,
+                  bool *edge, bool *taken);
 
-/* e_reg_write() and e_reg_read() are declared in emulation.h. */
-void e_reg_attach(struct dw1000_emulation *e);
+/*-- tx.c --------------------------------------------------------------*/
+
+int dw1000_emulation_send(struct dw1000_emulation *e);
+bool e_tx_done(struct dw1000_emulation *e,
+               struct dw1000_driver_iopkt *iopkt);
+
+/*-- medium.c ----------------------------------------------------------*/
+
+void e_medium_ok(struct dw1000_emulation *e);
+bool e_medium_lost(struct dw1000_emulation *e);
+void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type,
+                      void *data, size_t length, void *args);
+
+/*-- osal.c ------------------------------------------------------------*/
+
+uint16_t e_crc16_ccitt(const uint8_t *src, size_t len);
 
 #endif

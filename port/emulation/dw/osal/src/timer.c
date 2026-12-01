@@ -29,7 +29,7 @@
  * another) while the action was on its way. The mutex must be held.
  */
 bool e_deadline_current(struct dw1000_emulation *e, int which,
-			       uint64_t seq) {
+			uint64_t seq) {
     return !e->deadline[which].armed && (e->deadline[which].seq == seq);
 }
 
@@ -37,7 +37,7 @@ bool e_deadline_current(struct dw1000_emulation *e, int which,
  * was there: the chip's timeouts are counters, not a queue.
  */
 void e_deadline_arm(struct dw1000_emulation *e, int which,
-			   uint64_t at, uint64_t arg) {
+		    uint64_t at, uint64_t arg) {
     DW1000_ASSERT(which >= 0 && which < E_DEADLINE_COUNT,
 		  "deadline index in range");
     e->deadline[which].armed = true;

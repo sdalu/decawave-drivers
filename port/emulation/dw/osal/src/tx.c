@@ -364,7 +364,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
  * was and the interrupt line not recomputed.
  */
 bool e_tx_done(struct dw1000_emulation *e,
-		      struct dw1000_driver_iopkt *iopkt) {
+	       struct dw1000_driver_iopkt *iopkt) {
     EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ", seq=%" PRIu32 ")",
 	      (uint64_t)iopkt->tx_done.timestamp,
 	      (uint32_t)iopkt->tx_done.seq);
