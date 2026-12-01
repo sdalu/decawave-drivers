@@ -318,6 +318,10 @@ M.Dissector = {
 -- to the ethertype the preference names.
 M.registrations = {}
 
+-- What is bound now: "table:pattern" to the proto, kept by add() and
+-- remove() the way wireshark's tables keep it.
+M.bound = {}
+
 M.DissectorTable = {
     get = function (tablename)
         return {
@@ -325,8 +329,14 @@ M.DissectorTable = {
                 table.insert(M.registrations,
                              { table = tablename, pattern = pattern,
                                proto = proto })
+                M.bound[tablename .. ":" .. tostring(pattern)] = proto
             end,
-            remove = function () end,
+            remove = function (_, pattern, proto)
+                local key = tablename .. ":" .. tostring(pattern)
+                if M.bound[key] == proto then
+                    M.bound[key] = nil
+                end
+            end,
         }
     end,
 }
@@ -366,6 +376,7 @@ end
 function M.reset()
     M.calls         = {}
     M.registrations = {}
+    M.bound         = {}
 end
 
 return M

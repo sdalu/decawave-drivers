@@ -143,6 +143,38 @@ local function case_registration()
     return nil
 end
 
+-- A changed ethertype preference moves the binding: the new number is
+-- bound and the old one is not. The preference is put back after.
+local function case_prefs_changed()
+    local old = proto.prefs.ethertype
+
+    proto.prefs.ethertype = 6666
+    proto.prefs_changed()
+
+    local only_new = ws.bound["ethertype:6666"] == proto
+    local old_gone = ws.bound["ethertype:" .. tostring(old)] == nil
+    local count = 0
+    for _ in pairs(ws.bound) do count = count + 1 end
+
+    proto.prefs.ethertype = old
+    proto.prefs_changed()
+
+    if not only_new then
+        return "the new ethertype is not bound"
+    end
+    if not old_gone then
+        return "the old ethertype is still bound"
+    end
+    if count ~= 1 then
+        return string.format("%d ethertypes bound, want 1", count)
+    end
+    if ws.bound["ethertype:" .. tostring(old)] ~= proto
+        or ws.bound["ethertype:6666"] ~= nil then
+        return "putting the preference back did not move the binding back"
+    end
+    return nil
+end
+
 --=======================================================================
 -- Driving one case
 --=======================================================================
@@ -616,6 +648,8 @@ end
 --=======================================================================
 
 step("registers on ethertype 9999",            case_registration())
+step("a changed ethertype preference moves the binding",
+					     case_prefs_changed())
 step("the fixed header, field by field",       case_fixed_header())
 step("the metadata block, and its sentinels",  case_metadata())
 step("metadata set, ranging clear: the bits apart",

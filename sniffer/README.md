@@ -344,6 +344,8 @@ tcpdump -i eth1 -w - ether proto 0x270f | wireshark -k -i -
 It binds to ethertype 9999, which is `--prototype`'s default; a capture
 made with another value wants that number set in Preferences > Protocols
 > UWBS.
+Changing it there moves the binding at once: the old ethertype is released
+and the new one bound, with no reload.
 
 `make tests` (its `tests-sniffer` target) does test it, in two layers.
 `tests/check-wireshark.sh` needs nothing installed and checks that the

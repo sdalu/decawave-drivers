@@ -304,13 +304,21 @@ function p_uwbs.dissector(tvb, pinfo, tree)
     return hdr_len + n
 end
 
+-- The ethertype this is bound to now, so that a changed preference can
+-- take the old binding away before it makes the new one.
+local bound = nil
+
 local function register()
-    DissectorTable.get("ethertype"):add(p_uwbs.prefs.ethertype, p_uwbs)
+    local tbl = DissectorTable.get("ethertype")
+
+    if bound ~= nil then
+        tbl:remove(bound, p_uwbs)
+    end
+    bound = p_uwbs.prefs.ethertype
+    tbl:add(bound, p_uwbs)
 end
 
 function p_uwbs.prefs_changed()
-    -- Wireshark keeps the old binding until it is reloaded, so say what
-    -- to do rather than leaving a changed preference looking broken.
     register()
 end
 
