@@ -6,10 +6,10 @@
 # Linux's AF_PACKET and its struct ifreq, uwb_dw1000.c and main.c want
 # bitters and the Linux GPIO and SPI character devices, and cmdline.c
 # wants libpopt: a sniffer is a Linux program for a Pi, and this script
-# is run wherever the tree is. So six of its nine translation units
-# are built here (capture.c, wire.c, pcapng.c, dissect.c and forward.c need
-# none of that; cmdline.c needs only libpopt), and the reference
-# dissector beside them, by nine tests:
+# is run wherever the tree is. So seven of its ten translation units
+# are built here (capture.c, wire.c, pcapng.c, dissect.c, forward.c and
+# log.c need none of that; cmdline.c needs only libpopt), and the
+# reference dissector beside them, by ten tests:
 #
 #   capture   the frame ring on one thread: the read-out seam,
 #             oldest-first delivery, the overrun accounting, truncation,
@@ -39,6 +39,13 @@
 #   ieee802154  the reference dissector's header parse, on hand-built
 #             frames: that the 2003 and 2006 frame versions are described
 #             and accepted and any other version is neither
+#   log       log.c, the logger thread, with stderr a pipe this test fills
+#             and reads when it chooses: that log_line() never waits on a
+#             blocked stderr, that a full ring drops lines and counts
+#             them, that the queued lines reach stderr in order with the
+#             dropped-lines notice after them, and that log_stop() gives
+#             up on a blocked stderr at its timeout. Run under
+#             ThreadSanitizer when CFLAGS asks for it
 #   drain     drain.h, loop()'s one wake-up of the chip's events, run
 #             against a stub uwb_wait_events() and uwb_process_events():
 #             that a poll(2) timeout drains what an edge left pending
@@ -171,7 +178,8 @@ elif $cc -I/usr/local/include -o "$tmp/popt" "$tmp/popt.c" \
 fi
 
 status=0
-for t in capture ring pcapng dissect forward ieee802154 drain badcrc cmdline; do
+for t in capture ring pcapng dissect forward ieee802154 log drain badcrc \
+	 cmdline; do
     args=
     xcflags=
     xlibs=
@@ -187,6 +195,7 @@ for t in capture ring pcapng dissect forward ieee802154 drain badcrc cmdline; do
     ieee802154)
 	     src="$top/sniffer/dissectors/ieee802154/dissect_ieee802154.c"
 	     xcflags="-I$top/sniffer/dissectors/ieee802154" ;;
+    log)     src="$app/log.c";                xlibs=-pthread ;;
     drain)   src=                             ;;
     badcrc)  src="$app/capture.c $drv"
 	     xcflags="$sfdopt"
@@ -200,9 +209,10 @@ for t in capture ring pcapng dissect forward ieee802154 drain badcrc cmdline; do
 	fi
 	mkdir -p "$tmp/stub/bitters"
 	: > "$tmp/stub/bitters/rpi.h"
-	src="$app/cmdline.c $top/`$m validate`"
+	# log.c: DIE gives the logger its bound before exiting.
+	src="$app/cmdline.c $app/log.c $top/`$m validate`"
 	xcflags="-I$tmp/stub $popt_cflags"
-	xlibs="$popt_libs"
+	xlibs="$popt_libs -pthread"
 	;;
     esac
 

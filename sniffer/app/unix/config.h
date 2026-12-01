@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <bitters/rpi.h>
 
+#include "log.h"
+
 
 /* How many `--dissector=` may be given. Eight, to match dissect.c's
  * table: a ninth would be refused there anyway, and refusing it at the
@@ -50,15 +52,23 @@
  * middle of it makes the file unreadable from that byte on. So stdout
  * carries capture data and nothing else, which is the convention
  * tcpdump(1) has always followed for the same reason.
+ *
+ * INFO and WARN go through log_line() (log.h): while the threads run, a
+ * stalled stderr then costs dropped lines, counted, and never a reader
+ * waiting on it. DIE ends the process: it gives the logger up to
+ * LOG_DIE_MS to write the lines already queued, so they come out before
+ * the fatal one, then writes stderr itself.
  */
+#define LOG_DIE_MS	1000
 #define INFO(x, ...)					\
-    fprintf(stderr, x "\n", ##__VA_ARGS__)
+    log_line(x, ##__VA_ARGS__)
 
 #define WARN(x, ...)					\
-    fprintf(stderr, x "\n", ##__VA_ARGS__)
+    log_line(x, ##__VA_ARGS__)
 
 #define DIE(x, ...)					\
     do {						\
+	(void)log_stop(LOG_DIE_MS);			\
 	fprintf(stderr, x "\n", ##__VA_ARGS__);		\
 	exit(EXIT_ERROR);				\
     } while(0)

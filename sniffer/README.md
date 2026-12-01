@@ -90,6 +90,12 @@ capture is opened. That is what makes
 `uwb-sniffer -w - <dst_macaddr> | wireshark -k -i -` work: nothing this
 program prints for a person can land in the middle of the file.
 
+Once the capture runs, stderr is written by a thread of its own, so a
+stderr nobody reads (a pipe left unread, a terminal under Ctrl-S) never
+holds the capture back. It costs lines instead: past 64 lines waiting,
+`-v` lines, warnings and account lines are dropped, and a line
+`N log line(s) dropped` takes their place once stderr moves again.
+
 ## Output: ethernet, pcapng, or both
 
 Each captured frame carries a 32-byte header ahead of it on the wire,
@@ -194,7 +200,9 @@ itself.
 A second Ctrl-C (or `TERM`) abandons the drain: the forwarder stops at
 the next frame, the run prints the same account without waiting for it,
 adds a line `abandoned: N frame(s) left in the ring`, and exits at once,
-with the same status as a run that finished. Use it when the first one
+with the same status as a run that finished. The account is given one
+second to reach stderr; a stderr that is itself stalled loses it rather
+than holding the exit. Use it when the first one
 hangs because the reader of a pipe or the link is slow or has stopped
 reading. The frames still in the ring are not sent, and a pcapng file
 may end in a cut block when the forwarder was in the middle of writing

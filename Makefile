@@ -245,9 +245,9 @@ tests-emulation:				## run the emulation smoke test (driver, port/emulation, stu
 tests-probe:					## run the probe tests (format, and the responder against port/emulation)
 	@CC='$(CC)' CFLAGS='$(ALL_CFLAGS)' sh tests/tests-probe.sh
 
-# Six of the sniffer's nine translation units are built and run here
-# (capture.c, wire.c, pcapng.c, dissect.c, forward.c, and cmdline.c where
-# libpopt is installed); the other three (eth.c, main.c, uwb_dw1000.c) are a Linux
+# Seven of the sniffer's ten translation units are built and run here
+# (capture.c, wire.c, pcapng.c, dissect.c, forward.c, log.c, and cmdline.c
+# where libpopt is installed); the other three (eth.c, main.c, uwb_dw1000.c) are a Linux
 # program for a Raspberry Pi and only build there. The script says
 # which is which and why. capture.c reaching the chip through a pair of
 # function pointers rather than calling into uwb_dw1000.c is what makes

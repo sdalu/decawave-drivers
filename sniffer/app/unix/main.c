@@ -33,6 +33,7 @@
 #include "dissect.h"
 #include "drain.h"
 #include "forward.h"
+#include "log.h"
 
 #ifndef __arraycount
 #define	__arraycount(__x)	(sizeof(__x) / sizeof(__x[0]))
@@ -512,13 +513,21 @@ _forwarder(void *arg)
  * a second signal can cost. */
 #define FORWARDER_WAIT_NS	50000000L
 
+/* How long the logger is given to write what it holds: on a run that
+ * ended, and on an abandoned one, whose point is to end now. */
+#define LOG_STOP_MS		5000
+#define LOG_ABANDON_MS		1000
+
 /* The end of a run whose drain was given up. The forwarder may be
  * blocked inside a write to a reader that stopped reading, holding the
  * stdio lock of its output, so nothing here joins it, takes a sink's
  * lock or closes anything: the account comes from the one snapshot the
  * ring publishes (the forwarder's last counts included), and the process
- * ends with _exit(), which flushes no stdio stream. stderr is unbuffered,
- * so the account is out before it. A pcapng file may end in a cut block.
+ * ends with _exit(), which flushes no stdio stream. The account goes
+ * through the logger like every other line, and the logger is given
+ * LOG_ABANDON_MS to write it: a stderr that is itself stalled loses the
+ * account rather than holding the exit. A pcapng file may end in a cut
+ * block.
  *
  * What was left is what the chip delivered, neither taken by the
  * consumer nor lost to an overrun: captured and captured_bad, less
@@ -550,6 +559,7 @@ _abandon(bool run_failed)
     if (run_failed)
 	WARN("failed to run");
 
+    (void)log_stop(LOG_ABANDON_MS);	/* _exit() whatever it returns */
     _exit(failed ? EXIT_ERROR : EXIT_OK);
 }
 
@@ -908,6 +918,13 @@ int main(int argc, const char* argv[]) {
 	    strerror(terr));
     }
 
+    /* The logger first, under the same mask: from here every INFO and
+     * WARN is queued for it, and neither thread below waits on stderr. */
+    terr = -log_start();
+    if (terr != 0) {
+	DIE("failed to start the logging thread (%s)", strerror(terr));
+    }
+
     pthread_t forwarder;
     terr = pthread_create(&forwarder, NULL, _forwarder, &fwd);
     if (terr != 0) {
@@ -961,6 +978,10 @@ int main(int argc, const char* argv[]) {
     }
 
     dissect_close_all();
+
+    /* Every thread but the logger has ended: what it holds is written
+     * before the exit, unless stderr stays stalled for LOG_STOP_MS. */
+    (void)log_stop(LOG_STOP_MS);
 
     if (rc < 0)
 	DIE("failed to run");

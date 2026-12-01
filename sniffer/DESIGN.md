@@ -221,7 +221,7 @@ the first frame is demodulated), so the offset and the interval are
 carried separately instead, and dividing is left to whoever reads the
 capture.
 
-## Six portable files, three Pi-only ones
+## Seven portable files, three Pi-only ones
 
 `capture.c` reaches the chip only through `struct capture_ops`, a pair
 of function pointers, rather than calling `uwb_read_frame_data()`
@@ -233,7 +233,8 @@ Linux: none of the five calls into the driver, into bitters, or onto an
 `tests/tests-sniffer.sh` passes the driver's include directory and the
 emulation port's while linking no driver source file into the tests of those five. `drain.h`,
 the receive loop's bounded drain, is a header and is portable for the
-same reason. `cmdline.c` is the sixth: it needs only `libpopt`, so
+same reason. `log.c`, the logger thread, needs nothing but POSIX
+threads. `cmdline.c` is the seventh: it needs only `libpopt`, so
 `tests/tests-sniffer.sh` builds it where that is installed and says so
 where it is not.
 
@@ -246,10 +247,12 @@ pcapng writer with frames built by hand; `tests/sniffer/dissect.c`
 drives the dissector registry and loads the shared objects it builds for
 the purpose; `tests/sniffer/forward.c` drives the forwarding policy and
 the forwarding thread's loop with fake sinks that record their calls;
+`tests/sniffer/log.c` drives the logger against a stderr that is a pipe
+it fills, and is worth building with `-fsanitize=thread` too;
 `tests/sniffer/drain.c` drives the bounded drain against stubs for the
 chip; `tests/sniffer/badcrc.c` links the driver and the emulation port and
 runs the ring against the emulated chip; `tests/sniffer/cmdline.c`
-drives the real option parser. All eight are run by `tests/tests-sniffer.sh`, itself run by `make tests`'s
+drives the real option parser. Each is run by `tests/tests-sniffer.sh`, itself run by `make tests`'s
 `tests-sniffer` target (the `tests` and `tests-sniffer` rules in the
 `Makefile`). The sniffer's logic (the ring, its overrun accounting, its
 truncation, the wire encoding, the pcapng block layout) is reachable
@@ -432,6 +435,55 @@ same reason. The one exception is `-V`'s version line, which is printed
 and the process exits before any capture file is opened, so it can
 never land inside one.
 
+## stderr goes through a logger thread
+
+The reader must never wait on stderr. A pipe nobody reads, or a
+terminal under Ctrl-S, blocks a `write(2)` to stderr. If the reader
+blocked there (on a loss warning, a `--stats` account, or behind the
+forwarder's `-v` line holding the stdio lock), it would stop draining
+the chip, which then overruns, and a second Ctrl-C would never reach
+`_exit()`.
+
+So while the threads run, one thread writes stderr: the logger
+(`log.c`). `INFO` and `WARN` call `log_line()`, which formats the line
+into a stack buffer, copies it into a ring slot under `log_lock`, and
+returns. It never waits for room.
+
+```text
+ reader ────┐
+ forwarder ─┼─▶ log_line() ─▶ ring of LOG_RING_LINES ─▶ logger ─▶ stderr
+ logger ────┘   full: drop    slots of LOG_LINE_MAX     write(2),
+                and count                               may block
+```
+
+| Case | What happens |
+|---|---|
+| ring full | the line is dropped and counted (`log_dropped()`) |
+| lines dropped | the logger writes `N log line(s) dropped` where they would have been |
+| line longer than `LOG_LINE_MAX` | cut, ending in `[...]` (`LOG_TRUNC_MARK`) |
+| before `log_start()`, after `log_stop()` | `log_line()` writes stderr directly |
+| `DIE` | writes stderr directly and exits; queued lines are lost |
+
+`log_lock` inherits priority, as the ring's lock does, and is held for
+one line's copy. The logger frees a slot only once it is written, so
+the ring holds `LOG_RING_LINES` lines whatever the logger is doing. It
+runs at `SCHED_OTHER`, like the forwarder; failing to lower its
+priority is a warning. It is created with `SIGINT` and `SIGTERM`
+blocked, just before the forwarder, so that signals still reach the
+reader.
+
+The stop, in `main()`:
+
+| End | Sequence |
+|---|---|
+| finished | join the forwarder, the account, close the outputs, `log_stop(5000)`, exit |
+| abandoned | the account through `log_line()`, `log_stop(1000)`, `_exit()` whatever it returned |
+
+`log_stop()` asks the logger to write what it holds and joins it, and
+gives up at its timeout, leaving the logger detached. On the abandon
+path that bounds the exit at one second: a stderr that is itself stalled
+loses the account rather than holding the process.
+
 ## The receive loop: bounded draining and a clean stop
 
 The reader's loop (`loop()` in `main.c`) waits in `poll(2)` and, on
@@ -489,7 +541,8 @@ flag before each frame and returns `FORWARD_END_ABANDONED`, leaving the
 ring as it is. The main thread's wait ends on the flag too, and then
 `_abandon()` prints the account from one `capture_stats()` snapshot,
 the left-in-the-ring count (captured and bad, less consumed and
-overrun), and ends with `_exit()`. It does not join, since the
+overrun), gives the logger one second to write it, and ends with
+`_exit()`. It does not join, since the
 forwarder may be blocked in a write, and it does not call `exit()`,
 which would flush the stdio streams and wait for the lock the forwarder
 holds mid-write. The sinks are not closed, so a pcapng file may end in
