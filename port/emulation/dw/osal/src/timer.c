@@ -130,8 +130,9 @@ void *e_timer_thread(void *args) {
 
     e_lock(e);
     while (!e->timer_stop) {
-	uint64_t now  = e_clock_full();
-	int      next = e_deadline_next_locked(e, now);
+	// One instant per pass: the slot chosen and the test that it is due.
+	emu_time_t now  = e_clock_full();
+	int        next = e_deadline_next_locked(e, now);
 
 	if (next < 0) {
 	    // Nothing armed: sleep until something is, or until shutdown.
@@ -168,14 +169,16 @@ void *e_timer_thread(void *args) {
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 	e->timer_taken++;
 	e_timer_hold_gap_locked(e);
+	// The action runs after the hold, at the instant it is released.
+	now = e_clock_full();
 #endif
 
 	e_unlock(e);
 	switch (next) {
-	case E_DEADLINE_TX:   e_deadline_fire_tx  (e, seq);      break;
-	case E_DEADLINE_RX:   e_deadline_fire_rx  (e, seq);      break;
-	case E_DEADLINE_RXTO: e_deadline_fire_rxto(e, seq, arg); break;
-	case E_DEADLINE_LDE:  e_deadline_fire_lde (e, seq);      break;
+	case E_DEADLINE_TX:   e_deadline_fire_tx  (e, now, seq);      break;
+	case E_DEADLINE_RX:   e_deadline_fire_rx  (e, seq);           break;
+	case E_DEADLINE_RXTO: e_deadline_fire_rxto(e, now, seq, arg); break;
+	case E_DEADLINE_LDE:  e_deadline_fire_lde (e, now, seq);      break;
 	default:              EMU_FATAL("unknown deadline %d", next);
 	}
 	e_lock(e);

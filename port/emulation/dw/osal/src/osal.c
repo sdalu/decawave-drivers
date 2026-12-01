@@ -508,6 +508,9 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 	return;
     }
 
+    // One instant for the write and the command it starts.
+    emu_time_t now = e_clock_full();
+
     /* The temperature and voltage read writes RF_CONF and TC_SARC,
      * which UM 3.1 has the host configure in IDLE only: not while a send
      * waits for DX_TIME or is on the air. Counted, not refused, so that
@@ -595,8 +598,12 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
     }
     e_unlock(e);
 
-    if (send) dw1000_emulation_send(e);
-    if (recv) dw1000_emulation_recv(e);
+    if (send) dw1000_emulation_send(e, now);
+    if (recv) dw1000_emulation_recv(e, now);
+
+    // IRQS is worked out after the medium call, at the instant it returns.
+    if (send || recv)
+	now = e_clock_full();
 
     /* IRQS is derived from SYS_STATUS and SYS_MASK, so recomputing it is a
      * read-modify-write of a register and belongs under the mutex, which
@@ -604,7 +611,7 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
      * the two reads here left IRQS describing neither status.
      */
     e_lock(e);
-    bool edge = e_irq_update_locked(e);
+    bool edge = e_irq_update_locked(e, now);
     e_unlock(e);
 
     if (edge) e_irq_fire(e);
@@ -660,20 +667,23 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
 	return;
     }
 
+    // One instant for the whole read: SYS_TIME and the derived bits.
+    emu_time_t now = e_clock_full();
+
     /* SYS_TIME free-runs on the chip, so it is not storage the host wrote
      * and the model happens to keep: it is whatever the clock says at the
      * instant of the read. Sample it here rather than on a tick, which
      * the model has no way to generate.
      */
     if (reg == DW1000_REG_SYS_TIME)
-	E_REG_IC_WRITE40_KEY(e, dw1000_emulation_clock(), SYS_TIME);
+	E_REG_IC_WRITE40_KEY(e, now & E_CLOCK_MASK, SYS_TIME);
 
     /* Same reasoning for HPDWARN and TXPUTE: they are conditions the
      * chip evaluates, not events it remembers, so they are worked out at
      * the moment the host looks.
      */
     if (reg == DW1000_REG_SYS_STATUS)
-	e_status_derived_locked(e);
+	e_status_derived_locked(e, now);
 
     /* SYS_STATE is the model's own state, spelled the way the chip was
      * seen to spell it. User Manual 2.12 documents none of it (register

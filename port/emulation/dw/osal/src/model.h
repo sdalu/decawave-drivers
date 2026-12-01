@@ -34,6 +34,14 @@
 #include "medium.h"
 
 
+/* Device time: ticks on one timeline, 64 bits and unmasked, so that
+ * which lap of the 40-bit counter is meant stays known. Each entry
+ * point (an SPI transfer, an emu_node_* input, a deadline thread pass)
+ * reads it once and passes it down: one transition sees one instant.
+ */
+typedef uint64_t emu_time_t;
+
+
 /* What a deadline, once reached, makes the model do. One slot each, so
  * that arming a second receive timeout replaces the first rather than
  * queueing behind it, which is what the chip does, the timeouts being
@@ -429,11 +437,13 @@ void *e_timer_thread(void *args);
 /* What a deadline does when it comes due. Called with the model's mutex
  * released, because two of the three end up in a blocking socket call.
  */
-void e_deadline_fire_tx  (struct dw1000_emulation *e, uint64_t seq);
+void e_deadline_fire_tx  (struct dw1000_emulation *e, emu_time_t now,
+                          uint64_t seq);
 void e_deadline_fire_rx  (struct dw1000_emulation *e, uint64_t seq);
-void e_deadline_fire_lde (struct dw1000_emulation *e, uint64_t seq);
-void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
-                          uint64_t flag);
+void e_deadline_fire_lde (struct dw1000_emulation *e, emu_time_t now,
+                          uint64_t seq);
+void e_deadline_fire_rxto(struct dw1000_emulation *e, emu_time_t now,
+                          uint64_t seq, uint64_t flag);
 
 /*-- reg.c -------------------------------------------------------------*/
 
@@ -450,7 +460,7 @@ void e_reg_attach(struct dw1000_emulation *e);
  * mutex *released*: it takes the IRQ thread's own lock, and the two are
  * never nested.
  */
-bool e_irq_update_locked(struct dw1000_emulation *e);
+bool e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now);
 void e_irq_fire(struct dw1000_emulation *e);
 void *e_irq_thread(void *args);
 
@@ -461,22 +471,22 @@ void e_rx_live_set_locked(struct dw1000_emulation *e, uint32_t sys_status);
 void e_rx_live_clear_locked(struct dw1000_emulation *e);
 void e_status_live_view_locked(struct dw1000_emulation *e, size_t offset,
                                uint8_t *data, size_t length);
-void e_status_derived_locked(struct dw1000_emulation *e);
+void e_status_derived_locked(struct dw1000_emulation *e, emu_time_t now);
 
 /*-- rx.c --------------------------------------------------------------*/
 
-int dw1000_emulation_recv(struct dw1000_emulation *e);
+int dw1000_emulation_recv(struct dw1000_emulation *e, emu_time_t now);
 void e_rx_arm_timeouts_locked(struct dw1000_emulation *e, uint64_t from_full);
 void e_dblbuff_publish_locked(struct dw1000_emulation *e);
 void e_dblbuff_toggle_host_locked(struct dw1000_emulation *e);
 void e_dblbuff_advance_ic_locked(struct dw1000_emulation *e);
-bool e_rx_arrival_locked(struct dw1000_emulation *e,
+bool e_rx_arrival_locked(struct dw1000_emulation *e, emu_time_t now,
                          const struct emu_rx *rx, bool *edge, bool *taken);
 
 /*-- tx.c --------------------------------------------------------------*/
 
-int dw1000_emulation_send(struct dw1000_emulation *e);
-bool e_tx_done_locked(struct dw1000_emulation *e,
+int dw1000_emulation_send(struct dw1000_emulation *e, emu_time_t now);
+bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
                       uint64_t stamp, uint32_t seq);
 
 /*-- osal.c ------------------------------------------------------------*/

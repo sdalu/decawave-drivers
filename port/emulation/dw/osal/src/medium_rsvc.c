@@ -130,10 +130,11 @@ void emu_node_rx(struct dw1000_emulation *e, const struct emu_rx *rx) {
     }
 
     e_lock(e);
-    if (!e_rx_arrival_locked(e, rx, &edge, &taken))
+    emu_time_t now = e_clock_full();
+    if (!e_rx_arrival_locked(e, now, rx, &edge, &taken))
 	goto done;
 
-    edge = e_irq_update_locked(e);
+    edge = e_irq_update_locked(e, now);
     if (taken)
 	e_dblbuff_advance_ic_locked(e);
 
@@ -148,8 +149,9 @@ void emu_node_tx_done(struct dw1000_emulation *e,
     bool edge = false;
 
     e_lock(e);
-    if (e_tx_done_locked(e, stamp, seq))
-	edge = e_irq_update_locked(e);
+    emu_time_t now = e_clock_full();
+    if (e_tx_done_locked(e, now, stamp, seq))
+	edge = e_irq_update_locked(e, now);
     e_unlock(e);
 
     if (edge) e_irq_fire(e);

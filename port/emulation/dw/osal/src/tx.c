@@ -100,7 +100,8 @@ static int e_tx_engage(struct dw1000_emulation *e) {
  * returned for the caller to fire once the mutex is released. The mutex
  * must be held.
  */
-static bool e_tx_enable_flags_locked(struct dw1000_emulation *e) {
+static bool e_tx_enable_flags_locked(struct dw1000_emulation *e,
+				     emu_time_t now) {
     E_ASSERT_LOCKED(e);
     // 40 bits: TXPUTE is bit 34, and the 32-bit accessors would drop it
     uint64_t sys_status = E_REG_IC_READ40_KEY(e, SYS_STATUS);
@@ -109,7 +110,7 @@ static bool e_tx_enable_flags_locked(struct dw1000_emulation *e) {
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPHS);
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXFRS);
     E_REG_IC_WRITE40_KEY(e, sys_status, SYS_STATUS);
-    return e_irq_update_locked(e);
+    return e_irq_update_locked(e, now);
 }
 
 /* A delayed send has come due, in two phases on the one slot.
@@ -127,7 +128,8 @@ static bool e_tx_enable_flags_locked(struct dw1000_emulation *e) {
  * dequeued), set the model idle, and then have the frame go out anyway
  * behind the host's back.
  */
-void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
+void e_deadline_fire_tx(struct dw1000_emulation *e, emu_time_t now,
+			uint64_t seq) {
     E_ASSERT_UNLOCKED(e);
     struct emu_tx tx;
     bool          edge;
@@ -141,7 +143,7 @@ void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
     }
     if (E_IS_STATE(e, TX_WAIT)) {
 	E_SET_STATE(e, TX);
-	edge = e_tx_enable_flags_locked(e);
+	edge = e_tx_enable_flags_locked(e, now);
 	e_deadline_arm_locked(e, E_DEADLINE_TX, e->tx_rmarker, 0);
 	e_unlock(e);
 
@@ -161,7 +163,7 @@ void e_deadline_fire_tx(struct dw1000_emulation *e, uint64_t seq) {
 }
 
 
-int dw1000_emulation_send(struct dw1000_emulation *e) {
+int dw1000_emulation_send(struct dw1000_emulation *e, emu_time_t now) {
     e_lock(e);
 
     uint32_t tx_fctrl   = E_REG_IC_READ32_KEY(e, TX_FCTRL);
@@ -291,7 +293,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
 
     if (!delayed) {
 	e->tx_rawst = 0;
-	bool edge = e_tx_enable_flags_locked(e);
+	bool edge = e_tx_enable_flags_locked(e, now);
 	e_unlock(e);
 
 	if (edge) e_irq_fire(e);
@@ -304,7 +306,6 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
      * internal start time, waits for the counter to reach that, and
      * begins preamble.
      */
-    uint64_t now   = e_clock_full();
     uint64_t dx    = E_REG_IC_READ40_KEY(e, DX_TIME) & ~0x1FFull;
     uint64_t ton   = e_tx_ton(e);
     uint64_t start = (dx - ton) & E_CLOCK_MASK;
@@ -348,7 +349,7 @@ int dw1000_emulation_send(struct dw1000_emulation *e) {
  * held. Returns false when the completion is ignored, the model left as
  * it was and the interrupt line not recomputed.
  */
-bool e_tx_done_locked(struct dw1000_emulation *e,
+bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
 		      uint64_t stamp, uint32_t seq) {
     E_ASSERT_LOCKED(e);
     EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ", seq=%" PRIu32 ")",
@@ -441,7 +442,7 @@ bool e_tx_done_locked(struct dw1000_emulation *e,
 	 * W4R_TIM, the programmable turnaround delay of ACK_RESP_T,
 	 * is not modelled: the receiver comes on immediately.
 	 */
-	e_rx_arm_timeouts_locked(e, e_clock_full());
+	e_rx_arm_timeouts_locked(e, now);
     } else {
 	E_SET_STATE(e, IDLE);
     }

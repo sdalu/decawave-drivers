@@ -133,11 +133,11 @@ void e_status_live_view_locked(struct dw1000_emulation *e, size_t offset,
  * "more than half a period away" is a real distance here, where at 40
  * bits it would be indistinguishable from "just behind us".
  *
- * Called before anything reads SYS_STATUS. The mutex must be held.
+ * Called before anything reads SYS_STATUS, with the instant its entry
+ * point read. The mutex must be held.
  */
-void e_status_derived_locked(struct dw1000_emulation *e) {
+void e_status_derived_locked(struct dw1000_emulation *e, emu_time_t now) {
     E_ASSERT_LOCKED(e);
-    uint64_t now      = e_clock_full();
     uint64_t sys_stat = E_REG_IC_READ40_KEY(e, SYS_STATUS);
     bool     hpdwarn  = false;
     bool     txpute   = false;
@@ -210,13 +210,13 @@ void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold) {
 #endif
 
 
-/* Recompute IRQS and report the rising edge. The model's mutex must be
- * held; nothing here leaves the model.
+/* Recompute IRQS at @p now and report the rising edge. The model's
+ * mutex must be held; nothing here leaves the model.
  */
-bool e_irq_update_locked(struct dw1000_emulation *e) {
+bool e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now) {
     E_ASSERT_LOCKED(e);
     // HPDWARN and TXPUTE are conditions; settle them before reading.
-    e_status_derived_locked(e);
+    e_status_derived_locked(e, now);
 
     /* Re-compute IRQS.
      *

@@ -336,7 +336,7 @@ static int e_rx_engage(struct dw1000_emulation *e) {
     return 0;
 }
 
-int dw1000_emulation_recv(struct dw1000_emulation *e) {
+int dw1000_emulation_recv(struct dw1000_emulation *e, emu_time_t now) {
     EMU_DEBUG("rx_start: enter (state=%s)", E_GET_STATE_STR(e));
     e_lock(e);
 
@@ -366,7 +366,6 @@ int dw1000_emulation_recv(struct dw1000_emulation *e) {
 	 * only then turns the receiver on, which is also the moment the
 	 * receive timeouts start counting (UM 7.2.40.9).
 	 */
-	uint64_t now = e_clock_full();
 	uint64_t dx  = E_REG_IC_READ40_KEY(e, DX_TIME) & ~0x1FFull;
 	uint64_t at  = e_clock_forward(now, dx);
 
@@ -391,7 +390,7 @@ int dw1000_emulation_recv(struct dw1000_emulation *e) {
 
     // Mark as RX state
     E_SET_STATE(e, RX);
-    e_rx_arm_timeouts_locked(e, e_clock_full());
+    e_rx_arm_timeouts_locked(e, now);
 
     e_unlock(e);
 
@@ -427,8 +426,8 @@ void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
  * not re-enable by itself afterwards whatever the double buffer and
  * auto-re-enable settings say.
  */
-void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
-			  uint64_t flag) {
+void e_deadline_fire_rxto(struct dw1000_emulation *e, emu_time_t now,
+			  uint64_t seq, uint64_t flag) {
     E_ASSERT_UNLOCKED(e);
     bool edge;
 
@@ -454,7 +453,7 @@ void e_deadline_fire_rxto(struct dw1000_emulation *e, uint64_t seq,
 	      (flag == DW1000_FLG_SYS_STATUS_RXPTO) ? "RXPTO" : "RXRFTO");
 
     E_SET_STATE(e, IDLE);
-    edge = e_irq_update_locked(e);
+    edge = e_irq_update_locked(e, now);
     e_unlock(e);
 
     if (edge) e_irq_fire(e);
@@ -505,7 +504,7 @@ static void e_rx_write_timing(struct dw1000_emulation *e, uint64_t stamp,
     e_rx_write_diag(e, d);
 }
 
-static bool e_lde_complete(struct dw1000_emulation *e) {
+static bool e_lde_complete(struct dw1000_emulation *e, emu_time_t now) {
     bool edge;
 
     e->lde_seq = 0;
@@ -518,14 +517,15 @@ static bool e_lde_complete(struct dw1000_emulation *e) {
 
     EMU_DEBUG("lde: run finished (stamp=0x%010" PRIx64 ")", e->lde_rx_stamp);
 
-    edge = e_irq_update_locked(e);
+    edge = e_irq_update_locked(e, now);
     if (e->lde_crc_ok)
 	e_dblbuff_advance_ic_locked(e);
 
     return edge;
 }
 
-void e_deadline_fire_lde(struct dw1000_emulation *e, uint64_t seq) {
+void e_deadline_fire_lde(struct dw1000_emulation *e, emu_time_t now,
+			 uint64_t seq) {
     E_ASSERT_UNLOCKED(e);
     bool edge;
 
@@ -536,7 +536,7 @@ void e_deadline_fire_lde(struct dw1000_emulation *e, uint64_t seq) {
 	return;
     }
 
-    edge = e_lde_complete(e);
+    edge = e_lde_complete(e, now);
     e_unlock(e);
 
     if (edge) e_irq_fire(e);
@@ -556,7 +556,7 @@ static bool e_rx_lde_pending_locked(const struct dw1000_emulation *e) {
  * *edge left alone, or failed in its header or overrun, *edge set.
  * *taken is set when a good frame is to move the IC on.
  */
-bool e_rx_arrival_locked(struct dw1000_emulation *e,
+bool e_rx_arrival_locked(struct dw1000_emulation *e, emu_time_t now,
 			 const struct emu_rx *rx, bool *edge, bool *taken) {
     E_ASSERT_LOCKED(e);
     DW1000_ASSERT((rx->len >= 2) && (rx->len <= DW1000_LEN_RX_BUFFER),
@@ -657,12 +657,12 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e,
 	 * Without it the chip goes idle and waits for the host.
 	 */
 	if (e_rx_auto_reenable(e, false)) {
-	    e_rx_arm_timeouts_locked(e, e_clock_full());
+	    e_rx_arm_timeouts_locked(e, now);
 	} else {
 	    E_SET_STATE(e, IDLE);
 	}
 
-	*edge = e_irq_update_locked(e);
+	*edge = e_irq_update_locked(e, now);
 	return false;
     }
 
@@ -686,12 +686,12 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e,
 	 * again".
 	 */
 	if (e_rx_auto_reenable(e, false)) {
-	    e_rx_arm_timeouts_locked(e, e_clock_full());
+	    e_rx_arm_timeouts_locked(e, now);
 	} else {
 	    E_SET_STATE(e, IDLE);
 	}
 
-	*edge = e_irq_update_locked(e);
+	*edge = e_irq_update_locked(e, now);
 	return false;
     }
     
@@ -815,7 +815,7 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e,
 	e->lde_rx_diag  = plan->diag;
 	e->lde_crc_ok   = crc_ok;
 	e_deadline_arm_locked(e, E_DEADLINE_LDE,
-			      e_clock_full() + plan->lde_delay, 0);
+			      now + plan->lde_delay, 0);
 	e->lde_seq = e->deadline[E_DEADLINE_LDE].seq;
     }
 
@@ -844,7 +844,7 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e,
      * the host.
      */
     if (e_rx_auto_reenable(e, crc_ok)) {
-	e_rx_arm_timeouts_locked(e, e_clock_full());
+	e_rx_arm_timeouts_locked(e, now);
     } else {
 	E_SET_STATE(e, IDLE);
     }

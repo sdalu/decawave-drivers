@@ -250,6 +250,25 @@ time. Fatal while a model exists (its threads read it unlocked). Real
 time is the default because the server stamps with real time. The
 test-hook holds and `dw1000_now()` stay on real time.
 
+**Where `now` is read.** By the entry point, under the model's mutex.
+It is passed down as `emu_time_t now` (`model.h`); no transition reads
+the clock itself.
+
+| Entry point                          | Reads `now`                   | `now` sets                                               |
+|--------------------------------------|-------------------------------|----------------------------------------------------------|
+| SPI write (`_dw1000_spi_send`)       | after the reset check         | a delayed start's lap, receive timeouts                  |
+| SPI read (`_dw1000_spi_recv`)        | after the reset check         | `SYS_TIME` (`now` masked to 40 bits), HPDWARN and TXPUTE |
+| `emu_node_rx`, `emu_node_tx_done`    | on taking the mutex           | receive timeouts, the LDE deadline, IRQS                 |
+| deadline thread                      | once per pass                 | the slot chosen and its action (no hold)                 |
+
+Two places read it again, because a wait comes between the first read
+and the use:
+
+- the SPI write, for IRQS, after a send or receive enable has returned
+  from the medium;
+- the deadline thread, for the action, after a hold of
+  `dw1000_emulation_timer_hold()` (test hooks only).
+
 **The test clock** (`DW1000_EMULATION_TEST_HOOKS` only):
 `dw1000_emulation_clock_test()` runs with real time until frozen.
 
