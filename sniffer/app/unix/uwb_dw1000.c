@@ -342,8 +342,7 @@ uwb_init(struct uwb_config *uwb_cfg)
      * the file's magic number.
      */
     INFO("Don't forget to run at boot-time:"
-	 " raspi-gpio set %d pn; raspi-gpio set %d pu",
-	 dw1000_reset.id, dw1000_wakeup.id);
+	 " raspi-gpio set %d pu", dw1000_wakeup.id);
 
     
     /*

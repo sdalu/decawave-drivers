@@ -21,6 +21,13 @@
 #include <string.h>
 #include <errno.h>
 #include <bitters/rpi.h>
+#include <bitters/version.h>
+
+/* The reset line asks for no pull (BITTERS_GPIO_BIAS_DISABLED), which an
+ * older bitters drops on an output without a word. */
+#if !BITTERS_VERSION_AT_LEAST(1, 3, 4)
+#error "bitters 1.3.4 or later is required: bias on an output line"
+#endif
 
 #include "options.h"
 

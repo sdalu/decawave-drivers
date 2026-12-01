@@ -78,7 +78,9 @@ BITTERS=/elsewhere/bitters sh probe/app/unix/build.sh -o /tmp/probe
 ```
 
 `-n` prints the compiler command without compiling. It needs
-[bitters][bitters] (default `$HOME/Repos/bitters`) and Linux, since
+[bitters][bitters] 1.3.4 or later (default `$HOME/Repos/bitters`; an
+older one is a build error, since the reset line asks for no pull) and
+Linux, since
 bitters reaches the GPIO and SPI character devices directly.
 
 ```text

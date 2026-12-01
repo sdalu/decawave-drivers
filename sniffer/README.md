@@ -464,10 +464,11 @@ On a Raspberry Pi, connect the DecaWave module to these pins:
 | 23  | SCLK    | SPI clock         |
 | 24  | CS      | SPI chip select   |
 
-The reset pin wants no pull: the chip drives RSTn high itself, and the
-Pi's boot default on it is a pull-down. The wakeup pin wants a pull-up
-held across boot, which the Pi does not do by itself. `uwb_init()` prints
-the `raspi-gpio set` lines (`pn` for reset, `pu` for wakeup) to put in a
+The reset pin wants no pull: the chip drives RSTn high itself. The
+sniffer requests it open-drain with no pull, which needs bitters 1.3.4
+or later (an older one is a build error). The wakeup pin wants a
+pull-up held across boot, which the Pi does not do by itself;
+`uwb_init()` prints the `raspi-gpio set` line (`pu`) to put in a
 boot-time script.
 
 This is the one pin map in use, shared with `probe/app/unix/config.h`
@@ -487,8 +488,8 @@ than naming sources itself (`make -s sources` here and in bitters),
 so neither list can go stale. `-n` prints the compiler command and
 compiles nothing; `-o` names the executable.
 
-It needs bitters, and looks for it at `$HOME/Repos/bitters` unless
-`BITTERS=` says otherwise:
+It needs bitters 1.3.4 or later, and looks for it at
+`$HOME/Repos/bitters` unless `BITTERS=` says otherwise:
 
 ```sh
 BITTERS=/elsewhere/bitters sh sniffer/app/unix/build.sh -o /tmp/sniffer
