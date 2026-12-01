@@ -213,9 +213,12 @@ Reporting is this program's job; the curve is the consumer's to apply.
 The carrier integrator is not even in the swinging set: double
 buffered, only the driver's sample of it is this frame's, and with
 `RXAUTR` set the chip clears it before anything can read it
-(`DW1000.md`). So `--no-rxauto` exists, trading the chip's immediate
-re-enable for a readable integrator, and without it the converted
-figure goes out as `CAPTURE_DRIFT_NONE` rather than as a 0. It is sent
+(`DW1000.md`). So the sniffer leaves RXAUTR off and the driver re-enables the
+receiver (`rx_keep_on`). With RXAUTR the chip re-enables before the
+host sees a failed reception, so frames are lost uncounted and the
+integrator reads 0; without it every lost frame is a counted error and
+the integrator is readable. A figure the chip did not give goes out as
+`CAPTURE_DRIFT_NONE` rather than as a 0. It is sent
 converted as well as raw because the conversion needs the channel and
 the bitrate, which a reader of the capture does not have.
 

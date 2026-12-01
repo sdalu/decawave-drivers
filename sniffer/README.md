@@ -37,8 +37,6 @@ Usage: uwb-sniffer [OPTIONS]* [<dst_macaddr>]
       --no-metadata          do not read timestamp/power per frame
       --dblbuff              double buffered receive (default)
       --no-dblbuff           single buffered receive
-      --rxauto               chip re-enables the receiver (default)
-      --no-rxauto            driver re-enables it; carrier drift readable
       --count=LONG           stop after N frames (default: no limit)
       --stats=INT            report counters every N seconds (default: off)
       --dissector=STRING     load a dissector from FILE[:args] (repeatable)
@@ -161,13 +159,14 @@ decode one, strip the prefix and convert back, for example
 `drift_ppm` and `carrier_ppm` are both the transmitter's clock against
 this receiver's, positive when the transmitter runs fast; the raw
 `RXTOFS` on the wire is the other way round, as the chip reports it
-(`wire.h`). The carrier figure needs --no-rxauto or --no-dblbuff:
-double buffered with the chip re-enabling the receiver itself, the
-default, the integrator is cleared before it can be read, and the field
-says `n/a` rather than a 0 that would read as no offset. --no-rxauto leaves the re-enable to the
-driver, once it has taken the frame's readings, so the receiver is
-down for the host's reaction time after every frame instead of not at
-all, and a frame that starts in that window is missed.
+(`wire.h`). The carrier figure needs no option. The sniffer leaves the chip's
+receiver re-enable (RXAUTR) off and the driver re-enables the receiver
+once it has taken the frame's readings. With RXAUTR the chip re-enables
+before the host sees a failed reception, so frames are lost uncounted
+and the carrier integrator reads 0; without it every lost frame shows as
+a counted error and the carrier figure is available. The receiver is
+down for the host's reaction time after every frame, and a frame that
+starts in that window is missed.
 
 --count N stops the run after N frames have been delivered (past the
 dissect filter and accepted by every output still open); --stats N
@@ -411,10 +410,8 @@ on stderr when the count moves: `lost N frame(s): forwarding fell behind
 the radio`. An overrun on the *chip* (both buffers held and a third
 frame arriving) loses frames too, but earlier and for a different
 reason, so it is counted and reported separately: the driver recovers it
-and reports it through the `rx_error` callback, which re-arms the
-receiver unless the driver keeps it on itself (`--no-rxauto` or
-`--no-dblbuff`). That
-callback is not optional under double buffering, as
+and reports it through the `rx_error` callback, which re-arms nothing
+because the driver keeps the receiver on itself. That callback is not optional under double buffering, as
 `dw1000_initialise()` refuses `dblbuff` without one.
 
 Whether the ring's depth of 16 is enough for a given run is measured,

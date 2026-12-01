@@ -52,11 +52,6 @@ static void (*uwb_cb_rx_bad_frame)(
  */
 static struct uwb_rx_errors rx_errors;
 
-/* The rx_keep_on choice made at init: when set, the driver enables the
- * receiver itself at the end of every event pass and the callbacks
- * re-arm nothing (dw1000.h, rx_keep_on). */
-static bool driver_keeps_rx_on;
-
 /* The chip side of capture.c's read-out seam, in both its forms. Which
  * one uwb_capture_ops() hands back is the whole of what `--metadata`
  * and `--no-metadata` select: with read_meta NULL the callback spends no
@@ -120,8 +115,14 @@ static dw1000_config_t DW0_config = {
     .leds             = DW1000_LED_ALL,
     .leds_blink_time  = 3,
     .lde_loading      = 1,     // Loading of LDE microcode
-    .rxauto           = 1,     // Automatically re-enable receiver;
-                               // uwb_init() may clear it
+    /* RXAUTR stays off: with it the chip re-enables the receiver before
+     * the host sees a failed reception, so frames are lost uncounted and
+     * the carrier integrator reads 0. Without it every lost frame is a
+     * counted error and the carrier figure is available. The driver
+     * keeps the receiver on instead (rx_keep_on). See DW1000.md, "RXAUTR
+     * clears the carrier integrator before a host can read it". */
+    .rxauto           = 0,
+    .rx_keep_on       = 1,
     /* Double receive buffer (UM 4.3.3): the driver re-enables the
      * receiver in the good-frame path *before* calling rx_ok, so the next
      * frame lands in the other buffer while this one is read out, and it
@@ -129,7 +130,7 @@ static dw1000_config_t DW0_config = {
      * obligations follow, both met by _rx_ok() below and by capture.c:
      * the callback must not re-enable the receiver itself, and it must
      * read the frame out before returning: RX_BUFFER swings with the
-     * pointer. rxauto is on beside it unless --no-rxauto clears it. See
+     * pointer. See
      * hw/drivers/dw1000/README.md, "Double buffered receive".
      */
     .dblbuff          = 1,	   // uwb_init() may clear it
@@ -187,9 +188,10 @@ _rx_bad_frame(dw1000_t *drv, uint32_t status, size_t length)
 
 
 /* Every receive error, the overrun included, arrives here, and re-arming
- * is the host's job for all of them unless the driver keeps the receiver
- * on (driver_keeps_rx_on): the driver's overrun recovery puts the chip
- * back in order and reports, but enables nothing.
+ * is the driver's job, not this callback's: rx_keep_on is set, so the
+ * driver enables the receiver at the end of every event pass, and its
+ * overrun recovery puts the chip back in order and reports, but enables
+ * nothing itself.
  *
  * The response is the same whatever the reason. Counting the status word
  * is not about the response but about the report: an overrun (RXOVRR) means frames were received and
@@ -202,6 +204,8 @@ _rx_bad_frame(dw1000_t *drv, uint32_t status, size_t length)
 static void
 _rx_error(dw1000_t *drv, uint32_t status)
 {
+    (void)drv;
+
     rx_errors.total++;
 
     /* Not mutually exclusive, and not counted as if they were: one
@@ -229,11 +233,9 @@ _rx_error(dw1000_t *drv, uint32_t status)
 		    DW1000_FLG_SYS_STATUS_RXOVRR)))
 	rx_errors.unexplained++;
 
-    /* With rx_keep_on the driver re-enables the receiver at the end of
-     * this pass; a second enable from here would be the callback
-     * re-arming what dw1000.h says it re-arms nothing of. */
-    if (!driver_keeps_rx_on)
-	dw1000_rx_start(drv, DW1000_RX_IMMEDIATE);
+    /* No re-arm here: with rx_keep_on the driver re-enables the receiver
+     * at the end of this pass, and a second enable from this callback
+     * would re-arm what dw1000.h says it re-arms nothing of. */
 }
 
 
@@ -399,25 +401,10 @@ uwb_init(struct uwb_config *uwb_cfg)
 	    cfg->rx_antenna_delay = (uint16_t)uwb_cfg->antenna.rx_delay;
 
 	/* rx_error stays registered either way: without double buffering
-	 * dw1000_initialise() does not require it, but every receive
-	 * error still leaves the receiver off and needs re-arming, and it
-	 * is still the only place the error counts come from.
+	 * dw1000_initialise() does not require it, but it is still the
+	 * only place the error counts come from.
 	 */
 	cfg->dblbuff = uwb_cfg->dblbuff ? 1 : 0;
-
-	/* RXAUTR re-enables after a good frame only double buffered:
-	 * single buffered it does so after a failure alone (UM §7.2.6),
-	 * and a single buffered capture relying on it took one frame and
-	 * went deaf (2026-10-03, rpi-b). So the driver's receiver policy
-	 * (rx_keep_on) re-arms at the end of every pass whenever the chip
-	 * will not: single buffered, or without RXAUTR. Double buffered
-	 * without RXAUTR the driver's own early enable, once it has
-	 * sampled the frame's readings, does it first. The chip's
-	 * re-enable comes earlier still, and its earliness is what clears
-	 * the carrier integrator. */
-	cfg->rxauto     = uwb_cfg->rxauto ? 1 : 0;
-	cfg->rx_keep_on = (uwb_cfg->rxauto && uwb_cfg->dblbuff) ? 0 : 1;
-	driver_keeps_rx_on = (cfg->rx_keep_on != 0);
     }
 
     dw1000_init(drv, cfg);                             // DW creation

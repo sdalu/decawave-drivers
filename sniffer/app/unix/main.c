@@ -162,7 +162,6 @@ struct config config = {
     .stats          = 0,
     .no_metadata    = 0,
     .no_dblbuff     = 0,
-    .no_rxauto      = 0,
 };
 
 
@@ -226,7 +225,6 @@ static struct uwb_config uwb_config = {
     .frame_delivery = _rx_ok,
     .bad_frame_delivery = _rx_bad_frame,
     .dblbuff        = true,
-    .rxauto         = true,
 };
 
 
@@ -810,7 +808,6 @@ int main(int argc, const char* argv[]) {
     uwb_config.antenna.rx_delay = (int32_t)config.rx_antd;
 
     uwb_config.dblbuff = config.no_dblbuff ? false : true;
-    uwb_config.rxauto  = config.no_rxauto  ? false : true;
 
     if (uwb_init(&uwb_config) < 0) {
 	DIE("failed to initialise dw1000 driver");

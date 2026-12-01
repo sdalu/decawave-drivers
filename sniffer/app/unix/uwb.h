@@ -37,13 +37,11 @@ struct uwb_config {
      * Turning it off is what `--no-dblbuff` is for, and it is a fallback
      * rather than a mode: without it the chip is deaf for the whole
      * read-out of every frame, which is what a sniffer can least afford
-     * (hw/drivers/dw1000/README.md says so, and adds that rxauto does
-     * not cover that window).
+     * (hw/drivers/dw1000/README.md says so).
      *
-     * Nothing else in this program changes with it but who re-arms the
-     * receiver after a good frame: single buffered RXAUTR does not
-     * (UM §7.2.6, and the bench), so the driver's receiver policy does,
-     * without the loop's help either way; the read-out still happens
+     * Nothing else in this program changes with it: the driver's
+     * receiver policy (rx_keep_on) re-arms the receiver after every
+     * frame and every error either way, without the loop's help; the read-out still happens
      * inside the callback,
      * because there is no reason to move it out; and rx_error is still
      * registered, because every receive error leaves the receiver off
@@ -51,16 +49,6 @@ struct uwb_config {
      * come from.
      */
     bool dblbuff;
-
-    /**
-     * The chip's own receiver re-enable (RXAUTR), on unless told
-     * otherwise. It is what keeps the receiver up with the least dead
-     * time, and it costs the carrier integrator, which the chip clears
-     * on that re-enable before it can be read (DW1000.md). `--no-rxauto`
-     * trades the one for the other: the driver's receiver policy
-     * (rx_keep_on) re-arms instead, once the frame has been read out.
-     */
-    bool rxauto;
 };
 
 /**

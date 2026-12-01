@@ -175,6 +175,25 @@ case_raw_is_unknown(void)
 }
 
 static const char *
+case_rxauto_is_unknown(void)
+{
+    const char *opt[] = { "--rxauto", "--no-rxauto" };
+
+    for (size_t i = 0; i < sizeof opt / sizeof opt[0]; i++) {
+	const char *av[] = { "uwb-sniffer", "-w", "out.pcapng", opt[i] };
+	char err[512];
+
+	int st = RUN(av, st, err);
+	if (st != EXIT_ERROR)
+	    return REASON("%s ended with status %d, want %d",
+			  opt[i], st, EXIT_ERROR);
+	if (strstr(err, opt[i]) == NULL)
+	    return REASON("the message does not name %s: %s", opt[i], err);
+    }
+    return NULL;
+}
+
+static const char *
 case_bad_value(void)
 {
     const char *av[] = { "uwb-sniffer", "-w", "out.pcapng",
@@ -371,6 +390,8 @@ main(void)
     step("an unknown option ends the run and is named",
 	 case_unknown_option());
     step("--raw is an unknown option", case_raw_is_unknown());
+    step("--rxauto and --no-rxauto are unknown options",
+	 case_rxauto_is_unknown());
     step("a value popt cannot read ends the run and is named",
 	 case_bad_value());
     step("an option missing its value ends the run and is named",

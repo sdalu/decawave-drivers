@@ -75,7 +75,8 @@ struct capture_meta {
     int32_t  carrier_drift;	/**< dw1000_rx_get_carrier_drift(), in
 				     parts per 10^12: positive when the
 				     TRANSMITTER's clock runs fast;
-				     CAPTURE_DRIFT_NONE under --rxauto  */
+				     CAPTURE_DRIFT_NONE when the
+				     chip gave no reading                */
 };
 
 /**
