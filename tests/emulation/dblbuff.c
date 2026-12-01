@@ -2440,6 +2440,99 @@ step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct stub *s)
     return NULL;
 }
 
+/* A frame arriving while the previous frame's LDE run is still pending:
+ * a receive plan whose lde_delay is longer than the gap between two
+ * frames, double buffered with RXAUTR. The second frame is dropped and
+ * the first completes with its own values: its payload in the buffer,
+ * its plan's FP_INDEX at LDEDONE, one ICRBP move and no RXOVRR (UM 4.3.5
+ * raises an overrun only with both buffers held). On the frozen clock
+ * the burst's two frames both land inside the first frame's run.
+ */
+#define LDE_FIRST_FP_INDEX      0x111
+#define LDE_SECOND_FP_INDEX     0x222
+
+static const char *
+step_frame_during_lde_dropped_body(dw1000_t *dw, struct stub *s)
+{
+    const uint64_t run = DW1000_TX_DELAYED_US(LDE_RUN_LONG_US);
+    unsigned    first;
+    int         id, host, ic, host_before, ic_before;
+    uint16_t    fp_index;
+    uint32_t    st;
+    const char *why;
+
+    if ((why = restart(dw)) != NULL)
+	return why;
+
+    dw1000_emulation_rx_next(g_emulation,
+	&(struct dw1000_emulation_rx_plan){
+	    .lde_delay = run, .diag.fp_index = LDE_FIRST_FP_INDEX });
+    dw1000_emulation_rx_next(g_emulation,
+	&(struct dw1000_emulation_rx_plan){
+	    .lde_delay = run, .diag.fp_index = LDE_SECOND_FP_INDEX });
+
+    pthread_mutex_lock(&s->lock);
+    first = s->next_id;
+    pthread_mutex_unlock(&s->lock);
+    buffer_pointers(dw, &host_before, &ic_before);
+
+    start_burst(dw, s, 2);
+    if (!frames_landed(s))
+	return "the two frames the medium was asked for were not handled";
+
+    id = buffered_frame_id(dw);
+    if (id != (int)first)
+	return REASON("the buffer holds frame %d during the first frame's"
+		      " LDE run, want %u: the second frame overwrote it",
+		      id, first);
+
+    if ((why = advance(run)) != NULL)
+	return why;
+    st = sys_status(dw);
+    buffer_pointers(dw, &host, &ic);
+    fp_index = _dw1000_reg_read16(dw, DW1000_REG_RX_TIME,
+				  DW1000_OFF_RX_TIME_FP_INDEX);
+    printf("    status after the run       : 0x%08" PRIx32
+	   " (HSRBP %d, ICRBP %d, FP_INDEX 0x%03x)\n", st, host, ic,
+	   (unsigned)fp_index);
+
+    if (!(st & DW1000_FLG_SYS_STATUS_LDEDONE))
+	return REASON("no LDEDONE once the first frame's run was due"
+		      " (0x%08" PRIx32 "): its run was replaced", st);
+    if (fp_index != LDE_FIRST_FP_INDEX)
+	return REASON("FP_INDEX is 0x%03x at LDEDONE, want the first"
+		      " frame's 0x%03x", (unsigned)fp_index,
+		      LDE_FIRST_FP_INDEX);
+    if (st & DW1000_FLG_SYS_STATUS_RXOVRR)
+	return REASON("RXOVRR stands (0x%08" PRIx32 ") with one buffer"
+		      " held", st);
+    if ((host != host_before) || (ic == ic_before))
+	return REASON("HSRBP %d and ICRBP %d after the run, from %d and"
+		      " %d: want one ICRBP move, for the first frame",
+		      host, ic, host_before, ic_before);
+    if ((id = buffered_frame_id(dw)) != (int)first)
+	return REASON("the host's buffer holds frame %d after the run,"
+		      " want %u", id, first);
+
+    /* The run's second length: the dropped frame armed nothing. */
+    if ((why = advance(run)) != NULL)
+	return why;
+    buffer_pointers(dw, &host, &ic);
+    if (ic == ic_before)
+	return REASON("ICRBP moved again (%d) a run later: the dropped"
+		      " frame completed after all", ic);
+    return NULL;
+}
+
+static const char *
+step_frame_during_lde_dropped(dw1000_t *dw, struct stub *s)
+{
+    const char *why = frozen(step_frame_during_lde_dropped_body, dw, s);
+
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 static const char *
 step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct stub *s)
 {
@@ -3092,6 +3185,8 @@ main(void)
                                     step_lde_cut_frame_is_an_error(&dw, &stub));
     step("a TRXOFF cancels an LDE run already on its way",
                                     step_trxoff_cancels_lde_on_its_way(&dw, &stub));
+    step("a frame during an LDE run is dropped",
+                                    step_frame_during_lde_dropped(&dw, &stub));
     step("a TRXOFF cancels a frame wait timeout already on its way",
                                     step_trxoff_cancels_rxto_on_its_way(&dw, &stub));
     step("the carrier integrator is the frame's",

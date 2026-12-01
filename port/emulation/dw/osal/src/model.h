@@ -95,6 +95,13 @@ struct dw1000_emulation {
     struct dw1000_emulation_rx_diagnostics
 			lde_rx_diag;    /* RX_TIME's and RX_FQUAL's rest   */
     bool		lde_crc_ok;     /* only a good CRC moves ICRBP     */
+    /* The E_DEADLINE_LDE stamp of the phase still to complete, 0 for
+     * none. The slot's own flag is not enough: the deadline thread
+     * clears it when it takes the run, before the run is written, and a
+     * cancel bumps the slot's stamp, so a phase is pending while the
+     * two stamps agree.
+     */
+    uint64_t		lde_seq;
 
     pthread_mutex_t	mutex;
     rsvc_t 		*rsvc;

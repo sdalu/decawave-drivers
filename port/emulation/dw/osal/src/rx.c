@@ -526,6 +526,7 @@ static void e_rx_write_timing(struct dw1000_emulation *e, uint64_t stamp,
 static bool e_lde_complete(struct dw1000_emulation *e) {
     bool edge;
 
+    e->lde_seq = 0;
     e_rx_write_timing(e, e->lde_rx_stamp, e->lde_rx_rawst, &e->lde_rx_diag);
 
     uint32_t sys_status = E_REG_IC_READ32_KEY(e, SYS_STATUS);
@@ -559,6 +560,14 @@ void e_deadline_fire_lde(struct dw1000_emulation *e, uint64_t seq) {
     if (edge) e_irq_fire(e);
 }
 
+
+/* Whether a frame's LDE phase is still to complete, armed or taken by
+ * the deadline thread and not yet written. The mutex must be held.
+ */
+static bool e_rx_lde_pending_locked(const struct dw1000_emulation *e) {
+    return (e->lde_seq != 0) &&
+	   (e->deadline[E_DEADLINE_LDE].seq == e->lde_seq);
+}
 
 /* The RX case of rsvc_uwb_handler(), with the model's mutex held.
  * Returns false when the frame ends early: lost to a receiver that
@@ -597,6 +606,22 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e,
     if (! E_IS_STATE(e, RX)) {
 	EMU_WARNING("packet lost (receiver not enabled: %s)",
 		    E_GET_STATE_STR(e));
+	return false;
+    }
+
+    /* A frame arriving while the previous one's LDE phase is pending,
+     * which only a receive plan whose lde_delay is longer than the gap
+     * between frames brings about. Writing it would overwrite that
+     * frame in the buffer it has not yet left and replace its run, and
+     * UM 4.3.5 raises RXOVRR only with both buffers held; what the chip
+     * does is not documented. So the frame is dropped, its plan taken as
+     * any frame takes one, and the first completes untouched.
+     */
+    if (e_rx_lde_pending_locked(e)) {
+	(void)e_rx_plan_take_locked(e);
+	EMU_WARNING("frame dropped: the previous frame's LDE phase is"
+		    " still pending (a receive plan's lde_delay longer"
+		    " than the gap between frames)");
 	return false;
     }
 
@@ -810,6 +835,7 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e,
 	e->lde_crc_ok   = crc_ok;
 	e_deadline_arm_locked(e, E_DEADLINE_LDE,
 			      e_clock_full() + plan->lde_delay, 0);
+	e->lde_seq = e->deadline[E_DEADLINE_LDE].seq;
     }
 
     // Write status

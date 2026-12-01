@@ -457,6 +457,9 @@ frame arrives                                   + lde_delay
 - **Errata 1.4**: none of TX-1, RX-1, IRQ-1.
 - **Overrun corruption**: UM §4.3.5 corrupts the buffered frames; here
   they survive.
+- **A frame during an LDE phase**: dropped with a warning, the pending
+  frame completing untouched; it arises only when a receive plan's
+  `lde_delay` exceeds the gap between frames.
 
 
 ## Source layout
