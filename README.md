@@ -92,7 +92,10 @@ end of its socket; see
         │
         ▾
    dw1000_hardreset()         pulses RSTn, if wired   void
-        │
+     or
+   dw1000_hardreset_check()   pulses RSTn, reads      0; -1 answered while
+        │                     DEV_ID held and after   held, -2 not after,
+        │                     the release             -3 no RSTn wired
         ▾
    dw1000_initialise()        probes the device ID,   0, or -1 when the
         │                     loads the LDE code,     device ID is not
@@ -114,6 +117,11 @@ catches it runs in every build, not only where assertions are enabled.
 `dw1000_radio_is_valid()` is that same check on its own, for a host that
 must know a configuration is acceptable before it does something it
 cannot undo.
+
+`dw1000_hardreset_check()` is the reset that proves RSTn reaches the
+chip: DEV_ID must not answer while the line is held, and must read
+`0xDECA0130` after the release. A reset that does not reach the chip
+leaves it as the last run left it; `dw1000_hardreset()` cannot tell.
 
 `dw1000_config_t` must outlive the driver (`dw1000_init()` keeps the
 pointer), while `dw1000_radio_t` is copied by value, so a local is
