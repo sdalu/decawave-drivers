@@ -85,3 +85,10 @@
   \title{\texorpdfstring
     {{\Huge\bfseries #1}\\[0.5ex]{\Large #2}}
     {#1 (#2)}}}
+
+% A page of floats starts at its top: by default LaTeX centres them
+% vertically, which leaves a short table floating mid-page.
+\makeatletter
+\setlength{\@fptop}{0pt}
+\setlength{\@fpsep}{\floatsep}
+\makeatother
