@@ -328,10 +328,11 @@ reset: held DEV_ID=0x… released DEV_ID=0x…
 
 `held` is DEV_ID read while RSTn is held low, which must not be the
 chip's answer; `released` is DEV_ID read after the release, which must
-be `0xDECA0130`. The probe stops with an error in two cases: the chip
-answered while RSTn was held (`the reset line does not reach the
-DW1000`), and the chip did not identify after the release (`DW1000 not
-identified after reset`).
+be `0xDECA0130`. The probe stops with an error in three cases: no reset
+line is configured, before the `reset:` line (`no reset line
+configured`); the chip answered while RSTn was held (`the reset line
+does not reach the DW1000`); the chip did not identify after the
+release (`DW1000 not identified after reset`).
 
 ```text
          │◂─── 1 ms ────▸│◂─────────────── 8 ms ───────────────▸│

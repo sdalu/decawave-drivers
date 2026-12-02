@@ -349,6 +349,9 @@ bring_up(struct probe_options *o)
         uint32_t held_id = 0, after_id = 0;
         int      rc = dw1000_hardreset_check(&dw0, &held_id, &after_id);
 
+        /* Nothing was read: without a reset line there is no check. */
+        if (rc == -3)
+            DIE("no reset line configured: the reset cannot be checked");
         INFO("reset: held DEV_ID=0x%08" PRIx32 " released DEV_ID=0x%08" PRIx32,
              held_id, after_id);
         if (rc == -1)

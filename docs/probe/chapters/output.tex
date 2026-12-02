@@ -15,8 +15,9 @@ reset: held DEV_ID=0x... released DEV_ID=0x...
   \item \texttt{released} is \texttt{DEV\_ID} read after the release, which must be \texttt{0xDECA0130}.
 \end{itemize}
 
-The probe stops with an error in two cases (\cref{fig:reset-check}):
+The probe stops with an error in three cases (\cref{fig:reset-check}):
 \begin{itemize}
+  \item no reset line is configured, before the \texttt{reset:} line: \texttt{no reset line configured};
   \item the chip answered while RSTn was held: \texttt{the reset line does not reach the DW1000};
   \item the chip did not identify after the release: \texttt{DW1000 not identified after reset}.
 \end{itemize}
