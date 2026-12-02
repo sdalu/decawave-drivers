@@ -41,6 +41,7 @@
 # smoke is built a fourth time as smoke_tsan with -fsanitize=thread: a
 # data race between the model's threads, or between them and the node,
 # fails it, any ThreadSanitizer report counting even when the steps pass.
+# The plain smoke build wraps rsvc_open() and free() to count contexts.
 #
 # dblbuff is built twice. Errata 1.4 RX-1 needs a TX write past index 127,
 # which the 127 byte standard frame cannot reach, so the second build
@@ -106,6 +107,11 @@ for t in $tests; do
 
     # One file, two builds: see the note at the top.
     case $t in
+    # smoke.c counts the contexts rsvc_open() returns against the free()
+    # calls through the link's --wrap of both, in this build only
+    smoke)	       file=smoke
+		       extra="-DSMOKE_COUNT_CONTEXTS=1
+			      -Wl,--wrap=rsvc_open -Wl,--wrap=free" ;;
     smoke_accumulator) file=smoke
 		       extra="-DDW1000_WITH_ACCUMULATOR=1
 			      -DDW1000_EMULATION_TEST_HOOKS=1" ;;

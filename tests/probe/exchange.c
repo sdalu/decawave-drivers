@@ -4255,6 +4255,7 @@ main(void)
     rsvc_close(rsvc);
     pthread_join(stub_thread, NULL);
     dw1000_emulation_destroy(emulation);
+    rsvc_free(rsvc);
     close(stub.fd);
 
     unlink(sockpath);

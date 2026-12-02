@@ -271,12 +271,19 @@ runtime's and fatal on a sim node; so is `dw1000_emulation_destroy()`
 2. `rsvc_close(rsvc)`: after it the reader is joined and the
    descriptor closed; a second call does nothing.
 3. `dw1000_emulation_destroy(e)`: the model is freed.
+4. `rsvc_free(rsvc)`: the context is freed (closed first if step 2
+   did not run). Last, once every model on the connection is
+   destroyed: a destroy reads the context.
+
+`_rsvc_cleanup(rsvc)` is not a shutdown step: it only unlinks the
+client socket path, for a process that exits from `atexit()` or a
+signal handler with its threads still running.
 
 `dw1000_emulation_destroy()` first unregisters its handler
 (`rsvc_unregister()` returns once no call of that type is running), then
 does step 1 if needed. Steps 2 and 3 may therefore come in either
 order; frames arriving after the unregistration are dropped. Not safe:
-`destroy` and `rsvc_close` from two threads at once, or any of the three
+`destroy` and `rsvc_close` from two threads at once, or any of the four
 from the line callback. A handler may unregister its own type.
 
 ### The clock
@@ -666,9 +673,10 @@ and sends it just ahead of that one's; `burst` makes the next
 server answering nothing else meanwhile. `fx_wire_vanish()` takes a
 server away as an exiting process does.
 
-- `smoke.c`: on `fx_create_sim()`, except four steps on `fx_wire`
+- `smoke.c`: on `fx_create_sim()`, except five steps on `fx_wire`
   (malformed datagrams, the IRQ hold, a descriptor released on close,
-  destroy before close); covers send, receive, bad FCS,
+  destroy before close, a context given back by `rsvc_free()`, the
+  last in the plain `smoke` build only); covers send, receive, bad FCS,
   ranging frame, the callback calling the driver, teardown, receive
   plans.
 - `timing.c`: on `fx_create_sim()`, delivery off, except two steps on
@@ -686,7 +694,7 @@ server away as an exiting process does.
 
 | Build               | Source          | Adds                                                |
 |---------------------|-----------------|-----------------------------------------------------|
-| `smoke`             | `smoke.c`       | —                                                   |
+| `smoke`             | `smoke.c`       | wraps `rsvc_open` and `free` to count contexts      |
 | `smoke_accumulator` | `smoke.c`       | `DW1000_WITH_ACCUMULATOR`, test hooks               |
 | `smoke_asan`        | `smoke.c`       | `-fsanitize=address` (destroy before close)         |
 | `smoke_tsan`        | `smoke.c`       | `-fsanitize=thread`, any report fails it            |

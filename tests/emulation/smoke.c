@@ -1068,7 +1068,8 @@ open_fds(void)
 }
 
 /* rsvc_close() gives back the descriptor rsvc_open() took, and a second
- * rsvc_close() on the same context is harmless.
+ * rsvc_close() on the same context is harmless: rsvc_free() after them
+ * closes nothing more.
  */
 static const char *
 step_close_releases_fd(void)
@@ -1089,8 +1090,8 @@ step_close_releases_fd(void)
 	}
 	rsvc_close(rs);
 	rsvc_close(rs);
+	rsvc_free(rs);
 	fx_wire_stop(w);
-	/* The context is deliberately not freed: it is opaque here. */
     }
 
     int after = open_fds();
@@ -1148,8 +1149,13 @@ step_destroy_before_close(void)
 	return "dw1000_emulation_create failed";
 
     atomic_init(&flood.stop, false);
-    if (pthread_create(&flood_thread, NULL, flooder, &flood) != 0)
+    if (pthread_create(&flood_thread, NULL, flooder, &flood) != 0) {
+	dw1000_emulation_stop(em);
+	dw1000_emulation_destroy(em);
+	rsvc_free(rs);
+	fx_wire_stop(flood.wire);
 	return "cannot start the flooding thread";
+    }
     usleep(20000);
 
     dw1000_emulation_stop(em);
@@ -1158,10 +1164,101 @@ step_destroy_before_close(void)
 
     atomic_store(&flood.stop, true);
     pthread_join(flood_thread, NULL);
-    rsvc_close(rs);
+    rsvc_free(rs);
     fx_wire_stop(flood.wire);
     return NULL;
 }
+
+#if defined(SMOKE_COUNT_CONTEXTS)
+/* rsvc_open() and free(), reached through the link's --wrap
+ * (tests/tests-emulation.sh, the smoke build only). While ctx_counting
+ * is set, each context rsvc_open() returns takes a slot, and the free()
+ * of that pointer empties it. Any thread may call free(), so the slots
+ * are atomic.
+ */
+#define CTX_ROUNDS 4
+
+rsvc_t *__real_rsvc_open(char *socket_path, char *nickname, int *error);
+rsvc_t *__wrap_rsvc_open(char *socket_path, char *nickname, int *error);
+void    __real_free(void *p);
+void    __wrap_free(void *p);
+
+static atomic_bool     ctx_counting;
+static atomic_int      ctx_opened;
+static _Atomic(void *) ctx_slot[CTX_ROUNDS];
+
+rsvc_t *
+__wrap_rsvc_open(char *socket_path, char *nickname, int *error)
+{
+    rsvc_t *rs = __real_rsvc_open(socket_path, nickname, error);
+
+    if (rs != NULL && atomic_load(&ctx_counting)) {
+	int i = atomic_fetch_add(&ctx_opened, 1);
+	if (i < CTX_ROUNDS)
+	    atomic_store(&ctx_slot[i], (void *)rs);
+    }
+    return rs;
+}
+
+void
+__wrap_free(void *p)
+{
+    if (p != NULL) {
+	for (size_t i = 0; i < CTX_ROUNDS; i++) {
+	    void *expected = p;
+	    if (atomic_compare_exchange_strong(&ctx_slot[i], &expected, NULL))
+		break;
+	}
+    }
+    __real_free(p);
+}
+
+/* rsvc_free() gives back to the allocator the context rsvc_open()
+ * returned, with an emulation created and destroyed on it or with none.
+ */
+static const char *
+step_free_releases_context(void)
+{
+    atomic_store(&ctx_counting, true);
+    for (int i = 0; i < CTX_ROUNDS; i++) {
+	struct fx_wire *w = fx_wire_start("release");
+	rsvc_t         *rs;
+
+	if (w == NULL) {
+	    atomic_store(&ctx_counting, false);
+	    return REASON("no medium on round %d", i);
+	}
+	rs = rsvc_open((char *)fx_wire_path(w), (char *)"release", NULL);
+	if (rs == NULL) {
+	    atomic_store(&ctx_counting, false);
+	    fx_wire_stop(w);
+	    return REASON("rsvc_open failed on round %d", i);
+	}
+	if (i % 2 == 1) {
+	    struct dw1000_emulation *em = dw1000_emulation_create(rs, NULL,
+								  NULL);
+	    dw1000_emulation_stop(em);
+	    dw1000_emulation_destroy(em);
+	}
+	rsvc_free(rs);
+	fx_wire_stop(w);
+    }
+    atomic_store(&ctx_counting, false);
+
+    int opened = atomic_load(&ctx_opened);
+    if (opened != CTX_ROUNDS)
+	return REASON("%d contexts counted for %d rsvc_open() calls",
+		      opened, CTX_ROUNDS);
+    int kept = 0;
+    for (size_t i = 0; i < CTX_ROUNDS; i++)
+	if (atomic_load(&ctx_slot[i]) != NULL)
+	    kept++;
+    if (kept != 0)
+	return REASON("%d of %d contexts never reached free()",
+		      kept, CTX_ROUNDS);
+    return NULL;
+}
+#endif
 
 
 /*----------------------------------------------------------------------*/
@@ -1323,6 +1420,10 @@ main(void)
 
     step("close releases its descriptor", step_close_releases_fd());
     step("destroy before close", step_destroy_before_close());
+#if defined(SMOKE_COUNT_CONTEXTS)
+    step("a released connection gives its context back",
+			step_free_releases_context());
+#endif
 
     dw1000_txrx_off(&live.dw);
     dw1000_txrx_off(&wired.dw);
@@ -1330,7 +1431,7 @@ main(void)
     drain(wire_emup);
     fx_destroy(f);
     dw1000_emulation_destroy(wire_emup);
-    rsvc_close(rsvc);
+    rsvc_free(rsvc);
     fx_wire_stop(wire);
 
     step("cleanup", (stat(dir, &st) < 0 && errno == ENOENT)

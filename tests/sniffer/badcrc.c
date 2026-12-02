@@ -526,6 +526,9 @@ main(void)
     dw1000_txrx_off(&dw);
     rsvc_close(rsvc);
     pthread_join(stub_thread, NULL);
+    dw1000_emulation_stop(emulation);
+    dw1000_emulation_destroy(emulation);
+    rsvc_free(rsvc);
     close(stub.fd);
 
     unlink(sockpath);

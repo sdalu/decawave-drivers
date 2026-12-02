@@ -68,7 +68,9 @@ typedef void (*rsvc_interrupt_handler_t)(rsvc_t *rsvc, uint16_t type,
  * @param nickname		nickname (must be unique)
  * @param error			if not NULL, will hold error
  *
- * @return pointer to rsvc context or NULL in case of error
+ * @return pointer to rsvc context or NULL in case of error. The caller
+ *         owns the context and releases it with rsvc_free(); nothing
+ *         else frees it.
  */
 rsvc_t *rsvc_open(char *socket_path, char *nickname, int *error);
 
@@ -79,13 +81,36 @@ rsvc_t *rsvc_open(char *socket_path, char *nickname, int *error);
  * does nothing. It must not run while another thread is in a call on
  * the same context, since it destroys the lock that call still takes.
  * The context stays allocated, so that a second call is safe: the
- * caller frees it with free() once nothing uses it.
+ * caller releases it with rsvc_free() once nothing uses it.
  *
  * @param rsvc		pointer to rsvc context
  */
 void rsvc_close(rsvc_t *rsvc);
 
 
+/**
+ * Release the context: rsvc_close() if not done already, then free it.
+ *
+ * The release of what rsvc_open() returned, called once. Every
+ * emulation created on the context must be stopped and destroyed first:
+ * its threads send through the context, and its destroy reads it to
+ * unregister its handler.
+ *
+ * @param rsvc		pointer to rsvc context, or NULL
+ */
+void rsvc_free(rsvc_t *rsvc);
+
+
+/**
+ * Unlink the client socket path, and nothing else: no message is sent,
+ * no thread is stopped, nothing is closed or released.
+ *
+ * For a process that exits without stopping its threads (from atexit()
+ * or a crash-signal handler), so that no socket file is left behind.
+ * Async-signal-safe: it calls unlink() alone.
+ *
+ * @param rsvc		pointer to rsvc context, or NULL
+ */
 void _rsvc_cleanup(rsvc_t *rsvc);
 
 

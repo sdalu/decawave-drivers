@@ -2851,7 +2851,7 @@ main(void)
 		" %d ms\n", EVENT_TIMEOUT_MS);
     fx_destroy(f);
     dw1000_emulation_destroy(g_wire);
-    rsvc_close(rsvc);
+    rsvc_free(rsvc);
     fx_wire_stop(wire);
 
     return failures == 0 ? 0 : 1;

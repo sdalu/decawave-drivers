@@ -873,6 +873,15 @@ rsvc_close(rsvc_t *rsvc)
 }
 
 void
+rsvc_free(rsvc_t *rsvc)
+{
+    if (rsvc == NULL)
+	return;
+    rsvc_close(rsvc);
+    free(rsvc);
+}
+
+void
 _rsvc_cleanup(rsvc_t *rsvc)
 {
     if (rsvc != NULL)

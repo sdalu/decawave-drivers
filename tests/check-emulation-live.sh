@@ -78,7 +78,8 @@ main(void)
     (void)irq; (void)reset; (void)spi;
     (void)DW1000_VERSION_STRING;
 
-    _rsvc_cleanup(rsvc);
+    dw1000_emulation_destroy(e);
+    rsvc_free(rsvc);
     return 0;
 }
 EOF

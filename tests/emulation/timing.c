@@ -5877,7 +5877,7 @@ step_lifecycle(dw1000_t *dw, struct fx_wire *w)
 	dw1000_emulation_stop(em);
 	rsvc_close(rs);
 	dw1000_emulation_destroy(em);
-	free(rs);
+	rsvc_free(rs);
     }
 
     after = thread_count();
@@ -6313,7 +6313,7 @@ step_medium_vanishes(dw1000_t *dw, struct fx_wire *w)
     dw1000_emulation_stop(em);
     rsvc_close(rs);
     dw1000_emulation_destroy(em);
-    free(rs);
+    rsvc_free(rs);
     fx_wire_stop(w2);
 
     return NULL;
@@ -7766,14 +7766,16 @@ main(void)
     fx_destroy(sf);
     sim_fx = NULL;
 
-    /* The three steps, in the order dw1000/emulation.h insists on:
-     * stop the model's thread, close the connection (which joins the
-     * reader), and only then free the model.
+    /* The steps, in the order dw1000/emulation.h insists on: stop the
+     * model's thread, close the connection (which joins the reader),
+     * free the model, and only then free the connection, which the
+     * model's destroy still reads.
      */
     dw1000_emulation_stop(wire_emup);
     rsvc_close(rsvc);
     dw1000_emulation_destroy(wire_emup);
     wire_emup = NULL;
+    rsvc_free(rsvc);
     fx_wire_stop(wire);
 
     step("cleanup", (stat(dir, &st) < 0 && errno == ENOENT)
