@@ -200,10 +200,16 @@ struct capture_stats {
  * @p read_meta may be NULL, which is how the metadata read-out is turned
  * off: without it the frames carry no @p CAPTURE_F_METADATA and the
  * callback spends no SPI time on registers nobody asked for.
+ *
+ * @p read_meta returns 0 when @p meta holds this frame's reading, and -1
+ * when the read-out met a state the driver's contract rules out, after
+ * logging which. On -1 the frame is stored without
+ * @p CAPTURE_F_METADATA, as with no read_meta (no reading rather than a
+ * false one), and capture_failed() turns true.
  */
 struct capture_ops {
     void (*read_frame_data)(uint8_t *data, size_t length, size_t offset);
-    void (*read_meta)(struct capture_meta *meta);
+    int  (*read_meta)(struct capture_meta *meta);
 };
 
 /**
@@ -256,6 +262,15 @@ void capture_put(size_t length, bool ranging);
  * @param[in] length	frame length as the driver reported it, FCS counted
  */
 void capture_put_bad(size_t length);
+
+/**
+ * Whether a metadata read-out has returned -1 since capture_init().
+ *
+ * Sticky: one failed read-out keeps it true until capture_init()
+ * clears it. Read under the ring's lock, so it is safe from either
+ * thread; the reader's loop checks it and ends the run on it.
+ */
+bool capture_failed(void);
 
 /**
  * Record that the chip lost a frame to a receive overrun (RXOVRR).

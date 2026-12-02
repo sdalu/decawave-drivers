@@ -31,7 +31,7 @@ static void _rx_ok(dw1000_t *drv, uint32_t status, size_t length, bool ranging);
 static void _rx_bad_frame(dw1000_t *drv, uint32_t status, size_t length);
 static void _rx_error(dw1000_t *drv, uint32_t status);
 static void _read_frame_data(uint8_t *data, size_t length, size_t offset);
-static void _read_meta(struct capture_meta *meta);
+static int _read_meta(struct capture_meta *meta);
 
 
 
@@ -51,11 +51,6 @@ static void (*uwb_cb_rx_bad_frame)(
  * word arrives and nowhere else sees it.
  */
 static struct uwb_rx_errors rx_errors;
-
-/* Set by the read-out when the driver breaks its contract; read by the
- * reader's loop through uwb_rx_failed(). Both run on the reader's thread.
- */
-static bool rx_failed = false;
 
 /* The chip side of capture.c's read-out seam, in both its forms. Which
  * one uwb_capture_ops() hands back is the whole of what `--metadata`
@@ -281,7 +276,7 @@ _milli_dbm(double dbm)
 }
 
 
-static void
+static int
 _read_meta(struct capture_meta *meta)
 {
     dw1000_t       *drv = &DW0;
@@ -323,15 +318,16 @@ _read_meta(struct capture_meta *meta)
 
     /* dw1000_rx_get_carrier_drift() returns NAN only with rxauto and
      * dblbuff both set (dw1000.h), and rxauto is 0 here. A NAN is the
-     * driver breaking that contract, so the run ends on it. llround()
-     * of a NAN is undefined, hence the 0 this frame carries until then.
+     * driver breaking that contract: the frame goes out with no reading
+     * (capture.h), and the reader's loop ends the run on
+     * capture_failed(). Logged once: capture_failed() turns true at the
+     * publish that follows this frame's read-out.
      */
     if (isnan(carrier)) {
-	if (!rx_failed)
+	if (!capture_failed())
 	    WARN("the driver returned NAN for the carrier drift with"
 		 " RXAUTR off: ending the run");
-	rx_failed = true;
-	carrier   = 0.0;
+	return -1;
     }
     meta->carrier_drift = (int32_t)llround(1e12 * carrier);
 
@@ -339,6 +335,8 @@ _read_meta(struct capture_meta *meta)
     meta->first_path = rxinfo.first_path;
     meta->std_noise  = rxinfo.std_noise;
     meta->max_noise  = rxinfo.max_noise;
+
+    return 0;
 }
 
 
@@ -514,13 +512,6 @@ uwb_rx_errors(void)
     return &rx_errors;
 }
 
-
-
-bool
-uwb_rx_failed(void)
-{
-    return rx_failed;
-}
 
 
 

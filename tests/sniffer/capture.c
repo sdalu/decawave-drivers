@@ -36,6 +36,10 @@
  *    puts with no gets in between;
  *  - metadata: absent (no CAPTURE_F_METADATA) when capture_ops.read_meta
  *    is NULL, present and byte-for-byte unchanged when it is supplied;
+ *  - a failed read-out: the frame whose read_meta returns -1 comes out
+ *    without CAPTURE_F_METADATA, the frames before and after keep it,
+ *    capture_failed() is false before it and true after, and
+ *    capture_init() clears it;
  *  - chip loss: losses noted between two puts appear on the second frame
  *    and not the first, frames with no loss between them carry the same
  *    count, the count is cumulative and capture_init() resets it, all
@@ -104,12 +108,15 @@ fake_read_frame_data(uint8_t *data, size_t length, size_t offset)
 
 static bool fake_meta_called;
 static struct capture_meta fake_meta_value;
+static int  fake_meta_calls;		/* read_meta calls so far   */
+static int  fake_meta_fail_at = -1;	/* the call that fails, or -1 */
 
-static void
+static int
 fake_read_meta(struct capture_meta *meta)
 {
     fake_meta_called = true;
     *meta = fake_meta_value;
+    return fake_meta_calls++ == fake_meta_fail_at ? -1 : 0;
 }
 
 static const struct capture_ops ops_no_meta = {
@@ -543,6 +550,45 @@ case_metadata_present(void)
 	return "read_meta was never called although ops.read_meta was set";
     if (memcmp(&f.meta, &fake_meta_value, sizeof(f.meta)) != 0)
 	return "frame->meta does not match what read_meta() wrote";
+
+    return NULL;
+}
+
+/* Frame 1 of 3 meets a state the driver's contract rules out: it goes
+ * out with no reading rather than a false one, and the failure stays. */
+static const char *
+case_metadata_failed(void)
+{
+    struct capture_frame f;
+    int                  i;
+
+    capture_init(&ops_with_meta);
+    fake_meta_calls   = 0;
+    fake_meta_fail_at = 1;
+
+    capture_put(20, false);
+    if (capture_failed())
+	return "capture_failed() true before any read-out failed";
+    capture_put(20, false);
+    if (!capture_failed())
+	return "capture_failed() false after a read-out returned -1";
+    capture_put(20, false);
+    fake_meta_fail_at = -1;
+    if (!capture_failed())
+	return "capture_failed() cleared by a later good read-out";
+
+    for (i = 0; i < 3; i++) {
+	if (!capture_get(&f))
+	    return "capture_get() returned false";
+	if (i == 1 && (f.flags & CAPTURE_F_METADATA))
+	    return "CAPTURE_F_METADATA set on the frame whose read-out failed";
+	if (i != 1 && !(f.flags & CAPTURE_F_METADATA))
+	    return "CAPTURE_F_METADATA missing beside the failed frame";
+    }
+
+    capture_init(&ops_with_meta);
+    if (capture_failed())
+	return "capture_init() did not clear capture_failed()";
 
     return NULL;
 }
@@ -1119,6 +1165,8 @@ main(void)
     step("high_water: 5 puts before any get",	   case_high_water_burst());
     step("metadata absent (read_meta == NULL)",	   case_metadata_absent());
     step("metadata present, unchanged",		   case_metadata_present());
+    step("metadata read-out failed: no reading, sticky",
+					     case_metadata_failed());
     step("chip loss stamped at capture time",	   case_chip_loss_stamp());
     step("wait and finish, one thread",		   case_wait_finish());
     step("wire: header, no metadata",		   case_wire_header_no_metadata());

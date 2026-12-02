@@ -88,7 +88,10 @@ how it arrived.
 The read-out's cost, and \texttt{--no-metadata} that buys it back, are
 in \cref{sec:out-metadata}. A frame read without it carries no
 \texttt{CAPTURE\_F\_METADATA}, not a block of zeroes a consumer could
-mistake for a reading.
+mistake for a reading. A read-out that returns $-1$, having met a state
+the driver's contract rules out, ends the same way: the frame carries
+no \texttt{CAPTURE\_F\_METADATA}, and \texttt{capture\_failed()} turns
+true and stays true until \texttt{capture\_init()}.
 
 \subsection{What is deliberately not reported}
 
@@ -131,8 +134,10 @@ integrator before a host can read it}).
 With \texttt{RXAUTR} off the driver always converts the integrator, so
 the carrier drift always carries a reading. The driver returns
 \texttt{NAN} only with \texttt{rxauto} and double buffering both set; a
-\texttt{NAN} is the driver breaking that contract, and the run ends on
-it (\texttt{\_read\_meta()} in \texttt{uwb\_dw1000.c}).
+\texttt{NAN} is the driver breaking that contract.
+\texttt{\_read\_meta()} in \texttt{uwb\_dw1000.c} logs it and returns
+$-1$, the frame goes out with no reading rather than a false one, and
+the reader's loop ends the run on \texttt{capture\_failed()}.
 
 The carrier figure is sent converted
 as well as raw, because the conversion needs the channel and the

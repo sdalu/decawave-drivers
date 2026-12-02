@@ -50,7 +50,8 @@
  * instead of holding the reader back until the chip overruns.
  *
  * One mutex, rx_lock, guards the sequence counters, the stats, the chip
- * loss count, the forwarder's published counts and the finished flag; one condition variable, rx_cond,
+ * loss count, the forwarder's published counts, the finished flag and
+ * the read-out failure; one condition variable, rx_cond,
  * is what the forwarder sleeps on. A mutex rather than atomics for the
  * reason probe/src/exchange.c gives: the state is several words that
  * have to move together. The mutex inherits priority, so a forwarder
@@ -108,6 +109,7 @@ static bool                 rx_claimed;		/* slot rx_frame_seq taken */
 static uint64_t             rx_read_upto;	/* frames consumed         */
 static bool                 rx_finished;	/* no more puts            */
 static bool                 rx_gone;		/* no more gets            */
+static bool                 rx_failed;		/* a read_meta returned -1 */
 static struct capture_stats stats;
 
 /* The lock inherits priority because its two holders run at different
@@ -163,6 +165,7 @@ capture_init(const struct capture_ops *ops)
     rx_read_upto = 0;
     rx_finished  = false;
     rx_gone      = false;
+    rx_failed    = false;
     memset(&stats, 0, sizeof(stats));
     pthread_mutex_unlock(&rx_lock);
 
@@ -268,13 +271,18 @@ _put(size_t length, uint32_t flags)
      * for the payload and for the metadata alike. read_meta is NULL when
      * the metadata read-out is turned off, and then the frame simply goes
      * out without CAPTURE_F_METADATA rather than with a zeroed block,
-     * which a consumer could not tell from a real reading of zero. */
+     * which a consumer could not tell from a real reading of zero. A
+     * read-out that fails is the same: no reading rather than a false
+     * one, and the failure is recorded at the publish below. */
     rx_ops->read_frame_data(slot->data, copy_len, 0);
     slot->length = copy_len;
 
+    bool failed = false;
     if (rx_ops->read_meta != NULL) {
-	rx_ops->read_meta(&slot->meta);
-	slot->flags |= CAPTURE_F_METADATA;
+	if (rx_ops->read_meta(&slot->meta) == 0)
+	    slot->flags |= CAPTURE_F_METADATA;
+	else
+	    failed = true;
     }
 
     /* The publish: the count that indexes the slot advances only once
@@ -283,6 +291,8 @@ _put(size_t length, uint32_t flags)
     pthread_mutex_lock(&rx_lock);
     rx_frame_seq++;
     rx_claimed = false;
+    if (failed)
+	rx_failed = true;
     if (slot->flags & CAPTURE_F_BAD_FCS)
 	stats.captured_bad++;
     else
@@ -314,6 +324,16 @@ void
 capture_put_bad(size_t length)
 {
     _put(length, CAPTURE_F_BAD_FCS);
+}
+
+bool
+capture_failed(void)
+{
+    pthread_mutex_lock(&rx_lock);
+    bool failed = rx_failed;
+    pthread_mutex_unlock(&rx_lock);
+
+    return failed;
 }
 
 bool

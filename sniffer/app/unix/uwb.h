@@ -106,14 +106,6 @@ void uwb_rx_set_frame_filtering(uint16_t bitmask);
  */
 const struct uwb_rx_errors *uwb_rx_errors(void);
 
-/**
- * Whether the read-out met a state the driver's contract rules out.
- *
- * Set on the reader's thread, inside the receive callback, after one
- * line naming the cause is logged; the reader's loop ends the run on it.
- */
-bool uwb_rx_failed(void);
-
 /* Nothing is validated here any more. The radio fields and the antenna
  * delay are all the driver's, in <dw1000/dw1000_validate.h>, because
  * which values the chip accepts, and what a distance in metres is in

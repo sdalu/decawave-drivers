@@ -229,7 +229,10 @@ about how it arrived. It is on by default, and its cost is in
 `README.md`; `--no-metadata` buys that back for a run that wants the
 highest frame rate instead, and the frame then carries no
 `CAPTURE_F_METADATA` rather than a block of zeroes a consumer could
-mistake for a reading.
+mistake for a reading. A read-out that returns -1, having met a state
+the driver's contract rules out, ends the same way: the frame carries
+no `CAPTURE_F_METADATA`, and `capture_failed()` turns true and stays
+true until `capture_init()` (`capture.h`).
 
 Two things this program could report and deliberately does not.
 `dw1000_rx_power_correction()` is not applied before reporting: it maps
@@ -250,8 +253,10 @@ sequence numbers equal the `RXRFSL` count. `DW1000.md` holds
 both chip facts ("RXAUTR loses frames the host never sees fail", "RXAUTR
 clears the carrier integrator before a host can read it"). With it off
 the driver always converts the integrator, so the carrier drift always
-carries a reading; a NAN from the driver ends the run (`uwb_dw1000.c`,
-`_read_meta`). It is sent
+carries a reading. A NAN from the driver breaks that contract:
+`_read_meta` (`uwb_dw1000.c`) logs it and returns -1, the frame goes
+out with no reading rather than a false one, and the reader's loop
+ends the run on `capture_failed()`. It is sent
 converted as well as raw because the conversion needs the channel and
 the bitrate, which a reader of the capture does not have.
 

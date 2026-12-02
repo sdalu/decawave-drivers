@@ -237,11 +237,12 @@ read_frame_data(uint8_t *data, size_t length, size_t offset)
     dw1000_rx_read_frame_data(&dw, data, length, offset);
 }
 
-static void
+static int
 read_meta(struct capture_meta *meta)
 {
     memset(meta, 0, sizeof(*meta));
     meta->rx_time = dw1000_rx_get_rmarker_time(&dw);
+    return 0;
 }
 
 static const struct capture_ops ops = {

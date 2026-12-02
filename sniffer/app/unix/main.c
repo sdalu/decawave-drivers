@@ -611,7 +611,7 @@ int loop(void) {
 
 	/* The read-out met a state the driver's contract rules out, and
 	 * has logged which: the run ends through the failure path. */
-	if (uwb_rx_failed())
+	if (capture_failed())
 	    return -1;
 
 	/* Frames lost, reported when a count moves rather than per frame,
