@@ -284,6 +284,19 @@ times a send only from its `SYS_TIME` read on. Under `--jitter` the
 next frame may come early in its own slot, so a frame less late than G
 can be caught as well, and K is a lower bound.
 
+One slot of a `--lead` run, not to scale. G is a fixed threshold: the
+gap less the lead and the frame's whole airtime. Under `--jitter`, a
+plain `tx`, slot i itself moves by the frame's draw.
+
+```text
+slot i                                                          slot i+1
+  │◂ behind ▸│◂─────────── lead ───────────▸│                         │
+──┼──────────┼──────────────────────────────┼─────────────────────────┼──▸
+         SYS_TIME read                   RMARKER
+  │◂─────── G ───────▸│◂──────────────── lead + airtime ─────────────▸│
+  │◂─────────────────────────────── gap ─────────────────────────────▸│
+```
+
 On the Pi, the environment variable `PROBE_TXTEST=N` replaces the role
 with the rawest transmit there is: N frames (100 when N is not a
 positive number), each written, started and polled until it is out,
@@ -294,6 +307,30 @@ hears neither points at bring-up.
 [bitters]: https://gitlab.inria.fr/dalu/bitters
 
 ## Reading the output
+
+**The reset line is checked first.** The Unix probe brings the chip up
+with `dw1000_hardreset_check()` and prints one line, after its start-up
+banner and before any record:
+
+```text
+reset: held DEV_ID=0x… released DEV_ID=0x…
+```
+
+`held` is DEV_ID read while RSTn is held low, which must not be the
+chip's answer; `released` is DEV_ID read after the release, which must
+be `0xDECA0130`. The probe stops with an error in two cases: the chip
+answered while RSTn was held (`the reset line does not reach the
+DW1000`), and the chip did not identify after the release (`DW1000 not
+identified after reset`).
+
+```text
+         │◂─── 1 ms ────▸│◂─────────────── 8 ms ───────────────▸│
+     ────┐               ┌───────────────────────────────────────
+RSTn     └───────────────┘
+                        ▴                                       ▴
+                 DEV_ID read                          DEV_ID read
+        must not be 0xDECA0130                 must be 0xDECA0130
+```
 
 **The initiator emits the records, not the responder.** It is the end
 that ends up holding all six timestamps: it has its own three, and the
@@ -530,8 +567,22 @@ receiver is on ([`../DW1000.md`](../DW1000.md)), so the read happens in
 on, and a read of the whole accumulator is about 1.7 ms of SPI on a Pi
 at 20 MHz. The reply delays grow by that much, the timing the distance
 estimates rest on moves with them, and a CIR run is not comparable with
-a run without: the `SETUP` line's `cir=` tells the two apart. The lines
-are written between exchanges, never inside one, so `--gap` on the
+a run without: the `SETUP` line's `cir=` tells the two apart. The
+responder's read of the POLL, below, lengthens `reply1`; the
+initiator's of the RESPONSE lengthens `reply2` the same way, in a
+four-frame exchange.
+
+```text
+the responder, double buffered
+    POLL                                                RESPONSE
+    t_rp                                                  t_sr
+──────┼───────────┼───────────────────────────┼─────────────┼────────▸
+            receiver off                 receiver on
+                  │◂─ read ACC_MEM, ~1.7 ms ─▸│
+      │◂─────────── reply1, longer by the read ────────────▸│
+```
+
+The lines are written between exchanges, never inside one, so `--gap` on the
 initiator has to cover the write at both ends, the responder writing
 its own before it listens for the next POLL; a gap too short shows as
 `no-response` records. `--cir` needs the driver's accumulator read,

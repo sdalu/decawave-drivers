@@ -216,6 +216,30 @@ So the line is three-way:
 > about the bench. The shell is what is left: choosing values, wiring
 > pins, and naming things for the people who run the bench.
 
+What crosses each boundary:
+
+```text
+┌───────────────────────────────────────────────────────────────────────┐
+│ the shell: probe/app/unix, the Zephyr application                     │
+│ values: addresses, radio, power, counts, gaps, settle                 │
+└─────┬───────────────────────────────────────────────────────────┬─────┘
+      │ the parameter structs,                 chip bring-up, the │
+      │ the emit_line callback                 four callbacks in  │
+      ▾                                        the driver config  │
+┌───────────────────────────────────────────────────────┐         │
+│ probe/: the mechanism                                 │         │
+│ the exchange, the formulas, the record, the settle    │         │
+│ rule, the four radio callbacks                        │         │
+└─────┬─────────────────────────┬───────────────────────┘         │
+      │ sleep, wait, wake,      │ dw1000_* calls,                 │
+      │ threads, pin, emit      │ dw1000_now()                    │
+      ▾                         ▾                                 ▾
+┌─────────────────────────┐ ┌───────────────────────────────────────────┐
+│ probe/port/<port>/osal/ │ │ hw/drivers/dw1000/: the driver, over its  │
+│ the host glue           │ │ own port in port/<os>/                    │
+└─────────────────────────┘ └───────────────────────────────────────────┘
+```
+
 **`probe/` holds the mechanism**: the exchange state machine, the frame
 layout and the filter on its peer field; timestamp capture, the six
 instants and the distance formulas; applying the radio configuration and
@@ -425,6 +449,20 @@ less airtime and fewer chances to lose a frame, and it is the
 estimator whose error is *most* informative, because what wrecks it is
 exactly the thing double-sided ranging exists to cancel.
 
+On the four-frame exchange, each interval is measured on one clock:
+
+```text
+             initiator                          responder
+                 │                                  │
+┌          t_sp  │ ── POLL ───────────────────────▸ │ t_rp  ┐
+│ round1         │                                  │       │   reply1
+└ ┌        t_rr  │ ◂─────────────────── RESPONSE ── │ t_sr  ┘ ┐
+  │ reply2       │                                  │         │ round2
+  └        t_sf  │ ── FINAL ──────────────────────▸ │ t_rf    ┘
+                 │                                  │
+                 │ ◂───────────────────── REPORT ── │
+```
+
 The four intervals of an exchange are
 
 ```text
@@ -575,6 +613,20 @@ earlier is not taken for the current one, and the two ends' accounts
 of one exchange can be joined on it. Both ends must share the header:
 a probe of either side built without it does not match the other's
 frames.
+
+The header, byte by byte (`frame_build_header()` in
+`probe/src/exchange.c`), `dst` and `src` little-endian:
+
+```text
+           +0              +1              +2              +3
+    ┌───────────────┬───────────────┬───────────────┬───────────────┐
+ 0  │      'd'      │      'w'      │      'p'      │     type      │
+    ├───────────────┼───────────────┴───────────────┼───────────────┤
+ 4  │   xseq 0-7    │              dst              │      src      │
+    ├───────────────┼───────────────┬───────────────┼───────────────┤
+ 8  │      src      │   xseq 8-15   │  xseq 16-23   │  xseq 24-31   │
+    └───────────────┴───────────────┴───────────────┴───────────────┘
+```
 
 Two deliberate departures from the reference:
 
@@ -784,6 +836,13 @@ distance is centimetres of range, the size of the effects being
 chased. So the probe logs its own at boot and the two ends are compared
 by inspection, never by a constant written down here.
 
+**The reset is checked, not just pulsed.** A chip the reset line does
+not reach starts each run in whatever state the last run left it, and
+no measurement may rest on that. `dw1000_hardreset()` pulses the line
+and cannot tell, so the Unix probe uses `dw1000_hardreset_check()`,
+which proves the line reaches the chip (silent while held, identified
+after release) and stops the run otherwise.
+
 **Settling needs the receiver enabled, not traffic, and not a timer.**
 A node with its receiver on and nothing arriving heats at several
 degrees a minute; with the radio off it cools. So a node settles itself,
@@ -808,6 +867,18 @@ a pure function of what it was fed. Its output is a `SETTLE` line per
 window rather than a `TEMP` line per reading, which bounds a settle
 run's lines by its give-up time: thirty-two at the defaults, which a
 board's buffer holds.
+
+A die climbing 15 hundredths of a degree a window, against the default
+threshold of 20: each step passes, the spread of the four means does not.
+
+```text
+readings    ··············  ··············  ··············  ··············
+            └──── 30 ────┘  └──── 30 ────┘  └──── 30 ────┘  └──── 30 ────┘
+               window 1        window 2        window 3        window 4
+mean, cdeg       3000            3015            3030            3045
+step                      15              15              15
+                  │◂───────────────── spread 45 ──────────────────▸│
+```
 
 **The threshold is below what one reading can resolve, and that is not
 a mistake.** Consecutive samples of a chip sitting still read one of
