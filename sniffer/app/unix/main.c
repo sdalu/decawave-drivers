@@ -608,6 +608,11 @@ int loop(void) {
 	/* On a timeout too, not only on an edge. See drain.h. */
 	drain_events((n > 0) && pollfd[0].revents);
 
+	/* The read-out met a state the driver's contract rules out, and
+	 * has logged which: the run ends through the failure path. */
+	if (uwb_rx_failed())
+	    return -1;
+
 	/* Frames lost, reported when a count moves rather than per frame,
 	 * so a burst of losses does not itself cost time in this loop.
 	 * Two counts, because they mean different things: the ring

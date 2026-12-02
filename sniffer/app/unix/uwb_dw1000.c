@@ -52,6 +52,11 @@ static void (*uwb_cb_rx_bad_frame)(
  */
 static struct uwb_rx_errors rx_errors;
 
+/* Set by the read-out when the driver breaks its contract; read by the
+ * reader's loop through uwb_rx_failed(). Both run on the reader's thread.
+ */
+static bool rx_failed = false;
+
 /* The chip side of capture.c's read-out seam, in both its forms. Which
  * one uwb_capture_ops() hands back is the whole of what `--metadata`
  * and `--no-metadata` select: with read_meta NULL the callback spends no
@@ -315,8 +320,20 @@ _read_meta(struct capture_meta *meta)
      */
     double carrier = dw1000_rx_get_carrier_drift(drv);
     meta->carrier_integrator = dw1000_rx_get_carrier_integrator(drv);
-    meta->carrier_drift      = isnan(carrier) ? CAPTURE_DRIFT_NONE
-	                     : (int32_t)llround(1e12 * carrier);
+
+    /* dw1000_rx_get_carrier_drift() returns NAN only with rxauto and
+     * dblbuff both set (dw1000.h), and rxauto is 0 here. A NAN is the
+     * driver breaking that contract, so the run ends on it. llround()
+     * of a NAN is undefined, hence the 0 this frame carries until then.
+     */
+    if (isnan(carrier)) {
+	if (!rx_failed)
+	    WARN("the driver returned NAN for the carrier drift with"
+		 " RXAUTR off: ending the run");
+	rx_failed = true;
+	carrier   = 0.0;
+    }
+    meta->carrier_drift = (int32_t)llround(1e12 * carrier);
 
     dw1000_rx_get_info(drv, &rxinfo);
     meta->first_path = rxinfo.first_path;
@@ -495,6 +512,14 @@ const struct uwb_rx_errors *
 uwb_rx_errors(void)
 {
     return &rx_errors;
+}
+
+
+
+bool
+uwb_rx_failed(void)
+{
+    return rx_failed;
 }
 
 

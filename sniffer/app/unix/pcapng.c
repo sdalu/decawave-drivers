@@ -299,11 +299,7 @@ format_meta_comment(char *buf, size_t bufsz, const struct capture_meta *meta)
 		 -1e6 * (double)meta->clock_offset
 		      / (double)meta->clock_interval);
 
-    if (meta->carrier_drift == CAPTURE_DRIFT_NONE)
-	snprintf(carrier, sizeof(carrier), "n/a");
-    else
-	snprintf(carrier, sizeof(carrier), "%.3f",
-		 meta->carrier_drift / 1e6);
+    snprintf(carrier, sizeof(carrier), "%.3f", meta->carrier_drift / 1e6);
 
     snprintf(buf, bufsz,
 	     "rx_time=%" PRIu64 " signal=%s firstpath=%s drift_ppm=%s"

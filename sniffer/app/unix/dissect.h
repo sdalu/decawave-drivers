@@ -76,13 +76,8 @@
  * this frame (one taken off a zero preamble count, say). Same value as
  * capture.h's CAPTURE_POWER_NONE, restated so that a plugin needs no
  * driver header to test for it.
- *
- * DISSECT_DRIFT_NONE: no carrier drift, because there was no clock
- * interval to measure it over. Same value as capture.h's
- * CAPTURE_DRIFT_NONE, restated for the same reason.
  */
 #define DISSECT_POWER_NONE	INT32_MIN
-#define DISSECT_DRIFT_NONE	INT32_MIN
 
 /**
  * One captured frame, as a dissector sees it.
@@ -109,7 +104,7 @@ struct dissect_frame {
     int32_t         clock_offset;
     uint32_t        clock_interval;
     int32_t         carrier_integrator;
-    int32_t         carrier_drift;	/* or DISSECT_DRIFT_NONE */
+    int32_t         carrier_drift;
     int32_t         power_signal;	/* or DISSECT_POWER_NONE */
     int32_t         power_firstpath;	/* or DISSECT_POWER_NONE */
     uint16_t        first_path;

@@ -65,8 +65,7 @@
  *    60     2  max_noise
  *    62     2  reserved, written as zero, ignored on read
  *    64     4  carrier_integrator, DRX_CAR_INT, signed, raw
- *    68     4  carrier_drift, parts per 10^12, signed,
- *              WIRE_DRIFT_NONE when the integrator was cleared
+ *    68     4  carrier_drift, parts per 10^12, signed
  *
  * Two signs, and they are opposite. clock_offset and carrier_integrator
  * are the chip's: positive when this receiver's clock runs fast.
@@ -103,10 +102,6 @@
 
 /** No usable power estimate; same sentinel capture.h uses. */
 #define WIRE_POWER_NONE		INT32_MIN
-
-/** No carrier drift (captured with RXAUTR, which clears the integrator);
- *  same sentinel capture.h uses. */
-#define WIRE_DRIFT_NONE		INT32_MIN
 
 /**
  * Encode the header for one captured frame.

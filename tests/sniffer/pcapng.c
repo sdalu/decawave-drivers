@@ -618,10 +618,7 @@ expected_comment(char *buf, size_t bufsz, const struct capture_meta *m)
 	snprintf(drift, sizeof(drift), "%.3f",
 		 -1e6 * (double)m->clock_offset / (double)m->clock_interval);
 
-    if (m->carrier_drift == CAPTURE_DRIFT_NONE)
-	snprintf(carrier, sizeof(carrier), "n/a");
-    else
-	snprintf(carrier, sizeof(carrier), "%.3f", m->carrier_drift / 1e6);
+    snprintf(carrier, sizeof(carrier), "%.3f", m->carrier_drift / 1e6);
 
     snprintf(buf, bufsz,
 	     "rx_time=%" PRIu64 " signal=%s firstpath=%s drift_ppm=%s"
@@ -848,7 +845,7 @@ case_comment_sentinels(void)
     fr.meta.rx_time         = 1;
     fr.meta.clock_offset    = 5;
     fr.meta.clock_interval  = 0;			/* -> drift_ppm=n/a */
-    fr.meta.carrier_drift   = CAPTURE_DRIFT_NONE;	/* -> carrier_ppm=n/a */
+    fr.meta.carrier_drift   = 2009000;		/* -> carrier_ppm=2.009 */
     fr.meta.power_signal    = CAPTURE_POWER_NONE;	/* -> signal=n/a */
     fr.meta.power_firstpath = CAPTURE_POWER_NONE;	/* -> firstpath=n/a */
     fr.meta.first_path      = 1;
@@ -869,8 +866,8 @@ case_comment_sentinels(void)
 	return "sentinel fixture: firstpath=n/a not in the expected string";
     if (strstr(expected, "drift_ppm=n/a") == NULL)
 	return "sentinel fixture: drift_ppm=n/a not in the expected string";
-    if (strstr(expected, "carrier_ppm=n/a") == NULL)
-	return "sentinel fixture: carrier_ppm=n/a not in the expected string";
+    if (strstr(expected, "carrier_ppm=2.009") == NULL)
+	return "sentinel fixture: carrier_ppm=2.009 not in the expected string";
 
     return NULL;
 }
@@ -988,7 +985,6 @@ write_stamps(const char *name, const struct ts_in *in, size_t n,
 	    fr.meta.rx_time = in[i].rx;
 	    fr.meta.power_signal = CAPTURE_POWER_NONE;
 	    fr.meta.power_firstpath = CAPTURE_POWER_NONE;
-	    fr.meta.carrier_drift = CAPTURE_DRIFT_NONE;
 	}
 	if ((rc = pcapng_write(&fr, NULL)) != 0) {
 	    (void)pcapng_close();

@@ -168,9 +168,16 @@ time. `DESIGN.md` ("pcapng, not classic pcap") gives the anchoring
 rules.
 
 `drift_ppm` and `carrier_ppm` are both the transmitter's clock against
-this receiver's, positive when the transmitter runs fast; the raw
-`RXTOFS` on the wire is the other way round, as the chip reports it
-(`wire.h`). `carrier_ppm` reads n/a when the chip gave no reading.
+this receiver's, positive when the transmitter runs fast. The two raw
+fields on the wire, `clock_offset` (`RXTOFS`) and `carrier_integrator`
+(`DRX_CAR_INT`), are the other way round, as the chip reports them:
+positive when this receiver's clock runs fast (`wire.h`).
+
+A field of the first comment reads `n/a` when it has no reading:
+`signal` and `firstpath` when the chip gave no usable power estimate,
+`drift_ppm` when the time tracking interval (`RX_TTCKI`) is 0.
+`carrier_ppm` always carries a reading. On the `-v` line, `signal=n/a`
+means the same as in the comment.
 
 The chip's receiver re-enable (RXAUTR) is always off, with no option;
 the driver keeps the receiver on (`rx_keep_on`) once it has taken each
@@ -189,7 +196,9 @@ again, and the other outputs go on. When no output is left the run
 ends with the warning `every output has failed: ending the run`, and
 prints the reception account. A busy ethernet link (`ENOBUFS`, `EAGAIN`
 or `EINTR` from the send) is not a failure: those frames are dropped,
-counted in the account, and not counted by `--count`.
+counted in the account, and not counted by `--count`. The first such
+drop prints `ethernet link busy (REASON): dropping frames (counted)`,
+once per run, `REASON` being the error's text.
 
 Ctrl-C (or a `TERM`) stops the reader rather than killing the program;
 the forwarder then sends what the ring still holds, and the run prints
@@ -200,13 +209,19 @@ its reception account on stderr, one line per figure, each prefixed
 | ----------------------------------------------------------- | ------------------------------- |
 | `captured G good and B bad (FCS failed), taken from the ring T, ring high-water H/16` | always   |
 | `delivered N`                                               | always                          |
-| `filter 'NAME' (loaded): dropped N`                         | with `--dissect-filter`         |
-| `pcapng: N written` (`, FAILED`), `ethernet: N written`     | per output                      |
+| `filter 'NAME' (ROUTE): dropped N`                          | with `--dissect-filter`         |
+| `NAME: N written`                                           | per output                      |
 | `ethernet: N dropped (link busy)`                           | when not 0                      |
 | `captured after the stop N`                                 | when not 0                      |
 | `lost N to the ring (forwarding fell behind), truncated N`  | when either is not 0            |
 | `dissected N, unrecognised N`                               | when a dissector is registered  |
-| `chip errors N (overrun, phy, fcs, sync, lde, sfd-timeout, rejected, unexplained)` | when not 0 |
+| `chip errors N (overrun N, phy N, fcs N, sync N, lde N, sfd-timeout N, rejected N, unexplained N)` | when not 0 |
+
+`ROUTE` is `loaded` or `compiled-in`. `NAME` is `pcapng` or
+`ethernet`, and `, FAILED` is appended to the line of an output that
+failed. One failed reception can set
+several of the chip's error causes, and each is counted: the counts
+in parentheses can sum to more than `chip errors N`.
 
 "Taken from the ring" includes the frames the filter dropped and those no
 output delivered; `delivered` counts the rest. The ring loss and the chip
@@ -260,7 +275,10 @@ uwb-sniffer --dissector=./sniffer/dissectors/ieee802154/ieee802154.so \
 ```
 
 `--dissector` may be given up to 8 times, and takes arguments after a
-colon: `--dissector=./ieee802154.so:types=data,ack`. The path must
+colon: `--dissector=./ieee802154.so:types=data,ack`. The split is at
+the last colon, and only when a `.` precedes it in the last path
+component: `/mnt/a:b/x.so` is all path, `/mnt/a:b/x.so:k=v` is that
+path and `k=v`. Arguments holding a colon are not supported. The path must
 contain a `/`; a bare name is refused rather than looked for on the
 library path. The arguments are at most 127 bytes; longer ones are
 refused, not cut. `--no-dissect` registers no dissector at all.
@@ -275,6 +293,13 @@ A shared object exports one function, `uwb_dissector`, returning its
 `struct dissector`; the struct's `abi` must equal `DISSECT_ABI` (3) in
 `dissect.h` or the dissector is refused with both numbers. A plugin
 built against another header is rebuilt, not accommodated.
+
+A dissector with neither `accept()` nor `describe()` is refused:
+`dissect: refusing 'NAME': it has neither accept() nor describe()`.
+A `--dissector` that is refused, or fails to load, ends the run before
+the radio is configured. A dissector whose `open()` fails ends the run
+before the capture starts, with `dissect: 'NAME' refused to open` and
+`a dissector refused to open`.
 
 A name identifies one dissector per route: two compiled-in dissectors,
 or two loaded ones, with the same name are refused. A loaded dissector
@@ -301,9 +326,9 @@ A frame's radio fields (receive time, clock offset, carrier, powers,
 first-path and noise figures) are readings only when the frame has
 `DISSECT_F_METADATA`, which is set exactly when the capture ran with the
 metadata read-out. Without it they are all 0 and a dissector must not
-read them. `DISSECT_POWER_NONE` and `DISSECT_DRIFT_NONE` remain as values
-inside a reading: no usable power estimate, no clock interval to measure
-a drift over.
+read them. `DISSECT_POWER_NONE` remains as a value inside a reading: no
+usable power estimate. `clock_interval` is 0 when there is no interval to
+measure a drift over.
 
 A frame that failed its CRC has `DISSECT_F_BAD_FCS`. It reaches the
 dissector filter and `describe()` like any other frame, so a dissector
@@ -325,9 +350,11 @@ dissector `NAME` alone decides which frames are forwarded, and no other
 `accept()` is called. The name must be one `--list-dissectors` shows, and
 that dissector must have an `accept()` hook; otherwise the sniffer stops
 before the capture starts, as it does under `--no-dissect`, which leaves
-no name to give. The reception account counts what the filter dropped,
-`filter 'NAME' (loaded): dropped N`; the ring's high-water mark says
-what the filter costs.
+no name to give. At start-up the sniffer prints `only the frames the
+ROUTE dissector 'NAME' accepts are forwarded`. The reception account
+counts what the filter dropped, `filter 'NAME' (ROUTE): dropped N`; the
+ring's high-water mark says what the filter costs. `ROUTE` is `loaded`
+or `compiled-in`.
 
 ## Reading the ethernet output in wireshark
 

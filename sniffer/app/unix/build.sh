@@ -10,23 +10,22 @@
 # `make -s sources` from every vendored tree and evals the result rather
 # than naming files, so a source this application did not add itself is
 # never missed and never hand-copied out of step with the manifest that
-# actually describes it. The build.sh this replaces globbed
-# hw/drivers/dw1000/src/*.c, which now silently takes dw1000_state.c,
-# a file the driver holds back on purpose (see dw1000.cmake's note on
-# DW1000_SOURCES_STATE), and had had its bitters half narrowed from
-# src/*.c to four named files by hand, which is the maintenance this
-# removes rather than repeats: the narrowing is the manifest's job, and
-# a hand-kept list is wrong again as soon as either tree adds a file.
+# actually describes it. A glob of hw/drivers/dw1000/src/*.c would take
+# dw1000_state.c, a file the driver holds back on purpose (see
+# dw1000.cmake's note on DW1000_SOURCES_STATE). A hand-kept list of
+# files is wrong as soon as either tree adds one. Choosing the files is
+# the manifest's job.
 #
 # Unlike the probe there is nothing here to ask the manifest for: the
 # sniffer is an application and nothing else, so it exports no sources,
-# has no port layer, and appears nowhere in dw1000.cmake. Its ten
-# translation units all sit in this directory. Six of them (capture.c,
-# wire.c, pcapng.c, dissect.c, forward.c and log.c) touch neither the chip
-# nor Linux, which is what lets tests/tests-sniffer.sh compile and run them
-# on any host; the other four build only for the Pi.
+# has no port layer, and appears nowhere in dw1000.cmake. Its eleven
+# translation units all sit in this directory. Eight of them touch neither
+# the chip nor Linux, which is what lets tests/tests-sniffer.sh compile
+# and run them on any host: capture.c, wire.c, pcapng.c, dissect.c,
+# forward.c, log.c and eth_addr.c, and cmdline.c, which needs libpopt.
+# The other three (eth.c, main.c and uwb_dw1000.c) build only for the Pi.
 #
-# A ninth set of sources can come from elsewhere: see DISSECTORS= below.
+# More sources can come from elsewhere: see DISSECTORS= below.
 #
 # Environment, each overridable:
 #   DW1000     this tree (decawave-drivers); default: three directories

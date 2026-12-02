@@ -205,7 +205,7 @@ receiver tell this stream from other traffic, and the version byte is
 what lets a field be added later without the magic having to change. A
 receiver reads one version and refuses any other: `uwbs.lua` shows the
 magic, the version and the header length of a header it does not read,
-raises an expert error naming both versions, and decodes nothing else.
+raises an expert warning naming both versions, and decodes nothing else.
 There is no reader for an older version, and no raw mode that sends the
 frame without the header: before 1.0 the one current format is the only
 one.
@@ -248,9 +248,10 @@ that no counter shows, and the integrator reads 0. With it off, every
 frame not received is a counted receive error: measured, the gaps in the
 sequence numbers equal the `RXRFSL` count. `DW1000.md` holds
 both chip facts ("RXAUTR loses frames the host never sees fail", "RXAUTR
-clears the carrier integrator before a host can read it"). A figure the
-chip did not give goes out as `CAPTURE_DRIFT_NONE` rather than as a 0.
-It is sent
+clears the carrier integrator before a host can read it"). With it off
+the driver always converts the integrator, so the carrier drift always
+carries a reading; a NAN from the driver ends the run (`uwb_dw1000.c`,
+`_read_meta`). It is sent
 converted as well as raw because the conversion needs the channel and
 the bitrate, which a reader of the capture does not have.
 
@@ -490,9 +491,9 @@ at 2^33 units (0.13 s of chip time).
 
 Because `-w` gives the capture somewhere to go, `<dst_macaddr>` is
 optional rather than required (`cmdline.c`'s destination check, and the
-`dst_valid` flag `main.c` reads before opening a socket at all). That is
-what makes `uwb-sniffer -w - <dst_macaddr> | wireshark -k -i -` a
-one-host affair with no ethernet socket opened.
+`dst_valid` flag `main.c` reads before opening a socket at all). So
+`uwb-sniffer -w - | wireshark -k -i -` runs on one host and opens no
+ethernet socket.
 
 The writer emits exactly the three block types pcapng-spec.md describes
 (Section Header, Interface Description, Enhanced Packet), in the host's
@@ -760,9 +761,8 @@ read-out; without it every radio field is 0. A flag rather than a
 sentinel per field because 0 is also a real reading (a clock offset of
 0, a first path of 0), so a zero cannot say "not read", and a dissector
 that tests one flag cannot mistake a stale slot for a measurement. The
-sentinels that remain, `DISSECT_POWER_NONE` and `DISSECT_DRIFT_NONE`, say
-something inside a reading: no usable power estimate, no clock interval
-to measure a drift over.
+sentinel that remains, `DISSECT_POWER_NONE`, says something inside a
+reading: no usable power estimate.
 
 ### Why the registration call is in a file of its own
 
