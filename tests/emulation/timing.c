@@ -24,11 +24,11 @@
  * moves only when a step runs it on, and a driver call between two of
  * those takes no chip time. Two run on the live air (fx_create_live()),
  * because what they assert needs chip time to pass inside one driver
- * call: the lead measurement and the late send with no retry. The five
- * that test the
- * socket transport run on the wire (fx_wire_start()): the late frame
- * fenced by a round trip, the create/destroy cycles, the unanswered
- * call, the late reply and the medium that vanishes.
+ * call: the lead measurement and the late send with no retry. The six
+ * that test the socket transport run on the wire (fx_wire_start()): the
+ * late frame fenced by a round trip, the create/destroy cycles, the
+ * unanswered call, the late reply, the medium that vanishes and a send
+ * kept on the thread that queued it.
  *
  * The line callback here only signals, and the steps run the driver
  * from their own thread, because what they check is what the driver

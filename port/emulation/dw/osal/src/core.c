@@ -357,7 +357,7 @@ void emu_core_spi_read(struct emu_core *c, emu_time_t now, uint8_t reg,
 
     /* SYS_STATE is the model's own state, spelled the way the chip was
      * seen to spell it. User Manual 2.12 documents none of it (register
-     * file 0x19 is reserved there): the values are ruby-dw1000's bench,
+     * file 0x19 is reserved there): the values are the chip's, read on the bench:
      * 0x00040001 while a frame goes out, 0x4x050500 with the receiver
      * enabled (traffic or none), 0x00020000 while a delayed send waits
      * for DX_TIME, 0x00010000 idle, and PMSC 3 for the first

@@ -1216,8 +1216,8 @@ node_start(struct node *n, struct dw1000_emulation *e, const char *name)
 	.wakeup           = NULL,
 	.leds             = 0,
 	.lde_loading      = 1,
-	.dblbuff          = 0,   /* the model emulates neither the swing */
-	.rxauto           = 0,   /* set nor an automatic re-enable */
+	.dblbuff          = 0,   /* single buffered, no automatic */
+	.rxauto           = 0,   /* re-enable: dblbuff.c covers both */
 	.tx_antenna_delay = 16436,
 	.rx_antenna_delay = 16436,
 	.cb.tx_done       = cb_tx_done,

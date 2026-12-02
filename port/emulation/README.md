@@ -38,8 +38,8 @@ payload.
 | node → server | `u16`  | `u64` | —        | `u8`    | 11 B |
 | server → node | `u16`  | `u64` | `i8`     | `u8`    | 12 B |
 
-- Native byte order everywhere, header and payload: node and server
-  share a host.
+- Native byte order, node and server sharing a host, except the RX
+  timestamp and the TX_DONE stamp, which are little-endian 64-bit.
 - `id`: a per-connection counter set by the node, echoed in the reply;
   `0` on a message the server sends unprompted.
 - `status`: `0` on success.
@@ -132,13 +132,18 @@ One send from A, heard by B, in the reference server's order:
 
 ### What the node drops
 
-Each with a warning, the model untouched:
+The model is untouched by each. The node drops, with a warning:
 
 - a datagram longer than the receive buffer (`MSG_TRUNC`);
+- an interrupt longer than any packet;
 - an interrupt too short for the fields its type reads;
 - an `RX` whose frame is under 2 bytes, or longer than the packet or
   `RX_BUFFER`;
 - an interrupt of an unknown type.
+
+The rsvc layer below it drops, before the node sees them: a datagram
+too short for a header; one longer than its buffer (with a warning); an
+interrupt with no handler; a reply no call waits for.
 
 ### Timestamps
 
@@ -510,7 +515,8 @@ frame arrives                                   + lde_delay
   `RX_STAMP`, `FP_INDEX`, `FP_AMPL1` read 0.
 - **The LDE itself**: a length only, no algorithm, no `LDEERR`;
   `LDE_THRESH` read, unused.
-- **Placeholders**: `SYS_STATE`.
+- **Derived from the model's state**: `SYS_STATE` (`PMSC_STATE`,
+  `TX_STATE`, `RX_STATE`, the values the chip shows on the bench).
 - **Stored, read back, driving nothing**: `RX_SNIFF`, `ACK_RESP_T`,
   `DIG_DIAG` (the `EVC_*` counters count nothing and read 0).
 - **Stored, driving nothing**: `CHAN_CTRL` (but `RXPRF`), `USR_SFD`,
@@ -668,9 +674,9 @@ server away as an exiting process does.
 - `timing.c`: on `fx_create_sim()`, delivery off, except two steps on
   `fx_create_live()` (the lead measurement, and the late send with no
   retry in the profiling builds: both need chip time inside one driver
-  call) and five on `fx_wire` (the late frame fenced by a round trip,
+  call) and six on `fx_wire` (the late frame fenced by a round trip,
   create/destroy cycles, the unanswered call, the late reply, the
-  vanishing server); covers `SYS_TIME`, delayed send and receive,
+  vanishing server, a send kept on the thread that queued it); covers `SYS_TIME`, delayed send and receive,
   timeouts.
 - `dblbuff.c`: on `fx_create_sim()`, delivery off, every frame from a
   `burst`, an LDE run due when `run_until` reaches it; except two steps
@@ -678,18 +684,19 @@ server away as an exiting process does.
   wait timeout the deadline thread holds, `timer_hold()`); covers the
   swinging set, overrun, the LDE cut.
 
-| Build               | Source      | Adds                                        |
-|---------------------|-------------|---------------------------------------------|
-| `smoke`             | `smoke.c`   | —                                           |
-| `smoke_accumulator` | `smoke.c`   | `DW1000_WITH_ACCUMULATOR`, test hooks       |
-| `smoke_asan`        | `smoke.c`   | `-fsanitize=address` (destroy before close) |
-| `smoke_tsan`        | `smoke.c`   | `-fsanitize=thread`, any report fails it    |
-| `timing`            | `timing.c`  | —                                           |
-| `timing_dblbuff`    | `timing.c`  | `TIMING_DBLBUFF`                            |
-| `timing_profiling`  | `timing.c`  | three `DW1000_WITH_*` options               |
-| `timing_chipclock`  | `timing.c`  | `DW1000_HOST_CLOCK=0`                       |
-| `dblbuff`           | `dblbuff.c` | —                                           |
-| `dblbuff_longframe` | `dblbuff.c` | `DW1000_WITH_PROPRIETARY_LONG_FRAME`        |
+| Build               | Source          | Adds                                                |
+|---------------------|-----------------|-----------------------------------------------------|
+| `smoke`             | `smoke.c`       | —                                                   |
+| `smoke_accumulator` | `smoke.c`       | `DW1000_WITH_ACCUMULATOR`, test hooks               |
+| `smoke_asan`        | `smoke.c`       | `-fsanitize=address` (destroy before close)         |
+| `smoke_tsan`        | `smoke.c`       | `-fsanitize=thread`, any report fails it            |
+| `timing`            | `timing.c`      | —                                                   |
+| `timing_dblbuff`    | `timing.c`      | `TIMING_DBLBUFF`                                    |
+| `timing_profiling`  | `timing.c`      | three `DW1000_WITH_*` options                       |
+| `timing_chipclock`  | `timing.c`      | `DW1000_HOST_CLOCK=0`                               |
+| `dblbuff`           | `dblbuff.c`     | —                                                   |
+| `dblbuff_longframe` | `dblbuff.c`     | `DW1000_WITH_PROPRIETARY_LONG_FRAME`                |
+| `spi_profile`       | `spi_profile.c` | `DW1000_WITH_PROFILING_SPI`, every transfer wrapped |
 
 Every `timing` build also takes the test hooks and
 `-Wl,--wrap=dw1000_now`; every `dblbuff` build the test hooks.

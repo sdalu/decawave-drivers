@@ -78,6 +78,8 @@ rsvc_t *rsvc_open(char *socket_path, char *nickname, int *error);
  * thread, then close the descriptor. A second call on the same context
  * does nothing. It must not run while another thread is in a call on
  * the same context, since it destroys the lock that call still takes.
+ * The context stays allocated, so that a second call is safe: the
+ * caller frees it with free() once nothing uses it.
  *
  * @param rsvc		pointer to rsvc context
  */
