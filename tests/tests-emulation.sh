@@ -60,7 +60,9 @@
 # host clock: the dropped-send check then dates on the chip's clock.
 #
 # Here: one summary line per test, and the test's own lines kept when
-# something failed. Run by `make tests`.
+# something failed; with EMULATION_LOGS naming a directory, every test's
+# own lines are kept there too, as TEST.log (tests/spi-trace.sh reads
+# them). Run by `make tests`.
 #
 # POSIX sh only.
 set -e
@@ -169,6 +171,9 @@ for t in $tests; do
 	sed 's/^/  /' "$tmp/run.log"
 	echo "emulation: $t test FAILED"
 	status=1
+    fi
+    if [ -n "${EMULATION_LOGS:-}" ]; then
+	cp "$tmp/run.log" "$EMULATION_LOGS/$t.log"
     fi
 done
 

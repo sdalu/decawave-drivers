@@ -142,13 +142,11 @@ All are off when undefined, except \texttt{DW1000\_HOST\_CLOCK} and
 always goes to stderr, prefixed \texttt{dw1000-emulation:}, and a fatal
 error prints the same way and calls \texttt{abort()}.
 
-The SPI trace is for checking a driver refactor.
-The \texttt{spi W} lines are everything the driver does to the chip, so
-two builds with the same lines, in order and in bytes, do the same
-thing:
+The SPI trace is for checking a driver refactor (\cref{sec:tests-trace}).
+Each line names the node's runtime, \texttt{sim} or \texttt{live}:
 
 \begin{lstlisting}[style=out]
-dw1000-emulation: spi W reg=0x0f off=0 len=4 data=...
+dw1000-emulation: spi W rt=sim reg=0x0f off=0 len=4 data=...
 \end{lstlisting}
 
 \section{The live build check}\label{sec:building-check}
