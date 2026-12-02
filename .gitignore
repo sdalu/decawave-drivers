@@ -7,3 +7,5 @@ doc/generated
 docs/*.pdf
 *.core
 /vendors/
+# The manuals build into docs/<app>/build/ (latexmk -outdir=build)
+docs/*/build/
