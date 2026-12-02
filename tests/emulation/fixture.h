@@ -8,10 +8,14 @@
 /*
  * The medium the emulation tests share, in two forms.
  *
- *  fx       a node on the air (dw1000_emulation_create_air()): the
- *           fixture is its medium, in process. A send completes and a
- *           receiver hears inline, inside the driver call that asked;
- *           a delay goes through the fixture's courier thread.
+ *  fx       a node on the air: the fixture is its medium, in process.
+ *           A send completes and a receiver hears inline, inside the
+ *           driver call that asked. The node runs live
+ *           (fx_create_live(), dw1000_emulation_create_air()), a delay
+ *           going through the fixture's courier thread, or in a sim
+ *           (fx_create_sim(), dw1000_emulation_sim_node()), a delay
+ *           being a dw1000_emulation_sim_at() call and the line callback
+ *           running inside fx_quiet() and the sim's run_until.
  *  fx_wire  a medium server on a socket, for what only the wire has:
  *           malformed datagrams, the connection's own life. Its nodes
  *           are dw1000_emulation_create() on rsvc_open(fx_wire_path()).
@@ -24,7 +28,8 @@
  *
  * A burst (fx_policy.burst) is served on the air only.
  *
- * Every stamp is fx_now(), the model's clock (dw1000_emulation_clock()).
+ * Every stamp is fx_now(), the model's clock: dw1000_emulation_clock()
+ * live, the sim's own on the sim.
  * No lock of the fixture is held while it calls into a node.
  */
 
@@ -108,11 +113,34 @@ struct fx_counts {
  */
 struct fx *fx_create_live(void (*line_cb)(int line, void *args), void *args);
 
-/** Stop and free the node, then the courier; pending deliveries go. */
+/**
+ * A node on the air in a sim of its own whose clock starts at @p start
+ * (dw1000_emulation_sim_create()), with the default policy. Every call
+ * on it is made on the creating thread. Fatal on failure.
+ *
+ * @param line_cb	the node's line callback, called inside the sim's
+ *			run_until (fx_quiet())
+ * @param args		opaque argument for @p line_cb
+ */
+struct fx *fx_create_sim(uint64_t start,
+                         void (*line_cb)(int line, void *args), void *args);
+
+/** Stop and free the node, then the courier or the sim; pending
+ *  deliveries go. */
 void fx_destroy(struct fx *f);
 
 /** The node, for the driver's lines and SPI. */
 struct dw1000_emulation *fx_emulation(struct fx *f);
+
+/** The sim the node runs in; NULL on live. */
+struct dw1000_emulation_sim *fx_sim(struct fx *f);
+
+/**
+ * On the sim, everything due now: the deliveries, the deadlines and the
+ * line callbacks they raise, until none is left at this instant
+ * (dw1000_emulation_sim_run_until() at now). Fatal on live.
+ */
+void fx_quiet(struct fx *f);
 
 /** The policy, locked; fx_unlock() releases it. Never held across a
  *  driver call: the air takes the lock from inside one. */
@@ -139,9 +167,10 @@ size_t fx_burst_frame(uint8_t *frame, unsigned id);
 uint64_t fx_now(struct fx *f);
 
 /**
- * Run @p fn(f, @p arg) @p ticks from now, on the courier thread, with no
- * lock held; inline when @p ticks is 0. Calls due at the same time run in
- * the order they were made.
+ * Run @p fn(f, @p arg) @p ticks from now, with no lock held: live on the
+ * courier thread, on the sim as a dw1000_emulation_sim_at() call; inline
+ * when @p ticks is 0. Calls due at the same time run in the order they
+ * were made.
  */
 void fx_after(struct fx *f, uint64_t ticks,
               void (*fn)(struct fx *f, void *arg), void *arg);

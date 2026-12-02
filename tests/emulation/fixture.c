@@ -50,10 +50,11 @@ fx_fatal(const char *what)
 
 enum fx_ev_kind { FX_EV_CALL, FX_EV_DELIVER, FX_EV_COMPLETE };
 
-/* A call the courier runs at due. */
+/* A call run at due: by the courier on live, by the sim on the sim. */
 struct fx_ev {
     struct fx_ev   *next;
-    struct timespec due;                /* CLOCK_MONOTONIC */
+    struct fx      *f;
+    struct timespec due;                /* CLOCK_MONOTONIC, live only */
     enum fx_ev_kind kind;
     void          (*fn)(struct fx *f, void *arg);  /* FX_EV_CALL */
     void           *arg;
@@ -78,7 +79,8 @@ struct fx_held {
 };
 
 struct fx {
-    struct dw1000_emulation *e;         /* set before any thread reads it */
+    struct dw1000_emulation     *e;     /* set before any thread reads it */
+    struct dw1000_emulation_sim *sim;   /* NULL on live */
 
     pthread_mutex_t  lock;              /* guards policy, counts */
     struct fx_policy policy;
@@ -88,15 +90,17 @@ struct fx {
 
     pthread_mutex_t  clock;             /* guards queue, stop */
     pthread_cond_t   wake;              /* on CLOCK_MONOTONIC */
-    struct fx_ev    *queue;             /* by due, then by arrival */
+    struct fx_ev    *queue;             /* live: by due, then by arrival;
+                                         * sim: not run yet, any order */
     bool             stop;
-    pthread_t        courier;
+    pthread_t        courier;           /* live only */
 };
 
 uint64_t
 fx_now(struct fx *f)
 {
-    (void)f;
+    if (f->sim != NULL)
+	return dw1000_emulation_sim_now(f->sim);
     return dw1000_emulation_clock();
 }
 
@@ -157,13 +161,43 @@ ts_before(const struct timespec *a, const struct timespec *b)
 	   (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
 }
 
-/* Queue @p ev @p ticks from now, after every event due no later. */
+/* The sim runs @p arg, an event of the fixture's: out of the list of
+ * those not run yet, run, freed.
+ */
+static void
+fx_ev_sim_run(void *arg)
+{
+    struct fx_ev  *ev = arg;
+    struct fx     *f  = ev->f;
+    struct fx_ev **p;
+
+    for (p = &f->queue; *p != ev; p = &(*p)->next)
+	;
+    *p = ev->next;
+
+    fx_ev_run(f, ev);
+    free(ev);
+}
+
+/* Queue @p ev @p ticks from now, after every event due no later: on the
+ * sim, as a dw1000_emulation_sim_at() call, kept in the list until it
+ * runs, so that fx_destroy() frees one that never did.
+ */
 static void
 fx_ev_queue(struct fx *f, struct fx_ev *ev, uint64_t ticks)
 {
     /* ticks to ns: DW1000_TIME_CLOCK_HZ is 63.8976 GHz */
     uint64_t ns = ticks * 10000ull / 638976ull;
     struct fx_ev **p;
+
+    ev->f = f;
+    if (f->sim != NULL) {
+	ev->next = f->queue;
+	f->queue = ev;
+	dw1000_emulation_sim_at(f->sim, dw1000_emulation_sim_now(f->sim) +
+				ticks, fx_ev_sim_run, ev);
+	return;
+    }
 
     clock_gettime(CLOCK_MONOTONIC, &ev->due);
     ev->due.tv_sec  += (time_t)(ns / 1000000000ull);
@@ -435,8 +469,9 @@ static const struct dw1000_emulation_air fx_air = {
     .rx_on = fx_air_rx_on,
 };
 
-struct fx *
-fx_create_live(void (*line_cb)(int line, void *args), void *args)
+/* A fixture with the default policy and no node yet. */
+static struct fx *
+fx_new(void)
 {
     struct fx          *f = calloc(1, sizeof(*f));
     pthread_condattr_t  ca;
@@ -454,6 +489,13 @@ fx_create_live(void (*line_cb)(int line, void *args), void *args)
 
     f->policy.deliver = true;
     f->policy.corrupt = -1;
+    return f;
+}
+
+struct fx *
+fx_create_live(void (*line_cb)(int line, void *args), void *args)
+{
+    struct fx *f = fx_new();
 
     f->e = dw1000_emulation_create_air(&fx_air, f, line_cb, args);
     if (f->e == NULL)
@@ -464,18 +506,36 @@ fx_create_live(void (*line_cb)(int line, void *args), void *args)
     return f;
 }
 
+struct fx *
+fx_create_sim(uint64_t start, void (*line_cb)(int line, void *args),
+	      void *args)
+{
+    struct fx *f = fx_new();
+
+    f->sim = dw1000_emulation_sim_create(start);
+    f->e   = dw1000_emulation_sim_node(f->sim, &fx_air, f, line_cb, args);
+    return f;
+}
+
 void
 fx_destroy(struct fx *f)
 {
-    pthread_mutex_lock(&f->clock);
-    f->stop = true;
-    pthread_cond_signal(&f->wake);
-    pthread_mutex_unlock(&f->clock);
-    pthread_join(f->courier, NULL);
+    if (f->sim != NULL) {
+	// The node goes with its sim, and the events not run with it.
+	dw1000_emulation_sim_destroy(f->sim);
+    } else {
+	pthread_mutex_lock(&f->clock);
+	f->stop = true;
+	pthread_cond_signal(&f->wake);
+	pthread_mutex_unlock(&f->clock);
+	pthread_join(f->courier, NULL);
 
-    /* The model's threads may still queue: free the queue after them. */
-    dw1000_emulation_stop(f->e);
-    dw1000_emulation_destroy(f->e);
+	/* The model's threads may still queue: free the queue after
+	 * them.
+	 */
+	dw1000_emulation_stop(f->e);
+	dw1000_emulation_destroy(f->e);
+    }
 
     while (f->queue != NULL) {
 	struct fx_ev *ev = f->queue;
@@ -493,6 +553,20 @@ struct dw1000_emulation *
 fx_emulation(struct fx *f)
 {
     return f->e;
+}
+
+struct dw1000_emulation_sim *
+fx_sim(struct fx *f)
+{
+    return f->sim;
+}
+
+void
+fx_quiet(struct fx *f)
+{
+    if (f->sim == NULL)
+	fx_fatal("fx_quiet() on a live fixture");
+    dw1000_emulation_sim_run_until(f->sim, dw1000_emulation_sim_now(f->sim));
 }
 
 struct fx_policy *

@@ -245,6 +245,18 @@ IRQ thread ◄──────────────────────
   timeout the call returns `RSVC_ERR_TIMEOUT`, the model goes idle and
   warns once until the server answers again.
 
+**The virtual runtime** (`sim/src/rt_virtual.c`, test-only) has no
+thread and no lock. A sim and its nodes belong to the thread that
+created the sim; a call from another thread is fatal. Enter and leave
+check that thread. Leave keeps two queue entries per node: its
+earliest deadline, and its line callback when the input handed edges
+over. Both run inside `dw1000_emulation_sim_run_until()`, the line
+callback once per edge, outside the hold, on that same thread; it may
+call the driver and the air inputs, never `run_until`. The test hooks
+above (`irq_hold`, `irq_drain`, `settle`, `timer_*`) are the live
+runtime's and fatal on a sim node; so is `dw1000_emulation_destroy()`
+(`dw1000_emulation_sim_destroy()` frees the nodes).
+
 ### Shutdown
 
 1. `dw1000_emulation_stop(e)`: after it the deadline and IRQ threads
@@ -292,6 +304,27 @@ wait, go through one process-wide `struct dw1000_emulation_clock`:
 time. Fatal while a model exists (its threads read it unlocked). Real
 time is the default because the server stamps with real time. The
 test-hook holds and `dw1000_now()` stay on real time.
+
+**The virtual clock** (sim nodes): one timeline for every node of a
+sim, in device ticks, 64 bits, unmasked; `SYS_TIME` is it masked to 40
+bits. It starts at `dw1000_emulation_sim_create(start)` and moves only
+in `dw1000_emulation_sim_run_until(t)`:
+
+1. Pop the earliest event while its instant is `<= t`, set now to it,
+   run it; what it queues at `<= t` runs in the same call.
+2. Leave now at `t`.
+3. Fatal: a node with an edge not delivered, a node with a deadline
+   `<= t`, more than 1 000 000 events in one call.
+
+| Rank | Event                                       | Order within an instant |
+|------|---------------------------------------------|-------------------------|
+| 0    | `dw1000_emulation_sim_at()` call            | as made                 |
+| 1    | a node's deadline (`emu_node_advance()`)    | node creation           |
+| 2    | a node's line callback, once per edge       | as queued               |
+
+A driver call between two `run_until` takes no virtual time: every
+access in it reads the same now. `dw1000_now()` and the `_dw1000_delay_*`
+waits stay on host time; the installed clock (the seam) is not read.
 
 **Where `now` is read.** By the entry point, inside its hold, from the
 runtime (`rt->now()`).
@@ -581,11 +614,14 @@ Every `.c` there builds in a live node with no test-only define:
 - `include/dw1000/emulation_sim.h`: the air (`struct
   dw1000_emulation_air`, `struct dw1000_emulation_tx`),
   `dw1000_emulation_create_air()`, `dw1000_emulation_air_rx()`,
-  `dw1000_emulation_air_tx_done()`.
-- `src/air.h`: `emu_medium_air`.
+  `dw1000_emulation_air_tx_done()`; the sim (`struct
+  dw1000_emulation_sim`, `dw1000_emulation_sim_*`).
+- `src/air.h`: `emu_medium_air`, `e_air_new()` (its context).
 - `src/medium_air.c`: the air medium; the test is the medium.
   `dw1000_emulation_create_air()` makes a live node on it with
   `e_live_create()`.
+- `src/rt_virtual.c`: the virtual runtime: the sim, its event queue,
+  `run_until`, `dw1000_emulation_sim_node()` (a node on the air).
 
 ## Using it from a node
 
@@ -632,11 +668,15 @@ include path.
 | Form      | Created by         | Node on                          | Frames and completions                |
 |-----------|--------------------|----------------------------------|---------------------------------------|
 | `fx`      | `fx_create_live()` | the air (`create_air()`)         | inline; a delay on the courier thread |
+| `fx`      | `fx_create_sim()`  | the air, in a sim (`sim_node()`) | inline; a delay a `sim_at()` call     |
 | `fx_wire` | `fx_wire_start()`  | its socket (`create()`)          | datagrams from its server thread      |
 
 Both keep the last frame sent, complete it with TX_STAMP
 `ROUNDUP(now) + TX_ANTD`, and hand it back on `RX_CONFIG` stamped `now`
-(`dw1000_emulation_clock()`). A step changes that under `fx_lock()` or
+(`fx_now()`: `dw1000_emulation_clock()` live, the sim's clock on the
+sim). On the sim, `fx_quiet()` runs everything due now
+(`run_until(now)`), line callbacks included, and `fx_after()` is a
+`sim_at()` call; `fx_sim()` is the sim, `NULL` live. A step changes that under `fx_lock()` or
 `fx_wire_lock()`. On `fx`, `hold_for_step` holds the next completion
 until `fx_release_held()`; `hold_tx_done` holds it until the next send,
 and sends it just ahead of that one's; `burst` makes the next
@@ -646,10 +686,11 @@ and sends it just ahead of that one's; `burst` makes the next
 server answering nothing else meanwhile. `fx_wire_vanish()` takes a
 server away as an exiting process does.
 
-- `smoke.c`: on `fx`, except four steps on `fx_wire` (malformed
-  datagrams, a descriptor released on close, destroy before close, the
-  clock seam); covers send, receive, bad FCS, ranging frame, the
-  callback calling the driver, teardown, receive plans.
+- `smoke.c`: on `fx_create_sim()`, except five steps on `fx_wire`
+  (malformed datagrams, the IRQ hold, a descriptor released on close,
+  destroy before close, the clock seam); covers send, receive, bad FCS,
+  ranging frame, the callback calling the driver, teardown, receive
+  plans.
 - `timing.c`: on `fx`, delivery off, except five steps on `fx_wire`
   (the late frame fenced by a round trip, create/destroy cycles, the
   unanswered call, the late reply, the vanishing server); covers `SYS_TIME`, delayed send and receive,

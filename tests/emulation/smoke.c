@@ -15,14 +15,17 @@
  * timestamps. The medium is the fixture (fixture.h): it loops the
  * node's own transmitted frame straight back at it, which is enough to
  * drive TX, RX, and a bad FCS through the driver's four callbacks. Most
- * steps run on the air (fx_create_live()); the four that need a socket,
- * malformed datagrams and a connection's teardown, and the clock seam,
- * run on the wire (fx_wire_start()).
+ * steps run on the air in a sim (fx_create_sim()), in no real time; the
+ * ones that need a socket, malformed datagrams and a connection's
+ * teardown, the one that holds the IRQ thread of a live node
+ * (dw1000_emulation_irq_hold()), and the clock seam, run on the wire
+ * (fx_wire_start()).
  *
- * The IRQ line callback runs on the model's own IRQ thread, once per
- * edge, with no lock held (port/emulation/README.md, Threads), so it may
- * call the driver. The last step does, as a real port's IRQ thread does;
- * the others only signal a condition variable from it and call
+ * The IRQ line callback runs once per edge, with no lock held
+ * (port/emulation/README.md, Threads), so it may call the driver: on the
+ * sim node inside fx_quiet(), on the main thread; on the wire node on
+ * the model's own IRQ thread. One step has it call the driver, as a real
+ * port's IRQ thread does; the others only set a flag from it and call
  * dw1000_process_events() from the main thread, which is what lets them
  * check the callbacks between two of their own actions.
  *
@@ -71,9 +74,8 @@
 
 /* What the four callbacks saw. They are called by
  * dw1000_process_events() on the main thread, so only the interrupt flag
- * crosses a thread and only it needs the mutex; in the last step on the
- * IRQ thread, the main thread then waiting on direct.lock until it is
- * done.
+ * crosses a thread (the wire node's IRQ thread) and only it needs the
+ * mutex; in step_rx_from_line_callback() from the line callback.
  */
 static struct {
     pthread_mutex_t lock;
@@ -217,8 +219,9 @@ cb_rx_timeout(dw1000_t *dw, uint32_t status)
     evt.rx_timeout_status = status;
 }
 
-/* The model calls this on its IRQ thread, once per edge. It says that
- * something happened, or in the last step runs the driver itself.
+/* The model calls this once per edge (on the sim inside fx_quiet(), on
+ * the wire on its IRQ thread). It says that something happened, or in
+ * step_rx_from_line_callback() runs the driver itself.
  */
 static void
 line_cb(int line, void *args)
@@ -249,6 +252,7 @@ line_cb(int line, void *args)
     pthread_mutex_unlock(&evt.lock);
 }
 
+static struct fx              *air;       /* the air node's fixture */
 static struct dw1000_emulation *emup;      /* the air node */
 static struct dw1000_emulation *wire_emup; /* the wire node */
 
@@ -272,7 +276,7 @@ drain(struct dw1000_emulation *e)
 static void
 evt_reset(void)
 {
-    drain(emup);
+    fx_quiet(air);
     drain(wire_emup);
 
     pthread_mutex_lock(&evt.lock);
@@ -288,13 +292,27 @@ evt_reset(void)
 }
 
 /* Wait for the line callback, then do what a real node would do from its
- * own thread: process the events, which is what calls the callbacks.
+ * own thread: process the events, which is what calls the callbacks. On
+ * the sim (@p f, the node's fixture) the wait is fx_quiet(), which runs
+ * the line callback for every edge raised by now, and @p timeout_ms is
+ * not used; on the wire (@p f NULL) it is bounded by @p timeout_ms.
  */
 static bool
-wait_irq(dw1000_t *dw, unsigned timeout_ms)
+wait_irq(struct fx *f, dw1000_t *dw, unsigned timeout_ms)
 {
     struct timespec deadline;
     bool got;
+
+    if (f != NULL) {
+	fx_quiet(f);
+	pthread_mutex_lock(&evt.lock);
+	got     = evt.irq;
+	evt.irq = false;
+	pthread_mutex_unlock(&evt.lock);
+	if (got)
+	    dw1000_process_events(dw);
+	return got;
+    }
 
     clock_gettime(CLOCK_REALTIME, &deadline);
     deadline.tv_sec  += timeout_ms / 1000;
@@ -344,7 +362,7 @@ step_tx(dw1000_t *dw, struct fx *f)
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 		       DW1000_TX_IMMEDIATE) != 0)
 	return "dw1000_tx_send did not start the transmission";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS))
 	return "no interrupt for the transmission";
     if (!evt.tx_done)
 	return "the tx_done callback was not called";
@@ -390,7 +408,7 @@ step_rx_good(dw1000_t *dw, struct fx *f, struct fx_wire *w)
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS))
 	return "no interrupt for the reception";
     if (!evt.rx_ok)
 	return "the rx_ok callback was not called";
@@ -430,7 +448,7 @@ step_rx_bad_crc(dw1000_t *dw, struct fx *f)
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS))
 	return "no interrupt for the damaged frame";
     if (evt.rx_ok)
 	return "the rx_ok callback was called for a damaged frame";
@@ -475,13 +493,13 @@ step_rx_bad_crc(dw1000_t *dw, struct fx *f)
  * with the word it had before.
  */
 static const char *
-step_rx_bad_crc_no_callback(dw1000_t *dw, dw1000_config_t *cfg)
+step_rx_bad_crc_no_callback(dw1000_t *dw, dw1000_config_t *cfg, struct fx *f)
 {
     cfg->cb.rx_bad_frame = NULL;
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS))
 	return "no interrupt for the damaged frame";
     if (evt.rx_ok)
 	return "the rx_ok callback was called for a damaged frame";
@@ -499,6 +517,17 @@ step_rx_bad_crc_no_callback(dw1000_t *dw, dw1000_config_t *cfg)
     return NULL;
 }
 
+/* The payload and its FCS: the frame a medium delivers intact. */
+static void
+good_frame(uint8_t frame[FRAME_LEN])
+{
+    uint16_t fcs = crc16_ccitt(payload, PAYLOAD_LEN);
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    frame[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+}
+
 /* Datagrams a medium should never send, while the receiver is on: the
  * node must survive them, raise no reception, and still take the good
  * frame that follows. On the wire, the only medium that can send them.
@@ -507,7 +536,6 @@ static const char *
 step_rx_malformed(dw1000_t *dw, struct fx_wire *w)
 {
     uint8_t  good[FRAME_LEN];
-    uint16_t fcs = crc16_ccitt(payload, PAYLOAD_LEN);
     uint32_t st;
     const uint32_t rxflags = DW1000_FLG_SYS_STATUS_RXDFR |
 			     DW1000_FLG_SYS_STATUS_RXFCG |
@@ -523,7 +551,7 @@ step_rx_malformed(dw1000_t *dw, struct fx_wire *w)
     /* The datagrams are all delivered by the time the interrupt wait
      * gives up; none of them may have raised one.
      */
-    if (wait_irq(dw, 300))
+    if (wait_irq(NULL, dw, 300))
 	return "a malformed datagram raised an interrupt";
     if (evt.rx_ok || evt.rx_error)
 	return "a malformed datagram was reported as a reception";
@@ -536,9 +564,7 @@ step_rx_malformed(dw1000_t *dw, struct fx_wire *w)
     fx_wire_unlock(w);
 
     /* Back to a good frame on the same node */
-    memcpy(good, payload, PAYLOAD_LEN);
-    good[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
-    good[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+    good_frame(good);
     fx_wire_queue_rx(w, good, sizeof(good));
     dw1000_txrx_off(dw);
     return step_rx_good(dw, NULL, w);
@@ -552,7 +578,7 @@ step_tx_ranging(dw1000_t *dw, struct fx *f)
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 		       DW1000_TX_IMMEDIATE | DW1000_TX_RANGING) != 0)
 	return "dw1000_tx_send did not start the transmission";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS))
 	return "no interrupt for the transmission";
     if (!evt.tx_done)
 	return "the tx_done callback was not called";
@@ -563,7 +589,7 @@ step_tx_ranging(dw1000_t *dw, struct fx *f)
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS))
 	return "no interrupt for the reception";
     if (!evt.rx_ok)
 	return "the rx_ok callback was not called";
@@ -602,17 +628,17 @@ deadline_in(struct timespec *ts, unsigned ms)
 
 /* The line callback runs the driver itself, and rx_ok re-enables the
  * receiver from inside that pass: a driver call that reaches the medium
- * (RX_CONFIG), made from the thread the line callback runs on, the air
- * delivering the second frame on that thread. Both frames must reach
- * rx_ok within the bound. When they do not, the step waits for a stuck
- * pass to come back before it reports, so that nothing runs the driver
- * beside the steps that follow.
+ * (RX_CONFIG), made from inside the line callback, the air delivering
+ * the second frame there. On the sim both passes run inside fx_quiet().
+ * Both frames must reach rx_ok within the bound. When they do not, the
+ * step waits for a stuck pass to come back before it reports, so that
+ * nothing runs the driver beside the steps that follow.
  */
 #define DIRECT_TIMEOUT_MS       3000
 #define DIRECT_SETTLE_MS        8000
 
 static const char *
-step_rx_from_line_callback(dw1000_t *dw)
+step_rx_from_line_callback(dw1000_t *dw, struct fx *f)
 {
     struct timespec deadline;
     const char     *why = NULL;
@@ -635,6 +661,7 @@ step_rx_from_line_callback(dw1000_t *dw)
 	pthread_mutex_unlock(&direct.lock);
 	return "dw1000_rx_start did not start the reception";
     }
+    fx_quiet(f);
 
     deadline_in(&deadline, DIRECT_TIMEOUT_MS);
     pthread_mutex_lock(&direct.lock);
@@ -675,7 +702,7 @@ rxdiag_is(const dw1000_rxdiag_t *got,
 /* One reception of the frame the medium holds, which must reach rx_ok
  * with @p want as its diagnostics. */
 static const char *
-rx_plan_frame(dw1000_t *dw, const char *which,
+rx_plan_frame(dw1000_t *dw, struct fx *f, const char *which,
 	      const struct dw1000_emulation_rx_diagnostics *want)
 {
     dw1000_rxdiag_t got;
@@ -683,7 +710,7 @@ rx_plan_frame(dw1000_t *dw, const char *which,
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return REASON("dw1000_rx_start refused the %s frame", which);
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.rx_ok || evt.rx_error)
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS) || !evt.rx_ok || evt.rx_error)
 	return REASON("the %s frame did not reach rx_ok alone", which);
     dw1000_rx_get_diagnostics(dw, &got);
     if (!rxdiag_is(&got, want))
@@ -703,16 +730,20 @@ rx_plan_frame(dw1000_t *dw, const char *which,
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 /* An edge held back: the frame completes, RXFCG stands in SYS_STATUS, and
  * no interrupt reaches the node until the hold is cleared; then exactly
- * the held edge arrives and rx_ok runs.
+ * the held edge arrives and rx_ok runs. On the wire: the hold is the
+ * live runtime's, on its IRQ thread, as exchange.c uses it.
  */
 static const char *
-step_irq_hold(dw1000_t *dw)
+step_irq_hold(dw1000_t *dw, struct fx_wire *w)
 {
     const char *why = NULL;
     uint32_t    st  = 0;
+    uint8_t     good[FRAME_LEN];
 
+    good_frame(good);
+    fx_wire_queue_rx(w, good, sizeof(good));
     evt_reset();
-    dw1000_emulation_irq_hold(emup, true);
+    dw1000_emulation_irq_hold(wire_emup, true);
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
 	why = "dw1000_rx_start did not start the reception";
 	goto out;
@@ -728,19 +759,19 @@ step_irq_hold(dw1000_t *dw)
 		     st);
 	goto out;
     }
-    if (wait_irq(dw, 100)) {
+    if (wait_irq(NULL, dw, 100)) {
 	why = "an interrupt arrived while the line was held";
 	goto out;
     }
-    dw1000_emulation_irq_hold(emup, false);
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS)) {
+    dw1000_emulation_irq_hold(wire_emup, false);
+    if (!wait_irq(NULL, dw, IRQ_TIMEOUT_MS)) {
 	why = "no interrupt once the hold was cleared";
 	goto out;
     }
     if (!evt.rx_ok)
 	why = "the held edge did not lead to rx_ok";
  out:
-    dw1000_emulation_irq_hold(emup, false);
+    dw1000_emulation_irq_hold(wire_emup, false);
     return why;
 }
 #endif
@@ -767,7 +798,7 @@ step_rx_plans_per_frame(dw1000_t *dw, struct fx *f)
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 		       DW1000_TX_IMMEDIATE) != 0)
 	return "dw1000_tx_send did not start the transmission";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
 	return "the frame to receive was not sent";
 
     dw1000_emulation_rx_default(emup,
@@ -782,7 +813,7 @@ step_rx_plans_per_frame(dw1000_t *dw, struct fx *f)
 	why = "dw1000_rx_start refused the first frame";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || evt.rx_ok || !evt.rx_error ||
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS) || evt.rx_ok || !evt.rx_error ||
 	!(evt.rx_error_status & DW1000_FLG_SYS_STATUS_RXPHE)) {
 	why = REASON("the first frame did not fail in its PHY header"
 		     " (rx_ok %d, rx_error %d, status 0x%08" PRIx32 ")",
@@ -790,9 +821,9 @@ step_rx_plans_per_frame(dw1000_t *dw, struct fx *f)
 		     evt.rx_error_status);
 	goto done;
     }
-    if ((why = rx_plan_frame(dw, "second", &queued)) != NULL)
+    if ((why = rx_plan_frame(dw, f, "second", &queued)) != NULL)
 	goto done;
-    why = rx_plan_frame(dw, "third", &standing);
+    why = rx_plan_frame(dw, f, "third", &standing);
 
 done:
     dw1000_emulation_rx_default(emup, NULL);
@@ -870,13 +901,13 @@ step_acc_after_frame(dw1000_t *dw, struct fx *f)
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 		       DW1000_TX_IMMEDIATE) != 0)
 	return "dw1000_tx_send did not start the transmission";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
 	return "the frame to receive was not sent";
 
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.rx_ok)
+    if (!wait_irq(f, dw, IRQ_TIMEOUT_MS) || !evt.rx_ok)
 	return "the frame was not received";
 
     if ((why = acc_read_whole(dw, acc_frame)) != NULL)
@@ -1283,7 +1314,8 @@ main(void)
     alarm(20);
 
     /* The air: the second frame it delivers is damaged (step_rx_bad_crc) */
-    f    = fx_create_live(line_cb, NULL);
+    f    = fx_create_sim(0x0000010000000ull, line_cb, NULL);
+    air  = f;
     emup = fx_emulation(f);
     fx_lock(f)->corrupt_nth = 2;
     fx_unlock(f);
@@ -1317,15 +1349,15 @@ main(void)
     step("rx good",     step_rx_good(&live.dw, f, NULL));
     step("rx bad crc",  step_rx_bad_crc(&live.dw, f));
     step("rx bad crc, no rx_bad_frame",
-			step_rx_bad_crc_no_callback(&live.dw, &live.config));
+			step_rx_bad_crc_no_callback(&live.dw, &live.config, f));
     step("rx malformed", step_rx_malformed(&wired.dw, wire));
     step("tx ranging",  step_tx_ranging(&live.dw, f));
     step("rx from the line callback",
-			step_rx_from_line_callback(&live.dw));
+			step_rx_from_line_callback(&live.dw, f));
     step("rx plans, one per frame",
 			step_rx_plans_per_frame(&live.dw, f));
 #if defined(DW1000_EMULATION_TEST_HOOKS)
-    step("irq hold",    step_irq_hold(&live.dw));
+    step("irq hold",    step_irq_hold(&wired.dw, wire));
 #endif
 #if DW1000_WITH_ACCUMULATOR
     step("accumulator after a frame", step_acc_after_frame(&live.dw, f));
@@ -1351,7 +1383,7 @@ main(void)
 
     dw1000_txrx_off(&live.dw);
     dw1000_txrx_off(&wired.dw);
-    drain(emup);
+    fx_quiet(f);
     drain(wire_emup);
     fx_destroy(f);
     dw1000_emulation_destroy(wire_emup);

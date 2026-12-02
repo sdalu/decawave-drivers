@@ -54,9 +54,10 @@ static int e_medium_air_rx_on(void *ctx, struct dw1000_emulation *e) {
 }
 
 /* Inbound calls come from the test, which stops making them before it
- * destroys the node; there is nothing to unhook. The outbound ones come
- * from the node's own threads, which destroy detaches before it stops
- * them: they are stopped here, before the air they call is freed.
+ * destroys the node; there is nothing to unhook. The outbound ones come,
+ * on a live node, from its own threads, which destroy detaches before it
+ * stops them: they are stopped here, before the air they call is freed
+ * (a no-op on a sim node, which has no thread).
  */
 static void e_medium_air_detach(void *ctx, struct dw1000_emulation *e) {
     dw1000_emulation_stop(e);
@@ -87,13 +88,8 @@ void dw1000_emulation_air_tx_done(struct dw1000_emulation *e,
 }
 
 
-/* dw1000_emulation_create() with the air for its medium: nothing to
- * register, the test being the only caller of the inputs.
- */
-struct dw1000_emulation *
-dw1000_emulation_create_air(const struct dw1000_emulation_air *air, void *ctx,
-			    void (*line_cb)(int line, void *args),
-			    void *line_args) {
+struct emu_air *e_air_new(const struct dw1000_emulation_air *air,
+			  void *ctx) {
     if ((air == NULL) || (air->tx == NULL) || (air->rx_on == NULL))
 	EMU_FATAL("the air needs both its tx and rx_on ops");
 
@@ -102,6 +98,16 @@ dw1000_emulation_create_air(const struct dw1000_emulation_air *air, void *ctx,
 	EMU_FATAL("out of memory allocating the emulation");
     a->ops = air;
     a->ctx = ctx;
+    return a;
+}
 
-    return e_live_create(&emu_medium_air, a, line_cb, line_args);
+/* dw1000_emulation_create() with the air for its medium: nothing to
+ * register, the test being the only caller of the inputs.
+ */
+struct dw1000_emulation *
+dw1000_emulation_create_air(const struct dw1000_emulation_air *air, void *ctx,
+			    void (*line_cb)(int line, void *args),
+			    void *line_args) {
+    return e_live_create(&emu_medium_air, e_air_new(air, ctx),
+			 line_cb, line_args);
 }

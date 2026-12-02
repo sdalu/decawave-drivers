@@ -11,7 +11,9 @@
 #   smoke   a frame out and a frame back, the four callbacks, a bad FCS,
 #           the teardown of a connection (its descriptor, the model
 #           destroyed before the connection is closed), and in its
-#           second build the accumulator
+#           second build the accumulator; its air steps run in a sim,
+#           the virtual runtime of sim/src/rt_virtual.c, which every
+#           build here compiles with the rest of `simsrc`
 #   timing  the parts that need a clock (SYS_TIME, delayed send and
 #           receive, the lead measurement and its statistics, the
 #           too-late counters, RXRFTO and RXPTO) and the create/destroy

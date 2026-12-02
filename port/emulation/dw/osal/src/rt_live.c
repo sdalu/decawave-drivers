@@ -277,6 +277,8 @@ static bool e_live_irq_drain_until(struct dw1000_emulation *e,
 
 bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
 				uint32_t timeout_ms) {
+    if (e->rt->now != e_live_now)
+	EMU_FATAL("%s on a node the live runtime does not run", __func__);
     struct timespec until;
 
     e_until_ms(timeout_ms, &until);
@@ -401,6 +403,8 @@ dw1000_emulation_create(rsvc_t *rsvc,
 
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold) {
+    if (e->rt->now != e_live_now)
+	EMU_FATAL("%s on a node the live runtime does not run", __func__);
     e_lock(e);
     e->irq_held = hold;
     if (!hold)
@@ -448,6 +452,8 @@ static bool e_live_timer_quiet_until(struct dw1000_emulation *e,
 
 bool dw1000_emulation_settle(struct dw1000_emulation *e,
 			     uint32_t timeout_ms) {
+    if (e->rt->now != e_live_now)
+	EMU_FATAL("%s on a node the live runtime does not run", __func__);
     struct timespec until;
 
     e_until_ms(timeout_ms, &until);
@@ -481,6 +487,8 @@ bool dw1000_emulation_settle(struct dw1000_emulation *e,
 }
 
 void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold) {
+    if (e->rt->now != e_live_now)
+	EMU_FATAL("%s on a node the live runtime does not run", __func__);
     e_lock(e);
     e->timer_hold = hold;
     pthread_cond_signal(&e->timer_cond);
@@ -489,6 +497,8 @@ void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold) {
 
 bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
 				      uint32_t timeout_ms) {
+    if (e->rt->now != e_live_now)
+	EMU_FATAL("%s on a node the live runtime does not run", __func__);
     struct timespec until;
     bool            held;
 
@@ -513,6 +523,8 @@ bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
 }
 
 unsigned dw1000_emulation_timer_actions(struct dw1000_emulation *e) {
+    if (e->rt->now != e_live_now)
+	EMU_FATAL("%s on a node the live runtime does not run", __func__);
     e_lock(e);
     unsigned count = e->timer_actions;
     e_unlock(e);
@@ -522,6 +534,8 @@ unsigned dw1000_emulation_timer_actions(struct dw1000_emulation *e) {
 bool dw1000_emulation_timer_wait_actions(struct dw1000_emulation *e,
 					 unsigned count,
 					 uint32_t timeout_ms) {
+    if (e->rt->now != e_live_now)
+	EMU_FATAL("%s on a node the live runtime does not run", __func__);
     struct timespec until;
     bool            ran;
 
