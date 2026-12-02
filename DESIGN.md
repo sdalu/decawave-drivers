@@ -404,7 +404,7 @@ is in P because its `#if` in `dw1000_send.c` nests in `EXTENDED_SEND`.
 
 | Run                   | Compiles                                    | Time  |
 | --------------------- | ------------------------------------------- | ----- |
-| `make check`          | 337: at most two factors off the defaults   | 40 s   |
+| `make check`          | 337: at most two factors off the defaults   | 50 s   |
 | `make check FULL=yes` | 6144: all 8192 combinations, 2048 skipped   | 16 min |
 
 The base point is the defaults, as the README's table gives them. The
@@ -413,7 +413,7 @@ each pair of factors through all their value pairs. A failure caused by
 options in at most two factors is caught by every `make check`. One that
 needs three or more factors off their defaults at once is caught only by
 the full run, which `make tag` makes. Times are with `JOBS=4` at idle
-priority; the 40 s is the whole `make check`.
+priority; the 50 s is the whole `make check`.
 
 That guarantee holds only while the factors are independent, so a
 nesting guard runs first, over `hw/drivers/dw1000` and `port/null`. It

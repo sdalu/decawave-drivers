@@ -156,7 +156,7 @@ portcheck:
 
 # --- checks -----------------------------------------------------------
 
-check: check-options check-manifest check-radio-options check-emulation-live	## compile the option pairs (~40 s), check the manifest, the shared radio options and the emulation's live build
+check: check-options check-manifest check-radio-options check-emulation-live	## compile the option pairs (~50 s), check the manifest, the shared radio options and the emulation's live build
 
 # Every pair of option factors from the defaults, 337 compiles, after
 # the nesting guard that keeps the factors independent. FULL=yes compiles

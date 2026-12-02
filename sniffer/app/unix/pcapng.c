@@ -7,7 +7,7 @@
 
 /*
  * A pcapng writer for captured UWB frames: exactly the three block types
- * pcapng-spec.md describes (Section Header, Interface Description,
+ * the pcapng spec describes (Section Header, Interface Description,
  * Enhanced Packet), in native byte order, and no other pcapng feature.
  * Wireshark and tcpdump both read this with no plugin, which classic
  * pcap cannot be made to do for a per-packet comment: that is the whole
@@ -24,7 +24,7 @@
  * chip present, the same way tests/probe/format.c proves the probe's
  * line format with no radio.
  *
- * Byte order: pcapng-spec.md is explicit that every multi-byte field is
+ * Byte order: the pcapng spec is explicit that every multi-byte field is
  * written in the host's own order and never swapped, because the
  * Section Header Block's byte_order_magic is what tells a reader which
  * order was used. Every block also repeats its own total length once
@@ -109,7 +109,7 @@ wr_pad(size_t len)
 }
 
 /* One option: its code, the value's true length (padding excluded, as
- * pcapng-spec.md requires), the value, and the padding that brings the
+ * the pcapng spec requires), the value, and the padding that brings the
  * next field back onto a multiple of 4. opt_endofopt carries neither a
  * value nor padding, so it is written directly by the callers below
  * instead of through this. */
@@ -216,7 +216,7 @@ write_shb(void)
 static int
 write_idb(uint32_t snaplen)
 {
-    static const uint8_t tsresol = 9;	/* nanoseconds; see pcapng-spec.md */
+    static const uint8_t tsresol = 9;	/* nanoseconds; see the pcapng spec */
     uint32_t opt_total, total;
     int      rc;
 

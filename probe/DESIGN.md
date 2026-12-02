@@ -78,10 +78,11 @@ the right instrument. For "why does the production stack do badly on
 this link" it is the wrong one, and such questions stay with the stacks.
 
 That constraint is what keeps the probe small, and small is the point.
-The production stack is the thing under test, and a single bench session
-has found a protocol defect costing a third of all exchanges between two
-nodes, a received-power estimate off by a fraction of a dB, and a stale
-transmit completion handing back the previous frame's timestamp. An
+The production stack is the thing under test. Its known defects are of
+three kinds: a protocol defect that costs a third of all exchanges
+between two nodes; a received-power estimate off by a fraction of a dB;
+a stale transmit completion that hands back the previous frame's
+timestamp. An
 instrument sharing that code cannot tell you whether a bad number is the
 link or the stack. A probe implementing one fixed exchange has very
 little to be wrong about.
@@ -667,9 +668,9 @@ write that did not land, a reset, a brownout, a radio that came up
 wrong: none of those are visible in the cache, and all of them
 invalidate every number in the run. For a production stack that is not
 worth a bus transaction. For an instrument it is, because nothing else
-in the record would reveal it, and the bench has a documented instance
-of exactly that class: a board coming back from a flash with a DW1000
-that reports no transmissions until it is power-cycled.
+in the record would reveal it. That class includes a board whose
+DW1000, after a flash, reports no transmissions until it is
+power-cycled.
 
 So: one SPI read per run, as a cheap assertion that the radio is
 configured as assumed. `dw1000_tx_get_power()` and
@@ -679,25 +680,24 @@ knows which it is.
 
 ### Radio configuration parity is not a formality
 
-It has already failed twice, and the difference in how says what to
-build.
+A field that differs between the probe and the production stack fails
+in one of two ways, and how each is caught says what to build.
 
-**Antenna delay** was configured for the wrong distance, giving a delay
-tens of ticks out, about a tenth of a metre of range. Caught in
-*seconds*, because both firmwares log the delay at boot and the two
-lines sit next to each other.
+**Antenna delay** calibrated for the wrong distance is tens of ticks
+out, about a tenth of a metre of range. It is caught in *seconds*,
+because both firmwares log the delay at boot and the two lines sit next
+to each other.
 
-**The proprietary SFD bit** was left clear where the production stack
-sets it. That is not cosmetic: it selects the `CHAN_CTRL` SFD mode and
-with it the `RXPACC` adjustment, which is the `N` of the UM §4.7.1
-power formula, so the probe's received power would have sat a few tenths
-of a dB from the production stack's, the same magnitude as the
-estimate error this instrument exists to detect. Caught only by reading
-two source trees side by side and noticing a field the probe did not
-set.
+**The proprietary SFD bit** clear where the production stack sets it is
+not cosmetic: it selects the `CHAN_CTRL` SFD mode and with it the
+`RXPACC` adjustment, which is the `N` of the UM §4.7.1 power formula.
+With the bit clear, the probe's received power sits a few tenths of a dB
+from the production stack's, the same magnitude as the estimate error
+this instrument exists to detect. It is caught only by reading two
+source trees side by side and noticing a field the probe does not set.
 
-The second took far longer, and the reason is that the boot log carried
-the antenna delay and nothing else. So every run states its **full**
+The second class is slow to find while the boot log carries the antenna
+delay and nothing else. So every run states its **full**
 radio configuration (channel, PRF, bitrate, preamble length, PAC, both
 codes, the SFD, both antenna delays and the transmit power) in one
 line, in a fixed order, read back off the chip (the PAC apart: the chip
@@ -824,8 +824,8 @@ Poking the application's struct reaches neither the copy nor the chip.
 **Transmit power encoding.** `DW1000_TX_POWER_AUTO` is 0,
 `DW1000_TX_POWER_05DB(v)` is `v | 0x80`, and `DW1000_TX_POWER(v)` is
 that of `2*v`. The range is 61 half-dB steps, 30.5 dB, per UM
-§7.2.31.1: 7 coarse steps of 2.5 dB and 32 fine of 0.5 dB. An earlier
-driver used 3 dB coarse steps and 33.5 dB. This is a driver-level claim
+§7.2.31.1: 7 coarse steps of 2.5 dB and 32 fine of 0.5 dB. Coarse steps
+of 3 dB, and with them a 33.5 dB range, are wrong for this chip. This is a driver-level claim
 the probe cannot independently check.
 
 **Antenna delay: read it, do not transcribe it.** The delay is

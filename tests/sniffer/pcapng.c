@@ -122,8 +122,8 @@ get_u64(const uint8_t *p)
     return v;
 }
 
-/* Reads one block, checking the two structural properties pcapng-spec.md
- * requires of every one of them: the leading and trailing total-length
+/* Reads one block, checking the two structural properties the pcapng
+ * specification requires of every one of them: the leading and trailing total-length
  * words agree, and both are multiples of 4. Every case below reads its
  * blocks through this, so those two properties are proved once for
  * every block in every file this test writes, not just for one of them.

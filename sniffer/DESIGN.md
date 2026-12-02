@@ -495,7 +495,8 @@ optional rather than required (`cmdline.c`'s destination check, and the
 `uwb-sniffer -w - | wireshark -k -i -` runs on one host and opens no
 ethernet socket.
 
-The writer emits exactly the three block types pcapng-spec.md describes
+The writer emits exactly the three block types the pcapng
+specification (IETF draft-ietf-opsawg-pcapng) describes
 (Section Header, Interface Description, Enhanced Packet), in the host's
 own byte order, and nothing else; `pcapng.c`'s own header comment names
 this explicitly, and it is what keeps the second half of `tests-sniffer`

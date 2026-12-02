@@ -581,8 +581,9 @@ int loop(void) {
 
     /* Armed once, here, and not again per iteration. Under double
      * buffering the driver re-enables the receiver itself in the
-     * good-frame path, and errors re-arm from _rx_error() in
-     * uwb_dw1000.c, so there is nothing left for this loop to arm. An
+     * good-frame path, and with rx_keep_on it re-enables it after an
+     * error too (uwb_dw1000.c), so there is nothing left for this loop
+     * to arm. An
      * unconditional re-arm around the wait would turn the receiver off
      * for exactly the window a frame arrives in.
      */

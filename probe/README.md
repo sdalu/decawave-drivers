@@ -101,6 +101,7 @@ probe [options] info | config | power
 
   every role:
   --power=<dB>|auto transmit power, 0..30.5 on the 0.5 dB grid
+                    (default auto)
   --node=NAME       the name emitted lines carry (default: hostname)
   --dblbuff         double-buffered receive (default)
   --no-dblbuff      single-buffered, to compare against
@@ -130,6 +131,8 @@ probe [options] info | config | power
                     end of one to the next (default 20), refused when
                     the responder's 2 s wait for the next POLL cannot
                     cover it
+  --jitter=US       tx, no --lead: each frame 0 to US-1 us late in its
+                    slot; US at most the gap less the frame's airtime
   --lead=US         tx: each frame a delayed send this far after the
                     read that dates it, its timestamp embedded, a late
                     one retried at 1.5 times the lead; above the
@@ -259,6 +262,13 @@ Delayed send latency: to TXSTRT p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k
 tx: X consumed by a send, Y by a receiver start
 tx: K frames more than G us behind the slot, the furthest M us
 ```
+
+Every attempt is counted once, by what the send returned: S started
+(0), L late (`DW1000_TX_ERR_TOO_LATE`: the chip refused the programmed
+time, its retry too), B busy (`DW1000_TX_ERR_BUSY`: an earlier frame
+still on the air or armed), R refused (any other error). On the latency
+line, F counts the first attempts the chip refused as late and R the
+retries it refused too; R there is not the `tx:` line's R.
 
 C counts the completions the driver reported, T those taken over before
 they were reported (`dw1000_tx_get_consumed()`): the previous frame went
@@ -658,10 +668,9 @@ gaps alone and says afterwards if lines were lost.
   has a compiler, so both of the file's spellings run.
 
 Neither application is built by `make tests`: the Pi's needs bitters and
-Linux, the board's a Zephyr workspace.
-
-Linking `exchange.c` into those is itself the check that its Zephyr
-coupling is gone: it builds with no Zephyr tree in sight.
+Linux, the board's a Zephyr workspace. The tests link `exchange.c`, and
+they build with no Zephyr tree in sight; that link is itself the check
+that `exchange.c` has no Zephyr coupling.
 
 ## Two things to know before trusting a number
 
