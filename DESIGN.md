@@ -343,16 +343,15 @@ nothing built.
 
 | Check                 | Proves                                      |
 | --------------------- | ------------------------------------------- |
-| `check-options`       | every option combination still compiles     |
+| `check-options`       | the options compile, every pair of factors  |
 | `check-manifest`      | `dw1000.cmake` still describes the tree     |
 | `check-radio-options` | the sniffer takes the probe's radio options |
 
 None of them needs hardware, which is the point: a check that needs a
 DW1000 on a bench is a check that does not run.
 
-`check-options` compiles the core over every combination of the twelve
-boolean options (3072: `DW1000_WITH_PROFILING_TXSTRT` without
-`DW1000_WITH_PROFILING` is an `#error` and is skipped), against `port/null` and with `-fsyntax-only`. Nothing
+`check-options` compiles the core over the twelve boolean options,
+against `port/null` and with `-fsyntax-only`. Nothing
 in this tree selects any of them (whoever vendors the driver does),
 so without this an option that stopped compiling would be found by the
 one consumer who wanted it, which is how `DW1000_WITH_EXTENDED_SEND=0`
@@ -360,8 +359,52 @@ came to spend an unknown length of time broken. It also names
 `dw1000_state.c` explicitly, because that source is absent from
 `DW1000_SOURCES` and nothing else would ever compile it.
 
-It takes about a minute and prints a row of dots so that it is visibly
-working. One broken option breaks half the matrix, so failures are
+The options are grouped into factors. Options whose `#if`s nest in one
+another or share a condition form one factor; every other option is a
+factor of its own. `FACTORS` in `tests/check-options.sh` declares them,
+with the defaults:
+
+| Factor   | Options (prefix `DW1000_WITH_`)                                    | Values |
+| -------- | ------------------------------------------------------------------ | ------ |
+| PREAMBLE | `PROPRIETARY_PREAMBLE_LENGTH`                                      | 2      |
+| R        | `PROPRIETARY_SFD` `PROPRIETARY_LONG_FRAME` `SFD_TIMEOUT` `SFD_TIMEOUT_DEFAULT` | 16 |
+| P        | `EXTENDED_SEND` `PROFILING` `PROFILING_TXSTRT`                     | 6      |
+| EVENTS   | `EVENT_COUNTERS`                                                   | 2      |
+| ACC      | `ACCUMULATOR`                                                      | 2      |
+| TEMP     | `TEMP_COMPENSATION`                                                | 2      |
+| DEBUG    | `DEBUG`                                                            | 2      |
+
+P has 6 values, not 8: `PROFILING_TXSTRT` without `PROFILING` is an
+`#error` (`NEEDS` in the script), so it is not a value.
+
+| Run                   | Compiles                                    | Time  |
+| --------------------- | ------------------------------------------- | ----- |
+| `make check`          | 211: at most two factors off the defaults   | 40 s  |
+| `make check FULL=yes` | 3072: all 4096 combinations, 1024 skipped   | 8 min |
+
+The base point is the defaults, as the README's table gives them. The
+default run compiles the base, each factor through all its values, and
+each pair of factors through all their value pairs. A failure caused by
+options in at most two factors is caught by every `make check`. One that
+needs three or more factors off their defaults at once is caught only by
+the full run, which `make tag` makes. Times are with `JOBS=4` at idle
+priority; the 40 s is the whole `make check`.
+
+That guarantee holds only while the factors are independent, so a
+nesting guard runs first, over `hw/drivers/dw1000` and `port/null`. It
+fails on an `#if`, `#ifdef`, `#ifndef` or `#elif` that names:
+
+- an option in no factor;
+- options of two factors in one condition;
+- an option of one factor nested in a condition on another, or as an
+  `#elif` of one.
+
+A new option joins the factor of the option its `#if` nests in or shares
+a condition with; otherwise it is a new line, a binary factor of its own.
+`sh tests/check-options.sh -g` runs the guard alone.
+
+The run prints a row of dots so that it is visibly working. One broken
+option breaks many configurations, so failures are
 grouped by the errors they produced and reported once per group, with
 the options every member of the group shares, which is the option to
 go and look at:
@@ -419,7 +462,7 @@ git push origin v1.1.1
 ```
 
 `make tag` refuses an unclean worktree or an existing tag, then asks,
-then runs the whole check suite before it tags, so declining costs
+then runs the whole check suite, the full option matrix included, before it tags, so declining costs
 nothing and nothing gets tagged that the suite has not passed. `YES=1`
 answers yes for a script, and a non-interactive run without it declines,
 which is the safe way round. It pushes nothing.

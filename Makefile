@@ -20,9 +20,8 @@
 # vendor, and dw1000.cmake says the same thing to CMake.
 #
 # What this Makefile is for is the other half: `make check` compiles the
-# core over every combination of the boolean options, against the null
-# port, so that an option nobody here selects cannot quietly stop
-# compiling. One already had.
+# core over the boolean options, against the null port, so that an option
+# nobody here selects cannot quietly stop compiling. One already had.
 
 NAME       = dw1000
 MANIFEST   = sh scripts/manifest.sh
@@ -71,6 +70,10 @@ OSAL_SRC   != $(MANIFEST) src $(OSAL)
 WERROR    ?= no
 W_yes      = -Werror
 W_no       =
+
+# The option matrix: no compiles every pair of option factors from the
+# defaults, yes every combination of every option (`make tag` does).
+FULL      ?= no
 
 # --- sources ----------------------------------------------------------
 # SRC_CORE never calls into dw1000_send.c, so an application that only
@@ -131,6 +134,7 @@ help:						## show this help (the default)
 	    CC       '$(CC)' \
 	    CFLAGS   '$(CFLAGS)  (yours; the project always adds $(WARNINGS))' \
 	    WERROR   '$(WERROR)  (yes turns warnings into errors)' \
+	    FULL     '$(FULL)  (yes compiles every option combination)' \
 	    YES      '$(YES)  (1 answers yes to `make tag`)'
 	@echo ''
 	@echo 'There is no install target: the compile-time options change the'
@@ -152,14 +156,15 @@ portcheck:
 
 # --- checks -----------------------------------------------------------
 
-check: check-options check-manifest check-radio-options check-emulation-live	## compile the option matrix (~5 min), check the manifest, the shared radio options and the emulation's live build
+check: check-options check-manifest check-radio-options check-emulation-live	## compile the option pairs (~40 s), check the manifest, the shared radio options and the emulation's live build
 
-# The matrix is 2^n over the options, so ten of them is 1024 compiles and
-# a few minutes; the script reports progress as it goes, and an eleventh
-# option would double both. CC, CFLAGS and WERROR reach it through the
-# environment.
-check-options:					## compile the core over every option combination
-	@CC='$(CC)' CFLAGS='$(ALL_CFLAGS)' sh tests/check-options.sh
+# Every pair of option factors from the defaults, 211 compiles, after
+# the nesting guard that keeps the factors independent. FULL=yes compiles
+# all 2^n combinations of the twelve options instead, 3072 of them and
+# about 8 minutes. The script reports progress as it goes. CC, CFLAGS,
+# WERROR and FULL reach it through the environment.
+check-options:					## compile the core over the option factors (FULL=yes: every combination)
+	@CC='$(CC)' CFLAGS='$(ALL_CFLAGS)' FULL='$(FULL)' sh tests/check-options.sh
 
 check-manifest:					## check dw1000.cmake still describes the tree
 	@sh tests/check-manifest.sh
@@ -282,8 +287,9 @@ version-full:					## print the version this tree builds as
 #
 # In that order on purpose: the two refusals are instant, so they come
 # before the question -- there is no point asking about a tag that cannot be
-# made -- and the full check and suite come after it, because a minute of
-# tests is not worth spending on a `make tag` the answer to which is no.
+# made -- and the full check (every option combination) and the suite
+# come after it, because 8 minutes of compiles and tests is not worth
+# spending on a `make tag` the answer to which is no.
 # Tagging something the suite has not passed is the mistake this exists to
 # prevent, so check and tests are inside the recipe rather than
 # prerequisites, which would have run before the prompt.
@@ -306,7 +312,7 @@ tag: $(VERSIONHDR)				## tag this release, from the version header
 		*) echo 'make: not tagged'; exit 1 ;; \
 	    esac; \
 	fi
-	@$(MAKE) check
+	@$(MAKE) check FULL=yes
 	@$(MAKE) tests
 	git tag -a -m '$(NAME) $(VERSION)' 'v$(VERSION)'
 	@sh scripts/checktag.sh '$(VERSION)'
