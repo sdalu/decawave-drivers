@@ -173,14 +173,14 @@ should be is not established.
 host ──────── SPI, IO line ─────┐
 rsvc reader ─ RX, TX_DONE ──────┼──► model (mutex) ──► queued outputs
 deadline ──── DX_TIME, timeouts ┘                        │
-                                                         ▼ drain, no lock
+                                                         ▼ send, no lock
                                        1. frame, RX_CONFIG ──► medium
                                        2. edges ─────────────► count
                                                                  │
                                                                  ▼
 IRQ thread ◄─────────────────────────────────────────────── one per edge
     │
-    └──► line_cb ──► driver ──► SPI ──► model ──► drain ──► rsvc_i() ──► server
+    └──► line_cb ──► driver ──► SPI ──► model ──► send ───► rsvc_i() ──► server
                                                                 ▲             │
                                                                 └── reader ◄──┘
 ```
@@ -190,9 +190,17 @@ IRQ thread ◄──────────────────────
   mutex and queues what goes out: the frame, the `RX_CONFIG`, the rising
   edges of `SYS_STATUS.IRQS`. An SPI write is one hold: the register, the
   command it carries, the start, and `IRQS`.
-- **Then the drain**, with no lock held: the frame and the `RX_CONFIG`
-  to the medium first, then the edges to the IRQ thread. A medium that
-  fails puts the model idle; it never aborts the node.
+- **Then the send**, with no lock held. The call takes the frame and the
+  `RX_CONFIG` its own hold queued, in that hold, and sends exactly those
+  to the medium, then hands the edges to the IRQ thread. The edges are
+  one count, whoever raised them. A medium that fails puts the model
+  idle; it never aborts the node.
+- **A thread never sends what another queued.** The rsvc reader's inputs
+  queue no frame and no `RX_CONFIG`, so the reader never calls
+  `rsvc_i()`, whose reply only the reader reads.
+- `dw1000_emulation_send_gap(e, fn, arg)` (test hooks) runs `fn` once,
+  on the thread of the next call that queues a frame, between its hold
+  and its send.
 - The IRQ thread calls the line callback once per edge, in order, never
   twice at once, with no lock held.
 - **The callback may call the driver**, `dw1000_process_events()`
@@ -208,10 +216,10 @@ IRQ thread ◄──────────────────────
 - **One deadline thread serves every programmed time.** Each pass reads
   the clock once and, in one hold, fires every slot due at that instant,
   earliest first, a tie to the lower slot (`emu_core_advance()`); then
-  it drains. A TRXOFF therefore cancels an action before it runs, never
+  it sends. A TRXOFF therefore cancels an action before it runs, never
   while it is on its way.
-- The deadline thread blocks in `rsvc_i()` while its drain delivers a
-  send, so a server slow to reply delays every timeout by as much: reply
+- The deadline thread blocks in `rsvc_i()` while it sends a frame or an
+  `RX_CONFIG`, so a server slow to reply delays every timeout by as much: reply
   first, work after.
 - `dw1000_emulation_timer_hold(e, hold)` (test hooks) stops the deadline
   thread once it has found a slot due, before the advance, with the
@@ -295,7 +303,7 @@ and the use: the deadline thread, for the advance, after a hold of
 - `dw1000_emulation_clock_thaw()`: runs again from the frozen value, no
   jump.
 - `dw1000_emulation_settle(e, ms)`: waits, bounded in real time, until
-  nothing is due, the deadline thread is in no advance or drain, and
+  nothing is due, the deadline thread is in no advance or send, and
   every edge is delivered.
 
 `settle` does not see datagrams in flight: a step waits for the
@@ -506,8 +514,9 @@ frame arrives                                   + lde_delay
   plans, the output queue (`struct emu_out`); the prototypes shared
   between the files below.
 - `osal.c`: OSAL glue: `dw1000_now()`, SPI header decode, IO lines,
-  `ACC_MEM` read; `create`, `stop`, `destroy`, `reset`; the drain of
-  the queued outputs (`e_out_drain()`) and the medium-lost transition.
+  `ACC_MEM` read; `create`, `stop`, `destroy`, `reset`; the take and
+  the send of the queued outputs (`e_out_take_locked()`, `e_out_send()`)
+  and the medium-lost transition.
 - `reg.c`: register access tables, swinging sets, `e_reg_write()`,
   `e_reg_read()`.
 - `status.c`: `SYS_STATUS` live and derived views, the IRQ line and its

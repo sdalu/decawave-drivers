@@ -11,7 +11,7 @@
  * or the transmitter, and the latch that says whether the server is
  * still answering. Also the two inputs every medium delivers,
  * emu_node_rx() and emu_node_tx_done(), each one hold and then the
- * drain.
+ * send of what that hold queued.
  */
 
 #include <stdbool.h>
@@ -26,7 +26,7 @@
 /* Send one packet to the server, and keep the latch. A server that has
  * gone is not fatal: a node outliving its medium is how every
  * simulation ends, and aborting there turns an orderly shutdown into
- * what looks like a crash. The call returns -1, and e_out_drain() puts
+ * what looks like a crash. The call returns -1, and e_out_send() puts
  * the model idle.
  *
  * The latch says it once per spell: set the first time the server does
@@ -87,7 +87,15 @@ const struct emu_medium emu_medium_rsvc = {
 };
 
 
+/* The two inputs below run on the rsvc reader with this medium. Neither
+ * queues a frame or a receiver enable in any state (an automatic
+ * re-enable tells the medium nothing, e_rx_auto_reenable()), so what
+ * they take is empty and the reader never calls rsvc_i(), whose reply
+ * only the reader can read. They take it all the same: what a thread
+ * sends is what its own hold queued, on every medium.
+ */
 void emu_node_rx(struct dw1000_emulation *e, const struct emu_rx *rx) {
+    struct emu_sends own;
     bool taken = false;
 
     if ((rx->len < 2) || (rx->len > DW1000_LEN_RX_BUFFER)) {
@@ -103,20 +111,24 @@ void emu_node_rx(struct dw1000_emulation *e, const struct emu_rx *rx) {
 	if (taken)
 	    e_dblbuff_advance_ic_locked(e);
     }
+    e_out_take_locked(e, &own);
     e_unlock(e);
 
-    e_out_drain(e);
+    e_out_send(e, &own);
 }
 
 void emu_node_tx_done(struct dw1000_emulation *e,
 		      uint64_t stamp, uint32_t seq) {
+    struct emu_sends own;
+
     e_lock(e);
     emu_time_t now = e_clock_full();
     if (e_tx_done_locked(e, now, stamp, seq))
 	e_irq_update_locked(e, now);
+    e_out_take_locked(e, &own);
     e_unlock(e);
 
-    e_out_drain(e);
+    e_out_send(e, &own);
 }
 
 

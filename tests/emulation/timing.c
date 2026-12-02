@@ -6101,6 +6101,76 @@ step_late_reply(dw1000_t *dw, struct fx_wire *w)
 }
 
 
+/* What the host thread saw in the gap between the hold that queued its
+ * frame and the frame's send (dw1000_emulation_send_gap()). */
+struct send_gap {
+    struct fx_wire *w;
+    bool            ran;
+    unsigned        tx_at_gap;  /* the wire's sends as the gap opened */
+    unsigned        tx_in_gap;  /* the same, once the reader was done */
+    int             call_rc;    /* the call made in the gap */
+};
+
+/* In the gap, on the host thread: a frame for the rsvc reader, then a
+ * call whose reply the reader reads only after that frame, the server's
+ * datagrams being read in order. When the call returns, the reader has
+ * run emu_node_rx() to its end. */
+static void
+send_gap_reader_input(void *arg)
+{
+    struct send_gap *g   = arg;
+    const uint16_t   fcs = crc16_ccitt(payload, PAYLOAD_LEN);
+    uint8_t          frame[FRAME_LEN];
+    uint32_t         seed;
+    size_t           seedlen = sizeof(seed);
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    frame[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+
+    g->ran       = true;
+    g->tx_at_gap = fx_wire_counts(g->w).tx;
+    fx_wire_send_rx(g->w, frame, sizeof(frame));
+    g->call_rc   = rsvc_o(g_rsvc, RSVC_SEED_GET, &seed, &seedlen);
+    g->tx_in_gap = fx_wire_counts(g->w).tx;
+}
+
+/* The host's frame leaves on the host's thread. The rsvc reader runs an
+ * input while the host's start has queued its frame and not yet sent
+ * it; the reader must send nothing: rsvc_i() on the reader waits for a
+ * reply only the reader reads, stalls for the reply timeout, and leaves
+ * the node idle with the send never completed. */
+static const char *
+step_send_stays_on_its_thread(dw1000_t *dw, struct fx_wire *w)
+{
+    struct send_gap g = { .w = w, .call_rc = -1 };
+
+    evt_reset();
+    dw1000_emulation_send_gap(wire_emup, send_gap_reader_input, &g);
+    const int rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+				  DW1000_TX_IMMEDIATE);
+    dw1000_emulation_send_gap(wire_emup, NULL, NULL);
+    const unsigned tx_after = fx_wire_counts(w).tx;
+    const bool     done     = wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
+
+    if (rc != 0)
+	return "the send was refused";
+    if (!g.ran)
+	return "the gap never opened: the start queued no frame";
+    if (g.tx_in_gap != g.tx_at_gap)
+	return "the host's frame reached the wire inside the host's gap:"
+	       " the rsvc reader sent it";
+    if (g.call_rc < 0)
+	return "a call made in the gap was not answered: the reader stalled";
+    if (tx_after != g.tx_at_gap + 1)
+	return REASON("the wire saw %u sends from the host's start, not 1",
+		      tx_after - g.tx_at_gap);
+    if (!done)
+	return "the send did not complete";
+    return NULL;
+}
+
+
 /* The medium server disappears while the node is still running.
  *
  * This is not a corner case; it is how every simulation ends. The
@@ -7509,6 +7579,8 @@ main(void)
 	 step_late_frame_round_trip(&wdw, wire));
     step("unanswered call",      step_unanswered_call(&wdw, wire));
     step("late reply is dropped", step_late_reply(&wdw, wire));
+    step("a send leaves on the thread that queued it, not the reader's",
+	 step_send_stays_on_its_thread(&wdw, wire));
     step("rx delayed",           step_rx_delayed(&dw, f));
     step("rx delayed, late",     step_rx_delayed_late(&dw, f));
     step("rx delayed, timeout counts from DX_TIME",

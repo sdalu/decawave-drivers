@@ -80,15 +80,30 @@ struct e_rx_plan {
 
 /* What a transition leaves for after the hold: the IRQ edges it raised,
  * the frame it sends, the receiver enables it tells the medium of. A
- * transition only writes here, under the mutex; e_out_drain() takes each
- * under the mutex and acts on it with the mutex released, so no
- * transition calls the medium or wakes the IRQ thread itself.
+ * transition only writes here, under the mutex, so no transition calls
+ * the medium or wakes the IRQ thread itself. The frame and the enables
+ * are taken out again in the same hold (e_out_take_locked()); the edges
+ * stay a count until e_out_send() hands them to the IRQ thread.
  */
 struct emu_out {
     unsigned		irq_edges;	/* rising edges of IRQS        */
     bool		tx_ready;	/* `tx` holds a frame to send  */
     struct emu_tx	tx;		/* at most one queued          */
     unsigned		rx_on;		/* RX_CONFIG owed to the medium */
+};
+
+/* The frame and the receiver enables one input's transition queued,
+ * taken by that input in its own hold and sent by its own thread after
+ * it: a thread never sends what another queued.
+ */
+struct emu_sends {
+    bool		tx_ready;	/* `tx` holds a frame to send  */
+    struct emu_tx	tx;
+    unsigned		rx_on;		/* RX_CONFIG owed to the medium */
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    void	       (*gap)(void *arg); /* dw1000_emulation_send_gap() */
+    void		*gap_arg;
+#endif
 };
 
 struct dw1000_emulation {
@@ -184,7 +199,7 @@ struct dw1000_emulation {
      * inside its SPI write. Called there, a line_cb that ran the driver
      * would block the reader on a reply only the reader can read, or
      * re-enter the driver from its own SPI call. So the edge is counted
-     * in out.irq_edges, e_out_drain() moves the count into irq_pending
+     * in out.irq_edges, e_out_send() moves the count into irq_pending
      * (e_irq_fire()), and this thread takes them one at a time and calls
      * line_cb for each, in order, with no lock held, as a port's IRQ
      * thread does. An edge carries nothing but its occurrence, so a
@@ -216,16 +231,21 @@ struct dw1000_emulation {
     bool		timer_held;
     pthread_cond_t	timer_held_cond;
     /* Passes of the deadline thread that found a deadline due, run to
-     * the end of their drain, since the model was created; for
+     * the end of their send, since the model was created; for
      * dw1000_emulation_timer_wait_actions(). Guarded by the mutex, and
      * broadcast on timer_held_cond.
      */
     unsigned		timer_actions;
-    /* Set across emu_core_advance() and its drain, guarded by the
+    /* Set across emu_core_advance() and its send, guarded by the
      * mutex: the thread may be inside the medium. For
      * dw1000_emulation_settle().
      */
     bool		in_advance;
+    /* dw1000_emulation_send_gap(), guarded by the mutex: taken by the
+     * next input that queues a frame.
+     */
+    void	       (*send_gap)(void *arg);
+    void		*send_gap_arg;
 #endif
 
     /* A delayed send, held between the TXDLYS command and the moment it
@@ -446,7 +466,7 @@ bool emu_core_next_deadline(const struct dw1000_emulation *e,
                             emu_time_t *at);
 /* Fire every slot due at or before @p now, earliest first, a tie to the
  * lower slot, each disarmed before its action runs. The mutex must be
- * held; the outputs are queued (struct emu_out) for the caller's drain.
+ * held; the outputs are queued (struct emu_out) for the caller to take.
  */
 void emu_core_advance(struct dw1000_emulation *e, emu_time_t now);
 
@@ -474,7 +494,7 @@ void e_reg_attach(struct dw1000_emulation *e);
  * IRQS from SYS_STATUS and SYS_MASK and counts a low-to-high transition
  * in out.irq_edges; it touches registers, so it runs with the model's
  * mutex held.
- * e_irq_fire() hands @p edges to the IRQ thread. Only e_out_drain()
+ * e_irq_fire() hands @p edges to the IRQ thread. Only e_out_send()
  * calls it, with the mutex *released*: it takes the IRQ thread's own
  * lock, and the two are never nested.
  */
@@ -511,12 +531,15 @@ bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
 
 uint16_t e_crc16_ccitt(const uint8_t *src, size_t len);
 
-/* Act on what the transitions queued (struct emu_out): every frame and
- * receiver enable to the medium first, then the edges to the IRQ thread.
- * Called by every entry point that runs a transition, once its hold is
- * over: the mutex must NOT be held. A medium that fails leaves the model
- * idle, every deadline disarmed; it never aborts the node.
+/* The two halves of every entry point that runs a transition.
+ * e_out_take_locked() moves the frame and the receiver enables the
+ * transition queued into @p own, in the hold that ran it: the mutex must
+ * be held. e_out_send() sends exactly those, the frame first, then each
+ * enable, then hands the edges counted so far to the IRQ thread: the
+ * mutex must NOT be held. A medium that fails leaves the model idle,
+ * every deadline disarmed; it never aborts the node.
  */
-void e_out_drain(struct dw1000_emulation *e);
+void e_out_take_locked(struct dw1000_emulation *e, struct emu_sends *own);
+void e_out_send(struct dw1000_emulation *e, struct emu_sends *own);
 
 #endif

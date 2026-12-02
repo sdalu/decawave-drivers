@@ -335,6 +335,22 @@ unsigned dw1000_emulation_timer_actions(struct dw1000_emulation *e);
 bool dw1000_emulation_timer_wait_actions(struct dw1000_emulation *e,
 					 unsigned count,
 					 uint32_t timeout_ms);
+
+/**
+ * Run @p fn(@p arg) once, in the gap between the hold that queues a frame
+ * and the frame's send: on the thread of the next call into the model
+ * that queues one, after the model's mutex is released and before the
+ * frame goes to the medium. For a test that lands another thread's input
+ * (a frame, a completion) in that gap. @p fn runs with no lock held and
+ * may not call into this node's driver. Compiled only with
+ * DW1000_EMULATION_TEST_HOOKS; off until set, not touched by a reset.
+ *
+ * @param e		the emulation
+ * @param fn		the function, or NULL to cancel one not yet run
+ * @param arg		opaque argument for @p fn
+ */
+void dw1000_emulation_send_gap(struct dw1000_emulation *e,
+			       void (*fn)(void *arg), void *arg);
 #endif
 
 /**

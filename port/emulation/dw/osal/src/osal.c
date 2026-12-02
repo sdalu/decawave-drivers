@@ -189,49 +189,72 @@ static void e_medium_lost_locked(struct dw1000_emulation *e) {
     E_SET_STATE(e, IDLE);
 }
 
-/* One output at a time, each taken under the mutex and acted on without
- * it: the frame, then a receiver enable, until both are gone; then the
- * edges, in one count. A medium call that fails is a return value here,
- * on every thread: the model goes idle (e_medium_lost_locked()) and the
- * node lives on, a node outliving its medium being how a simulation
- * ends.
+/* Taken in the hold that queued them, so that the queue is empty again
+ * whenever the mutex is free: a thread whose own transition queued
+ * nothing finds nothing, and never sends another thread's frame. That
+ * matters for the rsvc reader: rsvc_i() on its thread waits for a reply
+ * only it can read.
  */
-void e_out_drain(struct dw1000_emulation *e) {
-    E_ASSERT_UNLOCKED(e);
-    for (;;) {
-	struct emu_tx tx;
-	bool          send   = false;
-	bool          rx_on  = false;
-	unsigned      edges  = 0;
-
-	e_lock(e);
-	if (e->out.tx_ready) {
-	    tx               = e->out.tx;
-	    e->out.tx_ready  = false;
-	    send             = true;
-	} else if (e->out.rx_on > 0) {
-	    e->out.rx_on--;
-	    rx_on            = true;
-	} else {
-	    edges            = e->out.irq_edges;
-	    e->out.irq_edges = 0;
-	}
-	e_unlock(e);
-
-	if (!send && !rx_on) {
-	    e_irq_fire(e, edges);
-	    return;
-	}
-
-	int rc = send ? e->medium->tx(e->medium_ctx, e, &tx)
-		      : e->medium->rx_on(e->medium_ctx, e);
-	if (rc < 0) {
-	    e_lock(e);
-	    e_medium_lost_locked(e);
-	    e_unlock(e);
-	}
+void e_out_take_locked(struct dw1000_emulation *e, struct emu_sends *own) {
+    E_ASSERT_LOCKED(e);
+    own->tx_ready = e->out.tx_ready;
+    if (own->tx_ready)
+	own->tx = e->out.tx;
+    own->rx_on = e->out.rx_on;
+    e->out.tx_ready = false;
+    e->out.rx_on    = 0;
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    own->gap     = NULL;
+    own->gap_arg = NULL;
+    if (own->tx_ready && (e->send_gap != NULL)) {
+	own->gap         = e->send_gap;
+	own->gap_arg     = e->send_gap_arg;
+	e->send_gap      = NULL;
+	e->send_gap_arg  = NULL;
     }
+#endif
 }
+
+/* A medium call that fails is a return value here, on every thread: the
+ * model goes idle (e_medium_lost_locked()) and the node lives on, a node
+ * outliving its medium being how a simulation ends.
+ */
+static void e_out_sent(struct dw1000_emulation *e, int rc) {
+    if (rc >= 0)
+	return;
+    e_lock(e);
+    e_medium_lost_locked(e);
+    e_unlock(e);
+}
+
+void e_out_send(struct dw1000_emulation *e, struct emu_sends *own) {
+    E_ASSERT_UNLOCKED(e);
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    if (own->gap != NULL)
+	own->gap(own->gap_arg);
+#endif
+    if (own->tx_ready)
+	e_out_sent(e, e->medium->tx(e->medium_ctx, e, &own->tx));
+    for (unsigned i = 0 ; i < own->rx_on ; i++)
+	e_out_sent(e, e->medium->rx_on(e->medium_ctx, e));
+
+    // The edges are one count, whichever thread raised them.
+    e_lock(e);
+    unsigned edges   = e->out.irq_edges;
+    e->out.irq_edges = 0;
+    e_unlock(e);
+    e_irq_fire(e, edges);
+}
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+void dw1000_emulation_send_gap(struct dw1000_emulation *e,
+			       void (*fn)(void *arg), void *arg) {
+    e_lock(e);
+    e->send_gap     = fn;
+    e->send_gap_arg = arg;
+    e_unlock(e);
+}
+#endif
 
 
 char *e_state[] = {
@@ -455,13 +478,12 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
 
     E_REG_IC_WRITE32_KEY(e, sys_status, SYS_STATUS);
 
+    // The reset queues no frame and no enable; only edges may be owed.
+    struct emu_sends own;
+    e_out_take_locked(e, &own);
     e_unlock(e);
 
-    /* The reset queues nothing, but what another thread's transition
-     * queued before it may still be waiting: sent now, so that the next
-     * send never finds a frame in the queue.
-     */
-    e_out_drain(e);
+    e_out_send(e, &own);
 }
 
 
@@ -574,7 +596,7 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
     }
 
     /* One hold and one instant for the write, the command it carries,
-     * the start, and IRQS; what they queue is drained after it.
+     * the start, and IRQS; what they queue is sent after it.
      */
     emu_time_t now = e_clock_full();
 
@@ -674,9 +696,11 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
      * queued leaves the model.
      */
     e_irq_update_locked(e, now);
+    struct emu_sends own;
+    e_out_take_locked(e, &own);
     e_unlock(e);
 
-    e_out_drain(e);
+    e_out_send(e, &own);
 }
 
 /* The accumulator as a host reads it.

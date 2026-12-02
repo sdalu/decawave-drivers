@@ -211,7 +211,7 @@ void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold) {
 
 
 /* Recompute IRQS at @p now and count the rising edge in out.irq_edges,
- * for e_out_drain() to deliver. The model's mutex must be held; nothing
+ * for e_out_send() to deliver. The model's mutex must be held; nothing
  * here leaves the model.
  */
 void e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now) {
@@ -254,7 +254,7 @@ void e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now) {
     e->irq = irqs;
 }
 
-/* Drive the line: @p edges for the IRQ thread, from e_out_drain(). The
+/* Drive the line: @p edges for the IRQ thread, from e_out_send(). The
  * model's mutex must NOT be held. An edge raised once
  * dw1000_emulation_stop() has begun is dropped, nobody being left to
  * deliver it.

@@ -70,10 +70,10 @@ static uint64_t e_tx_ton(struct dw1000_emulation *e) {
 
 /* Queue a copy of the held frame for the medium (struct emu_out), in
  * the hold that decided to send it: the decision and the frame that goes
- * out cannot be separated, and e_out_drain() sends it once the hold is
- * over. Every entry point that runs a transition, the reset included,
- * drains before it returns, and a send starts only from IDLE, so a
- * second frame never finds the first still queued.
+ * out cannot be separated. The entry point that runs the transition
+ * takes it out of the queue in the same hold (e_out_take_locked()) and
+ * sends it once the hold is over, so a second frame never finds the
+ * first still queued.
  * The mutex must be held.
  */
 static void e_tx_queue_locked(struct dw1000_emulation *e) {

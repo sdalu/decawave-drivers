@@ -133,8 +133,8 @@ static void e_timer_hold_gap_locked(struct dw1000_emulation *e) {
 #endif
 
 /* The thread. It owns nothing: it waits for the earliest armed deadline,
- * runs every slot due in one hold (emu_core_advance()), and drains what
- * they queued with the mutex dropped.
+ * runs every slot due in one hold (emu_core_advance()), takes what they
+ * queued in that hold, and sends it with the mutex dropped.
  */
 void *e_timer_thread(void *args) {
     struct dw1000_emulation *e = args;
@@ -168,9 +168,11 @@ void *e_timer_thread(void *args) {
 	}
 	e->in_advance = true;
 #endif
+	struct emu_sends own;
 	emu_core_advance(e, now);
+	e_out_take_locked(e, &own);
 	e_unlock(e);
-	e_out_drain(e);
+	e_out_send(e, &own);
 	e_lock(e);
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 	e->in_advance = false;
@@ -185,9 +187,9 @@ void *e_timer_thread(void *args) {
 
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 /* Whether the deadline thread has nothing to do: no advance running or
- * draining, and no armed deadline at or before now. It is then parked,
+ * sending, and no armed deadline at or before now. It is then parked,
  * or about to park having found nothing due; either way it is not
- * inside rsvc_i(), which only a drain calls from it. The mutex must be
+ * inside rsvc_i(), which only its send calls from it. The mutex must be
  * held.
  */
 static bool e_timer_quiet_locked(struct dw1000_emulation *e) {

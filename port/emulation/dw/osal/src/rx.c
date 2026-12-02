@@ -325,7 +325,7 @@ void e_rx_arm_timeouts_locked(struct dw1000_emulation *e, uint64_t from_full) {
 /*-- Receiver enable ---------------------------------------------------*/
 
 /* The receiver is on the air: queue the RX_CONFIG that tells the medium
- * (struct emu_out), for e_out_drain() to send once the hold is over. The
+ * (struct emu_out), for e_out_send() to send once the hold is over. The
  * mutex must be held; the caller has already moved the state.
  */
 static void e_rx_queue_on_locked(struct dw1000_emulation *e) {
