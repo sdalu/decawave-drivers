@@ -45,7 +45,7 @@ burst_entry ─ dw1000_sleep ──────────┤             sent 
   dw1000_emulation_clock_advance(next − now)          clock.c: e_test
                   │ wakes every waiter
         ┌─────────┴──────────┐
-  e_timer_thread        role and stub waits ──► IRQ thread ──► line_cb
+  e_live_timer_thread   role and stub waits ──► IRQ thread ──► line_cb
 ```
 
 **Seams.** No change to `probe/port/posix/osal/src/osal.c` (the OSAL

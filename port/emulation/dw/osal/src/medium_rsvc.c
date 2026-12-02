@@ -30,7 +30,7 @@
  * The latch says it once per spell: set the first time the server does
  * not answer, cleared when it answers again, so that a server which
  * stalls once and recovers is reported once per spell rather than once
- * ever. medium_gone is guarded by the mutex, taken after the call: it
+ * ever. medium_gone is guarded by the lock, taken after the call: it
  * is never held across rsvc_i().
  */
 static int e_medium_rsvc_send(rsvc_t *rsvc, struct dw1000_emulation *e,

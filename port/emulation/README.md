@@ -162,16 +162,16 @@ should be is not established.
 
 ### Threads
 
-| Thread      | Reaches the model through             | Takes the mutex |
-|-------------|---------------------------------------|-----------------|
-| host        | SPI and IO-line calls                 | yes             |
-| rsvc reader | `RX` and `TX_DONE` from the server    | yes             |
-| deadline    | programmed times: `DX_TIME`, timeouts | yes             |
-| IRQ         | calls the line callback               | no              |
+| Thread      | Reaches the model through             | Holds the lock                                         |
+|-------------|---------------------------------------|--------------------------------------------------------|
+| host        | SPI and IO-line calls                 | inside the hold                                        |
+| rsvc reader | `RX` and `TX_DONE` from the server    | inside the hold                                        |
+| deadline    | programmed times: `DX_TIME`, timeouts | waits on `timer_cond` with it                          |
+| IRQ         | calls the line callback               | waits on `irq_cond` with it; released for the callback |
 
 ```text
 host ──────── SPI, IO line ─────┐
-rsvc reader ─ RX, TX_DONE ──────┼──► model (mutex) ──► queued outputs
+rsvc reader ─ RX, TX_DONE ──────┼──► model (lock) ───► queued outputs
 deadline ──── DX_TIME, timeouts ┘                        │
                                                          ▼ send, no lock
                                        1. frame, RX_CONFIG ──► medium
@@ -185,14 +185,19 @@ IRQ thread ◄──────────────────────
                                                                 └── reader ◄──┘
 ```
 
+- **One lock.** `e->lock` (`rt_live.c`) is the hold: every call into
+  the model takes it, the deadline and IRQ threads wait on their
+  conditions with it, and it is never held across a medium call or the
+  line callback.
 - **One hold per call.** A call into the model (an SPI write, a frame, a
   `TX_DONE`, a deadline thread's advance) changes the model under the
-  mutex and queues what goes out: the frame, the `RX_CONFIG`, the rising
+  lock and queues what goes out: the frame, the `RX_CONFIG`, the rising
   edges of `SYS_STATUS.IRQS`. An SPI write is one hold: the register, the
   command it carries, the start, and `IRQS`.
 - **Then the send**, with no lock held. The call takes the frame and the
   `RX_CONFIG` its own hold queued, in that hold, and sends exactly those
-  to the medium, then hands the edges to the IRQ thread. The edges are
+  to the medium, then hands the edges to the IRQ thread in a hold of
+  its own, whose leave wakes it. The edges are
   one count, whoever raised them. A medium that fails puts the model
   idle; it never aborts the node.
 - **The medium sees each thread's sends in that thread's order only**: a
@@ -222,18 +227,18 @@ IRQ thread ◄──────────────────────
   it sends. A TRXOFF therefore cancels an action before it runs, never
   while it is on its way.
 - **The deadline thread is woken when the earliest deadline changes.** A
-  call reads it on taking the mutex and again before releasing it, and
+  call reads it on taking the lock and again before releasing it, and
   signals the thread only if it was armed, disarmed or moved; SPI
   traffic that arms nothing wakes nobody.
 - `DW1000_EMULATION_TEST_WAKE_ALWAYS` (test build) wakes it on every
-  release instead, to keep the mutex contended: `tests/tests-probe.sh`
+  release instead, to keep the lock contended: `tests/tests-probe.sh`
   runs `exchange` in it as `exchange_wake_always`.
 - The deadline thread blocks in `rsvc_i()` while it sends a frame or an
   `RX_CONFIG`, so a server slow to reply delays every timeout by as much: reply
   first, work after.
 - `dw1000_emulation_timer_hold(e, hold)` (test hooks) stops the deadline
   thread once it has found a slot due, before the advance, with the
-  mutex released and the slot still armed: a TRXOFF in that gap disarms
+  lock released and the slot still armed: a TRXOFF in that gap disarms
   it, and the advance after the release fires nothing.
 - **Every request must be answered**, an unknown type with a non-zero
   status. The wait is bounded (5 s, `rsvc_set_reply_timeout()`); on a
@@ -288,15 +293,16 @@ time. Fatal while a model exists (its threads read it unlocked). Real
 time is the default because the server stamps with real time. The
 test-hook holds and `dw1000_now()` stay on real time.
 
-**Where `now` is read.** By the entry point, under the model's mutex.
+**Where `now` is read.** By the entry point, inside its hold, from the
+runtime (`rt->now()`).
 It is passed down as `emu_time_t now` (`core.h`); no transition reads
 the clock itself.
 
 | Entry point                          | Reads `now`                   | `now` sets                                               |
 |--------------------------------------|-------------------------------|----------------------------------------------------------|
-| SPI write (`emu_node_spi_write`)     | on taking the mutex           | a delayed start's lap, receive timeouts                  |
-| SPI read (`emu_node_spi_read`)       | on taking the mutex           | `SYS_TIME` (`now` masked to 40 bits), HPDWARN and TXPUTE |
-| `emu_node_rx`, `emu_node_tx_done`    | on taking the mutex           | receive timeouts, the LDE deadline, IRQS                 |
+| SPI write (`emu_node_spi_write`)     | on taking the lock            | a delayed start's lap, receive timeouts                  |
+| SPI read (`emu_node_spi_read`)       | on taking the lock            | `SYS_TIME` (`now` masked to 40 bits), HPDWARN and TXPUTE |
+| `emu_node_rx`, `emu_node_tx_done`    | on taking the lock            | receive timeouts, the LDE deadline, IRQS                 |
 | deadline thread                      | once per pass                 | which slots are due, and the advance that fires them     |
 
 One place reads it again, because a wait comes between the first read
@@ -409,7 +415,7 @@ queue [ a ]─────[ b ]               default [ d ]
   (8 at most, a ninth is fatal); `dw1000_emulation_rx_default(e, plan)`
   sets the plan of every other frame (`NULL`: zero). Both copy.
 - A frame arriving with the receiver on takes the queue's head, else the
-  default, once, under the mutex; its LDE phase uses the same plan. A
+  default, once, under the lock; its LDE phase uses the same plan. A
   frame arriving with the receiver off takes none.
 - A reset empties the queue and zeroes the default.
 
@@ -531,22 +537,29 @@ frame arrives                                   + lde_delay
   (`ACC_MEM` included), the reset, the inputs from the medium, the
   medium-lost transition, the CRC, the knobs' bodies, the takes of the
   queued outputs.
-- `node.h`: `struct dw1000_emulation`, the core first, with the mutex,
-  the threads, the medium and the line callback.
+- `node.h`: `struct emu_runtime` (`now`, `enter`, `leave`, `stop`,
+  `destroy`); `struct dw1000_emulation`, the core first, with its
+  runtime, the lock, the threads, the medium and the line callback.
 - `node.c`: the input sequence (enter, core input, take, leave, send):
   `emu_node_spi_write()`, `emu_node_spi_read()`, `emu_node_reset()`,
   `emu_node_reset_line()`,
   `emu_node_rx()`, `emu_node_tx_done()`; the take and the send of the
-  queued outputs (`e_out_take_locked()`, `e_out_send()`); the deadline
-  wake; the public knobs and `reset`.
+  queued outputs (`e_out_take_locked()`, `e_out_send()`);
+  `emu_node_advance()` and its middle `emu_node_advance_locked()`; the
+  public knobs, `reset`, and `stop` and `destroy` through the runtime.
+- `rt_live.c`: the live runtime: the lock, enter and leave (the
+  deadline wake, the IRQ wake), the deadline and IRQ threads, the clock
+  waits, `e_live_create()`, `create` on rsvc, `stop`, `destroy`,
+  `irq_drain` and the test hooks (holds, `settle`, action counts).
 - `osal.c`: OSAL glue: `dw1000_now()`, SPI header decode, IO lines, SPI
-  to the node; `create`, `stop`, `destroy`.
+  to the node.
 - `reg.c`: register access tables, swinging sets, `e_reg_write()`,
   `e_reg_read()`.
 - `status.c`: `SYS_STATUS` live and derived views, the IRQ line and its
-  thread.
+  edge count.
 - `clock.c`: the device clock, the seam, the test clock.
-- `timer.c`: deadline slots, the deadline thread, holds, `settle`.
+- `deadline.c`: deadline slots, `emu_core_next_deadline()`,
+  `emu_core_advance()`.
 - `rx.c`: receiver, timeouts, double buffer, LDE phase, a frame's
   receive plan and its arrival.
 - `tx.c`: immediate and delayed send, `TX_DONE`.
@@ -571,6 +584,8 @@ Every `.c` there builds in a live node with no test-only define:
   `dw1000_emulation_air_tx_done()`.
 - `src/air.h`: `emu_medium_air`.
 - `src/medium_air.c`: the air medium; the test is the medium.
+  `dw1000_emulation_create_air()` makes a live node on it with
+  `e_live_create()`.
 
 ## Using it from a node
 

@@ -96,7 +96,7 @@ unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e);
  * The model has no signal, no clocks and no leading-edge algorithm to
  * derive what a frame reports from, so a test gives it: as a receive
  * plan, one per frame. The plan is taken when the frame arrives with the
- * receiver on, under the model's mutex, and everything that frame
+ * receiver on, under the node's lock, and everything that frame
  * reports comes from it: a PHY header failure, DRX_CAR_INT, the
  * diagnostics, the LDE phase and the accumulator. A frame arriving with
  * the receiver off takes none.
@@ -240,10 +240,10 @@ void dw1000_emulation_rx_next(struct dw1000_emulation *e,
  * Hold the model's thread in the gap between finding a deadline due and
  * running it.
  *
- * The thread fires a due deadline in the same hold of the mutex that
+ * The thread fires a due deadline in the same hold of the lock that
  * finds it due, so without this no test could land a TRXOFF between the
  * two. With @p hold set, the thread stops at the next deadline that
- * comes due, with the mutex released and the slot still armed, until
+ * comes due, with the lock released and the slot still armed, until
  * the hold is cleared; the host can do anything meanwhile, and a TRXOFF
  * disarms the slot. Clearing the hold lets the thread fire whatever is
  * then due, nothing if the slot was disarmed, and
@@ -339,7 +339,7 @@ bool dw1000_emulation_timer_wait_actions(struct dw1000_emulation *e,
 /**
  * Run @p fn(@p arg) once, in the gap between the hold that queues a frame
  * and the frame's send: on the thread of the next call into the model
- * that queues one, after the model's mutex is released and before the
+ * that queues one, after the node's lock is released and before the
  * frame goes to the medium. For a test that lands another thread's input
  * (a frame, a completion) in that gap. @p fn runs with no lock held and
  * may not call into this node's driver. Compiled only with

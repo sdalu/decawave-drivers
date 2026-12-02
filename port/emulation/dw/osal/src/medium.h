@@ -43,7 +43,7 @@ extern const struct emu_medium emu_medium_rsvc;
 void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type,
                       void *data, size_t length, void *args);
 
-/* The inputs a medium delivers. Each takes the model's mutex and must be
+/* The inputs a medium delivers. Each takes the node's lock and must be
  * called without it. A frame whose length is outside 2 to
  * DW1000_LEN_RX_BUFFER is dropped with a warning.
  */

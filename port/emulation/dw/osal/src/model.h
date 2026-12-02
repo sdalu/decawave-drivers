@@ -264,7 +264,7 @@ extern char *e_state[];
 
 uint64_t e_clock_forward(uint64_t now_full, uint64_t at);
 
-/*-- timer.c -----------------------------------------------------------*/
+/*-- deadline.c --------------------------------------------------------*/
 
 /* Arm and disarm a slot. */
 void e_deadline_arm_locked(struct emu_core *c, int which,
@@ -294,7 +294,7 @@ void e_reg_attach(struct emu_core *c);
 
 /* The interrupt line's core half: e_irq_update_locked() recomputes IRQS
  * from SYS_STATUS and SYS_MASK and counts a low-to-high transition in
- * out.irq_edges, for the node to deliver (e_irq_fire(), node.h).
+ * out.irq_edges, for the node to deliver (e_out_send(), node.c).
  */
 void e_irq_update_locked(struct emu_core *c, emu_time_t now);
 

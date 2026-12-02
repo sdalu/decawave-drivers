@@ -7,73 +7,31 @@
 
 /*
  * The node's input sequence, which every emu_node_* call and every
- * public knob that reaches the core runs:
+ * public knob that reaches the core runs, through the node's runtime
+ * (e->rt) and nothing else:
  *
- *   1. enter: the mutex, and the next deadline as the hold finds it;
- *   2. the core input, at the instant read in this hold;
+ *   1. enter the hold;
+ *   2. the core input, at the runtime's now;
  *   3. the take of what the input queued (e_out_take_locked());
- *   4. leave: the deadline thread signalled if the next deadline moved,
- *      then the mutex released;
- *   5. the send of what step 3 took (e_out_send()), no lock held.
+ *   4. leave the hold;
+ *   5. the send of what step 3 took (e_out_send()), outside the hold.
  *
  * A read and a knob queue nothing and raise no edge: they run 1, 2
- * and 4. The deadline thread holds the mutex its own way (timer.c): it
- * re-derives its wait on every pass, so its advance signals nobody.
+ * and 4. The live deadline thread holds its pass its own way
+ * (rt_live.c) and runs its middle here (emu_node_advance_locked()).
  */
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <pthread.h>
 
 #include "node.h"
 
 
-#if defined(DW1000_EMULATION_TEST_HOOKS)
-/* The model whose mutex this thread holds (node.h, e_lock()). */
-_Thread_local struct dw1000_emulation *e_held = NULL;
-#endif
-
-/*-- The hold ----------------------------------------------------------*/
-
-/* The earliest deadline as enter found it, for leave to compare. */
-struct e_hold {
-    bool	armed;
-    emu_time_t	at;
-};
-
-/* Step 1. Never from a thread that holds this node's mutex. */
-static void e_enter(struct dw1000_emulation *e, struct e_hold *h) {
-    E_ASSERT_UNLOCKED(e);
-    e_lock(e);
-    h->at    = 0;
-    h->armed = emu_core_next_deadline(&e->core, &h->at);
-}
-
-/* Step 4. The deadline thread sleeps until the earliest deadline it last
- * read: it is woken when the hold armed, disarmed or moved that
- * deadline, and not on traffic that leaves it as it was. A test build
- * with DW1000_EMULATION_TEST_WAKE_ALWAYS wakes it on every leave, which
- * keeps the mutex contended between the deadline thread and the inputs.
- */
-static void e_leave(struct dw1000_emulation *e, const struct e_hold *h) {
-    E_ASSERT_LOCKED(e);
-#if defined(DW1000_EMULATION_TEST_WAKE_ALWAYS)
-    (void)h;
-    pthread_cond_signal(&e->timer_cond);
-#else
-    emu_time_t at    = 0;
-    bool       armed = emu_core_next_deadline(&e->core, &at);
-    if ((armed != h->armed) || (armed && (at != h->at)))
-	pthread_cond_signal(&e->timer_cond);
-#endif
-    e_unlock(e);
-}
-
 /*-- Outputs -----------------------------------------------------------*/
 
 /* Taken in the hold that queued them, so that the queue is empty again
- * whenever the mutex is free: a thread whose own transition queued
+ * whenever the hold is free: a thread whose own transition queued
  * nothing finds nothing, and never sends another thread's frame. That
  * matters for the rsvc reader: rsvc_i() on its thread waits for a reply
  * only it can read.
@@ -99,13 +57,11 @@ void e_out_take_locked(struct dw1000_emulation *e, struct emu_sends *own) {
  * outliving its medium being how a simulation ends.
  */
 static void e_out_sent(struct dw1000_emulation *e, int rc) {
-    struct e_hold h;
-
     if (rc >= 0)
 	return;
-    e_enter(e, &h);
-    emu_core_medium_lost(&e->core, e_clock_full());
-    e_leave(e, &h);
+    e->rt->enter(e);
+    emu_core_medium_lost(&e->core, e->rt->now(e));
+    e->rt->leave(e);
 }
 
 void e_out_send(struct dw1000_emulation *e, struct emu_sends *own) {
@@ -119,15 +75,36 @@ void e_out_send(struct dw1000_emulation *e, struct emu_sends *own) {
     for (unsigned i = 0 ; i < own->rx_on ; i++)
 	e_out_sent(e, e->medium->rx_on(e->medium_ctx, e));
 
-    /* The edges are one count, whichever thread raised them. Their take
-     * changes no deadline, so it needs no leave.
+    /* The edges are one count, whichever thread raised them, handed
+     * over after this thread's sends in a hold of their own: its leave
+     * wakes the IRQ thread. With no line callback they are dropped.
      */
-    e_lock(e);
+    e->rt->enter(e);
     unsigned edges = emu_core_irq_edges(&e->core);
     for (unsigned i = 0 ; i < edges ; i++)
 	(void)emu_core_take_irq_edge(&e->core);
-    e_unlock(e);
-    e_irq_fire(e, edges);
+    if (e->line_cb != NULL)
+	e->irq_pending += edges;
+    e->rt->leave(e);
+}
+
+
+/*-- Deadlines ---------------------------------------------------------*/
+
+void emu_node_advance_locked(struct dw1000_emulation *e, emu_time_t now,
+			     struct emu_sends *own) {
+    emu_core_advance(&e->core, now);
+    e_out_take_locked(e, own);
+}
+
+void emu_node_advance(struct dw1000_emulation *e) {
+    struct emu_sends own;
+
+    e->rt->enter(e);
+    emu_node_advance_locked(e, e->rt->now(e), &own);
+    e->rt->leave(e);
+
+    e_out_send(e, &own);
 }
 
 
@@ -135,24 +112,21 @@ void e_out_send(struct dw1000_emulation *e, struct emu_sends *own) {
 
 void emu_node_spi_write(struct dw1000_emulation *e, uint8_t reg,
 			size_t offset, uint8_t *data, size_t datalen) {
-    struct e_hold    h;
     struct emu_sends own;
 
-    e_enter(e, &h);
-    emu_core_spi_write(&e->core, e_clock_full(), reg, offset, data, datalen);
+    e->rt->enter(e);
+    emu_core_spi_write(&e->core, e->rt->now(e), reg, offset, data, datalen);
     e_out_take_locked(e, &own);
-    e_leave(e, &h);
+    e->rt->leave(e);
 
     e_out_send(e, &own);
 }
 
 void emu_node_spi_read(struct dw1000_emulation *e, uint8_t reg,
 		       size_t offset, uint8_t *data, size_t datalen) {
-    struct e_hold h;
-
-    e_enter(e, &h);
-    emu_core_spi_read(&e->core, e_clock_full(), reg, offset, data, datalen);
-    e_leave(e, &h);
+    e->rt->enter(e);
+    emu_core_spi_read(&e->core, e->rt->now(e), reg, offset, data, datalen);
+    e->rt->leave(e);
 }
 
 /* A host can drive the reset line at any moment, the rsvc reader or the
@@ -160,24 +134,21 @@ void emu_node_spi_read(struct dw1000_emulation *e, uint8_t reg,
  * a transition like any other, in its own hold.
  */
 void emu_node_reset(struct dw1000_emulation *e) {
-    struct e_hold    h;
     struct emu_sends own;
 
-    e_enter(e, &h);
-    emu_core_reset(&e->core, e_clock_full());
+    e->rt->enter(e);
+    emu_core_reset(&e->core, e->rt->now(e));
     // The reset queues no frame and no enable; only edges may be owed.
     e_out_take_locked(e, &own);
-    e_leave(e, &h);
+    e->rt->leave(e);
 
     e_out_send(e, &own);
 }
 
 void emu_node_reset_line(struct dw1000_emulation *e, bool held) {
-    struct e_hold h;
-
-    e_enter(e, &h);
-    emu_core_reset_line(&e->core, e_clock_full(), held);
-    e_leave(e, &h);
+    e->rt->enter(e);
+    emu_core_reset_line(&e->core, e->rt->now(e), held);
+    e->rt->leave(e);
 }
 
 /* The two inputs below run on the rsvc reader with this medium. Neither
@@ -188,7 +159,6 @@ void emu_node_reset_line(struct dw1000_emulation *e, bool held) {
  * sends is what its own hold queued, on every medium.
  */
 void emu_node_rx(struct dw1000_emulation *e, const struct emu_rx *rx) {
-    struct e_hold    h;
     struct emu_sends own;
 
     if (!emu_core_rx_len_ok(rx->len)) {
@@ -197,23 +167,22 @@ void emu_node_rx(struct dw1000_emulation *e, const struct emu_rx *rx) {
 	return;
     }
 
-    e_enter(e, &h);
-    emu_core_rx(&e->core, e_clock_full(), rx);
+    e->rt->enter(e);
+    emu_core_rx(&e->core, e->rt->now(e), rx);
     e_out_take_locked(e, &own);
-    e_leave(e, &h);
+    e->rt->leave(e);
 
     e_out_send(e, &own);
 }
 
 void emu_node_tx_done(struct dw1000_emulation *e,
 		      uint64_t stamp, uint32_t seq) {
-    struct e_hold    h;
     struct emu_sends own;
 
-    e_enter(e, &h);
-    emu_core_tx_done(&e->core, e_clock_full(), stamp, seq);
+    e->rt->enter(e);
+    emu_core_tx_done(&e->core, e->rt->now(e), stamp, seq);
     e_out_take_locked(e, &own);
-    e_leave(e, &h);
+    e->rt->leave(e);
 
     e_out_send(e, &own);
 }
@@ -225,56 +194,58 @@ void dw1000_emulation_reset(struct dw1000_emulation *e) {
     emu_node_reset(e);
 }
 
-void dw1000_emulation_drop_next_start(struct dw1000_emulation *e) {
-    struct e_hold h;
+void dw1000_emulation_stop(struct dw1000_emulation *e) {
+    if (e == NULL)
+	return;
+    e->rt->stop(e);
+}
 
-    e_enter(e, &h);
+void dw1000_emulation_destroy(struct dw1000_emulation *e) {
+    if (e == NULL)
+	return;
+    e->rt->destroy(e);
+}
+
+void dw1000_emulation_drop_next_start(struct dw1000_emulation *e) {
+    e->rt->enter(e);
     emu_core_drop_next_start(&e->core);
-    e_leave(e, &h);
+    e->rt->leave(e);
 }
 
 unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e) {
-    struct e_hold h;
-
-    e_enter(e, &h);
+    e->rt->enter(e);
     unsigned count = emu_core_rf_writes_in_send(&e->core);
-    e_leave(e, &h);
+    e->rt->leave(e);
     return count;
 }
 
 void dw1000_emulation_rx_default(struct dw1000_emulation *e,
 				 const struct dw1000_emulation_rx_plan *plan) {
-    struct e_hold h;
-
-    e_enter(e, &h);
+    e->rt->enter(e);
     emu_core_rx_plan_default(&e->core, plan);
-    e_leave(e, &h);
+    e->rt->leave(e);
 }
 
 void dw1000_emulation_rx_next(struct dw1000_emulation *e,
 			      const struct dw1000_emulation_rx_plan *plan) {
-    struct e_hold h;
-
-    e_enter(e, &h);
+    e->rt->enter(e);
     emu_core_rx_plan_next(&e->core, plan);
-    e_leave(e, &h);
+    e->rt->leave(e);
 }
 
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 void dw1000_emulation_reset_ignore_hold(struct dw1000_emulation *e,
 					bool ignore) {
-    struct e_hold h;
-
-    e_enter(e, &h);
+    e->rt->enter(e);
     emu_core_reset_hold_ignore(&e->core, ignore);
-    e_leave(e, &h);
+    e->rt->leave(e);
 }
 
 void dw1000_emulation_send_gap(struct dw1000_emulation *e,
 			       void (*fn)(void *arg), void *arg) {
-    e_lock(e);
+    e->rt->enter(e);
     e->send_gap     = fn;
     e->send_gap_arg = arg;
-    e_unlock(e);
+    e->rt->leave(e);
 }
 #endif

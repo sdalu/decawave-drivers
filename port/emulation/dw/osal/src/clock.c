@@ -100,19 +100,6 @@ uint64_t dw1000_emulation_clock(void) {
     return e_clock_full() & E_CLOCK_MASK;
 }
 
-/* A real-time bound @p timeout_ms from now, on CLOCK_REALTIME, the clock
- * pthread_cond_timedwait() counts by default.
- */
-void e_until_ms(uint32_t timeout_ms, struct timespec *until) {
-    clock_gettime(CLOCK_REALTIME, until);
-    until->tv_sec  += (time_t)(timeout_ms / 1000u);
-    until->tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
-    if (until->tv_nsec >= 1000000000L) {
-	until->tv_nsec -= 1000000000L;
-	until->tv_sec  += 1;
-    }
-}
-
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 /*-- The test clock ----------------------------------------------------*/
 
@@ -122,13 +109,13 @@ void e_until_ms(uint32_t timeout_ms, struct timespec *until) {
  * 2^64 like every other tick count here.
  *
  * A model's deadline thread waits on its own condition variable under
- * its own mutex, and a frozen clock has no timeout to end that wait: so
+ * its node's lock, and a frozen clock has no timeout to end that wait: so
  * each wait is registered for its duration, and advance and thaw wake
- * every registered one. The wake takes the waiter's mutex, which the
+ * every registered one. The wake takes the waiter's lock, which the
  * waiter holds from reading the time until its wait releases it, so a
  * change of time cannot fall between the two and be missed.
  *
- * Lock order: a model's mutex, then e_test.lock. Advance and thaw drop
+ * Lock order: a node's lock, then e_test.lock. Advance and thaw drop
  * e_test.lock before taking a model's, so they copy the waiters out
  * first: at most one per model, since only the deadline thread waits.
  */

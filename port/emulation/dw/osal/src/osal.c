@@ -8,20 +8,8 @@
 /*
  * The DW1000 OSAL of the emulation: the host clock, the SPI transfers
  * and the IO lines a driver calls, turned into the node's inputs
- * (node.c); and the node's life: create, stop, destroy.
- *
- * Four threads reach the node, and they are not interchangeable:
- *
- *  - the host's, through the SPI and IO line calls;
- *  - the rsvc reader's, delivering frames from the medium server;
- *  - the model's own deadline thread;
- *  - the model's own IRQ thread, the only one that calls the line
- *    callback.
- *
- * The first three take e->mutex for the core and count each rising
- * edge of the line for the IRQ thread, which calls the callback with no
- * lock held: that call lands in code this port does not own, and a node
- * is entitled to reach for the driver from it.
+ * (node.c). The node's life and its threads are the runtime's
+ * (rt_live.c).
  *
  * What the model does not do is in port/emulation/README.md, which is also the
  * contract with the medium server.
@@ -32,13 +20,10 @@
 
 #include <assert.h>
 #include <stddef.h>
-#include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
-#include <stdatomic.h>
 #include <string.h>
 #include <inttypes.h>
-#include <pthread.h>
 #include <time.h>
 
 #include "dw1000/osal.h"
@@ -129,101 +114,6 @@ e_spi_trace(const char *dir, uint8_t reg, size_t offset,
 
 _Static_assert(sizeof(struct dw1000_driver_iopkt) <= RSVC_DATA_MAXLEN,
 	       "the largest packet fits an rsvc datagram");
-
-
-struct dw1000_emulation *
-dw1000_emulation_create(rsvc_t *rsvc,
-			void (*line_cb)(int line, void *args), void *line_args) {
-    struct dw1000_emulation *e = calloc(1, sizeof(struct dw1000_emulation));
-    if (e == NULL)
-	EMU_FATAL("out of memory allocating the emulation");
-
-    atomic_fetch_add(&e_models, 1);
-    pthread_mutex_init(&e->mutex, NULL);
-    pthread_cond_init(&e->timer_cond, NULL);
-    pthread_mutex_init(&e->irq_mutex, NULL);
-    pthread_cond_init(&e->irq_cond, NULL);
-    pthread_cond_init(&e->irq_drained, NULL);
-#if defined(DW1000_EMULATION_TEST_HOOKS)
-    pthread_cond_init(&e->timer_held_cond, NULL);
-#endif
-
-    e->medium     = &emu_medium_rsvc;
-    e->medium_ctx = rsvc;
-    e->line_cb    = line_cb;
-    e->line_args  = line_args;
-
-    // No lock: nothing else can reach the node yet.
-    emu_core_init(&e->core);
-
-    if (!rsvc_register(rsvc, RSVC_UWB_IO, rsvc_uwb_handler, e)) {
-	EMU_FATAL("failed to register RSVC callback");
-    }
-
-    /* Last, so that nothing the threads can reach is still being built.
-     * Each idles on its condition variable until it has work: a deadline
-     * armed, an edge counted. An edge raised by a frame the reader
-     * delivers before then is counted and waits for the IRQ thread.
-     */
-    if (pthread_create(&e->irq_thread, NULL, e_irq_thread, e) != 0)
-	EMU_FATAL("failed to start the IRQ thread");
-    if (pthread_create(&e->timer, NULL, e_timer_thread, e) != 0)
-	EMU_FATAL("failed to start the deadline thread");
-    e->timer_running = true;
-
-    return e;
-}
-
-void dw1000_emulation_stop(struct dw1000_emulation *e) {
-    if ((e == NULL) || !e->timer_running)
-	return;
-
-    e_lock(e);
-    e_deadline_disarm_all_locked(&e->core);
-    e->timer_stop = true;
-    pthread_cond_signal(&e->timer_cond);
-    e_unlock(e);
-
-    pthread_join(e->timer, NULL);
-
-    /* After the deadline thread, whose last action may raise an edge:
-     * that edge and any still counted are dropped, and once the join
-     * returns no line_cb runs again.
-     */
-    pthread_mutex_lock(&e->irq_mutex);
-    e->irq_stop = true;
-    pthread_cond_signal(&e->irq_cond);
-    pthread_mutex_unlock(&e->irq_mutex);
-
-    pthread_join(e->irq_thread, NULL);
-    e->timer_running = false;
-}
-
-void dw1000_emulation_destroy(struct dw1000_emulation *e) {
-    if (e == NULL)
-	return;
-
-    /* Detached first: once the medium makes no more calls into this
-     * model, nothing below can be reached through it, whichever order
-     * the caller closes the medium in.
-     */
-    e->medium->detach(e->medium_ctx, e);
-
-    /* The model's own threads, if the caller has not stopped them. */
-    dw1000_emulation_stop(e);
-
-    pthread_cond_destroy(&e->timer_cond);
-#if defined(DW1000_EMULATION_TEST_HOOKS)
-    pthread_cond_destroy(&e->timer_held_cond);
-#endif
-    pthread_cond_destroy(&e->irq_cond);
-    pthread_cond_destroy(&e->irq_drained);
-    pthread_mutex_destroy(&e->irq_mutex);
-    pthread_mutex_destroy(&e->mutex);
-    free(e);
-    atomic_fetch_sub(&e_models, 1);
-}
-
 
 
 void

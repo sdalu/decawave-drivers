@@ -8,18 +8,15 @@
 /*
  * The register model's status and interrupt line: the chip's flags of
  * its last reception and what a host read of SYS_STATUS shows of them,
- * the HPDWARN and TXPUTE conditions, IRQS and its rising edge, and the
- * IRQ thread that delivers each edge to the line callback.
+ * the HPDWARN and TXPUTE conditions, IRQS and its rising edge. The edge
+ * is counted here; the runtime delivers it (rt_live.c).
  */
 
-#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <pthread.h>
-#include <time.h>
 
-#include "node.h"
+#include "model.h"
 
 
 /* The swinging bits of SYS_STATUS: the four of UM table 7, the ones the
@@ -168,42 +165,6 @@ void e_status_derived_locked(struct emu_core *c, emu_time_t now) {
 }
 
 
-/* dw1000_emulation_irq_drain(), bounded by @p until (CLOCK_REALTIME). */
-bool e_irq_drain_until(struct dw1000_emulation *e,
-		       const struct timespec *until) {
-    bool drained;
-
-    pthread_mutex_lock(&e->irq_mutex);
-    while (!e->irq_stop && (e->irq_busy || (e->irq_pending > 0))) {
-	if (pthread_cond_timedwait(&e->irq_drained, &e->irq_mutex,
-				   until) == ETIMEDOUT)
-	    break;
-    }
-    drained = e->irq_stop || (!e->irq_busy && (e->irq_pending == 0));
-    pthread_mutex_unlock(&e->irq_mutex);
-
-    return drained;
-}
-
-bool dw1000_emulation_irq_drain(struct dw1000_emulation *e,
-				uint32_t timeout_ms) {
-    struct timespec until;
-
-    e_until_ms(timeout_ms, &until);
-    return e_irq_drain_until(e, &until);
-}
-
-#if defined(DW1000_EMULATION_TEST_HOOKS)
-void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold) {
-    pthread_mutex_lock(&e->irq_mutex);
-    e->irq_held = hold;
-    if (!hold)
-	pthread_cond_signal(&e->irq_cond);
-    pthread_mutex_unlock(&e->irq_mutex);
-}
-#endif
-
-
 /* Recompute IRQS at @p now and count the rising edge in out.irq_edges,
  * for e_out_send() to deliver. Nothing here leaves the core.
  */
@@ -244,54 +205,4 @@ void e_irq_update_locked(struct emu_core *c, emu_time_t now) {
     if (!c->irq && irqs)
 	c->out.irq_edges++;
     c->irq = irqs;
-}
-
-/* Drive the line: @p edges for the IRQ thread, from e_out_send(). The
- * model's mutex must NOT be held. An edge raised once
- * dw1000_emulation_stop() has begun is dropped, nobody being left to
- * deliver it.
- */
-void e_irq_fire(struct dw1000_emulation *e, unsigned edges) {
-    E_ASSERT_UNLOCKED(e);
-    if ((e->line_cb == NULL) || (edges == 0))
-	return;
-
-    pthread_mutex_lock(&e->irq_mutex);
-    if (!e->irq_stop) {
-	e->irq_pending += edges;
-	pthread_cond_signal(&e->irq_cond);
-    }
-    pthread_mutex_unlock(&e->irq_mutex);
-}
-
-/* The IRQ thread: one line_cb call per edge counted, in order, never two
- * at once, and none with a lock held, so that the callback may call the
- * driver. Edges still counted at stop are dropped.
- */
-void *e_irq_thread(void *args) {
-    struct dw1000_emulation *e = args;
-
-    pthread_mutex_lock(&e->irq_mutex);
-    for (;;) {
-	while (!e->irq_stop && ((e->irq_pending == 0) || e->irq_held))
-	    pthread_cond_wait(&e->irq_cond, &e->irq_mutex);
-	if (e->irq_stop)
-	    break;
-	e->irq_pending--;
-	e->irq_busy = true;
-	pthread_mutex_unlock(&e->irq_mutex);
-
-	EMU_DEBUG("posting interrupt");
-	e->line_cb(DW1000_IOLINE_IRQ, e->line_args);
-
-	pthread_mutex_lock(&e->irq_mutex);
-	e->irq_busy = false;
-	if (e->irq_pending == 0)
-	    pthread_cond_broadcast(&e->irq_drained);
-    }
-    e->irq_pending = 0;
-    pthread_cond_broadcast(&e->irq_drained);
-    pthread_mutex_unlock(&e->irq_mutex);
-
-    return NULL;
 }

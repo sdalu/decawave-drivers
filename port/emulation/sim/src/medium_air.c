@@ -11,12 +11,10 @@
  * inputs the rsvc medium uses (emu_node_rx(), emu_node_tx_done()).
  */
 
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <pthread.h>
 
 #include "dw1000/emulation_sim.h"
 
@@ -24,18 +22,12 @@
 #include "air.h"
 
 
+/* The medium's context, one per node, owned by the node: freed when the
+ * node detaches it.
+ */
 struct emu_air {
     const struct dw1000_emulation_air *ops;
     void                              *ctx;
-};
-
-/* The node and its air in one allocation: dw1000_emulation_destroy()
- * frees the node with free(e), after the threads that call the air have
- * stopped, and the air goes with it.
- */
-struct e_air_node {
-    struct dw1000_emulation e;		/* first: free(e) frees both */
-    struct emu_air          air;
 };
 
 
@@ -62,10 +54,13 @@ static int e_medium_air_rx_on(void *ctx, struct dw1000_emulation *e) {
 }
 
 /* Inbound calls come from the test, which stops making them before it
- * destroys the node; there is nothing to unhook.
+ * destroys the node; there is nothing to unhook. The outbound ones come
+ * from the node's own threads, which destroy detaches before it stops
+ * them: they are stopped here, before the air they call is freed.
  */
 static void e_medium_air_detach(void *ctx, struct dw1000_emulation *e) {
-    (void)ctx; (void)e;
+    dw1000_emulation_stop(e);
+    free(ctx);
 }
 
 const struct emu_medium emu_medium_air = {
@@ -102,37 +97,11 @@ dw1000_emulation_create_air(const struct dw1000_emulation_air *air, void *ctx,
     if ((air == NULL) || (air->tx == NULL) || (air->rx_on == NULL))
 	EMU_FATAL("the air needs both its tx and rx_on ops");
 
-    struct e_air_node *n = calloc(1, sizeof(struct e_air_node));
-    if (n == NULL)
+    struct emu_air *a = calloc(1, sizeof(struct emu_air));
+    if (a == NULL)
 	EMU_FATAL("out of memory allocating the emulation");
-    struct dw1000_emulation *e = &n->e;
+    a->ops = air;
+    a->ctx = ctx;
 
-    atomic_fetch_add(&e_models, 1);
-    pthread_mutex_init(&e->mutex, NULL);
-    pthread_cond_init(&e->timer_cond, NULL);
-    pthread_mutex_init(&e->irq_mutex, NULL);
-    pthread_cond_init(&e->irq_cond, NULL);
-    pthread_cond_init(&e->irq_drained, NULL);
-#if defined(DW1000_EMULATION_TEST_HOOKS)
-    pthread_cond_init(&e->timer_held_cond, NULL);
-#endif
-
-    n->air.ops    = air;
-    n->air.ctx    = ctx;
-    e->medium     = &emu_medium_air;
-    e->medium_ctx = &n->air;
-    e->line_cb    = line_cb;
-    e->line_args  = line_args;
-
-    // No lock: nothing else can reach the node yet.
-    emu_core_init(&e->core);
-
-    /* Last, so that nothing the threads can reach is still being built. */
-    if (pthread_create(&e->irq_thread, NULL, e_irq_thread, e) != 0)
-	EMU_FATAL("failed to start the IRQ thread");
-    if (pthread_create(&e->timer, NULL, e_timer_thread, e) != 0)
-	EMU_FATAL("failed to start the deadline thread");
-    e->timer_running = true;
-
-    return e;
+    return e_live_create(&emu_medium_air, a, line_cb, line_args);
 }
