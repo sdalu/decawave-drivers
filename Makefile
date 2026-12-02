@@ -41,6 +41,7 @@ GITVER    != sh scripts/gitversion.sh
 CC        ?= cc
 AR        ?= ar
 DOXYGEN   ?= doxygen
+LATEXMK   ?= latexmk
 # BSD make's sys.mk predefines CFLAGS, so `CFLAGS ?=` never applies there
 # and the warning set would be silently dropped. Keep the flags the
 # project requires in their own variable, always applied, and leave
@@ -375,15 +376,23 @@ doc:						## generate the Doxygen documentation
 	{ cat Doxyfile; echo 'PROJECT_NUMBER = $(VERSION)$(GITVER)'; } \
 	    | $(DOXYGEN) -
 
+# One manual per docs/<app>/ that has a latexmkrc; each builds into its
+# own build/, which the repository ignores.
+manuals:					## build the LaTeX manuals, docs/<app>/build/<app>-manual.pdf
+	@for rc in docs/*/latexmkrc; do \
+	    dir=$${rc%/latexmkrc}; echo "manuals: $$dir"; \
+	    (cd "$$dir" && $(LATEXMK) -quiet) || exit 1; \
+	done
+
 clean:						## remove build products
 	rm -f $(STATIC) $(OBJ) $(ALLOSALOBJ) .gitversion
 
-distclean: clean				## clean, plus the generated documentation
-	rm -rf doc/generated
+distclean: clean				## clean, plus the generated documentation and the manuals' builds
+	rm -rf doc/generated docs/*/build
 
 .PHONY: help portcheck check check-options check-manifest check-radio-options \
 	check-emulation-live \
 	tests-validate \
 	lib tests tests-emulation tests-probe tests-sniffer \
-	version version-full tag ports options sources doc clean distclean \
+	version version-full tag ports options sources doc manuals clean distclean \
 	state validate lead

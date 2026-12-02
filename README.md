@@ -253,6 +253,7 @@ make tests          run the validation, emulation, probe and sniffer tests
 make options        print the option table above
 make version        print the release
 make doc            run doxygen into doc/generated
+make manuals        build the LaTeX manuals into docs/<app>/build/
 ```
 
 From a shell-driven build, ask `make sources` and use what it sets:
