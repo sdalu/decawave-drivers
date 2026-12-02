@@ -20,9 +20,12 @@
  * step that needs a frame or a completion to land after its call has
  * returned asks the fixture for a delay or a hold.
  *
- * Most steps run on the air (fx_create_live()). Some of those that
- * assert exact tick counts run on the air in a sim (fx_create_sim()),
- * whose clock moves only when a step runs it on. The five that test the
+ * Most steps run on the air in a sim (fx_create_sim()), whose clock
+ * moves only when a step runs it on, and a driver call between two of
+ * those takes no chip time. Two run on the live air (fx_create_live()),
+ * because what they assert needs chip time to pass inside one driver
+ * call: the lead measurement and the late send with no retry. The five
+ * that test the
  * socket transport run on the wire (fx_wire_start()): the late frame
  * fenced by a round trip, the create/destroy cycles, the unanswered
  * call, the late reply and the medium that vanishes.
@@ -495,12 +498,11 @@ static struct dw1000_radio radio = {
 
 static rsvc_t *g_rsvc;          /* the wire's connection, tuned by its steps */
 
-/* The rx_keep_on/manual policy is flipped per step through this: main()
- * points it at its config before dw1000_initialise(), and a keep-on step
- * sets rx_keep_on at its start and clears it before every return.
- * sim_cfgp is the sim node's, flipped the same way by its steps.
+/* The sim node's rx_keep_on/manual policy is flipped per step through
+ * this: main() points it at its config before dw1000_initialise(), and a
+ * keep-on step sets rx_keep_on at its start and clears it before every
+ * return. No step left on the air node flips its policy.
  */
-static dw1000_config_t *cfgp;
 static dw1000_config_t *sim_cfgp;
 
 static const uint8_t payload[PAYLOAD_LEN] = {
@@ -4024,7 +4026,9 @@ step_tx_embed_timestamp(dw1000_t *dw, struct fx *f)
 	return REASON("a 5 byte timestamp at offset 4 of a %d byte frame"
 		      " was refused (%d)", PAYLOAD_LEN, rc);
 
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    /* Past the RMARKER, the lead and its rounding on. */
+    advance(f, (uint64_t)lead + MSEC(1));
+    if (!sim_wait_irq(dw, f))
 	return "no interrupt for the embedded-timestamp send";
     if (!evt.tx_done)
 	return "the tx_done callback was not called";
@@ -4187,8 +4191,14 @@ latency_agrees(dw1000_t *dw)
 static void
 lead_run_settle(dw1000_t *dw, struct fx *f, unsigned *before)
 {
-    usleep((DW1000_TX_LEAD_TRIAL_GUARD_US + 20000) +
-	   (unsigned)(DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(dw))));
+    const uint64_t past = USEC(DW1000_TX_LEAD_TRIAL_GUARD_US + 20000) +
+			  dw1000_tx_get_preamble_airtime(dw);
+
+    /* The sim's clock moves only when run on; the live one, in real time. */
+    if (fx_sim(f) != NULL)
+	advance(f, past);
+    else
+	usleep((useconds_t)DW1000_CLOCK_TO_USEC(past));
     dw1000_txrx_off(dw);
     _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
 			DW1000_FLG_SYS_STATUS_TXFRB |
@@ -4637,7 +4647,9 @@ step_tx_lead_measure_busy(dw1000_t *dw, struct fx *f)
 	return REASON("a measurement over a pending send answered %d, not"
 		      " DW1000_TX_ERR_BUSY", rc);
 
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done)
+    /* Past the pending send's RMARKER, the lead and its rounding on. */
+    advance(f, MSEC(BUSY_LEAD_MS + 1));
+    if (!sim_wait_irq(dw, f) || !evt.tx_done)
 	return "the refused measurement cancelled the pending send";
     c = fx_counts(f);
     if (c.tx != before + 1)
@@ -4721,22 +4733,11 @@ late_counts_are(dw1000_t *dw, const char *after, uint32_t sends,
  * retry would have gone out. The reset zeroes the counters. The default
  * and the airtime are put back.
  *
- * The two sends with room to spare have 5 ms of it, and a send call that
- * took that long on the model's clock was held up past its own lead: it
- * may be counted late, rightly. *missed says so, and the attempt is made
- * once more.
+ * The two sends with room to spare have 5 ms of it, and on the sim no
+ * chip time passes inside a send call: neither is held up past its lead.
  */
-
-/* Whether a send that began at @p from on the model's clock has taken
- * @p lead or more by now. */
-static bool
-send_held_up(uint64_t from, uint32_t lead)
-{
-    return delta(from, dw1000_emulation_clock()) >= (int64_t)lead;
-}
-
 static const char *
-tx_late_counters_once(dw1000_t *dw, struct fx *f, bool *missed)
+step_tx_late_counters(dw1000_t *dw, struct fx *f)
 {
     const uint32_t short_lead = dw1000_tx_get_preamble_airtime(dw) + 1;
     const uint32_t ton        = dw->tx_ton;
@@ -4748,10 +4749,8 @@ tx_late_counters_once(dw1000_t *dw, struct fx *f, bool *missed)
 			  DW1000_TX_DELAYED_DELAY;
     uint8_t     frame[PAYLOAD_LEN];
     const char *why = NULL;
-    uint64_t    from;
     int         rc;
 
-    *missed = false;
     memcpy(frame, payload, PAYLOAD_LEN);
     fx_lock(f)->deliver = false;
     fx_unlock(f);
@@ -4785,19 +4784,14 @@ tx_late_counters_once(dw1000_t *dw, struct fx *f, bool *missed)
 	goto out;
 
     evt_reset();
-    from = dw1000_emulation_clock();
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN, mode, (size_t)4,
 				 lead_5ms);
-    if ((*missed = send_held_up(from, lead_5ms))) {
-	if (rc == 0)
-	    (void)wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
-	goto out;
-    }
     if (rc != 0) {
 	why = REASON("a 5 ms lead was refused (%d)", rc);
 	goto out;
     }
-    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+    advance(f, MSEC(6));
+    if (!sim_wait_for(dw, f, &evt.tx_done)) {
 	why = "no completion for the 5 ms send";
 	goto out;
     }
@@ -4810,19 +4804,14 @@ tx_late_counters_once(dw1000_t *dw, struct fx *f, bool *missed)
 	goto out;
     }
     evt_reset();
-    from = dw1000_emulation_clock();
     rc = dw1000_tx_extended_send(dw, frame, PAYLOAD_LEN,
 				 mode & ~DW1000_TX_DELAYED_DELAY, (size_t)4);
-    if ((*missed = send_held_up(from, lead_5ms))) {
-	if (rc == 0)
-	    (void)wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
-	goto out;
-    }
     if (rc != 0) {
 	why = REASON("a send on the 5 ms default lead was refused (%d)", rc);
 	goto out;
     }
-    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+    advance(f, MSEC(6));
+    if (!sim_wait_for(dw, f, &evt.tx_done)) {
 	why = "no completion for the send on the default lead";
 	goto out;
     }
@@ -4836,7 +4825,8 @@ tx_late_counters_once(dw1000_t *dw, struct fx *f, bool *missed)
 				 (uint32_t)USEC(40));
     dw->tx_ton = ton;
     if (rc == 0) {
-	wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
+	advance(f, MSEC(1));
+	(void)sim_wait_for(dw, f, &evt.tx_done);
 	why = "a 40 us lead, short of the preamble, went out: its retry"
 	      " was not one derived from it";
 	goto out;
@@ -4857,20 +4847,6 @@ out:
     dw->tx_ton         = ton;
     dw->tx_delay       = delay;
     dw->tx_retry_delay = retry;
-    return why;
-}
-
-static const char *
-step_tx_late_counters(dw1000_t *dw, struct fx *f)
-{
-    bool        missed;
-    const char *why = tx_late_counters_once(dw, f, &missed);
-
-    if ((why == NULL) && missed)
-	why = tx_late_counters_once(dw, f, &missed);
-    if ((why == NULL) && missed)
-	why = "a 5 ms send took its whole lead twice: the host was held"
-	      " up too long for the step to tell anything";
     return why;
 }
 
@@ -5181,7 +5157,8 @@ step_rx_frame_wait_timeout(dw1000_t *dw, struct fx *f)
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
 
-    if (!wait_line(IRQ_TIMEOUT_MS))
+    advance(f, MSEC(25));
+    if (!sim_wait_line(f))
 	return "no interrupt for the frame wait timeout";
     line_state(&rose);
     dw1000_process_events(dw);
@@ -5789,7 +5766,7 @@ step_polled_rx_timeout_ack_resets_receiver(dw1000_t *dw, struct fx *f)
     uint32_t    status;
     uint8_t     softreset;
 
-    cfgp->rx_keep_on = 0;                       /* manual policy */
+    sim_cfgp->rx_keep_on = 0;                       /* manual policy */
 
     fx_lock(f)->deliver = false;
     fx_unlock(f);
@@ -5803,7 +5780,8 @@ step_polled_rx_timeout_ack_resets_receiver(dw1000_t *dw, struct fx *f)
 	why = "dw1000_rx_start did not start the reception";
 	goto done;
     }
-    if (!wait_line(IRQ_TIMEOUT_MS)) {
+    advance(f, MSEC(25));
+    if (!sim_wait_line(f)) {
 	why = "no interrupt for the frame wait timeout";
 	goto done;
     }
@@ -6262,7 +6240,7 @@ step_reconfigure_while_listening(dw1000_t *dw, struct fx *f)
     struct fx_policy *p;
     const char *why = NULL;
 
-    cfgp->rx_keep_on = 1;
+    sim_cfgp->rx_keep_on = 1;
     rearm = false;
 
     p = fx_lock(f);
@@ -6277,7 +6255,7 @@ step_reconfigure_while_listening(dw1000_t *dw, struct fx *f)
 	why = "the frame was refused";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
 	why = "the frame did not complete";
 	goto done;
     }
@@ -6297,7 +6275,7 @@ step_reconfigure_while_listening(dw1000_t *dw, struct fx *f)
     fx_unlock(f);
 
     dw1000_process_events(dw);
-    if (!wait_for(dw, &evt.rx_ok, IRQ_TIMEOUT_MS))
+    if (!sim_wait_for(dw, f, &evt.rx_ok))
 	why = REASON("no frame after the reconfiguration (PMSC %u): the"
 		     " pass did not restart the receiver under rx_keep_on",
 		     sys_state_pmsc(dw));
@@ -6305,7 +6283,7 @@ step_reconfigure_while_listening(dw1000_t *dw, struct fx *f)
 done:
     fx_lock(f)->deliver = false;
     fx_unlock(f);
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     dw1000_txrx_off(dw);
     return why;
 }
@@ -6375,22 +6353,14 @@ step_completion_overtaken_by_rx_start(dw1000_t *dw, struct fx *f)
     return frozen(completion_overtaken_frozen, dw, f);
 }
 
-/* Poll, without processing, until the status word carries both bits of
- * want, for up to timeout_ms. The status word last read. */
+/* The status word of the sim node @p dw of @p f, read without processing
+ * once everything due now has run: nothing changes it later unless the
+ * step runs the sim on. */
 static uint32_t
-wait_status(dw1000_t *dw, uint32_t want, unsigned timeout_ms)
+sim_wait_status(dw1000_t *dw, struct fx *f)
 {
-    uint32_t status = 0;
-    unsigned i;
-
-    for (i = 0; i < timeout_ms / 10; i++) {
-	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
-				    DW1000_OFF_NONE);
-	if ((status & want) == want)
-	    break;
-	usleep(10000);
-    }
-    return status;
+    fx_quiet(f);
+    return _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
 }
 
 /* rx_keep_on: a response-expected send whose response lands in the
@@ -6409,7 +6379,7 @@ step_keep_on_response_beside_completion(dw1000_t *dw, struct fx *f)
     uint32_t       status;
     unsigned       pmsc;
 
-    cfgp->rx_keep_on = 1;
+    sim_cfgp->rx_keep_on = 1;
     rearm = false;
 
     p = fx_lock(f);
@@ -6433,7 +6403,7 @@ step_keep_on_response_beside_completion(dw1000_t *dw, struct fx *f)
 	why = "the response-expected send was refused";
 	goto done;
     }
-    status = wait_status(dw, both, IRQ_TIMEOUT_MS);
+    status = sim_wait_status(dw, f);
 
     fx_lock(f)->answer_tx = false;
     fx_unlock(f);
@@ -6461,7 +6431,7 @@ step_keep_on_response_beside_completion(dw1000_t *dw, struct fx *f)
 done:
     fx_lock(f)->answer_tx = false;
     fx_unlock(f);
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     dw1000_txrx_off(dw);
     return why;
 }
@@ -6495,7 +6465,7 @@ step_send_from_rx_ok_keeps_tx_clock(dw1000_t *dw, struct fx *f)
     uint32_t       status;
     uint8_t        ctrl0;
 
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     rearm = false;
 
     p = fx_lock(f);
@@ -6511,7 +6481,7 @@ step_send_from_rx_ok_keeps_tx_clock(dw1000_t *dw, struct fx *f)
 	why = "the response-expected send was refused";
 	goto done;
     }
-    status = wait_status(dw, both, IRQ_TIMEOUT_MS);
+    status = sim_wait_status(dw, f);
 
     fx_lock(f)->answer_tx = false;
     fx_unlock(f);
@@ -6523,9 +6493,9 @@ step_send_from_rx_ok_keeps_tx_clock(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    cfgp->cb.rx_ok = cb_rx_ok_send_delayed;
+    sim_cfgp->cb.rx_ok = cb_rx_ok_send_delayed;
     dw1000_process_events(dw);
-    cfgp->cb.rx_ok = cb_rx_ok;
+    sim_cfgp->cb.rx_ok = cb_rx_ok;
 
     if (!evt.rx_ok || (send_from_rx_ok_rc != 0)) {
 	why = REASON("rx_ok=%d, and the delayed send from it answered %d",
@@ -6546,13 +6516,14 @@ step_send_from_rx_ok_keeps_tx_clock(dw1000_t *dw, struct fx *f)
     }
 
     evt.tx_done = false;
-    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS))
+    advance(f, MSEC(21));
+    if (!sim_wait_for(dw, f, &evt.tx_done))
 	why = "no completion for the delayed send from rx_ok";
 
 done:
     fx_lock(f)->answer_tx = false;
     fx_unlock(f);
-    cfgp->cb.rx_ok = cb_rx_ok;
+    sim_cfgp->cb.rx_ok = cb_rx_ok;
     dw1000_txrx_off(dw);
     return why;
 }
@@ -6571,8 +6542,8 @@ step_keep_on_without_tx_done_wakes(dw1000_t *dw, struct fx *f)
     const char *why = NULL;
     unsigned    pmsc;
 
-    cfgp->rx_keep_on = 1;
-    cfgp->cb.tx_done = NULL;
+    sim_cfgp->rx_keep_on = 1;
+    sim_cfgp->cb.tx_done = NULL;
     rearm = false;
 
     p = fx_lock(f);
@@ -6592,7 +6563,7 @@ step_keep_on_without_tx_done_wakes(dw1000_t *dw, struct fx *f)
 	why = "the send was refused";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_irq(dw, f)) {
 	why = "no interrupt for the send's completion under rx_keep_on"
 	      " with no tx_done: nothing restarts the receiver";
 	goto done;
@@ -6619,7 +6590,8 @@ step_keep_on_without_tx_done_wakes(dw1000_t *dw, struct fx *f)
 	why = "dw1000_rx_start over the send was not recorded";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS)) {
+    advance(f, MSEC(100));
+    if (!sim_wait_irq(dw, f)) {
 	why = "no interrupt for the completion of a send a start was"
 	      " recorded over, with no tx_done: the start is never honoured";
 	goto done;
@@ -6632,9 +6604,9 @@ step_keep_on_without_tx_done_wakes(dw1000_t *dw, struct fx *f)
 done:
     fx_lock(f)->tx_done_delay = 0;
     fx_unlock(f);
-    cfgp->cb.tx_done = cb_tx_done;
+    sim_cfgp->cb.tx_done = cb_tx_done;
     dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     dw1000_txrx_off(dw);
     return why;
 }
@@ -6760,7 +6732,7 @@ step_refused_delayed_start_ends_keep_on(dw1000_t *dw, struct fx *f)
     unsigned    pmsc;
     int         rc;
 
-    cfgp->rx_keep_on = 1;
+    sim_cfgp->rx_keep_on = 1;
     rearm = false;
 
     fx_lock(f)->deliver = false;
@@ -6797,7 +6769,7 @@ step_refused_delayed_start_ends_keep_on(dw1000_t *dw, struct fx *f)
 	      " DW1000_RX_ERR_TOO_LATE";
 
 done:
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     dw1000_txrx_off(dw);
     return why;
 }
@@ -6816,7 +6788,7 @@ step_reconfigure_over_pending_send(dw1000_t *dw, struct fx *f)
     const char *why = NULL;
     uint8_t     ctrl0;
 
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     rearm = false;
 
     p = fx_lock(f);
@@ -6918,7 +6890,7 @@ once_start_response_beside_completion_frozen(dw1000_t *dw, struct fx *f)
     }
 
     fx_release_held(f);
-    status = wait_status(dw, both, IRQ_TIMEOUT_MS);
+    status = sim_wait_status(dw, f);
     if ((status & both) != both) {
 	why = REASON("the status word does not carry both RXFCG and TXFRS"
 		     " (0x%08" PRIx32 ") after the completion and its"
@@ -6968,8 +6940,8 @@ step_wake_masked_after_completion(dw1000_t *dw, struct fx *f)
     const char *why = NULL;
     uint32_t    mask;
 
-    cfgp->rx_keep_on = 1;
-    cfgp->cb.tx_done = NULL;
+    sim_cfgp->rx_keep_on = 1;
+    sim_cfgp->cb.tx_done = NULL;
     rearm = false;
 
     p = fx_lock(f);
@@ -6988,7 +6960,7 @@ step_wake_masked_after_completion(dw1000_t *dw, struct fx *f)
 	why = "the send was refused";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_irq(dw, f)) {
 	why = "no interrupt for the send's completion: the case under test"
 	      " never arose";
 	goto done;
@@ -7008,7 +6980,7 @@ step_wake_masked_after_completion(dw1000_t *dw, struct fx *f)
 	why = "the second send was refused";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_irq(dw, f)) {
 	why = "no interrupt for the second send's completion";
 	goto done;
     }
@@ -7019,9 +6991,9 @@ step_wake_masked_after_completion(dw1000_t *dw, struct fx *f)
 		     mask);
 
 done:
-    cfgp->cb.tx_done = cb_tx_done;
+    sim_cfgp->cb.tx_done = cb_tx_done;
     dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     dw1000_txrx_off(dw);
     return why;
 }
@@ -7095,7 +7067,7 @@ step_delayed_rx_over_send_late_reported(dw1000_t *dw, struct fx *f)
     unsigned       pmsc;
     int            pass;
 
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     rearm = false;
 
     p = fx_lock(f);
@@ -7126,7 +7098,8 @@ step_delayed_rx_over_send_late_reported(dw1000_t *dw, struct fx *f)
 			 " answered %d, not 0", rc);
 	    goto done;
 	}
-	if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+	advance(f, MSEC(100));
+	if (!sim_wait_for(dw, f, &evt.tx_done)) {
 	    why = "no completion for the send";
 	    goto done;
 	}
@@ -7216,8 +7189,8 @@ step_lde_off_good_frame(dw1000_t *dw, struct fx *f)
     uint64_t    stamp = ~0ull;
     uint16_t    fp_index = 0xFFFF, fp_ampl1 = 0xFFFF;
 
-    cfgp->rx_keep_on  = 0;
-    cfgp->lde_loading = 0;
+    sim_cfgp->rx_keep_on  = 0;
+    sim_cfgp->lde_loading = 0;
     rearm = false;
 
     p = fx_lock(f);
@@ -7236,7 +7209,7 @@ step_lde_off_good_frame(dw1000_t *dw, struct fx *f)
     }
 
     /* After the reset, which empties the plans. */
-    dw1000_emulation_rx_default(emup,
+    dw1000_emulation_rx_default(fx_emulation(f),
 	&(struct dw1000_emulation_rx_plan){ .diag = knob });
 
     evt_reset();
@@ -7245,7 +7218,7 @@ step_lde_off_good_frame(dw1000_t *dw, struct fx *f)
 	why = "the frame was refused";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
 	why = "the frame did not complete";
 	goto done;
     }
@@ -7259,7 +7232,7 @@ step_lde_off_good_frame(dw1000_t *dw, struct fx *f)
 	why = "dw1000_rx_start did not start the reception";
 	goto done;
     }
-    if (!wait_line(IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_line(f)) {
 	why = "no interrupt for the good frame";
 	goto done;
     }
@@ -7299,13 +7272,13 @@ step_lde_off_good_frame(dw1000_t *dw, struct fx *f)
 		     evt.rx_ok ? 1 : 0, evt.rx_error ? 1 : 0, status);
 
 done:
-    dw1000_emulation_rx_default(emup, NULL);
+    dw1000_emulation_rx_default(fx_emulation(f), NULL);
     fx_lock(f)->deliver = false;
     fx_unlock(f);
     dw1000_txrx_off(dw);
 
     /* Back to the configuration main() set up. */
-    cfgp->lde_loading = 1;
+    sim_cfgp->lde_loading = 1;
     dw1000_hardreset(dw);
     if ((dw1000_initialise(dw) != 0 || dw1000_configure(dw, &radio) != 0)
 	&& (why == NULL))
@@ -7351,7 +7324,7 @@ step_late_completion_not_the_next_send(dw1000_t *dw, struct fx *f)
 	why = "send B was refused after the TRXOFF";
 	goto done;
     }
-    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_for(dw, f, &evt.tx_done)) {
 	why = "no completion for send B";
 	goto done;
     }
@@ -7490,7 +7463,6 @@ main(void)
 	return 1;
     }
 
-    cfgp = &config;
     wire_config       = config;
     wire_config.spi   = &wire_spi;
     wire_config.irq   = &wire_irq;
@@ -7528,29 +7500,29 @@ main(void)
 	 step_tx_delayed_trxoff_between_phases(&sdw, sf));
     step("tx delayed, TXFRB interrupt",
 	 step_tx_delayed_txfrb_interrupt(&sdw, sf));
-    step("tx embed timestamp",   step_tx_embed_timestamp(&dw, f));
-    step("tx lead statistics",   step_tx_lead_stats(&dw, f));
+    step("tx embed timestamp",   step_tx_embed_timestamp(&sdw, sf));
+    step("tx lead statistics",   step_tx_lead_stats(&sdw, sf));
     step("tx lead measurement",  step_tx_lead_measure(&dw, f));
-    step("tx lead measure, busy",step_tx_lead_measure_busy(&dw, f));
+    step("tx lead measure, busy",step_tx_lead_measure_busy(&sdw, sf));
 #if DW1000_HOST_CLOCK
     step("tx lead measure, a whole period held up",
-	 step_tx_lead_measure_whole_period(&dw, f));
+	 step_tx_lead_measure_whole_period(&sdw, sf));
 #endif
-    step("tx lead, fixed and its lines", step_tx_lead_fixed(&dw, f));
-    step("tx frame airtime",     step_tx_frame_airtime(&dw, f));
-    step("tx too-late counters", step_tx_late_counters(&dw, f));
+    step("tx lead, fixed and its lines", step_tx_lead_fixed(&sdw, sf));
+    step("tx frame airtime",     step_tx_frame_airtime(&sdw, sf));
+    step("tx too-late counters", step_tx_late_counters(&sdw, sf));
     step("tx late, retry disabled", step_tx_late_no_retry(&dw, f));
 #if DW1000_WITH_PROFILING
     step("tx latency line",      step_tx_latency_format());
 #if DW1000_WITH_PROFILING_TXSTRT
     step("tx latency line to TXSTRT", step_tx_latency_to_txstrt_format());
 #endif
-    step("tx latency saturates", step_tx_latency_saturates(&dw, f));
+    step("tx latency saturates", step_tx_latency_saturates(&sdw, sf));
 #endif
     step("tx frame length wraps", step_tx_frame_length_wraps(&sdw, sf));
     step("tx frame too long",    step_tx_frame_too_long(&sdw, sf));
     step("macros at their edges", step_macro_edges());
-    step("rx frame wait timeout",step_rx_frame_wait_timeout(&dw, f));
+    step("rx frame wait timeout",step_rx_frame_wait_timeout(&sdw, sf));
     step("rx preamble timeout",  step_rx_preamble_timeout(&sdw, sf));
     step("rx frame beats timeout", step_rx_frame_beats_timeout(&sdw, sf));
     step("a late frame is dropped by the round trip",
@@ -7622,7 +7594,7 @@ main(void)
     step("medium vanishes",      step_medium_vanishes(&wdw, wire));
     {
 	step("a reconfiguration while listening keeps listening",
-	     step_reconfigure_while_listening(&dw, f));
+	     step_reconfigure_while_listening(&sdw, sf));
     }
     {
 	step("a completion overtaken by rx_start is counted",
@@ -7634,19 +7606,19 @@ main(void)
     }
     {
 	step("a polled RX timeout acknowledgement resets the receiver",
-	     step_polled_rx_timeout_ack_resets_receiver(&dw, f));
+	     step_polled_rx_timeout_ack_resets_receiver(&sdw, sf));
     }
     {
 	step("keep-on listens after a response beside its completion",
-	     step_keep_on_response_beside_completion(&dw, f));
+	     step_keep_on_response_beside_completion(&sdw, sf));
     }
     {
 	step("a delayed send from rx_ok keeps its forced TX clock",
-	     step_send_from_rx_ok_keeps_tx_clock(&dw, f));
+	     step_send_from_rx_ok_keeps_tx_clock(&sdw, sf));
     }
     {
 	step("keep-on without tx_done is woken by the completion",
-	     step_keep_on_without_tx_done_wakes(&dw, f));
+	     step_keep_on_without_tx_done_wakes(&sdw, sf));
     }
     {
 	step("a delayed receive over a send keeps its deadline",
@@ -7654,12 +7626,12 @@ main(void)
     }
     {
 	step("a refused delayed start ends the keep-on policy",
-	     step_refused_delayed_start_ends_keep_on(&dw, f));
+	     step_refused_delayed_start_ends_keep_on(&sdw, sf));
     }
 
     {
 	step("a reconfiguration over a pending send leaves no send behind",
-	     step_reconfigure_over_pending_send(&dw, f));
+	     step_reconfigure_over_pending_send(&sdw, sf));
     }
     {
 	step("a start recorded over a send survives a response beside its"
@@ -7668,16 +7640,16 @@ main(void)
     }
     {
 	step("TXFRS unmasked for an owed restart is masked again",
-	     step_wake_masked_after_completion(&dw, f));
+	     step_wake_masked_after_completion(&sdw, sf));
     }
     {
 	step("tx_fctrl refuses a frame too long",
-	     step_tx_fctrl_refuses_too_long(&dw, f));
+	     step_tx_fctrl_refuses_too_long(&sdw, sf));
     }
     {
 	step("a delayed receive over a send that found its time passed is"
 	     " reported",
-	     step_delayed_rx_over_send_late_reported(&dw, f));
+	     step_delayed_rx_over_send_late_reported(&sdw, sf));
     }
     {
 	step("an output-off TX_POWER word decodes to the sentinel",
@@ -7689,11 +7661,11 @@ main(void)
 	step("CALSTART clears when the measurement is done",
 	     step_pg_calstart_self_clears(&sdw, sf));
 	step("with LDE loading off a good frame reaches rx_ok",
-	     step_lde_off_good_frame(&dw, f));
+	     step_lde_off_good_frame(&sdw, sf));
 	step("a read crossing into the next register segment stays in bounds",
 	     step_reg_read_crosses_segment(&sdw, sf));
 	step("a late completion does not complete the next send",
-	     step_late_completion_not_the_next_send(&dw, f));
+	     step_late_completion_not_the_next_send(&sdw, sf));
     }
 
     dw1000_txrx_off(&dw);
