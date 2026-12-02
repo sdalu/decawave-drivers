@@ -82,8 +82,8 @@ dw1000_now(void) {
  */
 #define E_SPI_TRACE_MAX		1024	/* the largest register file */
 static void
-e_spi_trace(const char *dir, uint8_t reg, size_t offset,
-	    const uint8_t *data, size_t datalen)
+e_spi_trace(const struct dw1000_emulation *e, const char *dir,
+	    uint8_t reg, size_t offset, const uint8_t *data, size_t datalen)
 {
     char   hex[3 * E_SPI_TRACE_MAX + 4];
     size_t n   = 0;
@@ -95,13 +95,13 @@ e_spi_trace(const char *dir, uint8_t reg, size_t offset,
     if (max < datalen)
 	(void)snprintf(hex + n, sizeof(hex) - n, "%s...", max ? " " : "");
 
-    fprintf(stderr, EMU_LOG_PREFIX "spi %s reg=0x%02x off=%zu len=%zu"
-	    " data=%s\n", dir, reg, offset, datalen, hex);
+    fprintf(stderr, EMU_LOG_PREFIX "spi %s rt=%s reg=0x%02x off=%zu"
+	    " len=%zu data=%s\n", dir, e->rt->name, reg, offset, datalen, hex);
 }
-#define E_SPI_TRACE(dir, reg, off, data, len)				\
-    e_spi_trace(dir, reg, off, data, len)
+#define E_SPI_TRACE(e, dir, reg, off, data, len)				\
+    e_spi_trace(e, dir, reg, off, data, len)
 #else
-#define E_SPI_TRACE(dir, reg, off, data, len)				\
+#define E_SPI_TRACE(e, dir, reg, off, data, len)				\
     do { } while (0)
 #endif
 
@@ -187,7 +187,7 @@ void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 
     _dw1000_spi_header_decode(hdr, hdrlen, &reg, &offset, &write);
 
-    E_SPI_TRACE("W", reg, offset, data, datalen);
+    E_SPI_TRACE(spi->emulation, "W", reg, offset, data, datalen);
 
     emu_node_spi_write(spi->emulation, reg, offset, data, datalen);
 }
@@ -206,7 +206,7 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
     /* After the read has been served, the live view included: the bytes
      * traced are the ones the host got.
      */
-    E_SPI_TRACE("R", reg, offset, data, datalen);
+    E_SPI_TRACE(spi->emulation, "R", reg, offset, data, datalen);
 }
 
 void _dw1000_spi_low_speed(dw1000_spi_driver_t *spi) {

@@ -32,6 +32,8 @@ struct dw1000_emulation;
  * end. node.c reaches the runtime only through these.
  */
 struct emu_runtime {
+    /* What the SPI trace names it by: "live" or "sim". */
+    const char *name;
     /* The instant an input runs at. */
     emu_time_t (*now)(struct dw1000_emulation *e);
     /* The hold. enter is never called by a thread already in this

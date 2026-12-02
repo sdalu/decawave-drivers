@@ -725,10 +725,22 @@ byte 127, which a 127-byte frame cannot reach.
   and writes, bytes as the host wrote or got them:
 
   ```text
-  dw1000-emulation: spi W reg=0x0f off=0 len=4 data=...
+  dw1000-emulation: spi W rt=sim reg=0x0f off=0 len=4 data=...
   ```
 
-Both off by default, each set on its own (`-D...=1`). The SPI trace is
-for checking a driver refactor: the `spi W` lines are everything the
-driver does to the chip, so two builds with the same lines, in order and
-in bytes, do the same thing.
+Both off by default, each set on its own (`-D...=1`). `rt` names the
+node's runtime: `sim` (the virtual runtime) or `live` (the air in real
+time, and the wire).
+
+The SPI trace is for checking a driver refactor: the `spi W` lines are
+everything the driver does to the chip, so two builds with the same
+lines, in order and in bytes, do the same thing. Compare the `spi W
+rt=sim` lines only. A sim node runs on its own clock and gives the same
+bytes on every run; a `live` node writes values read from the host clock
+(`DX_TIME`, the frames that carry it), which differ from run to run:
+
+```sh
+grep 'spi W rt=sim' before.log > before.sim
+grep 'spi W rt=sim' after.log  > after.sim
+cmp before.sim after.sim
+```

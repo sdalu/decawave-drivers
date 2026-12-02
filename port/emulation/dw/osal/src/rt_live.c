@@ -354,6 +354,7 @@ static void e_live_destroy(struct dw1000_emulation *e) {
 }
 
 static const struct emu_runtime e_live_runtime = {
+    .name    = "live",
     .now     = e_live_now,
     .enter   = e_live_enter,
     .leave   = e_live_leave,

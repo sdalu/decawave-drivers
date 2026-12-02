@@ -256,6 +256,7 @@ static void e_virtual_destroy(struct dw1000_emulation *e) {
 }
 
 static const struct emu_runtime e_virtual_runtime = {
+    .name    = "sim",
     .now     = e_virtual_now,
     .enter   = e_virtual_enter,
     .leave   = e_virtual_leave,
