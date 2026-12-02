@@ -1649,6 +1649,24 @@ step_init_resolves(struct stub *s)
 	if (!has(l, "init_ttck_ppm=0.000") ||
 	    !has(l, "init_carint_ppm=1.000"))
 	    return REASON("record %u, the clock offsets: %s", i, l);
+	/* The third, from timestamps: the stand-in's fixed t_rp and t_rf
+	 * against the node's own t_sp and t_sf, so not 0, but what the
+	 * line's own four stamps give, to its last printed digit. */
+	{
+	    const uint64_t mask = (UINT64_C(1) << 40) - 1;
+	    const uint64_t drx  = ((uint64_t)field(l, "t_rf") -
+				   (uint64_t)field(l, "t_rp")) & mask;
+	    const uint64_t dtx  = ((uint64_t)field(l, "t_sf") -
+				   (uint64_t)field(l, "t_sp")) & mask;
+	    const char    *at   = strstr(l, " init_ivl_ppm=");
+	    const double   want_ppm = ((double)drx / (double)dtx - 1.0) * 1e6;
+
+	    if (dtx == 0 || at == NULL ||
+		fabs(strtod(at + strlen(" init_ivl_ppm="), NULL) - want_ppm)
+		> 0.001)
+		return REASON("record %u, init_ivl_ppm against its stamps"
+			      " (%.3f): %s", i, want_ppm, l);
+	}
 	/* The exchange number on the wire: the loop index, the warm-up
 	 * attempt counted, so one ahead of seq. */
 	if (field(l, "xseq") != (long)i + 1)
