@@ -76,7 +76,11 @@ or below 0x05DC as a length, not a type.
 An option that takes a value is refused when given twice, except
 `--dissector`, which is repeatable. An option popt does not know, a value
 it cannot read and an option missing its value end the run with the
-offender named.
+offender named. A text value (`-i`, `--sfd`, `-w`, `--dissector`,
+`--dissect-filter`) that starts with `-` is refused, since popt would
+take the next option for it: `--dissect-filter -w out` names `-w` as
+the filter. `-` alone is a value (`-w -`); a file whose name starts
+with `-` is written `./-name`.
 
 `-v` prints a line per frame, on the forwarding thread:
 

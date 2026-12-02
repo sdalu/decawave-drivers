@@ -383,6 +383,39 @@ case_count_limits(void)
 }
 
 
+/* popt takes the word after a string option as its value even when that
+ * word is an option, so `--dissect-filter -w out` would make "-w" the
+ * filter name and "out" a destination address. */
+static const char *
+case_option_as_value(void)
+{
+    const char *why;
+    char        err[512];
+    int         st;
+
+    if ((why = REFUSED("--dissect-filter -w", "--dissect-filter",
+		       "--dissect-filter", "-w", "out.pcapng")))
+	return why;
+    if ((why = REFUSED("--dissector -v", "--dissector", "-w", "a",
+		       "--dissector", "-v")))
+	return why;
+    if ((why = REFUSED("-w --no-metadata", "--write",
+		       "-w", "--no-metadata")))
+	return why;
+    if ((why = REFUSED("-i -w", "--interface", "-i", "-w", "a")))
+	return why;
+    if ((why = REFUSED("--sfd -w", "--sfd", "--sfd", "-w", "a")))
+	return why;
+
+    /* "-" alone is a value: -w - writes to stdout. */
+    const char *dash[] = { "uwb-sniffer", "-w", "-" };
+    st = RUN(dash, st, err);
+    if (st != 0)
+	return REASON("-w - ended with status %d: %s", st, err);
+    return NULL;
+}
+
+
 int
 main(void)
 {
@@ -403,6 +436,8 @@ main(void)
     step("a value option given twice is refused and named",
 	 case_value_twice());
     step("--count must be at least 1", case_count_limits());
+    step("an option word is not taken as a string option's value",
+	 case_option_as_value());
 
     return failures == 0 ? 0 : 1;
 }

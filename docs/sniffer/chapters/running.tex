@@ -86,6 +86,12 @@ An option that takes a value is refused when given twice, except
 \texttt{--dissector}, which is repeatable.
 An option popt does not know, a value it cannot read and an option missing
 its value end the run with the offender named.
+A text value (\texttt{-i}, \texttt{--sfd}, \texttt{-w},
+\texttt{--dissector}, \texttt{--dissect-filter}) that starts with
+\texttt{-} is refused, since popt would take the next option for it:
+\texttt{--dissect-filter -w out} names \texttt{-w} as the filter.
+\texttt{-} alone is a value (\texttt{-w -}); a file whose name starts
+with \texttt{-} is written \texttt{./-name}.
 
 \texttt{-V} prints the driver release the sniffer was built against, and
 exits.

@@ -84,6 +84,36 @@ _once(bool *seen, int val)
     }
 }
 
+/* The options whose value popt takes as a string: it takes the next word
+ * even when that word is an option, so `--dissect-filter -w out` would
+ * make "-w" the filter name and "out" a destination address. A value
+ * starting with '-' is refused, "-" alone excepted (stdout for -w); a
+ * file or path that starts with '-' is written ./-name. Keyed by popt's
+ * val for the option. */
+static const struct {
+    int         val;
+    const char *name;
+} _strings[] = {
+    { 'i', "--interface" },        {  9 , "--sfd" },
+    { 'w', "--write" },            { 'D', "--dissector" },
+    { 'F', "--dissect-filter" },
+};
+
+/* Called with each option popt hands over, and the value it wrote. */
+static void
+_not_an_option(int val, const char *value)
+{
+    for (size_t i = 0; i < sizeof(_strings) / sizeof(_strings[0]); i++) {
+	if (_strings[i].val != val)
+	    continue;
+	if ((value != NULL) && (value[0] == '-') && (value[1] != '\0')) {
+	    DIE("%s took the option %s as its value: write %s=VALUE",
+		_strings[i].name, value, _strings[i].name);
+	}
+	return;
+    }
+}
+
 int
 cmdline_parse(struct config *config, int argc, const char* argv[])
 {
@@ -179,6 +209,12 @@ cmdline_parse(struct config *config, int argc, const char* argv[])
 	const char *errmsg = NULL;
 
 	_once(seen, c);
+	_not_an_option(c, (c == 'i') ? config->ifname
+		        : (c ==  9 ) ? config->sfd_arg
+		        : (c == 'w') ? config->pcapng
+		        : (c == 'D') ? config->dissector_arg
+		        : (c == 'F') ? config->dissect_filter_arg
+		        : NULL);
 	switch (c) {
 	case 'i':
 	    if ((strlen(config->ifname) + 1) > ETH_NAME_SIZE) {
