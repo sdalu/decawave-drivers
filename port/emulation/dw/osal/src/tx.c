@@ -112,42 +112,27 @@ static void e_tx_enable_flags_locked(struct dw1000_emulation *e,
  *
  * At the transmitter's start (TX_WAIT): the model enters TX and the
  * transmit flags take the enable (DW1000.md), nothing goes to the
- * medium, and the slot is re-armed for the RMARKER. At the RMARKER (TX,
- * the re-armed slot current): the frame goes to the medium, so that
- * the server sees it at the instant TX_STAMP names. A TRXOFF or a reset
- * between the two disarms the slot, and the second phase sends nothing.
- *
- * The check and the commitment are one hold. Splitting them (test the
- * state, drop the mutex, retake it and move on) left a window in which
- * a TRXOFF could find nothing armed (the slot having already been
- * dequeued), set the model idle, and then have the frame go out anyway
- * behind the host's back.
+ * medium, and the slot is re-armed for the RMARKER. At the RMARKER (TX):
+ * the frame goes to the medium, so that the server sees it at the
+ * instant TX_STAMP names. A TRXOFF or a reset between the two disarms
+ * the slot, and the second phase sends nothing. The mutex must be held.
  */
-void e_deadline_fire_tx(struct dw1000_emulation *e, emu_time_t now,
-			uint64_t seq) {
-    E_ASSERT_UNLOCKED(e);
+void e_fire_tx(struct dw1000_emulation *e, emu_time_t now,
+	       emu_time_t at, uint64_t arg) {
+    E_ASSERT_LOCKED(e);
+    (void)at; (void)arg;
 
-    e_lock(e);
-    if (!e_deadline_current_locked(e, E_DEADLINE_TX, seq)) {
-	// TRXOFF got here first, or this send has already been replaced.
-	EMU_DEBUG("tx: delayed send no longer current, dropped");
-	e_unlock(e);
-	return;
-    }
     if (E_IS_STATE(e, TX_WAIT)) {
 	E_SET_STATE(e, TX);
 	e_tx_enable_flags_locked(e, now);
 	e_deadline_arm_locked(e, E_DEADLINE_TX, e->tx_rmarker, 0);
-	e_unlock(e);
 	return;
     }
     if (!E_IS_STATE(e, TX)) {
 	EMU_DEBUG("tx: delayed send no longer current, dropped");
-	e_unlock(e);
 	return;
     }
     e_tx_queue_locked(e);
-    e_unlock(e);
 }
 
 
@@ -226,7 +211,7 @@ void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
 
     /* The transmit flags are not touched yet: an immediate send's enable
      * is below, a delayed send's is the transmitter's start, Ton ahead
-     * of the programmed instant (e_deadline_fire_tx()).
+     * of the programmed instant (e_fire_tx()).
      */
 
     // Sys Ctrl

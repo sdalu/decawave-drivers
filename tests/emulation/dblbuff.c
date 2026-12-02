@@ -1966,15 +1966,15 @@ step_lde_cut_frame_is_an_error(dw1000_t *dw, struct fx *f)
     return why;
 }
 
-/* A TRXOFF that lands after the model's thread has taken the LDE run
- * off its slot and before the run's action has the mutex.
+/* A TRXOFF that lands after the model's thread has found the LDE run
+ * due and before it runs it.
  *
- * The thread runs every action with the mutex dropped, so the cut of
- * the step above has two places to fall: before the run comes due,
- * where disarming the slot is enough, and in that gap, where the slot
- * is already empty and only the stamp the action carries can say the
- * run was cancelled. dw1000_emulation_timer_hold() keeps the gap open
- * so the TRXOFF lands in it every time. A run that completes anyway
+ * The thread runs what is due in the hold that finds it due, so the cut
+ * of the step above has two places to fall: before the run comes due,
+ * and between the thread finding it due and running it. In both, the
+ * TRXOFF disarms the slot and the thread must then find nothing to run.
+ * dw1000_emulation_timer_hold() keeps the second place open so the
+ * TRXOFF lands in it every time. A run that completes anyway
  * writes LDEDONE, the frame's RX_TIME and moves ICRBP after the cut,
  * and a host is then shown a timestamp for a frame the chip dropped.
  *
@@ -2163,10 +2163,10 @@ step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct fx *f)
 }
 
 /* The same gap, for the frame wait timeout: a receive with RX_FWTO set
- * cancelled by a TRXOFF after the model's thread has taken its timeout
- * off the slot, and an untimed receive enabled at once in its place.
- * Both sessions read RX in the model's state, so only the stamp the
- * action carries can tell it that its receive is gone. A timeout that
+ * cancelled by a TRXOFF after the model's thread has found its timeout
+ * due, and an untimed receive enabled at once in its place. Both
+ * sessions read RX in the model's state, so only the disarmed slot
+ * tells the thread that the timed receive is gone. A timeout that
  * fires anyway raises RXRFTO in the new session and turns its receiver
  * off: a host listening with no timeout set stops hearing anything.
  */

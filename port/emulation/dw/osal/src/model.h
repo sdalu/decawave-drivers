@@ -60,7 +60,6 @@ struct e_deadline {
 				 * 40-bit counter is meant, not just
 				 * where in it */
     uint64_t	arg;		/* E_DEADLINE_RXTO: the status flag */
-    uint64_t	seq;		/* bumped on every arm; see below   */
 };
 
 /* A receive plan as the model keeps it: struct dw1000_emulation_rx_plan
@@ -122,13 +121,6 @@ struct dw1000_emulation {
     struct dw1000_emulation_rx_diagnostics
 			lde_rx_diag;    /* RX_TIME's and RX_FQUAL's rest   */
     bool		lde_crc_ok;     /* only a good CRC moves ICRBP     */
-    /* The E_DEADLINE_LDE stamp of the phase still to complete, 0 for
-     * none. The slot's own flag is not enough: the deadline thread
-     * clears it when it takes the run, before the run is written, and a
-     * cancel bumps the slot's stamp, so a phase is pending while the
-     * two stamps agree.
-     */
-    uint64_t		lde_seq;
 
     pthread_mutex_t	mutex;
     const struct emu_medium *medium;	/* what the node sends on   */
@@ -185,7 +177,6 @@ struct dw1000_emulation {
     bool		timer_running;
     bool		timer_stop;
     struct e_deadline	deadline[E_DEADLINE_COUNT];
-    uint64_t		deadline_seq;
 
     /* The IRQ thread, which is the only caller of line_cb. A rising edge
      * is raised on whichever thread changed the status: the rsvc reader
@@ -224,16 +215,17 @@ struct dw1000_emulation {
     bool		timer_hold;
     bool		timer_held;
     pthread_cond_t	timer_held_cond;
-    /* Deadline actions run to their end since the model was created,
-     * for dw1000_emulation_timer_wait_actions(); guarded by the mutex,
-     * and broadcast on timer_held_cond.
+    /* Passes of the deadline thread that found a deadline due, run to
+     * the end of their drain, since the model was created; for
+     * dw1000_emulation_timer_wait_actions(). Guarded by the mutex, and
+     * broadcast on timer_held_cond.
      */
     unsigned		timer_actions;
-    /* Deadlines taken out of their slot, guarded by the mutex: an action
-     * is in flight, its hold gap included, while this is ahead of
-     * timer_actions. For dw1000_emulation_settle().
+    /* Set across emu_core_advance() and its drain, guarded by the
+     * mutex: the thread may be inside the medium. For
+     * dw1000_emulation_settle().
      */
-    unsigned		timer_taken;
+    bool		in_advance;
 #endif
 
     /* A delayed send, held between the TXDLYS command and the moment it
@@ -439,28 +431,37 @@ static inline int e_clock_wait_until(struct dw1000_emulation *e,
 
 /*-- timer.c -----------------------------------------------------------*/
 
-/* Arm, disarm, and wait. Every one of these needs the model's mutex held
- * by the caller; the thread itself drops it only to run an action.
+/* Arm and disarm. Each needs the model's mutex held by the caller.
  */
 void e_deadline_arm_locked(struct dw1000_emulation *e, int which,
                            uint64_t at, uint64_t arg);
 void e_deadline_disarm_locked(struct dw1000_emulation *e, int which);
 void e_deadline_disarm_all_locked(struct dw1000_emulation *e);
-bool e_deadline_current_locked(struct dw1000_emulation *e, int which,
-                               uint64_t seq);
 void *e_timer_thread(void *args);
 
-/* What a deadline does when it comes due. Each takes the mutex for its
- * one hold and queues its outputs (struct emu_out); the deadline thread
- * drains them once the action has returned.
+/* The earliest armed deadline into @p at; false when none is armed. The
+ * mutex must be held.
  */
-void e_deadline_fire_tx  (struct dw1000_emulation *e, emu_time_t now,
-                          uint64_t seq);
-void e_deadline_fire_rx  (struct dw1000_emulation *e, uint64_t seq);
-void e_deadline_fire_lde (struct dw1000_emulation *e, emu_time_t now,
-                          uint64_t seq);
-void e_deadline_fire_rxto(struct dw1000_emulation *e, emu_time_t now,
-                          uint64_t seq, uint64_t flag);
+bool emu_core_next_deadline(const struct dw1000_emulation *e,
+                            emu_time_t *at);
+/* Fire every slot due at or before @p now, earliest first, a tie to the
+ * lower slot, each disarmed before its action runs. The mutex must be
+ * held; the outputs are queued (struct emu_out) for the caller's drain.
+ */
+void emu_core_advance(struct dw1000_emulation *e, emu_time_t now);
+
+/* What a deadline does when it comes due, called by emu_core_advance()
+ * with the mutex held and the slot already disarmed: @p at is the
+ * instant the slot was armed for, @p arg what it was armed with.
+ */
+void e_fire_tx  (struct dw1000_emulation *e, emu_time_t now,
+                 emu_time_t at, uint64_t arg);
+void e_fire_rx  (struct dw1000_emulation *e, emu_time_t now,
+                 emu_time_t at, uint64_t arg);
+void e_fire_rxto(struct dw1000_emulation *e, emu_time_t now,
+                 emu_time_t at, uint64_t arg);
+void e_fire_lde (struct dw1000_emulation *e, emu_time_t now,
+                 emu_time_t at, uint64_t arg);
 
 /*-- reg.c -------------------------------------------------------------*/
 

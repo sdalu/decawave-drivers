@@ -394,26 +394,24 @@ void e_rx_enable_locked(struct dw1000_emulation *e, emu_time_t now) {
     e_rx_queue_on_locked(e);
 }
 
-/* A delayed receive has come due. */
-void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
-    E_ASSERT_UNLOCKED(e);
-    e_lock(e);
-    if (!E_IS_STATE(e, RX_WAIT) ||
-	!e_deadline_current_locked(e, E_DEADLINE_RX, seq)) {
-	// Cancelled between the deadline expiring and this running.
+/* A delayed receive has come due. The mutex must be held. */
+void e_fire_rx(struct dw1000_emulation *e, emu_time_t now,
+	       emu_time_t at, uint64_t arg) {
+    E_ASSERT_LOCKED(e);
+    (void)now; (void)arg;
+
+    if (!E_IS_STATE(e, RX_WAIT)) {
 	EMU_DEBUG("rx: delayed receive no longer current, dropped");
-	e_unlock(e);
 	return;
     }
     /* The timeouts count from DX_TIME, the instant the chip turns the
-     * receiver on (UM 7.2.40.9), which the slot still holds: taking a
-     * deadline clears only its flag. The deadline thread runs some time
-     * after it, and counting from then would lengthen the first period.
+     * receiver on (UM 7.2.40.9), which is @p at. The deadline thread
+     * runs some time after it, and counting from then would lengthen
+     * the first period.
      */
     E_SET_STATE(e, RX);
-    e_rx_arm_timeouts_locked(e, e->deadline[E_DEADLINE_RX].at);
+    e_rx_arm_timeouts_locked(e, at);
     e_rx_queue_on_locked(e);
-    e_unlock(e);
 }
 
 /* A receive timeout has expired: raise its bit and stop receiving.
@@ -422,21 +420,13 @@ void e_deadline_fire_rx(struct dw1000_emulation *e, uint64_t seq) {
  * not re-enable by itself afterwards whatever the double buffer and
  * auto-re-enable settings say.
  */
-void e_deadline_fire_rxto(struct dw1000_emulation *e, emu_time_t now,
-			  uint64_t seq, uint64_t flag) {
-    E_ASSERT_UNLOCKED(e);
+void e_fire_rxto(struct dw1000_emulation *e, emu_time_t now,
+		 emu_time_t at, uint64_t flag) {
+    E_ASSERT_LOCKED(e);
+    (void)at;
 
-    e_lock(e);
-    /* The state check alone is not enough here. A receiver that was
-     * turned off and straight back on is in state RX either way, and
-     * this timeout belongs to the session that was cancelled: firing
-     * it would end the new one early, and leave the new session's own
-     * timeout to expire later into nothing.
-     */
-    if (!E_IS_STATE(e, RX) ||
-	!e_deadline_current_locked(e, E_DEADLINE_RXTO, seq)) {
+    if (!E_IS_STATE(e, RX)) {
 	EMU_DEBUG("rx: timeout no longer current, dropped");
-	e_unlock(e);
 	return;
     }
 
@@ -449,7 +439,6 @@ void e_deadline_fire_rxto(struct dw1000_emulation *e, emu_time_t now,
 
     E_SET_STATE(e, IDLE);
     e_irq_update_locked(e, now);
-    e_unlock(e);
 }
 
 
@@ -498,7 +487,6 @@ static void e_rx_write_timing(struct dw1000_emulation *e, uint64_t stamp,
 }
 
 static void e_lde_complete(struct dw1000_emulation *e, emu_time_t now) {
-    e->lde_seq = 0;
     e_rx_write_timing(e, e->lde_rx_stamp, e->lde_rx_rawst, &e->lde_rx_diag);
 
     uint32_t sys_status = E_REG_IC_READ32_KEY(e, SYS_STATUS);
@@ -513,28 +501,22 @@ static void e_lde_complete(struct dw1000_emulation *e, emu_time_t now) {
 	e_dblbuff_advance_ic_locked(e);
 }
 
-void e_deadline_fire_lde(struct dw1000_emulation *e, emu_time_t now,
-			 uint64_t seq) {
-    E_ASSERT_UNLOCKED(e);
-
-    e_lock(e);
-    if (!e_deadline_current_locked(e, E_DEADLINE_LDE, seq)) {
-	EMU_DEBUG("lde: run no longer current, dropped");
-	e_unlock(e);
-	return;
-    }
+/* The LDE phase's slot has come due. The mutex must be held. */
+void e_fire_lde(struct dw1000_emulation *e, emu_time_t now,
+		emu_time_t at, uint64_t arg) {
+    E_ASSERT_LOCKED(e);
+    (void)at; (void)arg;
 
     e_lde_complete(e, now);
-    e_unlock(e);
 }
 
 
-/* Whether a frame's LDE phase is still to complete, armed or taken by
- * the deadline thread and not yet written. The mutex must be held.
+/* Whether a frame's LDE phase is still to complete: its slot is armed,
+ * the slot being fired in the hold that disarms it. The mutex must be
+ * held.
  */
 static bool e_rx_lde_pending_locked(const struct dw1000_emulation *e) {
-    return (e->lde_seq != 0) &&
-	   (e->deadline[E_DEADLINE_LDE].seq == e->lde_seq);
+    return e->deadline[E_DEADLINE_LDE].armed;
 }
 
 /* The frame of emu_node_rx(), with the model's mutex held. Returns
@@ -802,7 +784,6 @@ bool e_rx_arrival_locked(struct dw1000_emulation *e, emu_time_t now,
 	e->lde_crc_ok   = crc_ok;
 	e_deadline_arm_locked(e, E_DEADLINE_LDE,
 			      now + plan->lde_delay, 0);
-	e->lde_seq = e->deadline[E_DEADLINE_LDE].seq;
     }
 
     // Write status

@@ -186,9 +186,9 @@ IRQ thread ◄──────────────────────
 ```
 
 - **One hold per call.** A call into the model (an SPI write, a frame, a
-  `TX_DONE`, a deadline action) changes the model under the mutex and
-  queues what goes out: the frame, the `RX_CONFIG`, the rising edges of
-  `SYS_STATUS.IRQS`. An SPI write is one hold: the register, the
+  `TX_DONE`, a deadline thread's advance) changes the model under the
+  mutex and queues what goes out: the frame, the `RX_CONFIG`, the rising
+  edges of `SYS_STATUS.IRQS`. An SPI write is one hold: the register, the
   command it carries, the start, and `IRQS`.
 - **Then the drain**, with no lock held: the frame and the `RX_CONFIG`
   to the medium first, then the edges to the IRQ thread. A medium that
@@ -205,9 +205,18 @@ IRQ thread ◄──────────────────────
 - `dw1000_emulation_irq_hold(e, hold)` (test hooks) holds edges back:
   counted, not delivered, until the hold is cleared; drain and `settle`
   then report them undelivered.
-- **One deadline thread serves every programmed time.** It blocks in
-  `rsvc_i()` while delivering a send, so a server slow to reply delays
-  every timeout by as much: reply first, work after.
+- **One deadline thread serves every programmed time.** Each pass reads
+  the clock once and, in one hold, fires every slot due at that instant,
+  earliest first, a tie to the lower slot (`emu_core_advance()`); then
+  it drains. A TRXOFF therefore cancels an action before it runs, never
+  while it is on its way.
+- The deadline thread blocks in `rsvc_i()` while its drain delivers a
+  send, so a server slow to reply delays every timeout by as much: reply
+  first, work after.
+- `dw1000_emulation_timer_hold(e, hold)` (test hooks) stops the deadline
+  thread once it has found a slot due, before the advance, with the
+  mutex released and the slot still armed: a TRXOFF in that gap disarms
+  it, and the advance after the release fires nothing.
 - **Every request must be answered**, an unknown type with a non-zero
   status. The wait is bounded (5 s, `rsvc_set_reply_timeout()`); on a
   timeout the call returns `RSVC_ERR_TIMEOUT`, the model goes idle and
@@ -270,15 +279,11 @@ the clock itself.
 | SPI write (`_dw1000_spi_send`)       | after the reset check         | a delayed start's lap, receive timeouts                  |
 | SPI read (`_dw1000_spi_recv`)        | after the reset check         | `SYS_TIME` (`now` masked to 40 bits), HPDWARN and TXPUTE |
 | `emu_node_rx`, `emu_node_tx_done`    | on taking the mutex           | receive timeouts, the LDE deadline, IRQS                 |
-| deadline thread                      | once per pass                 | the slot chosen and its action (no hold)                 |
+| deadline thread                      | once per pass                 | which slots are due, and the advance that fires them     |
 
-Two places read it again, because a wait comes between the first read
-and the use:
-
-- the SPI write, for IRQS, after a send or receive enable has returned
-  from the medium;
-- the deadline thread, for the action, after a hold of
-  `dw1000_emulation_timer_hold()` (test hooks only).
+One place reads it again, because a wait comes between the first read
+and the use: the deadline thread, for the advance, after a hold of
+`dw1000_emulation_timer_hold()` (test hooks only).
 
 **The test clock** (`DW1000_EMULATION_TEST_HOOKS` only):
 `dw1000_emulation_clock_test()` runs with real time until frozen.
@@ -290,8 +295,8 @@ and the use:
 - `dw1000_emulation_clock_thaw()`: runs again from the frozen value, no
   jump.
 - `dw1000_emulation_settle(e, ms)`: waits, bounded in real time, until
-  nothing is due, no deadline action is in flight and every edge is
-  delivered.
+  nothing is due, the deadline thread is in no advance or drain, and
+  every edge is delivered.
 
 `settle` does not see datagrams in flight: a step waits for the
 medium's own counters too. A step with one deadline D:

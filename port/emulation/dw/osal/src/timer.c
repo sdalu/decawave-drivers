@@ -23,17 +23,6 @@
 
 /*-- The deadline thread -----------------------------------------------*/
 
-/* Is the deadline this action was dequeued from still the one that is
- * current? False if the slot has been cancelled or re-armed since,
- * which means the host cancelled the operation (and perhaps started
- * another) while the action was on its way. The mutex must be held.
- */
-bool e_deadline_current_locked(struct dw1000_emulation *e, int which,
-			       uint64_t seq) {
-    E_ASSERT_LOCKED(e);
-    return !e->deadline[which].armed && (e->deadline[which].seq == seq);
-}
-
 /* Arm a deadline. The mutex must be held. Re-arming a slot replaces what
  * was there: the chip's timeouts are counters, not a queue.
  */
@@ -45,33 +34,21 @@ void e_deadline_arm_locked(struct dw1000_emulation *e, int which,
     e->deadline[which].armed = true;
     e->deadline[which].at    = at;
     e->deadline[which].arg   = arg;
-    e->deadline[which].seq   = ++e->deadline_seq;
     pthread_cond_signal(&e->timer_cond);
 }
 
-/* Cancel a deadline. The mutex must be held.
- *
- * The stamp is bumped as well as the flag cleared: the timer thread
- * takes a due deadline out of its slot and runs the action with the
- * mutex dropped, so a slot can be cancelled while its action is on its
- * way, and only the stamp can say so. An LDE run is exactly that case
- * (the TRXOFF that cuts it is what the driver issues before its own
- * send), and a cut that let the run finish anyway would not be a cut;
- * a receive timeout taken just as a frame stops it, or as TRXOFF ends
- * the session, would otherwise fire into the next one. The timer
- * thread's own take clears the flag alone, since its action carries
- * the stamp it took.
+/* Cancel a deadline. The mutex must be held. A slot is fired in the
+ * same hold that finds it due (emu_core_advance()), so a cancel either
+ * comes before the action or after it, never while it is on its way.
  */
 void e_deadline_disarm_locked(struct dw1000_emulation *e, int which) {
     E_ASSERT_LOCKED(e);
     DW1000_ASSERT(which >= 0 && which < E_DEADLINE_COUNT,
 		  "deadline index in range");
     e->deadline[which].armed = false;
-    e->deadline[which].seq   = ++e->deadline_seq;
 }
 
-/* Everything programmed is off the books: what TRXOFF and the reset do,
- * each slot cancelled as e_deadline_disarm_locked() does it.
+/* Everything programmed is off the books: what TRXOFF and the reset do.
  */
 void e_deadline_disarm_all_locked(struct dw1000_emulation *e) {
     E_ASSERT_LOCKED(e);
@@ -81,39 +58,72 @@ void e_deadline_disarm_all_locked(struct dw1000_emulation *e) {
 }
 
 
-/* The earliest armed deadline, or -1. "Earliest" is on the 40-bit clock,
- * so it is the smallest non-negative distance from now and not the
- * smallest number.
+/* The earliest armed slot, or -1; a tie goes to the lower index. The
+ * deadlines are on the 64-bit timeline (e_clock_forward()), so the
+ * earliest is the smallest.
  */
 static int
-e_deadline_next_locked(struct dw1000_emulation *e, uint64_t now_full) {
+e_deadline_next_locked(const struct dw1000_emulation *e) {
     E_ASSERT_LOCKED(e);
-    int     best  = -1;
-    int64_t bestd = 0;
+    int best = -1;
 
     for (int i = 0 ; i < E_DEADLINE_COUNT ; i++) {
 	if (!e->deadline[i].armed)
 	    continue;
-	int64_t d = (int64_t)(e->deadline[i].at - now_full);
-	if (best < 0 || d < bestd) {
-	    best  = i;
-	    bestd = d;
-	}
+	if ((best < 0) || (e->deadline[i].at < e->deadline[best].at))
+	    best = i;
     }
     return best;
 }
 
+bool emu_core_next_deadline(const struct dw1000_emulation *e,
+			    emu_time_t *at) {
+    E_ASSERT_LOCKED(e);
+    int next = e_deadline_next_locked(e);
+
+    if (next < 0)
+	return false;
+    *at = e->deadline[next].at;
+    return true;
+}
+
+/* What each slot does when it comes due, indexed by slot. */
+typedef void e_fire_fn(struct dw1000_emulation *e, emu_time_t now,
+		       emu_time_t at, uint64_t arg);
+
+static e_fire_fn *const e_fire[E_DEADLINE_COUNT] = {
+    [E_DEADLINE_TX  ] = e_fire_tx,
+    [E_DEADLINE_RX  ] = e_fire_rx,
+    [E_DEADLINE_RXTO] = e_fire_rxto,
+    [E_DEADLINE_LDE ] = e_fire_lde,
+};
+
+void emu_core_advance(struct dw1000_emulation *e, emu_time_t now) {
+    E_ASSERT_LOCKED(e);
+    /* One slot at a time, re-chosen after each: an action may arm a
+     * slot (the RMARKER phase of a send, the timeouts of a delayed
+     * receive) that is itself due at @p now.
+     */
+    for (;;) {
+	int next = e_deadline_next_locked(e);
+	if ((next < 0) || (e->deadline[next].at > now))
+	    return;
+
+	emu_time_t at  = e->deadline[next].at;
+	uint64_t   arg = e->deadline[next].arg;
+	e_deadline_disarm_locked(e, next);
+	e_fire[next](e, now, at, arg);
+    }
+}
+
 #if defined(DW1000_EMULATION_TEST_HOOKS)
-/* The gap between taking a due deadline and running its action, kept
- * open for as long as dw1000_emulation_timer_hold() asks. The mutex
- * must be held; the wait releases it, as the action does, so the host
- * may cancel the operation in the gap.
+/* The gap between finding a deadline due and running it, kept open for
+ * as long as dw1000_emulation_timer_hold() asks. The mutex must be held;
+ * the wait releases it with the slot still armed, so a TRXOFF in the
+ * gap disarms it and the advance after the gap fires nothing.
  */
 static void e_timer_hold_gap_locked(struct dw1000_emulation *e) {
     E_ASSERT_LOCKED(e);
-    if (!e->timer_hold)
-	return;
-
     e->timer_held = true;
     pthread_cond_broadcast(&e->timer_held_cond);
     while (e->timer_hold && !e->timer_stop)
@@ -123,68 +133,47 @@ static void e_timer_hold_gap_locked(struct dw1000_emulation *e) {
 #endif
 
 /* The thread. It owns nothing: it waits for the earliest armed deadline,
- * disarms it, runs its action (one hold of its own), and drains what the
- * action queued with the mutex dropped.
+ * runs every slot due in one hold (emu_core_advance()), and drains what
+ * they queued with the mutex dropped.
  */
 void *e_timer_thread(void *args) {
     struct dw1000_emulation *e = args;
 
     e_lock(e);
     while (!e->timer_stop) {
-	// One instant per pass: the slot chosen and the test that it is due.
-	emu_time_t now  = e_clock_full();
-	int        next = e_deadline_next_locked(e, now);
+	// One instant per pass: the test that a slot is due, and its run.
+	emu_time_t now = e_clock_full();
+	emu_time_t at;
 
-	if (next < 0) {
+	if (!emu_core_next_deadline(e, &at)) {
 	    // Nothing armed: sleep until something is, or until shutdown.
 	    e_cond_wait(e, &e->timer_cond);
 	    continue;
 	}
 
-	int64_t ticks = (int64_t)(e->deadline[next].at - now);
-	if (ticks > 0) {
+	if (at > now) {
 	    /* Not yet. Sleep on the clock the deadline is expressed in,
 	     * until signalled or until it reaches the deadline.
 	     */
-	    e_clock_wait_until(e, &e->timer_cond, e->deadline[next].at);
+	    e_clock_wait_until(e, &e->timer_cond, at);
 	    // Re-derive everything: the slot may have been disarmed.
 	    continue;
 	}
 
-	/* Due. Take it out of the way, and carry its stamp to the action.
-	 *
-	 * The action takes the mutex for a hold of its own, after this
-	 * one is dropped, and the host can do anything in that gap,
-	 * including a TRXOFF that cancels this operation and a fresh
-	 * command that starts another one. Checking the model's state is
-	 * not enough to tell those apart: a receive cancelled and
-	 * immediately re-enabled is in state RX either way, and the stale
-	 * timeout would fire into the new session. The stamp is what
-	 * distinguishes them, the slot being restamped on every arm.
-	 */
-	uint64_t arg = e->deadline[next].arg;
-	uint64_t seq = e->deadline[next].seq;
-	/* Taken, not cancelled: the flag alone, so the stamp carried to
-	 * the action stays current until something cancels the slot. */
-	e->deadline[next].armed = false;
 #if defined(DW1000_EMULATION_TEST_HOOKS)
-	e->timer_taken++;
-	e_timer_hold_gap_locked(e);
-	// The action runs after the hold, at the instant it is released.
-	now = e_clock_full();
-#endif
-
-	e_unlock(e);
-	switch (next) {
-	case E_DEADLINE_TX:   e_deadline_fire_tx  (e, now, seq);      break;
-	case E_DEADLINE_RX:   e_deadline_fire_rx  (e, seq);           break;
-	case E_DEADLINE_RXTO: e_deadline_fire_rxto(e, now, seq, arg); break;
-	case E_DEADLINE_LDE:  e_deadline_fire_lde (e, now, seq);      break;
-	default:              EMU_FATAL("unknown deadline %d", next);
+	if (e->timer_hold) {
+	    e_timer_hold_gap_locked(e);
+	    // The run is at the instant the hold is released.
+	    now = e_clock_full();
 	}
+	e->in_advance = true;
+#endif
+	emu_core_advance(e, now);
+	e_unlock(e);
 	e_out_drain(e);
 	e_lock(e);
 #if defined(DW1000_EMULATION_TEST_HOOKS)
+	e->in_advance = false;
 	e->timer_actions++;
 	pthread_cond_broadcast(&e->timer_held_cond);
 #endif
@@ -195,29 +184,25 @@ void *e_timer_thread(void *args) {
 }
 
 #if defined(DW1000_EMULATION_TEST_HOOKS)
-/* Whether the deadline thread has nothing to do: no action taken and not
- * yet run to its end, and no armed deadline at or before now. It is then
- * parked, or about to park having found nothing due; either way it is
- * not inside rsvc_i(), which only an action calls from it. The mutex
- * must be held.
+/* Whether the deadline thread has nothing to do: no advance running or
+ * draining, and no armed deadline at or before now. It is then parked,
+ * or about to park having found nothing due; either way it is not
+ * inside rsvc_i(), which only a drain calls from it. The mutex must be
+ * held.
  */
 static bool e_timer_quiet_locked(struct dw1000_emulation *e) {
     E_ASSERT_LOCKED(e);
     if (!e->timer_running || e->timer_stop)
 	return true;
-    if (e->timer_taken != e->timer_actions)
+    if (e->in_advance)
 	return false;
 
-    uint64_t now = e_clock_full();
-    for (int i = 0 ; i < E_DEADLINE_COUNT ; i++) {
-	if (e->deadline[i].armed && ((int64_t)(e->deadline[i].at - now) <= 0))
-	    return false;
-    }
-    return true;
+    emu_time_t at;
+    return !emu_core_next_deadline(e, &at) || (at > e_clock_full());
 }
 
 /* e_timer_quiet_locked(), waited for until @p until (CLOCK_REALTIME): the
- * thread broadcasts timer_held_cond at the end of every action.
+ * thread broadcasts timer_held_cond at the end of every pass that ran.
  */
 static bool e_timer_quiet_until(struct dw1000_emulation *e,
 				const struct timespec *until) {

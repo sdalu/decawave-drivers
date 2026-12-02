@@ -6132,6 +6132,7 @@ step_medium_vanishes(dw1000_t *dw, struct fx_wire *w)
     struct dw1000_ioline reset = { .line = DW1000_IOLINE_RESET };
     dw1000_spi_driver_t  sp;
     dw1000_config_t      cfg;
+    uint64_t             dx;
 
     (void)dw; (void)w;
 
@@ -6185,6 +6186,25 @@ step_medium_vanishes(dw1000_t *dw, struct fx_wire *w)
      * model asserts on a transmit started from anything but idle, so a
      * model that did not reset its state would abort right here.
      */
+    dw1000_txrx_off(&d);
+    dw1000_tx_send(&d, (uint8_t *)payload, PAYLOAD_LEN, DW1000_TX_IMMEDIATE);
+
+    /* A delayed send, which the deadline thread fires into the medium
+     * that is gone: the failure is a return value on that thread too,
+     * and the model is idle after it. The wait is past the start time,
+     * and settle waits until the thread has fired and drained it.
+     */
+    dw1000_txrx_off(&d);
+    dx = (dw1000_get_system_time(&d) + MSEC(5)) &
+	 ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    dw1000_txrx_set_time(&d, dx);
+    /* Accepted, or the deadline thread has nothing to fire. */
+    if (dw1000_tx_send(&d, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_DELAYED_START) != 0)
+	return "the delayed send was refused against the vanished medium";
+    usleep(10 * 1000);
+    (void)dw1000_emulation_settle(em, SETTLE_TIMEOUT_MS);
+
     dw1000_txrx_off(&d);
     dw1000_tx_send(&d, (uint8_t *)payload, PAYLOAD_LEN, DW1000_TX_IMMEDIATE);
 

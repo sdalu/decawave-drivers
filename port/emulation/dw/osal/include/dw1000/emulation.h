@@ -237,17 +237,17 @@ void dw1000_emulation_rx_next(struct dw1000_emulation *e,
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 
 /**
- * Hold the model's thread in the gap between taking a due deadline off
- * its slot and running its action.
+ * Hold the model's thread in the gap between finding a deadline due and
+ * running it.
  *
- * The thread runs every action with the mutex dropped, so a host can
- * cancel an operation whose action is already on its way, and the
- * action has to find out for itself that it no longer applies. That gap
- * is a few instructions wide and no test could otherwise land a TRXOFF
- * in it. With @p hold set, the next deadline that comes due is taken
- * and then waits, with the mutex released, until the hold is cleared;
- * the host can do anything meanwhile. Clearing the hold lets the action
- * run, and dw1000_emulation_stop() lets it go as well.
+ * The thread fires a due deadline in the same hold of the mutex that
+ * finds it due, so without this no test could land a TRXOFF between the
+ * two. With @p hold set, the thread stops at the next deadline that
+ * comes due, with the mutex released and the slot still armed, until
+ * the hold is cleared; the host can do anything meanwhile, and a TRXOFF
+ * disarms the slot. Clearing the hold lets the thread fire whatever is
+ * then due, nothing if the slot was disarmed, and
+ * dw1000_emulation_stop() lets it go as well.
  *
  * Compiled only when DW1000_EMULATION_TEST_HOOKS is defined, which the
  * suite does and no consumer should; off until set, and not touched by
@@ -291,7 +291,7 @@ void dw1000_emulation_reset_ignore_hold(struct dw1000_emulation *e,
 					bool ignore);
 
 /**
- * Wait for the model's thread to be holding a deadline it has taken
+ * Wait for the model's thread to be holding at a deadline it found due
  * (dw1000_emulation_timer_hold()).
  *
  * @param e		the emulation
@@ -304,13 +304,14 @@ bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
 				      uint32_t timeout_ms);
 
 /**
- * How many deadline actions the model's thread has run to their end
- * since the model was created.
+ * How many times the model's thread has found a deadline due and run
+ * to the end of what that made it do, since the model was created. One
+ * count covers every deadline due at that instant; a held deadline
+ * cancelled before its release counts one as well.
  *
- * Releasing a held deadline (dw1000_emulation_timer_hold()) lets its
- * action run, and the action then decides for itself whether it still
- * applies. A test that judges what it did reads this count before the
- * release and waits for it to move on
+ * Releasing a held deadline (dw1000_emulation_timer_hold()) lets the
+ * thread run what is then due. A test that judges what it did reads
+ * this count before the release and waits for it to move on
  * (dw1000_emulation_timer_wait_actions()), rather than sleeping and
  * hoping the thread was scheduled meanwhile. Not touched by a reset.
  *
@@ -321,8 +322,8 @@ bool dw1000_emulation_timer_wait_held(struct dw1000_emulation *e,
 unsigned dw1000_emulation_timer_actions(struct dw1000_emulation *e);
 
 /**
- * Wait for the model's thread to have run @p count deadline actions in
- * all (dw1000_emulation_timer_actions()).
+ * Wait for the model's thread to have run @p count times in all
+ * (dw1000_emulation_timer_actions()).
  *
  * @param e		the emulation
  * @param count		the count to reach
