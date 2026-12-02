@@ -101,6 +101,10 @@ usage(FILE *out, const char *prog)
         "                    this node receives, a CIR line each, written\n"
         "                    between exchanges; slows the replies, so a\n"
         "                    run with it is not comparable with one without\n"
+        "  --payload=BYTES   twr_*: pad every frame this node sends to BYTES\n"
+        "                    octets on the air, CRC included, 55..127\n"
+        "                    (default: no padding); each end pads what it\n"
+        "                    sends, so give both ends the same value\n"
         "  --gap=MS          tx: between frames (default 10); twr_init:\n"
         "                    between exchanges (default 20), which must\n"
         "                    cover the CIR lines' write at both ends\n"
@@ -204,6 +208,7 @@ static struct {
     bool        seen;
 } value_options[] = {
     { "--warmup",           false },
+    { "--payload",          false },
     { "--gap",              false },
     { "--jitter",           false },
     { "--lead",             false },
@@ -277,6 +282,13 @@ parse_option(struct probe_options *o, const char *a)
             " (DW1000_WITH_ACCUMULATOR)");
 #endif
         o->twr.cir = true;
+    } else if (strncmp(a, "--payload=", 10) == 0) {
+        if (!parse_ulong(a + 10, DW1000_PROBE_TWR_PAYLOAD_MIN,
+                         DW1000_PROBE_TWR_PAYLOAD_MAX, &v))
+            DIE("invalid --payload value '%s' (%d..%d octets, CRC included)",
+                a + 10, DW1000_PROBE_TWR_PAYLOAD_MIN,
+                DW1000_PROBE_TWR_PAYLOAD_MAX);
+        o->twr.payload = (uint8_t)v;
     } else if (strncmp(a, "--gap=", 6) == 0) {
         if (!parse_ulong(a + 6, 0, UINT32_MAX / 1000, &v))
             DIE("invalid --gap value '%s'", a + 6);
@@ -432,6 +444,7 @@ parse_verb(struct probe_options *o, const char *verb)
 
     if ((o->twr.ss && !o->is_twr) ||
         (o->twr.cir && !o->is_twr) ||
+        (o->twr.payload != 0 && !o->is_twr) ||
         (o->warmup_set && !(action == ACTION_ROLE &&
                             role == DW1000_PROBE_ROLE_TWR_INIT)) ||
         (o->gap_set && !(is_twr_init || is_advance ||

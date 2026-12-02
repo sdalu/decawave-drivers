@@ -18,6 +18,8 @@
  *  - every option's accepted forms with the value stored, and each
  *    refused form: a bad value DIEs, checked in a forked child by its
  *    exit status and the first words of its stderr;
+ *  - --payload's range, 55 to 127 octets, both ends taken by either
+ *    twr role and one past each refused;
  *  - an option given to a role it does not apply to, refused;
  *  - the radio options reaching the probe's own parser, and its refusals;
  *  - --help and --version, and "--" ending the options;
@@ -187,6 +189,7 @@ case_defaults(void)
     WANT_GO_ON();
     CHECK(strcmp(o.prog, "probe") == 0);
     CHECK(o.twr.warmup == 5 && !o.warmup_set && !o.twr.ss && !o.twr.cir);
+    CHECK(o.twr.payload == 0);
     CHECK(o.gap_us == DW1000_PROBE_TX_GAP_US && !o.gap_set);
     CHECK(o.jitter_us == 0);
     CHECK(o.delayed.lead_us == 0 && o.delayed.io == DW1000_PROBE_IO_NONE);
@@ -407,6 +410,47 @@ case_options_twr(void)
     return NULL;
 }
 
+/* --payload: REPORT's 55 octets to a standard frame's 127, both ends of
+ * the range taken, by either twr role; one past either end DIEs naming
+ * the range, before the role is read. */
+static const char *
+case_options_payload(void)
+{
+    static const struct {
+        const char *arg;
+        uint8_t     want;
+    } good[] = {
+        { "--payload=55",  55  },
+        { "--payload=100", 100 },
+        { "--payload=127", 127 },
+    };
+    static const char *const bad[] = {
+        "--payload=54", "--payload=128", "--payload=0", "--payload=",
+        "--payload=-1", "--payload=1e2", "--payload=256",
+    };
+
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+        parse(ARGV((char *)good[i].arg, "twr_init", "1", "2", "3"), false);
+        WANT_GO_ON();
+        CHECK(o.twr.payload == good[i].want);
+        parse(ARGV((char *)good[i].arg, "twr_resp", "1", "3"), false);
+        WANT_GO_ON();
+        CHECK(o.twr.payload == good[i].want);
+    }
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char want[96];
+
+        snprintf(want, sizeof(want),
+                 "invalid --payload value '%s' (55..127 octets, CRC "
+                 "included)\n", bad[i] + 10);
+        parse(ARGV((char *)bad[i], "twr_init", "1", "2", "3"), true);
+        if (p.status != EXIT_ERROR || !starts(p.err, want))
+            return REASON("%s: exit %d, stderr '%.*s'", bad[i], p.status,
+                          LINE(p.err));
+    }
+    return NULL;
+}
+
 static const char *
 case_options_tx(void)
 {
@@ -531,6 +575,7 @@ case_options_twice(void)
 {
     static const char *const twice[][2] = {
         { "--warmup=1",         "--warmup=2"         },
+        { "--payload=55",       "--payload=56"       },
         { "--gap=1",            "--gap=2"            },
         { "--jitter=1",         "--jitter=2"         },
 #if DW1000_WITH_EXTENDED_SEND
@@ -596,6 +641,8 @@ case_options_misplaced(void)
 {
     static char *const pairs[][4] = {
         { "--ss",             "tx",       "1",  NULL },
+        { "--payload=100",    "tx",       "1",  NULL },
+        { "--payload=100",    "rx",       "5",  NULL },
         { "--warmup=3",       "twr_resp", "1",  "3"  },
         { "--gap=10",         "rx",       "5",  NULL },
         { "--jitter=10",      "rx",       "5",  NULL },
@@ -712,6 +759,7 @@ main(void)
     step("temperature: seconds or none",   case_temperature());
     step("advance: send cycles, receive seconds", case_advance());
     step("options: twr",                   case_options_twr());
+    step("options: --payload, its range",  case_options_payload());
     step("options: tx",                    case_options_tx());
     step("options: rx --settle-*",         case_options_rx());
     step("options: every role",            case_options_any());

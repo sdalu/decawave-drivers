@@ -200,7 +200,29 @@ struct dw1000_probe_twr_params {
                                the driver's accumulator read
                                (DW1000_WITH_ACCUMULATOR): without it the
                                parameters are refused                     */
+    uint8_t  payload;     /**< the PSDU length, in octets, CRC included,
+                               every frame this end sends is padded to: 0
+                               sends each at its own length, otherwise
+                               DW1000_PROBE_TWR_PAYLOAD_MIN to
+                               DW1000_PROBE_TWR_PAYLOAD_MAX. The pad is
+                               zeros after the frame's own fields, and the
+                               receiving end ignores it. Each end pads
+                               what it sends: the initiator its POLL and
+                               FINAL, the responder its RESPONSE and
+                               REPORT. The exchange completes whatever
+                               the two ends are given; for every frame of
+                               it to have one length, give both the same
+                               value                                      */
 };
+
+/** @brief The shortest padded PSDU: REPORT, the longest frame either
+ *         exchange sends, a 12-octet header, a 41-octet payload and the
+ *         2-octet CRC. A shorter length would pad nothing and leave
+ *         REPORT the one frame of a different length. */
+#define DW1000_PROBE_TWR_PAYLOAD_MIN 55
+/** @brief The longest padded PSDU: a standard frame's 127 octets, the
+ *         most a chip without the proprietary long-frame mode takes. */
+#define DW1000_PROBE_TWR_PAYLOAD_MAX 127
 
 /** @brief The defaults: one counted exchange, double-sided, five warm-up
  *         exchanges, and the timings the bench runs with. The addresses
@@ -214,7 +236,8 @@ struct dw1000_probe_twr_params {
       .poll_timeout_us       = 2000000U,                                \
       .report_delay_us       = 2000U,                                   \
       .report_delay_cir_us   = 4000U,                                   \
-      .cir                   = false }
+      .cir                   = false,                                   \
+      .payload               = 0 }
 
 /**
  * @brief Whether @p params describe a run that can be made.
@@ -227,8 +250,9 @@ struct dw1000_probe_twr_params {
  * attempt can take, reaches @p poll_timeout_us (the attempt bounded as
  * two transmit completions of the probe's settle window, POLL and
  * FINAL, two frame timeouts, RESPONSE and REPORT, and the pause before
- * REPORT that the run uses); and CIR mode in a build without the
- * driver's accumulator read. The addresses are not compared: only the
+ * REPORT that the run uses); CIR mode in a build without the
+ * driver's accumulator read; and a @p payload other than 0 outside
+ * DW1000_PROBE_TWR_PAYLOAD_MIN to DW1000_PROBE_TWR_PAYLOAD_MAX. The addresses are not compared: only the
  * initiator has a peer, and dw1000_probe_twr_init_run() refuses equal
  * ones.
  */

@@ -346,6 +346,7 @@ send_name(dw1000_probe_send_t send)
 size_t
 dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
                           dw1000_probe_send_t send, bool cir,
+                          uint8_t payload,
                           const struct dw1000_probe_origin *origin)
 {
     dw1000_radio_state_t st;
@@ -381,21 +382,33 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
         send_name(send), (unsigned)cir);
     if (n < 0)
         return 0;
-    if (origin == NULL)
-        return (size_t)n;
 
-    size_t used = (size_t)n < len ? (size_t)n : (len > 0 ? len - 1 : 0);
+    size_t total = (size_t)n;
+    size_t used;
+
+    /* On a padded run alone, so that a run padding nothing prints the
+     * line it prints without the option. */
+    if (payload != 0) {
+        used = total < len ? total : (len > 0 ? len - 1 : 0);
+        int p = snprintf(buf + used, len - used, " payload=%u",
+                         (unsigned)payload);
+        total += p < 0 ? 0 : (size_t)p;
+    }
+    if (origin == NULL)
+        return total;
+
+    used = total < len ? total : (len > 0 ? len - 1 : 0);
     int m = snprintf(buf + used, len - used, " node=%s role=%s run=%s",
                      fmt_str(origin->node),
                      dw1000_probe_role_name(origin->role),
                      fmt_str(origin->run));
-    return (size_t)n + (m < 0 ? 0 : (size_t)m);
+    return total + (m < 0 ? 0 : (size_t)m);
 }
 
 void
 dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,
                         const char *node_name,
-                        dw1000_probe_send_t send, bool cir)
+                        dw1000_probe_send_t send, bool cir, uint8_t payload)
 {
     const struct dw1000_probe_origin origin = {
         .node = node_name,
@@ -404,6 +417,7 @@ dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,
     };
     char line[DW1000_PROBE_RECORD_MAX];
 
-    dw1000_probe_radio_format(line, sizeof(line), dw, send, cir, &origin);
+    dw1000_probe_radio_format(line, sizeof(line), dw, send, cir, payload,
+                              &origin);
     dw1000_emit(line);
 }

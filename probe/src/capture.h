@@ -31,10 +31,11 @@
 /* Room for the widest frame this instrument sends, REPORT (a 12-byte
  * header, a 41-byte payload and the 2-byte CRC the chip appends: 55
  * octets on the air), with space for that payload to grow; under the
- * 127 octets of a standard frame. Both frame_send()'s copy and a
- * capture slot are this size, so a REPORT that outgrew it would
- * overflow the one and be cut short in the other: the build refuses it
- * instead. */
+ * 127 octets of a standard frame. A capture slot is this size, so a
+ * REPORT that outgrew it would be cut short: the build refuses it
+ * instead. A longer frame, padded (dw1000_probe_twr_params::payload),
+ * is captured as its first FRAME_MAX octets with its whole length:
+ * what is cut is pad, which nothing reads. */
 #define FRAME_MAX 96
 
 struct rx_capture {

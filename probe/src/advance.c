@@ -540,7 +540,7 @@ dw1000_probe_advance_send_run(dw1000_t *dw,
     }
 
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_ADVANCE, node_name,
-                            DW1000_PROBE_SEND_DELAYED, false);
+                            DW1000_PROBE_SEND_DELAYED, false, 0);
     adv_banner(p, true, 0, &s.origin, emit_line);
     _dw1000_probe_events_start(dw);
 
@@ -632,7 +632,7 @@ dw1000_probe_advance_receive_run(dw1000_t *dw, uint32_t seconds,
     const bool rearm = !dw->config->dblbuff;
 
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_ADVANCE, node_name,
-                            DW1000_PROBE_SEND_NONE, false);
+                            DW1000_PROBE_SEND_NONE, false, 0);
     adv_banner(p, false, seconds, &v.origin, emit_line);
     _dw1000_probe_events_start(dw);
 

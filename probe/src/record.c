@@ -36,7 +36,7 @@ _Static_assert(DW1000_PROBE_F_RESP_DIAG   == UINT64_C(0x007f80000),
 	       "DW1000_PROBE_F_RESP_DIAG");
 _Static_assert(DW1000_PROBE_F_INIT_DIAG   == UINT64_C(0x7f8000000),
 	       "DW1000_PROBE_F_INIT_DIAG");
-_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0xfffffffff),
+_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0x3fffffffff),
 	       "DW1000_PROBE_F_ALL");
 
 /*===========================================================================*/
@@ -378,7 +378,8 @@ typedef enum {
     FIELD_U64,          /* uint64_t, decimal                          */
     FIELD_U16,          /* uint16_t, decimal                          */
     FIELD_I16,          /* int16_t, decimal                           */
-    FIELD_TENTHS,       /* int32_t, one decimal: fmt_tenths_core()    */
+    FIELD_I32,          /* int32_t, decimal                           */
+    FIELD_TENTHS,      /* int32_t, one decimal: fmt_tenths_core()    */
     FIELD_THOUSANDTHS,  /* int32_t, three decimals                    */
     FIELD_EXCHANGE,     /* dw1000_probe_exchange_t, by its name       */
     FIELD_STATUS,       /* dw1000_probe_status_t, by its name         */
@@ -439,6 +440,10 @@ static const struct field twr_fields[] = {
 	  DW1000_PROBE_F_SS, ss_dmm),
     FIELD("init_ttck_ppm",     FIELD_THOUSANDTHS,
 	  DW1000_PROBE_F_INIT_TTCK, init_ttck_ppb),
+    FIELD("init_rxtofs",       FIELD_I32,
+	  DW1000_PROBE_F_INIT_RXTOFS, init_rxtofs),
+    FIELD("init_rxttcki",      FIELD_U32,
+	  DW1000_PROBE_F_INIT_RXTTCKI, init_rxttcki),
     FIELD("init_carint_ppm",   FIELD_THOUSANDTHS,
 	  DW1000_PROBE_F_INIT_CARINT, init_carint_ppb),
     FIELD("init_ivl_ppm",      FIELD_THOUSANDTHS,
@@ -518,6 +523,10 @@ field_value(const struct field *f, const struct dw1000_probe_record *record,
     case FIELD_I16:
 	memcpy(&i16, m, sizeof(i16));
 	snprintf(buf, len, "%d", (int)i16);
+	return buf;
+    case FIELD_I32:
+	memcpy(&i32, m, sizeof(i32));
+	snprintf(buf, len, "%" PRId32, i32);
 	return buf;
     case FIELD_TENTHS:
 	memcpy(&i32, m, sizeof(i32));

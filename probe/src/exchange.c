@@ -51,6 +51,13 @@
  * estimate needs t_sr, which no frame can carry when it is the frame's
  * own transmit time, so REPORT is the third frame either way.
  *
+ * PADDING (dw1000_probe_twr_params::payload): every frame an end sends
+ * goes out zero-padded to the PSDU length it was given, the pad after
+ * the frame's own fields, so that the length the receiver demodulates
+ * is the run's setting. Each end pads what it sends, by its own setting.
+ * A receiver asks a frame only for a minimum length (frame_classify()),
+ * so a padded frame is taken like any other and its pad is never read.
+ *
  * What a lost frame costs, which is the price of recording at the
  * initiator: every estimate needs t_sr, and t_sr arrives only in REPORT,
  * so an attempt whose REPORT is lost has no distance at all, where one
@@ -148,6 +155,13 @@
 
 _Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH <= FRAME_MAX,
                "a REPORT and its CRC must fit FRAME_MAX");
+/* The shortest padded length is the longest frame sent, so no frame is
+ * ever longer than the length it is padded to. */
+_Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH ==
+                   DW1000_PROBE_TWR_PAYLOAD_MIN,
+               "DW1000_PROBE_TWR_PAYLOAD_MIN is REPORT's length");
+_Static_assert(DW1000_PROBE_TWR_PAYLOAD_MAX <= DW1000_FRAME_MAXSIZE,
+               "a padded frame must be one the driver sends");
 
 /* Wildcard for frame_wait()'s expected_seq: legal only while waiting for
  * a POLL, the first frame of a new exchange, whose seq the responder
@@ -394,21 +408,29 @@ rx_arm(dw1000_t *dw, uint32_t timeout_us)
 /* Send one frame and, on success, return its RMARKER transmit time.
  * Turns the receiver off first (a caller may have left it armed from a
  * previous wait) so the transmitter is never racing an active receiver.
+ * With dw1000_probe_twr_params::payload set, the frame goes out padded
+ * with zeros to that PSDU length: no frame built here is longer than
+ * DW1000_PROBE_TWR_PAYLOAD_MIN, and valid parameters keep the length at
+ * or above it.
  *
  * @return false if the transmit itself could not be started, or its
  *         completion was not reported within the settle window; the
  *         caller's NO_RESPONSE-shaped statuses all come from here.
  */
 static bool
-frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
-           bool expect_reply, uint32_t frame_timeout_us)
+frame_send(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
+           const uint8_t *buf, size_t len, uint64_t *tx_time,
+           bool expect_reply)
 {
-    uint8_t  txbuf[FRAME_MAX];
+    uint8_t  txbuf[DW1000_PROBE_TWR_PAYLOAD_MAX - DW1000_CRC_LENGTH];
+    size_t   txlen = params->payload != 0
+                   ? (size_t)params->payload - DW1000_CRC_LENGTH : len;
     uint32_t tx_done_before;
     bool     started;
     dw1000_time_t deadline;
 
     memcpy(txbuf, buf, len);
+    memset(&txbuf[len], 0, txlen - len);
 
     /* Taken first, and whether or not a wake is latched:
      * dw1000_txrx_off() drops every event the chip has raised, reported
@@ -422,7 +444,7 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
     /* WAIT4RESP puts the receiver up with no call from here: a frame
      * counted from now on was taken by it. */
     rx_armed_seq = _dw1000_probe_rx_count();
-    dw1000_tx_write_frame_data(dw, txbuf, len, 0);
+    dw1000_tx_write_frame_data(dw, txbuf, txlen, 0);
     /* When a reply is expected the CHIP arms the receiver at the end of
      * this transmission (WAIT4RESP), with the frame timeout set here,
      * before TXSTRT: nothing in software is in that path. It used to
@@ -435,9 +457,9 @@ frame_send(dw1000_t *dw, const uint8_t *buf, size_t len, uint64_t *tx_time,
     int mode = DW1000_TX_IMMEDIATE | (expect_reply ? DW1000_TX_RESPONSE_EXPECTED : 0);
     if (expect_reply) {
         /* Valid parameters bound it to the chip's 16-bit field. */
-        dw1000_rx_set_timeout(dw, (uint16_t)frame_timeout_us);
+        dw1000_rx_set_timeout(dw, (uint16_t)params->frame_timeout_us);
     }
-    started = (dw1000_tx_fctrl(dw, len + 2, 0, mode) == 0) &&
+    started = (dw1000_tx_fctrl(dw, txlen + 2, 0, mode) == 0) &&
               (dw1000_tx_start(dw, mode) == 0);
 
     if (!started)
@@ -887,8 +909,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
                        poll_src, own_addr);
 
     uint64_t t_sr;
-    if (!frame_send(dw, resp_buf, sizeof(resp_buf), &t_sr, !ss,
-                    p->frame_timeout_us))
+    if (!frame_send(dw, p, resp_buf, sizeof(resp_buf), &t_sr, !ss))
         return RESP_DROPPED;
     twrr->sent = DW1000_PROBE_TWRR_SENT_RESPONSE;
 
@@ -927,8 +948,8 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
      * apart from one the initiator did not hear: the initiator's
      * record says no-report either way. */
     uint64_t unused_tx_time;
-    if (!frame_send(dw, report_buf, sizeof(report_buf), &unused_tx_time,
-                    false, p->frame_timeout_us))
+    if (!frame_send(dw, p, report_buf, sizeof(report_buf), &unused_tx_time,
+                    false))
         return RESP_REPORT_FAILED;
     twrr->sent = DW1000_PROBE_TWRR_SENT_REPORT;
     return RESP_ANSWERED;
@@ -960,7 +981,10 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
             * the attempt before it. */
            (uint64_t)params->gap_us + attempt_max_us(params) <
                params->poll_timeout_us &&
-           (!params->cir || DW1000_WITH_ACCUMULATOR);
+           (!params->cir || DW1000_WITH_ACCUMULATOR) &&
+           (params->payload == 0 ||
+            (params->payload >= DW1000_PROBE_TWR_PAYLOAD_MIN &&
+             params->payload <= DW1000_PROBE_TWR_PAYLOAD_MAX));
 }
 
 
@@ -992,7 +1016,8 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
     /* What radio this run has, then READY: both safe to emit directly,
      * no exchange being in flight yet. */
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_RESP, node_name,
-                            DW1000_PROBE_SEND_IMMEDIATE, params->cir);
+                            DW1000_PROBE_SEND_IMMEDIATE, params->cir,
+                            params->payload);
     dw1000_probe_ready_format(line, sizeof(line), &origin);
     dw1000_emit(line);
 
@@ -1082,6 +1107,14 @@ record_from_response(struct dw1000_probe_record *rec,
     rec->init_cir_pwr      = response->diag.cir_pwr;
     rec->present          |= DW1000_PROBE_F_INIT_DIAG;
 
+    /* The two registers the timing tracking offset below is computed
+     * from, raw: RXTOFS sign-extended by the driver, RXTTCKI as read, 0
+     * included, which is when that offset is absent. */
+    rec->init_rxtofs  = response->ttck_offset;
+    rec->init_rxttcki = response->ttck_interval;
+    rec->present     |= DW1000_PROBE_F_INIT_RXTOFS |
+                        DW1000_PROBE_F_INIT_RXTTCKI;
+
     /* The responder's clock as this receiver tracked it on
      * the RESPONSE, both ways, in parts per billion. */
     if (response->ttck_interval != 0) {
@@ -1132,9 +1165,8 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
         frame_build_header(final_buf, FRAME_TYPE_FINAL, xseq,
                            peer_addr, own_addr);
         rec->status = DW1000_PROBE_STATUS_NO_FINAL;
-        listening   = frame_send(dw, final_buf, sizeof(final_buf),
-                                 &t_sf, true,
-                                 params->frame_timeout_us);
+        listening   = frame_send(dw, params, final_buf, sizeof(final_buf),
+                                 &t_sf, true);
         if (listening) {
             rec->t_sf     = t_sf;
             rec->present |= DW1000_PROBE_F_T_SF;
@@ -1185,8 +1217,7 @@ attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
     frame_build_header(poll_buf, FRAME_TYPE_POLL, xseq, peer_addr, own_addr);
 
     uint64_t t_sp;
-    if (frame_send(dw, poll_buf, sizeof(poll_buf), &t_sp, true,
-                   params->frame_timeout_us)) {
+    if (frame_send(dw, params, poll_buf, sizeof(poll_buf), &t_sp, true)) {
         *poll_at      = dw1000_now();
         rec->t_sp     = t_sp;
         rec->present |= DW1000_PROBE_F_T_SP;
@@ -1253,7 +1284,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     heard_reset();
     cir_start(params, FRAME_TYPE_RESPONSE, FRAME_TYPE_REPORT);
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_INIT, node_name,
-                            DW1000_PROBE_SEND_IMMEDIATE, params->cir);
+                            DW1000_PROBE_SEND_IMMEDIATE, params->cir,
+                            params->payload);
 
     /* The cross-exchange offset, from consecutive counted POLLs: the
      * previous record and when its POLL left, by host time, which does

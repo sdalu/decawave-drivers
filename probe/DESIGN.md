@@ -441,6 +441,31 @@ The price of recording at the initiator: every estimate needs `t_sr`,
 which only REPORT brings, so an attempt whose REPORT is lost has no
 distance at all.
 
+### Padded frames
+
+`--payload` (`dw1000_probe_twr_params`'s `payload`) sends every frame
+at one PSDU length, zeros after the frame's own fields, so that the
+length a receiver demodulates is a setting and the clock offset can be
+compared across lengths. Three choices keep it out of the way of
+everything else:
+
+- **The pad goes after the fields, and only `frame_send()` adds it.**
+  The builders and the decoders are those of an unpadded run; a
+  receiver already asks a frame only for a minimum length, so a
+  padded one passes the same predicate and its pad is never read. A
+  capture slot keeps the first 96 octets of a longer frame: what is
+  cut is pad.
+- **Each end pads by its own setting.** The responder could copy the
+  POLL's length instead, but then the length of its RESPONSE would be
+  a fact of the air rather than of its configuration, and its `SETUP`
+  line could not state it. As it is, each node's `SETUP` line says the
+  length of every frame it sent, and the two ends are given the same
+  value as they are given the same radio.
+- **The shortest length is REPORT's, 55 octets.** Below it REPORT
+  would go unpadded and the exchange would mix two lengths; the
+  parameters are refused instead. The longest is 127, a standard
+  frame.
+
 ### The single-sided exchange, and why three estimates
 
 ```text
@@ -564,12 +589,13 @@ temperature in hundredths of a degree Celsius; voltage in millivolts;
 receive and first-path power in hundredths of a dBm, negated. A missing
 value is rendered `-`.
 
-The probe appends five fields of its own after those, ahead of
+The probe appends seven fields of its own after those, ahead of
 `status=` and the provenance below, so that a positional reader of the
 reference's fields still works:
 
 ```text
-    exchange= ss_mm= init_ttck_ppm= init_carint_ppm= init_ivl_ppm=
+    exchange= ss_mm= init_ttck_ppm= init_rxtofs= init_rxttcki=
+    init_carint_ppm= init_ivl_ppm=
 ```
 
 `exchange` and `ss_mm` say which exchange ran and what a single-sided
@@ -581,7 +607,12 @@ taken on the RESPONSE because it closes `round1`, whose partner
 `reply1` is the interval on the responder's clock a single-sided
 estimate has to correct. They are read inside `rx_ok`, with the frame,
 because double buffered the integrator is the driver's per-frame sample
-only until the callback returns. The last, `init_ivl_ppm`, is the same
+only until the callback returns. `init_rxtofs` and `init_rxttcki`,
+beside the first, are the two registers it is computed from, raw:
+the ratio, rounded to the thousandth of a ppm, drops the interval it
+was counted over and the resolution one count of `RXTOFS` stands for,
+and a comparison of the tracking across frame lengths wants both. The
+last, `init_ivl_ppm`, is the same
 offset from the instants alone, the interval method:
 `(t_rf - t_rp) / (t_sf - t_sp) - 1`, the responder's POLL-to-FINAL
 interval over the initiator's, with the same sign; the initiator holds

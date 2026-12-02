@@ -16,6 +16,8 @@
  *  - that each field alone prints its own value under its own key, and
  *    every other optional field '-';
  *  - the sign/magnitude split for negative tenths-of-a-mm distances;
+ *  - the raw time tracking registers, RXTOFS signed and RXTTCKI
+ *    unsigned, at their extremes, beside init_ttck_ppm;
  *  - NULL and empty origin strings, both printing '-';
  *  - every status and role name, canonical and out of range;
  *  - dw1000_probe_role_lookup()'s round trip and its rejections;
@@ -72,7 +74,8 @@ case_complete_record(void)
 	" resp_temp=2537 resp_vbat=3300 init_temp=-150 init_vbat=3280"
 	" resp_rx=8825 resp_fp=9012 init_rx=8790 init_fp=8955"
 	" exchange=ds ss_mm=1032.2"
-	" init_ttck_ppm=-1.234 init_carint_ppm=0.005 init_ivl_ppm=0.021"
+	" init_ttck_ppm=-1.234 init_rxtofs=41 init_rxttcki=33292288"
+	" init_carint_ppm=0.005 init_ivl_ppm=0.021"
 	" resp_rxpacc=1021 resp_rxpacc_nosat=1022 resp_fp_index=48000"
 	" resp_fp_ampl1=12001 resp_fp_ampl2=12002 resp_fp_ampl3=12003"
 	" resp_std_noise=61 resp_cir_pwr=23001"
@@ -92,6 +95,7 @@ case_complete_record(void)
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
 	.init_ttck_ppb = -1234, .init_carint_ppb = 5, .init_ivl_ppb = 21,
+	.init_rxtofs = 41, .init_rxttcki = 33292288,
 	.resp_rxpacc = 1021, .resp_rxpacc_nosat = 1022,
 	.resp_fp_index = 48000, .resp_fp_ampl1 = 12001,
 	.resp_fp_ampl2 = 12002, .resp_fp_ampl3 = 12003,
@@ -166,6 +170,7 @@ case_cleared_bits(void)
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
 	.init_ttck_ppb = -1234, .init_carint_ppb = 5, .init_ivl_ppb = 21,
+	.init_rxtofs = 41, .init_rxttcki = 33292288,
 	.resp_rxpacc = 1021, .resp_rxpacc_nosat = 1022,
 	.resp_fp_index = 48000, .resp_fp_ampl1 = 12001,
 	.resp_fp_ampl2 = 12002, .resp_fp_ampl3 = 12003,
@@ -200,6 +205,8 @@ case_cleared_bits(void)
 	{ DW1000_PROBE_F_INIT_FP,     "init_fp"         },
 	{ DW1000_PROBE_F_SS,          "ss_mm"           },
 	{ DW1000_PROBE_F_INIT_TTCK,   "init_ttck_ppm"   },
+	{ DW1000_PROBE_F_INIT_RXTOFS, "init_rxtofs"     },
+	{ DW1000_PROBE_F_INIT_RXTTCKI, "init_rxttcki"   },
 	{ DW1000_PROBE_F_INIT_CARINT, "init_carint_ppm" },
 	{ DW1000_PROBE_F_INIT_IVL,    "init_ivl_ppm"    },
 	{ DW1000_PROBE_F_RESP_RXPACC,       "resp_rxpacc"       },
@@ -261,7 +268,8 @@ case_each_field_alone(void)
 	" resp_temp=- resp_vbat=- init_temp=- init_vbat=-"
 	" resp_rx=- resp_fp=- init_rx=- init_fp=-"
 	" exchange=ds ss_mm=-"
-	" init_ttck_ppm=- init_carint_ppm=- init_ivl_ppm=-"
+	" init_ttck_ppm=- init_rxtofs=- init_rxttcki=-"
+	" init_carint_ppm=- init_ivl_ppm=-"
 	" resp_rxpacc=- resp_rxpacc_nosat=- resp_fp_index=-"
 	" resp_fp_ampl1=- resp_fp_ampl2=- resp_fp_ampl3=-"
 	" resp_std_noise=- resp_cir_pwr=-"
@@ -281,6 +289,7 @@ case_each_field_alone(void)
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
 	.init_ttck_ppb = -1234, .init_carint_ppb = 5, .init_ivl_ppb = 21,
+	.init_rxtofs = -4142, .init_rxttcki = 33292288,
 	.resp_rxpacc = 1021, .resp_rxpacc_nosat = 1022,
 	.resp_fp_index = 48000, .resp_fp_ampl1 = 12001,
 	.resp_fp_ampl2 = 12002, .resp_fp_ampl3 = 12003,
@@ -315,6 +324,8 @@ case_each_field_alone(void)
 	{ DW1000_PROBE_F_INIT_FP,           "init_fp",           "8955"    },
 	{ DW1000_PROBE_F_SS,                "ss_mm",             "1032.2"  },
 	{ DW1000_PROBE_F_INIT_TTCK,         "init_ttck_ppm",     "-1.234"  },
+	{ DW1000_PROBE_F_INIT_RXTOFS,       "init_rxtofs",       "-4142"   },
+	{ DW1000_PROBE_F_INIT_RXTTCKI,      "init_rxttcki",      "33292288"},
 	{ DW1000_PROBE_F_INIT_CARINT,       "init_carint_ppm",   "0.005"   },
 	{ DW1000_PROBE_F_INIT_IVL,          "init_ivl_ppm",      "0.021"   },
 	{ DW1000_PROBE_F_RESP_RXPACC,       "resp_rxpacc",       "1021"    },
@@ -418,14 +429,53 @@ case_clock_offsets(void)
     for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 	r.init_ttck_ppb = t[i].v;
 	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
-	/* The integrator is absent throughout, so the value ends
-	 * unambiguously at " init_carint_ppm=-".
+	/* The raw registers are absent throughout, so the value ends
+	 * unambiguously at " init_rxtofs=-".
 	 */
 	snprintf(needle, sizeof(needle),
-		 " init_ttck_ppm=%s init_carint_ppm=-", t[i].want);
+		 " init_ttck_ppm=%s init_rxtofs=-", t[i].want);
 	if (strstr(buf, needle) == NULL)
 	    return REASON("init_ttck_ppb=%d: '%s' not in '%s'",
 			  (int)t[i].v, needle, buf);
+    }
+    return NULL;
+}
+
+/* The two raw time tracking registers: RXTOFS signed as the driver
+ * sign-extends it, its 19-bit extremes included, RXTTCKI unsigned to
+ * its 32-bit top, both as plain integers beside init_ttck_ppm.
+ */
+static const char *
+case_time_tracking_raw(void)
+{
+    static const struct {
+	int32_t tofs; uint32_t ttcki; const char *want;
+    } t[] = {
+	{ -262144, 33292288,   " init_rxtofs=-262144 init_rxttcki=33292288 " },
+	{ 262143,  32505856,   " init_rxtofs=262143 init_rxttcki=32505856 "  },
+	{ -1,      1,          " init_rxtofs=-1 init_rxttcki=1 "             },
+	{ 0,       0,          " init_rxtofs=0 init_rxttcki=0 "              },
+	{ 0,       UINT32_MAX, " init_rxtofs=0 init_rxttcki=4294967295 "     },
+    };
+    struct dw1000_probe_record r = {
+	.status = DW1000_PROBE_STATUS_OK,
+	.present = DW1000_PROBE_F_INIT_RXTOFS | DW1000_PROBE_F_INIT_RXTTCKI,
+    };
+    struct dw1000_probe_origin o = { .node = "N", .role = DW1000_PROBE_ROLE_TWR_INIT, .run = "r" };
+    char buf[DW1000_PROBE_RECORD_MAX];
+    size_t i;
+
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	r.init_rxtofs  = t[i].tofs;
+	r.init_rxttcki = t[i].ttcki;
+	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+	if (strstr(buf, t[i].want) == NULL)
+	    return REASON("rxtofs=%" PRId32 " rxttcki=%" PRIu32
+			  ": '%s' not in '%s'", t[i].tofs, t[i].ttcki,
+			  t[i].want, buf);
+	/* Beside init_ttck_ppm, which they are the operands of. */
+	if (strstr(buf, " init_ttck_ppm=- init_rxtofs=") == NULL)
+	    return REASON("not beside init_ttck_ppm: '%s'", buf);
     }
     return NULL;
 }
@@ -1104,6 +1154,8 @@ case_record_widest(void)
     r.resp_vbat = r.init_vbat = UINT16_MAX;
     r.resp_rx = r.resp_fp = r.init_rx = r.init_fp = UINT16_MAX;
     r.init_ttck_ppb = r.init_carint_ppb = r.init_ivl_ppb = INT32_MIN;
+    r.init_rxtofs   = INT32_MIN;
+    r.init_rxttcki  = UINT32_MAX;
     r.resp_rxpacc = r.resp_rxpacc_nosat = r.resp_fp_index = UINT16_MAX;
     r.resp_fp_ampl1 = r.resp_fp_ampl2 = r.resp_fp_ampl3 = UINT16_MAX;
     r.resp_std_noise = r.resp_cir_pwr = UINT16_MAX;
@@ -1872,6 +1924,7 @@ main(void)
     step("each field alone",           case_each_field_alone());
     step("negative distances",         case_negative_distances());
     step("clock offsets",              case_clock_offsets());
+    step("time tracking, raw",         case_time_tracking_raw());
     step("NULL/empty node and run",    case_null_and_empty_origin());
     step("status names",               case_status_names());
     step("role names",                 case_role_names());

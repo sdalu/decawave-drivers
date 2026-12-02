@@ -132,6 +132,9 @@ probe [options] info | config | power
   --warmup=N        twr_init: uncounted exchanges first (default 5)
   --cir             twr_*: log the CIR of every frame of an exchange this
                     node receives, a CIR line each (below)
+  --payload=BYTES   twr_*: pad every frame this node sends to BYTES
+                    octets on the air, CRC included, 55..127 (default:
+                    no padding); each end pads what it sends (below)
   --gap=MS          tx: between frames, on an absolute schedule
                     (default 10); twr_init: between exchanges, from the
                     end of one to the next (default 20), refused when
@@ -364,7 +367,8 @@ to initiator. A `TWR` line per counted exchange, then one `STATS` line:
 ```text
 TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     sym_mm=927.9 asym_mm=949.1 … exchange=ds ss_mm=1402.3
-    init_ttck_ppm=-1.721 init_carint_ppm=-1.684 init_ivl_ppm=-1.702
+    init_ttck_ppm=-1.712 init_rxtofs=57 init_rxttcki=33292288
+    init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
     xseq=2 status=ok node=rpi-c role=twr_init run=-
 STATS role=twr_init … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
@@ -478,6 +482,19 @@ in. Two POLLs 8 s apart or more, by host time, are no pair: the 40-bit
 counter wraps every 17.2 s. The responder's `STATS` prints `-` and
 `0`, holding one end's stamps only.
 
+Beside `init_ttck_ppm` on the `TWR` line, the two registers it is
+computed from, raw, as the initiator read them on the RESPONSE:
+
+| Field          | Register  | UM     | Value                                   |
+| :------------- | :-------- | :----- | :-------------------------------------- |
+| `init_rxtofs`  | `RXTOFS`  | 7.2.22 | signed, 19 bits sign-extended; positive when the initiator's clock runs fast |
+| `init_rxttcki` | `RXTTCKI` | 7.2.21 | unsigned, the interval `RXTOFS` was counted over |
+
+Neither has a unit of its own; their ratio is the offset, with the
+opposite sign: `init_ttck_ppm = -init_rxtofs / init_rxttcki × 10^6`,
+rounded to the thousandth. Both are present whenever the RESPONSE
+was; `init_rxttcki=0` is the case where `init_ttck_ppm` prints `-`.
+
 And each side's receive diagnostics, the raw register values the
 driver's `dw1000_rx_get_diagnostics()` reads, eight per side: `resp_`
 for the responder's reception of the POLL, `init_` for the initiator's
@@ -517,7 +534,9 @@ After the radio, the line says what the run read with: `dblbuff` and
 from the role, which knows them and the chip does not. The two-way
 exchanges send immediately, `tx` with `--lead` and `advance send` send
 delayed, `rx`, `temperature` and `advance receive` send nothing, and `cir` is 1 for a two-way run given
-`--cir`, 0 everywhere else.
+`--cir`, 0 everywhere else. A two-way run given `--payload` adds
+`payload=` after `cir=`, the padded length in octets; a run without
+it has no `payload=` key, and its line is the one it always was.
 
 The roles a node runs alone emit `TEMP` lines instead: elapsed seconds,
 the die in hundredths of a degree, the supply in millivolts, at the
@@ -640,6 +659,37 @@ which `build.sh` compiles in; a build without it refuses `--cir`.
 A single-sided CIR run pauses 4 ms before REPORT instead of 2 ms, at
 both ends, so the initiator's CIR read is done before the REPORT comes;
 both ends must be given `--cir` for the two pauses to agree.
+
+### Padded frames
+
+With `--payload=BYTES`, a two-way run sends every frame of the exchange
+at BYTES octets on the air (the PSDU, CRC included), so that the
+length the far receiver demodulates is a setting of the run. The pad
+is zeros after the frame's own fields; a receiver checks only that a
+frame is long enough for what it reads, so it takes a padded frame
+like any other and never reads the pad.
+
+| Frame    | Sent by   | Unpadded | Padded by            |
+| :------- | :-------- | -------: | :------------------- |
+| POLL     | initiator | 14       | the initiator's `--payload` |
+| RESPONSE | responder | 14       | the responder's `--payload` |
+| FINAL    | initiator | 14       | the initiator's `--payload` (double-sided only) |
+| REPORT   | responder | 55       | the responder's `--payload` |
+
+Each end pads what it sends, by its own option: the responder does not
+copy the POLL's length. The exchange completes whatever each end is
+given, so the two values are not checked against each other; give both
+ends the same one, or the frames of an exchange differ in length. The
+RESPONSE, on which the initiator reads `init_ttck_ppm` and
+`init_carint_ppm`, is the responder's to pad.
+
+The range is 55 to 127. 55 is REPORT unpadded (a 12-octet header, a
+41-octet payload, the CRC), the longest frame either exchange sends,
+so every frame is padded; 127 is a standard frame, the most a chip
+takes without the proprietary long-frame mode. A value outside is
+refused before the chip is touched. Without the option every frame
+goes at its own length, as the table says, and the `SETUP` line has
+no `payload=`; with it, `payload=` follows `cir=`.
 
 ## The advance role
 
@@ -778,7 +828,10 @@ gaps alone and says afterwards if lines were lost.
   initiator, against a stand-in responder, resolves a four-frame and a
   single-sided exchange and records the responder's numbers as REPORT
   brought them, and records `no-report` and `no-response` when those
-  frames do not come; that `tx` is
+  frames do not come; that `--payload` puts each end's frames on the
+  medium at the padded length, and their own length without it, the
+  far end taking them and the initiator's records unchanged but for
+  the stub's clock; that `tx` is
   told of every frame it sent, and with a lead sends each one delayed,
   zeroes the driver's too-late counters first and counts a frame whose
   retry was refused too, counts a send refused as busy apart, refuses

@@ -204,6 +204,10 @@ typedef enum {
  * and `rxauto=` (0 or 1, from the driver's configuration), `send=`
  * (`immediate`, `delayed`, or `-` for a role that sends nothing, @p send) and `cir=` (0 or 1, @p cir), the
  * last two passed in because the role knows them and the chip does not;
+ * then `payload=` (octets, @p payload) when @p payload is not 0, the
+ * PSDU length a twr_* role pads every frame it sends to
+ * (dw1000_probe_twr_params::payload), left out otherwise so that a run
+ * padding nothing prints the line a run without the option prints;
  * then, when @p origin is not NULL, `node=` `role=` `run=`. Every role emits one when it starts, before anything else, so
  * that two runs at different settings cannot be confused afterwards.
  *
@@ -213,17 +217,20 @@ typedef enum {
  */
 size_t dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
                                  dw1000_probe_send_t send, bool cir,
+                                 uint8_t payload,
                                  const struct dw1000_probe_origin *origin);
 
 /**
  * @brief Emit the SETUP line for a role about to run, directly.
  *
  * dw1000_emit() is safe here: the role has not started, so
- * no exchange is in flight. Called by every role as its first act.
+ * no exchange is in flight. Called by every role as its first act;
+ * @p payload is 0 but for a padded twr_* run.
  */
 void dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,
                              const char *node_name,
-                             dw1000_probe_send_t send, bool cir);
+                             dw1000_probe_send_t send, bool cir,
+                             uint8_t payload);
 
 /** @} */
 

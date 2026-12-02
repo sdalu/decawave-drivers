@@ -55,6 +55,14 @@
  * when the node's RESPONSE goes out, the hook the stand-in responder
  * uses for its own replies.
  *
+ * And padding (dw1000_probe_twr_params::payload), each end on its own:
+ * the initiator's POLL and FINAL, the responder's RESPONSE and REPORT,
+ * every one at the padded length on the medium and at its own length
+ * without the option; padded frames from the far end taken, their pad
+ * ignored; and the initiator's records, single and double sided, the
+ * same as unpadded ones but for what the stub's clock moves, the raw
+ * time tracking registers there and init_ttck_ppm computed from them.
+ *
  * And CIR mode, in the build with DW1000_WITH_ACCUMULATOR and the
  * model's test hooks (tests/tests-probe.sh): each end's CIR lines, the
  * initiator's RESPONSE and REPORT, the responder's POLL and FINAL, the
@@ -94,6 +102,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -176,7 +185,7 @@ static struct dw1000_emulation *g_emulation;
 
 #define QUEUE_MAX  8
 #define TX_AT_MAX  16
-#define FRAME_MAX  40
+#define FRAME_MAX  127          /* a standard frame: a padded one fits */
 
 struct queued {
     uint8_t data[FRAME_MAX];
@@ -246,8 +255,15 @@ struct stub {
     uint64_t      tx_clk[TX_AT_MAX];
     uint64_t      tx_stamp[TX_AT_MAX];
 
-    /* And each request's first twelve bytes: a probe frame's header. */
+    /* And each request's first twelve bytes: a probe frame's header; and
+     * the frame's length on the medium, the PSDU, CRC included. */
     uint8_t       tx_hdr[TX_AT_MAX][12];
+    size_t        tx_len[TX_AT_MAX];
+
+    /* The PSDU length, CRC included, the stand-in pads every frame it
+     * sends to (its RESPONSE, REPORT and FINAL); 0 sends each at its own
+     * length. Zeros after the frame's fields, as a padded probe sends. */
+    size_t        peer_pad;
 
     /* One-shot: the node's next RESPONSE is followed by a FINAL carrying
      * this exchange number, delivered as the stand-in initiator answers
@@ -433,11 +449,25 @@ frame_xseq(const uint8_t *f)
  * presence 23 (bit 0 t_rf, bit 1 rx, bit 2 fp, bit 3 die, bit 4
  * diagnostics), then the eight receive diagnostics from 25. 41 bytes.
  * The first-path power is left absent, to see it printed `-`. */
+/* The length, without the FCS, the stand-in sends a frame of @p len
+ * octets at: padded to peer_pad when that is set. Its frame buffers are
+ * FRAME_MAX octets of zeros, so the pad is zeros. */
+static size_t
+peer_len(struct stub *s, size_t len)
+{
+    size_t pad;
+
+    pthread_mutex_lock(&s->lock);
+    pad = s->peer_pad;
+    pthread_mutex_unlock(&s->lock);
+    return pad != 0 ? pad - DW1000_CRC_LENGTH : len;
+}
+
 static void
 peer_report(struct stub *s, const struct sockaddr_un *peer,
 	    socklen_t peerlen, uint32_t seq, bool with_rf, bool with_die)
 {
-    uint8_t f[12 + 41];
+    uint8_t f[FRAME_MAX] = { 0 };
     size_t  n = peer_header(f, 'T', seq);
     uint64_t t_sr = PEER_T_SR;
     uint64_t t_rp = PEER_T_RP;
@@ -465,7 +495,7 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
 	      (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u) | 16u);
     for (i = 0; i < 8; i++)
 	put_u16le(&f[n + 25 + i * 2], peer_diag[i]);
-    stub_deliver(s, peer, peerlen, f, sizeof(f));
+    stub_deliver(s, peer, peerlen, f, peer_len(s, 12 + 41));
 }
 
 /* A host that does not drain its receive buffers: armed by a step, the
@@ -546,7 +576,11 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    s->tx_clk[s->ntx]   = clk;
 	    s->tx_stamp[s->ntx] = frame_stamp;
 	    memcpy(s->tx_hdr[s->ntx], in.tx.frame, sizeof(s->tx_hdr[0]));
-	    s->tx_at[s->ntx++]  = (uint64_t)ts.tv_sec * 1000000u +
+	    /* The port sends the frame at its true length, the rest of the
+	     * packet before it being fixed. */
+	    s->tx_len[s->ntx]   = paylen - (DW1000_DRIVER_PKTMAXLEN_TX -
+					    DW1000_FRAME_MAXSIZE);
+	    s->tx_at[s->ntx++]  =(uint64_t)ts.tv_sec * 1000000u +
 				  (uint64_t)ts.tv_nsec / 1000u;
 	}
 	fin = s->final_after && memcmp(in.tx.frame, "dwp", 3) == 0 &&
@@ -607,7 +641,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	/* The stand-in initiator's FINAL, after the pause an initiator
 	 * takes, on the receiver WAIT4RESP put up. */
 	if (fin) {
-	    uint8_t f[12];
+	    uint8_t f[FRAME_MAX] = { 0 };
 
 	    dw1000_sleep(1000);
 	    /* Before the FINAL is delivered: the receiver reads the model's
@@ -619,7 +653,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 		f[7] = (uint8_t)(fin_src & 0xff);
 		f[8] = (uint8_t)(fin_src >> 8);
 	    }
-	    stub_deliver(s, peer, peerlen, f, sizeof(f));
+	    stub_deliver(s, peer, peerlen, f, peer_len(s, 12));
 	}
 
 	/* The stand-in responder. Only probe frames for it get an answer,
@@ -630,7 +664,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    uint32_t seq = frame_xseq(in.tx.frame);
 
 	    if (type == 'P') {
-		uint8_t  f[12];
+		uint8_t  f[FRAME_MAX] = { 0 };
 		uint16_t src;
 
 		pthread_mutex_lock(&s->lock);
@@ -642,7 +676,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 		    f[7] = (uint8_t)(src & 0xff);
 		    f[8] = (uint8_t)(src >> 8);
 		}
-		stub_deliver(s, peer, peerlen, f, sizeof(f));
+		stub_deliver(s, peer, peerlen, f, peer_len(s, 12));
 		if (s->peer_ss && s->peer == PEER_ANSWERS) {
 		    /* The initiator re-arms its receiver for REPORT: the
 		     * RX_CONFIG that follows delivers it. */
@@ -1392,6 +1426,7 @@ peer_set(struct stub *s, int peer, bool ss)
     s->report_echo    = false;
     s->report_pending = false;
     s->gap_foreign    = false;
+    s->peer_pad       = 0;
     pthread_mutex_unlock(&s->lock);
 }
 
@@ -1698,6 +1733,219 @@ step_init_interval(struct stub *s)
     return NULL;
 }
 
+/* The padded length the steps below run at: between the shortest, 55,
+ * and a standard frame's 127, and no frame's own length. */
+#define PAYLOAD_TEST 100
+
+/* @p line with the value of each key in @p keys replaced by `*`, into
+ * @p out: what is left is what two runs must agree on. */
+static void
+line_masked(char *out, size_t cap, const char *line,
+	    const char *const *keys, size_t nkeys)
+{
+    snprintf(out, cap, "%s", line);
+    for (size_t k = 0; k < nkeys; k++) {
+	char  pattern[40];
+	char  rest[DW1000_PROBE_RECORD_MAX];
+	char *at, *end;
+
+	snprintf(pattern, sizeof(pattern), " %s=", keys[k]);
+	if ((at = strstr(out, pattern)) == NULL)
+	    continue;
+	at += strlen(pattern);
+	end = strchr(at, ' ');
+	snprintf(rest, sizeof(rest), "%s", end != NULL ? end : "");
+	snprintf(at, cap - (size_t)(at - out), "*%s", rest);
+    }
+}
+
+/* What the medium carried of the node's frames of type @p type since
+ * ntx was reset: how many, and whether every one had PSDU length
+ * @p want. */
+static unsigned
+tx_frames(struct stub *s, char type, size_t want, bool *all_want)
+{
+    unsigned i, n = 0, ntx;
+
+    *all_want = true;
+    pthread_mutex_lock(&s->lock);
+    ntx = s->ntx < TX_AT_MAX ? s->ntx : TX_AT_MAX;
+    for (i = 0; i < ntx; i++) {
+	if (memcmp(s->tx_hdr[i], "dwp", 3) != 0 || s->tx_hdr[i][3] != type)
+	    continue;
+	n++;
+	if (s->tx_len[i] != want)
+	    *all_want = false;
+    }
+    pthread_mutex_unlock(&s->lock);
+    return n;
+}
+
+/* One initiator run of two counted attempts and one warm-up against the
+ * stand-in, the node padding to @p payload and the stand-in to
+ * @p peer_pad (0: neither pads), into lines[]. */
+static struct dw1000_probe_twr_init_result
+init_payload_run(struct stub *s, bool ss, uint8_t payload, size_t peer_pad)
+{
+    struct dw1000_probe_twr_params p = *twr_params(2, ss, 1);
+    struct dw1000_probe_twr_init_result r;
+
+    p.payload = payload;
+    model_rx(&init_diag, -1745, NULL);
+    peer_set(s, PEER_ANSWERS, ss);
+    pthread_mutex_lock(&s->lock);
+    s->peer_pad = peer_pad;
+    s->ntx      = 0;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, &p, "T1", collect);
+    peer_set(s, PEER_OFF, false);
+    dw1000_emulation_rx_default(g_emulation, NULL);
+    return r;
+}
+
+/* --payload at the initiator, both exchanges: every POLL and FINAL it
+ * puts on the medium is PAYLOAD_TEST octets, where without it they are
+ * the 14 of a header and its CRC; the RESPONSE and REPORT of a stand-in
+ * padding its own are taken, their pad ignored; and the records are the
+ * ones the same run makes unpadded, but for what the stub's clock
+ * moves between two runs: the initiator's three instants and what is
+ * computed from them. The RESPONSE's raw time tracking registers are
+ * there and are what init_ttck_ppm is computed from. */
+static const char *
+step_init_payload(struct stub *s)
+{
+    static const char *const clocked[] = {
+	"t_sp", "t_rr", "t_sf", "sym_mm", "asym_mm", "ss_mm", "init_ivl_ppm",
+    };
+    const size_t nclocked = sizeof(clocked) / sizeof(clocked[0]);
+    char base[2][DW1000_PROBE_RECORD_MAX];
+    char want[DW1000_PROBE_RECORD_MAX];
+    char got[DW1000_PROBE_RECORD_MAX];
+
+    for (int ss = 0; ss <= 1; ss++) {
+	struct dw1000_probe_twr_init_result r;
+	unsigned i, n;
+	bool     all;
+
+	r = init_payload_run(s, ss, 0, 0);
+	if (r.attempted != 2 || r.ok != 2 || nlines != 3)
+	    return REASON("%s unpadded: attempted=%u ok=%u, %u lines",
+			  ss ? "ss" : "ds", r.attempted, r.ok, nlines);
+	n = tx_frames(s, 'P', 12 + DW1000_CRC_LENGTH, &all);
+	if (n != 3 || !all)
+	    return REASON("%s unpadded: %u POLLs, not all of 14 octets",
+			  ss ? "ss" : "ds", n);
+	n = tx_frames(s, 'F', 12 + DW1000_CRC_LENGTH, &all);
+	if (n != (ss ? 0u : 3u) || !all)
+	    return REASON("%s unpadded: %u FINALs, not all of 14 octets",
+			  ss ? "ss" : "ds", n);
+	memcpy(base, lines, sizeof(base));
+
+	r = init_payload_run(s, ss, PAYLOAD_TEST, PAYLOAD_TEST);
+	if (r.attempted != 2 || r.ok != 2 || nlines != 3)
+	    return REASON("%s padded: attempted=%u ok=%u, %u lines: %s",
+			  ss ? "ss" : "ds", r.attempted, r.ok, nlines,
+			  lines[0]);
+	n = tx_frames(s, 'P', PAYLOAD_TEST, &all);
+	if (n != 3 || !all)
+	    return REASON("%s padded: %u POLLs, not all of %d octets",
+			  ss ? "ss" : "ds", n, PAYLOAD_TEST);
+	n = tx_frames(s, 'F', PAYLOAD_TEST, &all);
+	if (n != (ss ? 0u : 3u) || !all)
+	    return REASON("%s padded: %u FINALs, not all of %d octets",
+			  ss ? "ss" : "ds", n, PAYLOAD_TEST);
+
+	for (i = 0; i < 2; i++) {
+	    const char *l = lines[i];
+	    char        ppm[32];
+	    long        tofs  = field(l, "init_rxtofs");
+	    long        ttcki = field(l, "init_rxttcki");
+	    long long   ppb;
+
+	    line_masked(want, sizeof(want), base[i], clocked, nclocked);
+	    line_masked(got, sizeof(got), l, clocked, nclocked);
+	    if (strcmp(got, want) != 0)
+		return REASON("%s record %u padded: %s\n  unpadded: %s",
+			      ss ? "ss" : "ds", i, got, want);
+	    /* The registers as the model sets them for every frame it
+	     * receives, RX_TTCKI 0x1000 and RX_TTCKO 0, so the offset is
+	     * present and is computed from the two. */
+	    if (!has(l, "init_rxtofs=0") || !has(l, "init_rxttcki=4096") ||
+		has(l, "init_ttck_ppm=-"))
+		return REASON("%s record %u, the raw registers, wanted"
+			      " init_rxtofs=0 init_rxttcki=4096: %s",
+			      ss ? "ss" : "ds", i, l);
+	    ppb = llround(-1e9 * (double)tofs / (double)ttcki);
+	    snprintf(ppm, sizeof(ppm), "init_ttck_ppm=%s%lld.%03lld",
+		     ppb < 0 ? "-" : "", llabs(ppb) / 1000, llabs(ppb) % 1000);
+	    if (!has(l, ppm))
+		return REASON("%s record %u, init_ttck_ppm is not -%ld/%ld"
+			      " (%s): %s", ss ? "ss" : "ds", i, tofs, ttcki,
+			      ppm, l);
+	}
+    }
+    return NULL;
+}
+
+/* --payload at the responder: its RESPONSE and REPORT are PAYLOAD_TEST
+ * octets on the medium, where without it they are 14 and 55; a padded
+ * POLL and a padded FINAL are taken, their pad ignored; and the
+ * exchange completes, the REPORT sent. */
+static const char *
+step_resp_payload(struct stub *s)
+{
+    static const struct { uint8_t payload; size_t resp, report; } t[] = {
+	{ 0,            12 + DW1000_CRC_LENGTH, 12 + 41 + DW1000_CRC_LENGTH },
+	{ PAYLOAD_TEST, PAYLOAD_TEST,           PAYLOAD_TEST                },
+    };
+
+    for (size_t k = 0; k < sizeof(t) / sizeof(t[0]); k++) {
+	struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
+	struct dw1000_probe_twr_resp_result r;
+	const uint32_t xseq = 0x01020304u;
+	const size_t   pad  = t[k].payload;
+	unsigned n;
+	bool     all;
+
+	p.payload = t[k].payload;
+	pthread_mutex_lock(&s->lock);
+	s->queued = s->sent = 0;
+	s->peer        = PEER_OFF;
+	s->ntx         = 0;
+	s->final_after = true;
+	s->final_xseq  = xseq;
+	s->peer_pad    = pad;
+	pthread_mutex_unlock(&s->lock);
+	enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR,
+		pad != 0 ? pad - DW1000_CRC_LENGTH : 12);
+
+	nlines = 0;
+	r = dw1000_probe_twr_resp_run(&dw, &p, "T1", collect);
+
+	pthread_mutex_lock(&s->lock);
+	s->queued = s->sent = 0;
+	s->final_after = false;
+	s->peer_pad    = 0;
+	pthread_mutex_unlock(&s->lock);
+
+	if (r.polled != 1 || r.answered != 1 || nlines != 2 ||
+	    !has(lines[0], "heard=pf") || !has(lines[0], "sent=rt"))
+	    return REASON("payload %u: polled=%u answered=%u: %s",
+			  (unsigned)t[k].payload, (unsigned)r.polled,
+			  (unsigned)r.answered, lines[0]);
+	n = tx_frames(s, 'R', t[k].resp, &all);
+	if (n != 1 || !all)
+	    return REASON("payload %u: %u RESPONSEs, not all of %zu octets",
+			  (unsigned)t[k].payload, n, t[k].resp);
+	n = tx_frames(s, 'T', t[k].report, &all);
+	if (n != 1 || !all)
+	    return REASON("payload %u: %u REPORTs, not all of %zu octets",
+			  (unsigned)t[k].payload, n, t[k].report);
+    }
+    return NULL;
+}
+
 /* A RESPONSE with the right exchange number and destination from a node
  * other than the peer is another responder's: dropped as drop_src, and
  * the exchange resolves on the peer's own RESPONSE, delivered on the
@@ -1903,6 +2151,10 @@ step_twr_params_valid(struct stub *s)
     REFUSED("report_delay_cir_us 0",    report_delay_cir_us = 0);
     /* A gap the responder's wait for the next POLL cannot cover. */
     REFUSED("gap_us = poll_timeout_us", gap_us = ok.poll_timeout_us);
+    /* A padded length shorter than REPORT, or past a standard frame. */
+    REFUSED("payload 54",               payload = DW1000_PROBE_TWR_PAYLOAD_MIN - 1);
+    REFUSED("payload 128",              payload = DW1000_PROBE_TWR_PAYLOAD_MAX + 1);
+    REFUSED("payload 1",                payload = 1);
 #if !DW1000_WITH_ACCUMULATOR
     REFUSED("CIR mode without the accumulator", cir = true);
 #endif
@@ -1912,6 +2164,13 @@ step_twr_params_valid(struct stub *s)
     p.frame_timeout_us = 65535U;
     if (!dw1000_probe_twr_params_valid(&p))
 	return REASON("frame_timeout_us 65535 was refused");
+    p = ok;
+    p.payload = DW1000_PROBE_TWR_PAYLOAD_MIN;
+    if (!dw1000_probe_twr_params_valid(&p))
+	return REASON("payload %d was refused", DW1000_PROBE_TWR_PAYLOAD_MIN);
+    p.payload = DW1000_PROBE_TWR_PAYLOAD_MAX;
+    if (!dw1000_probe_twr_params_valid(&p))
+	return REASON("payload %d was refused", DW1000_PROBE_TWR_PAYLOAD_MAX);
 #if DW1000_WITH_ACCUMULATOR
     p = ok;
     p.cir = true;
@@ -3690,7 +3949,7 @@ step_radio_line(struct stub *s)
 
     (void)s;
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_IMMEDIATE, false, NULL);
+			      DW1000_PROBE_SEND_IMMEDIATE, false, 0, NULL);
     if (strncmp(line, want_boot, sizeof(want_boot) - 1) != 0)
 	return REASON("boot radio: %s", line);
     /* The conditions the run reads with: the chip's configuration, after
@@ -3698,14 +3957,20 @@ step_radio_line(struct stub *s)
     if (strstr(line, " dblbuff=0 rxauto=0 send=immediate cir=0") == NULL)
 	return REASON("the run's conditions: %s", line);
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_IMMEDIATE, false, &o);
+			      DW1000_PROBE_SEND_IMMEDIATE, false, 0, &o);
     if (strstr(line, " node=T1 role=rx run=-") == NULL)
 	return REASON("no origin: %s", line);
     if (strstr(line, " send=immediate cir=0 node=T1 ") == NULL)
 	return REASON("the conditions before the origin: %s", line);
+    /* A padded run says so after cir=; an unpadded one, above, does not. */
+    dw1000_probe_radio_format(line, sizeof(line), &dw,
+			      DW1000_PROBE_SEND_IMMEDIATE, false,
+			      PAYLOAD_TEST, &o);
+    if (strstr(line, " send=immediate cir=0 payload=100 node=T1 ") == NULL)
+	return REASON("a padded run's SETUP: %s", line);
     /* A role that sends nothing prints the absent value. */
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_NONE, false, &o);
+			      DW1000_PROBE_SEND_NONE, false, 0, &o);
     if (strstr(line, " send=- cir=0 node=T1 role=rx ") == NULL)
 	return REASON("an rx origin, send=-: %s", line);
 
@@ -3714,7 +3979,7 @@ step_radio_line(struct stub *s)
     cfgp->dblbuff = 1;
     cfgp->rxauto  = 1;
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_DELAYED, true, NULL);
+			      DW1000_PROBE_SEND_DELAYED, true, 0, NULL);
     cfgp->dblbuff = 0;
     cfgp->rxauto  = 0;
     if (strstr(line, " dblbuff=1 rxauto=1 send=delayed cir=1") == NULL)
@@ -3734,7 +3999,7 @@ step_radio_line(struct stub *s)
 	return "dw1000_configure() refused what resolve accepted";
 
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_IMMEDIATE, false, NULL);
+			      DW1000_PROBE_SEND_IMMEDIATE, false, 0, NULL);
     if (strncmp(line, want_new, sizeof(want_new) - 1) != 0)
 	return REASON("after reconfiguring: %s", line);
     /* What the power estimate reads: the applied PRF, and an RXPACC
@@ -4258,6 +4523,10 @@ main(void)
 	 step_resp_foreign_src(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
     step("initiator: interval offset", step_init_interval(&stub));
+    step("initiator: --payload pads POLL and FINAL",
+	 step_init_payload(&stub));
+    step("responder: --payload pads RESPONSE and REPORT",
+	 step_resp_payload(&stub));
     step("initiator: a RESPONSE from another source",
 	 step_init_foreign_src(&stub));
     step("the reception account partitions rx_frames",

@@ -13,7 +13,7 @@ groups, in this order:
 \begin{enumerate}
   \item the reference's fields, in the order the Ruby roles emit them
     (\cref{tab:record-reference});
-  \item five fields of the probe's own (\cref{tab:record-own});
+  \item seven fields of the probe's own (\cref{tab:record-own});
   \item sixteen receive diagnostics, eight per side
     (\cref{tab:record-diag});
   \item \texttt{xseq} (\cref{sec:record-xseq});
@@ -77,13 +77,17 @@ A missing value is rendered \texttt{-}. Distances are signed
       in \unit{\mm}. \\
     \texttt{init\_ttck\_ppm} & The responder's clock offset from the
       chip's timing tracking. \\
+    \texttt{init\_rxtofs} & \texttt{RXTOFS} on the RESPONSE, raw, signed
+      (\cref{eq:output-ttck}). \\
+    \texttt{init\_rxttcki} & \texttt{RXTTCKI} on the RESPONSE, raw,
+      unsigned. \\
     \texttt{init\_carint\_ppm} & The responder's clock offset from the
       chip's carrier integrator. \\
     \texttt{init\_ivl\_ppm} & The responder's clock offset from the
       interval POLL to FINAL, \cref{eq:output-ivl}. \\
     \bottomrule
   \end{tabularx}
-  \caption{The five fields the probe appends after the reference's.}
+  \caption{The seven fields the probe appends after the reference's.}
   \label{tab:record-own}
 \end{table}
 
@@ -287,7 +291,8 @@ role emits before anything else.
   \item The radio: channel, PRF, bitrate, preamble length, PAC, both
     codes, the SFD, both antenna delays and the transmit power.
   \item After the radio, the conditions it reads under:
-    \texttt{dblbuff}, \texttt{rxauto}, \texttt{send}, \texttt{cir}.
+    \texttt{dblbuff}, \texttt{rxauto}, \texttt{send}, \texttt{cir}, and
+    \texttt{payload} on a padded run.
 \end{itemize}
 The values are read back off the chip, the PAC apart: the chip holds a
 tuned \texttt{DRX\_TUNE2} word and not the size, so \texttt{pac} comes

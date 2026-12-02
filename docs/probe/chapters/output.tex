@@ -39,7 +39,8 @@ It emits a \texttt{TWR} line per counted exchange, then one \texttt{STATS} line:
 \begin{lstlisting}[style=out]
 TWR seq=0 t_sp=... t_rp=... t_sr=... t_rr=... t_sf=... t_rf=...
     sym_mm=927.9 asym_mm=949.1 ... exchange=ds ss_mm=1402.3
-    init_ttck_ppm=-1.721 init_carint_ppm=-1.684 init_ivl_ppm=-1.702
+    init_ttck_ppm=-1.712 init_rxtofs=57 init_rxttcki=33292288
+    init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=... ... resp_cir_pwr=... init_rxpacc=... ... init_cir_pwr=...
     xseq=2 status=ok node=rpi-c role=twr_init run=-
 STATS role=twr_init ... ok=30 of=30 rx_frames=70 drop_unwatched=0 ... rx_rejected=0 ...
@@ -190,6 +191,30 @@ Each side is summed over every pair of consecutive counted exchanges that both c
 Two POLLs \qty{8}{\s} apart or more, by host time, are no pair: the 40-bit counter wraps every \qty{17.2}{\s}.
 The responder's \texttt{STATS} prints \texttt{-} and \texttt{0}, holding one end's stamps only.
 
+\paragraph{The timing tracking, raw.}
+Beside \texttt{init\_ttck\_ppm} on the \texttt{TWR} line are the two registers it is computed from, raw, as the initiator read them on the RESPONSE (\cref{tab:output-ttck-raw}).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}lll>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Field & Register & UM & Value \\
+    \midrule
+    \texttt{init\_rxtofs} & \texttt{RXTOFS} & 7.2.22 & signed, 19 bits sign-extended; positive when the initiator's clock runs fast \\
+    \texttt{init\_rxttcki} & \texttt{RXTTCKI} & 7.2.21 & unsigned, the interval \texttt{RXTOFS} was counted over \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The timing tracking's two registers, raw.}\label{tab:output-ttck-raw}
+\end{table}
+
+Neither has a unit of its own; their ratio is the offset, with the opposite sign:
+\begin{equation}\label{eq:output-ttck}
+  \mathtt{init\_ttck\_ppm} = -\frac{\mathtt{init\_rxtofs}}{\mathtt{init\_rxttcki}} \times 10^{6},
+\end{equation}
+rounded to the thousandth.
+Both are present whenever the RESPONSE was; \texttt{init\_rxttcki=0} is the case where \texttt{init\_ttck\_ppm} prints \texttt{-}.
+
 \section{The receive diagnostics}\label{sec:output-diag}
 
 The record carries each side's receive diagnostics: eight per side.
@@ -244,6 +269,8 @@ After the radio, the line says what the run read with:
 \end{itemize}
 The two-way exchanges send immediately, \texttt{tx} with \texttt{--lead} and \texttt{advance send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{advance receive} send nothing.
 \texttt{cir} is 1 for a two-way run given \texttt{--cir}, 0 everywhere else.
+A two-way run given \texttt{--payload} adds \texttt{payload=} after \texttt{cir=}, the padded length in octets (\cref{sec:running-payload}).
+A run without it has no \texttt{payload=} key, and its line is the one it always was.
 
 \section{\texttt{TEMP} and \texttt{SETTLE}}\label{sec:output-temp}
 

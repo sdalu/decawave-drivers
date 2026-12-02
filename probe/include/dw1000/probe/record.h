@@ -196,6 +196,8 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
 #define DW1000_PROBE_F_INIT_STD_NOISE    (UINT64_C(1) << 33)
 #define DW1000_PROBE_F_INIT_CIR_PWR      (UINT64_C(1) << 34)
 #define DW1000_PROBE_F_INIT_IVL          (UINT64_C(1) << 35)
+#define DW1000_PROBE_F_INIT_RXTOFS       (UINT64_C(1) << 36)
+#define DW1000_PROBE_F_INIT_RXTTCKI      (UINT64_C(1) << 37)
 
 /** @brief The four instants a single-sided exchange yields: t_sp, t_rp,
  *         t_sr, t_rr. */
@@ -231,6 +233,7 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
      DW1000_PROBE_F_INIT_RX | DW1000_PROBE_F_INIT_FP |                   \
      DW1000_PROBE_F_INIT_TTCK | DW1000_PROBE_F_INIT_CARINT |             \
      DW1000_PROBE_F_INIT_IVL |                                           \
+     DW1000_PROBE_F_INIT_RXTOFS | DW1000_PROBE_F_INIT_RXTTCKI |          \
      DW1000_PROBE_F_RESP_DIAG | DW1000_PROBE_F_INIT_DIAG)
 
 /*===========================================================================*/
@@ -277,6 +280,16 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  * buffered with rxauto set, which clears the integrator before it can
  * be read (dw1000_rx_get_carrier_drift() is NAN then); otherwise it is
  * present whenever the RESPONSE was.
+ *
+ * `init_rxtofs` and `init_rxttcki` are the two registers `init_ttck` is
+ * computed from, raw, as the initiator read them on the RESPONSE:
+ * RXTOFS (UM 7.2.22), a 19-bit two's complement value the driver
+ * sign-extends, so signed and positive when the INITIATOR's clock runs
+ * fast (the opposite sign to `init_ttck`, which is
+ * -RXTOFS / RXTTCKI); and RXTTCKI (UM 7.2.21), unsigned, the interval
+ * it was counted over. Both are counts with no unit of their own; only
+ * their ratio means something. Both are present whenever the RESPONSE
+ * was, RXTTCKI 0 included, which is exactly when `init_ttck` is absent.
  *
  * `init_ivl` is the same offset from timestamps alone, the interval
  * method, over the POLL-to-FINAL interval of the exchange:
@@ -356,6 +369,8 @@ struct dw1000_probe_record {
                                      tracking, parts per billion          */
     int32_t  init_carint_ppb;   /**< ... and carrier integrator, likewise */
     int32_t  init_ivl_ppb;      /**< ... and POLL-to-FINAL interval       */
+    int32_t  init_rxtofs;       /**< RXTOFS on the RESPONSE, raw, signed  */
+    uint32_t init_rxttcki;      /**< RXTTCKI on the RESPONSE, raw         */
 
     /* The receive diagnostics, raw: the responder's on the POLL, the
      * initiator's on the RESPONSE. */
@@ -569,13 +584,13 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  *        origin's `node` and `run` are each at most 64 bytes.
  *
  * Every numeric field at its widest plus slack: the widest line is a
- * TWR one, 924 bytes with its NUL left out, under the role and status
+ * TWR one, 972 bytes with its NUL left out, under the role and status
  * names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and
  * truncation is visible in the return value.
  */
-#define DW1000_PROBE_RECORD_MAX 938
+#define DW1000_PROBE_RECORD_MAX 986
 
 /*===========================================================================*/
 /* The responder's per-exchange line                                         */
