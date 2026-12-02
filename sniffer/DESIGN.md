@@ -7,9 +7,8 @@ what is deliberately left out. For building and running it, read
 file, in `app/unix/`.
 
 Code is pointed at by the name of a function or a rule rather than by a
-line number. Line numbers into a file this document does not own rot
-without anybody touching this one: two of them here were stale within a
-day of being written, because the driver moved underneath them.
+line number: a line number into a file this document does not own goes
+stale when that file changes, with nobody touching this one.
 
 ## Why a ring, not a slot
 
@@ -17,25 +16,29 @@ Frames are held in a ring (`capture.c`, sixteen entries) rather than in
 one slot, put there by the callback that received them and taken out by
 a second thread that forwards them.
 
-The design is `probe/src/exchange.c`'s, which arrived at it the hard
-way (commit `c3483f3`, "probe/exchange: hold received frames in a
-ring, not one slot"): a monotonic count of frames captured, the slot
-being that count modulo the ring's depth, and a producer that never
-refuses. The sniffer's reason for wanting it is not probe's (probe had
-gaps between waits in which a peer's answer could be discarded); it is
+The design is `probe/src/exchange.c`'s: a monotonic count of frames
+captured, the slot being that count modulo the ring's depth, and a
+producer that never refuses. The sniffer's reason for wanting it is not
+probe's (probe has gaps between waits in which a peer's answer could be
+discarded); it is
 that forwarding costs far more than receiving, and costs an amount
 nobody bounds. `eth_send()` is a blocking `sendmsg(2)`,
 `pcapng_write()` a `write(2)` to a file or a pipe whose reader may
 stall, and a dissector runs whatever code its author wrote. Neither
 can be allowed to delay the next read-out off the chip.
 
-So the program runs two threads, and the ring is what lies between
-them:
+So the program runs two threads on the frames, and the ring is what lies
+between them; a third, the logger, owns stderr ("stderr goes through a
+logger thread", below). The rejected alternative, one thread that
+forwards each frame as it reads it, stalls the radio for as long as the
+slowest output; with the ring, a slow output is absorbed by the ring
+instead.
 
 | Thread | Priority | Runs | Touches |
 | --- | --- | --- | --- |
 | reader (the main thread) | `SCHED_FIFO`, from `bitters_reduced_latency()` | `poll(2)` on the interrupt, `drain_events()`, the `rx_ok`, `rx_bad_frame` and `rx_error` callbacks, `capture_put()`, `capture_put_bad()` | the chip, bitters, the ring's producer half |
 | forwarder (`_forwarder()` in `main.c`, around `forward_run()` in `forward.c`) | `SCHED_OTHER`, set by itself at its start | `capture_wait()`, `capture_get()`, `forward_frame()`: the dissectors and the sinks | the ring's consumer half, the dissectors, the outputs; never the driver or bitters |
+| logger (`_logger()` in `log.c`) | `SCHED_OTHER`, set by itself at its start | `write(2)` of each queued line | the log ring's consumer half, stderr |
 
 The forwarder is created after all the setup, with the process already
 real-time and its memory locked, so it starts at the reader's priority
@@ -65,6 +68,26 @@ The only wait the reader can meet is the mutex, held by the forwarder
 for one frame's copy at most, and the mutex inherits priority, so a
 forwarder preempted while holding it is run at the reader's priority
 until it lets go.
+
+How a capture count picks a slot, and what an overrun does to it
+(`_put()` and `_book_overrun()` in `capture.c`):
+
+```text
+ n = frames published (rx_frame_seq); frame n lives in slot n mod 16
+
+ slot     0    1    2    3    4          14   15
+       ┌────┬────┬────┬────┬────┬─────┬────┬────┐
+ frame │ 16 │ 17 │ 18 │  3 │  4 │ ... │ 14 │ 15 │
+       └────┴────┴────┴────┴────┴─────┴────┴────┘
+                         ▴
+                         │  consumer: rx_read_upto = 3, oldest unconsumed
+                         │  producer: rx_frame_seq = 19, 19 mod 16 = 3
+
+ capture_put() of frame 19 claims slot 3 under the lock, and
+ _book_overrun() finds oldest = 20 - 16 = 4, past rx_read_upto:
+ overrun += 1, rx_read_upto = 4. The read-out then fills slot 3
+ without the lock; the next capture_get() takes frame 4.
+```
 
 The ring's sequence counters and every count in `capture_stats()` are
 64 bits, so the arithmetic that books an overrun cannot wrap on a 32-bit
@@ -153,15 +176,15 @@ frame. And nothing numbers the frames, so a receiver cannot see the gap
 an overrun left.
 
 So captured frames carry a fixed 32-byte header ahead of them,
-little endian, with the magic `UWBS`, a version byte, and an optional
-40-byte metadata block after it (32 bytes in version 1, before the
-carrier integrator's two words) (`wire.h` gives the byte-for-byte
-layout: `wire_encode()` in `wire.c` is the encoder, one field at a time). Two
+little endian, with the magic `UWBS`, a version byte (`WIRE_VERSION`,
+3), and an optional 40-byte metadata block after it (the header comment
+of `wire.h` is the offset, size and field table, flag bits included;
+`wire_encode()` in `wire.c` is the encoder, one field at a time). Two
 choices in it are deliberate rather than obvious.
 
 It is written byte by byte, never by writing a packed struct straight
-into the buffer. A struct says the same thing on the two machines this
-happens to run between today and a different thing on the next one:
+into the buffer. A struct can say one thing on the sender and another
+on the receiver:
 padding, alignment and byte order are all the compiler's to choose, and
 a wire format is exactly what must not depend on them.
 
@@ -174,8 +197,8 @@ agreement.
 
 The flags word carries one bit for a frame that failed its CRC. A
 receiver that did not know the bit would take such a frame for a good
-one, which is why adding it moved the version byte: the reader refuses
-the versions that lack it rather than showing a bad frame as good.
+one, so the bit belongs to the version: a reader of version 3 knows it,
+and refuses any other version rather than showing a bad frame as good.
 
 Nothing about this format is a one-way door. The magic is what lets a
 receiver tell this stream from other traffic, and the version byte is
@@ -183,6 +206,9 @@ what lets a field be added later without the magic having to change. A
 receiver reads one version and refuses any other: `uwbs.lua` shows the
 magic, the version and the header length of a header it does not read,
 raises an expert error naming both versions, and decodes nothing else.
+There is no reader for an older version, and no raw mode that sends the
+frame without the header: before 1.0 the one current format is the only
+one.
 
 ## Where the metadata is read, and why
 
@@ -197,11 +223,11 @@ It has to be read there or not at all. `RX_TIME`, `RX_FQUAL`,
 `RX_TTCKI` and `RX_TTCKO` all swing with the double buffer pointer,
 which the driver toggles the moment the callback returns
 (`hw/drivers/dw1000/README.md`, "Double buffered receive"; the same
-note is in `capture.h` and in `app/unix/uwb_dw1000.c`'s `_read_meta()`). It used
-to be read nowhere, so the sniffer could say what a frame contained and
-nothing about how it arrived. It is on by default, and costs about ten
-register reads a frame; `--no-metadata` buys that back for a run that
-wants the highest frame rate instead, and the frame then carries no
+note is in `capture.h` and in `app/unix/uwb_dw1000.c`'s `_read_meta()`).
+Without it the sniffer could say what a frame contained and nothing
+about how it arrived. It is on by default, and its cost is in
+`README.md`; `--no-metadata` buys that back for a run that wants the
+highest frame rate instead, and the frame then carries no
 `CAPTURE_F_METADATA` rather than a block of zeroes a consumer could
 mistake for a reading.
 
@@ -212,13 +238,19 @@ would leave a consumer with no way back to what the chip actually said.
 Reporting is this program's job; the curve is the consumer's to apply.
 The carrier integrator is not even in the swinging set: double
 buffered, only the driver's sample of it is this frame's, and with
-`RXAUTR` set the chip clears it before anything can read it
-(`DW1000.md`). So the sniffer leaves RXAUTR off and the driver re-enables the
-receiver (`rx_keep_on`). With RXAUTR the chip re-enables before the
-host sees a failed reception, so frames are lost uncounted and the
-integrator reads 0; without it every lost frame is a counted error and
-the integrator is readable. A figure the chip did not give goes out as
-`CAPTURE_DRIFT_NONE` rather than as a 0. It is sent
+`RXAUTR` set the chip clears it before anything can read it.
+
+So `RXAUTR` is always off (`.rxauto = 0` in `uwb_dw1000.c`, as in
+`probe/app/unix/main.c`), with no option, and the driver keeps the
+receiver on (`rx_keep_on`). With `RXAUTR` on, the chip re-enables the
+receiver before the host sees a failed reception, so frames are lost
+that no counter shows, and the integrator reads 0. With it off, every
+frame not received is a counted receive error: measured, the gaps in the
+sequence numbers equal the `RXRFSL` count. `DW1000.md` holds
+both chip facts ("RXAUTR loses frames the host never sees fail", "RXAUTR
+clears the carrier integrator before a host can read it"). A figure the
+chip did not give goes out as `CAPTURE_DRIFT_NONE` rather than as a 0.
+It is sent
 converted as well as raw because the conversion needs the channel and
 the bitrate, which a reader of the capture does not have.
 
@@ -229,7 +261,7 @@ the first frame is demodulated), so the offset and the interval are
 carried separately instead, and dividing is left to whoever reads the
 capture.
 
-## Seven portable files, three Pi-only ones
+## Eight portable files, three Pi-only ones
 
 `capture.c` reaches the chip only through `struct capture_ops`, a pair
 of function pointers, rather than calling `uwb_read_frame_data()`
@@ -242,9 +274,9 @@ Linux: none of the five calls into the driver, into bitters, or onto an
 emulation port's while linking no driver source file into the tests of those five. `drain.h`,
 the receive loop's bounded drain, is a header and is portable for the
 same reason. `log.c`, the logger thread, needs nothing but POSIX
-threads. `cmdline.c` is the seventh: it needs only `libpopt`, so
-`tests/tests-sniffer.sh` builds it where that is installed and says so
-where it is not.
+threads. `eth_addr.c` is the seventh (below). `cmdline.c` is the eighth:
+it needs only `libpopt`, so `tests/tests-sniffer.sh` builds it where
+that is installed and says so where it is not.
 
 The tests, one per concern: `tests/sniffer/capture.c` drives the ring
 and the wire encoder with its own fake `capture_ops` pair;
@@ -259,8 +291,10 @@ the forwarding thread's loop with fake sinks that record their calls;
 it fills, and is worth building with `-fsanitize=thread` too;
 `tests/sniffer/drain.c` drives the bounded drain against stubs for the
 chip; `tests/sniffer/badcrc.c` links the driver and the emulation port and
-runs the ring against the emulated chip; `tests/sniffer/cmdline.c`
-drives the real option parser. Each is run by `tests/tests-sniffer.sh`, itself run by `make tests`'s
+runs the ring against the emulated chip; `tests/sniffer/ieee802154.c`
+drives the reference dissector's header parse on hand-built frames;
+`tests/sniffer/cmdline.c` drives the real option parser;
+`tests/sniffer/eth_addr.c` drives `eth_parse_addr()`. Each is run by `tests/tests-sniffer.sh`, itself run by `make tests`'s
 `tests-sniffer` target (the `tests` and `tests-sniffer` rules in the
 `Makefile`). The sniffer's logic (the ring, its overrun accounting, its
 truncation, the wire encoding, the pcapng block layout) is reachable
@@ -329,6 +363,37 @@ fixed by different things.
 | the rest of the receive errors (`phy`, `fcs`, `sync`, `lde`, `sfd_timeout`, `rejected`) | `uwb_rx_errors()` | a frame never decoded at all; a link problem, not a host-speed one. `fcs` is the exception: that frame was decoded and is in the ring too (below), and `rx_error` counts it as well |
 | `unexplained` | `uwb_rx_errors()->unexplained` | a status word matching none of the bits above; a run where this is not zero is a run to go and look at the driver for |
 
+Where along a frame's path each count of the account is taken:
+
+```text
+ air
+  │  never decoded: chip error phy, sync, lde, sfd-timeout, rejected
+  ▾
+ DW1000, two receive buffers
+  │  both held when a third frame lands: chip error overrun (RXOVRR),
+  │  and lost_chip, stamped on the next frame captured
+  │  CRC failed: chip error fcs, and the frame goes on, flagged
+  ▾
+ reader: capture_put(), capture_put_bad()
+  │  captured, or captured bad
+  │  after --count or no output left: captured after the stop, not stored
+  ▾
+ ring, 16 slots
+  │  a put over an unconsumed slot: ring loss (overrun), booked here
+  ▾
+ forwarder: capture_get()
+  │  taken from the ring
+  ▾
+ dissect filter, with --dissect-filter only
+  │  refused: filter dropped
+  ▾
+ sinks, in order: -v line, pcapng, ethernet
+  │  ethernet ENOBUFS, EAGAIN or EINTR: dropped (link busy)
+  │  a write that fails: that output FAILED, closed
+  ▾
+ delivered: every open output wrote it
+```
+
 The two overruns measure two different threads. A
 ring loss is the forwarder too slow to *forward*: a dissector, the
 pcapng reader or the ethernet link. A chip overrun is the reader too
@@ -370,9 +435,11 @@ That line is rounded and partial, so every packet carries a second
 `opt_comment`, last: `uwbs:` and the UWBS header `wire_encode()` writes,
 as lowercase hex (`PCAPNG_UWBS_PREFIX` in `pcapng.h`). It is written for
 every frame, with metadata or without, because the header's own flag says
-which. A custom option would need a Private Enterprise Number and a tool
-that knows it, and tools drop what they do not know; every tool keeps a
-comment. And the header is one format decoded one way: the ethernet
+which. The rejected alternative, a binary custom option (code 2989),
+needs an IANA Private Enterprise Number and a tool that knows it, and
+tools drop what they do not know; every tool keeps a comment. The
+readable comment stays first, so the link type and what wireshark shows
+are unchanged. And the header is one format decoded one way: the ethernet
 stream and a saved file share the layout of `wire.h` and one encoder.
 
 The link type this writer declares is 195
@@ -421,7 +488,7 @@ nearest), integer throughout: the product stays far below 2^63 for any
 span the bounds allow, where `units * 1e9 / 63897600000` would overflow
 at 2^33 units (0.13 s of chip time).
 
-Because `-w` gives the capture somewhere to go, `<dst_macaddr>` is now
+Because `-w` gives the capture somewhere to go, `<dst_macaddr>` is
 optional rather than required (`cmdline.c`'s destination check, and the
 `dst_valid` flag `main.c` reads before opening a socket at all). That is
 what makes `uwb-sniffer -w - <dst_macaddr> | wireshark -k -i -` a
@@ -431,7 +498,23 @@ The writer emits exactly the three block types pcapng-spec.md describes
 (Section Header, Interface Description, Enhanced Packet), in the host's
 own byte order, and nothing else; `pcapng.c`'s own header comment names
 this explicitly, and it is what keeps the second half of `tests-sniffer`
-provable with no chip.
+provable with no chip. A file, and one packet's options in the order
+`write_epb()` writes them:
+
+```text
+ file:  SHB | IDB | EPB | EPB | EPB | ...
+
+ SHB   byte-order magic, version 1.0, section length unknown
+       shb_userappl (4): "uwb-sniffer <version>"
+ IDB   link type 195, snaplen DW1000_FRAME_MAXSIZE
+       if_tsresol (9): 9, nanoseconds
+ EPB   interface 0, timestamp (ns), captured len, original len, frame
+       options, in this order:
+         epb_flags (2): bit 24, CRC error    a bad-FCS frame only
+         opt_comment (1): the readable line  when it has any part
+         opt_comment (1): "uwbs:" + hex      every frame
+         opt_endofopt (0)
+```
 
 ## stdout carries capture data, and nothing else
 
@@ -474,7 +557,7 @@ returns. It never waits for room.
 | lines dropped | the logger writes `N log line(s) dropped` where they would have been |
 | line longer than `LOG_LINE_MAX` | cut, ending in `[...]` (`LOG_TRUNC_MARK`) |
 | before `log_start()`, after `log_stop()` | `log_line()` writes stderr directly |
-| `DIE` | writes stderr directly and exits; queued lines are lost |
+| `DIE` | `log_stop(LOG_DIE_MS)`, 1 s for the queued lines, then writes stderr directly and exits with `EXIT_ERROR` |
 
 `log_lock` inherits priority, as the ring's lock does, and is held for
 one line's copy. The logger frees a slot only once it is written, so
@@ -539,6 +622,28 @@ ways a run ends:
 - `--count N` reached, or no output left. The forwarder sets the flag
   and returns at once, leaving whatever is in the ring. The reader sees
   the flag at its next wake-up, within the poll timeout.
+
+How a run ends, by event (`main()`, `_abandon()` and `loop()` in
+`main.c`, `forward_run()` in `forward.c`):
+
+```text
+ event              reader (main thread)          forwarder
+ -----------------  ----------------------------  ------------------------
+ 1st SIGINT/TERM    stop_requested set; poll(2)   forwards what the ring
+                    returns EINTR; leaves loop(); holds, then -ESHUTDOWN
+                    capture_finish(); waits in    from capture_wait():
+                    50 ms steps                   forwarder_done, returns
+ forwarder done     join, account, close the
+                    outputs, log_stop(5000), exit
+ 2nd SIGINT/TERM    abandon_requested: account,   returns before its next
+                    "abandoned: N frame(s) left   frame, ring left as is
+                    in the ring", log_stop(1000),
+                    _exit()
+ 3rd and later      nothing
+ --count reached,   sees stop_requested at its    capture_consumer_gone(),
+ or no output left  next wake-up, within 1 s;     sets stop_requested,
+                    then as after the 1st signal  returns at once
+```
 
 Either way `main()` waits for the forwarder before printing the final
 account and closing the outputs. It sleeps in 50 ms steps until the
@@ -646,7 +751,7 @@ interface carrying a driver type would have walked into it.
 So a dissector sees `struct dissect_frame`: a pointer, a length, and
 fixed-width fields. `capture_to_dissect()` in `capture.c` is the one place
 the two representations meet, which is why it is there rather than in
-`main.c` where its only caller is, and why `tests/sniffer/capture.c`
+`forward.c` where its only caller is, and why `tests/sniffer/capture.c`
 checks the mapping. It carries both lengths, because a dissector walking a
 variable-length payload must bound itself by what arrived and not by what
 the driver said arrived. The radio fields are guarded by one flag,
@@ -809,8 +914,7 @@ that one detail does.
 The script uses the bitwise operators, so it needs Lua 5.3 or later, and
 the line is drawn at 5.4 because that is what wireshark 4.4 and later
 build against. Supporting 5.2 is possible (a single-bit test is
-`(v % (m + m)) >= m` in arithmetic, and the script was written that way
-first) and it was given up on purpose: it costs a helper and a paragraph
+`(v % (m + m)) >= m` in arithmetic) and is left out on purpose: it costs a helper and a paragraph
 explaining why the helper exists, to keep a promise nothing here runs
 against and so nothing here checks. A version claim no test covers is
 worse than no claim.
@@ -861,18 +965,19 @@ they differ in the flag they start from and in the counter they move.
 failure under `fcs`, so the chip error account is unchanged by this.
 
 Why always on: a sniffer that drops what it could not verify cannot say
-what was on the air, a bad frame is the evidence of a marginal link, and
-a consumer that does not want them filters on the flag (`uwbs.bad_fcs`,
-`DISSECT_F_BAD_FCS`) rather than the capture deciding for it. The cost is
+what was on the air. A dropped bad frame would look like a lost one; a
+flagged one tells corruption from loss. A bad frame is the evidence of a
+marginal link. A consumer that does not want them filters on the flag
+(`uwbs.bad_fcs`, `DISSECT_F_BAD_FCS`) rather than the capture deciding
+for it. The cost is
 one `RX_FINFO` read in the driver per failing frame, and the ring's slot
 for it.
 
-What a bad frame is: `CAPTURE_F_BAD_FCS` in the capture, bit 3 of the
-wire flags, `DISSECT_F_BAD_FCS` for dissectors (a flag bit in an existing
-field, so `DISSECT_ABI` does not move), `fcs=bad` first in the pcapng
-packet comment, and the pcapng `epb_flags` option with bit 24 (CRC
-error). It carries no ranging bit, because the status word of a failed
-pass has none. Its length is `RXFLEN` with the FCS counted, as for a good
+How a bad frame shows in each output is in `README.md`. In the capture
+it is `CAPTURE_F_BAD_FCS`, and `DISSECT_F_BAD_FCS` for dissectors is a
+flag bit in an existing field, so `DISSECT_ABI` does not move. It
+carries no ranging bit, because the status word of a failed pass has
+none. Its length is `RXFLEN` with the FCS counted, as for a good
 frame, and a corrupted frame's length can itself be wrong, so the
 truncation guard applies to it like to any other.
 
@@ -909,3 +1014,10 @@ of why the pcapng path exists.
 two-way timing, and no distance computation; `probe/` is the instrument
 built for that, and its own design document explains why that is kept
 separate from the production stack as well.
+
+**No legacy before 1.0.** One spelling per option, no raw mode, one wire
+version read by `uwbs.lua`. An option that takes one value is refused
+when given twice (`_once()` in `cmdline.c`), because popt keeps the last
+value without a word. Proprietary long frames stay disabled
+(`DW1000_WITH_PROPRIETARY_LONG_FRAME=0` in `build.sh`), so a ring slot is
+127 bytes.
