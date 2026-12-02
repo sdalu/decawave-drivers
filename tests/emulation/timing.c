@@ -6014,74 +6014,187 @@ step_late_reply(dw1000_t *dw, struct fx_wire *w)
 }
 
 
-/* What the host thread saw in the gap between the hold that queued its
- * frame and the frame's send (dw1000_emulation_send_gap()). */
-struct send_gap {
+/* The rendezvous of step_send_stays_on_its_thread(), at file scope: an
+ * input that read the gap hook before the step cleared it may still call
+ * it after the step has returned. Guarded by its lock. */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    pthread_t       host;
     struct fx_wire *w;
-    bool            ran;
-    unsigned        tx_at_gap;  /* the wire's sends as the gap opened */
-    unsigned        tx_in_gap;  /* the same, once the reader was done */
-    int             call_rc;    /* the call made in the gap */
+    bool            armed;       /* the host has not parked yet */
+    bool            parked;      /* the host is in its gap, frame taken */
+    bool            other;       /* another thread called the hook then */
+    bool            other_frame; /* and was about to send a frame */
+    unsigned        tx_at_park;  /* the wire's sends as the host parked */
+    unsigned        tx_at_release; /* the same, as the host went on */
+} gap = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .cond = PTHREAD_COND_INITIALIZER,
 };
 
-/* In the gap, on the host thread: a frame for the rsvc reader, then a
- * call whose reply the reader reads only after that frame, the server's
- * datagrams being read in order. When the call returns, the reader has
- * run emu_node_rx() to its end. */
+/* The gap hook. The host parks in the gap of the input that sends its
+ * frame, sends the rsvc reader one datagram, and waits for the reader's
+ * own call of the hook, made after the reader's hold and before its
+ * send; then goes on. Any other call is recorded once, while the host is
+ * parked, and returns. */
 static void
-send_gap_reader_input(void *arg)
+gap_rendezvous(void *arg, bool frame)
 {
-    struct send_gap *g   = arg;
-    const uint16_t   fcs = crc16_ccitt(payload, PAYLOAD_LEN);
-    uint8_t          frame[FRAME_LEN];
-    uint32_t         seed;
-    size_t           seedlen = sizeof(seed);
+    struct timespec until;
+    const uint8_t   one[2] = { 0, 0 };
 
-    memcpy(frame, payload, PAYLOAD_LEN);
-    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
-    frame[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+    (void)arg;
+    pthread_mutex_lock(&gap.lock);
+    if (!pthread_equal(pthread_self(), gap.host)) {
+	if (gap.parked && !gap.other) {
+	    gap.other       = true;
+	    gap.other_frame = frame;
+	    pthread_cond_broadcast(&gap.cond);
+	}
+	pthread_mutex_unlock(&gap.lock);
+	return;
+    }
+    if (!gap.armed || !frame) {
+	pthread_mutex_unlock(&gap.lock);
+	return;
+    }
+    gap.armed      = false;
+    gap.parked     = true;
+    gap.tx_at_park = fx_wire_counts(gap.w).tx;
+    pthread_mutex_unlock(&gap.lock);
 
-    g->ran       = true;
-    g->tx_at_gap = fx_wire_counts(g->w).tx;
-    fx_wire_send_rx(g->w, frame, sizeof(frame));
-    g->call_rc   = rsvc_o(g_rsvc, RSVC_SEED_GET, &seed, &seedlen);
-    g->tx_in_gap = fx_wire_counts(g->w).tx;
+    // Any datagram the reader takes is an input, and calls the hook.
+    fx_wire_send_rx(gap.w, one, sizeof(one));
+
+    // A bound, should the reader never call: the step then fails.
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += IRQ_TIMEOUT_MS / 1000;
+    pthread_mutex_lock(&gap.lock);
+    while (!gap.other)
+	if (pthread_cond_timedwait(&gap.cond, &gap.lock, &until) != 0)
+	    break;
+    gap.tx_at_release = fx_wire_counts(gap.w).tx;
+    gap.parked        = false;
+    pthread_mutex_unlock(&gap.lock);
 }
 
 /* The host's frame leaves on the host's thread. The rsvc reader runs an
- * input while the host's start has queued its frame and not yet sent
- * it; the reader must send nothing: rsvc_i() on the reader waits for a
- * reply only the reader reads, stalls for the reply timeout, and leaves
- * the node idle with the send never completed. */
+ * input while the host's start has taken its frame and not yet sent it;
+ * the reader must send nothing: rsvc_i() on the reader waits for a reply
+ * only the reader reads, stalls for the reply timeout, and the node goes
+ * idle with the send never completed. */
 static const char *
 step_send_stays_on_its_thread(dw1000_t *dw, struct fx_wire *w)
 {
-    struct send_gap g = { .w = w, .call_rc = -1 };
+    const uint16_t fcs = crc16_ccitt(payload, PAYLOAD_LEN);
+    uint8_t        frame[FRAME_LEN];
+    const char    *why = NULL;
+    uint32_t       st;
+    unsigned       tx_after;
+    int            rc;
 
+    // A stolen frame costs this bound, not the 5 s default.
+    rsvc_set_reply_timeout(g_rsvc, 200);
+    fx_wire_lock(w)->deliver = false;
+    fx_wire_unlock(w);
+    dw1000_txrx_off(dw);
     evt_reset();
-    dw1000_emulation_send_gap(wire_emup, send_gap_reader_input, &g);
-    const int rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
-				  DW1000_TX_IMMEDIATE);
-    dw1000_emulation_send_gap(wire_emup, NULL, NULL);
-    const unsigned tx_after = fx_wire_counts(w).tx;
-    const bool     done     = wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
 
-    if (rc != 0)
-	return "the send was refused";
-    if (!g.ran)
-	return "the gap never opened: the start queued no frame";
-    if (g.tx_in_gap != g.tx_at_gap)
-	return "the host's frame reached the wire inside the host's gap:"
-	       " the rsvc reader sent it";
-    if (g.call_rc < 0)
-	return "a call made in the gap was not answered: the reader stalled";
-    if (tx_after != g.tx_at_gap + 1)
-	return REASON("the wire saw %u sends from the host's start, not 1",
-		      tx_after - g.tx_at_gap);
-    if (!done)
-	return "the send did not complete";
-    return NULL;
+    pthread_mutex_lock(&gap.lock);
+    gap.host   = pthread_self();
+    gap.w      = w;
+    gap.armed  = true;
+    gap.parked = gap.other = gap.other_frame = false;
+    pthread_mutex_unlock(&gap.lock);
+
+    dw1000_emulation_gap_hook(wire_emup, gap_rendezvous, NULL);
+    rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			DW1000_TX_IMMEDIATE);
+    dw1000_emulation_gap_hook(wire_emup, NULL, NULL);
+    tx_after = fx_wire_counts(w).tx;
+
+    pthread_mutex_lock(&gap.lock);
+    const bool     parked     = !gap.armed;
+    const bool     other      = gap.other;
+    const bool     stolen     = gap.other_frame;
+    const unsigned at_park    = gap.tx_at_park;
+    const unsigned at_release = gap.tx_at_release;
+    pthread_mutex_unlock(&gap.lock);
+
+    if (rc != 0) {
+	why = "the send was refused";
+	goto done;
+    }
+    if (!parked) {
+	why = "the host never parked: its start sent no frame";
+	goto done;
+    }
+    if (!other) {
+	why = "no other thread called the hook while the host was parked";
+	goto done;
+    }
+    if (stolen) {
+	why = "the reader's call was about to send a frame: the host's";
+	goto done;
+    }
+    if (at_release != at_park) {
+	why = "the frame reached the wire while the host was parked";
+	goto done;
+    }
+    if (tx_after != at_park + 1) {
+	why = REASON("the wire saw %u sends from the host's start, not 1",
+		     tx_after - at_park);
+	goto done;
+    }
+
+    // The completion, before the driver processes it.
+    if (!wait_line(IRQ_TIMEOUT_MS)) {
+	why = "no interrupt for the send's completion";
+	goto done;
+    }
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(st & DW1000_FLG_SYS_STATUS_TXFRS)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " after the completion:"
+		     " TXFRS not set", st);
+	goto done;
+    }
+    if (sys_state_pmsc(dw) != 1) {
+	why = REASON("PMSC reads %u after the completion, not 1 (IDLE)",
+		     sys_state_pmsc(dw));
+	goto done;
+    }
+    dw1000_process_events(dw);
+
+    // A second send starts, and completes.
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "a second send was refused";
+	goto done;
+    }
+    if (!wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS)) {
+	why = "the second send did not complete";
+	goto done;
+    }
+
+    // The medium is not lost: a later frame is still heard.
+    memcpy(frame, payload, PAYLOAD_LEN);
+    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    frame[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+    fx_wire_queue_rx(w, frame, sizeof(frame));
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	why = "the receiver could not be started after the send";
+    else if (!wait_for(dw, &evt.rx_ok, IRQ_TIMEOUT_MS))
+	why = "no frame heard after the send: the medium was lost";
+
+done:
+    dw1000_txrx_off(dw);
+    rsvc_set_reply_timeout(g_rsvc, 5000);
+    return why;
 }
+
 
 
 /* The medium server disappears while the node is still running.

@@ -41,14 +41,8 @@ void e_out_take_locked(struct dw1000_emulation *e, struct emu_sends *own) {
     own->tx_ready = emu_core_take_tx(&e->core, &own->tx);
     own->rx_on    = emu_core_take_rx_on(&e->core);
 #if defined(DW1000_EMULATION_TEST_HOOKS)
-    own->gap     = NULL;
-    own->gap_arg = NULL;
-    if (own->tx_ready && (e->send_gap != NULL)) {
-	own->gap         = e->send_gap;
-	own->gap_arg     = e->send_gap_arg;
-	e->send_gap      = NULL;
-	e->send_gap_arg  = NULL;
-    }
+    own->gap     = e->gap_hook;
+    own->gap_arg = e->gap_hook_arg;
 #endif
 }
 
@@ -68,7 +62,7 @@ void e_out_send(struct dw1000_emulation *e, struct emu_sends *own) {
     E_ASSERT_UNLOCKED(e);
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     if (own->gap != NULL)
-	own->gap(own->gap_arg);
+	own->gap(own->gap_arg, own->tx_ready);
 #endif
     if (own->tx_ready)
 	e_out_sent(e, e->medium->tx(e->medium_ctx, e, &own->tx));
@@ -241,11 +235,11 @@ void dw1000_emulation_reset_ignore_hold(struct dw1000_emulation *e,
     e->rt->leave(e);
 }
 
-void dw1000_emulation_send_gap(struct dw1000_emulation *e,
-			       void (*fn)(void *arg), void *arg) {
+void dw1000_emulation_gap_hook(struct dw1000_emulation *e,
+			       void (*fn)(void *arg, bool frame), void *arg) {
     e->rt->enter(e);
-    e->send_gap     = fn;
-    e->send_gap_arg = arg;
+    e->gap_hook     = fn;
+    e->gap_hook_arg = arg;
     e->rt->leave(e);
 }
 #endif

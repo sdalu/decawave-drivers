@@ -116,11 +116,12 @@ struct dw1000_emulation {
      * broadcast on timer_held_cond.
      */
     unsigned			timer_actions;
-    /* dw1000_emulation_send_gap(), guarded by the lock: taken by the
-     * next input that queues a frame.
+    /* dw1000_emulation_gap_hook(), guarded by the lock: read by every
+     * input in its hold (e_out_take_locked()), called after it
+     * (e_out_send()).
      */
-    void		       (*send_gap)(void *arg);
-    void			*send_gap_arg;
+    void		       (*gap_hook)(void *arg, bool frame);
+    void			*gap_hook_arg;
 #endif
 };
 
@@ -133,7 +134,7 @@ struct emu_sends {
     struct emu_tx	tx;
     unsigned		rx_on;		/* RX_CONFIG owed to the medium */
 #if defined(DW1000_EMULATION_TEST_HOOKS)
-    void	       (*gap)(void *arg); /* dw1000_emulation_send_gap() */
+    void	       (*gap)(void *arg, bool frame); /* the gap hook */
     void		*gap_arg;
 #endif
 };

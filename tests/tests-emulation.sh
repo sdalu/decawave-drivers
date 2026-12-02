@@ -128,7 +128,7 @@ for t in $tests; do
     esac
     # timing.c defines __wrap_dw1000_now() to freeze the host clock and
     # calls __real_dw1000_now(), which only the --wrap flag resolves; it
-    # also calls dw1000_emulation_send_gap() and the deadline thread's
+    # also calls dw1000_emulation_gap_hook() and the deadline thread's
     # action counts, which the test hooks compile in
     case $file in
     timing) extra="$extra -Wl,--wrap=dw1000_now -DDW1000_EMULATION_TEST_HOOKS=1" ;;

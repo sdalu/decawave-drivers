@@ -337,20 +337,24 @@ bool dw1000_emulation_timer_wait_actions(struct dw1000_emulation *e,
 					 uint32_t timeout_ms);
 
 /**
- * Run @p fn(@p arg) once, in the gap between the hold that queues a frame
- * and the frame's send: on the thread of the next call into the model
- * that queues one, after the node's lock is released and before the
- * frame goes to the medium. For a test that lands another thread's input
- * (a frame, a completion) in that gap. @p fn runs with no lock held and
- * may not call into this node's driver. Compiled only with
- * DW1000_EMULATION_TEST_HOOKS; off until set, not touched by a reset.
+ * Call @p fn(@p arg, frame) in the gap of every input of the model that
+ * runs a transition (an SPI write, a reset, a frame or a completion from
+ * the medium, a pass of the deadline thread): on that input's thread,
+ * after the node's lock is released and before what the input took goes
+ * to the medium. @p frame is true when this call is about to send a
+ * frame. For a test that parks one thread in its gap and lands another
+ * thread's input there. @p fn runs with no lock held and may not call
+ * into this node's driver. An input that read the hook before it was
+ * cleared may still call it after, so @p arg outlives the clear.
+ * Compiled only with DW1000_EMULATION_TEST_HOOKS; set until cleared, not
+ * touched by a reset.
  *
  * @param e		the emulation
- * @param fn		the function, or NULL to cancel one not yet run
+ * @param fn		the function, or NULL for none
  * @param arg		opaque argument for @p fn
  */
-void dw1000_emulation_send_gap(struct dw1000_emulation *e,
-			       void (*fn)(void *arg), void *arg);
+void dw1000_emulation_gap_hook(struct dw1000_emulation *e,
+			       void (*fn)(void *arg, bool frame), void *arg);
 #endif
 
 /**

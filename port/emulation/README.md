@@ -206,9 +206,10 @@ IRQ thread ◄──────────────────────
 - **A thread never sends what another queued.** The rsvc reader's inputs
   queue no frame and no `RX_CONFIG`, so the reader never calls
   `rsvc_i()`, whose reply only the reader reads.
-- `dw1000_emulation_send_gap(e, fn, arg)` (test hooks) runs `fn` once,
-  on the thread of the next call that queues a frame, between its hold
-  and its send.
+- `dw1000_emulation_gap_hook(e, fn, arg)` (test hooks) is called by
+  every input that runs a transition, on its thread, between its hold
+  and its send, with whether that send carries a frame; set until
+  cleared.
 - The IRQ thread calls the line callback once per edge, in order, never
   twice at once, with no lock held.
 - **The callback may call the driver**, `dw1000_process_events()`
