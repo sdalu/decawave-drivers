@@ -502,6 +502,9 @@ frame arrives                                   + lde_delay
   since holding them would hold `IRQS` high.
 - **Frame past `TX_BUFFER`** (`TXBOFFS + TFLEN > 1024`): the start is
   dropped with a warning.
+- **Frame over `DW1000_FRAME_MAXSIZE`** (`TFLEN` above it, within
+  `TX_BUFFER`): it does not fit the wire packet's frame; the start is
+  dropped with a warning.
 - **Frame filtering**: `FFEN`, `FF*`, `EUI`, `PANADR` stored and read
   back only; no frame rejected, no `AFFREJ`. The largest gap (UM
   §5.2.2: timeouts, `ICRBP`).

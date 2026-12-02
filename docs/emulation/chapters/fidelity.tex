@@ -143,7 +143,9 @@ A \texttt{TRXOFF} or a reset in between sends nothing.
 \paragraph{Starts the model drops.}
 Each with a warning, the state unchanged: a \texttt{TXSTRT} in
 \texttt{RX} or \texttt{RX\_WAIT}, as the chip drops it; a frame past
-\texttt{TX\_BUFFER} (\texttt{TXBOFFS + TFLEN} over 1024); the start
+\texttt{TX\_BUFFER} (\texttt{TXBOFFS + TFLEN} over 1024); a frame
+longer than the wire packet's (\texttt{TFLEN} over
+\texttt{DW1000\_FRAME\_MAXSIZE}); the start
 \texttt{dw1000\_emulation\_drop\_next\_start()} asked for.
 
 \section{Receiving}\label{sec:fidelity-receive}

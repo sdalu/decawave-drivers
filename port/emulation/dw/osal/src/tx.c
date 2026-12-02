@@ -176,6 +176,21 @@ void e_tx_start_locked(struct emu_core *c, emu_time_t now) {
 	return;
     }
 
+    /* A frame longer than DW1000_FRAME_MAXSIZE does not fit the wire
+     * packet's frame (iopkt->tx.frame), whose layout the medium reads
+     * as it stands: the start is dropped like the others.
+     */
+    if (len > DW1000_FRAME_MAXSIZE) {
+	EMU_WARNING("transmit start dropped (TFLEN %d above"
+		    " DW1000_FRAME_MAXSIZE %d; not modelled)",
+		    len, DW1000_FRAME_MAXSIZE);
+	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
+	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
+	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
+	E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
+	return;
+    }
+
     // Sanity check
     DW1000_ASSERT(E_IS_STATE(c, IDLE),
 		  "transmit started from idle");

@@ -3617,6 +3617,69 @@ step_raw_start_past_tx_buffer_dropped(dw1000_t *dw, struct fx *f)
     return frozen(raw_start_past_tx_buffer_frozen, dw, f);
 }
 
+#if !DW1000_WITH_PROPRIETARY_LONG_FRAME
+/* A raw start whose TFLEN is above DW1000_FRAME_MAXSIZE yet within
+ * TX_BUFFER: the frame does not fit the wire packet's, so the model
+ * drops the start: nothing reaches the medium, the chip stays IDLE with
+ * no transmit flag, and no completion comes. dw1000_tx_fctrl() refuses
+ * the length, so TX_FCTRL is written directly.
+ */
+static const char *
+raw_start_over_frame_maxsize_frozen(dw1000_t *dw, struct fx *f)
+{
+    const size_t   len      = DW1000_FRAME_MAXSIZE + 73;
+    const uint32_t tx_flags = DW1000_FLG_SYS_STATUS_TXFRB |
+			      DW1000_FLG_SYS_STATUS_TXPRS |
+			      DW1000_FLG_SYS_STATUS_TXPHS |
+			      DW1000_FLG_SYS_STATUS_TXFRS;
+    const char    *why      = NULL;
+    unsigned       before;
+    uint32_t       tx_fctrl;
+
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    before = fx_counts(f).tx;
+
+    evt_reset();
+    dw1000_txrx_off(dw);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+			tx_flags);
+    if (dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE) != 0) {
+	why = "the driver refused a frame length it can carry";
+	goto done;
+    }
+    tx_fctrl  = _dw1000_reg_read32(dw, DW1000_REG_TX_FCTRL, DW1000_OFF_NONE);
+    tx_fctrl &= ~(uint32_t)DW1000_MSK_TX_FCTRL_TFLE_TFLEN;
+    tx_fctrl |= (uint32_t)len << DW1000_SFT_TX_FCTRL_TFLE_TFLEN;
+    _dw1000_reg_write32(dw, DW1000_REG_TX_FCTRL, DW1000_OFF_NONE, tx_fctrl);
+    (void)dw1000_tx_start(dw, DW1000_TX_IMMEDIATE);
+    settle(f);
+
+    if (fx_counts(f).tx != before) {
+	why = REASON("%u frame(s) reached the medium from a send of %zu"
+		     " octets, above DW1000_FRAME_MAXSIZE",
+		     fx_counts(f).tx - before, len);
+	goto done;
+    }
+    if ((why = flags_are(dw, 0, 1, "after the dropped start")) != NULL)
+	goto done;
+    advance(f, DW1000_USEC_TO_CLOCK(2000));
+    if (line_state(NULL) || evt.tx_done)
+	why = REASON("a completion came for the dropped start (line %d,"
+		     " tx_done %d)", (int)line_state(NULL), (int)evt.tx_done);
+
+done:
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_raw_start_over_frame_maxsize_dropped(dw1000_t *dw, struct fx *f)
+{
+    return frozen(raw_start_over_frame_maxsize_frozen, dw, f);
+}
+#endif
+
 /* CALSTART starts a pulse generator measurement and the chip clears it
  * when the measurement is done, which _dw1000_pg_measure() relies on:
  * it reads back clear after the start, TMEAS and DIR_CONV as written.
@@ -7745,6 +7808,15 @@ main(void)
     {
 	step("a send running past TX_BUFFER is dropped",
 	     step_raw_start_past_tx_buffer_dropped(&sdw, sf));
+#if DW1000_WITH_PROPRIETARY_LONG_FRAME
+	/* TFLEN holds at most 1023, DW1000_FRAME_MAXSIZE with long
+	 * frames: no length can exceed it. */
+	printf("skip: a send above DW1000_FRAME_MAXSIZE is dropped"
+	       " (TFLEN cannot exceed it with long frames)\n");
+#else
+	step("a send above DW1000_FRAME_MAXSIZE is dropped",
+	     step_raw_start_over_frame_maxsize_dropped(&sdw, sf));
+#endif
 	step("CALSTART clears when the measurement is done",
 	     step_pg_calstart_self_clears(&sdw, sf));
 	step("with LDE loading off a good frame reaches rx_ok",
