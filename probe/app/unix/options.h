@@ -19,6 +19,7 @@
 #include <stdlib.h>
 
 #include <dw1000/dw1000.h>
+#include <dw1000/probe/advance.h>
 #include <dw1000/probe/exchange.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/role.h>
@@ -90,6 +91,12 @@ struct probe_options {
      */
     bool     dblbuff;
     struct dw1000_probe_radio radio;
+
+    /* advance: its cycle, and which side runs; advance_set when one of
+     * its options was given, which the receiving side refuses. */
+    struct dw1000_probe_advance_params advance;
+    bool     advance_set;
+    bool     advance_send;
 
     /* The verb and its positional arguments. */
     const char          *verb;

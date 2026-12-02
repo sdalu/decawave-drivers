@@ -22,7 +22,7 @@
 /* The table                                                                 */
 /*===========================================================================*/
 
-/* The one place the five spellings are written down; dw1000_probe_role_name()
+/* The one place the six spellings are written down; dw1000_probe_role_name()
  * and dw1000_probe_role_lookup() are both driven off it, so the two cannot
  * drift apart from one another the way they could if each held its own
  * switch.
@@ -38,6 +38,7 @@ static const struct role_entry role_table[] = {
     { "tx",          DW1000_PROBE_ROLE_TX          },
     { "rx",          DW1000_PROBE_ROLE_RX          },
     { "temperature", DW1000_PROBE_ROLE_TEMPERATURE },
+    { "advance",     DW1000_PROBE_ROLE_ADVANCE     },
 };
 
 #define ROLE_TABLE_COUNT (sizeof(role_table) / sizeof(role_table[0]))

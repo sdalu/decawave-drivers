@@ -1,0 +1,632 @@
+/*
+ * Copyright (c) 2026
+ * Stephane D'Alu, Inria Chroma / Inria Agora, INSA Lyon, CITI Lab.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * The advance role (<dw1000/probe/advance.h>) against port/emulation.
+ *
+ *  - THE CYCLE. A sender run of a few cycles, every kind of frame in
+ *    them, puts on the air exactly the frames of the cycle, in its order,
+ *    each numbered, in its cycle and at its place; the X send taken back
+ *    by TRXOFF never reaches the air. Its ADVTX lines say the same, and
+ *    a delayed frame's TX_STAMP is its programmed instant on the 512-tick
+ *    grid plus the antenna delay.
+ *
+ *  - THE RECEIVER STATE. With rxon the receiver is started after every
+ *    send, and every frame carries the time it was off before it;
+ *    without it, and with no V frame, it is never started, and no frame
+ *    has an off time.
+ *
+ *  - THE RECEIVER. The frames the sender put on the air, delivered to a
+ *    receiver run, each give one ADVRX line with the stamp the medium
+ *    gave it.
+ *
+ * The medium is a thread in this process, the stub of the other probe
+ * tests' kind, so one model plays the sender, then the receiver. It
+ * stamps each arrival from the sender's own TX_STAMP, on a receiver
+ * clock 5 ppm fast that wraps its 40 bits half-way through the run: the
+ * emulation's clock has no receiver-state effect, so the advance the
+ * analyser finds must be 0 for every condition. The two logs are written
+ * to the directory given as the one argument, for
+ * tests/probe/advance-check.rb, run by tests/tests-probe.sh.
+ *
+ * The whole run is under alarm(20).
+ */
+
+#include <errno.h>
+#include <inttypes.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include "dw1000/probe/advance.h"
+
+#include "dw1000/dw1000.h"
+#include "dw1000/emulation.h"
+#include "dw1000/osal.h"
+#include "dw1000/probe/callbacks.h"
+#include "dw1000/probe/osal.h"
+#include "dw1000/probe/record.h"
+#include "rsvc.h"
+
+#define CHECK_REASON_MAX 512
+#include "../common/check.h"
+#include "../emulation/stub.h"
+
+#define CLOCK_MASK   ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
+#define ANTD         16436
+#define FRAMES_MAX   128
+#define LINES_MAX    512
+
+/* The receiver's clock against the sender's, parts per million. */
+#define RX_PPM       5
+
+/* The cycle the run sends, every kind in it. */
+static const char cycle_kinds[] = "IDIXIDIYIWIWIWIVII";
+#define CYCLES 3
+
+
+/*----------------------------------------------------------------------*/
+/* The stub medium                                                      */
+/*----------------------------------------------------------------------*/
+
+struct onair {
+    uint8_t  data[DW1000_FRAME_MAXSIZE];
+    size_t   len;               /* FCS included */
+    uint64_t rx;                /* the stamp a replay gives it */
+};
+
+struct stub {
+    int      fd;
+    pthread_mutex_t lock;
+
+    struct onair frames[FRAMES_MAX];
+    unsigned     nframes;       /* frames sent, recorded */
+    unsigned     rx_configs;    /* receiver starts */
+
+    bool         replay;        /* deliver frames[] on receiver starts */
+    unsigned     delivered;
+};
+
+static void
+stub_tx(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
+	uint64_t id, const struct dw1000_driver_iopkt *in, size_t paylen)
+{
+    struct dw1000_driver_iopkt out;
+    const size_t head = offsetof(struct dw1000_driver_iopkt, tx.frame);
+    const size_t len  = paylen > head ? paylen - head : 0;
+
+    pthread_mutex_lock(&s->lock);
+    if (s->nframes < FRAMES_MAX) {
+	struct onair *f = &s->frames[s->nframes++];
+
+	f->len = len < sizeof(f->data) ? len : sizeof(f->data);
+	memcpy(f->data, in->tx.frame, f->len);
+    }
+    pthread_mutex_unlock(&s->lock);
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+
+    /* An immediate send's stamp; a delayed one's the model sets itself
+     * from DX_TIME. */
+    memset(&out, 0, sizeof(out));
+    out.drvid             = in->drvid;
+    out.type              = DW1000_RSVC_TX_DONE;
+    out.tx_done.timestamp = (DW1000_CLOCK_ROUNDUP(dw1000_emulation_clock())
+			     + in->tx.antenna_delay) & CLOCK_MASK;
+    out.tx_done.seq       = in->tx.seq;
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &out,
+	      offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
+	      sizeof(out.tx_done.seq));
+}
+
+static void
+stub_rx_config(struct stub *s, const struct sockaddr_un *peer,
+	       socklen_t peerlen, uint64_t id)
+{
+    struct dw1000_driver_iopkt out;
+    struct onair f;
+    bool deliver;
+
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+
+    pthread_mutex_lock(&s->lock);
+    s->rx_configs++;
+    deliver = s->replay && s->delivered < s->nframes;
+    if (deliver)
+	f = s->frames[s->delivered++];
+    pthread_mutex_unlock(&s->lock);
+    if (!deliver)
+	return;
+
+    /* The receiver is up once its start is answered. */
+    dw1000_sleep(1000);
+    memset(&out, 0, sizeof(out));
+    out.type         = DW1000_RSVC_RX;
+    out.rx.timestamp = f.rx;
+    memcpy(out.rx.frame, f.data, f.len);
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0, RSVC_HDR_FLG_INTERRUPT,
+	      &out, offsetof(struct dw1000_driver_iopkt, rx.frame) + f.len);
+}
+
+static void *
+stub_medium(void *args)
+{
+    struct stub *s = args;
+
+    for (;;) {
+	uint8_t buf[sizeof(struct rsvc_inhdr) + RSVC_DATA_MAXLEN];
+	struct sockaddr_un peer;
+	socklen_t peerlen = sizeof(peer);
+	struct rsvc_inhdr hdr;
+	struct dw1000_driver_iopkt in;
+	ssize_t n;
+
+	n = recvfrom(s->fd, buf, sizeof(buf), 0,
+		     (struct sockaddr *)&peer, &peerlen);
+	if (n < (ssize_t)sizeof(hdr))
+	    break;
+	memcpy(&hdr, buf, sizeof(hdr));
+
+	if (hdr.type == RSVC_CLOSE) {
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
+	    break;
+	}
+	if (hdr.type != RSVC_UWB_IO) {
+	    /* Every request is answered: silence is a five-second stall. */
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
+	    continue;
+	}
+
+	const size_t paylen = (size_t)n - sizeof(hdr);
+	memset(&in, 0, sizeof(in));
+	memcpy(&in, buf + sizeof(hdr), paylen < sizeof(in) ? paylen : sizeof(in));
+	if (in.type == DW1000_RSVC_TX)
+	    stub_tx(s, &peer, peerlen, hdr.id, &in, paylen);
+	else if (in.type == DW1000_RSVC_RX_CONFIG)
+	    stub_rx_config(s, &peer, peerlen, hdr.id);
+	else
+	    stub_send(s->fd, &peer, peerlen, RSVC_UWB_IO, hdr.id, -1, 0,
+		      NULL, 0);
+    }
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* The lines                                                            */
+/*----------------------------------------------------------------------*/
+
+static char     lines[LINES_MAX][DW1000_PROBE_RECORD_MAX];
+static unsigned nlines;
+
+static void
+collect(const char *line)
+{
+    if (nlines < LINES_MAX)
+	snprintf(lines[nlines++], sizeof(lines[0]), "%s", line);
+}
+
+/* The lines starting with @p tag, in order, at most @p max. */
+static unsigned
+tagged(const char *tag, const char **out, unsigned max)
+{
+    const size_t n = strlen(tag);
+    unsigned k = 0;
+
+    for (unsigned i = 0; i < nlines && k < max; i++)
+	if (strncmp(lines[i], tag, n) == 0 && lines[i][n] == ' ')
+	    out[k++] = lines[i];
+    return k;
+}
+
+/* The value of " key=" in @p line, as a number; false when absent or not
+ * a number. */
+static bool
+field_u64(const char *line, const char *key, uint64_t *v)
+{
+    char pat[32];
+    const char *p;
+    char *end;
+
+    snprintf(pat, sizeof(pat), " %s=", key);
+    if ((p = strstr(line, pat)) == NULL)
+	return false;
+    p += strlen(pat);
+    *v = strtoull(p, &end, 10);
+    return end != p && (*end == ' ' || *end == '\0');
+}
+
+static char
+field_kind(const char *line)
+{
+    const char *p = strstr(line, " kind=");
+
+    return p != NULL ? p[6] : '\0';
+}
+
+static bool
+write_lines(const char *dir, const char *name)
+{
+    char path[512];
+    FILE *f;
+
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    if ((f = fopen(path, "w")) == NULL)
+	return false;
+    for (unsigned i = 0; i < nlines; i++)
+	fprintf(f, "%s\n", lines[i]);
+    return fclose(f) == 0;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* The steps                                                            */
+/*----------------------------------------------------------------------*/
+
+static dw1000_t dw;
+
+static struct dw1000_probe_advance_params
+params(uint32_t cycles, bool rxon, bool everything)
+{
+    struct dw1000_probe_advance_params p = DW1000_PROBE_ADVANCE_PARAMS_DEFAULT;
+
+    p.cycles = cycles;
+    p.rxon   = rxon;
+    p.app    = "test";
+    if (everything) {
+	p.idleoff       = true;
+	p.sweeps        = 2;
+	p.sweep_us[0]   = 300;
+	p.sweep_us[1]   = 1000;
+	p.onsweeps      = 1;
+	p.onsweep_us[0] = 500;
+    }
+    return p;
+}
+
+static void
+stub_reset(struct stub *s)
+{
+    pthread_mutex_lock(&s->lock);
+    s->nframes    = 0;
+    s->rx_configs = 0;
+    s->replay     = false;
+    s->delivered  = 0;
+    pthread_mutex_unlock(&s->lock);
+}
+
+/* What one frame on the air carries, against what its place says. */
+static const char *
+frame_check(const struct onair *f, unsigned i)
+{
+    const unsigned per = sizeof(cycle_kinds) - 1;
+    const uint8_t *d = f->data;
+    uint32_t seq, cycle;
+
+    if (f->len != DW1000_PROBE_ADVANCE_FRAME_LEN + DW1000_CRC_LENGTH ||
+	memcmp(d, "adv", 3) != 0)
+	return REASON("frame %u: not the role's (%zu octets)", i, f->len);
+    seq   = (uint32_t)d[4] | (uint32_t)d[5] << 8 | (uint32_t)d[6] << 16 |
+	    (uint32_t)d[7] << 24;
+    cycle = (uint32_t)d[8] | (uint32_t)d[9] << 8 | (uint32_t)d[10] << 16 |
+	    (uint32_t)d[11] << 24;
+    if (d[3] != cycle_kinds[i % per] || seq != i + 1 || cycle != i / per ||
+	d[12] != i % per)
+	return REASON("frame %u: %c seq %" PRIu32 " cycle %" PRIu32
+		      " index %u, want %c %u %u %u", i, d[3], seq, cycle,
+		      d[12], cycle_kinds[i % per], i + 1, i / per, i % per);
+    return NULL;
+}
+
+/* An ADVTX line of an rxon run against its place, an off time in it, and
+ * a delayed frame's stamp against its instant. */
+static const char *
+line_check(const char *l, unsigned i)
+{
+    const unsigned per = sizeof(cycle_kinds) - 1;
+    uint64_t seq, cycle, index, tx, dx, off;
+
+    if (field_kind(l) != cycle_kinds[i % per] ||
+	!field_u64(l, "seq", &seq) || seq != i + 1 ||
+	!field_u64(l, "cycle", &cycle) || cycle != i / per ||
+	!field_u64(l, "index", &index) || index != i % per ||
+	strstr(l, " status=ok ") == NULL || !field_u64(l, "tx", &tx) ||
+	!field_u64(l, "off_us", &off))
+	return REASON("line %u: %s", i, l);
+    if (strchr("DXY", cycle_kinds[i % per]) != NULL &&
+	(!field_u64(l, "dx", &dx) ||
+	 tx != (((dx & ~(uint64_t)0x1FF) + ANTD) & CLOCK_MASK)))
+	return REASON("line %u: TX_STAMP is not dx on the grid plus the "
+		      "antenna delay: %s", i, l);
+    return NULL;
+}
+
+static struct stub stub;
+
+static const char *
+step_cycle(void)
+{
+    const unsigned want = CYCLES * (sizeof(cycle_kinds) - 1);
+    const struct dw1000_probe_advance_params p = params(CYCLES, true, true);
+    const char *tx[FRAMES_MAX];
+    const char *why;
+
+    stub_reset(&stub);
+    nlines = 0;
+    const struct dw1000_probe_advance_send_result r =
+	dw1000_probe_advance_send_run(&dw, &p, "sender", collect);
+
+    if (r.failed)
+	return REASON("refused, %d", (int)r.refusal);
+    if (r.frames != want || r.sent != want)
+	return REASON("%" PRIu32 " frames, %" PRIu32 " sent, want %u",
+		      r.frames, r.sent, want);
+    if (stub.nframes != want)
+	return REASON("%u frames on the air, want %u", stub.nframes, want);
+    for (unsigned i = 0; i < want; i++)
+	if ((why = frame_check(&stub.frames[i], i)) != NULL)
+	    return why;
+    if (tagged("ADVTX", tx, FRAMES_MAX) != want)
+	return REASON("%u ADVTX lines, want %u",
+		      tagged("ADVTX", tx, FRAMES_MAX), want);
+    for (unsigned i = 0; i < want; i++)
+	if ((why = line_check(tx[i], i)) != NULL)
+	    return why;
+    if (stub.rx_configs < want)
+	return REASON("rxon: %u receiver starts for %u frames",
+		      stub.rx_configs, want);
+    return NULL;
+}
+
+/* The receiver never on, and V, which turns it on, left out. */
+static const char *
+step_never_on(void)
+{
+    struct dw1000_probe_advance_params p = params(1, false, true);
+    const char *tx[FRAMES_MAX];
+
+    p.onsweeps = 0;
+    stub_reset(&stub);
+    nlines = 0;
+    const struct dw1000_probe_advance_send_result r =
+	dw1000_probe_advance_send_run(&dw, &p, "sender", collect);
+    if (r.failed || r.sent != tagged("ADVTX", tx, FRAMES_MAX) || r.sent == 0)
+	return REASON("%" PRIu32 " sent", r.sent);
+    if (stub.rx_configs != 0)
+	return REASON("%u receiver starts, want none", stub.rx_configs);
+    for (unsigned i = 0; i < r.sent; i++)
+	if (strstr(tx[i], " off_us=- ") == NULL)
+	    return REASON("an off time with the receiver never on: %s", tx[i]);
+    return NULL;
+}
+
+/* The arrivals, from the sender's TX_STAMP: a receiver clock RX_PPM fast,
+ * wrapping its 40 bits half-way through the run. */
+static bool
+stamp_arrivals(const char **tx, unsigned n)
+{
+    uint64_t t0 = 0;
+
+    /* The receiver's clock from the first frame on, its rate's. */
+    for (unsigned i = 0; i < n; i++) {
+	uint64_t ts, seq;
+
+	if (!field_u64(tx[i], "tx", &ts) || !field_u64(tx[i], "seq", &seq) ||
+	    seq != i + 1)
+	    return false;
+	if (i == 0)
+	    t0 = ts;
+	const uint64_t d = (ts - t0) & CLOCK_MASK;
+	stub.frames[i].rx = d + (d * RX_PPM + 500000) / 1000000;
+    }
+    /* Set so that the middle frame lands 1000 ticks short of the wrap. */
+    const uint64_t r0 = (CLOCK_MASK + 1) - stub.frames[n / 2].rx - 1000;
+    for (unsigned i = 0; i < n; i++)
+	stub.frames[i].rx = (stub.frames[i].rx + r0) & CLOCK_MASK;
+    return true;
+}
+
+static const char *
+step_receive(const char *dir)
+{
+    static char txlines[FRAMES_MAX][DW1000_PROBE_RECORD_MAX];
+    const char *tx[FRAMES_MAX];
+    const char *rx[FRAMES_MAX];
+    const struct dw1000_probe_advance_params p = params(CYCLES, true, true);
+    unsigned n;
+
+    /* The sender's run, again: its lines and its frames. */
+    stub_reset(&stub);
+    nlines = 0;
+    (void)dw1000_probe_advance_send_run(&dw, &p, "sender", collect);
+    if (dir != NULL && !write_lines(dir, "tx.log"))
+	return REASON("cannot write %s/tx.log", dir);
+    n = tagged("ADVTX", tx, FRAMES_MAX);
+    if (n != stub.nframes || n == 0)
+	return REASON("%u lines for %u frames", n, stub.nframes);
+    for (unsigned i = 0; i < n; i++) {
+	snprintf(txlines[i], sizeof(txlines[0]), "%s", tx[i]);
+	tx[i] = txlines[i];
+    }
+    if (!stamp_arrivals(tx, n))
+	return "an ADVTX line without its stamp or out of order";
+
+    pthread_mutex_lock(&stub.lock);
+    stub.replay = true;
+    pthread_mutex_unlock(&stub.lock);
+    nlines = 0;
+    const struct dw1000_probe_advance_receive_result r =
+	dw1000_probe_advance_receive_run(&dw, 2, &p, "receiver", collect);
+    if (dir != NULL && !write_lines(dir, "rx.log"))
+	return REASON("cannot write %s/rx.log", dir);
+
+    if (r.failed || r.received != n || r.foreign != 0 || r.overrun != 0)
+	return REASON("%" PRIu32 " received, %" PRIu32 " foreign, %" PRIu32
+		      " overrun, want %u", r.received, r.foreign, r.overrun, n);
+    if (tagged("ADVRX", rx, FRAMES_MAX) != n)
+	return "an ADVRX line short";
+    for (unsigned i = 0; i < n; i++) {
+	uint64_t seq, ts;
+
+	if (!field_u64(rx[i], "seq", &seq) || seq != i + 1 ||
+	    field_kind(rx[i]) != field_kind(tx[i]) ||
+	    !field_u64(rx[i], "rx", &ts) || ts != stub.frames[i].rx)
+	    return REASON("line %u: %s", i, rx[i]);
+    }
+    return NULL;
+}
+
+/* The parser the shells share. */
+static const char *
+step_parse_ms(void)
+{
+    uint32_t v[4];
+
+    if (dw1000_probe_advance_parse_ms("16,2", v, 4) != 2 ||
+	v[0] != 16000 || v[1] != 2000)
+	return "16,2";
+    if (dw1000_probe_advance_parse_ms("0.1,0.25,5", v, 4) != 3 ||
+	v[0] != 100 || v[1] != 250 || v[2] != 5000)
+	return "0.1,0.25,5";
+    if (dw1000_probe_advance_parse_ms("", v, 4) != 0 ||
+	dw1000_probe_advance_parse_ms("1,", v, 4) != 0 ||
+	dw1000_probe_advance_parse_ms("0", v, 4) != 0 ||
+	dw1000_probe_advance_parse_ms("0.0001", v, 4) != 0 ||
+	dw1000_probe_advance_parse_ms("41", v, 4) != 0 ||
+	dw1000_probe_advance_parse_ms("1,2,3", v, 2) != 0 ||
+	dw1000_probe_advance_parse_ms(".5", v, 4) != 0)
+	return "a value refused was taken";
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* Bring-up                                                             */
+/*----------------------------------------------------------------------*/
+
+static void
+line_cb(int line, void *args)
+{
+    (void)args;
+    if (line == DW1000_IOLINE_IRQ)
+	dw1000_wake();
+}
+
+static bool
+stub_start(const char *path, pthread_t *thread)
+{
+    struct sockaddr_un addr;
+
+    memset(&stub, 0, sizeof(stub));
+    pthread_mutex_init(&stub.lock, NULL);
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path))
+	return false;
+    memcpy(addr.sun_path, path, strlen(path));
+    if ((stub.fd = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0 ||
+	bind(stub.fd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
+	return false;
+    return pthread_create(thread, NULL, stub_medium, &stub) == 0;
+}
+
+int
+main(int argc, char *argv[])
+{
+    char dir[128];
+    char sockpath[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    pthread_t stub_thread;
+    rsvc_t   *rsvc;
+    struct dw1000_emulation *emulation;
+    struct stat st;
+    const char *out = argc > 1 ? argv[1] : NULL;
+
+    static struct dw1000_ioline ioline_irq   = { .line = DW1000_IOLINE_IRQ };
+    static struct dw1000_ioline ioline_reset = { .line = DW1000_IOLINE_RESET };
+    static dw1000_spi_driver_t  spi;
+    static dw1000_config_t config = {
+	.spi              = &spi,
+	.irq              = &ioline_irq,
+	.reset            = &ioline_reset,
+	.lde_loading      = 1,
+	.dblbuff          = 0,
+	.rxauto           = 0,
+	.tx_antenna_delay = ANTD,
+	.rx_antenna_delay = ANTD,
+	.cb.tx_done       = dw1000_probe_cb_tx_done,
+	.cb.rx_ok         = dw1000_probe_cb_rx_ok,
+	.cb.rx_error      = dw1000_probe_cb_rx_error,
+	.cb.rx_timeout    = dw1000_probe_cb_rx_timeout,
+    };
+    struct dw1000_radio radio = {
+	.channel  = 5,
+	.prf      = DW1000_PRF_64MHZ,
+	.rx_pac   = DW1000_PAC8,
+	.tx_plen  = DW1000_PLEN_128,
+	.tx_pcode = 10,
+	.rx_pcode = 10,
+	.bitrate  = DW1000_BITRATE_6800KBPS,
+	.tx_power = DW1000_TX_POWER_AUTO,
+    };
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    signal(SIGALRM, on_alarm);
+    alarm(20);
+
+    if (!make_socket_dir("advance", dir, sizeof(dir), sockpath,
+			 sizeof(sockpath)) ||
+	!stub_start(sockpath, &stub_thread) ||
+	(rsvc = rsvc_open(sockpath, (char *)"advance", NULL)) == NULL) {
+	fprintf(stderr, "advance: cannot start the medium: %s\n",
+		strerror(errno));
+	return 1;
+    }
+    emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
+    ioline_irq.emulation   = emulation;
+    ioline_reset.emulation = emulation;
+    spi.emulation          = emulation;
+
+    dw1000_init(&dw, &config);
+    dw1000_hardreset(&dw);
+    if (dw1000_initialise(&dw) != 0 || dw1000_configure(&dw, &radio) != 0) {
+	fprintf(stderr, "advance: the chip does not come up\n");
+	return 1;
+    }
+
+    step("the parser of the leads and sweeps", step_parse_ms());
+    step("sender: every cycle's frames, in order", step_cycle());
+    step("sender: the receiver never on", step_never_on());
+    step("receiver: one ADVRX line per frame, its stamp",
+	 step_receive(out));
+
+    dw1000_txrx_off(&dw);
+    dw1000_emulation_stop(emulation);
+    rsvc_close(rsvc);
+    pthread_join(stub_thread, NULL);
+    dw1000_emulation_destroy(emulation);
+    close(stub.fd);
+    unlink(sockpath);
+    step("cleanup", (rmdir(dir) == 0 && stat(dir, &st) < 0 && errno == ENOENT)
+		    ? NULL : REASON("%s is still there", dir));
+
+    return failures == 0 ? 0 : 1;
+}
+
+// Local Variables:
+// mode: c
+// c-basic-offset: 4
+// End:

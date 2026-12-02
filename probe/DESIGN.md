@@ -378,10 +378,17 @@ Each item is something the bench needed and could not get from a board.
    `--rt`, named in the summary, is a second instrument beside it, the
    stress kept one level above the sender and below the kernel's
    interrupt threads. Only this
-   role makes a delayed send, so only the Pi application is built with
-   `DW1000_WITH_PROFILING`, and no other run pays for it.
+   role makes a delayed send through the driver's send, so only the Pi
+   application is built with `DW1000_WITH_PROFILING`, and no other run
+   pays for it.
 
-7. **The same core on Zephyr and on Linux.** Not a reimplementation:
+7. **The counter's advance with the receiver off against on.** The
+   `advance` role: a sender's fixed cycle of immediate and delayed
+   frames, and a receiver that timestamps them, so that a script on the
+   host can say how far the sender's counter moved across each event,
+   seen by another chip's clock. See [The advance role](#the-advance-role).
+
+8. **The same core on Zephyr and on Linux.** Not a reimplementation:
    the same `probe/` sources, over `OSAL=zephyr` and `OSAL=unix`. This
    is what makes a board-to-host pair measurable at all. It holds for
    every role and every read-back: all of them are in `probe/src`, and
@@ -818,6 +825,91 @@ transmit power reaches the chip from exactly one write site inside the
 driver's radio tuning, reached only from `dw1000_configure()`, reading
 the driver's own copy of the configuration, which it holds by value.
 Poking the application's struct reaches neither the copy nor the chip.
+
+## The advance role
+
+A DW1000's counter runs at one rate with its receiver on and another
+with it off (`DW1000.md`, "The clock runs at one rate with the receiver
+on and another with it off"). The chip cannot see this in its own
+stamps: a delayed frame's `TX_STAMP` is its programmed instant by
+construction (UM §3.3). Only a second chip timestamping the frames over
+the air can. The role is that measurement, in the probe's core, so that
+a Pi and a board run the same cycle and their logs go through one
+script.
+
+**The method.** Frames carry their number; the sender logs each one's
+`TX_STAMP`, the receiver each one's `RX_STAMP`. For two immediate
+frames a and b, both heard:
+
+```text
+pair with nothing between:  rho     = (rx_b - rx_a) / (tx_b - tx_a) - 1
+pair around one event s:    advance = (tx_b - tx_a) - (rx_b - rx_a) / (1 + rho)
+```
+
+`rho` is the drift of the two clocks, a few ppm, which follows the dies'
+temperatures through a run; each pair takes the mean `rho` of the pairs
+with nothing between within 0.5 s of it on the sender's clock, not a
+run-wide mean. The pairs with nothing between are the control and come
+out at 0. The rate is the advance over the lead the frame carries, in
+ppm, as the first measurement had it; a second rate is over the time
+the sender's receiver was off before the frame, which the sender
+measures on its host clock under `--rxon` (README, "The advance
+role"). The second is the one the finding is about: X, Y and W carry a
+2 ms or 16 ms lead and all follow about 17 ms off. Time is the 40-bit counter unwrapped by accumulation (it wraps
+every 17.2 s).
+
+**The cycle.** Every event sits between two immediate frames, 10 ms
+each side; a cycle closes on an immediate frame, which with the next
+cycle's first is a pair with nothing between. The events separate what
+the chip does before a frame from how long its receiver was off:
+
+| Kind | Before the frame                                   | The frame  |
+|------|----------------------------------------------------|------------|
+| I    | nothing                                            | at once    |
+| D    | `DX_TIME` = `SYS_TIME` + 2 ms                      | delayed    |
+| X    | armed at 16 ms, `TRXOFF` at 15 ms, re-armed at 2 ms | delayed    |
+| D    | `DX_TIME` = `SYS_TIME` + 16 ms                     | delayed    |
+| Y    | 15 ms idle, then armed at 2 ms (`--idleoff`)       | delayed    |
+| W    | 16 ms idle (`--idleoff`), or t (`--sweep`)         | at once    |
+| V    | 16 ms idle, the receiver on t, then off (`--onsweep`) | at once |
+
+X, Y and W share the receiver-off time (about 17 ms) and differ in what
+was armed: equal advances say the state of the receiver is what counts,
+not the send. W over a sweep of idle times says how fast the step
+comes; V, how fast it goes. Every value is an option (`--leads`,
+`--sweep`, `--onsweep`, `--gap`); the table has the defaults. With
+`--rxon` the receiver is started after each completion and stopped
+before the next frame is written; without it, it is never on but in V.
+One X, with `--rxon`:
+
+```text
+tx    I                                               X            I
+    ──┼───────────────────────────────────────────────┼────────────┼─▸
+      │◂─ 10 ms ──▸│◂─────── 15 ms ────────▸│◂ 2 ms ─▸│◂─ 10 ms ──▸│
+rx  ░░░▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓░░░
+                   arm 16 ms                TRXOFF, arm 2 ms
+```
+
+**Why by hand.** The sender writes the frame, its frame control and
+`DX_TIME` and starts it with `dw1000_tx_start()`, never through
+`dw1000_tx_send()`: X needs a send taken back by `TRXOFF`, which the
+driver's send cannot do, and every kind goes the same way so that X
+differs from D by the cancel alone. It waits for each completion
+before writing the next frame (Errata TX-2), on the capture's latch
+like every role, with no SPI traffic in a lead but the pass an
+interrupt asks for.
+
+**The receiver** is the role's own, not `rx`: `rx` counts frames and
+logs none. It reads each frame from the capture ring with its
+`RX_STAMP`, 40 bits, and writes one `ADVRX` line per frame of the
+role's.
+
+**What the emulation proves.** Its clock has no receiver-state effect,
+so with a medium stamping each arrival from the sender's `TX_STAMP` on
+a receiver clock 5 ppm fast, the analyser must find every condition at
+0 (`tests/probe/advance.c`, then `tests/probe/advance-check.rb`). That
+pins the cycle, the frame numbering, the pairing, the drift and the
+40-bit unwrap; it says nothing of a chip.
 
 ## Facts worth not rediscovering
 

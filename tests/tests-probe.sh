@@ -17,7 +17,7 @@
 # the check, the same way format.c already links port/emulation's clock
 # in without calling it just to prove that builds too.
 #
-# FOUR TESTS, each saying in its own header comment what it covers:
+# FIVE TESTS, each saying in its own header comment what it covers:
 #   format    the lines, the arithmetic behind them and the settle rule,
 #             no radio
 #   exchange  the roles against port/emulation: that a responder run
@@ -25,6 +25,11 @@
 #             line says what the receiver heard and why none of it was
 #             used; and the roles a node runs alone (tx, rx, rx under the
 #             settle rule, temperature)
+#   advance   the advance role's sender and receiver against
+#             port/emulation, then probe/tools/advance-analyse.rb on the
+#             two logs they wrote: every frame paired, and an advance of
+#             0 for every condition, the emulation's clock having no
+#             receiver-state effect
 #   options   the Unix probe's argv (probe/app/unix/options.c, free of
 #             bitters): parse_args() on argv arrays, the options it
 #             stores and the codes and messages it refuses with
@@ -129,6 +134,34 @@ for t in format options exchange exchange_profiling exchange_cir \
 	status=1
     fi
 done
+
+# The advance test: the role's sender and receiver against port/emulation,
+# which write their two logs into a directory of their own; then the
+# analyser on those logs (tests/probe/advance-check.rb), where a Ruby is
+# installed. Without one the gate says the analyser was not run rather
+# than skip it quietly.
+echo "probe: building the advance test, port/emulation, advance.c, $cc"
+mkdir "$tmp/advance.out"
+if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
+	-o "$tmp/advance" "$top/tests/probe/advance.c" $src $libs \
+	> "$tmp/build.log" 2>&1; then
+    sed 's/^/  /' "$tmp/build.log"
+    echo "probe: the advance test does not build"
+    status=1
+elif ! "$tmp/advance" "$tmp/advance.out" > "$tmp/run.log" 2>&1; then
+    sed 's/^/  /' "$tmp/run.log"
+    echo "probe: advance test FAILED"
+    status=1
+elif ! command -v ruby > /dev/null 2>&1; then
+    echo "probe: advance test passed; its analyser was not run: no ruby"
+elif ruby "$top/tests/probe/advance-check.rb" "$tmp/advance.out" \
+	> "$tmp/run.log" 2>&1; then
+    echo "probe: advance test passed, and its analyser"
+else
+    sed 's/^/  /' "$tmp/run.log"
+    echo "probe: advance test's analyser FAILED"
+    status=1
+fi
 
 # The OSAL test: the POSIX OSAL, and port/emulation for the dw1000_now()
 # it defines. The test and the POSIX OSAL are compiled with the probe's

@@ -1,0 +1,261 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# The advance role's analysis: how far the sender's counter moved across
+# each event of its cycle, seen by the receiver's clock.
+#
+#   advance-analyse.rb TX.LOG RX.LOG
+#
+# TX.LOG holds the sender's ADVTX lines, RX.LOG the receiver's ADVRX
+# lines (other lines are skipped). A sender log of the form
+# `TX <kind> <seq> <lead_ms> <tx_stamp> ...` and a receiver log of the
+# form `RX <kind> <seq> <lead_ms> <rx_stamp> ...` are read too.
+#
+# Method, per frame number (seq):
+#
+# 1. Pairs. Two immediate frames (I) a and b, both received, with either
+#    nothing between them or exactly one frame of another kind, s.
+# 2. Drift. From each pair with nothing between:
+#      rho = (rx_b - rx_a) / (tx_b - tx_a) - 1.
+#    Each pair gets the mean rho of those within WINDOW seconds of it on
+#    the sender's clock (time unwrapped over the 40-bit counter), since
+#    the drift follows the dies' temperatures through a run.
+# 3. Advance. For each pair, in ticks:
+#      advance = (tx_b - tx_a) - (rx_b - rx_a) / (1 + rho).
+#    Pairs with nothing between are the control, and come out at 0.
+# 4. Per condition (kind and lead): the count, the mean, the median and
+#    the spread (1.4826 times the median absolute deviation) of the
+#    advance in ns, and the mean over the lead, in ppm (rate_ppm). Then
+#    the mean off time of the events (off_ms: the sender's receiver off
+#    before the frame, the off_us its ADVTX lines carry) and the mean
+#    advance over it (rate_off_ppm); `-` when any event of the condition
+#    has no off time.
+
+module AdvanceAnalyse
+    MASK   = (1 << 40) - 1
+    HZ     = 6.38976e10
+    NS     = 1e9 / HZ
+    WINDOW = 0.5
+    EVENTS = %w[D W C X Y V].freeze
+
+    class Error < StandardError; end
+
+    # One frame of a log: its kind, its lead in us, its stamp in ticks,
+    # and the time the sender's receiver was off before it, in us (nil
+    # when not known)
+    Frame = Data.define(:kind, :lead_us, :ts, :off_us)
+
+    # The difference b - a of two 40-bit stamps, as a signed number
+    def self.diff(a, b)
+        d = (b - a) & MASK
+        (d > (1 << 39) ? d - (1 << 40) : d).to_f
+    end
+
+    # What a log reads into: frame number to Frame
+    module Log
+        def self.read(path, tag, legacy)
+            File.foreach(path).with_object({}) do |line, frames|
+                seq, frame = parse(line, tag, legacy)
+                frames[seq] = frame if frame
+            end
+        end
+
+        def self.parse(line, tag, legacy)
+            words = line.split
+            at = words.index(tag)
+            return keyed(words[(at + 1)..]) if at
+            return unless words.first == legacy
+
+            positional(words[1..])
+        end
+
+        # ADVTX / ADVRX: key=value
+        def self.keyed(words)
+            f = words.to_h { it.split("=", 2) }
+            ts = f["tx"] || f["rx"]
+            return if ts.nil? || ts == "-" || (f["status"] || "ok") != "ok"
+
+            [f["seq"].to_i,
+             Frame.new(f["kind"], f["lead_us"].to_i, ts.to_i,
+                       count(f["off_us"]))]
+        end
+
+        # A number of a line, nil for `-` or none
+        def self.count(word) = word&.match?(/\A\d+\z/) ? word.to_i : nil
+
+        # TX / RX: kind seq lead_ms stamp ...
+        def self.positional(words)
+            kind, seq, lead, ts = words
+            return if ts.nil? || ts == "nil"
+
+            [seq.to_i, Frame.new(kind, lead.to_i * 1000, ts.to_i, nil)]
+        end
+    end
+
+    # One condition's numbers
+    Group = Data.define(:kind, :lead_us, :count, :mean_ns, :median_ns,
+                        :spread_ns, :rate_ppm, :off_us, :rate_off_ppm)
+
+    # The two logs, paired
+    class Run
+        attr_reader :tx, :rx
+
+        def self.load(tx_path, rx_path)
+            new(Log.read(tx_path, "ADVTX", "TX"),
+                Log.read(rx_path, "ADVRX", "RX"))
+        end
+
+        def initialize(tx, rx)
+            @tx = tx
+            @rx = rx
+        end
+
+        # [a, b, s]: s the frame between, nil for none
+        def pairs
+            @pairs ||= immediates.each_cons(2).filter_map do |a, b|
+                next [a, b, nil] if b - a == 1
+
+                [a, b, a + 1] if b - a == 2 && event?(a + 1)
+            end
+        end
+
+        # Frames sent, not immediate and not inside any pair
+        def unpaired
+            inside = pairs.to_set { it[2] }
+            tx.keys.select { tx[it].kind != "I" && !inside.include?(it) }.sort
+        end
+
+        # Frames sent and never heard
+        def unreceived = (tx.keys - rx.keys).sort
+
+        def base = pairs.select { it[2].nil? }
+
+        def drift = base_drifts.sum / base_drifts.size
+
+        def groups
+            raise Error, "no pair of immediate frames with nothing between" \
+                if base.empty?
+
+            pairs.group_by { condition(it[2]) }.sort.map do |(kind, lead), v|
+                group(kind, lead, v.map { advance(it[0], it[1]) },
+                      off_us(v))
+            end
+        end
+
+        private
+
+        def immediates = tx.keys.sort.select { tx[it].kind == "I" && rx[it] }
+
+        def event?(seq) = EVENTS.include?(tx[seq]&.kind)
+
+        def condition(seq)
+            seq ? [tx[seq].kind, tx[seq].lead_us] : ["I", 0]
+        end
+
+        def span(a, b) = AdvanceAnalyse.diff(tx[a].ts, tx[b].ts)
+
+        def heard(a, b) = AdvanceAnalyse.diff(rx[a].ts, rx[b].ts)
+
+        def advance(a, b) = span(a, b) - (heard(a, b) / (1 + drift_at(a)))
+
+        def base_drifts
+            @base_drifts ||= base.map do |a, b, _|
+                (heard(a, b) / span(a, b)) - 1
+            end
+        end
+
+        # Seconds on the sender's clock, unwrapped by accumulation
+        def at
+            @at ||= begin
+                acc = 0.0
+                seqs = tx.keys.sort
+                first = { seqs.first => 0.0 }
+                seqs.each_cons(2).with_object(first) do |(p, s), h|
+                    acc += span(p, s)
+                    h[s] = acc / HZ
+                end
+            end
+        end
+
+        def base_at = @base_at ||= base.map { at[it[0]] }
+
+        # The mean drift of the base pairs within WINDOW of seq; the run's
+        # when none is that close
+        def drift_at(seq)
+            t = at[seq]
+            near = base_at.each_index.select { (base_at[it] - t).abs <= WINDOW }
+            return drift if near.empty?
+
+            near.sum { base_drifts[it] } / near.size
+        end
+
+        # The mean off time of the events of a condition's pairs, nil for
+        # the control and when any event's is not known
+        def off_us(pairs)
+            offs = pairs.map { it[2] && tx[it[2]].off_us }
+            offs.all? ? offs.sum.to_f / offs.size : nil
+        end
+
+        def group(kind, lead_us, ticks, off)
+            mean, median, spread = AdvanceAnalyse.stats(ticks)
+            Group.new(kind, lead_us, ticks.size, mean * NS, median * NS,
+                      spread * NS, AdvanceAnalyse.ppm(mean, lead_us), off,
+                      off && AdvanceAnalyse.ppm(mean, off))
+        end
+    end
+
+    # Ticks over microseconds, in ppm; nil over none
+    def self.ppm(ticks, us)
+        us.zero? ? nil : ticks / (us * 1e-6 * HZ) * 1e6
+    end
+
+    # Mean, median, and 1.4826 times the median absolute deviation
+    def self.stats(values)
+        v = values.sort
+        median = v[v.size / 2]
+        mad = v.map { (it - median).abs }.sort[v.size / 2]
+        [v.sum / v.size, median, mad * 1.4826]
+    end
+
+    def self.report(run, out = $stdout)
+        out.puts header(run)
+        out.puts "kind lead_ms pairs  mean_ns median_ns spread_ns rate_ppm  " \
+                 "off_ms rate_off_ppm"
+        run.groups.each { out.puts line(it) }
+    end
+
+    def self.header(run)
+        drift = format("%+.3f", run.drift * 1e6)
+        "frames: sent #{run.tx.size}, received #{run.rx.size}, " \
+            "unreceived #{list(run.unreceived)}, " \
+            "unpaired #{list(run.unpaired)}\n" \
+            "receiver drift against the sender: #{drift} ppm " \
+            "(#{run.base.size} pairs with nothing between; " \
+            "local window #{WINDOW} s)"
+    end
+
+    def self.list(seqs) = seqs.empty? ? "-" : seqs.join(",")
+
+    LINE = "%<kind>-4s %<lead>7.3f %<count>5d %<mean>+8.2f %<median>+9.2f " \
+           "%<spread>9.2f %<rate>8s %<off>7s %<rate_off>12s"
+
+    def self.line(g)
+        format(LINE, kind: g.kind, lead: g.lead_us / 1000.0, count: g.count,
+                     mean: g.mean_ns, median: g.median_ns,
+                     spread: g.spread_ns, rate: num("%+.3f", g.rate_ppm),
+                     off: num("%.3f", g.off_us&./(1000.0)),
+                     rate_off: num("%+.3f", g.rate_off_ppm))
+    end
+
+    def self.num(fmt, value) = value ? format(fmt, value) : "-"
+end
+
+if $PROGRAM_NAME == __FILE__
+    abort "usage: #{File.basename($PROGRAM_NAME)} TX.LOG RX.LOG" \
+        unless ARGV.size == 2
+    begin
+        AdvanceAnalyse.report(AdvanceAnalyse::Run.load(*ARGV))
+    rescue AdvanceAnalyse::Error, SystemCallError => e
+        abort "#{File.basename($PROGRAM_NAME)}: #{e.message}"
+    end
+end

@@ -28,6 +28,8 @@ probe/
                          exchange.h   twr_init, twr_resp and their
                                       parameters
                          solo.h       tx, rx, temperature, the read-backs
+                         advance.h    the advance role, its sender and
+                                      its receiver
                          callbacks.h  the four radio callbacks, with the
                                       receiver re-arm
                          osal.h       what a host supplies
@@ -48,6 +50,8 @@ probe/
                                       read-backs
                          stress.c     the tx role's preemption stress
                          stress.h     its entry points (private)
+                         advance.c    the advance role
+  tools/advance-analyse.rb  the advance role's analysis, on the host
   port/{posix,zephyr}/osal/src/osal.c
   app/unix/              the Raspberry Pi application, and build.sh
 ```
@@ -90,6 +94,8 @@ probe [options] tx <count>
 probe [options] rx <seconds>
 probe [options] --settle rx
 probe [options] temperature [<seconds>]
+probe [options] advance send <cycles>
+probe [options] advance receive <seconds>
 probe [options] info | config | power
 
   own_addr    this node's address, hex accepted (0xc939)
@@ -149,6 +155,13 @@ probe [options] info | config | power
   --settle-threshold=DEG  the spread of those means below (default 0.2)
   --settle-give-up=S      stop trying after (default 900)
                     each --settle-* implies --settle
+  --leads=MS,MS     advance send: the long and the short lead (16,2)
+  --gap=MS          advance send: after each frame (default 10)
+  --rxon            advance send: the receiver on between the sends
+  --idleoff         advance send: the Y and W frames too
+  --sweep=MS,...    advance send: a W frame after each idle time
+  --onsweep=MS,...  advance send: a V frame after each on time
+                    (ms, three decimals at most, up to 40, eight a list)
 ```
 
 The options come before the role; `--help` prints them and `--version`
@@ -476,8 +489,8 @@ After the radio, the line says what the run read with: `dblbuff` and
 `rxauto` from the driver's configuration, `send` (`immediate` or
 `delayed`, or `-` for a role that sends nothing) and `cir` (0 or 1)
 from the role, which knows them and the chip does not. The two-way
-exchanges send immediately, `tx` with `--lead` sends delayed, `rx` and
-`temperature` send nothing, and `cir` is 1 for a two-way run given
+exchanges send immediately, `tx` with `--lead` and `advance send` send
+delayed, `rx`, `temperature` and `advance receive` send nothing, and `cir` is 1 for a two-way run given
 `--cir`, 0 everywhere else.
 
 The roles a node runs alone emit `TEMP` lines instead: elapsed seconds,
@@ -602,6 +615,107 @@ A single-sided CIR run pauses 4 ms before REPORT instead of 2 ms, at
 both ends, so the initiator's CIR read is done before the REPORT comes;
 both ends must be given `--cir` for the two pauses to agree.
 
+## The advance role
+
+How far a sender's counter moves, seen by another chip's clock, while
+its receiver is off against on; the cycle and the method are in
+[`DESIGN.md`](DESIGN.md#the-advance-role). Two nodes: start the
+receiver first, for longer than the sender's cycles take (about 0.12 s
+a cycle at the defaults, 0.2 s with `--idleoff` and a few sweeps), then the
+sender. Each writes its log; the analysis runs on the host.
+
+```sh
+probe --node=rpi-d advance receive 60 > rx.log
+probe --node=rpi-b --rxon --idleoff advance send 150 > tx.log
+probe/tools/advance-analyse.rb tx.log rx.log
+```
+
+The sender's lines: `SETUP`, an `ADVANCE` banner, then per cycle a
+`TEMP` line and one `ADVTX` line per frame, in send order:
+
+```text
+ADVANCE side=send cycles=150 first_us=16000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
+ADVTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
+ADVTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
+```
+
+| Key       | What it is                                                    |
+|-----------|---------------------------------------------------------------|
+| `kind`    | `I` `D` `X` `Y` `W` `V`, as `DESIGN.md` tabulates them         |
+| `seq`     | the frame's number in the run, from 1; the analyser pairs on it |
+| `cycle`, `index` | the cycle, from 0, and the frame's place in it, from 0 |
+| `lead_us` | D, X, Y: the lead of the send that fired; W: the idle time; V: the on time; I: 0 |
+| `tx`      | `TX_STAMP`, 40-bit ticks; `-` when the frame did not go       |
+| `dx`      | the programmed `DX_TIME` of a delayed frame, else `-`         |
+| `off_us`  | how long the receiver was off before the frame, below; `-` when it was never on |
+| `on_us`   | V: the on time the host measured, else `-`                    |
+| `status`  | `ok`; `late`, `busy`, `refused` (the start refused); `lost` (no completion) |
+
+The banner says which code made the run: `driver` is the driver's
+version with its commit (`DW1000_VERSION_FULL`), `app` the
+application's build (`probe-unix` here), `firmware` a firmware's commit
+where the application has one, `-` otherwise. The receiver's banner is
+`ADVANCE side=receive seconds=…` with the same three, then one `ADVRX`
+line per frame of the role's it heard:
+
+```text
+ADVRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=advance run=-
+```
+
+`rx` is `RX_STAMP`, 40-bit ticks. Other frames are counted, not logged;
+both ends end with a summary line (`advance: N frames, …`).
+
+The analyser reads the two logs (any other line is skipped), and also
+the `TX`/`RX` logs of the older Pi harness (lead in ms, stamp fourth).
+Its output, on the emulation's logs (`make tests`), where every
+condition is 0:
+
+```text
+frames: sent 54, received 54, unreceived -, unpaired -
+receiver drift against the sender: +5.000 ppm (5 pairs with nothing between; local window 0.5 s)
+kind lead_ms pairs  mean_ns median_ns spread_ns rate_ppm  off_ms rate_off_ppm
+D      2.000     3    -0.01     -0.01      0.00   -0.003   2.015       -0.003
+D     16.000     3    -0.00     +0.00      0.00   -0.000  16.014       -0.000
+I      0.000     5    -0.00     -0.00      0.02        -       -            -
+V      0.500     3    -0.00     -0.01      0.02   -0.008   0.047       -0.082
+X      2.000     3    -0.01     -0.01      0.01   -0.004  17.060       -0.000
+```
+
+One line per condition, kind and lead: the pairs, the advance's mean,
+median and spread (1.4826 times the median absolute deviation) in ns,
+the mean over the lead in ppm (`rate_ppm`, the original method's), then
+the events' mean off time (`off_ms`) and the mean advance over it
+(`rate_off_ppm`). `unreceived` and `unpaired` list the frame numbers
+the receiver missed and the events left outside a pair. X is listed at
+the lead it fired with, so its `rate_ppm` is over 2 ms though its
+receiver was off about 17 ms; its `rate_off_ppm` is over the 17 ms.
+A short off time magnifies the stamps' noise: V's 47 us above turns
+0.004 ns into 0.08 ppm.
+
+The off time is measured by the sender on its own host clock, from the
+`TRXOFF` that turned the receiver off for the frame to the start
+returning, plus, for a delayed frame, its lead, the wait from the start
+to `DX_TIME`; the preamble before the RMARKER is not counted. Per kind,
+with `--rxon`:
+
+| Kind | `off_us` is about                                    |
+|------|------------------------------------------------------|
+| I    | the write and the start, tens of us                   |
+| D    | the lead                                             |
+| X    | the long lead less 1 ms, then the short lead (17 ms) |
+| Y    | the same, idle in place of the armed send             |
+| W    | the idle time                                        |
+| V    | from the `TRXOFF` that ends its on time: tens of us   |
+
+With the receiver never on there is no `TRXOFF` to count from: the
+receiver has been off since the run began, so every frame's off time is
+the whole run, the same for the events and for the immediate frames
+around them. No value would mean anything, so the sender prints `-`,
+the analyser prints `-` for `off_ms` and `rate_off_ppm`, and such a run
+is read by its advance and `rate_ppm`. V is the exception: its
+receiver is on before it in every run, so it always has one. The older
+harness's logs carry no off time, and give `-` too.
+
 ## Two platforms, one instrument
 
 Both applications run the roles in `src/`; what differs is the shell
@@ -612,7 +726,7 @@ are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |
-| roles | `twr_init` `twr_resp` `tx` `rx` `temperature` | the same, plus `temp` as an old name for `temperature` |
+| roles | `twr_init` `twr_resp` `tx` `rx` `temperature` `advance` | the same but `advance`, not wired yet, plus `temp` as an old name for `temperature` |
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
@@ -626,7 +740,7 @@ gaps alone and says afterwards if lines were lost.
 
 ## What `make tests` proves
 
-`make tests-probe` runs four tests, none needing hardware:
+`make tests-probe` runs five tests, none needing hardware:
 
 - **format**: the line format, the arithmetic behind it and the settle
   rule (a still die, a die dithering a whole LSB between readings, a
@@ -656,6 +770,16 @@ gaps alone and says afterwards if lines were lost.
   refuses the mode. It overrides the POLL budgets,
   because a gate cannot prove a wait terminates by waiting out a
   sixty-second one.
+- **advance**: the advance role against `port/emulation`, one model
+  playing the sender, then the receiver: that three cycles put on the
+  air every frame of the cycle in its order, numbered, the X send taken
+  back never reaching the air, with a delayed frame's `TX_STAMP` its
+  `dx` on the 512-tick grid plus the antenna delay; that without
+  `--rxon` the receiver is never started; that the receiver logs every
+  frame with the stamp the medium gave it; then, where a Ruby is
+  installed, `tools/advance-analyse.rb` on the two logs: every frame
+  heard and paired, every kind a condition, every advance 0 within
+  0.05 ns, the emulation's clock having no receiver-state effect.
 - **options**: the Unix shell's command surface (`parse_args()`, in
   `app/unix/options.c`): every verb and its arguments, every option's
   accepted and refused values, a value given twice, and each refusal's

@@ -1,0 +1,235 @@
+/*
+ * Copyright (c) 2026
+ * Stephane D'Alu, Inria Chroma / Inria Agora, INSA Lyon, CITI Lab.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#ifndef DW1000_PROBE_ADVANCE_H
+#define DW1000_PROBE_ADVANCE_H
+
+/**
+ * @file    advance.h
+ * @brief   The advance role: how far a sender's counter moves, seen by
+ *          another chip's clock, with its receiver off against on.
+ *
+ * Two sides, one node each. The sender runs a fixed cycle of frames,
+ * immediate and delayed, its receiver switched on between them or never
+ * on, and emits one `ADVTX` line per frame with the chip's TX_STAMP. The
+ * receiver listens and emits one `ADVRX` line per frame of the cycle it
+ * hears, with its RX_STAMP. Each frame carries its kind, its number in
+ * the run, its cycle and its place in the cycle, so that a host-side
+ * script (probe/tools/advance-analyse.rb) pairs the two logs. The
+ * advance of the sender's counter across an event is
+ *
+ *     advance = (tx_b - tx_a) - (rx_b - rx_a) / (1 + rho)
+ *
+ * for the two immediate frames a and b around it, rho being the drift of
+ * the two clocks, taken from pairs of immediate frames with nothing
+ * between them. The cycle and the method are in probe/DESIGN.md, "The
+ * advance role".
+ *
+ * Chip mechanism, under the contract of <dw1000/probe/solo.h>: driven
+ * through <dw1000/dw1000.h> and <dw1000/probe/osal.h>, fed by the
+ * probe's radio callbacks, every line but `SETUP` handed to the caller's
+ * @p emit_line. The sender drives the transmitter by hand
+ * (dw1000_tx_write_frame_data(), dw1000_tx_fctrl(), dw1000_txrx_set_time(),
+ * dw1000_tx_start()), never through dw1000_tx_send(): a send armed and
+ * taken back by TRXOFF is part of the cycle, and the driver's send has
+ * no way to take one back.
+ *
+ * @addtogroup PROBE
+ * @{
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include <dw1000/dw1000.h>
+
+/*===========================================================================*/
+/* Defaults and bounds                                                       */
+/*===========================================================================*/
+
+/** @brief The long lead: X armed at it and taken back, D at it, Y and W
+ *         idle for about it. */
+#define DW1000_PROBE_ADVANCE_FIRST_US   16000u
+
+/** @brief The short lead: D at it, X and Y re-armed at it. */
+#define DW1000_PROBE_ADVANCE_FIRED_US    2000u
+
+/** @brief After each frame's completion, before the next frame. */
+#define DW1000_PROBE_ADVANCE_GAP_US     10000u
+
+/** @brief The longest lead, sweep or on time: a frame's completion is
+ *         waited for its lead and DW1000_PROBE_ADVANCE_DONE_US more. */
+#define DW1000_PROBE_ADVANCE_LEAD_MAX_US 40000u
+
+/** @brief How long past its lead a frame's completion is waited for. */
+#define DW1000_PROBE_ADVANCE_DONE_US    50000u
+
+/** @brief How far ahead of its instant the X send is taken back. The
+ *         long lead must be above it. */
+#define DW1000_PROBE_ADVANCE_CANCEL_US   1000u
+
+/** @brief The most values a sweep takes. */
+#define DW1000_PROBE_ADVANCE_SWEEP_MAX  8u
+
+/** @brief The octets of the role's frame, the CRC the chip appends not
+ *         included: `adv`, the kind, the frame number (u32), the cycle
+ *         (u32), the place in the cycle (u8), the lead in us (u32),
+ *         little-endian. */
+#define DW1000_PROBE_ADVANCE_FRAME_LEN  17u
+
+/*===========================================================================*/
+/* Parameters                                                                */
+/*===========================================================================*/
+
+/**
+ * @brief What the sender's cycle holds, and what the banner says.
+ *
+ * Every cycle sends, each between two immediate frames (kind I): a
+ * delayed frame at @p fired_us (D), a send armed at @p first_us, taken
+ * back by TRXOFF DW1000_PROBE_ADVANCE_CANCEL_US short of its instant and
+ * re-armed at @p fired_us (X), and a delayed frame at @p first_us (D).
+ * With @p idleoff, @p first_us less DW1000_PROBE_ADVANCE_CANCEL_US of
+ * idle then a delayed send at @p fired_us (Y), and @p first_us of idle
+ * then an immediate send (W). Per @p sweep_us value t, t of idle then an
+ * immediate send (W). Per @p onsweep_us value t, @p first_us of idle,
+ * the receiver on for t, then off and an immediate send (V). The cycle
+ * ends on an immediate frame, which with the next cycle's first is a
+ * pair with nothing between.
+ *
+ * With @p rxon the receiver is turned on after every completed send and
+ * off before the next; without, it is never turned on but by V.
+ */
+struct dw1000_probe_advance_params {
+    uint32_t cycles;        /**< cycles to send (sender)                   */
+    uint32_t first_us;      /**< the long lead                             */
+    uint32_t fired_us;      /**< the short lead                            */
+    uint32_t gap_us;        /**< after each frame's completion             */
+    bool     rxon;          /**< the receiver on between the sends         */
+    bool     idleoff;       /**< the Y and W frames                        */
+    uint8_t  sweeps;        /**< values in @p sweep_us                     */
+    uint8_t  onsweeps;      /**< values in @p onsweep_us                   */
+    uint32_t sweep_us[DW1000_PROBE_ADVANCE_SWEEP_MAX];
+                            /**< idle before a W, one W each               */
+    uint32_t onsweep_us[DW1000_PROBE_ADVANCE_SWEEP_MAX];
+                            /**< the receiver on before a V, one V each    */
+    const char *app;        /**< the application's build identity, one
+                                 word (`probe-unix`); NULL prints `-`      */
+    const char *firmware;   /**< the firmware's commit, one word, when the
+                                 application has one; NULL prints `-`      */
+};
+
+/** @brief The defaults: 16 and 2 ms, 10 ms after each frame, the
+ *         receiver never on, no Y, W or V. */
+#define DW1000_PROBE_ADVANCE_PARAMS_DEFAULT {                   \
+        .cycles   = 0,                                          \
+        .first_us = DW1000_PROBE_ADVANCE_FIRST_US,              \
+        .fired_us = DW1000_PROBE_ADVANCE_FIRED_US,              \
+        .gap_us   = DW1000_PROBE_ADVANCE_GAP_US,                \
+    }
+
+/**
+ * @brief Whether a sender can run @p p.
+ *
+ * At least one cycle; both leads, every sweep and on time from 1 us to
+ * DW1000_PROBE_ADVANCE_LEAD_MAX_US; the long lead above
+ * DW1000_PROBE_ADVANCE_CANCEL_US; a gap from
+ * 1 us to DW1000_PROBE_ADVANCE_LEAD_MAX_US; at most
+ * DW1000_PROBE_ADVANCE_SWEEP_MAX values per sweep. The leads against
+ * the preamble airtime are the run's to check, once the radio is known.
+ *
+ * @param[out] why  the reason when false, NULL to ignore
+ */
+bool dw1000_probe_advance_params_valid(
+    const struct dw1000_probe_advance_params *p, const char **why);
+
+/**
+ * @brief Parse a list of milliseconds, `16,2` or `0.1,0.25,5`.
+ *
+ * Each value a decimal number of milliseconds with up to three decimals,
+ * stored in microseconds; at most @p max values, each from 1 us to
+ * DW1000_PROBE_ADVANCE_LEAD_MAX_US. The shells spell the role's lead and
+ * sweep options with it, so that the two platforms take the same values.
+ *
+ * @return the count of values, 0 when @p s is refused (@p out may then
+ *         be partly written)
+ */
+size_t dw1000_probe_advance_parse_ms(const char *s, uint32_t *out,
+                                     size_t max);
+
+/*===========================================================================*/
+/* The sender                                                                */
+/*===========================================================================*/
+
+/** @brief Why a sender run was refused, nothing emitted and nothing sent. */
+enum dw1000_probe_advance_refusal {
+    DW1000_PROBE_ADVANCE_REFUSED_NONE = 0, /**< not refused                */
+    DW1000_PROBE_ADVANCE_REFUSED_PARAMS,   /**< dw1000_probe_advance_params_valid()
+                                                said no                    */
+    DW1000_PROBE_ADVANCE_REFUSED_LEAD,     /**< a lead not above the
+                                                preamble airtime           */
+};
+
+/** @brief What one sender run produced. */
+struct dw1000_probe_advance_send_result {
+    bool     failed;        /**< refused: nothing else here means anything */
+    enum dw1000_probe_advance_refusal refusal;
+    uint32_t frames;        /**< frames attempted, one ADVTX line each     */
+    uint32_t sent;          /**< reported out, their TX_STAMP read          */
+    uint32_t late;          /**< refused by the chip as too late           */
+    uint32_t refused;       /**< refused otherwise by dw1000_tx_start()    */
+    uint32_t lost;          /**< started, no completion within the lead and
+                                 DW1000_PROBE_ADVANCE_DONE_US              */
+};
+
+/**
+ * @brief Send @p p->cycles cycles of the advance role.
+ *
+ * Emits `SETUP`, then an `ADVANCE` banner (`side=send`, the cycle's
+ * parameters, the driver's version, @p p->app and @p p->firmware), then
+ * per cycle a `TEMP` line and one `ADVTX` line per frame, in send order.
+ */
+struct dw1000_probe_advance_send_result
+dw1000_probe_advance_send_run(dw1000_t *dw,
+                              const struct dw1000_probe_advance_params *p,
+                              const char *node_name,
+                              void (*emit_line)(const char *line));
+
+/*===========================================================================*/
+/* The receiver                                                              */
+/*===========================================================================*/
+
+/** @brief What one receiver run produced. */
+struct dw1000_probe_advance_receive_result {
+    bool     failed;        /**< the receiver did not start: nothing else
+                                 here means anything                       */
+    uint32_t elapsed_ds;    /**< how long it listened, tenths of a second  */
+    uint32_t received;      /**< frames of the role's, one ADVRX line each */
+    uint32_t foreign;       /**< other frames, not logged                  */
+    uint32_t rejected;      /**< receptions the chip rejected              */
+    uint32_t overrun;       /**< frames the capture ring lost before they
+                                 were read                                 */
+};
+
+/**
+ * @brief Listen @p seconds for the sender's frames.
+ *
+ * Emits `SETUP`, an `ADVANCE` banner (`side=receive`, the driver's
+ * version, @p p->app and @p p->firmware; the rest of @p p is the
+ * sender's and unused here), then one `ADVRX` line per frame of the
+ * role's heard, with its RX_STAMP. Single buffered, the receiver is
+ * re-armed after each frame from the role's loop, as the rx role does.
+ */
+struct dw1000_probe_advance_receive_result
+dw1000_probe_advance_receive_run(dw1000_t *dw, uint32_t seconds,
+                                 const struct dw1000_probe_advance_params *p,
+                                 const char *node_name,
+                                 void (*emit_line)(const char *line));
+
+/** @} */
+
+#endif

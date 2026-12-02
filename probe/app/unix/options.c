@@ -63,6 +63,11 @@ usage(FILE *out, const char *prog)
         "  temperature [<seconds>]\n"
         "              radio stopped, sample the die; no seconds: one\n"
         "              reading\n"
+        "  advance send <cycles>\n"
+        "  advance receive <seconds>\n"
+        "              the counter's advance with the receiver off against\n"
+        "              on: the sender's cycle of frames (ADVTX lines), the\n"
+        "              receiver's stamps of them (ADVRX lines)\n"
         "\n"
         "read-backs (bring the radio up, print, exit):\n"
         "  info        chip and lot id, OTP references, radio, power\n"
@@ -118,6 +123,16 @@ usage(FILE *out, const char *prog)
         "  --settle-threshold=DEG rx: their means' spread below (0.2)\n"
         "  --settle-give-up=S     rx: give up after (default 900)\n"
         "                    each --settle-* implies --settle\n"
+        "  --leads=MS,MS     advance send: the long and the short lead\n"
+        "                    (default 16,2)\n"
+        "  --gap=MS          advance send: after each frame (default 10)\n"
+        "  --rxon            advance send: the receiver on between the sends\n"
+        "                    (default: never on)\n"
+        "  --idleoff         advance send: the Y and W frames too\n"
+        "  --sweep=MS,...    advance send: a W frame after each idle time\n"
+        "  --onsweep=MS,...  advance send: a V frame after each on time\n"
+        "                    (advance values: ms, three decimals at most,\n"
+        "                    up to 40, eight per list)\n"
         "\n"
         "  --help            this, and exit\n"
         "  --version         the probe's driver and bitters, and exit\n",
@@ -168,7 +183,11 @@ probe_options_default(struct probe_options *o, const char *prog)
         .role          = DW1000_PROBE_ROLE__COUNT,
         .count         = 0,
         .seconds       = 0,
+        .advance       = DW1000_PROBE_ADVANCE_PARAMS_DEFAULT,
+        .advance_set   = false,
+        .advance_send  = false,
     };
+    o->advance.app = "probe-unix";
 
     dw1000_probe_radio_default(
         &o->radio,
@@ -194,6 +213,9 @@ static struct {
     { "--settle-windows",   false },
     { "--settle-threshold", false },
     { "--settle-give-up",   false },
+    { "--leads",            false },
+    { "--sweep",            false },
+    { "--onsweep",          false },
     { "--power",            false },
     { "--node",             false },
     { "--channel",          false },
@@ -315,6 +337,35 @@ parse_option(struct probe_options *o, const char *a)
             DIE("invalid --settle-give-up value '%s'", a + 17);
         o->settle_params.give_up_s = (uint32_t)v;
         o->settle = true;
+    } else if (strncmp(a, "--leads=", 8) == 0) {
+        uint32_t leads[2];
+
+        if (dw1000_probe_advance_parse_ms(a + 8, leads, 2) != 2)
+            DIE("invalid --leads value '%s' (FIRST,FIRED, ms)", a + 8);
+        o->advance.first_us = leads[0];
+        o->advance.fired_us = leads[1];
+        o->advance_set      = true;
+    } else if (strcmp(a, "--rxon") == 0) {
+        o->advance.rxon = true;
+        o->advance_set  = true;
+    } else if (strcmp(a, "--idleoff") == 0) {
+        o->advance.idleoff = true;
+        o->advance_set     = true;
+    } else if (strncmp(a, "--sweep=", 8) == 0) {
+        size_t n = dw1000_probe_advance_parse_ms(a + 8, o->advance.sweep_us,
+                                                 DW1000_PROBE_ADVANCE_SWEEP_MAX);
+        if (n == 0)
+            DIE("invalid --sweep value '%s' (ms,...)", a + 8);
+        o->advance.sweeps = (uint8_t)n;
+        o->advance_set    = true;
+    } else if (strncmp(a, "--onsweep=", 10) == 0) {
+        size_t n = dw1000_probe_advance_parse_ms(a + 10,
+                                                 o->advance.onsweep_us,
+                                                 DW1000_PROBE_ADVANCE_SWEEP_MAX);
+        if (n == 0)
+            DIE("invalid --onsweep value '%s' (ms,...)", a + 10);
+        o->advance.onsweeps = (uint8_t)n;
+        o->advance_set      = true;
     } else if (strncmp(a, "--power=", 8) == 0) {
         if (!dw1000_probe_parse_power(a + 8, &o->power))
             DIE("invalid --power value '%s'", a + 8);
@@ -376,14 +427,17 @@ parse_verb(struct probe_options *o, const char *verb)
      * one that settled. */
     const bool is_twr_init = action == ACTION_ROLE &&
                              role == DW1000_PROBE_ROLE_TWR_INIT;
+    const bool is_advance  = action == ACTION_ROLE &&
+                             role == DW1000_PROBE_ROLE_ADVANCE;
 
     if ((o->twr.ss && !o->is_twr) ||
         (o->twr.cir && !o->is_twr) ||
         (o->warmup_set && !(action == ACTION_ROLE &&
                             role == DW1000_PROBE_ROLE_TWR_INIT)) ||
-        (o->gap_set && !(is_twr_init ||
+        (o->gap_set && !(is_twr_init || is_advance ||
                          (action == ACTION_ROLE &&
                           role == DW1000_PROBE_ROLE_TX))) ||
+        (o->advance_set && !is_advance) ||
         (o->jitter_us &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
         (o->jitter_us && o->delayed.lead_us) ||
@@ -399,6 +453,50 @@ parse_verb(struct probe_options *o, const char *verb)
     if (o->settle && !dw1000_probe_settle_params_valid(&o->settle_params)) {
         fprintf(stderr, "%s: these settle values cannot settle: the give-up "
                 "must cover the windows, a window one reading\n", prog);
+        return EXIT_USAGE;
+    }
+    return PROBE_PARSE_GO_ON;
+}
+
+/* advance's two arguments: the side, then cycles (send) or seconds
+ * (receive). The cycle's options belong to the sender, and the receiving
+ * side refuses them. */
+static int
+parse_advance(struct probe_options *o, char **args)
+{
+    const char *prog = o->prog;
+    const char *why;
+    unsigned long v;
+
+    if (strcmp(args[0], "send") == 0) {
+        o->advance_send = true;
+    } else if (strcmp(args[0], "receive") != 0) {
+        fprintf(stderr, "%s: advance: '%s' is neither send nor receive\n",
+                prog, args[0]);
+        return EXIT_USAGE;
+    } else if (o->advance_set || o->gap_set) {
+        fprintf(stderr, "%s: an option given does not apply to 'advance"
+                " receive'\n", prog);
+        return EXIT_USAGE;
+    }
+
+    if (!parse_ulong(args[1], 1, o->advance_send ? UINT32_MAX
+                                                 : UINT32_MAX / 1000, &v)) {
+        fprintf(stderr, "%s: invalid %s '%s'\n", prog,
+                o->advance_send ? "cycles" : "seconds", args[1]);
+        return EXIT_USAGE;
+    }
+    if (!o->advance_send) {
+        o->seconds = v;
+        return PROBE_PARSE_GO_ON;
+    }
+
+    o->advance.cycles = (uint32_t)v;
+    if (o->gap_set)
+        o->advance.gap_us = o->gap_us;
+    if (!dw1000_probe_advance_params_valid(&o->advance, &why)) {
+        fprintf(stderr, "%s: these advance values cannot run: %s\n",
+                prog, why);
         return EXIT_USAGE;
     }
     return PROBE_PARSE_GO_ON;
@@ -420,6 +518,7 @@ parse_positional(struct probe_options *o, char **args, int nargs)
         case DW1000_PROBE_ROLE_RX:        want = o->settle ? 0 : 1;  break;
         case DW1000_PROBE_ROLE_TEMPERATURE:
                                           want = nargs > 0 ? 1 : 0;  break;
+        case DW1000_PROBE_ROLE_ADVANCE:   want = 2;                  break;
         default:                                                     break;
         }
     }
@@ -439,6 +538,8 @@ parse_positional(struct probe_options *o, char **args, int nargs)
         }
         args += init ? 2 : 1;
     }
+    if (o->action == ACTION_ROLE && o->role == DW1000_PROBE_ROLE_ADVANCE)
+        return parse_advance(o, args);
     if (o->is_twr ||
         (o->action == ACTION_ROLE && o->role == DW1000_PROBE_ROLE_TX)) {
         if (!parse_ulong(args[0], 1, LONG_MAX, &v)) {

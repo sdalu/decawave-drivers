@@ -342,6 +342,50 @@ case_temperature(void)
 }
 
 
+static const char *
+case_advance(void)
+{
+    parse(ARGV("advance", "send", "3"), false);
+    WANT_GO_ON();
+    CHECK(o.role == DW1000_PROBE_ROLE_ADVANCE && o.advance_send);
+    CHECK(o.advance.cycles == 3 && o.advance.first_us == 16000 &&
+          o.advance.fired_us == 2000 && o.advance.gap_us == 10000 &&
+          !o.advance.rxon && !o.advance.idleoff);
+    CHECK(o.advance.sweeps == 0 && o.advance.onsweeps == 0);
+
+    parse(ARGV("--leads=8,1.5", "--gap=5", "--rxon", "--idleoff",
+               "--sweep=0.1,0.2", "--onsweep=0.5", "advance", "send", "2"),
+          false);
+    WANT_GO_ON();
+    CHECK(o.advance.first_us == 8000 && o.advance.fired_us == 1500 &&
+          o.advance.gap_us == 5000 && o.advance.rxon && o.advance.idleoff);
+    CHECK(o.advance.sweeps == 2 && o.advance.sweep_us[0] == 100 &&
+          o.advance.sweep_us[1] == 200 && o.advance.onsweeps == 1 &&
+          o.advance.onsweep_us[0] == 500);
+
+    parse(ARGV("advance", "receive", "60"), false);
+    WANT_GO_ON();
+    CHECK(!o.advance_send && o.seconds == 60);
+
+    parse(ARGV("advance", "send"), false);
+    WANT_USAGE("usage: probe ");
+    parse(ARGV("advance", "both", "3"), false);
+    WANT_USAGE("probe: advance: 'both' is neither send nor receive");
+    parse(ARGV("advance", "send", "0"), false);
+    WANT_USAGE("probe: invalid cycles '0'");
+    parse(ARGV("--rxon", "advance", "receive", "60"), false);
+    WANT_USAGE("probe: an option given does not apply to 'advance receive'");
+    parse(ARGV("--leads=1,2", "advance", "send", "3"), false);
+    WANT_USAGE("probe: these advance values cannot run");
+    parse(ARGV("--rxon", "tx", "3"), false);
+    WANT_USAGE("probe: an option given does not apply to 'tx'");
+    parse(ARGV("--sweep=41", "advance", "send", "1"), true);
+    CHECK(p.status == EXIT_ERROR &&
+          starts(p.err, "invalid --sweep value '41'"));
+    return NULL;
+}
+
+
 /*----------------------------------------------------------------------*/
 /* 3. The probe's own options                                           */
 /*----------------------------------------------------------------------*/
@@ -499,7 +543,10 @@ case_options_twice(void)
         { "--settle-windows=2", "--settle-windows=3" },
         { "--settle-threshold=1", "--settle-threshold=2" },
         { "--settle-give-up=1", "--settle-give-up=2" },
-        { "--power=10",         "--power=11"         },
+        { "--leads=16,2",       "--leads=8,2"        },
+        { "--sweep=1",          "--sweep=2"          },
+        { "--onsweep=1",        "--onsweep=2"        },
+        { "--power=10",        "--power=11"         },
         { "--node=a",           "--node=b"           },
         { "--channel=5",        "--channel=2"        },
         { "--bitrate=110",      "--bitrate=850"      },
@@ -663,6 +710,7 @@ main(void)
     step("tx: count",                      case_tx());
     step("rx: seconds, or --settle",       case_rx());
     step("temperature: seconds or none",   case_temperature());
+    step("advance: send cycles, receive seconds", case_advance());
     step("options: twr",                   case_options_twr());
     step("options: tx",                    case_options_tx());
     step("options: rx --settle-*",         case_options_rx());
