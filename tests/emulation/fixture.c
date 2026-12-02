@@ -93,7 +93,10 @@ struct fx {
     struct fx_ev    *queue;             /* live: by due, then by arrival;
                                          * sim: not run yet, any order */
     bool             stop;
-    pthread_t        courier;           /* live only */
+    /* Live only: the courier serves the two lead steps that need chip
+     * time inside one driver call (tx_lead_measure, tx_late_no_retry in
+     * the profiling builds). */
+    pthread_t        courier;
 };
 
 uint64_t

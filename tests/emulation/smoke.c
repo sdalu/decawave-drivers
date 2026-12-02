@@ -17,9 +17,8 @@
  * drive TX, RX, and a bad FCS through the driver's four callbacks. Most
  * steps run on the air in a sim (fx_create_sim()), in no real time; the
  * ones that need a socket, malformed datagrams and a connection's
- * teardown, the one that holds the IRQ thread of a live node
- * (dw1000_emulation_irq_hold()), and the clock seam, run on the wire
- * (fx_wire_start()).
+ * teardown, and the one that holds the IRQ thread of a live node
+ * (dw1000_emulation_irq_hold()), run on the wire (fx_wire_start()).
  *
  * The IRQ line callback runs once per edge, with no lock held
  * (port/emulation/README.md, Threads), so it may call the driver: on the
@@ -1025,40 +1024,6 @@ step_reset_hold_ignored(dw1000_t *dw)
 /* Plumbing                                                             */
 /*----------------------------------------------------------------------*/
 
-/* A clock that is real time plus a fixed offset of 2^39 ticks. */
-#define OFFSET_TICKS (1ull << 39)
-
-static uint64_t
-offset_now(void *arg)
-{
-    struct timespec ts;
-
-    (void)arg;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * DW1000_TIME_CLOCK_HZ
-	 + (uint64_t)ts.tv_nsec * 638976ull / 10000ull + OFFSET_TICKS;
-}
-
-/* The same wait as real time, shifted by the same offset. */
-static int
-offset_wait_until(void *arg, pthread_cond_t *cond, pthread_mutex_t *mutex,
-		  uint64_t at)
-{
-    uint64_t real = at - OFFSET_TICKS;
-    struct timespec until = {
-	.tv_sec  = (time_t)(real / DW1000_TIME_CLOCK_HZ),
-	.tv_nsec = (long)((real % DW1000_TIME_CLOCK_HZ) * 10000ull / 638976ull),
-    };
-
-    (void)arg;
-    return pthread_cond_timedwait(cond, mutex, &until);
-}
-
-static const struct dw1000_emulation_clock offset_clock = {
-    .now        = offset_now,
-    .wait_until = offset_wait_until,
-};
-
 /* Registers the model stores and drives nothing from: a host access must
  * neither abort the model nor lose the value. The event counters are
  * reached through the raw DIG_DIAG bank, the way the driver does, because
@@ -1083,26 +1048,6 @@ step_placeholder_registers(dw1000_t *dw)
 			DW1000_FLG_EVC_CTRL_EVC_EN);
     if (_dw1000_reg_read16(dw, DW1000_REG_DIG_DIAG, DW1000_OFF_EVC_PHE) != 0)
 	return "an event counter is not 0: the model counts nothing";
-    return NULL;
-}
-
-/* The model's clock is the installed one: within 1 s of real time plus
- * the offset, masked to 40 bits.
- */
-static const char *
-step_clock_seam(void)
-{
-    const uint64_t mask = (1ull << 40) - 1;
-    uint64_t want = offset_now(NULL) & mask;
-    uint64_t got  = dw1000_emulation_clock();
-    uint64_t diff = (got - want) & mask;
-    uint64_t sec  = DW1000_TIME_CLOCK_HZ;
-
-    if (diff > mask - diff)
-	diff = mask + 1 - diff;
-    if (diff > sec)
-	return REASON("the clock reads 0x%010" PRIx64 ", want 0x%010" PRIx64
-		      " within 1 s", got, want);
     return NULL;
 }
 
@@ -1309,7 +1254,6 @@ main(void)
     struct stat     st;
 
     setvbuf(stdout, NULL, _IOLBF, 0);
-    dw1000_emulation_clock_set(&offset_clock);
     signal(SIGALRM, on_alarm);
     alarm(20);
 
@@ -1376,7 +1320,6 @@ main(void)
 #endif
     step("placeholder registers take their accesses",
 			step_placeholder_registers(&live.dw));
-    step("clock seam", step_clock_seam());
 
     step("close releases its descriptor", step_close_releases_fd());
     step("destroy before close", step_destroy_before_close());

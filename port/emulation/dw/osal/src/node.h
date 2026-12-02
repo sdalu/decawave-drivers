@@ -16,7 +16,6 @@
 #ifndef DW1000_EMULATION_NODE_H
 #define DW1000_EMULATION_NODE_H
 
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -117,11 +116,6 @@ struct dw1000_emulation {
      * broadcast on timer_held_cond.
      */
     unsigned			timer_actions;
-    /* Set across emu_core_advance() and its send, guarded by the
-     * lock: the thread may be inside the medium. For
-     * dw1000_emulation_settle().
-     */
-    bool			in_advance;
     /* dw1000_emulation_send_gap(), guarded by the lock: taken by the
      * next input that queues a frame.
      */
@@ -217,10 +211,10 @@ static inline int e_cond_timedwait(struct dw1000_emulation *e,
 
 /*-- clock.c -----------------------------------------------------------*/
 
-extern const struct dw1000_emulation_clock *e_clock;
-extern atomic_int e_models;
-
-uint64_t e_clock_full(void);
+/* The device time from the host's CLOCK_REALTIME, as 64-bit ticks at
+ * DW1000_TIME_CLOCK_HZ, unmasked: the live runtime's now.
+ */
+uint64_t e_real_now(void);
 
 /*-- rt_live.c ---------------------------------------------------------*/
 

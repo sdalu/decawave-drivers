@@ -266,8 +266,8 @@ void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold);
  * hold delivers every edge counted meanwhile, in order. For a test that
  * needs a frame complete in the registers before the host learns of it.
  *
- * While held, dw1000_emulation_irq_drain() and dw1000_emulation_settle()
- * count held edges as undelivered and return false at their bound.
+ * While held, dw1000_emulation_irq_drain() counts held edges as
+ * undelivered and returns false at its bound.
  * dw1000_emulation_stop() drops held edges with the others. Compiled only
  * with DW1000_EMULATION_TEST_HOOKS; off until set, not touched by a
  * reset.
@@ -439,114 +439,6 @@ void dw1000_emulation_destroy(struct dw1000_emulation *e);
  * @return device time in units of @p DW1000_TIME_CLOCK_HZ, 40 bits
  */
 uint64_t dw1000_emulation_clock(void);
-
-/**
- * A clock the model can run on, in place of real time.
- *
- * The model reads the time through now() and sleeps until a deadline
- * through wait_until(); both count device ticks on the same timeline, as
- * 64-bit values that are not masked to 40 bits.
- */
-struct dw1000_emulation_clock {
-    /** The device time, in units of @p DW1000_TIME_CLOCK_HZ, unmasked. */
-    uint64_t (*now)(void *arg);
-
-    /**
-     * Waits on @p cond, with @p mutex held as pthread_cond_timedwait()
-     * requires, until @p cond is signalled or the clock reaches @p at
-     * (device ticks, as now() counts them). Returns 0 when signalled,
-     * ETIMEDOUT when @p at was reached or already passed. A clock that
-     * is stopped must not let a real-time timeout end the wait: only its
-     * advance, or a signal, does.
-     */
-    int (*wait_until)(void *arg, pthread_cond_t *cond,
-		      pthread_mutex_t *mutex, uint64_t at);
-
-    void *arg;				/**< passed to both functions */
-};
-
-/**
- * Installs the clock the model runs on, for the whole process.
- *
- * The default is CLOCK_REALTIME scaled as dw1000_emulation_clock()
- * describes, which is what a medium server stamps its frames with. The
- * clock is read by the model's threads without a lock, so it is replaced
- * only while no model exists: a call while one does is a fatal error.
- * dw1000_emulation_clock() follows it; dw1000_now(), the host clock, does
- * not. @p clock must outlive every model created after the call.
- *
- * @param clock		the clock, or NULL for real time
- */
-void dw1000_emulation_clock_set(const struct dw1000_emulation_clock *clock);
-
-#if defined(DW1000_EMULATION_TEST_HOOKS)
-/**
- * The test clock, to install with dw1000_emulation_clock_set().
- *
- * It counts as the default clock does until it is frozen
- * (dw1000_emulation_clock_freeze()); frozen, time moves only by
- * dw1000_emulation_clock_advance(); thawed, it runs on from the value it
- * stood at, so it then stays behind real time. It is one clock for the
- * process, as the installed clock is.
- *
- * Compiled only when DW1000_EMULATION_TEST_HOOKS is defined.
- *
- * @return the clock, which lives as long as the process
- */
-const struct dw1000_emulation_clock *dw1000_emulation_clock_test(void);
-
-/**
- * Stops the test clock at its current value. A model waiting for a
- * deadline then waits until an advance or thaw reaches it, whatever real
- * time does.
- *
- * Fatal unless the test clock is installed and running.
- */
-void dw1000_emulation_clock_freeze(void);
-
-/**
- * Moves the frozen test clock on by @p ticks, and wakes every model
- * waiting on it so that each finds its deadlines due, if they are. What
- * those deadlines then do happens on the model's threads, after this
- * returns: dw1000_emulation_settle() waits for it.
- *
- * Fatal unless the test clock is installed and frozen. Must not be
- * called while a model is being destroyed.
- *
- * @param ticks		device ticks, at DW1000_TIME_CLOCK_HZ
- */
-void dw1000_emulation_clock_advance(uint64_t ticks);
-
-/**
- * Lets the frozen test clock run again from the value it stands at, with
- * no jump.
- *
- * Fatal unless the test clock is installed and frozen.
- */
-void dw1000_emulation_clock_thaw(void);
-
-/**
- * Waits, bounded in real time, until the model is quiescent: its
- * deadline thread parked with no deadline at or before now and no
- * deadline action in flight (so not inside a call to the medium), and
- * every edge of the interrupt line delivered, as
- * dw1000_emulation_irq_drain() waits for.
- *
- * A datagram the medium has sent and the model not yet taken is not
- * covered: nothing in the model knows of it. A test that expects one
- * waits for its medium to have sent it, and for the effect it has.
- *
- * Compiled only when DW1000_EMULATION_TEST_HOOKS is defined. Must not be
- * called from the line callback.
- *
- * @param e		the emulation
- * @param timeout_ms	the bound on the wait, in milliseconds
- *
- * @return true once quiescent, false if not at the bound
- */
-bool dw1000_emulation_settle(struct dw1000_emulation *e,
-			     uint32_t timeout_ms);
-#endif
 
 
 /*-- IO Packet definition and helpers ----------------------------------*/

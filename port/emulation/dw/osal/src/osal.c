@@ -40,7 +40,7 @@
  * CLOCK_MONOTONIC, as on the unix port. Read by the driver's dropped-send
  * check, for a delayed send's deadline and the suspicion of a drop, and
  * by the probe and the tests. It does not follow the model's chip clock,
- * which counts from CLOCK_REALTIME (e_clock_full(), clock.c); the two run
+ * which counts from CLOCK_REALTIME (e_real_now(), clock.c); the two run
  * at the same rate, which is all the driver relies on: it converts a
  * lead measured on the chip's clock into host time, and never compares
  * a reading of one with a reading of the other. Defined whatever

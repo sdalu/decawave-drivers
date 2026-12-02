@@ -15,7 +15,10 @@
  *           going through the fixture's courier thread, or in a sim
  *           (fx_create_sim(), dw1000_emulation_sim_node()), a delay
  *           being a dw1000_emulation_sim_at() call and the line callback
- *           running inside fx_quiet() and the sim's run_until.
+ *           running inside fx_quiet() and the sim's run_until. The live
+ *           form serves the two lead steps that need chip time inside
+ *           one driver call (tx_lead_measure, tx_late_no_retry in the
+ *           profiling builds).
  *  fx_wire  a medium server on a socket, for what only the wire has:
  *           malformed datagrams, the connection's own life. Its nodes
  *           are dw1000_emulation_create() on rsvc_open(fx_wire_path()).
@@ -106,7 +109,9 @@ struct fx_counts {
 
 /**
  * A node on the air, with the default policy (deliver set, corrupt -1)
- * and its courier thread. Fatal on failure.
+ * and its courier thread. Fatal on failure. For the two lead steps that
+ * need chip time inside one driver call (tx_lead_measure,
+ * tx_late_no_retry in the profiling builds).
  *
  * @param line_cb	the node's line callback (dw1000_emulation_create())
  * @param args		opaque argument for @p line_cb

@@ -10,6 +10,9 @@ when it is dropped.
 
 ## A virtual-time scheduler for the probe tests
 
+**Superseded** by the virtual runtime (`port/emulation/sim`): the clock
+seam this entry builds on is gone. It is to be rewritten on the sim.
+
 **Status**: deferred. The probe tests keep their rerun under low load
 until this is built.
 

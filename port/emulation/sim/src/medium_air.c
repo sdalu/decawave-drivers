@@ -102,7 +102,9 @@ struct emu_air *e_air_new(const struct dw1000_emulation_air *air,
 }
 
 /* dw1000_emulation_create() with the air for its medium: nothing to
- * register, the test being the only caller of the inputs.
+ * register, the test being the only caller of the inputs. Kept for the
+ * two timing steps that need chip time inside one driver call
+ * (emulation_sim.h).
  */
 struct dw1000_emulation *
 dw1000_emulation_create_air(const struct dw1000_emulation_air *air, void *ctx,

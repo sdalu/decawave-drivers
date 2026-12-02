@@ -219,8 +219,8 @@ IRQ thread ◄──────────────────────
   `dw1000_emulation_irq_drain(e, timeout_ms)` waits for every edge raised
   so far; not from the callback.
 - `dw1000_emulation_irq_hold(e, hold)` (test hooks) holds edges back:
-  counted, not delivered, until the hold is cleared; drain and `settle`
-  then report them undelivered.
+  counted, not delivered, until the hold is cleared; drain then reports
+  them undelivered.
 - **One deadline thread serves every programmed time.** Each pass reads
   the clock once and, in one hold, fires every slot due at that instant,
   earliest first, a tie to the lower slot (`emu_core_advance()`); then
@@ -253,7 +253,7 @@ earliest deadline, and its line callback when the input handed edges
 over. Both run inside `dw1000_emulation_sim_run_until()`, the line
 callback once per edge, outside the hold, on that same thread; it may
 call the driver and the air inputs, never `run_until`. The test hooks
-above (`irq_hold`, `irq_drain`, `settle`, `timer_*`) are the live
+above (`irq_hold`, `irq_drain`, `timer_*`) are the live
 runtime's and fatal on a sim node; so is `dw1000_emulation_destroy()`
 (`dw1000_emulation_sim_destroy()` frees the nodes).
 
@@ -293,17 +293,11 @@ return ticks & ((1ull << 40) - 1);
   has a `SYS_TIME` running at a different rate from its stamps, and
   nothing on the wire tells it.
 
-**The seam.** Every clock read of the model, and the deadline thread's
-wait, go through one process-wide `struct dw1000_emulation_clock`:
-
-- `now(arg)`: device ticks, 64 bits, unmasked.
-- `wait_until(arg, cond, mutex, at)`: as `pthread_cond_timedwait()`:
-  until signalled or the clock reaches `at`; 0 or `ETIMEDOUT`.
-
-`dw1000_emulation_clock_set(clock)` installs one, `NULL` restores real
-time. Fatal while a model exists (its threads read it unlocked). Real
-time is the default because the server stamps with real time. The
-test-hook holds and `dw1000_now()` stay on real time.
+**The live clock.** The live runtime reads `e_real_now()` (`clock.c`):
+device ticks, 64 bits, unmasked. Its deadline thread waits with
+`pthread_cond_timedwait()` on `CLOCK_REALTIME` (`e_real_wait_until()`,
+`rt_live.c`), so a step of the host clock moves both. The test-hook
+holds and `dw1000_now()` stay on real time.
 
 **The virtual clock** (sim nodes): one timeline for every node of a
 sim, in device ticks, 64 bits, unmasked; `SYS_TIME` is it masked to 40
@@ -324,7 +318,7 @@ in `dw1000_emulation_sim_run_until(t)`:
 
 A driver call between two `run_until` takes no virtual time: every
 access in it reads the same now. `dw1000_now()` and the `_dw1000_delay_*`
-waits stay on host time; the installed clock (the seam) is not read.
+waits stay on host time; `e_real_now()` is not read.
 
 **Where `now` is read.** By the entry point, inside its hold, from the
 runtime (`rt->now()`).
@@ -342,49 +336,25 @@ One place reads it again, because a wait comes between the first read
 and the use: the deadline thread, for the advance, after a hold of
 `dw1000_emulation_timer_hold()` (test hooks only).
 
-**The test clock** (`DW1000_EMULATION_TEST_HOOKS` only):
-`dw1000_emulation_clock_test()` runs with real time until frozen.
+**What the sim's clock does not drive.** It is the model's clock only:
 
-- `dw1000_emulation_clock_freeze()`: stops it; waits on it have no
-  real-time timeout.
-- `dw1000_emulation_clock_advance(t)`: while frozen only, adds `t` and
-  wakes every waiting model.
-- `dw1000_emulation_clock_thaw()`: runs again from the frozen value, no
-  jump.
-- `dw1000_emulation_settle(e, ms)`: waits, bounded in real time, until
-  nothing is due, the deadline thread is in no advance or send, and
-  every edge is delivered.
-
-`settle` does not see datagrams in flight: a step waits for the
-medium's own counters too. A step with one deadline D:
-
-```text
-test    freeze  drive  stub  advance(D-T-1)  settle  advance(1)  settle  thaw
-clock   T ───── T ──── T ─── D-1 ─────────── D-1 ─── D ───────── D ───── runs
-model                  arms D               nothing due         fires D
-assert                                      not yet             exactly at D
-```
-
-**What the test clock does not drive.** It is the model's clock only:
-
-| Call                                  | Reads                                     | Defined in |
-|---------------------------------------|-------------------------------------------|------------|
-| `dw1000_emulation_clock()`, deadlines | the installed clock (test clock: frozen)  | `clock.c`  |
-| `dw1000_now()`                        | host `CLOCK_MONOTONIC`                    | `osal.c`   |
-| `dw1000_wait()`                       | a condition variable on `CLOCK_MONOTONIC` | probe OSAL |
-| `dw1000_sleep()`                      | `nanosleep()`                             | probe OSAL |
+| Call                                  | Reads                                     | Defined in       |
+|---------------------------------------|-------------------------------------------|------------------|
+| `dw1000_emulation_clock()`            | `e_real_now()` masked to 40 bits          | `clock.c`        |
+| a live node's deadlines               | `e_real_now()`                            | `rt_live.c`      |
+| a sim node's deadlines                | the sim's timeline                        | `rt_virtual.c`   |
+| `dw1000_now()`                        | host `CLOCK_MONOTONIC`                    | `osal.c`         |
+| `dw1000_wait()`                       | a condition variable on `CLOCK_MONOTONIC` | probe OSAL       |
+| `dw1000_sleep()`                      | `nanosleep()`                             | probe OSAL       |
 
 - The probe OSAL is `probe/port/posix/osal/src/osal.c`. A probe role
-  keeps its deadlines in host time, so it cannot run frozen: it would
-  wait out each one. `tests/probe/exchange.c` runs on real time, and
-  its timing steps can fail under load.
-- Making them deterministic takes a virtual-time scheduler:
-  `dw1000_now()`, `dw1000_wait()` and `dw1000_sleep()` on the test
-  clock, and the clock advanced to the earliest pending deadline
-  whenever every thread (the role, the model's deadline and IRQ
-  threads, the stub) is idle.
-- Neither the model nor the probe's ports have one; `TODO.md` holds
-  its design.
+  keeps its deadlines in host time, so it cannot run on a sim: it
+  would wait out each one. `tests/probe/exchange.c` runs on real time,
+  and its timing steps can fail under load.
+- Making them deterministic takes `dw1000_now()`, `dw1000_wait()` and
+  `dw1000_sleep()` wrapped onto the sim (`dw1000_emulation_sim_now()`,
+  `dw1000_emulation_sim_run_until()`). The probe's ports have no such
+  wrap.
 
 ### Delayed send and receive
 
@@ -582,15 +552,17 @@ frame arrives                                   + lde_delay
   public knobs, `reset`, and `stop` and `destroy` through the runtime.
 - `rt_live.c`: the live runtime: the lock, enter and leave (the
   deadline wake, the IRQ wake), the deadline and IRQ threads, the clock
-  waits, `e_live_create()`, `create` on rsvc, `stop`, `destroy`,
-  `irq_drain` and the test hooks (holds, `settle`, action counts).
+  waits (`e_real_wait_until()`), `e_live_create()`, `create` on rsvc, `stop`, `destroy`,
+  `irq_drain` and the test hooks (holds, action counts).
 - `osal.c`: OSAL glue: `dw1000_now()`, SPI header decode, IO lines, SPI
   to the node.
 - `reg.c`: register access tables, swinging sets, `e_reg_write()`,
   `e_reg_read()`.
 - `status.c`: `SYS_STATUS` live and derived views, the IRQ line and its
   edge count.
-- `clock.c`: the device clock, the seam, the test clock.
+- `clock.c`: the device clock (`e_real_now()`,
+  `dw1000_emulation_clock()`) and `e_clock_forward()`, a 40-bit time
+  to its next 64-bit instant.
 - `deadline.c`: deadline slots, `emu_core_next_deadline()`,
   `emu_core_advance()`.
 - `rx.c`: receiver, timeouts, double buffer, LDE phase, a frame's
@@ -619,7 +591,8 @@ Every `.c` there builds in a live node with no test-only define:
 - `src/air.h`: `emu_medium_air`, `e_air_new()` (its context).
 - `src/medium_air.c`: the air medium; the test is the medium.
   `dw1000_emulation_create_air()` makes a live node on it with
-  `e_live_create()`.
+  `e_live_create()`, for the two timing steps that need chip time
+  inside one driver call.
 - `src/rt_virtual.c`: the virtual runtime: the sim, its event queue,
   `run_until`, `dw1000_emulation_sim_node()` (a node on the air).
 
@@ -667,7 +640,7 @@ include path.
 
 | Form      | Created by         | Node on                          | Frames and completions                |
 |-----------|--------------------|----------------------------------|---------------------------------------|
-| `fx`      | `fx_create_live()` | the air (`create_air()`)         | inline; a delay on the courier thread |
+| `fx`      | `fx_create_live()` | the air (`create_air()`), live   | inline; a delay on the courier thread |
 | `fx`      | `fx_create_sim()`  | the air, in a sim (`sim_node()`) | inline; a delay a `sim_at()` call     |
 | `fx_wire` | `fx_wire_start()`  | its socket (`create()`)          | datagrams from its server thread      |
 
@@ -686,15 +659,18 @@ and sends it just ahead of that one's; `burst` makes the next
 server answering nothing else meanwhile. `fx_wire_vanish()` takes a
 server away as an exiting process does.
 
-- `smoke.c`: on `fx_create_sim()`, except five steps on `fx_wire`
+- `smoke.c`: on `fx_create_sim()`, except four steps on `fx_wire`
   (malformed datagrams, the IRQ hold, a descriptor released on close,
-  destroy before close, the clock seam); covers send, receive, bad FCS,
+  destroy before close); covers send, receive, bad FCS,
   ranging frame, the callback calling the driver, teardown, receive
   plans.
-- `timing.c`: on `fx`, delivery off, except five steps on `fx_wire`
-  (the late frame fenced by a round trip, create/destroy cycles, the
-  unanswered call, the late reply, the vanishing server); covers `SYS_TIME`, delayed send and receive,
-  timeouts; steps on the frozen test clock.
+- `timing.c`: on `fx_create_sim()`, delivery off, except two steps on
+  `fx_create_live()` (the lead measurement, and the late send with no
+  retry in the profiling builds: both need chip time inside one driver
+  call) and five on `fx_wire` (the late frame fenced by a round trip,
+  create/destroy cycles, the unanswered call, the late reply, the
+  vanishing server); covers `SYS_TIME`, delayed send and receive,
+  timeouts.
 - `dblbuff.c`: on `fx_create_sim()`, delivery off, every frame from a
   `burst`, an LDE run due when `run_until` reaches it; except two steps
   on `fx_wire` in real time (a TRXOFF landing on an LDE run or a frame

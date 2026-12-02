@@ -27,7 +27,6 @@
  */
 
 #include <errno.h>
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -77,16 +76,39 @@ static void e_until_ms(uint32_t timeout_ms, struct timespec *until) {
     }
 }
 
-/* Sleep on the installed clock until @p at or a signal on @p cond. The
- * lock must be held; the clock releases and retakes it inside, so in a
- * test build e_held is cleared across the wait like any other.
+/* Waits on @p cond, with @p mutex held, until signalled or until
+ * e_real_now() reaches @p at. On CLOCK_REALTIME, the clock e_real_now()
+ * counts, so that a step of the host clock moves both. Returns 0 when
+ * signalled, ETIMEDOUT when @p at was reached or already passed.
+ */
+static int e_real_wait_until(pthread_cond_t *cond, pthread_mutex_t *mutex,
+			     emu_time_t at) {
+    int64_t ticks = (int64_t)(at - e_real_now());
+    if (ticks <= 0)
+	return ETIMEDOUT;
+
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    uint64_t ns = (uint64_t)((ticks * 10000ull) / 638976ull);
+    until.tv_sec  += (time_t)(ns / 1000000000ull);
+    until.tv_nsec += (long)  (ns % 1000000000ull);
+    if (until.tv_nsec >= 1000000000L) {
+	until.tv_nsec -= 1000000000L;
+	until.tv_sec  += 1;
+    }
+    return pthread_cond_timedwait(cond, mutex, &until);
+}
+
+/* Sleep until @p at or a signal on @p cond. The lock must be held; the
+ * wait releases and retakes it, so in a test build e_held is cleared
+ * across the wait like any other.
  */
 static int e_live_wait_until(struct dw1000_emulation *e,
 			     pthread_cond_t *cond, emu_time_t at) {
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     e_held = NULL;
 #endif
-    int rc = e_clock->wait_until(e_clock->arg, cond, &e->lock, at);
+    int rc = e_real_wait_until(cond, &e->lock, at);
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     e_held = e;
 #endif
@@ -98,7 +120,7 @@ static int e_live_wait_until(struct dw1000_emulation *e,
 
 static emu_time_t e_live_now(struct dw1000_emulation *e) {
     (void)e;
-    return e_clock_full();
+    return e_real_now();
 }
 
 /* Never from a thread that holds this node's lock. */
@@ -173,7 +195,7 @@ static void *e_live_timer_thread(void *args) {
     e_lock(e);
     while (!e->timer_stop) {
 	// One instant per pass: the test that a slot is due, and its run.
-	emu_time_t now = e_clock_full();
+	emu_time_t now = e_real_now();
 	emu_time_t at;
 
 	if (!emu_core_next_deadline(&e->core, &at)) {
@@ -195,9 +217,8 @@ static void *e_live_timer_thread(void *args) {
 	if (e->timer_hold) {
 	    e_live_hold_gap_locked(e);
 	    // The run is at the instant the hold is released.
-	    now = e_clock_full();
+	    now = e_real_now();
 	}
-	e->in_advance = true;
 #endif
 	struct emu_sends own;
 	emu_node_advance_locked(e, now, &own);
@@ -206,7 +227,6 @@ static void *e_live_timer_thread(void *args) {
 	e_out_send(e, &own);
 	e_lock(e);
 #if defined(DW1000_EMULATION_TEST_HOOKS)
-	e->in_advance = false;
 	e->timer_actions++;
 	pthread_cond_broadcast(&e->timer_held_cond);
 #endif
@@ -331,7 +351,6 @@ static void e_live_destroy(struct dw1000_emulation *e) {
     pthread_cond_destroy(&e->irq_drained);
     pthread_mutex_destroy(&e->lock);
     free(e);
-    atomic_fetch_sub(&e_models, 1);
 }
 
 static const struct emu_runtime e_live_runtime = {
@@ -350,7 +369,6 @@ e_live_create(const struct emu_medium *medium, void *ctx,
 	EMU_FATAL("out of memory allocating the emulation");
     struct dw1000_emulation *e = &n->e;
 
-    atomic_fetch_add(&e_models, 1);
     pthread_mutex_init(&e->lock, NULL);
     pthread_cond_init(&e->timer_cond, NULL);
     pthread_cond_init(&e->irq_cond, NULL);
@@ -411,80 +429,6 @@ void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold) {
     if (!hold)
 	pthread_cond_signal(&e->irq_cond);
     e_unlock(e);
-}
-
-/* Whether the deadline thread has nothing to do: no advance running or
- * sending, and no armed deadline at or before now. It is then parked,
- * or about to park having found nothing due; either way it is not
- * inside rsvc_i(), which only its send calls from it. The lock must be
- * held.
- */
-static bool e_live_timer_quiet_locked(struct dw1000_emulation *e) {
-    E_ASSERT_LOCKED(e);
-    if (!e->timer_running || e->timer_stop)
-	return true;
-    if (e->in_advance)
-	return false;
-
-    emu_time_t at;
-    return !emu_core_next_deadline(&e->core, &at) || (at > e_clock_full());
-}
-
-/* e_live_timer_quiet_locked(), waited for until @p until
- * (CLOCK_REALTIME): the thread broadcasts timer_held_cond at the end of
- * every pass that ran.
- */
-static bool e_live_timer_quiet_until(struct dw1000_emulation *e,
-				     const struct timespec *until) {
-    bool quiet;
-
-    e_lock(e);
-    while (!(quiet = e_live_timer_quiet_locked(e))) {
-	if (e_cond_timedwait(e, &e->timer_held_cond,
-			     until) == ETIMEDOUT) {
-	    quiet = e_live_timer_quiet_locked(e);
-	    break;
-	}
-    }
-    e_unlock(e);
-
-    return quiet;
-}
-
-bool dw1000_emulation_settle(struct dw1000_emulation *e,
-			     uint32_t timeout_ms) {
-    if (e->rt->now != e_live_now)
-	EMU_FATAL("%s on a node the live runtime does not run", __func__);
-    struct timespec until;
-
-    e_until_ms(timeout_ms, &until);
-    for (;;) {
-	if (!e_live_timer_quiet_until(e, &until))
-	    return false;
-	if (!e_live_irq_drain_until(e, &until))
-	    return false;
-
-	/* The line callback may have run the driver, and the driver may
-	 * have armed a deadline: both again, until one hold finds them
-	 * quiet together.
-	 */
-	e_lock(e);
-	bool quiet = e_live_timer_quiet_locked(e) &&
-		     e_live_irq_quiet_locked(e);
-	e_unlock(e);
-
-	if (quiet)
-	    return true;
-
-	/* A model kept busy pass after pass is not settling: the bound
-	 * holds over the passes, not only inside each wait.
-	 */
-	struct timespec now;
-	clock_gettime(CLOCK_REALTIME, &now);
-	if ((now.tv_sec > until.tv_sec) ||
-	    ((now.tv_sec == until.tv_sec) && (now.tv_nsec >= until.tv_nsec)))
-	    return false;
-    }
 }
 
 void dw1000_emulation_timer_hold(struct dw1000_emulation *e, bool hold) {

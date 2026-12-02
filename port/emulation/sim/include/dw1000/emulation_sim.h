@@ -53,6 +53,10 @@ struct dw1000_emulation_air {
  * Create a register model on the air, with the threads of
  * dw1000_emulation_create(). Destroyed with dw1000_emulation_destroy().
  *
+ * For the two timing steps that need chip time to pass inside one
+ * driver call (tx_lead_measure, and tx_late_no_retry in the profiling
+ * builds): on a sim node every read in one call sees the same now.
+ *
  * @param air		the test's ops, kept: it must outlive the model
  * @param ctx		opaque argument for @p air's ops
  * @param line_cb	as for dw1000_emulation_create()

@@ -12,8 +12,8 @@
  * timeouts the model can raise (RXRFTO and RXPTO).
  *
  * The medium is the fixture (fixture.h). It stamps with fx_now(), the
- * clock the model's SYS_TIME reads (the test clock on the air, the
- * sim's own in a sim), so the two halves can be compared to the tick.
+ * clock the model's SYS_TIME reads (the sim's own in a sim), so
+ * the two halves can be compared to the tick.
  *
  * It also holds its frames: nothing is delivered unless a step says so,
  * because a timeout is a thing that happens when no frame arrives. A
@@ -7420,10 +7420,6 @@ main(void)
     evt_init();
     signal(SIGALRM, on_alarm);
     alarm(60);
-
-    /* Before any model exists, which is when a clock may be installed.
-     * It runs as real time does: no step freezes it. */
-    dw1000_emulation_clock_set(dw1000_emulation_clock_test());
 
     /* The air: nothing is delivered unless a step says so. */
     f    = fx_create_live(line_cb, NULL);

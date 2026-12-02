@@ -17,7 +17,10 @@
 #   timing  the parts that need a clock (SYS_TIME, delayed send and
 #           receive, the lead measurement and its statistics, the
 #           too-late counters, RXRFTO and RXPTO) and the create/destroy
-#           cycle
+#           cycle; its steps run in a sim, but for two on a live node,
+#           which need chip time inside one driver call (the lead
+#           measurement, the late send with no retry), and five on the
+#           wire
 #   dblbuff the double receive buffer: the swinging set, HRBPT, overrun,
 #           the chip's own flags when the two pointers are aligned, and
 #           the frame whose LDE run a TRXOFF cut, reported through
@@ -121,8 +124,8 @@ for t in $tests; do
     esac
     # timing.c defines __wrap_dw1000_now() to freeze the host clock and
     # calls __real_dw1000_now(), which only the --wrap flag resolves; it
-    # also runs steps on the frozen test clock, which the test hooks
-    # compile in
+    # also calls dw1000_emulation_send_gap() and the deadline thread's
+    # action counts, which the test hooks compile in
     case $file in
     timing) extra="$extra -Wl,--wrap=dw1000_now -DDW1000_EMULATION_TEST_HOOKS=1" ;;
     # dblbuff.c holds the model's thread between taking a deadline and
