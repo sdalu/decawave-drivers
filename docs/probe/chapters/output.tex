@@ -39,10 +39,11 @@ It emits a \texttt{TWR} line per counted exchange, then one \texttt{STATS} line:
 \begin{lstlisting}[style=out]
 TWR seq=0 t_sp=... t_rp=... t_sr=... t_rr=... t_sf=... t_rf=...
     sym_mm=927.9 asym_mm=949.1 ... exchange=ds ss_mm=1402.3
-    init_ttck_ppm=-1.721 init_carint_ppm=-1.684
+    init_ttck_ppm=-1.721 init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=... ... resp_cir_pwr=... init_rxpacc=... ... init_cir_pwr=...
     xseq=2 status=ok node=rpi-c role=twr_init run=-
 STATS role=twr_init ... ok=30 of=30 rx_frames=70 drop_unwatched=0 ... rx_rejected=0 ...
+      init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c run=-
 \end{lstlisting}
 
 The numbers in this example are illustrative.
@@ -139,9 +140,9 @@ They do not agree to the millimetre, which is the useful part.
 
 \section{The clock offset}\label{sec:output-offset}
 
-The record carries the responder's clock offset two ways (\cref{tab:output-offset}).
-Both are the offset as the initiator's receiver tracked it on the RESPONSE.
-Both are in \unit{ppm}, positive when the responder's clock runs fast.
+The record carries the responder's clock offset three ways (\cref{tab:output-offset}).
+The first two are the offset as the initiator's receiver tracked it on the RESPONSE; the third is from timestamps alone.
+All three are in \unit{ppm}, positive when the responder's clock runs fast.
 
 \begin{table}[htbp]
   \centering
@@ -152,6 +153,7 @@ Both are in \unit{ppm}, positive when the responder's clock runs fast.
     \midrule
     \texttt{init\_ttck\_ppm} & from the timing tracking, \texttt{RXTOFS} over \texttt{RXTTCKI} \\
     \texttt{init\_carint\_ppm} & from the carrier integrator, \texttt{DRX\_CAR\_INT} \\
+    \texttt{init\_ivl\_ppm} & from the interval POLL to FINAL, \cref{eq:output-ivl} \\
     \bottomrule
   \end{tabularx}
   \caption{The responder's clock offset, in \unit{ppm}.}\label{tab:output-offset}
@@ -172,6 +174,21 @@ Either corrects the single-sided estimate the way a ranging stack would, with $e
 \]
 On a four-frame exchange \texttt{asym\_mm} is the reference to judge that against.
 It is insensitive to the offset in the first place, and the two come from the same instants.
+
+\paragraph{The interval method.}
+The third is the interval method over one exchange, from the POLL and the FINAL, both sent by the initiator and received by the responder:
+\begin{equation}\label{eq:output-ivl}
+  \mathtt{init\_ivl\_ppm} = \left(\frac{t_{rf} - t_{rp}}{t_{sf} - t_{sp}} - 1\right) \times 10^{6}.
+\end{equation}
+It is the responder's interval over the initiator's, each a 40-bit difference taken with the counter's wrap, and \texttt{-} when one of the four instants is missing.
+The initiator's receiver is on from the end of the POLL until the RESPONSE arrives, and off from then until the FINAL goes out (the reply delay).
+The chip's clock runs at a different rate in each state, so the interval mixes both.
+
+The initiator's \texttt{STATS} line carries the same method across the run.
+\texttt{init\_poll\_ivl\_ppm} is the responder's POLL-to-POLL RX intervals over the initiator's TX intervals of the same POLLs, less one.
+Each side is summed over every pair of consecutive counted exchanges that both carry \texttt{t\_sp} and \texttt{t\_rp}; \texttt{init\_poll\_pairs} is how many pairs went in.
+Two POLLs \qty{8}{\s} apart or more, by host time, are no pair: the 40-bit counter wraps every \qty{17.2}{\s}.
+The responder's \texttt{STATS} prints \texttt{-} and \texttt{0}, holding one end's stamps only.
 
 \section{The receive diagnostics}\label{sec:output-diag}
 

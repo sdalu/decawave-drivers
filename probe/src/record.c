@@ -36,7 +36,7 @@ _Static_assert(DW1000_PROBE_F_RESP_DIAG   == UINT64_C(0x007f80000),
 	       "DW1000_PROBE_F_RESP_DIAG");
 _Static_assert(DW1000_PROBE_F_INIT_DIAG   == UINT64_C(0x7f8000000),
 	       "DW1000_PROBE_F_INIT_DIAG");
-_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0x7ffffffff),
+_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0xfffffffff),
 	       "DW1000_PROBE_F_ALL");
 
 /*===========================================================================*/
@@ -179,6 +179,74 @@ dw1000_probe_distances(struct dw1000_probe_record *record)
     }
 
     return true;
+}
+
+/* The responder's clock offset from one span measured on each clock,
+ * @p resp ticks on the responder's and @p init on the initiator's:
+ * resp / init - 1, in parts per billion, into @p ppb. False, @p ppb
+ * untouched, for a span that is not positive (a lost or aliased stamp)
+ * or a value past int32_t, which a peer's REPORT can make. */
+static bool
+offset_ppb(int64_t resp, int64_t init, int32_t *ppb)
+{
+    if (resp <= 0 || init <= 0)
+	return false;
+
+    /* Both positive, so the difference cannot overflow. */
+    const double v = round(1e9 * (double)(resp - init) / (double)init);
+
+    if (!(v >= (double)INT32_MIN && v <= (double)INT32_MAX))
+	return false;
+    *ppb = (int32_t)v;
+    return true;
+}
+
+void
+dw1000_probe_interval_offset(struct dw1000_probe_record *record)
+{
+    const uint64_t need = DW1000_PROBE_F_T_SP | DW1000_PROBE_F_T_RP |
+			  DW1000_PROBE_F_T_SF | DW1000_PROBE_F_T_RF;
+
+    record->present &= ~DW1000_PROBE_F_INIT_IVL;
+    if ((record->present & need) != need)
+	return;
+    if (offset_ppb(delta40(record->t_rf, record->t_rp),
+		   delta40(record->t_sf, record->t_sp),
+		   &record->init_ivl_ppb))
+	record->present |= DW1000_PROBE_F_INIT_IVL;
+}
+
+bool
+dw1000_probe_poll_ivl_add(struct dw1000_probe_poll_ivl *acc,
+			  const struct dw1000_probe_record *prev,
+			  const struct dw1000_probe_record *next)
+{
+    const uint64_t need = DW1000_PROBE_F_T_SP | DW1000_PROBE_F_T_RP;
+
+    if (next->xseq != prev->xseq + 1u ||
+	(prev->present & need) != need || (next->present & need) != need ||
+	acc->pairs == UINT32_MAX)
+	return false;
+
+    const int64_t init = delta40(next->t_sp, prev->t_sp);
+    const int64_t resp = delta40(next->t_rp, prev->t_rp);
+
+    if (init <= 0 || resp <= 0 ||
+	init > INT64_MAX - acc->init_ticks ||
+	resp > INT64_MAX - acc->resp_ticks)
+	return false;
+    acc->init_ticks += init;
+    acc->resp_ticks += resp;
+    acc->pairs++;
+    return true;
+}
+
+bool
+dw1000_probe_poll_ivl_ppb(const struct dw1000_probe_poll_ivl *acc,
+			  int32_t *ppb)
+{
+    return acc->pairs != 0 &&
+	   offset_ppb(acc->resp_ticks, acc->init_ticks, ppb);
 }
 
 dw1000_probe_status_t
@@ -373,6 +441,8 @@ static const struct field twr_fields[] = {
 	  DW1000_PROBE_F_INIT_TTCK, init_ttck_ppb),
     FIELD("init_carint_ppm",   FIELD_THOUSANDTHS,
 	  DW1000_PROBE_F_INIT_CARINT, init_carint_ppb),
+    FIELD("init_ivl_ppm",      FIELD_THOUSANDTHS,
+	  DW1000_PROBE_F_INIT_IVL, init_ivl_ppb),
     FIELD("resp_rxpacc",       FIELD_U16,
 	  DW1000_PROBE_F_RESP_RXPACC, resp_rxpacc),
     FIELD("resp_rxpacc_nosat", FIELD_U16,
@@ -573,12 +643,23 @@ dw1000_probe_twrr_format(char *buf, size_t len,
 
 #undef FMT_FINAL
 
+/* The cross-exchange offset, in ppm with three decimals, or "-". */
+static const char *
+fmt_poll_ivl(char *buf, size_t len, const struct dw1000_probe_stats *stats)
+{
+    if (!stats->init_poll_ivl_known)
+	return "-";
+    fmt_thousandths_core(buf, len, stats->init_poll_ivl_ppb);
+    return buf;
+}
+
 size_t
 dw1000_probe_stats_format(char *buf, size_t len,
 		   const struct dw1000_probe_stats *stats,
 		   const struct dw1000_probe_origin *origin)
 {
     char b_applied[DW1000_PROBE_FIELD_BUFSZ], b_req[DW1000_PROBE_FIELD_BUFSZ];
+    char b_ivl[DW1000_PROBE_FIELD_BUFSZ];
 
     /* The reception account goes between `of=` and the origin, so that
        the origin keys stay last as they are on every other line; the
@@ -591,7 +672,8 @@ dw1000_probe_stats_format(char *buf, size_t len,
 	" rx_frames=%lu drop_unwatched=%lu drop_overrun=%lu drop_foreign=%lu"
 	" drop_short=%lu drop_type=%lu drop_dst=%lu drop_src=%lu drop_seq=%lu"
 	" rx_rejected=%lu rej_sfdto=%lu rej_phe=%lu rej_rfsl=%lu rej_fce=%lu"
-	" rej_lde=%lu rej_filtered=%lu rej_cut=%lu node=%s run=%s",
+	" rej_lde=%lu rej_filtered=%lu rej_cut=%lu"
+	" init_poll_ivl_ppm=%s init_poll_pairs=%lu node=%s run=%s",
 	dw1000_probe_role_name(origin->role),
 	fmt_tx_power_applied(b_applied, sizeof(b_applied), stats->tx_power_db_x10),
 	fmt_tx_power_req(b_req, sizeof(b_req), stats->tx_power_req_db_x10),
@@ -615,6 +697,8 @@ dw1000_probe_stats_format(char *buf, size_t len,
 	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_LDE],
 	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_FILTERED],
 	(unsigned long)stats->rx_rejected_by[DW1000_PROBE_REJECT_CUT],
+	fmt_poll_ivl(b_ivl, sizeof(b_ivl), stats),
+	(unsigned long)stats->init_poll_pairs,
 	fmt_str(origin->node),
 	fmt_str(origin->run));
 }

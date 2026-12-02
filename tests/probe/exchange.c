@@ -208,6 +208,12 @@ struct stub {
                                   * PEER_FAR_SR early                   */
     bool          report_stray;  /* one-shot: in the next REPORT's place,
                                   * a header-only 'T' for another node  */
+    bool          report_echo;   /* REPORT: t_rp and t_rf are the node's
+                                  * own POLL and FINAL stamps plus
+                                  * PEER_ECHO_TOF, a responder whose
+                                  * clock runs at the node's rate      */
+    uint64_t      poll_stamp;    /* the TX stamp of the node's last POLL */
+    uint64_t      final_stamp;   /* ... and of its last FINAL          */
     bool          report_pending;/* single-sided: on the next RX_CONFIG  */
     uint32_t      pending_seq;
 
@@ -283,6 +289,9 @@ struct stub {
  * is past int32_t tenths of a millimetre whatever round1 the stub's clock
  * gives, while every instant is still there. */
 #define PEER_FAR_SR (1ull << 28)
+/* With report_echo, what the stand-in adds to the node's POLL and FINAL
+ * stamps to make its t_rp and t_rf: a time of flight, about 1 m. */
+#define PEER_ECHO_TOF 213ull
 #define PEER_TEMP   (-150)          /* -1.50 degrees: sign extension */
 #define PEER_VBAT   3296
 #define PEER_RX     8125            /* -81.25 dBm                    */
@@ -431,17 +440,23 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
     uint8_t f[12 + 41];
     size_t  n = peer_header(f, 'T', seq);
     uint64_t t_sr = PEER_T_SR;
+    uint64_t t_rp = PEER_T_RP;
+    uint64_t t_rf = PEER_T_RF;
     unsigned i;
 
     pthread_mutex_lock(&s->lock);
     if (s->report_far_sr)
 	t_sr -= PEER_FAR_SR;
     s->report_far_sr = false;
+    if (s->report_echo) {
+	t_rp = (s->poll_stamp  + PEER_ECHO_TOF) & STUB_CLOCK_MASK;
+	t_rf = (s->final_stamp + PEER_ECHO_TOF) & STUB_CLOCK_MASK;
+    }
     pthread_mutex_unlock(&s->lock);
 
-    put_u40le(&f[n + 0], PEER_T_RP);
+    put_u40le(&f[n + 0], t_rp);
     put_u40le(&f[n + 5], t_sr);
-    put_u40le(&f[n + 10], with_rf ? PEER_T_RF : 0);
+    put_u40le(&f[n + 10], with_rf ? t_rf : 0);
     put_u16le(&f[n + 15], with_die ? (uint16_t)(int16_t)PEER_TEMP : 0);
     put_u16le(&f[n + 17], with_die ? PEER_VBAT : 0);
     put_u16le(&f[n + 19], PEER_RX);
@@ -544,6 +559,10 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	fin_cir  = model_cir;
 	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
 		& STUB_CLOCK_MASK;
+	if (memcmp(in.tx.frame, "dwp", 3) == 0 && in.tx.frame[3] == 'P')
+	    s->poll_stamp = stamp;
+	if (memcmp(in.tx.frame, "dwp", 3) == 0 && in.tx.frame[3] == 'F')
+	    s->final_stamp = stamp;
 	gap = s->gap_foreign && memcmp(in.tx.frame, "dwp", 3) == 0 &&
 	      in.tx.frame[3] == 'P';
 	if (gap)
@@ -1068,6 +1087,11 @@ step_silence(struct stub *s)
 		      field(lines[0], "rx_frames"), lines[0]);
     if (field(lines[0], "of") != 0 || field(lines[0], "ok") != 0)
 	return REASON("STATS counts wrong: %s", lines[0]);
+    /* The cross-exchange offset is the initiator's: the responder holds
+     * one end's stamps only. */
+    if (strstr(lines[0], " init_poll_ivl_ppm=- ") == NULL ||
+	field(lines[0], "init_poll_pairs") != 0)
+	return REASON("STATS, the responder's offset keys: %s", lines[0]);
 
     return NULL;
 }
@@ -1365,6 +1389,7 @@ peer_set(struct stub *s, int peer, bool ss)
     s->report_no_rf   = false;
     s->report_far_sr  = false;
     s->report_stray   = false;
+    s->report_echo    = false;
     s->report_pending = false;
     s->gap_foreign    = false;
     pthread_mutex_unlock(&s->lock);
@@ -1625,6 +1650,51 @@ step_init_resolves(struct stub *s)
     if (field(lines[3], "of") != 3 || field(lines[3], "ok") != 3 ||
 	!has(lines[3], "role=twr_init"))
 	return REASON("STATS: %s", lines[3]);
+    return NULL;
+}
+
+/* The interval method, against a stand-in whose clock runs at the
+ * node's rate: it reports the node's own POLL and FINAL stamps plus a
+ * time of flight as t_rp and t_rf, so the responder's interval equals
+ * the initiator's and init_ivl_ppm is 0 to its last printed digit, in
+ * every record; so is the cross-exchange figure on STATS, from the two
+ * pairs of consecutive counted POLLs (the warm-up attempt not among
+ * them). The emulation's clocks do not drift, so no other offset can be
+ * produced here; record.c's arithmetic and sign are pinned in format.c
+ * with known offsets. */
+static const char *
+step_init_interval(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+    unsigned i;
+
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&s->lock);
+    s->report_echo = true;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, twr_params(3, false, 1),
+				  "T1", collect);
+    peer_set(s, PEER_OFF, false);
+
+    if (r.attempted != 3)
+	return REASON("attempted=%u, wanted 3", r.attempted);
+    if (nlines != 4 || strncmp(lines[3], "STATS ", 6) != 0)
+	return REASON("%u lines, wanted 3 records and a STATS", nlines);
+
+    for (i = 0; i < 3; i++) {
+	const char *l = lines[i];
+	const long  tof = (long)PEER_ECHO_TOF;
+
+	if (field(l, "t_rp") - field(l, "t_sp") != tof ||
+	    field(l, "t_rf") - field(l, "t_sf") != tof)
+	    return REASON("record %u, the echoed stamps: %s", i, l);
+	if (!has(l, "init_ivl_ppm=0.000"))
+	    return REASON("record %u, the interval offset: %s", i, l);
+    }
+    if (!has(lines[3], "init_poll_ivl_ppm=0.000") ||
+	field(lines[3], "init_poll_pairs") != 2)
+	return REASON("STATS, the cross-exchange offset: %s", lines[3]);
     return NULL;
 }
 
@@ -4187,6 +4257,7 @@ main(void)
     step("responder: a FINAL from another source",
 	 step_resp_foreign_src(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
+    step("initiator: interval offset", step_init_interval(&stub));
     step("initiator: a RESPONSE from another source",
 	 step_init_foreign_src(&stub));
     step("the reception account partitions rx_frames",

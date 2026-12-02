@@ -72,7 +72,7 @@ case_complete_record(void)
 	" resp_temp=2537 resp_vbat=3300 init_temp=-150 init_vbat=3280"
 	" resp_rx=8825 resp_fp=9012 init_rx=8790 init_fp=8955"
 	" exchange=ds ss_mm=1032.2"
-	" init_ttck_ppm=-1.234 init_carint_ppm=0.005"
+	" init_ttck_ppm=-1.234 init_carint_ppm=0.005 init_ivl_ppm=0.021"
 	" resp_rxpacc=1021 resp_rxpacc_nosat=1022 resp_fp_index=48000"
 	" resp_fp_ampl1=12001 resp_fp_ampl2=12002 resp_fp_ampl3=12003"
 	" resp_std_noise=61 resp_cir_pwr=23001"
@@ -91,7 +91,7 @@ case_complete_record(void)
 	.init_temp = -150, .init_vbat = 3280,
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
-	.init_ttck_ppb = -1234, .init_carint_ppb = 5,
+	.init_ttck_ppb = -1234, .init_carint_ppb = 5, .init_ivl_ppb = 21,
 	.resp_rxpacc = 1021, .resp_rxpacc_nosat = 1022,
 	.resp_fp_index = 48000, .resp_fp_ampl1 = 12001,
 	.resp_fp_ampl2 = 12002, .resp_fp_ampl3 = 12003,
@@ -165,7 +165,7 @@ case_cleared_bits(void)
 	.init_temp = -150, .init_vbat = 3280,
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
-	.init_ttck_ppb = -1234, .init_carint_ppb = 5,
+	.init_ttck_ppb = -1234, .init_carint_ppb = 5, .init_ivl_ppb = 21,
 	.resp_rxpacc = 1021, .resp_rxpacc_nosat = 1022,
 	.resp_fp_index = 48000, .resp_fp_ampl1 = 12001,
 	.resp_fp_ampl2 = 12002, .resp_fp_ampl3 = 12003,
@@ -201,6 +201,7 @@ case_cleared_bits(void)
 	{ DW1000_PROBE_F_SS,          "ss_mm"           },
 	{ DW1000_PROBE_F_INIT_TTCK,   "init_ttck_ppm"   },
 	{ DW1000_PROBE_F_INIT_CARINT, "init_carint_ppm" },
+	{ DW1000_PROBE_F_INIT_IVL,    "init_ivl_ppm"    },
 	{ DW1000_PROBE_F_RESP_RXPACC,       "resp_rxpacc"       },
 	{ DW1000_PROBE_F_RESP_RXPACC_NOSAT, "resp_rxpacc_nosat" },
 	{ DW1000_PROBE_F_RESP_FP_INDEX,     "resp_fp_index"     },
@@ -260,7 +261,7 @@ case_each_field_alone(void)
 	" resp_temp=- resp_vbat=- init_temp=- init_vbat=-"
 	" resp_rx=- resp_fp=- init_rx=- init_fp=-"
 	" exchange=ds ss_mm=-"
-	" init_ttck_ppm=- init_carint_ppm=-"
+	" init_ttck_ppm=- init_carint_ppm=- init_ivl_ppm=-"
 	" resp_rxpacc=- resp_rxpacc_nosat=- resp_fp_index=-"
 	" resp_fp_ampl1=- resp_fp_ampl2=- resp_fp_ampl3=-"
 	" resp_std_noise=- resp_cir_pwr=-"
@@ -279,7 +280,7 @@ case_each_field_alone(void)
 	.init_temp = -150, .init_vbat = 3280,
 	.resp_rx = 8825, .resp_fp = 9012,
 	.init_rx = 8790, .init_fp = 8955,
-	.init_ttck_ppb = -1234, .init_carint_ppb = 5,
+	.init_ttck_ppb = -1234, .init_carint_ppb = 5, .init_ivl_ppb = 21,
 	.resp_rxpacc = 1021, .resp_rxpacc_nosat = 1022,
 	.resp_fp_index = 48000, .resp_fp_ampl1 = 12001,
 	.resp_fp_ampl2 = 12002, .resp_fp_ampl3 = 12003,
@@ -315,6 +316,7 @@ case_each_field_alone(void)
 	{ DW1000_PROBE_F_SS,                "ss_mm",             "1032.2"  },
 	{ DW1000_PROBE_F_INIT_TTCK,         "init_ttck_ppm",     "-1.234"  },
 	{ DW1000_PROBE_F_INIT_CARINT,       "init_carint_ppm",   "0.005"   },
+	{ DW1000_PROBE_F_INIT_IVL,          "init_ivl_ppm",      "0.021"   },
 	{ DW1000_PROBE_F_RESP_RXPACC,       "resp_rxpacc",       "1021"    },
 	{ DW1000_PROBE_F_RESP_RXPACC_NOSAT, "resp_rxpacc_nosat", "1022"    },
 	{ DW1000_PROBE_F_RESP_FP_INDEX,     "resp_fp_index",     "48000"   },
@@ -659,8 +661,24 @@ case_stats_ready_temp(void)
 	    " rx_frames=97 drop_unwatched=2 drop_overrun=1 drop_foreign=11"
 	    " drop_short=0 drop_type=3 drop_dst=4 drop_src=6 drop_seq=5"
 	    " rx_rejected=7 rej_sfdto=1 rej_phe=2 rej_rfsl=0 rej_fce=3"
-	    " rej_lde=0 rej_filtered=0 rej_cut=1 node=D4 run=r1") != 0)
+	    " rej_lde=0 rej_filtered=0 rej_cut=1"
+	    " init_poll_ivl_ppm=- init_poll_pairs=0 node=D4 run=r1") != 0)
 	return REASON("STATS: got '%s'", buf);
+
+    /* The cross-exchange offset, when the initiator has one: three
+       decimals of ppm, and the pairs it was taken over. */
+    {
+	struct dw1000_probe_stats ivl = st;
+	char ivlbuf[DW1000_PROBE_RECORD_MAX];
+
+	ivl.init_poll_ivl_known = true;
+	ivl.init_poll_ivl_ppb   = -4321;
+	ivl.init_poll_pairs     = 29;
+	dw1000_probe_stats_format(ivlbuf, sizeof(ivlbuf), &ivl, &o);
+	if (strstr(ivlbuf, " rej_cut=1 init_poll_ivl_ppm=-4.321"
+			   " init_poll_pairs=29 node=D4 ") == NULL)
+	    return REASON("STATS with an offset: got '%s'", ivlbuf);
+    }
 
     /* An output-off setting is -1 in the applied field and prints "off",
        not the "-0.1" the bit pattern would give. */
@@ -717,6 +735,9 @@ case_stats_ready_temp(void)
 	    .drop_dst            = UINT32_MAX,
 	    .drop_src            = UINT32_MAX,
 	    .drop_seq            = UINT32_MAX,
+	    .init_poll_ivl_known = true,
+	    .init_poll_ivl_ppb   = INT32_MIN,
+	    .init_poll_pairs     = UINT32_MAX,
 	};
 	struct dw1000_probe_origin wo;
 	size_t want;
@@ -1082,7 +1103,7 @@ case_record_widest(void)
     r.resp_temp = r.init_temp = INT16_MIN;
     r.resp_vbat = r.init_vbat = UINT16_MAX;
     r.resp_rx = r.resp_fp = r.init_rx = r.init_fp = UINT16_MAX;
-    r.init_ttck_ppb = r.init_carint_ppb = INT32_MIN;
+    r.init_ttck_ppb = r.init_carint_ppb = r.init_ivl_ppb = INT32_MIN;
     r.resp_rxpacc = r.resp_rxpacc_nosat = r.resp_fp_index = UINT16_MAX;
     r.resp_fp_ampl1 = r.resp_fp_ampl2 = r.resp_fp_ampl3 = UINT16_MAX;
     r.resp_std_noise = r.resp_cir_pwr = UINT16_MAX;
@@ -1472,6 +1493,94 @@ case_distances_stale_bits(void)
     return NULL;
 }
 
+/* The interval method on one exchange, with a known offset: the
+ * responder 20 ppm fast counts 20 ticks more per million between the
+ * POLL and the FINAL than the initiator does, and init_ivl is +20 ppm,
+ * the sign of init_ttck and init_carint. The same 20 ppm slow is
+ * negative; equal rates are 0; the responder's stamps across the 40-bit
+ * wrap change nothing; a missing instant leaves the field absent, and
+ * clears a bit an earlier computation set. */
+static const char *
+case_interval_offset(void)
+{
+    static const struct {
+	const char *name;
+	uint64_t    t_rp, t_rf;
+	uint64_t    present;
+	bool        known;
+	int32_t     ppb;
+    } t[] = {
+	/* t_sp = 1000, t_sf = 1000 + 1e8: the initiator's 1e8 ticks. */
+	{ "responder 20 ppm fast", 5000, 5000 + 100002000, 0, true,  20000 },
+	{ "responder 20 ppm slow", 5000, 5000 +  99998000, 0, true, -20000 },
+	{ "same rate",             5000, 5000 + 100000000, 0, true,      0 },
+	{ "responder across the wrap",
+	  0xFFFFFFF000ull, (0xFFFFFFF000ull + 100000500) & 0xFFFFFFFFFFull,
+	  0, true, 5000 },
+	{ "no t_rf", 5000, 5000 + 100002000, DW1000_PROBE_F_T_RF, false, 0 },
+	{ "no t_sf", 5000, 5000 + 100002000, DW1000_PROBE_F_T_SF, false, 0 },
+	{ "FINAL before POLL", 5000, 4000, 0, false, 0 },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	struct dw1000_probe_record r = {
+	    .present = (DW1000_PROBE_F_INSTANTS | DW1000_PROBE_F_INIT_IVL) &
+		       ~t[i].present,
+	    .t_sp = 1000, .t_sf = 1000 + 100000000,
+	    .t_rp = t[i].t_rp, .t_rf = t[i].t_rf,
+	};
+
+	dw1000_probe_interval_offset(&r);
+	if (((r.present & DW1000_PROBE_F_INIT_IVL) != 0) != t[i].known)
+	    return REASON("%s: init_ivl %s", t[i].name,
+			  t[i].known ? "absent" : "present");
+	if (t[i].known && r.init_ivl_ppb != t[i].ppb)
+	    return REASON("%s: init_ivl_ppb=%d, want %d", t[i].name,
+			  (int)r.init_ivl_ppb, (int)t[i].ppb);
+    }
+    return NULL;
+}
+
+/* The cross-exchange offset: POLLs 1e9 initiator ticks apart, received
+ * 1e9 + 5000 responder ticks apart, are +5 ppm over two pairs, the
+ * responder fast. A pair is taken only from consecutive exchange numbers
+ * holding both POLL stamps; nothing taken is no value at all. */
+static const char *
+case_poll_ivl(void)
+{
+    struct dw1000_probe_poll_ivl acc = { 0, 0, 0 };
+    struct dw1000_probe_record   r[4];
+    const uint64_t need = DW1000_PROBE_F_T_SP | DW1000_PROBE_F_T_RP;
+    int32_t ppb = 12345;
+    size_t  i;
+
+    if (dw1000_probe_poll_ivl_ppb(&acc, &ppb) || ppb != 12345)
+	return "poll ivl: a value with no pair";
+
+    memset(r, 0, sizeof(r));
+    for (i = 0; i < 4; i++) {
+	r[i].xseq    = (uint32_t)(10 + i);
+	r[i].present = need;
+	/* The initiator's counter wraps between the second and third. */
+	r[i].t_sp    = (0xFF00000000ull + i * 1000000000ull) & 0xFFFFFFFFFFull;
+	r[i].t_rp    = 7000 + i * 1000005000ull;
+    }
+    if (!dw1000_probe_poll_ivl_add(&acc, &r[0], &r[1]) ||
+	!dw1000_probe_poll_ivl_add(&acc, &r[1], &r[2]))
+	return "poll ivl: a consecutive pair refused";
+    if (dw1000_probe_poll_ivl_add(&acc, &r[0], &r[2]))
+	return "poll ivl: a pair two exchanges apart taken";
+    r[3].present = DW1000_PROBE_F_T_SP;
+    if (dw1000_probe_poll_ivl_add(&acc, &r[2], &r[3]))
+	return "poll ivl: a pair without t_rp taken";
+    if (acc.pairs != 2)
+	return REASON("poll ivl: %u pairs, want 2", (unsigned)acc.pairs);
+    if (!dw1000_probe_poll_ivl_ppb(&acc, &ppb) || ppb != 5000)
+	return REASON("poll ivl: %d ppb, want 5000", (int)ppb);
+    return NULL;
+}
+
 /*----------------------------------------------------------------------*/
 /* 11. dw1000_probe_exchange_name()                                     */
 /*----------------------------------------------------------------------*/
@@ -1793,6 +1902,8 @@ main(void)
 					case_cir_widest_and_cut());
     step("a long run's seq",           case_seq_wide());
     step("distances: stale bits",      case_distances_stale_bits());
+    step("interval offset, one exchange", case_interval_offset());
+    step("interval offset, POLL to POLL", case_poll_ivl());
     step("exchange names",             case_exchange_names());
     step("settle: parameters",         case_settle_params());
     step("settle: a still die",        case_settle_still());

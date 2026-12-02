@@ -545,9 +545,11 @@ frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr
 
 /* Stop listening, close the reception account, and hand the STATS line to
  * @p emit_line. What `ok=` and `of=` count is each role's own; see
- * <dw1000/probe/exchange.h>. */
+ * <dw1000/probe/exchange.h>. @p ivl is the initiator's POLL-to-POLL
+ * sums, NULL from the responder, which holds only its own stamps. */
 static void
 stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t ok,
+           const struct dw1000_probe_poll_ivl *ivl,
            const struct dw1000_probe_origin *origin,
            void (*emit_line)(const char *line))
 {
@@ -583,6 +585,11 @@ stats_emit(dw1000_t *dw, uint32_t attempted, uint32_t ok,
     stats.driver_version      = DW1000_VERSION_FULL;
     stats.attempted           = attempted;
     stats.ok                  = ok;
+    if (ivl != NULL) {
+        stats.init_poll_pairs     = ivl->pairs;
+        stats.init_poll_ivl_known =
+            dw1000_probe_poll_ivl_ppb(ivl, &stats.init_poll_ivl_ppb);
+    }
 
     stats.rx_frames      = captured;
     stats.drop_unwatched = heard.unwatched;
@@ -1032,7 +1039,8 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
         cir_between(&origin);
     }
 
-    stats_emit(dw, result.polled, result.answered, &origin, emit_line);
+    stats_emit(dw, result.polled, result.answered, NULL, &origin,
+               emit_line);
     cir_end(&origin);
     return result;
 }
@@ -1143,6 +1151,7 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
                    peer_addr, REPORT_LEN,
                    report_deadline, &report)) {
         report_decode(rec, &report);
+        dw1000_probe_interval_offset(rec);
 
         if (dw1000_probe_distances(rec))
             rec->status = dw1000_probe_report_status(rec);
@@ -1150,11 +1159,12 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
 }
 
 /* Run attempt @p i of the initiator: POLL, RESPONSE, FINAL, REPORT, and
- * this end's die, into @p rec (cleared first). Returns whether the
- * attempt is counted, that is past the warm-up. */
+ * this end's die, into @p rec (cleared first), and the host time the
+ * POLL had left by into @p poll_at (untouched when it did not leave).
+ * Returns whether the attempt is counted, that is past the warm-up. */
 static bool
 attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
-        long i, struct dw1000_probe_record *rec)
+        long i, struct dw1000_probe_record *rec, dw1000_time_t *poll_at)
 {
     const bool     counted   = (i >= params->warmup);
     const bool     ss        = params->ss;
@@ -1177,6 +1187,7 @@ attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
     uint64_t t_sp;
     if (frame_send(dw, poll_buf, sizeof(poll_buf), &t_sp, true,
                    params->frame_timeout_us)) {
+        *poll_at      = dw1000_now();
         rec->t_sp     = t_sp;
         rec->present |= DW1000_PROBE_F_T_SP;
         rec->status   = DW1000_PROBE_STATUS_NO_RESPONSE;
@@ -1244,11 +1255,25 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_INIT, node_name,
                             DW1000_PROBE_SEND_IMMEDIATE, params->cir);
 
+    /* The cross-exchange offset, from consecutive counted POLLs: the
+     * previous record and when its POLL left, by host time, which does
+     * not wrap where the 40-bit counter does. */
+    struct dw1000_probe_poll_ivl ivl = { 0, 0, 0 };
+    struct dw1000_probe_record   prev = { 0 };
+    dw1000_time_t                prev_at = 0;
+    bool                         have_prev = false;
+
     for (i = 0; i < total; i++) {
         struct dw1000_probe_record rec;
-        const bool counted = attempt(dw, params, i, &rec);
+        dw1000_time_t poll_at = 0;
+        const bool counted = attempt(dw, params, i, &rec, &poll_at);
 
         if (counted) {
+            if (have_prev && poll_at - prev_at < DW1000_PROBE_POLL_IVL_MAX_US)
+                (void)dw1000_probe_poll_ivl_add(&ivl, &prev, &rec);
+            prev      = rec;
+            prev_at   = poll_at;
+            have_prev = (rec.present & DW1000_PROBE_F_T_SP) != 0;
             result.attempted++;
             if (rec.status == DW1000_PROBE_STATUS_OK)
                 result.ok++;
@@ -1266,7 +1291,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
         }
     }
 
-    stats_emit(dw, result.attempted, result.ok, &origin, emit_line);
+    stats_emit(dw, result.attempted, result.ok, &ivl, &origin, emit_line);
     cir_end(&origin);
     return result;
 }

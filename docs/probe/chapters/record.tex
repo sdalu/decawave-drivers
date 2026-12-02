@@ -13,7 +13,7 @@ groups, in this order:
 \begin{enumerate}
   \item the reference's fields, in the order the Ruby roles emit them
     (\cref{tab:record-reference});
-  \item four fields of the probe's own (\cref{tab:record-own});
+  \item five fields of the probe's own (\cref{tab:record-own});
   \item sixteen receive diagnostics, eight per side
     (\cref{tab:record-diag});
   \item \texttt{xseq} (\cref{sec:record-xseq});
@@ -79,13 +79,15 @@ A missing value is rendered \texttt{-}. Distances are signed
       chip's timing tracking. \\
     \texttt{init\_carint\_ppm} & The responder's clock offset from the
       chip's carrier integrator. \\
+    \texttt{init\_ivl\_ppm} & The responder's clock offset from the
+      interval POLL to FINAL, \cref{eq:output-ivl}. \\
     \bottomrule
   \end{tabularx}
-  \caption{The four fields the probe appends after the reference's.}
+  \caption{The five fields the probe appends after the reference's.}
   \label{tab:record-own}
 \end{table}
 
-The two clock offsets are the responder's clock offset as the initiator's
+The first two clock offsets are the responder's clock offset as the initiator's
 receiver tracked it on the RESPONSE. They are in \unit{ppm} with three decimals
 (parts per billion in the record).
 \begin{itemize}

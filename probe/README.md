@@ -364,10 +364,11 @@ to initiator. A `TWR` line per counted exchange, then one `STATS` line:
 ```text
 TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     sym_mm=927.9 asym_mm=949.1 … exchange=ds ss_mm=1402.3
-    init_ttck_ppm=-1.721 init_carint_ppm=-1.684
+    init_ttck_ppm=-1.721 init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
     xseq=2 status=ok node=rpi-c role=twr_init run=-
 STATS role=twr_init … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
+      init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c run=-
 ```
 
 The responder prints `READY` before it listens, one `TWRR` line per
@@ -431,14 +432,15 @@ the millimetre, which is the useful part:
 | `asym_mm` | asymmetric double-sided; does not, and is tightest |
 | `ss_mm`   | single-sided, from four instants; drift-sensitive  |
 
-And the responder's clock offset, as the initiator's receiver tracked
-it on the RESPONSE, in ppm, positive when the responder's clock runs
-fast, two ways:
+And the responder's clock offset, in ppm, positive when the responder's
+clock runs fast, three ways: twice as the initiator's receiver tracked
+it on the RESPONSE, and once from timestamps alone:
 
 | Field             | What it is                                      |
 | :---------------- | :---------------------------------------------- |
 | `init_ttck_ppm`   | from the timing tracking, `RXTOFS` over `RXTTCKI` |
 | `init_carint_ppm` | from the carrier integrator, `DRX_CAR_INT`      |
+| `init_ivl_ppm`    | from the interval POLL to FINAL, below          |
 
 The second is the finer by a factor of thirty to fifty
 (`hw/drivers/dw1000/DESIGN.md` compares them), and it needs the
@@ -451,6 +453,30 @@ offset as a ratio: `(round1 - reply1 × (1 - e)) / 2`, where
 exchange `asym_mm` is the reference to judge that against, being
 insensitive to the offset in the first place, and the two come from the
 same instants. The numbers in the example line above are illustrative.
+
+The third is the interval method over one exchange, from the POLL
+and the FINAL, both sent by the initiator and received by the
+responder:
+
+```text
+init_ivl_ppm = ((t_rf - t_rp) / (t_sf - t_sp) - 1) × 10^6
+```
+
+The responder's interval over the initiator's, each a 40-bit
+difference taken with the counter's wrap; it is `-` when one of the
+four instants is missing. The initiator's receiver is on from the end
+of the POLL until the RESPONSE arrives, and off from then until the
+FINAL goes out (the reply delay); the chip's clock runs at a different
+rate in each state (`DW1000.md`), so the interval mixes both.
+
+The `STATS` line of the initiator carries the same method across the
+run: `init_poll_ivl_ppm` is the responder's POLL-to-POLL RX intervals
+over the initiator's TX intervals of the same POLLs, each side summed
+over every pair of consecutive counted exchanges that both carry
+`t_sp` and `t_rp`, less one; `init_poll_pairs` is how many pairs went
+in. Two POLLs 8 s apart or more, by host time, are no pair: the 40-bit
+counter wraps every 17.2 s. The responder's `STATS` prints `-` and
+`0`, holding one end's stamps only.
 
 And each side's receive diagnostics, the raw register values the
 driver's `dw1000_rx_get_diagnostics()` reads, eight per side: `resp_`

@@ -195,6 +195,7 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
 #define DW1000_PROBE_F_INIT_FP_AMPL3     (UINT64_C(1) << 32)
 #define DW1000_PROBE_F_INIT_STD_NOISE    (UINT64_C(1) << 33)
 #define DW1000_PROBE_F_INIT_CIR_PWR      (UINT64_C(1) << 34)
+#define DW1000_PROBE_F_INIT_IVL          (UINT64_C(1) << 35)
 
 /** @brief The four instants a single-sided exchange yields: t_sp, t_rp,
  *         t_sr, t_rr. */
@@ -229,6 +230,7 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
      DW1000_PROBE_F_RESP_RX | DW1000_PROBE_F_RESP_FP |                   \
      DW1000_PROBE_F_INIT_RX | DW1000_PROBE_F_INIT_FP |                   \
      DW1000_PROBE_F_INIT_TTCK | DW1000_PROBE_F_INIT_CARINT |             \
+     DW1000_PROBE_F_INIT_IVL |                                           \
      DW1000_PROBE_F_RESP_DIAG | DW1000_PROBE_F_INIT_DIAG)
 
 /*===========================================================================*/
@@ -275,6 +277,16 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  * buffered with rxauto set, which clears the integrator before it can
  * be read (dw1000_rx_get_carrier_drift() is NAN then); otherwise it is
  * present whenever the RESPONSE was.
+ *
+ * `init_ivl` is the same offset from timestamps alone, the interval
+ * method, over the POLL-to-FINAL interval of the exchange:
+ * (t_rf - t_rp) / (t_sf - t_sp) - 1, the responder's interval over the
+ * initiator's, so positive when the responder's clock runs fast, as the
+ * other two. dw1000_probe_interval_offset() computes it; it is present
+ * when the four instants are. The initiator's receiver is on from the
+ * end of the POLL until the RESPONSE arrives and off from then until the
+ * FINAL leaves, and its clock runs at a different rate in each state,
+ * so the interval mixes both.
  *
  * The sixteen receive diagnostics are raw register values, printed as
  * the integers the chip reported, in the User Manual's units; the
@@ -343,6 +355,7 @@ struct dw1000_probe_record {
     int32_t  init_ttck_ppb;     /**< responder's clock offset, timing
                                      tracking, parts per billion          */
     int32_t  init_carint_ppb;   /**< ... and carrier integrator, likewise */
+    int32_t  init_ivl_ppb;      /**< ... and POLL-to-FINAL interval       */
 
     /* The receive diagnostics, raw: the responder's on the POLL, the
      * initiator's on the RESPONSE. */
@@ -410,6 +423,72 @@ struct dw1000_probe_record {
  *         (dw1000_probe_report_status()).
  */
 bool dw1000_probe_distances(struct dw1000_probe_record *record);
+
+/**
+ * @brief Compute `init_ivl`, the responder's clock offset by the
+ *        interval method, from the POLL and the FINAL.
+ *
+ *   init_ivl = (t_rf - t_rp) / (t_sf - t_sp) - 1
+ *
+ * The numerator interval is counted on the responder's clock, the
+ * denominator on the initiator's, both between the same two frames: a
+ * responder counting more ticks runs fast, and the value is positive,
+ * as `init_ttck` and `init_carint` are. Parts per billion, rounded.
+ *
+ * Sets DW1000_PROBE_F_INIT_IVL when the four instants are present, both
+ * intervals (wrapping 40-bit subtractions taken signed) are positive and
+ * the result fits int32_t; clears it otherwise.
+ */
+void dw1000_probe_interval_offset(struct dw1000_probe_record *record);
+
+/**
+ * @brief The run's POLL-to-POLL intervals, summed on both clocks, for
+ *        the cross-exchange offset on the STATS line.
+ *
+ * Zero-initialised before the first record; fed one pair of
+ * consecutive records at a time by dw1000_probe_poll_ivl_add().
+ */
+struct dw1000_probe_poll_ivl {
+    int64_t  init_ticks;  /**< initiator's POLL TX intervals, summed      */
+    int64_t  resp_ticks;  /**< responder's POLL RX intervals, summed      */
+    uint32_t pairs;       /**< pairs of consecutive POLLs taken           */
+};
+
+/**
+ * @brief The longest host time between two POLLs that may form a pair.
+ *
+ * Half the 40-bit counter's period (2^39 ticks, 8.6 s) is the longest
+ * interval a wrapping subtraction recovers; past it the interval
+ * aliases. The caller measures the host time, which does not wrap, and
+ * refuses a pair at or beyond this bound, with margin for the jitter
+ * between a host reading and the transmit instant.
+ */
+#define DW1000_PROBE_POLL_IVL_MAX_US 8000000u
+
+/**
+ * @brief Add the POLL-to-POLL interval of two consecutive records.
+ *
+ * Taken only when @p next's `xseq` is @p prev's plus one, both records
+ * hold t_sp and t_rp, both intervals are positive, and neither sum nor
+ * the pair count would overflow; otherwise @p acc is left as it was.
+ * The caller adds the host-time bound, DW1000_PROBE_POLL_IVL_MAX_US.
+ *
+ * @return whether the pair was taken
+ */
+bool dw1000_probe_poll_ivl_add(struct dw1000_probe_poll_ivl *acc,
+                               const struct dw1000_probe_record *prev,
+                               const struct dw1000_probe_record *next);
+
+/**
+ * @brief The cross-exchange offset: the responder's summed interval over
+ *        the initiator's, less one, in parts per billion, positive when
+ *        the responder's clock runs fast.
+ *
+ * @param[out] ppb  set only when true is returned
+ * @return false when no pair was taken, or the value does not fit int32_t
+ */
+bool dw1000_probe_poll_ivl_ppb(const struct dw1000_probe_poll_ivl *acc,
+                               int32_t *ppb);
 
 /**
  * @brief The status of an exchange whose REPORT arrived: the last links
@@ -490,13 +569,13 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  *        origin's `node` and `run` are each at most 64 bytes.
  *
  * Every numeric field at its widest plus slack: the widest line is a
- * TWR one, 898 bytes with its NUL left out, under the role and status
+ * TWR one, 924 bytes with its NUL left out, under the role and status
  * names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and
  * truncation is visible in the return value.
  */
-#define DW1000_PROBE_RECORD_MAX 912
+#define DW1000_PROBE_RECORD_MAX 938
 
 /*===========================================================================*/
 /* The responder's per-exchange line                                         */
@@ -729,6 +808,15 @@ size_t dw1000_probe_cir_format(char *buf, size_t len,
  *
  * The seven `rej_` keys split `rx_rejected` by the first reason the
  * chip gave (dw1000_probe_reject_reason()), so they sum to it.
+ *
+ * `init_poll_ivl_ppm=` is the responder's clock offset across the run,
+ * by the interval method over consecutive POLLs: the responder's summed
+ * POLL-to-POLL RX intervals over the initiator's TX intervals of the
+ * same POLLs, less one, positive when the responder's clock runs fast
+ * (struct dw1000_probe_poll_ivl). `init_poll_pairs=` is the number of
+ * pairs summed. Only the initiator holds both ends' stamps: from the
+ * responder, and from an initiator with no pair, the value is `-` and
+ * the count 0.
  */
 
 /** Why the chip rejected a reception, in the order a frame meets the
@@ -798,6 +886,11 @@ struct dw1000_probe_stats {
     uint32_t    rx_rejected;         /**< receptions the chip rejected      */
     uint32_t    rx_rejected_by[DW1000_PROBE_REJECT__COUNT];
                                      /**< the same, by first reason         */
+
+    /* The cross-exchange clock offset, the initiator's alone. */
+    bool        init_poll_ivl_known; /**< false prints `-`                 */
+    int32_t     init_poll_ivl_ppb;   /**< parts per billion                 */
+    uint32_t    init_poll_pairs;     /**< pairs of consecutive POLLs        */
 };
 
 /**

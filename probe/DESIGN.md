@@ -564,16 +564,16 @@ temperature in hundredths of a degree Celsius; voltage in millivolts;
 receive and first-path power in hundredths of a dBm, negated. A missing
 value is rendered `-`.
 
-The probe appends four fields of its own after those, ahead of
+The probe appends five fields of its own after those, ahead of
 `status=` and the provenance below, so that a positional reader of the
 reference's fields still works:
 
 ```text
-    exchange= ss_mm= init_ttck_ppm= init_carint_ppm=
+    exchange= ss_mm= init_ttck_ppm= init_carint_ppm= init_ivl_ppm=
 ```
 
 `exchange` and `ss_mm` say which exchange ran and what a single-sided
-estimate makes of it. The last two are the responder's clock offset as
+estimate makes of it. The next two are the responder's clock offset as
 the initiator's receiver tracked it on the RESPONSE, in ppm with three
 decimals (parts per billion in the record), from the chip's two
 estimators: the timing tracking and the carrier integrator. They are
@@ -581,7 +581,11 @@ taken on the RESPONSE because it closes `round1`, whose partner
 `reply1` is the interval on the responder's clock a single-sided
 estimate has to correct. They are read inside `rx_ok`, with the frame,
 because double buffered the integrator is the driver's per-frame sample
-only until the callback returns.
+only until the callback returns. The last, `init_ivl_ppm`, is the same
+offset from the instants alone, the interval method:
+`(t_rf - t_rp) / (t_sf - t_sp) - 1`, the responder's POLL-to-FINAL
+interval over the initiator's, with the same sign; the initiator holds
+all four once the REPORT is in, so it costs no frame.
 
 Sixteen more follow them, the receive diagnostics, eight per side:
 
