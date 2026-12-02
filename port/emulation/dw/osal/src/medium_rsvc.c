@@ -13,10 +13,11 @@
  * emu_node_rx() and emu_node_tx_done() (node.c).
  */
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <pthread.h>
+#include <stdlib.h>
 
 #include "node.h"
 
@@ -30,21 +31,37 @@
  * The latch says it once per spell: set the first time the server does
  * not answer, cleared when it answers again, so that a server which
  * stalls once and recovers is reported once per spell rather than once
- * ever. medium_gone is guarded by the lock, taken after the call: it
- * is never held across rsvc_i().
+ * ever. Two threads of a node may send at once (the host's write, the
+ * deadline thread's pass), so the latch is one atomic exchange: the
+ * medium takes no lock of the node's.
  */
-static int e_medium_rsvc_send(rsvc_t *rsvc, struct dw1000_emulation *e,
+struct e_medium_rsvc {
+    rsvc_t	*rsvc;
+    atomic_bool	 gone;
+};
+
+void *emu_medium_rsvc_ctx(rsvc_t *rsvc) {
+    struct e_medium_rsvc *m = malloc(sizeof(*m));
+
+    if (m == NULL)
+	EMU_FATAL("no memory for the rsvc medium");
+    m->rsvc = rsvc;
+    atomic_init(&m->gone, false);
+    return m;
+}
+
+static int e_medium_rsvc_send(struct e_medium_rsvc *m,
+			      struct dw1000_emulation *e,
 			      struct dw1000_driver_iopkt *pkt, size_t len) {
+    // Read only by the assertion, which test builds compile.
+    (void)e;
     E_ASSERT_UNLOCKED(e);
     /* Not const: rsvc_i() takes void*, and adding a cast here to keep a
      * const that the call cannot honour would say less than this does.
      */
-    bool gone = rsvc_i(rsvc, RSVC_UWB_IO, pkt, len) < 0;
-
-    e_lock(e);
-    bool first = gone && !e->medium_gone;
-    e->medium_gone = gone;
-    e_unlock(e);
+    bool gone  = rsvc_i(m->rsvc, RSVC_UWB_IO, pkt, len) < 0;
+    bool was   = atomic_exchange(&m->gone, gone);
+    bool first = gone && !was;
 
     if (first)
 	EMU_WARNING("the medium server is not answering; this node"
@@ -71,11 +88,15 @@ static int e_medium_rsvc_rx_on(void *ctx, struct dw1000_emulation *e) {
 /* The reader calls rsvc_uwb_handler() with this model as its argument,
  * and rsvc_unregister() returns only once no call is running, after
  * which none starts. Once rsvc_close() has run there is no reader and
- * this is a no-op.
+ * that is a no-op. The node's own threads still send through the
+ * context: they are stopped before it is freed.
  */
 static void e_medium_rsvc_detach(void *ctx, struct dw1000_emulation *e) {
-    (void)e;
-    rsvc_unregister(ctx, RSVC_UWB_IO);
+    struct e_medium_rsvc *m = ctx;
+
+    rsvc_unregister(m->rsvc, RSVC_UWB_IO);
+    dw1000_emulation_stop(e);
+    free(m);
 }
 
 const struct emu_medium emu_medium_rsvc = {

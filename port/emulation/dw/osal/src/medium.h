@@ -35,10 +35,16 @@ struct emu_medium {
     void (*detach)(void *ctx, struct dw1000_emulation *e);
 };
 
-/* ctx is the rsvc_t *; inbound datagrams arrive on the rsvc reader,
- * through rsvc_uwb_handler().
+/* ctx is made by emu_medium_rsvc_ctx() and freed by its detach;
+ * inbound datagrams arrive on the rsvc reader, through
+ * rsvc_uwb_handler().
  */
 extern const struct emu_medium emu_medium_rsvc;
+
+/* The rsvc medium's context for one node on @p rsvc: the connection
+ * and the latch that says whether the server is still answering.
+ */
+void *emu_medium_rsvc_ctx(rsvc_t *rsvc);
 
 void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type,
                       void *data, size_t length, void *args);

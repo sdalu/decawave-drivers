@@ -390,7 +390,8 @@ struct dw1000_emulation *
 dw1000_emulation_create(rsvc_t *rsvc,
 			void (*line_cb)(int line, void *args), void *line_args) {
     struct dw1000_emulation *e =
-	e_live_create(&emu_medium_rsvc, rsvc, line_cb, line_args);
+	e_live_create(&emu_medium_rsvc, emu_medium_rsvc_ctx(rsvc),
+		      line_cb, line_args);
 
     if (!rsvc_register(rsvc, RSVC_UWB_IO, rsvc_uwb_handler, e)) {
 	EMU_FATAL("failed to register RSVC callback");

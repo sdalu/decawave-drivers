@@ -65,16 +65,6 @@ struct dw1000_emulation {
     void		       (*line_cb)(int line, void *args);
     void			*line_args;
 
-    /* The rsvc medium's latch: set the first time the medium server
-     * cannot be reached, cleared when it answers again. A running
-     * simulation ends by taking the server down while its nodes are
-     * still going, so this is the ordinary end of a run: it is said once
-     * and then the model goes quiet, rather than a line per frame for
-     * however long the node takes to notice it is over. Guarded by the
-     * lock.
-     */
-    bool			medium_gone;
-
     /* The deadline thread. It sleeps until the host clock reaches the
      * core's earliest slot, then runs emu_core_advance(). One thread
      * serves every slot. timer_stop is guarded by the lock.
