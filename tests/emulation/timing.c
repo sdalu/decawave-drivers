@@ -997,7 +997,6 @@ rx_start_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 {
     struct fx_policy *p;
     uint32_t status;
-    int      i;
 
     /* A good frame, latched and left unprocessed: the medium holds the
      * good frame the steps before sent last on this node. */
@@ -1025,8 +1024,6 @@ rx_start_beside_completion_frozen(dw1000_t *dw, struct fx *f)
     if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
 		       DW1000_TX_IMMEDIATE) != 0)
 	return "the send over the pending frame was refused";
-    for (i = 0; i < 200 && !dw1000_tx_is_status_done(dw); i++)
-	usleep(10000);
     if (!dw1000_tx_is_status_done(dw))
 	return "the send over the pending frame did not complete";
 
@@ -1049,15 +1046,10 @@ rx_start_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 		      evt.rx_start_rc);
 
     /* No edge to wait for: the line may not have dropped between the
-     * completion and the new frame. Poll the flag instead. */
+     * completion and the new frame. The frame lands in this instant:
+     * let the model settle, and the pass below reads it. */
     evt.rx_ok = false;
-    for (i = 0; i < 200; i++) {
-	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
-				    DW1000_OFF_NONE);
-	if (status & DW1000_FLG_SYS_STATUS_RXFCG)
-	    break;
-	usleep(10000);
-    }
+    settle(f);
     /* Delivery off before the last pass, the receiver off after it: a
      * frame arriving later would be left latched for the next step. */
     fx_lock(f)->deliver = false;
@@ -2747,7 +2739,7 @@ dropped_start_after_consumed_frozen(dw1000_t *dw, struct fx *f)
     const char *why = NULL;
     unsigned    tx_before, tx_after;
     uint32_t    status;
-    int         i, rc;
+    int         rc;
 
     sim_cfgp->rx_keep_on = 0;                       /* manual policy */
 
@@ -2763,8 +2755,6 @@ dropped_start_after_consumed_frozen(dw1000_t *dw, struct fx *f)
 	why = "A: the first send was refused";
 	goto done;
     }
-    for (i = 0; i < 200 && !dw1000_tx_is_status_done(dw); i++)
-	usleep(10000);
     if (!dw1000_tx_is_status_done(dw)) {
 	why = "A: the first send did not complete";
 	goto done;
@@ -2807,8 +2797,6 @@ dropped_start_after_consumed_frozen(dw1000_t *dw, struct fx *f)
 	why = "B: the first send was refused";
 	goto done;
     }
-    for (i = 0; i < 200 && !dw1000_tx_is_status_done(dw); i++)
-	usleep(10000);
     if (!dw1000_tx_is_status_done(dw)) {
 	why = "B: the first send did not complete";
 	goto done;
@@ -3084,7 +3072,6 @@ state_beside_completion_frozen(dw1000_t *dw, struct fx *f)
     struct fx_policy *p;
     const char *why = NULL;
     uint32_t    status;
-    int         i;
 
     if (!TIMING_DBLBUFF)
 	return NULL;                 /* double buffered only */
@@ -3135,8 +3122,6 @@ state_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 	why = "the send beside the held frame was refused";
 	goto done;
     }
-    for (i = 0; i < 200 && !dw1000_tx_is_status_done(dw); i++)
-	usleep(10000);
     if (!dw1000_tx_is_status_done(dw)) {
 	why = "the send beside the held frame did not complete";
 	goto done;
@@ -3203,8 +3188,6 @@ state_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 	why = "the response-expected send beside the held frame was refused";
 	goto done;
     }
-    for (i = 0; i < 200 && !dw1000_tx_is_status_done(dw); i++)
-	usleep(10000);
     if (!dw1000_tx_is_status_done(dw)) {
 	why = "the response-expected send did not complete";
 	goto done;
@@ -3252,7 +3235,6 @@ state_beside_completion_single_frozen(dw1000_t *dw, struct fx *f)
     const char *why = NULL;
     uint32_t    status;
     unsigned    tx_before, tx_after;
-    int         i;
 
     if (TIMING_DBLBUFF)
 	return NULL;                 /* single buffered only */
@@ -3305,8 +3287,6 @@ state_beside_completion_single_frozen(dw1000_t *dw, struct fx *f)
 	why = "the response-expected send beside the held frame was refused";
 	goto done;
     }
-    for (i = 0; i < 200 && !dw1000_tx_is_status_done(dw); i++)
-	usleep(10000);
     if (!dw1000_tx_is_status_done(dw)) {
 	why = "the response-expected send did not complete";
 	goto done;
@@ -5692,7 +5672,7 @@ polled_delayed_ack_frozen(dw1000_t *dw, struct fx *f)
     uint64_t    now, dx;
     int64_t     ahead;
     uint8_t     ctrl0;
-    int         i, rc;
+    int         rc;
 
     sim_cfgp->rx_keep_on = 0;                       /* manual policy */
 
@@ -5721,8 +5701,6 @@ polled_delayed_ack_frozen(dw1000_t *dw, struct fx *f)
     }
 
     advance(f, (uint64_t)ahead);
-    for (i = 0; i < 200 && !dw1000_tx_is_status_done(dw); i++)
-	usleep(10000);
     if (!dw1000_tx_is_status_done(dw)) {
 	why = "the delayed send did not complete";
 	goto done;
