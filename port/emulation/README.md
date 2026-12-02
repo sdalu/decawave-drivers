@@ -695,8 +695,11 @@ server away as an exiting process does.
   (the late frame fenced by a round trip, create/destroy cycles, the
   unanswered call, the late reply, the vanishing server); covers `SYS_TIME`, delayed send and receive,
   timeouts; steps on the frozen test clock.
-- `dblbuff.c`: on `fx`, delivery off, every frame from a `burst`;
-  covers the swinging set, overrun, the LDE cut.
+- `dblbuff.c`: on `fx_create_sim()`, delivery off, every frame from a
+  `burst`, an LDE run due when `run_until` reaches it; except two steps
+  on `fx_wire` in real time (a TRXOFF landing on an LDE run or a frame
+  wait timeout the deadline thread holds, `timer_hold()`); covers the
+  swinging set, overrun, the LDE cut.
 
 | Build               | Source      | Adds                                        |
 |---------------------|-------------|---------------------------------------------|

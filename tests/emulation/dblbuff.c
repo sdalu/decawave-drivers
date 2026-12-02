@@ -15,15 +15,22 @@
  * the driver's event loop, so the steps read SYS_STATUS, RX_FINFO and
  * RX_BUFFER directly and say where each byte came from.
  *
- * It runs on the air (fx_create_live(), fixture.h), whose echo of a send
- * is off: a frame reaches the node only in a burst. On one RX_CONFIG the
- * air sends as many frames as the step asked for (fx_policy.burst), back
- * to back, each carrying its own number in its first payload byte and a
- * good FCS, all of them landed before the enable that asked returns.
- * That is what an overrun needs and what a single-frame medium cannot
- * produce, and it only works because the model now honours RXAUTR,
- * without which the receiver would be idle again before the second
- * frame arrived.
+ * It runs on the air in a sim (fx_create_sim(), fixture.h), whose echo
+ * of a send is off: a frame reaches the node only in a burst. On one
+ * RX_CONFIG the air sends as many frames as the step asked for
+ * (fx_policy.burst), back to back, each carrying its own number in its
+ * first payload byte and a good FCS, all of them landed before the
+ * enable that asked returns. That is what an overrun needs and what a
+ * single-frame medium cannot produce, and it only works because the
+ * model now honours RXAUTR, without which the receiver would be idle
+ * again before the second frame arrived.
+ *
+ * Model time moves only when a step runs the sim: a deadline armed by a
+ * frame is not due until the step moves the clock to it, to the tick.
+ * The two steps that hold the deadline thread of a live node between
+ * finding a deadline due and running it (dw1000_emulation_timer_hold())
+ * run on the wire instead (fx_wire_start()), in real time, on a node of
+ * their own.
  *
  * The rules smoke.c states about any medium hold here too.
  */
@@ -38,12 +45,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "dw1000/dw1000.h"
 #include "dw1000/dw1000_send.h"
 #include "dw1000/emulation.h"
 #include "dw1000/osal.h"
+#include "rsvc.h"
 
 #include "../common/check.h"
 #include "fixture.h"
@@ -54,10 +63,11 @@
 /* The node                                                             */
 /*----------------------------------------------------------------------*/
 
-/* The line callback only signals; nothing here waits on the driver's
- * event loop, since the steps read registers rather than watch
- * callbacks. It is still needed: the model calls it, and a node that
- * supplied none would simply never be told.
+/* The line callback only signals: on the sim node inside fx_quiet(), on
+ * the main thread; on the wire node on its IRQ thread. The steps read
+ * registers rather than watch callbacks; the wire steps alone wait for
+ * the signal, as the mark that their frame has landed
+ * (wire_frame_landed()).
  */
 static struct {
     pthread_mutex_t lock;
@@ -278,10 +288,16 @@ static struct dw1000_emulation *g_emulation;
  */
 static struct fx *g_fx;
 
-/* Bounds on waiting for an event: a step that hangs tells nobody
- * anything, so each wait gives up after this long and its caller turns
- * that into a REASON naming what was waited for. No step asserts on how
- * long an event took, only on whether it came.
+/* The wire node, the live node of the two steps that hold its deadline
+ * thread, and its medium. Set by main().
+ */
+static struct dw1000_emulation *g_wire;
+
+/* Bounds on waiting for an event on the wire node, in real time: a step
+ * that hangs tells nobody anything, so each wait gives up after this
+ * long and its caller turns that into a REASON naming what was waited
+ * for. No step asserts on how long an event took, only on whether it
+ * came.
  */
 #define EVENT_TIMEOUT_MS        5000
 
@@ -290,14 +306,14 @@ static struct fx *g_fx;
 
 /* Until every frame the medium has been asked for so far has been handled
  * by the model, whether it landed or was dropped, and the model has done
- * everything that set off: a frame dropped with nothing listening leaves
- * no mark to wait for. The air hands each burst frame to the model inside
- * the receiver enable that asked for it, so a burst still asked for, or
- * one not all landed, was never served; the model settling covers the
- * interrupt edges the frames raised. False when the burst was not all
- * handed over or the model did not settle. Frozen or thawed alike: no
- * deadline is armed by a frame in the atomic LDE mode, and one armed
- * under the frozen clock is not due.
+ * everything that set off at this instant: a frame dropped with nothing
+ * listening leaves no mark to wait for. The air hands each burst frame
+ * to the model inside the receiver enable that asked for it, so a burst
+ * still asked for, or one not all landed, was never served; fx_quiet()
+ * delivers the interrupt edges the frames raised. False when the burst
+ * was not all handed over. A deadline a frame arms (a receive plan's
+ * lde_delay) is later than now, so not run here: the step moves the
+ * clock to it (advance()).
  */
 static bool
 frames_landed(struct fx *f)
@@ -309,7 +325,8 @@ frames_landed(struct fx *f)
     c = fx_counts(f);
     if (asked != 0 || c.landed != c.sent)
 	return false;
-    return dw1000_emulation_settle(g_emulation, EVENT_TIMEOUT_MS);
+    fx_quiet(f);
+    return true;
 }
 
 /* The word actually read is handed back either way: when the bits do
@@ -338,40 +355,53 @@ frame_taken(dw1000_t *dw, int ic_before)
     return ic != ic_before;
 }
 
-/* A step whose model time matters runs on the frozen test clock: it
- * freezes, drives the driver, waits for the model, and moves the clock to
- * each armed deadline, so that what it asserts is an exact tick count and
- * nothing it waits for can be outrun by the model. It thaws before it
- * returns, every way out. A step that arms no deadline of its own runs
- * thawed, as the clock does until a step freezes it.
+/* Moves the sim's clock on by @p ticks, to the tick, running everything
+ * that makes due on the way: what a step then asserts is an exact tick
+ * count, and nothing it reads can have been outrun by the model.
  */
-
-/* Moves the frozen clock on by @p ticks and waits for the model to be
- * done with whatever that made due. Not for a step holding the deadline
- * thread (dw1000_emulation_timer_hold()): a held action is not done, so
- * settle would wait out its bound.
- */
-static const char *
-advance(uint64_t ticks)
+static void
+advance(struct fx *f, uint64_t ticks)
 {
-    dw1000_emulation_clock_advance(ticks);
-    if (!dw1000_emulation_settle(g_emulation, EVENT_TIMEOUT_MS))
-	return REASON("the model did not settle within %d ms of an advance"
-		      " of %" PRIu64 " ticks", EVENT_TIMEOUT_MS, ticks);
-    return NULL;
+    struct dw1000_emulation_sim *sim = fx_sim(f);
+
+    dw1000_emulation_sim_run_until(sim,
+				   dw1000_emulation_sim_now(sim) + ticks);
 }
 
-/* Runs @p fn with the clock frozen. */
-static const char *
-frozen(const char *(*fn)(dw1000_t *, struct fx *),
-       dw1000_t *dw, struct fx *f)
+/* Until the line callback of the wire node has signalled since
+ * wire_irq_clear(): the edge its frame raised, the frame having landed.
+ * False at EVENT_TIMEOUT_MS.
+ */
+static bool
+wire_frame_landed(void)
 {
-    const char *why;
+    struct timespec deadline;
+    bool            got;
 
-    dw1000_emulation_clock_freeze();
-    why = fn(dw, f);
-    dw1000_emulation_clock_thaw();
-    return why;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += EVENT_TIMEOUT_MS / 1000;
+
+    pthread_mutex_lock(&evt.lock);
+    while (!evt.irq &&
+	   pthread_cond_timedwait(&evt.wake, &evt.lock, &deadline) == 0)
+	;
+    got = evt.irq;
+    pthread_mutex_unlock(&evt.lock);
+    return got;
+}
+
+/* Every edge the wire node has raised so far delivered, then the signal
+ * cleared: the next one wire_frame_landed() sees is the next action's.
+ */
+static bool
+wire_irq_clear(void)
+{
+    if (!dw1000_emulation_irq_drain(g_wire, EVENT_TIMEOUT_MS))
+	return false;
+    pthread_mutex_lock(&evt.lock);
+    evt.irq = false;
+    pthread_mutex_unlock(&evt.lock);
+    return true;
 }
 
 /* Ask the medium for a burst without going through dw1000_rx_start().
@@ -686,10 +716,20 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 static dw1000_config_t *g_config;
 static struct dw1000_radio    g_radio;
 
+/* The wire node's configuration, g_config's with its own lines and SPI;
+ * its steps flip rxauto in it as the others do in g_config.
+ */
+static dw1000_config_t *g_wire_config;
+
+/* @p f is the sim node's fixture, whose edges the restart raised are
+ * then delivered (fx_quiet()); NULL for the wire node, whose IRQ thread
+ * delivers them. Each node restarts with the configuration it was
+ * initialised with.
+ */
 static const char *
-restart(dw1000_t *dw)
+restart(dw1000_t *dw, struct fx *f)
 {
-    dw1000_init(dw, g_config);
+    dw1000_init(dw, dw->config);
     dw1000_hardreset(dw);
     if (dw1000_initialise(dw) != 0)
 	return "dw1000_initialise failed on restart";
@@ -698,6 +738,8 @@ restart(dw1000_t *dw)
 
     dw1000_rx_set_timeout(dw, 0);
     dw1000_rx_set_timeout_preamble(dw, 0);
+    if (f != NULL)
+	fx_quiet(f);
     return NULL;
 }
 
@@ -760,8 +802,9 @@ deliver(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
-/* A frame whose LDE run is armed and not yet due (the clock is frozen
- * and the run has a length): handed back once it has landed, RXFCG
+/* A frame whose LDE run is armed and not yet due (the run has a length,
+ * and the sim's clock stands until advance()): handed back once it has
+ * landed, RXFCG
  * standing and LDEDONE not. The word read is handed back either way.
  */
 static bool
@@ -788,9 +831,8 @@ hold_taken(struct fx *f)
     return !pending;
 }
 
-/* Sends the completion the medium holds, and waits for the model to have
- * taken it and done what it set off. False when none was held or the
- * model did not settle.
+/* Sends the completion the medium holds, and runs what it set off at this
+ * instant. False when none was held.
  */
 static bool
 release_tx_done(struct fx *f)
@@ -826,7 +868,7 @@ step_one_frame_moves_ic(dw1000_t *dw, struct fx *f)
     int host, ic, id;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     if ((why = deliver(dw, f)) != NULL)
@@ -861,7 +903,7 @@ step_two_frames_two_sets(dw1000_t *dw, struct fx *f)
     int host, ic, first, second;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     if (! deliver_until(dw, f, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL))
@@ -904,7 +946,7 @@ step_overrun(dw1000_t *dw, struct fx *f)
     unsigned before, after;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     before = fx_counts(f).sent;
@@ -960,7 +1002,7 @@ step_single_buffered(dw1000_t *dw, struct fx *f)
     uint32_t cfg;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     cfg = _dw1000_reg_read32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE);
@@ -1023,7 +1065,7 @@ step_second_frame_interrupts(dw1000_t *dw, struct fx *f)
     unsigned first;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     first = fx_counts(f).sent;
@@ -1081,7 +1123,7 @@ step_bad_crc_keeps_buffer(dw1000_t *dw, struct fx *f)
     unsigned first;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     buffer_pointers(dw, &host_before, &ic_before);
@@ -1203,7 +1245,7 @@ step_hold_survives_txrx_off(dw1000_t *dw, struct fx *f)
     int         host, ic;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     first = fx_counts(f).sent;
@@ -1267,7 +1309,7 @@ step_rx_start_keeps_a_queued_frame(dw1000_t *dw, struct fx *f)
     int         host, ic, rc;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     first = fx_counts(f).sent;
@@ -1344,7 +1386,7 @@ step_error_beside_a_good_frame_body(dw1000_t *dw, struct fx *f)
     uint32_t    st_one, st_two, st_after;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     first = fx_counts(f).sent;
@@ -1476,7 +1518,7 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct fx *f)
     uint32_t    st_one, st_two;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     first = fx_counts(f).sent;
@@ -1607,7 +1649,7 @@ step_stale_frame_told_apart_body(dw1000_t *dw, struct fx *f)
     uint32_t    st_frame, st_pass, st_clear, st_txfrs, st_pass2, st_enabled;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     memset(&stale_probe, 0, sizeof(stale_probe));
@@ -1775,10 +1817,10 @@ step_stale_frame_told_apart(dw1000_t *dw, struct fx *f)
  * the two assertions below on those two counts both fail.
  */
 
-/* The run is timed on the model's clock from the reception. The step
- * runs on the frozen clock, so the run is not due until the step moves
- * the clock past it: LDEDONE cannot stand at RXFCG, and the TRXOFF falls
- * inside the run however long the host takes.
+/* The run is timed on the model's clock from the reception. The sim's
+ * clock stands until the step moves it, so the run is not due until the
+ * step moves the clock past it: LDEDONE cannot stand at RXFCG, and the
+ * TRXOFF falls inside the run however long the host takes.
  */
 #define LDE_RUN_LONG_US         20000
 
@@ -1796,7 +1838,7 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct fx *f)
     uint64_t    stamp;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     memset(&lde_probe, 0, sizeof(lde_probe));
@@ -1848,8 +1890,7 @@ step_lde_cut_frame_is_an_error_body(dw1000_t *dw, struct fx *f)
     /* The clock then runs through the whole run: a run that was not
      * cut would complete here.
      */
-    if ((why = advance(run)) != NULL)
-	return why;
+    advance(f, run);
     st_off = sys_status(dw);
     if (st_off & DW1000_FLG_SYS_STATUS_LDEDONE)
 	return REASON("LDEDONE came up once the cut run's time had passed"
@@ -1957,7 +1998,7 @@ static const char *
 step_lde_cut_frame_is_an_error(dw1000_t *dw, struct fx *f)
 {
     g_config->rxauto = 0;
-    const char *why = frozen(step_lde_cut_frame_is_an_error_body, dw, f);
+    const char *why = step_lde_cut_frame_is_an_error_body(dw, f);
     g_config->rxauto = 1;
 
     lde_probe.active = false;
@@ -1984,10 +2025,10 @@ step_lde_cut_frame_is_an_error(dw1000_t *dw, struct fx *f)
  * before a thread scheduled late had done anything, and pass whatever
  * the action then went on to write.
  *
- * Both steps run on the frozen clock: the deadline comes due when the
- * step moves the clock to it, and the thread is held from then until the
- * step lets it go. The model is never settled while a deadline is held,
- * since a held action is not done (advance() is not used here).
+ * Both steps run on the wire node (g_wire), in real time: the hold is the
+ * live runtime's, on its deadline thread, as exchange.c uses it. The
+ * deadline comes due as real time reaches it, and the thread is held from
+ * then until the step lets it go.
  */
 #define LDE_RUN_SHORT_US        1000
 
@@ -1995,35 +2036,48 @@ step_lde_cut_frame_is_an_error(dw1000_t *dw, struct fx *f)
 static bool
 release_held_action(void)
 {
-    unsigned ran = dw1000_emulation_timer_actions(g_emulation);
+    unsigned ran = dw1000_emulation_timer_actions(g_wire);
 
-    dw1000_emulation_timer_hold(g_emulation, false);
-    return dw1000_emulation_timer_wait_actions(g_emulation, ran + 1,
+    dw1000_emulation_timer_hold(g_wire, false);
+    return dw1000_emulation_timer_wait_actions(g_wire, ran + 1,
 					       HOLD_WAIT_MS);
 }
 
 static const char *
-step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct fx *f)
+step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct fx_wire *w)
 {
+    uint8_t     frame[FX_BURST_FRAME_LEN];
+    size_t      len;
     int         host, ic, host_before, ic_before;
     uint32_t    st_frame, st_after;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, NULL)) != NULL)
 	return why;
 
-    dw1000_emulation_rx_default(g_emulation,
+    dw1000_emulation_rx_default(g_wire,
 	&(struct dw1000_emulation_rx_plan){
 	    .lde_delay = DW1000_TX_DELAYED_US(LDE_RUN_SHORT_US) });
-    dw1000_emulation_timer_hold(g_emulation, true);
+    dw1000_emulation_timer_hold(g_wire, true);
 
-    if (! deliver_and_catch(dw, f, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame))
+    /* The frame, the answer to the receiver enable; its landing is the
+     * edge its RXFCG raises.
+     */
+    if (! wire_irq_clear())
+	return REASON("the wire node's edges did not drain within %d ms",
+		      EVENT_TIMEOUT_MS);
+    len = fx_burst_frame(frame, 0);
+    fx_wire_queue_rx(w, frame, len);
+    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE | DW1000_RX_NO_DBLBUFF_SYNC);
+    if (! wire_frame_landed() ||
+	! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st_frame)) {
+	st_frame = sys_status(dw);
 	return REASON("no RXFCG for the frame once handled"
 		      " (status 0x%08" PRIx32 ")", st_frame);
+    }
 
-    /* The run's time, to the tick: the thread takes it and is held. */
-    dw1000_emulation_clock_advance(DW1000_TX_DELAYED_US(LDE_RUN_SHORT_US));
-    if (! dw1000_emulation_timer_wait_held(g_emulation, HOLD_WAIT_MS))
+    /* The run comes due in real time: the thread takes it and is held. */
+    if (! dw1000_emulation_timer_wait_held(g_wire, HOLD_WAIT_MS))
 	return REASON("the model's thread took no deadline within %d ms"
 		      " of RXFCG: the LDE run never came due", HOLD_WAIT_MS);
 
@@ -2063,8 +2117,9 @@ step_trxoff_cancels_lde_on_its_way_body(dw1000_t *dw, struct fx *f)
  * frames, double buffered with RXAUTR. The second frame is dropped and
  * the first completes with its own values: its payload in the buffer,
  * its plan's FP_INDEX at LDEDONE, one ICRBP move and no RXOVRR (UM 4.3.5
- * raises an overrun only with both buffers held). On the frozen clock
- * the burst's two frames both land inside the first frame's run.
+ * raises an overrun only with both buffers held). The sim's clock
+ * stands while the burst lands, so its two frames both land inside the
+ * first frame's run.
  */
 #define LDE_FIRST_FP_INDEX      0x111
 #define LDE_SECOND_FP_INDEX     0x222
@@ -2079,7 +2134,7 @@ step_frame_during_lde_dropped_body(dw1000_t *dw, struct fx *f)
     uint32_t    st;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     dw1000_emulation_rx_next(g_emulation,
@@ -2102,8 +2157,7 @@ step_frame_during_lde_dropped_body(dw1000_t *dw, struct fx *f)
 		      " LDE run, want %u: the second frame overwrote it",
 		      id, first);
 
-    if ((why = advance(run)) != NULL)
-	return why;
+    advance(f, run);
     st = sys_status(dw);
     buffer_pointers(dw, &host, &ic);
     fp_index = _dw1000_reg_read16(dw, DW1000_REG_RX_TIME,
@@ -2131,8 +2185,7 @@ step_frame_during_lde_dropped_body(dw1000_t *dw, struct fx *f)
 		      " want %u", id, first);
 
     /* The run's second length: the dropped frame armed nothing. */
-    if ((why = advance(run)) != NULL)
-	return why;
+    advance(f, run);
     buffer_pointers(dw, &host, &ic);
     if (ic == ic_before)
 	return REASON("ICRBP moved again (%d) a run later: the dropped"
@@ -2143,21 +2196,21 @@ step_frame_during_lde_dropped_body(dw1000_t *dw, struct fx *f)
 static const char *
 step_frame_during_lde_dropped(dw1000_t *dw, struct fx *f)
 {
-    const char *why = frozen(step_frame_during_lde_dropped_body, dw, f);
+    const char *why = step_frame_during_lde_dropped_body(dw, f);
 
     dw1000_txrx_off(dw);
     return why;
 }
 
 static const char *
-step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct fx *f)
+step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct fx_wire *w)
 {
-    g_config->rxauto = 0;
-    const char *why = frozen(step_trxoff_cancels_lde_on_its_way_body, dw, f);
-    g_config->rxauto = 1;
+    g_wire_config->rxauto = 0;
+    const char *why = step_trxoff_cancels_lde_on_its_way_body(dw, w);
+    g_wire_config->rxauto = 1;
 
-    dw1000_emulation_timer_hold(g_emulation, false);
-    dw1000_emulation_rx_default(g_emulation, NULL);
+    dw1000_emulation_timer_hold(g_wire, false);
+    dw1000_emulation_rx_default(g_wire, NULL);
 
     return why;
 }
@@ -2172,26 +2225,24 @@ step_trxoff_cancels_lde_on_its_way(dw1000_t *dw, struct fx *f)
  */
 #define RX_FWTO_SHORT_UNITS     1000    /* of about 1.026 us */
 
-#define RX_FWTO_SHORT_TICKS     ((uint64_t)RX_FWTO_SHORT_UNITS * 512 * 128)
-
 static const char *
-step_trxoff_cancels_rxto_on_its_way_body(dw1000_t *dw, struct fx *f)
+step_trxoff_cancels_rxto_on_its_way(dw1000_t *dw)
 {
     const char *why;
     uint32_t    st;
     unsigned    pmsc;
 
-    (void)f;
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, NULL)) != NULL)
 	return why;
 
     dw1000_rx_set_timeout(dw, RX_FWTO_SHORT_UNITS);
-    dw1000_emulation_timer_hold(g_emulation, true);
+    dw1000_emulation_timer_hold(g_wire, true);
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE | DW1000_RX_NO_DBLBUFF_SYNC);
 
-    /* The timeout's time, to the tick: the thread takes it and is held. */
-    dw1000_emulation_clock_advance(RX_FWTO_SHORT_TICKS);
-    if (! dw1000_emulation_timer_wait_held(g_emulation, HOLD_WAIT_MS)) {
+    /* The timeout comes due in real time: the thread takes it and is
+     * held.
+     */
+    if (! dw1000_emulation_timer_wait_held(g_wire, HOLD_WAIT_MS)) {
 	why = REASON("the model's thread took no deadline within %d ms:"
 		     " the frame wait timeout never came due", HOLD_WAIT_MS);
 	goto done;
@@ -2217,16 +2268,10 @@ step_trxoff_cancels_rxto_on_its_way_body(dw1000_t *dw, struct fx *f)
 		     st, pmsc);
 
 done:
-    dw1000_emulation_timer_hold(g_emulation, false);
+    dw1000_emulation_timer_hold(g_wire, false);
     dw1000_txrx_off(dw);
     dw1000_rx_set_timeout(dw, 0);
     return why;
-}
-
-static const char *
-step_trxoff_cancels_rxto_on_its_way(dw1000_t *dw, struct fx *f)
-{
-    return frozen(step_trxoff_cancels_rxto_on_its_way_body, dw, f);
 }
 
 
@@ -2250,7 +2295,7 @@ step_errata_rx1(dw1000_t *dw, struct fx *f)
 {
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     if ((why = deliver(dw, f)) != NULL)
@@ -2291,7 +2336,7 @@ step_errata_rx1_unreported(dw1000_t *dw, struct fx *f)
     const char *why;
     uint32_t    st;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     if ((why = deliver(dw, f)) != NULL)
@@ -2345,7 +2390,7 @@ carrier_integrator_is_the_frames(dw1000_t *dw, struct fx *f)
     uint32_t    st;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     memset(&car_probe, 0, sizeof(car_probe));
@@ -2425,7 +2470,7 @@ step_carrier_integrator_is_the_frames(dw1000_t *dw, struct fx *f)
     if (why != NULL)
 	return why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
     if (! isnan(dw1000_rx_get_carrier_drift(dw)))
 	return "with rxauto set, double buffered, the carrier drift is a"
@@ -2482,7 +2527,7 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct fx *f)
     uint32_t    st;
     const char *why;
 
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     memset(&diag_probe, 0, sizeof(diag_probe));
@@ -2551,7 +2596,7 @@ bad_frame_run(dw1000_t *dw, struct fx *f, bool with_cb, uint32_t *word)
      * read after the re-enable would no longer carry RXFCE.
      */
     g_config->rxauto = 0;
-    if ((why = restart(dw)) != NULL)
+    if ((why = restart(dw, f)) != NULL)
 	return why;
 
     memset(&bad_probe, 0, sizeof(bad_probe));
@@ -2638,10 +2683,18 @@ main(void)
     struct fx   *f;
     struct dw1000_emulation *emulation;
     dw1000_t     dw;
+    struct fx_wire *wire;
+    rsvc_t      *rsvc;
+    dw1000_t     wired;
+    const char  *why;
 
     static struct dw1000_ioline ioline_irq   = { .line = DW1000_IOLINE_IRQ   };
     static struct dw1000_ioline ioline_reset = { .line = DW1000_IOLINE_RESET };
     static dw1000_spi_driver_t spi;
+    static struct dw1000_ioline wire_irq   = { .line = DW1000_IOLINE_IRQ   };
+    static struct dw1000_ioline wire_reset = { .line = DW1000_IOLINE_RESET };
+    static dw1000_spi_driver_t wire_spi;
+    static dw1000_config_t     wire_config;
 
     /* Double buffered, and with the receiver re-enabling itself: UM
      * 4.3.1 recommends the pair, and without the second the burst the
@@ -2688,13 +2741,9 @@ main(void)
     signal(SIGALRM, on_alarm);
     alarm(60);
 
-    /* Before any model exists, which is when a clock may be installed.
-     * It runs as real time does until a step freezes it. */
-    dw1000_emulation_clock_set(dw1000_emulation_clock_test());
-
     /* The air: a frame reaches the node only as part of a burst a step
      * asked for, never as the echo of a send. */
-    f         = fx_create_live(line_cb, NULL);
+    f         = fx_create_sim(0x0000010000000ull, line_cb, NULL);
     emulation = fx_emulation(f);
     fx_lock(f)->deliver = false;
     fx_unlock(f);
@@ -2725,6 +2774,36 @@ main(void)
     g_emulation = emulation;
     g_fx        = f;
 
+    /* The wire, before rsvc_open(), which sends RSVC_OPEN and waits for
+     * the reply; then its node, configured as the air's.
+     */
+    if ((wire = fx_wire_start("dblbuff")) == NULL) {
+	fprintf(stderr, "dblbuff: cannot start the wire\n");
+	return 1;
+    }
+    if ((rsvc = rsvc_open((char *)fx_wire_path(wire), (char *)"dblbuff",
+			  NULL)) == NULL) {
+	fprintf(stderr, "dblbuff: rsvc_open failed\n");
+	return 1;
+    }
+    if ((g_wire = dw1000_emulation_create(rsvc, line_cb, NULL)) == NULL) {
+	fprintf(stderr, "dblbuff: dw1000_emulation_create failed\n");
+	return 1;
+    }
+    wire_irq.emulation    = g_wire;
+    wire_reset.emulation  = g_wire;
+    wire_spi.emulation    = g_wire;
+    wire_config           = config;
+    wire_config.spi       = &wire_spi;
+    wire_config.irq       = &wire_irq;
+    wire_config.reset     = &wire_reset;
+    g_wire_config         = &wire_config;
+    dw1000_init(&wired, &wire_config);
+    if ((why = restart(&wired, NULL)) != NULL) {
+	fprintf(stderr, "dblbuff: the wire node: %s\n", why);
+	return 1;
+    }
+
     step("aligned at reset",        step_aligned_at_reset(&dw, f));
     step("one frame moves ICRBP",   step_one_frame_moves_ic(&dw, f));
     step("two frames, two sets",    step_two_frames_two_sets(&dw, f));
@@ -2751,11 +2830,11 @@ main(void)
     step("a cut LDE run is an error",
                                     step_lde_cut_frame_is_an_error(&dw, f));
     step("a TRXOFF cancels an LDE run already on its way",
-                                    step_trxoff_cancels_lde_on_its_way(&dw, f));
+                                    step_trxoff_cancels_lde_on_its_way(&wired, wire));
     step("a frame during an LDE run is dropped",
                                     step_frame_during_lde_dropped(&dw, f));
     step("a TRXOFF cancels a frame wait timeout already on its way",
-                                    step_trxoff_cancels_rxto_on_its_way(&dw, f));
+                                    step_trxoff_cancels_rxto_on_its_way(&wired));
     step("the carrier integrator is the frame's",
                                     step_carrier_integrator_is_the_frames(&dw, f));
     step("the receive diagnostics are the frame's",
@@ -2765,7 +2844,15 @@ main(void)
                                     step_rx_bad_frame(&dw, f));
 
     dw1000_txrx_off(&dw);
+    dw1000_txrx_off(&wired);
+    fx_quiet(f);
+    if (!dw1000_emulation_irq_drain(g_wire, EVENT_TIMEOUT_MS))
+	fprintf(stderr, "dblbuff: the wire node's edges did not drain in"
+		" %d ms\n", EVENT_TIMEOUT_MS);
     fx_destroy(f);
+    dw1000_emulation_destroy(g_wire);
+    rsvc_close(rsvc);
+    fx_wire_stop(wire);
 
     return failures == 0 ? 0 : 1;
 }

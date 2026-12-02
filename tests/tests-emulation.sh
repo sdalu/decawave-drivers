@@ -22,7 +22,9 @@
 #           the chip's own flags when the two pointers are aligned, and
 #           the frame whose LDE run a TRXOFF cut, reported through
 #           rx_error with no payload and no toggle, and the cut that
-#           falls after the model's thread has found the run due
+#           falls after the model's thread has found the run due; its
+#           steps run in a sim, but for the two that hold a live node's
+#           deadline thread, which run on the wire
 #
 # smoke is built twice: the second build turns on the driver's
 # accumulator read and the model's test hooks, whose fill knob gives the
