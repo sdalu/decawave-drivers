@@ -129,8 +129,8 @@ single reading can see. Read small deltas accordingly.
 \section{What emulation gives, and what it does not}\label{sec:facts-emulation}
 
 Running the probe against \texttt{OSAL=emulation}, which is how the
-chip-free tests work, comes with standing facts, all deliberate. The
-port's own contract is \texttt{port/emulation/README.md}.
+chip-free tests work, comes with standing facts, all deliberate.
+% The port's own contract: port/emulation/README.md
 
 \paragraph{Received power reads as absent.} \texttt{RX\_FINFO}'s
 accumulation and rate fields are unwritten and \texttt{RX\_FQUAL} is all
@@ -155,8 +155,8 @@ the driver.}
     owed.
   \item The callback may not run the driver while another thread does.
     The driver takes no lock, so a node that calls it from the callback
-    and from a thread of its own serialises the two itself
-    (\texttt{port/emulation/README.md}, Threads).
+    and from a thread of its own serialises the two itself.
+    % port/emulation/README.md, Threads
 \end{itemize}
 
 The probe does not use the permission, and the rule it is written against

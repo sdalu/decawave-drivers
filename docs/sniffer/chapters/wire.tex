@@ -79,8 +79,8 @@ It has to be read there or not at all. \texttt{RX\_TIME},
 \texttt{RX\_FQUAL}, \texttt{RX\_TTCKI} and \texttt{RX\_TTCKO} all swing
 with the double buffer pointer, which the driver toggles the moment the
 callback returns (\cref{sec:readout}). The driver's
-\texttt{hw/drivers/dw1000/README.md}, \enquote{Double buffered
-receive}, states it; the same note is in \texttt{capture.h} and in
+documentation states it; % hw/drivers/dw1000/README.md, Double buffered receive
+the same note is in \texttt{capture.h} and in
 \texttt{\_read\_meta()} of \texttt{uwb\_dw1000.c}. Without the
 metadata the sniffer could say what a frame contained and nothing about
 how it arrived.
@@ -127,9 +127,9 @@ So \texttt{RXAUTR} is always off (\cref{sec:out-rxautr}):
   \item With it off, measured, the gaps in the sequence numbers equal
         the \texttt{RXRFSL} count.
 \end{itemize}
-\texttt{DW1000.md} holds both chip facts (\enquote{RXAUTR loses frames
-the host never sees fail}, \enquote{RXAUTR clears the carrier
-integrator before a host can read it}).
+Both are chip behaviour measured on the bench.
+% DW1000.md: "RXAUTR loses frames the host never sees fail", "RXAUTR
+% clears the carrier integrator before a host can read it"
 
 With \texttt{RXAUTR} off the driver always converts the integrator, so
 the carrier drift always carries a reading. The driver returns

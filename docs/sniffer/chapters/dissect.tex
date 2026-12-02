@@ -61,9 +61,9 @@ bytes or 1023, depending on the option
 \texttt{DW1000\_WITH\_PROPRIETARY\_LONG\_FRAME}. Hand
 one of those across a \texttt{dlopen} boundary, and a plugin built with
 a different option set reads a struct of a different shape, with no
-symptom until the numbers come out wrong. The repository's top-level
-\texttt{README.md} refuses to ship the driver as a shared library for
-this reason, and a dissector interface carrying a driver type would
+symptom until the numbers come out wrong. The driver is not shipped
+as a shared library for this reason, % README.md
+and a dissector interface carrying a driver type would
 walk into it.
 
 So a dissector sees \texttt{struct dissect\_frame}: a pointer, a

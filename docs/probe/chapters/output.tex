@@ -160,7 +160,7 @@ All three are in \unit{ppm}, positive when the responder's clock runs fast.
   \caption{The responder's clock offset, in \unit{ppm}.}\label{tab:output-offset}
 \end{table}
 
-The second is the finer by a factor of thirty to fifty (\texttt{hw/drivers/dw1000/DESIGN.md} compares them).
+The second is the finer by a factor of thirty to fifty. % hw/drivers/dw1000/DESIGN.md compares them
 It needs the chip's automatic receiver re-enable off when double buffered.
 With it on, the chip clears the integrator first and the field prints \texttt{-}.
 The Pi application has it off; the Zephyr application has it on.
@@ -384,7 +384,7 @@ A node keeps two CIRs an exchange, which is what it receives.
 A frame past them (a stale one of another exchange, accepted before the wait looked at its number) is still a line, \texttt{len=0 data=-}: a lost CIR.
 
 \paragraph{The cost is in the exchange.}
-The accumulator reads as zeros while the receiver is on (\texttt{DW1000.md}).
+The accumulator reads as zeros while the receiver is on. % DW1000.md
 So the read happens in \texttt{rx\_ok} with the receiver off, double buffered turning it off and back on.
 A read of the whole accumulator is about \qty{1.7}{\ms} of SPI on a Pi at \qty{20}{\MHz}.
 The reply delays grow by that much, and the timing the distance estimates rest on moves with them.
