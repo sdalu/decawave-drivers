@@ -692,8 +692,15 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
-### Since v1.5.0 (unreleased)
+### 1.6.0
 
+- A port provides `_dw1000_ioline_pull_low()` and
+  `_dw1000_ioline_release()`: `dw1000_hardreset()` pulls RSTn low and then
+  releases it, never driving it high (DW1000 datasheet, RSTn). A port
+  written against 1.5.0 adds both.
+- `dw1000_hardreset_check()` is new: the reset of `dw1000_hardreset()`,
+  reading DEV_ID while RSTn is held and after its release, so a host can
+  prove the reset line reaches the chip.
 - `DW1000_WITH_PROFILING_SPI` (default 0, Kconfig
   `CONFIG_DW1000_PROFILING_SPI`) adds `dw1000_spi_profile_get()`,
   `dw1000_spi_profile_reset()` and `dw1000_spi_profile_format()`, and
