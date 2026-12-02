@@ -1,0 +1,89 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The transceiver states of the core, and what moves it between them
+%   grid:   row 0  OFF, above IDLE
+%           row 1  TX_WAIT, IDLE, RX_WAIT
+%           row 2  TX,               RX
+%   edges:  OFF->IDLE      emu_core_init(): the power-on reset
+%           IDLE->TX_WAIT  TXSTRT with TXDLYS
+%           TX_WAIT->TX    DX_TIME less Ton: the transmitter starts
+%           IDLE->TX       TXSTRT (the frame goes to the medium)
+%           TX->IDLE       TX_DONE of this send
+%           TX->RX         TX_DONE of this send, WAIT4RESP set
+%           IDLE->RX_WAIT  RXENAB with RXDLYE
+%           RX_WAIT->RX    DX_TIME reached
+%           IDLE->RX       RXENAB
+%           RX->IDLE       a frame with no re-enable, RXRFTO or RXPTO
+%           RX->RX         a frame RXAUTR re-enables after; RXENAB again
+%   note:   below: TRXOFF, RSTn released or the medium lost take every
+%           state to IDLE, every deadline disarmed; a TXSTRT in RX or
+%           RX_WAIT is dropped
+%   colours: waiting states yellow, on-air states blue, IDLE grey
+%   sources: port/emulation/dw/osal/src/model.h:220-230 (the states),
+%            core.c:63-170 (reset, init), :252-294 (SYS_CTRL), :426-430
+%            (medium lost), tx.c:102-117, :121-295, :302-400,
+%            rx.c:272-370, :454-746
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning
+\begin{tikzpicture}
+  \tikzset{
+    node distance=34mm and 27mm,
+    every node/.style={font=\small\sffamily, text=s-base01},
+    st/.style={draw=s-base01, fill=s-base2, rounded corners=6pt,
+      minimum width=2.2cm, minimum height=9mm, inner sep=3pt,
+      font=\small\ttfamily},
+    wait/.style={st, draw=s-yellow, fill=s-yellow!15},
+    air/.style={st, draw=s-blue, fill=s-blue!12},
+    tr/.style={->, thick, draw=s-base01},
+    lbl/.style={font=\footnotesize\sffamily, align=center},
+  }
+
+  \node[st] (idle) {IDLE};
+  \node[st, draw=s-base1, fill=s-base3, above=14mm of idle] (off) {OFF};
+  \node[wait, left=of idle] (txw) {TX\_WAIT};
+  \node[wait, right=of idle] (rxw) {RX\_WAIT};
+  \node[air, below=of txw] (tx) {TX};
+  \node[air, below=of rxw] (rx) {RX};
+
+  \draw[tr] (off) -- node[lbl, right] {power-on reset} (idle);
+
+  \draw[tr] (idle) -- node[lbl, above]
+    {\texttt{TXSTRT}\\+ \texttt{TXDLYS}} (txw);
+  \draw[tr] (txw) -- node[lbl, left]
+    {\texttt{DX\_TIME}\\less Ton} (tx);
+  \draw[tr] (idle.south west) -- node[lbl, above, sloped, pos=0.45]
+    {\texttt{TXSTRT}} (tx.north east);
+  \draw[tr] (tx.east) to[bend right=20] node[lbl, below, sloped, pos=0.45]
+    {\texttt{TX\_DONE}} (idle.south);
+
+  \draw[tr] (idle) -- node[lbl, above]
+    {\texttt{RXENAB}\\+ \texttt{RXDLYE}} (rxw);
+  \draw[tr] (rxw) -- node[lbl, right] {\texttt{DX\_TIME}} (rx);
+  \draw[tr] (idle.south east) -- node[lbl, above, sloped, pos=0.45]
+    {\texttt{RXENAB}} (rx.north west);
+  \draw[tr] (rx.west) to[bend left=20] node[lbl, below, sloped, pos=0.45]
+    {frame, no re-enable;\\\texttt{RXRFTO}, \texttt{RXPTO}} (idle.south);
+
+  \draw[tr] (tx.south) to[bend right=12] node[lbl, below]
+    {\texttt{TX\_DONE}, \texttt{WAIT4RESP} set} (rx.south);
+  \draw[tr] (rx.south east) to[out=-30, in=30, looseness=5]
+    node[lbl, right] {frame, \texttt{RXAUTR}\\re-enables;\\
+      \texttt{RXENAB}} (rx.north east);
+
+  \coordinate (bot) at (idle |- tx.south);
+  \node[lbl, below=12mm of bot, text width=11cm] (note)
+    {From every state, \texttt{TRXOFF}, the release of \texttt{RSTn} and
+     the medium lost lead to \texttt{IDLE}, every deadline disarmed.
+     A \texttt{TXSTRT} in \texttt{RX} or \texttt{RX\_WAIT} is dropped,
+     the state unchanged.};
+\end{tikzpicture}
+
+\end{document}

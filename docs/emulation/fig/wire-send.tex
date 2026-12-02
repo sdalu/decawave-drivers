@@ -1,0 +1,77 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% One send from node A, heard by node B, as datagrams on the wire
+%   lifelines: A, server, B (heads in a row, lines down to the foot)
+%   messages, top to bottom, one row each:
+%     1 A->server  OPEN, nickname flag          (request)
+%     2 server->A  status 0                     (reply)
+%     3 B->server  UWB_IO RX_CONFIG             (request)
+%     4 server->B  status 0                     (reply)
+%     5 A->server  UWB_IO TX seq=n, antd, frame (request)
+%     6 server->B  UWB_IO RX ts(B), frame       (interrupt, flag 0x02)
+%     7 server->A  UWB_IO TX_DONE ts, seq=n     (interrupt, flag 0x02)
+%     8 server->A  status 0                     (reply to 5)
+%   colours: requests blue, replies grey dashed, interrupts orange
+%   key:     under the server's lifeline, one line per kind
+%   sources: port/emulation/dw/osal/src/rsvc.c:681-797 (OPEN at open),
+%            medium_rsvc.c:72-86 (TX, RX_CONFIG), :109-178 (RX, TX_DONE),
+%            tx.c:208-236 (the TX packet), port/emulation/README.md:100-131
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning
+\begin{tikzpicture}
+  \def\ColGap{4.6cm}  % between two lifelines
+  \def\Row{8mm}       % between two messages
+  \tikzset{
+    every node/.style={font=\small\sffamily, text=s-base01},
+    head/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+      minimum width=1.6cm, minimum height=7mm, inner sep=3pt},
+    life/.style={draw=s-base1, thick},
+    req/.style={->, thick, draw=s-blue},
+    rep/.style={->, thick, draw=s-base01, dashed},
+    irq/.style={->, thick, draw=s-orange},
+    msg/.style={font=\footnotesize\sffamily, above, inner sep=2pt},
+    key/.style={font=\footnotesize\sffamily, right},
+  }
+
+  \node[head] (a) {node A};
+  \node[head, right=\ColGap of a] (s) {server};
+  \node[head, right=\ColGap of s] (b) {node B};
+
+  % One coordinate per message row, below the heads
+  \foreach \i in {1,...,9}
+    \coordinate (r\i) at ([yshift=-\i*\Row] a.south);
+  \draw[life] (a.south) -- (a.south |- r9);
+  \draw[life] (s.south) -- (s.south |- r9);
+  \draw[life] (b.south) -- (b.south |- r9);
+
+  \draw[req] (a |- r1) -- node[msg] {\texttt{OPEN} + nickname} (s |- r1);
+  \draw[rep] (s |- r2) -- node[msg] {status 0} (a |- r2);
+  \draw[req] (b |- r3) -- node[msg] {\texttt{UWB\_IO RX\_CONFIG}} (s |- r3);
+  \draw[rep] (s |- r4) -- node[msg] {status 0} (b |- r4);
+  \draw[req] (a |- r5) -- node[msg]
+    {\texttt{UWB\_IO TX} seq=$n$, antd, frame} (s |- r5);
+  \draw[irq] (s |- r6) -- node[msg]
+    {\texttt{UWB\_IO RX} ts(B), frame} (b |- r6);
+  \draw[irq] (s |- r7) -- node[msg]
+    {\texttt{UWB\_IO TX\_DONE} ts, seq=$n$} (a |- r7);
+  \draw[rep] (s |- r8) -- node[msg] {status 0, to the \texttt{TX}}
+    (a |- r8);
+
+  % The key, under the server's lifeline
+  \coordinate (k) at ([xshift=-1.2cm, yshift=-4mm] s.south |- r9);
+  \draw[req] (k) -- ++(6mm,0) node[key] {request};
+  \draw[rep] ([yshift=-5mm] k) -- ++(6mm,0)
+    node[key] {reply, same \texttt{id}};
+  \draw[irq] ([yshift=-10mm] k) -- ++(6mm,0)
+    node[key] {interrupt, flag \texttt{0x02}};
+\end{tikzpicture}
+
+\end{document}

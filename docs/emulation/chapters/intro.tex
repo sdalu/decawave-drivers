@@ -1,0 +1,105 @@
+% Part I: what the emulator is. Sources: port/emulation/README.md, its
+% opening; port/emulation/dw/osal/include/dw1000/osal.h, emulation.h;
+% port/emulation/sim/include/dw1000/emulation_sim.h; dw1000.cmake.
+\chapter{What the emulator is}\label{ch:intro}
+
+The emulator is a DW1000 with no chip.
+It is an OSAL port, \texttt{port/emulation}, like the ports for real
+hosts.
+Its SPI and IO-line calls drive an in-memory register model,
+\texttt{struct dw1000\_emulation}.
+The driver runs whole and unmodified against it: the same
+\texttt{dw1000\_*} calls, the same register traffic, the same
+interrupts.
+
+The model answers what a register file can answer: registers, states,
+deadlines, the double buffer, the interrupt line.
+It cannot answer the air.
+Frames, and the timestamps they carry, come from a medium.
+\Cref{fig:intro-stack} shows where each part sits.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{intro-stack}
+  \caption{The emulator under the driver. The core is shared; a runtime
+    runs it, live or virtual, each with its medium.}\label{fig:intro-stack}
+\end{figure}
+
+\section{Two runtimes}\label{sec:intro-runtimes}
+
+A runtime runs the core: it reads the clock, serialises the inputs and
+meets the deadlines.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    & Live & Virtual \\
+    \midrule
+    Created by & \texttt{dw1000\_emulation\_create()}
+      & \texttt{dw1000\_emulation\_sim\_node()} \\
+    Source & \texttt{dw/osal/src/rt\_live.c}
+      & \texttt{sim/src/rt\_virtual.c} \\
+    Medium & a medium server, over rsvc (\cref{ch:wire})
+      & the test itself, the air \\
+    Threads & a deadline thread and an IRQ thread per node, the rsvc
+      reader per connection & none: one thread, the sim's creator \\
+    Clock & \texttt{CLOCK\_REALTIME}, in device ticks
+      & a virtual clock that only
+        \texttt{dw1000\_emulation\_sim\_run\_until()} moves \\
+    In the port & yes (\texttt{DW1000\_OSAL\_EMULATION\_SOURCES})
+      & no: test-only (\texttt{DW1000\_EMULATION\_SIM\_SOURCES}) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The two runtimes.}\label{tab:intro-runtimes}
+\end{table}
+
+A third combination exists for tests: a live node on the air,
+\texttt{dw1000\_emulation\_create\_air()} (\cref{sec:testing-air}).
+
+\section{Who uses it}\label{sec:intro-users}
+
+\begin{itemize}[noitemsep]
+  \item A multi-node simulator that runs nodes against one medium server.
+        Each node is a process with a live emulator; the server relays
+        frames between them and stamps them.
+  \item The driver's own suite, \texttt{tests/tests-emulation.sh}
+        (\cref{sec:testing-suite}).
+  \item The probe's suite, \texttt{tests/tests-probe.sh}, which runs the
+        probe's roles against live nodes.
+  \item The sniffer's suite, \texttt{tests/tests-sniffer.sh}, whose
+        \texttt{badcrc} test runs the capture ring against a live node.
+\end{itemize}
+
+Each suite carries its own medium: \texttt{make tests} needs no chip,
+no Raspberry Pi and no server.
+
+\section{What it is not}\label{sec:intro-not}
+
+\begin{itemize}[noitemsep]
+  \item Not a radio channel. Propagation, clock drift between nodes and
+        reception times are the medium server's to compute.
+  \item Not a medium server. None lives in this tree; the wire of
+        \cref{ch:wire} is the whole contract with one.
+  \item Not the whole chip. \Cref{ch:fidelity} lists what the model leaves
+        out: frame filtering, auto-acknowledgement, sleep and wake, the
+        LDE algorithm, signal quality.
+  \item Not timing-exact on the live runtime. A live node's deadlines are
+        met by a thread on the host clock, tens of microseconds late.
+  \item Not a library to install. It is vendored with the driver, like
+        every port (\cref{ch:building}).
+\end{itemize}
+
+\section{How this manual is organised}\label{sec:intro-manual}
+
+Part~I says how to use the emulator: building and vendoring it
+(\cref{ch:building}), running a live node (\cref{ch:live}), the medium
+server's wire (\cref{ch:wire}), testing with the virtual runtime
+(\cref{ch:testing}) and what the model models (\cref{ch:fidelity}).
+Part~II says why it is shaped this way: the core, the node, the runtime
+and the medium (\cref{ch:structure}), one input as one sequence
+(\cref{ch:sequence}), the live runtime (\cref{ch:runtime}), time
+(\cref{ch:time}), the media (\cref{ch:medium}) and how the emulator is
+tested (\cref{ch:tests}).

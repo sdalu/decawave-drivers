@@ -1,0 +1,86 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, shapes.geometric}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The deadline thread's loop, one pass per iteration, lock held at the
+% top of each pass
+%   main column: stop? -> now = e_real_now() -> armed? -> at > now? ->
+%                held? -> emu_node_advance_locked(now) -> unlock, send,
+%                lock (e_out_send) -> back to the top
+%   side boxes:  right: exit (timer_stop); left: wait on timer_cond (nothing armed);
+%                wait until at or a signal (e_real_wait_until); the hold
+%                gap (test hooks): lock released, slot still armed, then
+%                now read again
+%   returns:     every wait and every pass go back to the top by one bus
+%                on the left: nothing is carried over
+%   colours: decisions yellow, the hold's work blue, waits grey, the
+%            test hook dashed
+%   sources: port/emulation/dw/osal/src/rt_live.c:177-237
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, shapes.geometric
+\begin{tikzpicture}
+  \def\RowGap{0.45cm}
+  \def\ColGap{1.1cm}
+  \tikzset{
+    node distance=\RowGap and \ColGap,
+    every node/.style={font=\small\sffamily, text=s-base01},
+    work/.style={draw=s-blue, fill=s-blue!12, rounded corners=3pt,
+      align=center, inner sep=4pt, minimum height=0.8cm,
+      minimum width=5.8cm, text width=5.6cm},
+    wait/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+      align=center, inner sep=4pt, minimum height=0.8cm,
+      minimum width=3.6cm, text width=3.4cm},
+    test/.style={draw=s-yellow, fill=s-yellow!15, diamond, aspect=3.2,
+      align=center, inner sep=1pt, font=\footnotesize\sffamily},
+    hook/.style={dashed},
+    flow/.style={->, thick, draw=s-base01},
+    lbl/.style={font=\footnotesize\sffamily, align=center},
+  }
+
+  \node[work] (top) {lock held: top of a pass};
+  \node[test, below=of top] (stop) {\texttt{timer\_stop}?};
+  \node[work, below=of stop] (now) {\texttt{now = e\_real\_now()}};
+  \node[test, below=of now] (armed) {a slot armed?};
+  \node[test, below=of armed] (due) {\texttt{at > now}?};
+  \node[test, hook, below=of due] (held) {\texttt{timer\_hold}?};
+  \node[work, below=of held] (adv)
+    {\texttt{emu\_node\_advance\_locked(now)}: fire, take};
+  \node[work, below=of adv] (send)
+    {unlock; \texttt{e\_out\_send()}; lock};
+
+  \node[wait, right=of stop] (exit) {unlock; the thread returns};
+  \node[wait, left=of armed] (sleep)
+    {wait on \texttt{timer\_cond}};
+  \node[wait] (until) at (sleep |- due)
+    {wait until \texttt{at}, or a signal};
+  \node[wait, hook] (gap) at (sleep |- held)
+    {gap: lock released, slot armed; then \texttt{now} again};
+
+  \draw[flow] (top) -- (stop);
+  \draw[flow] (stop) -- node[lbl, above] {yes} (exit);
+  \draw[flow] (stop) -- node[lbl, right] {no} (now);
+  \draw[flow] (now) -- (armed);
+  \draw[flow] (armed) -- node[lbl, above] {no} (sleep);
+  \draw[flow] (armed) -- node[lbl, right] {yes} (due);
+  \draw[flow] (due) -- node[lbl, above] {yes} (until);
+  \draw[flow] (due) -- node[lbl, right] {no} (held);
+  \draw[flow] (held) -- node[lbl, above] {yes} (gap);
+  \draw[flow] (held) -- node[lbl, right] {no} (adv);
+  \draw[flow] (gap) |- (adv);
+  \draw[flow] (adv) -- (send);
+
+  % Every wait, and the end of a pass, goes back to the top, by one bus
+  % left of the waits.
+  \coordinate (bus) at ([xshift=-4mm]gap.west);
+  \draw[flow] (send.west) -| (bus) |- (top.west);
+  \draw[thick, draw=s-base01] (sleep.west) -- (sleep.west -| bus);
+  \draw[thick, draw=s-base01] (until.west) -- (until.west -| bus);
+\end{tikzpicture}
+
+\end{document}

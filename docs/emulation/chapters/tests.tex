@@ -1,0 +1,237 @@
+\chapter{How the emulator is tested}\label{ch:tests}
+
+The emulator is tested by running the driver against it, in one
+process, with no chip and no server to start.
+\texttt{tests/tests-emulation.sh} builds and runs the tests under
+\texttt{tests/emulation/}; \texttt{make tests} runs it.
+\Cref{ch:testing} says how to use the same pieces in a test of one's
+own. This chapter says what each piece guards, and why each step runs
+where it runs.
+
+\section{The fixture's forms}\label{sec:tests-forms}
+
+\texttt{tests/emulation/fixture.h} is the medium the tests share, in
+two forms: \texttt{fx}, created in a sim or live, and \texttt{fx\_wire}
+(\cref{tab:tests-forms}).
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.27\linewidth}
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Created by & Node & Frames and completions \\
+    \midrule
+    \texttt{fx\_create\_sim()}
+      & on the air, in a sim (\texttt{dw1000\_emulation\_\allowbreak sim\_node()})
+      & inline; a delay is a \texttt{dw1000\_emulation\_\allowbreak sim\_at()} call \\
+    \texttt{fx\_create\_live()}
+      & on the air, live (\texttt{dw1000\_emulation\_\allowbreak create\_air()})
+      & inline; a delay goes through the fixture's courier thread \\
+    \texttt{fx\_wire\_start()}
+      & on rsvc (\texttt{dw1000\_emulation\_\allowbreak create()}), a socket of its
+        own
+      & datagrams from the fixture's server thread \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The fixture's forms.}\label{tab:tests-forms}
+\end{table}
+
+By default a send is kept and completed with \texttt{TX\_STAMP}
+\texttt{ROUNDUP(now) + TX\_ANTD}, and an \texttt{RX\_CONFIG} hands the
+kept frame back stamped \texttt{now}. Every stamp is \texttt{fx\_now()}:
+\texttt{dw1000\_emulation\_\allowbreak clock()} live, the sim's clock on a sim.
+
+\section{Where each step runs, and why}\label{sec:tests-where}
+
+\paragraph{The sim, by default.} A step on the sim is deterministic:
+the clock moves only when the step runs it on, to the tick, and a
+driver call takes no chip time (\cref{sec:time-virtual}). A deadline is
+not due until the step moves the clock to it; a line callback runs
+inside \texttt{fx\_quiet()} (\texttt{run\_until(now)}), on the step's
+thread. Most steps of \texttt{smoke.c}, \texttt{timing.c} and
+\texttt{dblbuff.c}, and all of \texttt{spi\_profile.c}, run there.
+
+\paragraph{The live air: two steps.} \texttt{tx\_lead\_measure} and,
+in the profiling builds, \texttt{tx\_late\_no\_retry}
+(\texttt{timing.c}) need chip time to pass inside one driver call. On a
+sim node every read in one call sees the same \texttt{now}, so they run
+on \texttt{fx\_create\_live()}.
+
+\paragraph{The wire.} A step runs on \texttt{fx\_wire\_start()} when
+what it checks exists only there: the socket transport and the reader
+thread, or a test hook of the live runtime, which is fatal on a sim
+node (\cref{tab:tests-wire}). These steps run in real time.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    File & Wire steps & Why the wire \\
+    \midrule
+    \texttt{smoke.c}
+      & rx malformed; irq hold (\texttt{smoke\_accumulator} only); close
+        releases its descriptor; destroy before close; a released
+        connection gives its context back (\texttt{smoke} only)
+      & malformed datagrams; \texttt{dw1000\_emulation\_\allowbreak irq\_hold()};
+        the connection's teardown and release \\
+    \texttt{timing.c}
+      & a late frame is dropped by the round trip; unanswered call; late
+        reply is dropped; a send leaves on the thread that queued it,
+        not the reader's; create/destroy cycles; medium vanishes
+      & the reply timeout, a late reply, the reader thread, the life of
+        a connection and of its threads \\
+    \texttt{dblbuff.c}
+      & a \texttt{TRXOFF} cancels an LDE run already on its way; a
+        \texttt{TRXOFF} cancels a frame wait timeout already on its way
+      & \texttt{dw1000\_emulation\_\allowbreak timer\_hold()}: the deadline thread
+        held between finding a slot due and running it \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The steps that run on the wire, by their step names.}
+  \label{tab:tests-wire}
+\end{table}
+
+The two \texttt{dblbuff.c} steps check the deadline thread's cut
+(\cref{sec:runtime-deadline}): a \texttt{TRXOFF} that lands after the
+thread found the slot due must leave it nothing to fire. They read the
+result only once \texttt{dw1000\_emulation\_\allowbreak timer\_wait\_actions()} says
+the held pass has run: a sleep would read the registers before a thread
+scheduled late had done anything.
+
+\section{The stealing test}\label{sec:tests-stealing}
+
+\texttt{step\_send\_stays\_on\_its\_thread()} (\texttt{timing.c}, on the
+wire) checks that a thread sends only what its own input queued
+(\cref{sec:sequence-own}). It needs two threads to meet at one point:
+the host in the gap of the input that sends its frame, and the reader
+running an input there. The gap hook
+(\texttt{dw1000\_emulation\_\allowbreak gap\_hook()}, \cref{sec:sequence-gap}) is
+that point; the step makes it a rendezvous:
+\begin{enumerate}[noitemsep]
+  \item The reply timeout is set to \qty{200}{\milli\second}, so that a
+        stolen frame costs that bound and not \qty{5}{\second}.
+  \item The host starts an immediate send. Its input calls the hook
+        with \texttt{frame} true: the host parks there, its frame taken
+        and not sent, and records the wire's count of sends.
+  \item Parked, the host has the wire send the reader one datagram. Any
+        datagram the reader takes is an input, and calls the hook.
+  \item The reader's call is recorded, with its \texttt{frame}, and
+        releases the host. The host's wait is bounded, so a reader that
+        never calls fails the step.
+  \item The host sends its frame and returns.
+\end{enumerate}
+The step then fails if the host never parked, if no other thread
+called the hook while it was parked, if the reader's call was about to
+send a frame, if the frame reached the wire while the host was parked,
+or if the wire saw other than one send from the host's start. Last, the
+completion must raise the line with \texttt{TXFRS} set and the state
+idle, and a second send must complete.
+
+The hook's state lives at file scope: an input that read the hook
+before the step cleared it may still call it after the step has
+returned.
+
+\section{The builds}\label{sec:tests-builds}
+
+\texttt{tests/tests-emulation.sh} builds each test from one file, the
+driver's sources, the port's \texttt{src/}, the test-only
+\texttt{sim/} sources and \texttt{tests/emulation/fixture.c}, with
+\texttt{sim/include} and \texttt{dw/osal/src} on its include path
+(\cref{tab:tests-builds}). Every \texttt{timing} build also takes the
+test hooks and \texttt{-Wl,--wrap=dw1000\_now}; every \texttt{dblbuff}
+build takes the test hooks.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.25\linewidth}
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Build & Adds & Guards \\
+    \midrule
+    \texttt{smoke} & \texttt{-Wl,--wrap} of \texttt{rsvc\_open} and
+      \texttt{free}
+      & a frame out and back, the four callbacks, a bad FCS, teardown;
+      every context \texttt{rsvc\_free()} releases reaches \texttt{free()} \\
+    \texttt{smoke\_accumulator}
+      & \texttt{DW1000\_WITH\_\allowbreak ACCUMULATOR}, test hooks
+      & five more steps: the accumulator's content (three), and the
+        two of the test hooks, irq hold and reset line held with the
+        hold ignored \\
+    \texttt{smoke\_asan} & \texttt{-fsanitize=address}
+      & destroy before close: the reader must not call into the freed
+        model \\
+    \texttt{smoke\_tsan} & \texttt{-fsanitize=thread}
+      & a data race between the node's threads, or between them and the
+        program; any report fails it \\
+    \texttt{timing} & nothing & \texttt{SYS\_TIME}, delayed send and receive,
+      timeouts, the wire's timing \\
+    \texttt{timing\_dblbuff} & \texttt{TIMING\_DBLBUFF}
+      & the same, double buffered \\
+    \texttt{timing\_profiling}
+      & \texttt{DW1000\_WITH\_\allowbreak PROFILING},
+        \texttt{\_PROFILING\_TXSTRT}, \texttt{\_TEMP\_COMPENSATION}
+      & the latency histogram, its lines \\
+    \texttt{timing\_chipclock} & \texttt{DW1000\_HOST\_CLOCK=0}
+      & the driver with no host clock \\
+    \texttt{dblbuff} & nothing & the swinging set, overrun, the LDE cut \\
+    \texttt{dblbuff\_longframe}
+      & \texttt{DW1000\_WITH\_\allowbreak PROPRIETARY\_LONG\_FRAME}
+      & a TX write past byte 127 \\
+    \texttt{spi\_profile}
+      & \texttt{DW1000\_WITH\_\allowbreak PROFILING\_SPI}, the two SPI transfers
+        wrapped
+      & each SPI transfer counted in its path \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The builds of \texttt{tests/tests-emulation.sh}.}
+  \label{tab:tests-builds}
+\end{table}
+
+Two more checks cover the port outside that script:
+\begin{itemize}[noitemsep]
+  \item \texttt{tests/tests-probe.sh} builds the probe's
+        \texttt{exchange} test a fourth time, as
+        \texttt{exchange\_\allowbreak wake\_always}, with
+        \texttt{DW1000\_EMULATION\_\allowbreak TEST\_WAKE\_ALWAYS}: every leave wakes
+        the deadline thread, which keeps the lock contended between it
+        and the inputs (\cref{sec:sequence-steps}). The exchange runs on
+        live nodes, in real time.
+  \item \texttt{tests/check-emulation-live.sh} (\texttt{make check})
+        compiles every \texttt{src/*.c} by glob, as a consumer that
+        globs gets them, with no test-only define, and links them against
+        a main that names the node's surface. Nothing is run.
+\end{itemize}
+
+\section{The sanitizers and the lock asserts}\label{sec:tests-sanitizers}
+
+\begin{itemize}[noitemsep]
+  \item \textbf{AddressSanitizer} (\texttt{smoke\_asan}): the
+        \texttt{destroy before close} step floods the node with frames
+        while it is stopped and destroyed, and only then closes the
+        connection. A reader that called into the freed model would be
+        reported, and the run fails.
+  \item \textbf{ThreadSanitizer} (\texttt{smoke\_tsan}): the script
+        fails the build on any \texttt{WARNING: ThreadSanitizer} line in
+        its output, even when every step passes: its exit status is a
+        setting, its report is not.
+  \item \textbf{The lock asserts}: every build with the test hooks
+        compiles \texttt{E\_ASSERT\_LOCKED()} and
+        \texttt{E\_ASSERT\_UNLOCKED()} (\cref{sec:runtime-lock}). A path
+        that enters a hold it already holds, or calls a medium with the
+        lock held, aborts there.
+\end{itemize}
+
+\section{The SPI trace}\label{sec:tests-trace}
+
+\texttt{DW1000\_EMULATION\_\allowbreak SPI\_TRACE=1} prints one line per host SPI
+transfer to stderr (\texttt{osal.c}): \texttt{spi W} for a write,
+\texttt{spi R} for a read, with the register, offset, length and bytes.
+A read is traced after it is served, so its bytes are the ones the host
+got. The trace is its own option, apart from
+\texttt{DW1000\_EMULATION\_\allowbreak DEBUG}, so that a build traces the transfers
+and nothing else, at the speed the tests were written for. It serves
+the equivalence check of a driver refactor: the \texttt{spi W} lines are
+everything the driver does to the chip, so two builds with the same
+lines, in order and in bytes, do the same thing. No build of
+\texttt{tests/tests-emulation.sh} turns it on.

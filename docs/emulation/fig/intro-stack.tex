@@ -1,0 +1,81 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, fit, backgrounds}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% Where the emulator sits: the driver over the OSAL, the model under it,
+% and the two runtimes, each with its medium
+%   column 0:  app, driver, osal, core (the shared stack)
+%   column -1: live runtime, rsvc medium, medium server (another process)
+%   column +1: virtual runtime, air medium, the test
+%   edges:     app->driver->osal (SPI, IO lines)->core;
+%              core->live, core->virt (the runtime runs the core);
+%              live->rsvc->server (UWB_IO datagrams), virt->air->test;
+%              live->air dashed: create_air(), a live node on the air
+%   group:     the test-only half (sim), on the background layer
+%   sources:   port/emulation/dw/osal/src/osal.c:181-210 (SPI to the node),
+%              rt_live.c:407-418 (create on rsvc),
+%              sim/src/rt_virtual.c:254-289 (sim_node on the air),
+%              sim/src/medium_air.c:100-106 (create_air), dw1000.cmake:170-195
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, fit, backgrounds
+\begin{tikzpicture}
+  \tikzset{
+    node distance=7mm and 6mm,
+    every node/.style={font=\small\sffamily, text=s-base01},
+    box/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+      align=center, inner sep=4pt, minimum height=1cm,
+      minimum width=4.4cm, text width=4.2cm},
+    model/.style={box, draw=s-blue, fill=s-blue!12},
+    rt/.style={box, draw=s-cyan, fill=s-cyan!12},
+    ext/.style={box, dashed, fill=s-base3},
+    flow/.style={->, thick, draw=s-base01},
+    side/.style={->, thick, dashed, draw=s-base1},
+    lbl/.style={font=\footnotesize\sffamily, align=center},
+    grp/.style={draw=s-base1, fill=s-base3, rounded corners=6pt,
+      inner sep=6pt},
+  }
+
+  \node[ext] (app) {node application,\\or a test step};
+  \node[box, below=of app] (drv) {DW1000 driver\\\texttt{hw/drivers/dw1000}};
+  \node[model, below=of drv] (osal) {OSAL glue \texttt{osal.c}};
+  \node[model, below=of osal] (core) {register model (the core)\\registers,
+    states, deadlines};
+
+  \node[rt, below left=12mm and -10mm of core] (live)
+    {live runtime \texttt{rt\_live.c}\\threads, host clock};
+  \node[rt, below right=12mm and -10mm of core] (virt)
+    {virtual runtime \texttt{rt\_virtual.c}\\one thread, virtual clock};
+  \node[model, below=of live] (rsvc) {rsvc medium\\\texttt{medium\_rsvc.c},
+    \texttt{rsvc.c}};
+  \node[model, below=of virt] (air) {air medium \texttt{medium\_air.c}};
+  \node[ext, below=of rsvc] (server) {medium server,\\another process};
+  \node[ext, below=of air] (test) {the test: its \texttt{tx}
+    and \texttt{rx\_on} ops};
+
+  \draw[flow] (app) -- (drv);
+  \draw[flow] (drv) -- node[lbl, right] {SPI, IO lines} (osal);
+  \draw[flow] (osal) -- node[lbl, right] {\texttt{emu\_node\_*}} (core);
+  \draw[flow] (core) -- (live);
+  \draw[flow] (core) -- (virt);
+  \draw[flow] (live) -- (rsvc);
+  \draw[flow] (virt) -- (air);
+  \draw[<->, thick, draw=s-base01] (rsvc) --
+    node[lbl, right] {\texttt{AF\_UNIX} datagrams} (server);
+  \draw[<->, thick, draw=s-base01] (air) --
+    node[lbl, right] {calls} (test);
+  \draw[side] (live.east) -- node[lbl, below, sloped]
+    {\texttt{create\_air()}} (air.west);
+
+  \begin{pgfonlayer}{background}
+    \node[grp, fit=(virt)(air),
+      label={[lbl]right:\texttt{sim}, test-only}] (sim) {};
+  \end{pgfonlayer}
+\end{tikzpicture}
+
+\end{document}

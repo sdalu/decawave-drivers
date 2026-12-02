@@ -1,0 +1,36 @@
+% The emulator manual: from usage to design.
+% Build: latexmk, in docs/emulation/ (latexmkrc: output in build/, docs/ on
+% TEXINPUTS for manual.sty). The PDF is build/emulation-manual.pdf.
+% Its sources of fact are port/emulation/README.md and the code under
+% port/emulation/ and tests/emulation/; a fact changed there is changed
+% here in the same commit.
+\documentclass[11pt]{report}
+\usepackage{manual}   % docs/manual.sty, shared with the other manuals
+% Long typewriter identifiers (function and define names) would overrun
+% the line; extra stretch lets TeX break before them instead.
+\setlength{\emergencystretch}{3em}
+
+\manualtitle{The DW1000 emulator}{A chip model behind the driver's OSAL}
+\author{decawave-drivers}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\part{Using the emulator}\label{part:usage}
+\input{chapters/intro}
+\input{chapters/building}
+\input{chapters/live}
+\input{chapters/wire}
+\input{chapters/testing}
+\input{chapters/fidelity}
+
+\part{Design}\label{part:design}
+\input{chapters/structure}
+\input{chapters/sequence}
+\input{chapters/runtime}
+\input{chapters/time}
+\input{chapters/medium}
+\input{chapters/tests}
+\end{document}

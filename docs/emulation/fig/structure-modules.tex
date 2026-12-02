@@ -1,0 +1,112 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, fit, backgrounds}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The four parts of a node and who calls whom
+%   grid:   column 1  the runtimes: rt_live.c, rt_virtual.c (sim/)
+%           column 2  driver, osal.c, node, core
+%           column 3  the media: medium_rsvc.c, medium_air.c (sim/)
+%           column 4  rsvc.c, the test's ops; column 5 the medium server
+%   groups: the runtimes (struct emu_runtime), the media
+%           (struct emu_medium), each a fit node on the background,
+%           its name below it
+%   edges:  driver->osal.c (SPI, IO lines); osal.c->node (emu_node_*);
+%           node->core (emu_core_*); node->runtimes (now, enter, leave),
+%           runtimes->node (emu_node_advance); node->media (tx, rx_on),
+%           media->node (emu_node_rx, emu_node_tx_done);
+%           medium_rsvc.c<->rsvc.c<->server; medium_air.c<->test ops;
+%           runtimes->driver (line_cb); runtimes->core (emu_core_init,
+%           emu_core_next_deadline, emu_core_irq_edges, and the live
+%           stop's e_deadline_disarm_all_locked; labelled emu_core_*,
+%           e_deadline_*), from below the runtimes' group label
+%   colours: core blue, node green, runtimes violet, media orange,
+%            outside the port grey; test-only (sim/) boxes dashed
+%   sources: port/emulation/dw/osal/src/node.h:34-46 (emu_runtime),
+%            medium.h:32-36 (emu_medium), node.c:107-182 (inputs),
+%            rt_live.c:356-362, sim/src/rt_virtual.c:258-264,
+%            medium_rsvc.c:102-106, sim/src/medium_air.c:67-71,
+%            rt_live.c:133, :155, :201, :316, :388,
+%            sim/src/rt_virtual.c:217, :298, :409, :412
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, fit, backgrounds
+\begin{tikzpicture}
+  \def\ColGap{1.9cm}  % room for the horizontal arrow labels
+  \def\RowGap{1.0cm}
+  \tikzset{
+    node distance=\RowGap and \ColGap,
+    every node/.style={font=\small\sffamily, text=s-base01},
+    box/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+      align=center, inner sep=4pt, minimum height=0.9cm,
+      minimum width=2.6cm, text width=2.4cm},
+    core/.style={box, draw=s-blue, fill=s-blue!12},
+    nodebox/.style={box, draw=s-green, fill=s-green!12},
+    rt/.style={box, draw=s-violet, fill=s-violet!12},
+    med/.style={box, draw=s-orange, fill=s-orange!12},
+    sim/.style={dashed},
+    group/.style={draw=s-base1, fill=s-base3, rounded corners=6pt,
+      inner sep=6pt},
+    flow/.style={->, thick, draw=s-base01},
+    lbl/.style={font=\footnotesize\sffamily, align=center},
+  }
+
+  \node[box] (driver) {driver\\(core and OSAL calls)};
+  \node[box, below=of driver] (osal) {\texttt{osal.c}};
+  \node[nodebox, below=of osal] (node)
+    {\texttt{node.c}, \texttt{node.h}\\the input sequence};
+  \node[core, below=1.3cm of node, text width=4.4cm] (core)
+    {\texttt{core.h}, \texttt{model.h}\\\texttt{core.c} \texttt{reg.c} \texttt{status.c}\\
+     \texttt{clock.c} \texttt{deadline.c} \texttt{rx.c} \texttt{tx.c}};
+
+  \node[rt, left=of node, yshift=0.75cm] (live) {\texttt{rt\_live.c}};
+  \node[rt, sim, below=0.5cm of live] (virtual) {\texttt{rt\_virtual.c}};
+  \node[med, right=of node, yshift=0.75cm] (mrsvc)
+    {\texttt{medium\_rsvc.c}};
+  \node[med, sim, below=0.5cm of mrsvc] (mair) {\texttt{medium\_air.c}};
+  \node[box, right=0.8cm of mrsvc, minimum width=1.8cm, text width=1.6cm]
+    (rsvc) {\texttt{rsvc.c}};
+  \node[box, sim, right=0.8cm of mair, minimum width=1.8cm,
+    text width=1.6cm] (ops) {the test's ops};
+  \node[box, above=of rsvc, minimum width=1.8cm, text width=1.6cm]
+    (server) {medium server};
+
+  \begin{pgfonlayer}{background}
+    \node[group, fit=(live)(virtual),
+      label={[lbl, name=rtslbl]below:\texttt{struct emu\_runtime}}] (rts) {};
+    \node[group, fit=(mrsvc)(mair),
+      label={[lbl]below:\texttt{struct emu\_medium}}] (meds) {};
+  \end{pgfonlayer}
+
+  \draw[flow] (driver) -- node[lbl, right] {SPI, IO lines} (osal);
+  \draw[flow] (osal) -- node[lbl, right] {\texttt{emu\_node\_*}} (node);
+  \draw[flow] (node) -- node[lbl, right]
+    {\texttt{emu\_core\_*}:\\inputs, takes} (core);
+
+  \draw[flow] ([yshift=4pt]node.west) -- node[lbl, above]
+    {\texttt{now}, \texttt{enter},\\\texttt{leave}}
+    ([yshift=4pt]node.west -| rts.east);
+  \draw[flow] ([yshift=-8pt]node.west -| rts.east) -- node[lbl, below]
+    {deadlines} ([yshift=-8pt]node.west);
+
+  \draw[flow] ([yshift=4pt]node.east) -- node[lbl, above]
+    {\texttt{tx}, \texttt{rx\_on}} ([yshift=4pt]node.east -| meds.west);
+  \draw[flow] ([yshift=-8pt]node.east -| meds.west) -- node[lbl, below]
+    {frames,\\completions}
+    ([yshift=-8pt]node.east);
+
+  \draw[flow] (mrsvc) -- (rsvc);
+  \draw[flow] (mair) -- (ops);
+  \draw[flow, <->] (rsvc) -- node[lbl, right] {datagrams} (server);
+  \draw[flow] (rtslbl.south) |- node[lbl, pos=0.5, below]
+    {\texttt{emu\_core\_*},\\\texttt{e\_deadline\_*}}
+    (core.west);
+  \draw[flow] (rts.north) |- node[lbl, pos=0.25, right]
+    {\texttt{line\_cb},\\once per edge} (driver.west);
+\end{tikzpicture}
+
+\end{document}

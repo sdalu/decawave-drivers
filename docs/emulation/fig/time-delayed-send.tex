@@ -1,0 +1,82 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, decorations.pathreplacing}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% A delayed send on the virtual runtime: the events run_until pops, by
+% instant and rank; not to scale
+%   axis:    t0 (the host's SPI write, between two run_until calls),
+%            tx_start = RMARKER - Ton, RMARKER, RMARKER + d (the air's
+%            completion delay), t (the end of the run)
+%   events:  above each instant, one box per event, the lowest rank at
+%            the bottom:
+%            t0        none: the write runs on the caller, at now = t0
+%            tx_start  rank 1: emu_node_advance(): TX_WAIT -> TX, TXFRB,
+%                      the slot re-armed at RMARKER
+%            RMARKER   rank 1: emu_node_advance(): the frame queued and
+%                      sent to the air, which calls sim_at(RMARKER + d)
+%            +d        rank 0: the air's completion,
+%                      emu_node_tx_done(): TXFRS, an edge;
+%                      rank 2: line_cb, once
+%   braces:  Ton between tx_start and RMARKER, below the axis;
+%            run_until(t) over the whole run, above the events
+%   colours: rank 0 yellow, rank 1 blue, rank 2 green, the axis grey
+%   sources: port/emulation/sim/src/rt_virtual.c:12-23, 211-247,
+%            375-438; dw/osal/src/tx.c:93-118, 262-290;
+%            tests/emulation/fixture.c:185-201
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, decorations.pathreplacing
+\begin{tikzpicture}
+  \def\Gap{3.0cm}   % between two instants, not to scale
+  \tikzset{
+    every node/.style={font=\small\sffamily, text=s-base01},
+    ev/.style={draw, rounded corners=2pt, align=center, inner sep=3pt,
+      font=\footnotesize\sffamily, text width=2.5cm, minimum height=0.7cm},
+    r0/.style={ev, draw=s-yellow, fill=s-yellow!15},
+    r1/.style={ev, draw=s-blue, fill=s-blue!12},
+    r2/.style={ev, draw=s-green, fill=s-green!12},
+    host/.style={ev, draw=s-base01, fill=s-base2},
+    tick/.style={draw=s-base01, thick},
+    axis/.style={->, thick, draw=s-base01},
+    lbl/.style={font=\footnotesize\sffamily, align=center},
+    brace/.style={decorate, draw=s-base01,
+      decoration={brace, amplitude=5pt, raise=3pt}},
+  }
+
+  \coordinate (t0);
+  \coordinate[right=\Gap of t0] (ts);
+  \coordinate[right=\Gap of ts] (tr);
+  \coordinate[right=\Gap of tr] (td);
+  \coordinate[right=1.8cm of td] (tend);
+
+  \draw[axis] ([xshift=-1.6cm]t0) -- ([xshift=6mm]tend)
+    node[right] {time};
+  \foreach \t/\name in {t0/{$t_0$}, ts/{\texttt{tx\_start}},
+                        tr/{RMARKER}, td/{RMARKER${}+d$}, tend/{$t$}}
+    \draw[tick] ([yshift=-3pt]\t) -- ([yshift=3pt]\t)
+      node[lbl, below=6pt] {\name};
+
+  \node[host, above=6mm of t0] (w)
+    {host: SPI write \texttt{TXSTRT}, \texttt{TXDLYS}; slot armed};
+  \node[r1, above=6mm of ts] (a1)
+    {rank 1: \texttt{TX\_WAIT}${}\to{}$\texttt{TX}, \texttt{TXFRB};
+     slot re-armed};
+  \node[r1, above=6mm of tr] (b1)
+    {rank 1: frame to the air; it calls \texttt{sim\_at()}};
+  \node[r0, above=6mm of td] (c0)
+    {rank 0: the air's completion; \texttt{TXFRS}, an edge};
+  \node[r2, above=2mm of c0] (c2) {rank 2: \texttt{line\_cb}};
+
+  \draw[brace, decoration={mirror}] ([yshift=-9mm]ts) -- ([yshift=-9mm]tr)
+    node[lbl, midway, below=9pt] {Ton: preamble and SFD};
+  \draw[brace] ([yshift=4mm]c2.north -| t0) --
+    ([yshift=4mm]c2.north -| tend)
+    node[lbl, midway, above=8pt] {\texttt{run\_until($t$)}: one call};
+\end{tikzpicture}
+
+\end{document}

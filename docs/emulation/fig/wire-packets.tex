@@ -1,0 +1,116 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The rsvc headers and the four UWB_IO packets, packed, field by field
+%   rows:    hin   the header a node sends: type u16, id u64, flags u8
+%            hout  the header a server sends: type, id, status i8, flags
+%            tx, rx, txdone, rxcfg  the UWB_IO payloads after the header:
+%                  drvid (uintptr_t, W bytes), type u8, then the body
+%   fields:  name and size in each box, the offset above its left edge;
+%            boxes are not to scale (a field of W bytes is no wider than
+%            one of 8)
+%   left:    each row's name
+%   sources: port/emulation/dw/osal/src/rsvc.c:189-200 (the headers),
+%            port/emulation/dw/osal/include/dw1000/emulation.h:454-477
+%            (struct dw1000_driver_iopkt), :507-512 (types, flag),
+%            :486-502 (the lengths sent)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning
+\begin{tikzpicture}
+  \def\U{1.05cm}     % one width unit
+  \def\RowH{9mm}
+  \def\RowGap{7mm}  % room for the offsets above a row
+  \tikzset{
+    every node/.style={font=\footnotesize\sffamily, text=s-base01},
+    fld/.style={draw=s-base01, align=center, inner sep=1pt,
+      outer sep=0pt, minimum height=\RowH,
+      minimum width=#1*\U, text width=#1*\U-2pt},
+    fld/.default=1,
+    hdr/.style={fld=#1, fill=s-base2},
+    pkt/.style={fld=#1, fill=s-blue!12},
+    body/.style={fld=#1, fill=s-green!12},
+    frm/.style={fld=#1, fill=s-base3, dashed},
+    off/.style={font=\scriptsize\sffamily, text=s-base1,
+      anchor=south west, inner sep=1pt},
+    row/.style={font=\footnotesize\sffamily, anchor=east, align=right,
+      text width=2.6cm},
+  }
+
+  % The two rsvc headers
+  \node[hdr=1.5, label={[off]north west:0}] (hi1)
+    {\texttt{type}\\u16};
+  \node[hdr=2, right=0pt of hi1, label={[off]north west:2}] (hi2)
+    {\texttt{id}\\u64};
+  \node[hdr=1.5, right=0pt of hi2, label={[off]north west:10}] (hi3)
+    {\texttt{flags}\\u8};
+  \node[row, left=3mm of hi1] {header, node to server, 11 bytes};
+
+  \node[hdr=1.5, below=\RowGap of hi1, label={[off]north west:0}] (ho1)
+    {\texttt{type}\\u16};
+  \node[hdr=2, right=0pt of ho1, label={[off]north west:2}] (ho2)
+    {\texttt{id}\\u64};
+  \node[hdr=1.5, right=0pt of ho2, label={[off]north west:10}] (ho3)
+    {\texttt{status}\\i8};
+  \node[hdr=1.5, right=0pt of ho3, label={[off]north west:11}] (ho4)
+    {\texttt{flags}\\u8};
+  \node[row, left=3mm of ho1] {header, server to node, 12 bytes};
+
+  % TX, node to server
+  \node[pkt=1.5, below=\RowGap of ho1, label={[off]north west:0}] (t1)
+    {\texttt{drvid}\\$W$};
+  \node[pkt=1.2, right=0pt of t1, label={[off]north west:$W$}] (t2)
+    {\texttt{type}\\\texttt{0x03}};
+  \node[body=1.2, right=0pt of t2, label={[off]north west:$W{+}1$}] (t3)
+    {\texttt{flags}\\u8};
+  \node[body=1.8, right=0pt of t3, label={[off]north west:$W{+}2$}] (t4)
+    {\texttt{antenna\_}\\\texttt{delay} u16};
+  \node[body=1.4, right=0pt of t4, label={[off]north west:$W{+}4$}] (t5)
+    {\texttt{seq}\\u32};
+  \node[frm=2.6, right=0pt of t5, label={[off]north west:$W{+}8$}] (t6)
+    {\texttt{frame}, FCS\\included};
+  \node[row, left=3mm of t1] {\texttt{TX}, node to server};
+
+  % RX, server to node
+  \node[pkt=1.5, below=\RowGap of t1, label={[off]north west:0}] (x1)
+    {\texttt{drvid}\\$W$};
+  \node[pkt=1.2, right=0pt of x1, label={[off]north west:$W$}] (x2)
+    {\texttt{type}\\\texttt{0x04}};
+  \node[body=1.2, right=0pt of x2, label={[off]north west:$W{+}1$}] (x3)
+    {\texttt{flags}\\u8};
+  \node[body=3.2, right=0pt of x3, label={[off]north west:$W{+}2$}] (x4)
+    {\texttt{timestamp}\\u64};
+  \node[frm=2.6, right=0pt of x4, label={[off]north west:$W{+}10$}] (x5)
+    {\texttt{frame}, FCS\\included};
+  \node[row, left=3mm of x1] {\texttt{RX}, server to node};
+
+  % TX_DONE, server to node
+  \node[pkt=1.5, below=\RowGap of x1, label={[off]north west:0}] (d1)
+    {\texttt{drvid}\\$W$};
+  \node[pkt=1.2, right=0pt of d1, label={[off]north west:$W$}] (d2)
+    {\texttt{type}\\\texttt{0x05}};
+  \node[body=3.2, right=0pt of d2, label={[off]north west:$W{+}1$}] (d3)
+    {\texttt{timestamp}\\u64};
+  \node[body=1.4, right=0pt of d3, label={[off]north west:$W{+}9$},
+    label={[off]north east:$W{+}13$}] (d4)
+    {\texttt{seq}\\u32};
+  \node[row, left=3mm of d1] {\texttt{TX\_DONE}, server to node};
+
+  % RX_CONFIG, node to server
+  \node[pkt=1.5, below=\RowGap of d1, label={[off]north west:0}] (c1)
+    {\texttt{drvid}\\$W$};
+  \node[pkt=1.2, right=0pt of c1, label={[off]north west:$W$}] (c2)
+    {\texttt{type}\\\texttt{0x06}};
+  \node[body=1.2, right=0pt of c2, label={[off]north west:$W{+}1$},
+    label={[off]north east:$W{+}2$}] (c3)
+    {\texttt{flags}\\0};
+  \node[row, left=3mm of c1] {\texttt{RX\_CONFIG}, node to server};
+\end{tikzpicture}
+
+\end{document}

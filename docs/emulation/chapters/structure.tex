@@ -1,0 +1,418 @@
+\chapter{Core, node, runtime, medium}\label{ch:structure}
+
+A node is four parts, each behind a contract of its own:
+\begin{itemize}[noitemsep]
+  \item the \emph{core}: the chip's state machine, a passive object;
+  \item the \emph{node}: the core wrapped with what runs it, what it
+        sends on, and the line callback;
+  \item the \emph{runtime}: the node's time and the hold every input
+        runs in; live (threads, the host clock) or virtual (one thread,
+        a virtual clock);
+  \item the \emph{medium}: what carries a frame to the other nodes; the
+        medium server over rsvc, or the test itself (the air).
+\end{itemize}
+\Cref{fig:structure-modules} shows the files and who calls whom.
+The driver reaches the node through \texttt{osal.c}, and the node
+reaches the core, the runtime and the medium through their contracts.
+The runtimes reach the core too, outside any input:
+\texttt{emu\_core\_init()} at creation,
+\texttt{emu\_core\_next\_deadline()} to time their wake-ups,
+\texttt{emu\_core\_irq\_edges()} in the virtual runtime, and
+\texttt{e\_deadline\_disarm\_all\_locked()} (\texttt{model.h}) in the
+live runtime's \texttt{stop}.
+No medium reaches the core.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{structure-modules}
+  \caption{The four parts and their files. Dashed boxes are test-only
+    (\texttt{port/emulation/sim/}). Each runtime implements
+    \texttt{struct emu\_runtime}; each medium implements
+    \texttt{struct emu\_medium}. The runtimes' arrow to the core is
+    \texttt{emu\_core\_init()}, \texttt{\_next\_deadline()},
+    \texttt{\_irq\_edges()} and
+    \texttt{e\_deadline\_disarm\_all\_locked()}.}\label{fig:structure-modules}
+\end{figure}
+
+\section{The core}\label{sec:structure-core}
+
+The core is \texttt{struct emu\_core} (\texttt{model.h}): registers,
+state, deadline slots, receive plans and the output queue. Its contract
+is \texttt{core.h}. The rules:
+\begin{itemize}[noitemsep]
+  \item \textbf{Passive.} No core function blocks, reads a clock or takes
+        a lock. The suffix \texttt{\_locked} names a function called
+        inside the node's hold (\cref{sec:runtime-lock}); the function
+        itself takes nothing.
+  \item \textbf{One owner.} The caller serialises every call. The core
+        has no lock of its own.
+  \item \textbf{No clock.} An input is a call with the instant it
+        happens at, \texttt{emu\_time\_t now}. One transition sees one
+        instant.
+  \item \textbf{No medium.} An output is queued in the core
+        (\texttt{struct emu\_out}) for the caller to take. No transition
+        calls the medium or wakes a thread.
+\end{itemize}
+\texttt{model.h} holds no thread, lock or medium either: those are the
+node's (\texttt{node.h}).
+
+\texttt{emu\_time\_t} is a \texttt{uint64\_t}: device ticks on one
+timeline, unmasked, so that which lap of the 40-bit counter is meant
+stays known (\cref{ch:time}).
+
+\Cref{tab:structure-core} lists the core's calls by kind. Every input
+but \texttt{emu\_core\_init()} and the knobs takes \texttt{now}.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Kind & Calls (\texttt{core.h}) \\
+    \midrule
+    inputs
+      & \texttt{emu\_core\_init()}, \texttt{emu\_core\_reset()},
+        \texttt{emu\_core\_reset\_line()},
+        \texttt{emu\_core\_spi\_write()}, \texttt{emu\_core\_spi\_read()},
+        \texttt{emu\_core\_rx()}, \texttt{emu\_core\_tx\_done()},
+        \texttt{emu\_core\_medium\_lost()},
+        \texttt{emu\_core\_advance()} \\
+    knobs
+      & \texttt{emu\_core\_rx\_plan\_default()},
+        \texttt{emu\_core\_rx\_plan\_next()},
+        \texttt{emu\_core\_drop\_next\_start()},
+        \texttt{emu\_core\_rf\_writes\_in\_send()};
+        \texttt{emu\_core\_reset\_hold\_ignore()} with the test hooks \\
+    outputs
+      & \texttt{emu\_core\_next\_deadline()},
+        \texttt{emu\_core\_irq\_edges()},
+        \texttt{emu\_core\_take\_irq\_edge()},
+        \texttt{emu\_core\_take\_tx()}, \texttt{emu\_core\_take\_rx\_on()} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The core's calls. An output is read or taken; it never
+    calls out.}\label{tab:structure-core}
+\end{table}
+
+What a transition leaves for its caller is \texttt{struct emu\_out}:
+\begin{itemize}[noitemsep]
+  \item \texttt{irq\_edges}: the rising edges of \texttt{IRQS} raised and
+        not yet taken;
+  \item \texttt{tx\_ready}, \texttt{tx}: the frame to send, at most one;
+        the core then waits in \texttt{TX} for
+        \texttt{emu\_core\_tx\_done()};
+  \item \texttt{rx\_on}: the receiver enables (\texttt{RX\_CONFIG})
+        owed to the medium.
+\end{itemize}
+A frame going out is \texttt{struct emu\_tx}: the TX packet and its
+length on the wire. A frame coming in is \texttt{struct emu\_rx}: its
+stamp, its ranging flag, and \texttt{len} bytes, the FCS included.
+\texttt{emu\_core\_rx()} takes only a length that
+\texttt{emu\_core\_rx\_len\_ok()} accepts: 2 to
+\texttt{DW1000\_LEN\_RX\_BUFFER}.
+
+The deadlines are four slots (\texttt{model.h}), one per action, so
+that arming a slot again replaces what was there:
+\texttt{E\_DEADLINE\_TX} (a delayed send), \texttt{E\_DEADLINE\_RX} (a
+delayed receive), \texttt{E\_DEADLINE\_RXTO} (a receive timeout) and
+\texttt{E\_DEADLINE\_LDE} (an LDE run). \texttt{emu\_core\_advance()}
+fires every slot due at or before \texttt{now}, earliest first, a tie
+to the lower slot, each disarmed before its action runs.
+
+\section{The node}\label{sec:structure-node}
+
+The node is \texttt{struct dw1000\_emulation} (\texttt{node.h}), the
+handle \texttt{<dw1000/osal.h>} points at. Its first member is the
+core: a frame's \texttt{drvid} is the node's address, which is also its
+core's. The rest is what runs the node and what it talks to:
+\begin{itemize}[noitemsep]
+  \item \texttt{rt}, \texttt{rt\_ctx}: the runtime and its own context;
+  \item \texttt{lock}: the live runtime's one lock
+        (\cref{sec:runtime-lock});
+  \item \texttt{medium}, \texttt{medium\_ctx}: the medium and its own
+        context;
+  \item \texttt{line\_cb}, \texttt{line\_args}: the line callback;
+  \item the live runtime's deadline thread (\texttt{timer},
+        \texttt{timer\_cond}, \texttt{timer\_running},
+        \texttt{timer\_stop}) and IRQ thread (\texttt{irq\_thread},
+        \texttt{irq\_cond}, \texttt{irq\_pending}, \texttt{irq\_stop},
+        \texttt{irq\_held}, \texttt{irq\_busy}, \texttt{irq\_drained});
+  \item with the test hooks: the deadline thread's hold
+        (\texttt{timer\_hold}, \texttt{timer\_held},
+        \texttt{timer\_held\_\allowbreak cond}), its count of passes
+        (\texttt{timer\_actions}), and the gap hook
+        (\texttt{gap\_hook}, \texttt{gap\_hook\_arg}).
+\end{itemize}
+
+\texttt{node.c} runs the input sequence (\cref{ch:sequence}) and
+reaches the runtime only through \texttt{struct emu\_runtime}:
+
+\begin{lstlisting}[style=c]
+struct emu_runtime {
+    /* The instant an input runs at. */
+    emu_time_t (*now)(struct dw1000_emulation *e);
+    /* The hold. enter is never called by a thread already in this
+     * node's hold; leave ends it, waking the runtime for what the hold
+     * changed: the next deadline, the edges owed to the line callback.
+     */
+    void       (*enter)(struct dw1000_emulation *e);
+    void       (*leave)(struct dw1000_emulation *e);
+    /* dw1000_emulation_stop(), dw1000_emulation_destroy(). */
+    void       (*stop)(struct dw1000_emulation *e);
+    void       (*destroy)(struct dw1000_emulation *e);
+};
+\end{lstlisting}
+
+The node's inputs are \texttt{emu\_node\_spi\_write()},
+\texttt{emu\_node\_spi\_read()}, \texttt{emu\_node\_reset()},
+\texttt{emu\_node\_reset\_line()}, \texttt{emu\_node\_advance()}, and the
+two a medium delivers, \texttt{emu\_node\_rx()} and
+\texttt{emu\_node\_tx\_done()} (\texttt{medium.h}). None is called from
+inside the node's own hold. The public knobs
+(\texttt{dw1000\_emulation\_\allowbreak rx\_default()},
+\texttt{dw1000\_emulation\_\allowbreak rx\_next()} and the others) go through the same
+hold. \texttt{dw1000\_emulation\_\allowbreak stop()} and
+\texttt{dw1000\_emulation\_\allowbreak destroy()} go to the runtime's \texttt{stop}
+and \texttt{destroy}.
+
+\section{The runtimes}\label{sec:structure-runtimes}
+
+Two runtimes implement \texttt{struct emu\_runtime}
+(\cref{tab:structure-runtimes}).
+\begin{itemize}[noitemsep]
+  \item \texttt{rt\_live.c}, the live runtime: a lock, a deadline
+        thread and an IRQ thread per node, on the host clock. It makes
+        every node a program runs: \texttt{dw1000\_emulation\_\allowbreak create()}
+        on rsvc, and \texttt{dw1000\_emulation\_\allowbreak create\_air()} on the air
+        through \texttt{e\_live\_create()}. \Cref{ch:runtime} is about
+        it.
+  \item \texttt{sim/src/rt\_virtual.c}, the virtual runtime, test-only:
+        no lock and no thread. A sim and its nodes belong to the thread
+        that created the sim, and time moves only in
+        \texttt{dw1000\_emulation\_\allowbreak sim\_run\_until()}. A sim node is made
+        by \texttt{dw1000\_emulation\_\allowbreak sim\_node()}, on the air.
+        \Cref{sec:time-virtual} is about it.
+\end{itemize}
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Member & live (\texttt{rt\_live.c}) & virtual (\texttt{rt\_virtual.c}) \\
+    \midrule
+    \texttt{now}
+      & \texttt{e\_real\_now()}: \texttt{CLOCK\_REALTIME} in ticks
+      & the sim's clock \\
+    \texttt{enter}
+      & lock; read the next deadline and \texttt{irq\_pending}
+      & check the sim's thread; fatal if already in the hold \\
+    \texttt{leave}
+      & signal the deadline thread if the next deadline changed, the IRQ
+        thread if edges were handed over; unlock
+      & re-key the node's rank-1 entry on its next deadline; queue its
+        rank-2 entry if edges were handed over \\
+    \texttt{stop}
+      & disarm every slot, join the deadline thread, then the IRQ thread
+      & nothing \\
+    \texttt{destroy}
+      & detach the medium, stop, free
+      & fatal: \texttt{dw1000\_emulation\_\allowbreak sim\_destroy()} frees the node \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The two runtimes, member by member.}\label{tab:structure-runtimes}
+\end{table}
+
+\section{The media}\label{sec:structure-media}
+
+A medium is \texttt{struct emu\_medium} (\texttt{medium.h}):
+
+\begin{lstlisting}[style=c]
+struct emu_medium {
+    int  (*tx)(void *ctx, struct dw1000_emulation *e, struct emu_tx *tx);
+    int  (*rx_on)(void *ctx, struct dw1000_emulation *e);
+    void (*detach)(void *ctx, struct dw1000_emulation *e);
+};
+\end{lstlisting}
+
+\texttt{tx} and \texttt{rx\_on} are called with no lock held and return
+0, or $-1$ when the medium is unreachable. After \texttt{detach}
+returns, the medium makes no \texttt{emu\_node\_*} call on the node.
+Two media implement it:
+\begin{itemize}[noitemsep]
+  \item \texttt{emu\_medium\_rsvc} (\texttt{medium\_rsvc.c}): the
+        medium server, over the socket client of \texttt{rsvc.c};
+  \item \texttt{emu\_medium\_air} (\texttt{sim/src/medium\_air.c}),
+        test-only: the test is the medium.
+\end{itemize}
+\Cref{ch:medium} gives their rules.
+
+\section{The register store}\label{sec:structure-registers}
+
+The core's registers are \texttt{reg[DW1000\_COUNT\_REGISTERS]} in
+\texttt{struct emu\_core}, one \texttt{struct e\_register} per register
+file (\texttt{src/emulation.h}):
+
+\begin{lstlisting}[style=c]
+struct e_register {
+    unsigned int     size;
+    struct e_access *access;
+    uint8_t         *data[2];
+    uint8_t         *passthrough;
+    uint8_t         *readonly;
+};
+\end{lstlisting}
+
+\begin{itemize}[noitemsep]
+  \item \texttt{access}: the register's segments in address order, each a
+        length and a mode, ended by \texttt{E\_END}. The modes are
+        \texttt{NONE}, \texttt{RO}, \texttt{ROD}, \texttt{RW},
+        \texttt{SRW}, \texttt{WO}, \texttt{RWCLR} and \texttt{UNDEF}; each
+        is a read bit, a write bit and a clear bit.
+  \item \texttt{data[0]}, \texttt{data[1]}: the two sets. A single
+        register points both at one array; a swinging one has two.
+  \item \texttt{passthrough}: per byte, the bits a write to one set also
+        writes to the other. Only \texttt{SYS\_STATUS} has one: every bit
+        but \texttt{LDEDONE}, \texttt{RXDFR}, \texttt{RXFCG},
+        \texttt{RXFCE}.
+  \item \texttt{readonly}: per byte, the bits a host write-one-to-clear
+        leaves. Only \texttt{SYS\_STATUS} has one: its five read-only bits
+        (\cref{sec:fidelity-registers}).
+\end{itemize}
+
+Every access goes through \texttt{e\_reg\_write()} or
+\texttt{e\_reg\_read()} (\texttt{reg.c}); \texttt{system} says which
+side makes it (\cref{tab:structure-sides}).
+\texttt{E\_SWINGSET(c, system)} picks the set: \texttt{rbp\_ic} for the
+IC and \texttt{rbp\_host} for the host while \texttt{dblbuff} is set,
+set 0 otherwise.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    & IC (\texttt{system} true) & host (\texttt{system} false) \\
+    \midrule
+    who & the model's own code & \texttt{emu\_core\_spi\_write()},
+      \texttt{emu\_core\_spi\_read()} \\
+    accessors & \texttt{E\_REG\_IC\_READ\{16,32,40\}\_KEY},
+      \texttt{E\_REG\_IC\_WRITE\{16,32,40\}\_KEY},
+      \texttt{E\_REG\_DATA\_KEY} (the bytes)
+      & \texttt{E\_REG\_HOST\_WRITE\_IDX},
+        \texttt{E\_REG\_HOST\_READ\_IDX} \\
+    set & \texttt{rbp\_ic} & \texttt{rbp\_host} \\
+    modes & not checked & checked: a refused access is fatal
+      (\cref{tab:fidelity-fatal}) \\
+    \texttt{RWCLR} & a plain write & write-one-to-clear, less
+      \texttt{readonly} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The two sides of a register access.}\label{tab:structure-sides}
+\end{table}
+
+A host read of \texttt{ACC\_MEM} bypasses the store
+(\texttt{e\_acc\_read()}, \texttt{core.c}).
+
+To add a register file \texttt{NAME}, three lines, all keyed on the
+driver's \texttt{DW1000\_REG\_NAME} and \texttt{DW1000\_LEN\_NAME}:
+\begin{enumerate}[noitemsep]
+  \item its access table in \texttt{reg.c}:
+        \texttt{E\_DEFINE\_ACCESS(NAME, E\_ACCESS(len, mode), \ldots)},
+        the lengths summing to \texttt{DW1000\_LEN\_NAME};
+  \item its storage in \texttt{struct emu\_core} (\texttt{model.h}):
+        \texttt{E\_DEFINE\_REGISTER\_SINGLE(NAME)} or
+        \texttt{E\_DEFINE\_REGISTER\_DOUBLE(NAME)};
+  \item its attachment in \texttt{e\_reg\_attach()} (\texttt{reg.c}):
+        \texttt{E\_REG\_ATTACH(c, NAME, SINGLE)} or \texttt{DOUBLE}.
+\end{enumerate}
+A register file not attached has \texttt{data} \texttt{NULL}, and any
+access to it is fatal.
+A mask is set after the attachment, as \texttt{SYS\_STATUS}'s are, from
+\texttt{E\_DEFINE\_PASSTHROUGH} and \texttt{E\_DEFINE\_READONLY}.
+A reset zeroes every attached register, then writes the power-on
+values (\texttt{emu\_core\_reset()}).
+
+\section{The files}\label{sec:structure-files}
+
+\Cref{tab:structure-files} lists the files under
+\texttt{port/emulation/dw/osal/src/}, all in \texttt{dw1000.cmake}, and
+the test-only ones under \texttt{port/emulation/sim/}. Every \texttt{.c}
+in \texttt{src/} builds in a live node with no test-only define:
+\texttt{tests/check-emulation-live.sh} (\texttt{make check}) compiles
+them by glob.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    File & Owns \\
+    \midrule
+    \texttt{core.h}
+      & the core's contract: \texttt{emu\_time\_t}, \texttt{emu\_tx},
+        \texttt{emu\_rx}, the \texttt{emu\_core\_*} inputs, knobs and
+        outputs \\
+    \texttt{model.h}
+      & \texttt{struct emu\_core}, \texttt{struct emu\_out}, the deadline
+        slots, the prototypes shared between the core's files \\
+    \texttt{core.c}
+      & the SPI write and its command, the SPI read, the reset, the
+        inputs from the medium, the medium-lost transition, the knobs'
+        bodies, the takes of the outputs \\
+    \texttt{reg.c}
+      & each register's access table, \texttt{e\_reg\_write()},
+        \texttt{e\_reg\_read()} \\
+    \texttt{status.c}
+      & \texttt{SYS\_STATUS} and its views, \texttt{HPDWARN} and
+        \texttt{TXPUTE}, \texttt{IRQS} and the count of its rising
+        edges \\
+    \texttt{clock.c}
+      & \texttt{e\_real\_now()}, \texttt{dw1000\_emulation\_\allowbreak clock()},
+        \texttt{e\_clock\_forward()} \\
+    \texttt{deadline.c}
+      & the slots, \texttt{emu\_core\_next\_deadline()},
+        \texttt{emu\_core\_advance()} \\
+    \texttt{rx.c}
+      & the receiver, its timeouts, the double buffer, the receive
+        plans, a frame's arrival, the LDE phase \\
+    \texttt{tx.c}
+      & the immediate and the delayed send, \texttt{TX\_DONE} \\
+    \texttt{node.h}
+      & \texttt{struct emu\_runtime}, \texttt{struct dw1000\_emulation},
+        \texttt{struct emu\_sends}, the lock's wrappers and asserts \\
+    \texttt{node.c}
+      & the input sequence, \texttt{e\_out\_take\_locked()},
+        \texttt{e\_out\_send()}, the public knobs \\
+    \texttt{rt\_live.c}
+      & the live runtime: the lock, enter and leave, the deadline and IRQ
+        threads, \texttt{e\_live\_create()},
+        \texttt{dw1000\_emulation\_\allowbreak create()}, stop, destroy,
+        \texttt{dw1000\_emulation\_\allowbreak irq\_drain()}, the test hooks \\
+    \texttt{osal.c}
+      & the OSAL: \texttt{dw1000\_now()}, the SPI header decode, the IO
+        lines, the SPI trace \\
+    \texttt{medium.h}
+      & \texttt{struct emu\_medium}, \texttt{emu\_medium\_rsvc},
+        \texttt{emu\_node\_rx()}, \texttt{emu\_node\_tx\_done()} \\
+    \texttt{medium\_rsvc.c}
+      & the rsvc medium: \texttt{TX} and \texttt{RX\_CONFIG} out,
+        \texttt{rsvc\_uwb\_\allowbreak handler()}, the latch \\
+    \texttt{rsvc.c}
+      & the socket client: requests, replies, the reader thread \\
+    \texttt{src/emulation.h}, \texttt{emu\_log.h}
+      & the register macros (\texttt{E\_REG\_*}); \texttt{EMU\_DEBUG},
+        \texttt{EMU\_WARNING}, \texttt{EMU\_FATAL} \\
+    \midrule
+    \texttt{sim/src/rt\_virtual.c}
+      & the virtual runtime: the sim, its event queue,
+        \texttt{dw1000\_emulation\_\allowbreak sim\_run\_until()},
+        \texttt{dw1000\_emulation\_\allowbreak sim\_node()} \\
+    \texttt{sim/src/medium\_air.c}, \texttt{air.h}
+      & the air medium, \texttt{e\_air\_new()},
+        \texttt{dw1000\_emulation\_\allowbreak create\_air()} \\
+    \texttt{sim/include/dw1000/emulation\_sim.h}
+      & the air's and the sim's public calls \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The files, by what each owns: \texttt{src/} above the rule,
+    the test-only \texttt{sim/} below it.}\label{tab:structure-files}
+\end{table}

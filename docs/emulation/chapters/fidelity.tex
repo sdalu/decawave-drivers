@@ -1,0 +1,322 @@
+% Part I: what the model models. Sources: port/emulation/dw/osal/src/
+% model.h, core.c, reg.c, status.c, tx.c, rx.c, deadline.c, osal.c;
+% port/emulation/README.md, "The model" (Delayed send and receive,
+% Reception, Not modelled), each item checked against the code.
+\chapter{What the model models}\label{ch:fidelity}
+
+The model follows the DW1000 User Manual (UM) and, where the manual is
+silent, what the bench measured on the chip.
+This chapter says what a driver finds when it looks, and what it does
+not find.
+
+\section{Registers}\label{sec:fidelity-registers}
+
+The model holds 39 register files, each with
+its access mode (\texttt{reg.c}): read-only, read-write, write-only,
+self-clearing or write-one-to-clear, among the eight
+\cref{sec:structure-registers} lists.
+\begin{itemize}[noitemsep]
+  \item \texttt{SYS\_STATUS} is write-one-to-clear, except its five
+        read-only bits: \texttt{IRQS}, \texttt{HPDWARN}, \texttt{HSRBP},
+        \texttt{ICRBP}, \texttt{TXPUTE}.
+  \item \texttt{SYS\_TIME} is the device clock at the read, masked to 40
+        bits, its low 9 bits included (the chip reads them as 0).
+  \item \texttt{SYS\_STATE} is derived from the model's state, in the
+        values the chip was seen to show: \texttt{PMSC\_STATE} 1 in
+        \texttt{IDLE}, 2 in \texttt{TX\_WAIT}, 4 in \texttt{TX}, 5 in
+        \texttt{RX}, and 3 in \texttt{RX\_WAIT}, which is the model's own.
+  \item \texttt{CALSTART} in \texttt{TX\_CAL} clears at once: the model
+        measures nothing.
+\end{itemize}
+
+The power-on content, after creation and after every reset:
+\texttt{DEV\_ID} \texttt{0xDECA0130}; \texttt{SYS\_CFG}
+\texttt{DIS\_DRXB} and \texttt{HIRQ\_POL} (single buffered);
+\texttt{TX\_FCTRL} 127 bytes, \qty{850}{\kilo\bit\per\second},
+\qty{64}{\mega\hertz} PRF, 1024 symbols; channel 5;
+\texttt{PMSC\_CTRL1.LDERUNE} set; \texttt{SYS\_STATUS.CPLOCK} set.
+Every other register is 0.
+
+\section{What is fatal}\label{sec:fidelity-fatal}
+
+A host that breaks one of these aborts the node (\cref{tab:fidelity-fatal}).
+\texttt{EMU\_FATAL} prints its message and calls \texttt{abort()}.
+\texttt{DW1000\_ASSERT} is \texttt{assert()}: it aborts only in a build
+without \texttt{NDEBUG}.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}p{0.38\linewidth}l@{}}
+    \toprule
+    Host action & Message & By \\
+    \midrule
+    an access to a register file over \texttt{DW1000\_COUNT\_REGISTERS}
+      & \texttt{writing beyond register address space} & fatal \\
+    an access to a register file not attached (\texttt{e\_reg\_attach()})
+      & \texttt{register 0x\%02x not allocated} & fatal \\
+    an access past a register's end
+      & \texttt{register 0x\%02x overflow} & fatal \\
+    a write to a part not writable: read-only or reserved
+      & \texttt{trying to write to read-only part} & fatal \\
+    a read of a part not readable: \texttt{TX\_BUFFER}, a reserved part
+      & \texttt{trying to read to write-only part} & fatal \\
+    a read of \texttt{ACC\_MEM} past its end
+      & \texttt{accumulator read past its end} & fatal \\
+    setting the WAKEUP line
+      & \texttt{unimplemented: wakeup line not implemented} & fatal \\
+    \texttt{TXSTRT} in \texttt{TX} or \texttt{TX\_WAIT}
+      & \texttt{transmit started from idle} & assert \\
+    \texttt{TXSTRT} and \texttt{RXENAB} in one write
+      & \texttt{transmit started with the receiver off} & assert \\
+    \texttt{TXSTRT} with \texttt{TFLEN} under 2
+      & \texttt{frame long enough to hold the FCS} & assert \\
+    \texttt{RXENAB} in \texttt{TX} or \texttt{TX\_WAIT}
+      & \texttt{receiver not enabled during a transmission} & assert \\
+    \bottomrule
+  \end{tabularx}
+  \caption{What aborts the node, from the host's side. A dropped start
+    (\cref{sec:fidelity-send}) is checked before the three \texttt{TXSTRT}
+    rows. The node's own calls add theirs
+    (\cref{sec:live-create,sec:live-plans}).}\label{tab:fidelity-fatal}
+\end{table}
+
+\section{States}\label{sec:fidelity-states}
+
+\Cref{fig:fidelity-states} is the transceiver as the code has it.
+\texttt{TX\_WAIT} and \texttt{RX\_WAIT} are a delayed send and a delayed
+receive waiting for \texttt{DX\_TIME}.
+The deadlines behind them have one slot each (\texttt{E\_DEADLINE\_TX},
+\texttt{\_RX}, \texttt{\_RXTO}, \texttt{\_LDE}); arming a slot again
+replaces it.
+The LDE phase is a deadline, not a state.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{fidelity-states}
+  \caption{The six states the core enters, of the eleven
+    \texttt{model.h} declares (\texttt{WAKEUP}, \texttt{INIT},
+    \texttt{SLEEP}, \texttt{DEEPSLEEP}, \texttt{SNOOZE} are never
+    entered), and their transitions (\texttt{core.c}, \texttt{tx.c},
+    \texttt{rx.c}). \texttt{OFF} lasts until the power-on reset inside the
+    node's creation. Not drawn: \texttt{RXENAB} in \texttt{RX\_WAIT},
+    which goes to \texttt{RX}, or with \texttt{RXDLYE} back to
+    \texttt{RX\_WAIT}.}
+  \label{fig:fidelity-states}
+\end{figure}
+
+\section{Sending}\label{sec:fidelity-send}
+
+\paragraph{Immediate.}
+\texttt{TXSTRT} from \texttt{IDLE} builds the frame from
+\texttt{TX\_BUFFER} at once, at \texttt{TXBOFFS}, \texttt{TFLEN} bytes.
+The model appends the FCS, unless \texttt{SFCST} is set.
+\texttt{TXFRB} is set and \texttt{TXPRS}, \texttt{TXPHS}, \texttt{TXFRS}
+cleared; the frame goes to the medium.
+The \texttt{TX\_DONE} sets \texttt{TXPRS}, \texttt{TXPHS}, \texttt{TXFRS}
+and the two stamps (\cref{sec:wire-time}).
+
+\paragraph{Delayed.}
+\texttt{TXSTRT} with \texttt{TXDLYS} takes \texttt{DX\_TIME}, its low 9
+bits cleared, as the RMARKER.
+The transmitter starts Ton earlier: the preamble and SFD airtime, read
+from \texttt{TX\_FCTRL} (standard SFD, 64 symbols at
+\qty{110}{\kilo\bit\per\second}, 8 otherwise).
+At the start the state becomes \texttt{TX} and the transmit flags change
+as for an immediate send; nothing is sent.
+At the RMARKER the frame goes to the medium.
+A \texttt{TRXOFF} or a reset in between sends nothing.
+
+\begin{itemize}[noitemsep]
+  \item \texttt{HPDWARN} and \texttt{TXPUTE} are conditions, worked out at
+        each \texttt{SYS\_STATUS} read from the start time. \texttt{HPDWARN}
+        reads set while the start is more than half a clock period away;
+        \texttt{TXPUTE} inside the \qty{5}{\micro\second} power-up window.
+        Writing 1 does nothing; neither cancels.
+  \item A time already past is waited for, almost a whole period, as on
+        the chip.
+  \item \texttt{TX\_ANTD} is the value the send was built with; a rewrite
+        while it is on the air changes neither stamp.
+\end{itemize}
+
+\paragraph{Starts the model drops.}
+Each with a warning, the state unchanged: a \texttt{TXSTRT} in
+\texttt{RX} or \texttt{RX\_WAIT}, as the chip drops it; a frame past
+\texttt{TX\_BUFFER} (\texttt{TXBOFFS + TFLEN} over 1024); the start
+\texttt{dw1000\_emulation\_drop\_next\_start()} asked for.
+
+\section{Receiving}\label{sec:fidelity-receive}
+
+\texttt{RXENAB} turns the receiver on and sends an \texttt{RX\_CONFIG}.
+With \texttt{RXDLYE} it turns on at \texttt{DX\_TIME}.
+While it waits in \texttt{RX\_WAIT}, \texttt{HPDWARN} reads as for a
+delayed send: set while \texttt{DX\_TIME} is more than half a clock
+period away (\texttt{status.c}); \texttt{TXPUTE} stays clear.
+A frame arrives whole from the medium, or not at all: there is no
+preamble, no SFD and no PHY header to detect.
+
+A frame with the receiver on is written to \texttt{RX\_BUFFER}, with
+\texttt{RX\_FINFO}, \texttt{RX\_TIME}, the receive plan's values
+(\cref{sec:live-plans}), and \texttt{RXPRD}, \texttt{RXSFDD},
+\texttt{RXPHD}, \texttt{RXDFR}, \texttt{LDEDONE}.
+The model checks the FCS.
+A good frame sets \texttt{RXFCG}.
+A bad one is written whole, \texttt{RXFLEN} its full length, stamp and
+diagnostics as any frame, with \texttt{RXFCE} in place of \texttt{RXFCG}.
+A plan's \texttt{phy\_fail} fails the frame in its header instead.
+
+\paragraph{Timeouts.}
+\texttt{RXRFTO} and \texttt{RXPTO} count from the receiver turning on;
+for a delayed receive, from \texttt{DX\_TIME}.
+One slot holds the nearer of the two.
+A frame arriving stops both.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Timeout & Armed when & Unit \\
+    \midrule
+    \texttt{RX\_FWTO} & \texttt{RXWTOE}, value not 0
+      & \num{65536} ticks (512 counts of \qty{499.2}{\mega\hertz}) \\
+    \texttt{DRX\_PRETOC} & value not 0
+      & (value + 1) PACs; the PAC from \texttt{DRX\_TUNE2}'s eight
+        documented words, else 8 symbols and a warning \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The receive timeouts.}\label{tab:fidelity-timeouts}
+\end{table}
+
+\paragraph{The double buffer.}
+\texttt{DIS\_DRXB} cleared selects it (UM~4.3).
+The model keeps two register sets for \texttt{SYS\_STATUS},
+\texttt{RX\_FINFO}, \texttt{RX\_BUFFER}, \texttt{RX\_FQUAL},
+\texttt{RX\_TTCKI}, \texttt{RX\_TTCKO} and \texttt{RX\_TIME}.
+\texttt{LDEDONE}, \texttt{RXDFR}, \texttt{RXFCG}, \texttt{RXFCE} swing
+with the buffer; the other status bits reach both sets.
+\texttt{HSRBP} moves on \texttt{HRBPT}, \texttt{ICRBP} on a good frame
+only.
+With both buffers held, the next frame is an overrun: \texttt{RXOVRR},
+the frame abandoned.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \texttt{RXAUTR} re-enables after & Double buffered & Single buffered \\
+    \midrule
+    a good frame & yes & no \\
+    a failed frame, an overrun & yes & yes \\
+    a frame wait or preamble timeout & no & no \\
+    \bottomrule
+  \end{tabular}
+  \caption{The automatic re-enable (UM~7.2.6).}\label{tab:fidelity-rxautr}
+\end{table}
+
+With the two pointers on one buffer and nothing outstanding, the four
+swinging bits read the chip's record of its last reception, not that
+buffer's latch.
+A status write leaves the record; the next receiver enable resets it.
+Both buffers held by the host is the other alignment: there the host's
+set is that buffer's latch.
+
+\paragraph{The LDE phase.}
+With \texttt{LDERUNE} set and a plan's \texttt{lde\_delay} not 0, a
+reception completes in two steps.
+At the frame: \texttt{RX\_BUFFER} and \texttt{RX\_FINFO} are written,
+\texttt{RXPRD}, \texttt{RXSFDD}, \texttt{RXPHD}, \texttt{RXDFR} raised
+with \texttt{RXFCG} or \texttt{RXFCE}; \texttt{LDEDONE} stays clear,
+\texttt{RX\_TIME} keeps the previous frame's, \texttt{ICRBP} does not
+move.
+\texttt{lde\_delay} ticks later: \texttt{RX\_TIME}, \texttt{RX\_TTCKI},
+\texttt{RX\_TTCKO} and the diagnostics are written, \texttt{LDEDONE} set,
+and a good frame moves \texttt{ICRBP}.
+A \texttt{TRXOFF} between the two cancels the second: the frame keeps no
+timestamp.
+That cut is what the bench measured; whether the chip's run ends before
+or after \texttt{RXFCG} is not measured.
+With \texttt{LDERUNE} clear there is no run: no \texttt{LDEDONE}, and
+\texttt{RX\_STAMP}, \texttt{FP\_INDEX}, \texttt{FP\_AMPL1} read 0.
+
+\paragraph{The accumulator.}
+\texttt{ACC\_MEM} holds the last frame's plan content (test hooks), or
+zeros.
+It reads zeros while the state is \texttt{RX}, the content otherwise; a
+receiver turned on and off with nothing received leaves it.
+Every read starts with a dummy octet, 0, so the whole memory reads as
+\num{4065} octets; a read past the end is fatal.
+
+\section{Reset and the IRQ line}\label{sec:fidelity-irq}
+
+\paragraph{Reset.}
+The release of \texttt{RSTn} and \texttt{dw1000\_emulation\_reset()}
+both give the power-on content.
+Every deadline is disarmed, the receive plans dropped, both buffer
+pointers at 0, the IRQ line low.
+While \texttt{RSTn} is held, reads return \texttt{0xff} and writes are
+lost (\cref{tab:live-reset}).
+
+\paragraph{The IRQ line.}
+\texttt{IRQS} is recomputed at the end of every transition, from the
+host's status set and \texttt{SYS\_MASK}.
+Each low-to-high change is one edge, and each edge one call of the line
+callback (\cref{sec:live-callback}).
+
+\section{Not modelled}\label{sec:fidelity-not}
+
+\begin{itemize}
+  \item \textbf{Frame filtering}: \texttt{FFEN}, \texttt{FF*},
+        \texttt{EUI}, \texttt{PANADR} are stored and read back; no frame
+        is rejected, no \texttt{AFFREJ}. The largest gap: UM~5.2.2's
+        timeouts and \texttt{ICRBP} behaviour with it.
+  \item \textbf{Auto-acknowledgement} (\texttt{AUTOACK}, \texttt{AAT},
+        \texttt{ACK\_RESP\_T}, \texttt{W4R\_TIM}): a \texttt{WAIT4RESP}
+        receiver comes on at once, and sends no \texttt{RX\_CONFIG}
+        (\cref{sec:wire-uwbio}).
+  \item \textbf{\texttt{RXSFDTO}}: a frame has no SFD to wait for, and
+        \texttt{DRX\_PRETOC} is never suspended by a preamble detection.
+  \item \textbf{Timeouts after a turn-on the model makes}: for the
+        \texttt{WAIT4RESP} receiver and an \texttt{RXAUTR} re-enable,
+        they count from when the model processes the \texttt{TX\_DONE}
+        or the frame, not from the frame's end, which the model does not
+        compute.
+  \item \textbf{Masked clear before the toggle}: the chip keeps
+        \texttt{RXDFR}, \texttt{RXFCG}, \texttt{LDEDONE} set until
+        \texttt{HRBPT}; here the clear takes.
+  \item \textbf{Overrun corruption}: UM~4.3.5 corrupts the buffered
+        frames; here they survive.
+  \item \textbf{A frame during an LDE phase}: dropped with a warning, the
+        pending frame completing untouched. It arises only when a plan's
+        \texttt{lde\_delay} exceeds the gap between frames.
+  \item \textbf{Sleep and wake}: setting the WAKEUP line aborts;
+        \texttt{AON} is storage.
+  \item \textbf{Clock tracking}: \texttt{RX\_TTCKI} is \texttt{0x1000},
+        \texttt{RX\_TTCKO} 0. \texttt{DRX\_CAR\_INT} is the plan's, and
+        \texttt{RXAUTR} does not clear it as the chip does.
+  \item \textbf{Signal quality}: \texttt{RXPSR}, \texttt{RXBR},
+        \texttt{RXNSPL} are 0; the plan gives the rest, so a power
+        estimate is meaningless.
+  \item \textbf{The LDE itself}: a length only, no algorithm, no
+        \texttt{LDEERR}; \texttt{LDE\_THRESH} is read-only and unused.
+  \item \textbf{Stored, read back, driving nothing}: \texttt{RX\_SNIFF},
+        \texttt{ACK\_RESP\_T}, \texttt{DIG\_DIAG} (the \texttt{EVC\_*}
+        counters count nothing and read 0).
+  \item \textbf{Stored, driving nothing}: \texttt{CHAN\_CTRL} (but
+        \texttt{RXPRF}), \texttt{USR\_SFD}, \texttt{AGC\_CTRL},
+        \texttt{EXT\_SYNC}, \texttt{GPIO\_CTRL}, \texttt{RF\_CONF},
+        \texttt{TX\_CAL} (but \texttt{CALSTART}), \texttt{LDE\_IF} (but
+        \texttt{LDE\_RXANTD}), \texttt{FS\_CTRL},
+        \texttt{AON}, \texttt{PMSC} (but \texttt{LDERUNE}),
+        \texttt{TX\_POWER}, \texttt{OTP\_IF}, \texttt{DRX\_CONF} (but
+        \texttt{DRX\_PRETOC}, \texttt{DRX\_TUNE2},
+        \texttt{DRX\_RXPACC\_NOSAT}, \texttt{DRX\_CAR\_INT}).
+  \item \textbf{The proprietary SFD's Ton}: Ton is computed for the
+        standard SFD; a host on \texttt{CHAN\_CTRL.DWSFD} gets a Ton short
+        by up to 56 symbols, which moves the \texttt{TXPUTE} boundary and
+        nothing else.
+  \item \textbf{Errata~1.4}: none of TX-1, RX-1, IRQ-1 happens by itself;
+        \texttt{drop\_next\_start()} reproduces TX-1 on request.
+\end{itemize}

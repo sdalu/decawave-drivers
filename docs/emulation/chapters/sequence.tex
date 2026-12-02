@@ -1,0 +1,163 @@
+\chapter{One input, one sequence}\label{ch:sequence}
+
+Every input to a node runs one sequence, whichever thread makes it and
+whichever runtime runs the node. This chapter states the sequence, what
+each step may do, and why a thread sends only what its own input
+queued. The code is \texttt{node.c}.
+
+\section{The five steps}\label{sec:sequence-steps}
+
+An input that runs a transition (an SPI write, a reset, a frame, a
+completion, a pass over the deadlines) runs five steps:
+\begin{enumerate}[noitemsep]
+  \item \textbf{enter} the hold (\texttt{e->rt->enter});
+  \item the \textbf{core input}, at the runtime's now
+        (\texttt{e->rt->now}), read once inside the hold;
+  \item the \textbf{take} of what the input queued:
+        \texttt{e\_out\_take\_locked()} moves the frame and the receiver
+        enables into the input's own \texttt{struct emu\_sends};
+  \item \textbf{leave} the hold (\texttt{e->rt->leave});
+  \item the \textbf{send} of what step~3 took:
+        \texttt{e\_out\_send()}, outside the hold.
+\end{enumerate}
+A read (\texttt{emu\_node\_spi\_read()}), the reset line
+(\texttt{emu\_node\_reset\_line()}) and a knob queue nothing and raise no
+edge: they run steps 1, 2 and~4.
+
+\Cref{fig:sequence-spi-send} draws the sequence for one SPI write that
+starts an immediate send, on the live runtime.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{sequence-spi-send}
+  \caption{One SPI write of \texttt{SYS\_CTRL.TXSTRT}, on the host
+    thread (\texttt{emu\_node\_spi\_write()}). The blue bars are the
+    hold: the first runs steps 1 to~4, the second hands the edges over.
+    The send between them holds no lock.}\label{fig:sequence-spi-send}
+\end{figure}
+
+\subsection{Enter}
+
+On the live runtime, enter takes \texttt{e->lock}, then records the
+earliest armed deadline (\texttt{emu\_core\_next\_deadline()}) and the
+edges already owed to the IRQ thread (\texttt{irq\_pending}), for leave
+to compare. It asserts, in a test build, that the thread does not
+already hold this node's lock.
+
+\subsection{The core input}
+
+The input reads \texttt{now} from the runtime inside the hold and passes
+it to the core. No transition reads the clock itself. An SPI write is
+one transition: the register, the command it carries, the start, and
+\texttt{IRQS}.
+
+\subsection{The take}
+
+\texttt{e\_out\_take\_locked()} runs in the hold that ran the
+transition:
+\begin{itemize}[noitemsep]
+  \item \texttt{tx\_ready}, \texttt{tx}: from
+        \texttt{emu\_core\_take\_tx()};
+  \item \texttt{rx\_on}: from \texttt{emu\_core\_take\_rx\_on()};
+  \item with the test hooks, the gap hook and its argument, as set at
+        that moment.
+\end{itemize}
+The core's queue is therefore empty whenever the hold is free. The edges
+are not taken here: they stay counted in the core.
+
+\subsection{Leave}
+
+On the live runtime, leave compares and wakes:
+\begin{itemize}[noitemsep]
+  \item the deadline thread (\texttt{timer\_cond}), only if the earliest
+        deadline was armed, disarmed or moved by the hold. SPI traffic
+        that arms nothing wakes nobody.
+  \item the IRQ thread (\texttt{irq\_cond}), only if
+        \texttt{irq\_pending} grew in the hold. Once
+        \texttt{irq\_stop} is set, the new edges are dropped instead.
+\end{itemize}
+Then it unlocks. A test build with
+\texttt{DW1000\_EMULATION\_\allowbreak TEST\_WAKE\_ALWAYS} signals the deadline
+thread on every leave instead. That keeps the lock contended between
+the deadline thread and the inputs (\cref{sec:tests-builds}).
+
+\subsection{The send}
+
+\texttt{e\_out\_send()} runs with no lock held, in this order:
+\begin{enumerate}[noitemsep]
+  \item the gap hook, if the take found one (test hooks), with whether
+        a frame follows;
+  \item the frame, if one was taken: \texttt{e->medium->tx()};
+  \item each receiver enable taken: \texttt{e->medium->rx\_on()};
+  \item the edges, in a hold of their own: every edge the core counted,
+        whoever raised it, taken with \texttt{emu\_core\_take\_irq\_edge()}
+        and added to \texttt{irq\_pending}; with no line callback they are
+        dropped. The leave of that hold wakes the IRQ thread.
+\end{enumerate}
+An edge is therefore delivered after the hold whose transition raised
+it has been left.
+It may be delivered before the raising call has returned: any thread's
+next \texttt{e\_out\_send()} hands over every edge counted, so the line
+callback can run while the raising call is still in its medium send
+(\cref{sec:sequence-own}).
+
+\section{The medium-lost path}\label{sec:sequence-lost}
+
+A medium call that returns $-1$ is a return value, on every thread. For
+each failed call, \texttt{e\_out\_sent()} enters a hold, runs
+\texttt{emu\_core\_medium\_lost()} at now, and leaves.
+\texttt{emu\_core\_medium\_lost()} disarms every deadline and puts the
+state to \texttt{IDLE}. The node lives on: a node outliving its medium
+is how a simulation ends. The sends that follow in the same
+\texttt{e\_out\_send()} are still made, and the edges are still handed
+over.
+
+\section{A thread sends only what its own input queued}
+\label{sec:sequence-own}
+
+The take runs in the hold that queued, and the send sends only what
+that take found. A thread whose own transition queued nothing sends
+nothing, even if another thread's input queued a frame meanwhile.
+
+The reason is the rsvc reader. \texttt{rsvc\_i()} sends a request and
+waits for its reply, and only the reader reads replies. A reader that
+sent would wait for a reply that only it could read: it would stall for
+the reply timeout (\qty{5}{\second} by default), the call would return
+\texttt{RSVC\_ERR\_TIMEOUT}, and the medium-lost path would put the node
+idle with its send never completed.
+
+The reader's inputs are \texttt{emu\_node\_rx()} and
+\texttt{emu\_node\_tx\_done()}. Neither queues a frame or a receiver
+enable in any state: an automatic re-enable by \texttt{RXAUTR} tells
+the medium nothing. What they take is empty, so the reader never calls
+\texttt{rsvc\_i()}. They run the take all the same: what a thread sends
+is what its own hold queued, on every medium.
+
+The edges are the exception: they are one count, whoever raised them,
+and whichever thread's send comes next hands them over. Handing over
+calls no medium.
+
+\section{Wire order}\label{sec:sequence-order}
+
+The medium sees each thread's sends in that thread's order only.
+\begin{itemize}[noitemsep]
+  \item One input's sends go out frame first, then its enables.
+  \item Two threads' sends are not ordered between them. A delayed
+        frame sent by the deadline thread can reach the medium after a
+        later \texttt{RX\_CONFIG} from the host.
+  \item The deadline thread blocks in \texttt{rsvc\_i()} while it sends.
+        A server slow to reply delays every timeout by as much.
+\end{itemize}
+
+\section{The gap}\label{sec:sequence-gap}
+
+Between step~4 and step~5 the node is free and the input's outputs are
+not yet sent: the gap. Another thread may run a whole input there.
+\texttt{dw1000\_emulation\_\allowbreak gap\_hook(e, fn, arg)} (test hooks) calls
+\texttt{fn(arg, frame)} at the start of the send of every input that
+runs a transition, on that input's thread, with no lock held;
+\texttt{frame} says whether a frame follows. It is set until cleared,
+and a reset does not touch it. An input that read the hook before it
+was cleared may still call it after, so \texttt{arg} must outlive the
+clear. \Cref{sec:tests-stealing} uses it to land the reader's input in
+the host's gap.

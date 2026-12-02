@@ -1,0 +1,395 @@
+% Part I: a live node. Sources: port/emulation/dw/osal/include/dw1000/
+% emulation.h, osal.h, rsvc.h; src/rt_live.c, node.c, osal.c, core.c,
+% medium_rsvc.c, rsvc.c, clock.c; tests/emulation/smoke.c (node_start,
+% main); tests/check-emulation-live.sh; port/emulation/README.md,
+% "Using it from a node", "Shutdown", "Reception".
+\chapter{A live node}\label{ch:live}
+
+A live node is a process that runs the driver against a live emulator.
+The emulator reaches a medium server over one rsvc connection
+(\cref{ch:wire}).
+\Cref{tab:live-api} is the API, from \texttt{dw1000/emulation.h} and
+\texttt{rsvc.h}.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.44\linewidth}
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Call & What it does \\
+    \midrule
+    \texttt{rsvc\_open(socket\_path, nickname, error)}
+      & connects to the server, starts the reader, sends \texttt{OPEN};
+        \texttt{NULL} on failure, \texttt{*error} an
+        \texttt{RSVC\_ERR\_*} \\
+    \texttt{rsvc\_set\_reply\_timeout(rsvc, ms)}
+      & the bound on a reply, \num{5000} by default, 0 for none;
+        before any traffic \\
+    \texttt{rsvc\_i(rsvc, type, in, inlen)},
+    \texttt{rsvc\_o(rsvc, type, out, outlen)},
+    \texttt{rsvc\_io(rsvc, type, in, inlen, out, outlen)}
+      & one request, waiting for its reply: the reply's status, or an
+        \texttt{RSVC\_ERR\_*}; \texttt{out} takes at most
+        \texttt{*outlen} bytes, \texttt{*outlen} lowered to what came \\
+    \texttt{dw1000\_emulation\_create(rsvc, line\_cb, line\_args)}
+      & the model, its two threads, its \texttt{RSVC\_UWB\_IO} handler \\
+    \texttt{dw1000\_emulation\_reset(e)}
+      & the model back to its power-on content \\
+    \texttt{dw1000\_emulation\_rx\_default(e, plan)}
+      & the plan of every frame with no queued one \\
+    \texttt{dw1000\_emulation\_rx\_next(e, plan)}
+      & a plan for the next frame, queued; at most 8 \\
+    \texttt{dw1000\_emulation\_drop\_next\_start(e)}
+      & the next \texttt{TXSTRT} is taken and nothing follows \\
+    \texttt{dw1000\_emulation\_rf\_writes\_in\_send(e)}
+      & how many \texttt{RF\_CONF} and \texttt{TC\_SARC} writes came
+        during a send \\
+    \texttt{dw1000\_emulation\_irq\_drain(e, timeout\_ms)}
+      & waits until every edge raised so far is delivered \\
+    \texttt{dw1000\_emulation\_clock()}
+      & the device time, 40 bits \\
+    \texttt{dw1000\_emulation\_stop(e)}
+      & joins the model's two threads \\
+    \texttt{rsvc\_close(rsvc)}
+      & sends \texttt{CLOSE}, joins the reader, closes the socket \\
+    \texttt{dw1000\_emulation\_destroy(e)}
+      & unregisters the handler, stops if needed, frees the model \\
+    \texttt{rsvc\_free(rsvc)}
+      & \texttt{rsvc\_close()}, then frees the context; once, last \\
+    \texttt{\_rsvc\_cleanup(rsvc)}
+      & unlinks the client socket path only; for an exit with threads
+        still running \\
+    \midrule
+    \texttt{RSVC\_OK}, \texttt{RSVC\_ERR\_*}
+      & 0; \texttt{IO} $-1$ (a send failed, or the \texttt{OPEN} call
+        failed), \texttt{SOCKET\_PATH} $-2$, \texttt{SOCKET} $-3$,
+        \texttt{DATA\_TOO\_BIG} $-4$ (a nickname over 62 bytes),
+        \texttt{THREAD} $-5$, \texttt{TIMEOUT} $-6$ (no reply within the
+        bound) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The live node's API.}\label{tab:live-api}
+\end{table}
+
+\section{Creating the node}\label{sec:live-create}
+
+\begin{lstlisting}[style=c]
+struct dw1000_emulation *
+dw1000_emulation_create(rsvc_t *rsvc, void (*line_cb)(int line, void *args), void *line_args);
+\end{lstlisting}
+
+The connection comes first.
+\texttt{rsvc\_open()} binds \texttt{<socket\_path>.<pid>.<n>}, connects
+it to \texttt{socket\_path}, starts the reader thread and sends
+\texttt{RSVC\_OPEN} with the nickname (at most
+\texttt{RSVC\_NICKNAME\_MAXLEN}, 62 bytes).
+The server must be listening by then.
+
+\texttt{dw1000\_emulation\_create()} then:
+\begin{enumerate}[noitemsep]
+  \item allocates the model and gives it its power-on content:
+        \texttt{IDLE}, \texttt{DEV\_ID} \texttt{0xDECA0130}, single
+        buffered, \texttt{LDERUNE} set;
+  \item starts the IRQ thread and the deadline thread;
+  \item registers its handler for \texttt{RSVC\_UWB\_IO} on the
+        connection.
+\end{enumerate}
+From step 3 on, a frame from the server is an input like any other.
+Each failure is fatal: memory, a thread, and a second registration on
+the same connection.
+So one connection carries one node.
+
+\section{Wiring the driver}\label{sec:live-wiring}
+
+The port's IO lines and SPI bus each carry an \texttt{emulation} field.
+The driver's calls (\texttt{\_dw1000\_ioline\_*},
+\texttt{\_dw1000\_spi\_send/recv()}) read it to find their model.
+
+\begin{lstlisting}[style=c]
+typedef struct dw1000_ioline {
+    struct dw1000_emulation *emulation;
+    int line;
+    struct {
+	void (*cb)(void *data);
+	void *data;
+    } irq;
+}  *dw1000_ioline_t;
+
+typedef struct dw1000_spi_driver {
+    struct dw1000_emulation *emulation;
+} dw1000_spi_driver_t;
+\end{lstlisting}
+
+\begin{itemize}[noitemsep]
+  \item \texttt{line} is \texttt{DW1000\_IOLINE\_IRQ},
+        \texttt{DW1000\_IOLINE\_RESET} or \texttt{DW1000\_IOLINE\_WAKEUP}.
+  \item The IRQ line's edges reach the node through \texttt{line\_cb},
+        not through the \texttt{irq} member.
+  \item Setting the WAKEUP line is fatal: sleep is not modelled.
+        A node leaves \texttt{config.wakeup} \texttt{NULL}.
+  \item The SPI speed calls do nothing.
+\end{itemize}
+
+The RESET line answers as the chip does (\cref{tab:live-reset}).
+\texttt{dw1000\_hardreset()} pulls it low and releases it, which resets
+the model.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    \texttt{RSTn} & SPI read & SPI write \\
+    \midrule
+    held (\texttt{\_dw1000\_ioline\_pull\_low()}) & \texttt{0xff} bytes
+      (\texttt{DEV\_ID} \texttt{0xffffffff}) & lost \\
+    released (\texttt{\_dw1000\_ioline\_release()}) & the model, reset
+      & the model \\
+    \bottomrule
+  \end{tabular}
+  \caption{The RESET line.}\label{tab:live-reset}
+\end{table}
+
+\section{The line callback}\label{sec:live-callback}
+
+\texttt{line\_cb(DW1000\_IOLINE\_IRQ, line\_args)} is one rising edge of
+\texttt{SYS\_STATUS.IRQS}.
+% Four long function names: a ragged margin rather than an overfull line.
+\begingroup\raggedright
+\begin{itemize}[noitemsep]
+  \item It is called once per edge, in order, on the model's IRQ thread,
+        never twice at once.
+  \item No lock of the model's is held.
+  \item An edge is delivered after the transition that raised it has
+        left the node's hold, not after the raising call has returned:
+        another thread's send can hand it over first
+        (\cref{sec:sequence-own}).
+  \item It may call the driver, \texttt{dw1000\_process\_events()}
+        included. The driver has no lock of its own: a node that calls
+        it from the callback and from another thread serialises the two.
+  \item It must not call \texttt{dw1000\_emulation\_stop()},
+        \texttt{dw1000\_emulation\_destroy()}, \texttt{rsvc\_close()} or
+        \texttt{dw1000\_emulation\_irq\_drain()}: each would wait for the
+        thread it runs on.
+\end{itemize}
+\endgroup
+
+\texttt{dw1000\_emulation\_irq\_drain(e, timeout\_ms)} returns true once
+the IRQ thread is idle with no edge owed, an edge raised meanwhile
+included; false at the bound.
+A test that clears what its callback recorded drains first.
+
+\section{A minimal node}\label{sec:live-minimal}
+
+\Cref{lst:live-node} is a node's set-up and shutdown on the wire.
+The radio and the four callbacks are elided.
+
+\begin{lstlisting}[style=c, float=htbp, caption={A minimal live node.},
+  label=lst:live-node]
+#include "rsvc.h"
+#include "dw1000/dw1000.h"
+#include "dw1000/emulation.h"
+
+static dw1000_t dw;
+
+static void
+line_cb(int line, void *args)
+{
+    (void)args;
+    if (line == DW1000_IOLINE_IRQ)
+        dw1000_process_events(&dw);     /* serialised with main's calls */
+}
+
+int
+main(void)
+{
+    char    path[] = "medium.sock", nickname[] = "node-a";
+    rsvc_t *rsvc   = rsvc_open(path, nickname, NULL);    /* sends OPEN */
+    if (rsvc == NULL)
+        return 1;
+
+    uint32_t seed;
+    size_t   seedlen = sizeof(seed);
+    rsvc_o(rsvc, RSVC_SEED_GET, &seed, &seedlen);
+
+    struct dw1000_emulation *e = dw1000_emulation_create(rsvc, line_cb, NULL);
+
+    struct dw1000_ioline irq   = { .emulation = e, .line = DW1000_IOLINE_IRQ   };
+    struct dw1000_ioline reset = { .emulation = e, .line = DW1000_IOLINE_RESET };
+    dw1000_spi_driver_t  spi   = { .emulation = e };
+    dw1000_config_t      config = {
+        .spi = &spi, .irq = &irq, .reset = &reset, .wakeup = NULL,
+        /* .cb.tx_done, .cb.rx_ok, .cb.rx_error, .cb.rx_timeout ... */
+    };
+
+    dw1000_init(&dw, &config);
+    dw1000_hardreset(&dw);               /* RSTn low, released: a reset */
+    if (dw1000_initialise(&dw) != 0)
+        return 1;
+    /* dw1000_configure(&dw, &radio), then send and receive */
+
+    dw1000_emulation_stop(e);            /* 1: the model's threads */
+    rsvc_close(rsvc);                    /* 2: the reader, the socket */
+    dw1000_emulation_destroy(e);         /* 3: the model */
+    rsvc_free(rsvc);                     /* 4: the context, last */
+    return 0;
+}
+\end{lstlisting}
+
+\section{Shutting down}\label{sec:live-shutdown}
+
+\begin{enumerate}[noitemsep]
+  \item \texttt{dw1000\_emulation\_stop(e)}: the deadline and IRQ threads
+        are joined. After it the model's threads make no call on the
+        connection and no callback runs; edges not yet delivered are
+        dropped. A host driver call after it still sends: a
+        \texttt{TXSTRT} or an \texttt{RXENAB} still goes to the server.
+        Idempotent.
+  \item \texttt{rsvc\_close(rsvc)}: \texttt{CLOSE} is sent and its reply
+        waited for, the reader is joined and the descriptor closed. A
+        second call does nothing. It frees nothing.
+  \item \texttt{dw1000\_emulation\_destroy(e)}: the model is freed.
+  \item \texttt{rsvc\_free(rsvc)}: \texttt{rsvc\_close()}, then
+        \texttt{free()}. Called once, last, after every node on the
+        connection is stopped and destroyed: destroy still reads the
+        context after \texttt{rsvc\_close()}.
+\end{enumerate}
+
+\texttt{dw1000\_emulation\_destroy()} first unregisters its handler, and
+\texttt{rsvc\_unregister()} returns once no call of that handler is
+running; it then does step 1 if needed.
+Steps 2 and 3 may therefore come in either order; a frame arriving
+after the unregistration is dropped.
+Not safe: \texttt{dw1000\_emulation\_destroy()} and \texttt{rsvc\_close()}
+from two threads at once, or any of the four from the line callback.
+
+A process that exits with its threads still running, from
+\texttt{exit()} or a signal handler, calls \texttt{\_rsvc\_cleanup(rsvc)}
+in place of the four.
+It only unlinks the client socket path (\texttt{<socket\_path>.<pid>.<n>});
+it closes and frees nothing, takes \texttt{NULL}, and is safe in a signal
+handler.
+
+\section{Receive plans}\label{sec:live-plans}
+
+The model has no signal to derive what a frame reports beyond its
+payload and stamp.
+A receive plan, \texttt{struct dw1000\_emulation\_rx\_plan}, gives it
+(\cref{tab:live-plan}).
+The zero plan is the chip's default behaviour.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Field & What the frame reports \\
+    \midrule
+    \texttt{phy\_fail} & fails in its PHY header: \texttt{RXPRD},
+      \texttt{RXSFDD}, \texttt{RXPHD}, \texttt{RXPHE}; no
+      \texttt{RXDFR}, \texttt{RXFCG} or \texttt{RXFCE}; nothing written,
+      \texttt{ICRBP} unmoved. The rest of the plan is unused \\
+    \texttt{carrier\_integrator} & \texttt{DRX\_CAR\_INT}, 21 bits
+      sign-extended, written at demodulation \\
+    \texttt{diag} & \texttt{RXPACC}, \texttt{DRX\_RXPACC\_NOSAT},
+      \texttt{FP\_INDEX}, \texttt{FP\_AMPL1}, \texttt{FP\_AMPL2},
+      \texttt{FP\_AMPL3}, \texttt{STD\_NOISE}, \texttt{CIR\_PWR} \\
+    \texttt{lde\_delay} & the LDE phase's length in device ticks; 0
+      writes everything at once (\cref{sec:fidelity-receive},
+      \enquote{The LDE phase}) \\
+    \texttt{accumulator}, \texttt{accumulator\_len}
+      & test hooks only: the \texttt{DW1000\_LEN\_ACC\_MEM} (4064) octets
+        left in \texttt{ACC\_MEM}, \texttt{NULL} for zeros; any other
+        length is fatal \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The receive plan.}\label{tab:live-plan}
+\end{table}
+
+\begin{lstlisting}[style=c]
+void dw1000_emulation_rx_default(struct dw1000_emulation *e,
+				 const struct dw1000_emulation_rx_plan *plan);
+void dw1000_emulation_rx_next(struct dw1000_emulation *e,
+			      const struct dw1000_emulation_rx_plan *plan);
+\end{lstlisting}
+
+\begin{itemize}[noitemsep]
+  \item A frame arriving with the receiver on takes the queue's head,
+        else the default, once, under the model's lock. Its LDE phase
+        uses the same plan.
+  \item A frame arriving with the receiver off takes none.
+  \item \texttt{rx\_next()} queues one plan; a ninth waiting is fatal.
+  \item Both copy the plan; \texttt{NULL} is the zero plan.
+  \item A reset empties the queue and zeroes the default.
+\end{itemize}
+
+\section{The two knobs}\label{sec:live-knobs}
+
+\paragraph{\texttt{dw1000\_emulation\_drop\_next\_start(e)}.}
+The next \texttt{TXSTRT} is taken and nothing follows: no transmit flag,
+no completion, the state unchanged.
+The chip does this under Errata TX-1, and for a start written into an
+active receiver.
+One start only; the one after goes out as usual.
+A reset does not cancel the request: it waits for the next
+\texttt{TXSTRT}, before or after the reset.
+
+\paragraph{\texttt{dw1000\_emulation\_rf\_writes\_in\_send(e)}.}
+The count of host writes to \texttt{RF\_CONF} (any part) and to
+\texttt{TX\_CAL}'s \texttt{TC\_SARC} made in \texttt{TX\_WAIT} or
+\texttt{TX}: the writes of a temperature and voltage read, which UM~3.1
+allows in \texttt{IDLE} only.
+The model takes the writes and only counts them.
+The count starts at 0 at creation and only grows; a reset does not
+clear it.
+
+\section{The clock}\label{sec:live-clock}
+
+\begin{lstlisting}[style=c]
+uint64_t dw1000_emulation_clock(void);
+\end{lstlisting}
+
+The device time, as \texttt{SYS\_TIME} would read it:
+\texttt{CLOCK\_REALTIME} in units of \texttt{DW1000\_TIME\_\allowbreak CLOCK\_HZ}
+($\num{499200000} \times 128$, about \qty{15.65}{\pico\second} a tick),
+kept to 40 bits.
+
+\begin{lstlisting}[style=c]
+return ((uint64_t)ts.tv_sec * DW1000_TIME_CLOCK_HZ)
+     + ((uint64_t)ts.tv_nsec * 638976ull) / 10000ull;   /* & 40 bits */
+\end{lstlisting}
+
+A medium server on the same host stamps with the same clock, so a
+node's \texttt{SYS\_TIME} and the stamps it is given are comparable.
+A medium in the same process calls this function instead of
+reimplementing it.
+A clock drift the server applies to a node is not on the wire: such a
+node's \texttt{SYS\_TIME} runs at a different rate from its stamps.
+
+\section{When the server goes away}\label{sec:live-gone}
+
+A server that has gone is not fatal.
+A send to it fails (\texttt{RSVC\_ERR\_IO}), a reply does not come within
+the bound (\texttt{RSVC\_ERR\_TIMEOUT}), or the reply's status is
+negative.
+Each puts the model in \texttt{IDLE} with every deadline disarmed, and
+the node lives on.
+The first failure warns:
+
+\begin{lstlisting}[style=out]
+dw1000-emulation: the medium server is not answering; this node hears and says nothing until it does
+\end{lstlisting}
+
+The warning comes once per spell: a send that succeeds re-arms it.
+
+Two calls fail rather than warn.
+\texttt{rsvc\_open()} returns \texttt{NULL}, \texttt{*error}
+\texttt{RSVC\_ERR\_IO}, when the \texttt{OPEN} call fails: its send, its
+reply bound, or a negative status in its reply.
+\texttt{rsvc\_close()} waits for the \texttt{CLOSE} reply: a server that
+does not answer costs the reply bound at shutdown, \qty{5}{\second} by
+default; a send that fails returns at once.
+A read error ends the reader thread, and \texttt{rsvc\_close()} joins it.
+The deadline thread waits in \texttt{rsvc\_i()} while it sends, so a
+server slow to reply delays every deadline of that node by as much.

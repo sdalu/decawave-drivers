@@ -1,0 +1,235 @@
+\chapter{The live runtime}\label{ch:runtime}
+
+The live runtime (\texttt{rt\_live.c}) runs a node on threads and the
+host clock. It runs every node a program makes: on rsvc
+(\texttt{dw1000\_emulation\_\allowbreak create()}) and on the air
+(\texttt{dw1000\_emulation\_\allowbreak create\_air()}). This chapter gives its
+threads, its one lock, its two loops, and the order of its life.
+
+\section{Four threads}\label{sec:runtime-threads}
+
+Four threads reach a live node, and they are not interchangeable
+(\cref{tab:runtime-threads}, \cref{fig:runtime-threads}). Two belong to
+the node: the deadline thread and the IRQ thread. The host's thread and
+the rsvc reader belong to the program and to the connection.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.13\linewidth}
+      >{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Thread & Reaches the node through & Sends to the medium \\
+    \midrule
+    host
+      & the SPI and IO-line calls (\texttt{osal.c}), the knobs,
+        \texttt{stop}, \texttt{destroy}, \texttt{irq\_drain}
+      & what its own inputs queued: a frame, \texttt{RX\_CONFIG} \\
+    rsvc reader
+      & \texttt{rsvc\_uwb\_\allowbreak handler()}: \texttt{emu\_node\_rx()},
+        \texttt{emu\_node\_tx\_done()}
+      & nothing: its inputs queue nothing (\cref{sec:sequence-own}) \\
+    deadline
+      & \texttt{emu\_node\_advance\_locked()}, in the hold that found a
+        slot due
+      & what its pass queued: a delayed frame, a delayed
+        \texttt{RX\_CONFIG}; it blocks in \texttt{rsvc\_i()} meanwhile \\
+    IRQ
+      & nothing in the core: it takes edges from \texttt{irq\_pending}
+        and calls \texttt{line\_cb}
+      & nothing itself; the callback's driver calls are host inputs \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The four threads of a live node.}\label{tab:runtime-threads}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{runtime-threads}
+  \caption{The threads of a live node. Three enter the hold; the IRQ
+    thread only takes edges from it. The host and the deadline thread
+    send with no lock held; the reader only
+    receives.}\label{fig:runtime-threads}
+\end{figure}
+
+The line callback runs on the IRQ thread and nowhere else. A rising
+edge is raised on whichever thread changed the status: the reader (a
+frame, a completion), the deadline thread, or the host inside its SPI
+write. A callback that ran the driver there would block the reader on a
+reply only the reader reads, or re-enter the driver from its own SPI
+call. So the edge is counted, and the IRQ thread delivers it.
+
+The callback may call the driver, \texttt{dw1000\_process\_events()}
+included: a call that reaches \texttt{rsvc\_i()} is answered by the
+reader, which is free. A node that calls the driver both from the
+callback and from another thread serialises the two itself.
+
+\section{The lock}\label{sec:runtime-lock}
+
+One lock, \texttt{e->lock}, is the hold. It guards:
+\begin{itemize}[noitemsep]
+  \item the core;
+  \item the runtime's context (\texttt{struct e\_live}): the earliest
+        deadline and the edges owed, as enter found them;
+  \item \texttt{timer\_stop}, \texttt{irq\_pending}, \texttt{irq\_stop},
+        \texttt{irq\_held}, \texttt{irq\_busy};
+  \item with the test hooks: \texttt{timer\_hold},
+        \texttt{timer\_held}, \texttt{timer\_actions}, the gap hook.
+\end{itemize}
+The host, the reader and the deadline thread take it through enter and
+leave. The deadline and IRQ threads wait on their conditions with it
+(\texttt{timer\_cond}, \texttt{irq\_cond}). It is never held across a
+medium call or the line callback.
+
+Every lock, unlock and wait goes through \texttt{e\_lock()},
+\texttt{e\_unlock()}, \texttt{e\_cond\_wait()} and
+\texttt{e\_cond\_timedwait()} (\texttt{node.h}). In a test build,
+\texttt{e\_held} is the node whose lock the thread holds, cleared
+across every wait. \texttt{E\_ASSERT\_LOCKED()} opens every function
+that needs the lock, \texttt{E\_ASSERT\_UNLOCKED()} every one that must
+run without it, so a path that breaks the discipline aborts there
+instead of racing. A thread holds at most one node's lock at a time.
+
+\section{The deadline thread}\label{sec:runtime-deadline}
+
+One thread serves every slot of the node. It owns nothing: it waits for
+the earliest armed deadline, runs every slot due in the hold that found
+it due, and sends what they queued with the lock released.
+\Cref{fig:runtime-deadline-loop} draws the loop. One pass, the lock held
+at its top:
+\begin{enumerate}[noitemsep]
+  \item \texttt{timer\_stop} set: unlock and return.
+  \item \texttt{now = e\_real\_now()}, read once for the pass.
+  \item No slot armed (\texttt{emu\_core\_next\_deadline()} false): wait
+        on \texttt{timer\_cond}; start the next pass.
+  \item The earliest slot at \texttt{at > now}: wait on
+        \texttt{timer\_cond} until \texttt{at} or a signal
+        (\texttt{e\_real\_\allowbreak wait\_until()}); start the next pass. The slot
+        may have been disarmed or moved meanwhile, so nothing is carried
+        over.
+  \item With the test hooks and \texttt{timer\_hold} set: the hold gap
+        (below); then \texttt{now} is read again.
+  \item \texttt{emu\_node\_advance\_locked(now)}: every slot due at
+        \texttt{now}, earliest first, then the take.
+  \item Unlock, \texttt{e\_out\_send()}, lock. With the test hooks,
+        \texttt{timer\_actions} grows by one and
+        \texttt{timer\_held\_\allowbreak cond} is broadcast.
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{runtime-deadline-loop}
+  \caption{One pass of the deadline thread. The dashed test and box are
+    compiled only with \texttt{DW1000\_EMULATION\_\allowbreak TEST\_HOOKS}.}
+  \label{fig:runtime-deadline-loop}
+\end{figure}
+
+A slot is fired in the same hold that finds it due. A \texttt{TRXOFF}
+therefore cancels an action before it runs, never while it is on its
+way.
+
+The thread is woken when the earliest deadline changes: enter reads it,
+leave reads it again and signals only if it was armed, disarmed or
+moved (\cref{sec:sequence-steps}). It is not signalled by its own pass:
+it works out its wait again on the next one.
+
+\subsection{The test hold}
+
+\texttt{dw1000\_emulation\_\allowbreak timer\_hold(e, true)} (test hooks) stops the
+thread once it has found a slot due, before the advance. In the gap
+(\texttt{e\_live\_hold\_gap\_locked()}) it sets \texttt{timer\_held},
+broadcasts \texttt{timer\_held\_\allowbreak cond}, and waits on \texttt{timer\_cond}
+while \texttt{timer\_hold} is set and \texttt{timer\_stop} is not. The
+wait releases the lock with the slot still armed. A \texttt{TRXOFF} in
+the gap disarms it; the advance after the release, at the instant of
+the release, then fires nothing.
+
+A test learns that the thread is held with
+\texttt{dw1000\_emulation\_\allowbreak timer\_wait\_held()}, and that the held pass
+has run to the end of its send with
+\texttt{dw1000\_emulation\_\allowbreak timer\_actions()} and
+\texttt{dw1000\_emulation\_\allowbreak timer\_wait\_actions()}.
+
+\section{The IRQ thread}\label{sec:runtime-irq}
+
+The IRQ thread is the only caller of \texttt{line\_cb}. Its loop, the
+lock held:
+\begin{enumerate}[noitemsep]
+  \item Wait on \texttt{irq\_cond} while \texttt{irq\_stop} is clear and
+        either no edge is owed or \texttt{irq\_held} is set.
+  \item \texttt{irq\_stop} set: leave the loop.
+  \item Take one edge (\texttt{irq\_pending} less one), set
+        \texttt{irq\_busy}, unlock.
+  \item \texttt{line\_cb(DW1000\_IOLINE\_IRQ, line\_args)}, no lock held.
+  \item Lock, clear \texttt{irq\_busy}; if no edge is owed, broadcast
+        \texttt{irq\_drained}.
+\end{enumerate}
+On leaving, the edges still owed are dropped and \texttt{irq\_drained}
+is broadcast. The callback is therefore called once per edge, in order,
+never twice at once, and never with the lock held. An edge carries
+nothing but its occurrence, so a count is the whole queue.
+
+\texttt{dw1000\_emulation\_\allowbreak irq\_hold(e, hold)} (test hooks) holds edges
+back: counted, not delivered, until the hold is cleared.
+\texttt{dw1000\_emulation\_\allowbreak irq\_drain(e, timeout\_ms)} waits, bounded on
+\texttt{CLOCK\_REALTIME}, until the thread is idle with nothing owed, or
+stopped; it must not be called from the callback, which would wait for
+itself. Both, and the deadline thread's test hooks, are fatal on a node
+the live runtime does not run.
+
+\section{Create, stop, destroy}\label{sec:runtime-life}
+
+\paragraph{Create.} \texttt{e\_live\_create(medium, ctx, line\_cb,
+args)}:
+\begin{enumerate}[noitemsep]
+  \item one allocation for the node and the runtime's context
+        (\texttt{struct e\_live\_node}, the node first);
+  \item the lock and the conditions initialised; the runtime, the medium
+        and the callback set;
+  \item \texttt{emu\_core\_init()}, with no lock: nothing else reaches
+        the node yet;
+  \item the IRQ thread started, then the deadline thread, last, so that
+        nothing they reach is still being built. Each idles on its
+        condition until it has work.
+\end{enumerate}
+A failure to allocate or to start a thread is fatal.
+\texttt{dw1000\_emulation\_\allowbreak create(rsvc, line\_cb, line\_args)} calls it
+with the rsvc medium, then registers the \texttt{RSVC\_UWB\_IO} handler,
+so that a frame the reader delivers from then on is an input like any
+other. A failed registration is fatal.
+
+\paragraph{Stop.} \texttt{dw1000\_emulation\_\allowbreak stop(e)}, idempotent:
+\begin{enumerate}[noitemsep]
+  \item under the lock: every slot disarmed, \texttt{timer\_stop} set,
+        the deadline thread signalled;
+  \item the deadline thread joined;
+  \item under the lock: \texttt{irq\_stop} set, the IRQ thread
+        signalled;
+  \item the IRQ thread joined.
+\end{enumerate}
+The IRQ thread stops after the deadline thread, whose last action may
+raise an edge: that edge and any still owed are dropped. Once stop
+returns, no line callback runs again. Stop must not be called from the
+callback: the IRQ thread would wait for itself.
+
+\paragraph{Destroy.} \texttt{dw1000\_emulation\_\allowbreak destroy(e)}:
+\begin{enumerate}[noitemsep]
+  \item the medium's \texttt{detach}: after it, the medium makes no call
+        into the node, whichever order the caller closes the medium in;
+        the rsvc and air media stop the node there (\cref{ch:medium});
+  \item stop, if not done already;
+  \item the conditions and the lock destroyed, the node freed.
+\end{enumerate}
+
+\paragraph{A program's order.} A clean shutdown on rsvc is
+\texttt{dw1000\_emulation\_\allowbreak stop()}, \texttt{rsvc\_close()},
+\texttt{dw1000\_emulation\_\allowbreak destroy()}, \texttt{rsvc\_free()}.
+Destroy stops the node and unregisters its handler first, so
+\texttt{rsvc\_close()} may come before or after it.
+\texttt{rsvc\_free()} closes the connection if it is open, then frees
+the context; it comes once, last, after every node on the connection is
+destroyed, since destroy reads the context.
+Not safe: destroy and \texttt{rsvc\_close()} from two threads at once,
+or any of them from the line callback.
+A process exiting with its threads still running calls
+\texttt{\_rsvc\_cleanup()} instead (\cref{sec:live-shutdown}).

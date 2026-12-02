@@ -1,0 +1,372 @@
+% Part I: testing with the emulator. Sources: port/emulation/sim/include/
+% dw1000/emulation_sim.h, sim/src/rt_virtual.c, sim/src/medium_air.c;
+% dw/osal/include/dw1000/emulation.h (test hooks), dw/osal/src/rt_live.c;
+% tests/emulation/fixture.h; tests/tests-emulation.sh; Makefile (tests).
+\chapter{Testing with the emulator}\label{ch:testing}
+
+A test is its own medium.
+Its node runs on the air: what the node sends reaches the test's ops,
+and what it hears the test hands it.
+The node runs in a sim, on one thread and a virtual clock, or live, on
+its threads and the host clock.
+The air and the sim are \texttt{port/emulation/sim}, which is not part
+of the port a consumer vendors (\texttt{DW1000\_EMULATION\_SIM\_SOURCES}).
+The test hooks are in the port's own files (\texttt{core.c},
+\texttt{node.c}, \texttt{rt\_live.c}, \texttt{rx.c}), compiled only with
+\texttt{DW1000\_EMULATION\_TEST\_HOOKS};
+\texttt{dw1000\_emulation\_irq\_drain()} is always compiled.
+The fixture is \texttt{tests/emulation/fixture.c}, in neither.
+
+\section{The air}\label{sec:testing-air}
+
+\begin{lstlisting}[style=c]
+struct dw1000_emulation_tx {
+    uint32_t       seq;
+    uint16_t       antenna_delay;
+    bool           ranging;
+    size_t         len;
+    const uint8_t *frame;
+};
+
+struct dw1000_emulation_air {
+    void (*tx)(void *ctx, struct dw1000_emulation *e,
+               const struct dw1000_emulation_tx *tx);
+    void (*rx_on)(void *ctx, struct dw1000_emulation *e);
+};
+\end{lstlisting}
+
+\begin{itemize}[noitemsep]
+  \item \texttt{tx} is a send: the number its completion must echo, the
+        \texttt{TX\_ANTD} it was built with, \texttt{TX\_FCTRL.TR}, and the
+        frame with its FCS. The frame is valid for the call only.
+  \item \texttt{rx\_on} is a receiver enable, the \texttt{RX\_CONFIG} of
+        the wire.
+  \item Both are required; a missing one is fatal. Each is called with no
+        lock held and may call the two inputs below.
+\end{itemize}
+
+\begin{lstlisting}[style=c]
+void dw1000_emulation_air_rx(struct dw1000_emulation *e, uint64_t stamp,
+                             bool ranging, const uint8_t *frame, size_t len);
+void dw1000_emulation_air_tx_done(struct dw1000_emulation *e,
+                                  uint64_t stamp, uint32_t seq);
+\end{lstlisting}
+
+\texttt{air\_rx()} is a frame arriving now, \texttt{stamp} its
+\texttt{RX\_STAMP}; a length outside 2 to 1024 is dropped with a
+warning.
+\texttt{air\_tx\_done()} completes send \texttt{seq}, \texttt{stamp} its
+\texttt{TX\_STAMP}; it applies only while that send is in progress.
+They are the inputs the rsvc medium delivers from its datagrams
+(\cref{ch:wire}), without the wire.
+
+\begin{lstlisting}[style=c]
+struct dw1000_emulation *
+dw1000_emulation_create_air(const struct dw1000_emulation_air *air, void *ctx,
+                            void (*line_cb)(int line, void *args),
+                            void *line_args);
+\end{lstlisting}
+
+\texttt{create\_air()} is a live node on the air: the threads of
+\texttt{dw1000\_emulation\_create()}, with nothing registered.
+It is freed with \texttt{dw1000\_emulation\_destroy()}.
+It stays for two timing steps, \texttt{tx\_lead\_measure} and
+\texttt{tx\_late\_no\_retry} in the profiling builds.
+Both need chip time to pass inside one driver call; on a sim node every
+read in one call sees the same now.
+
+\section{The virtual runtime}\label{sec:testing-sim}
+
+A sim runs nodes on the air, on one thread and one virtual clock.
+\Cref{tab:testing-sim} is its API.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.45\linewidth}
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Call & What it does \\
+    \midrule
+    \texttt{dw1000\_emulation\_sim\_create(start)}
+      & a sim with no node, its clock at \texttt{start} \\
+    \texttt{dw1000\_emulation\_sim\_node(sim, air, ctx, line\_cb, line\_args)}
+      & a node on the air in \texttt{sim} \\
+    \texttt{dw1000\_emulation\_sim\_now(sim)}
+      & the clock, in device ticks, 64 bits, unmasked \\
+    \texttt{dw1000\_emulation\_sim\_next(sim, \&at)}
+      & whether an event is queued, and the earliest's instant \\
+    \texttt{dw1000\_emulation\_sim\_at(sim, at, fn, arg)}
+      & \texttt{fn(arg)} at \texttt{at}; fatal before now \\
+    \texttt{dw1000\_emulation\_sim\_run\_until(sim, t)}
+      & runs every event due at or before \texttt{t}, then leaves the
+        clock at \texttt{t} \\
+    \texttt{dw1000\_emulation\_sim\_destroy(sim)}
+      & frees the sim, its nodes and its events not yet run \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The sim, \texttt{dw1000/emulation\_sim.h}.}\label{tab:testing-sim}
+\end{table}
+
+\begin{lstlisting}[style=c]
+void dw1000_emulation_sim_run_until(struct dw1000_emulation_sim *sim,
+                                    uint64_t t);
+\end{lstlisting}
+
+\begin{itemize}[noitemsep]
+  \item Every call on a sim or its nodes is made on the thread that
+        created the sim; another thread is fatal.
+  \item Time moves only in \texttt{run\_until()}. A driver call takes no
+        virtual time: every access in it reads the same now.
+  \item \texttt{run\_until()} pops the earliest event while its instant
+        is at or before \texttt{t}, sets now to it and runs it; what it
+        queues at or before \texttt{t} runs in the same call.
+  \item Within one instant: the \texttt{sim\_at()} calls first, in the
+        order made; then the nodes' deadlines, in the order the nodes
+        were created; then the line callbacks, once per edge, in the
+        order raised.
+  \item The line callbacks and the \texttt{sim\_at()} calls run inside
+        \texttt{run\_until()}. They may call the driver and the air
+        inputs, never \texttt{run\_until()}.
+  \item Fatal: \texttt{t} before now; a call from inside a run; more than
+        \num{1000000} events in one call; on return, a node that still
+        owes a line callback or has a deadline at or before \texttt{t}.
+  \item \texttt{dw1000\_now()} and the driver's \texttt{\_dw1000\_delay\_*}
+        stay on host time.
+\end{itemize}
+
+A sim node is freed by \texttt{sim\_destroy()}.
+\texttt{dw1000\_emulation\_destroy()} on it is fatal, and so are the
+live runtime's \texttt{irq\_drain()}, \texttt{irq\_hold()} and
+\texttt{timer\_*} hooks.
+
+\section{The fixture}\label{sec:testing-fixture}
+
+\texttt{tests/emulation/fixture.h} is the medium the emulation tests
+share, in two forms (\cref{tab:testing-fixture}).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.3\linewidth}
+      >{\raggedright\arraybackslash}p{0.27\linewidth}
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Form & Created by & Node on & A delay is \\
+    \midrule
+    \texttt{fx} & \texttt{fx\_create\_sim(start,} \texttt{line\_cb, args)}
+      & the air, in a sim & a \texttt{sim\_at()} call \\
+    \texttt{fx} & \texttt{fx\_create\_live(line\_cb, args)}
+      & the air, live (\texttt{create\_air()})
+      & on the fixture's courier thread \\
+    \texttt{fx\_wire} & \texttt{fx\_wire\_start(name)}
+      & its socket (\texttt{dw1000\_emulation\_\allowbreak create()})
+      & a datagram from the server's thread \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The fixture's forms.}\label{tab:testing-fixture}
+\end{table}
+
+\paragraph{The default policy.}
+A \texttt{TX} is kept, then completed with \texttt{TX\_STAMP}
+\texttt{ROUNDUP(now) + TX\_ANTD}.
+An \texttt{RX\_CONFIG} hands the frame kept back, stamped now.
+Every stamp is \texttt{fx\_now()}, the model's clock:
+\texttt{dw1000\_emulation\_clock()} live, the sim's own on the sim.
+On \texttt{fx}, a send completes and a receiver hears inline, inside the
+driver call that asked.
+
+\paragraph{On \texttt{fx}.}
+\begin{itemize}[noitemsep]
+  \item \texttt{fx\_lock(f)} returns \texttt{struct fx\_policy},
+        \texttt{fx\_unlock(f)} releases it; never held across a driver
+        call.
+  \item \texttt{fx\_after(f, ticks, fn, arg)} runs \texttt{fn} that many
+        ticks from now; inline at 0.
+  \item \texttt{fx\_deliver(f, after, frame, len, ranging)}: a frame
+        arrives \texttt{after} ticks from now.
+  \item \texttt{fx\_complete(f, after, seq, antd)}: send \texttt{seq}
+        completes \texttt{after} ticks from now.
+  \item \texttt{fx\_quiet(f)}: on the sim, everything due now, line
+        callbacks included (\texttt{run\_until(now)}); fatal live.
+  \item \texttt{fx\_sim(f)} is the sim, \texttt{NULL} live;
+        \texttt{fx\_emulation(f)} the node; \texttt{fx\_counts(f)} what
+        the air saw.
+  \item \texttt{fx\_release\_held(f)} sends a held completion.
+  \item \texttt{fx\_destroy(f)} stops and frees the node, then the courier
+        or the sim; pending deliveries go.
+\end{itemize}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Field & Effect \\
+    \midrule
+    \texttt{deliver} & \texttt{RX\_CONFIG} hands the frame kept back \\
+    \texttt{silent} & \texttt{RX\_CONFIG} hands nothing back \\
+    \texttt{answer\_tx} & a send is answered with its own frame after its
+      completion \\
+    \texttt{hold\_tx\_done} & the next completion is held until the next
+      send, and sent just ahead of that one's \\
+    \texttt{hold\_for\_step} & the next completion is held until
+      \texttt{fx\_release\_held()} \\
+    \texttt{corrupt\_nth} & the $n$th delivery damages the last byte of the
+      frame kept \\
+    \texttt{tx\_done\_delay}, \texttt{rx\_frame\_delay} & ticks from the
+      send to its completion, from \texttt{RX\_CONFIG} to the frame \\
+    \texttt{burst}, \texttt{corrupt} & the next \texttt{RX\_CONFIG} first
+      hands back that many numbered frames (\texttt{fx\_burst\_frame()}),
+      the one at index \texttt{corrupt} damaged \\
+    \bottomrule
+  \end{tabularx}
+  \caption{\texttt{struct fx\_policy}.}\label{tab:testing-policy}
+\end{table}
+
+\paragraph{On \texttt{fx\_wire}.}
+A medium server on a socket in a fresh directory, answering
+\texttt{OPEN}, \texttt{SEED\_GET}, \texttt{CLOSE} and \texttt{UWB\_IO}.
+Its nodes are \texttt{dw1000\_emulation\_create()} on
+\texttt{rsvc\_open(fx\_wire\_path(w), \ldots)}.
+\texttt{fx\_wire\_lock()} returns \texttt{struct fx\_wire\_policy},
+\texttt{fx\_wire\_unlock()} releases it;
+\texttt{fx\_wire\_counts()} is what the wire saw.
+The policy's fields:
+\texttt{deliver}, \texttt{swallow} (leave \texttt{RX\_CONFIG}
+unanswered), \texttt{malformed}, \texttt{shutdown},
+\texttt{reply\_late\_ms}, \texttt{rx\_frame\_delay\_ms}.
+\texttt{fx\_wire\_queue\_rx()} sets the answer to the next
+\texttt{RX\_CONFIG}; \texttt{fx\_wire\_send\_rx()} sends an \texttt{RX}
+interrupt now; \texttt{fx\_wire\_vanish()} takes the server away as an
+exiting process does; \texttt{fx\_wire\_stop()} ends it and removes its
+directory.
+It serves what only the wire has: malformed datagrams, a connection's
+life, a live node's threads.
+
+\section{The test hooks}\label{sec:testing-hooks}
+
+The hooks are compiled with \texttt{DW1000\_EMULATION\_TEST\_HOOKS}
+(\cref{tab:building-options}), which the suites define and no consumer
+should.
+Each is off until set and untouched by a reset.
+\texttt{dw1000\_emulation\_irq\_drain()} is always compiled; it is in
+\cref{tab:testing-hooks} because tests are what call it.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.37\linewidth}
+      >{\raggedright\arraybackslash}X l@{}}
+    \toprule
+    Hook (\texttt{dw1000\_emulation\_*}) & What it is for & Sim \\
+    \midrule
+    \texttt{timer\_hold(e, hold)}
+      & stops the deadline thread at the next deadline due, lock
+        released, slot still armed, so a \texttt{TRXOFF} can land between
+        finding it due and running it & fatal \\
+    \texttt{timer\_wait\_held(e, timeout\_ms)}
+      & waits until the thread is held there & fatal \\
+    \texttt{timer\_actions(e)}
+      & how many passes the thread has run to the end; read before a
+        release & fatal \\
+    \texttt{timer\_wait\_actions(e, count, timeout\_ms)}
+      & waits for that count, instead of sleeping and hoping & fatal \\
+    \texttt{irq\_hold(e, hold)}
+      & edges counted, not delivered, until cleared: a frame complete in
+        the registers before the host learns of it & fatal \\
+    \texttt{irq\_drain(e, timeout\_ms)}
+      & waits for every edge raised so far; false at the bound, held
+        edges counting as undelivered & fatal \\
+    \texttt{gap\_hook(e, fn, arg)}
+      & \texttt{fn(arg, frame)} in every input's gap, after its hold and
+        before its send, on its thread: one thread parked there, another's
+        input landed in it & works \\
+    \texttt{reset\_ignore\_hold(e, ignore)}
+      & \texttt{RSTn} held is ignored, as on a board whose reset line is
+        not wired; the release still resets & works \\
+    \texttt{rx\_plan.accumulator}
+      & fills \texttt{ACC\_MEM} with a frame's content
+        (\cref{tab:live-plan}) & works \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The test hooks, and whether a sim node takes them.}
+  \label{tab:testing-hooks}
+\end{table}
+
+\texttt{gap\_hook}'s \texttt{fn} runs with no lock held and may not call
+into the node's driver.
+An input that read the hook before it was cleared may still call it
+after, so \texttt{arg} outlives the clear.
+\texttt{dw1000\_emulation\_stop()} releases a held deadline and drops held
+edges.
+
+\section{The suite}\label{sec:testing-suite}
+
+\texttt{make tests} runs \texttt{tests/tests-emulation.sh} (target
+\texttt{tests-emulation}) with the probe's, the sniffer's and the
+validation suites.
+It needs nothing installed and starts no server.
+For each build it compiles the driver (\texttt{sources}, \texttt{lead}),
+the port (\texttt{src emulation}), the sim (\texttt{simsrc}),
+\texttt{tests/emulation/fixture.c} and the test file, then runs it.
+Every build defines \texttt{DW1000\_WITH\_PROPRIETARY\_SFD=1}.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Build & Source & Adds \\
+    \midrule
+    \texttt{smoke} & \texttt{smoke.c} & \\
+    \texttt{smoke\_accumulator} & \texttt{smoke.c}
+      & \texttt{DW1000\_WITH\_ACCUMULATOR}, test hooks \\
+    \texttt{smoke\_asan} & \texttt{smoke.c} & \texttt{-fsanitize=address} \\
+    \texttt{smoke\_tsan} & \texttt{smoke.c} & \texttt{-fsanitize=thread};
+      any report fails it \\
+    \texttt{timing} & \texttt{timing.c} & \\
+    \texttt{timing\_dblbuff} & \texttt{timing.c} & \texttt{TIMING\_DBLBUFF} \\
+    \texttt{timing\_profiling} & \texttt{timing.c}
+      & \texttt{DW1000\_WITH\_PROFILING}, \texttt{\_PROFILING\_TXSTRT},
+        \texttt{\_TEMP\_COMPENSATION} \\
+    \texttt{timing\_chipclock} & \texttt{timing.c}
+      & \texttt{DW1000\_HOST\_CLOCK=0} \\
+    \texttt{dblbuff} & \texttt{dblbuff.c} & \\
+    \texttt{dblbuff\_longframe} & \texttt{dblbuff.c}
+      & \texttt{DW1000\_WITH\_PROPRIETARY\_LONG\_FRAME} \\
+    \texttt{spi\_profile} & \texttt{spi\_profile.c}
+      & \texttt{DW1000\_WITH\_PROFILING\_SPI}, \texttt{--wrap} of the two
+        SPI calls \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The builds of \texttt{tests-emulation.sh}, in order.}
+  \label{tab:testing-builds}
+\end{table}
+
+Every \texttt{timing} build also takes the test hooks and
+\texttt{-Wl,--wrap=dw1000\_now}; every \texttt{dblbuff} build the test
+hooks.
+Each build prints two lines: \texttt{emulation: building the
+\textit{build} test, \ldots}, then \texttt{emulation: \textit{build} test
+passed} or \texttt{\ldots{} FAILED}; a failing one prints the test's own
+lines between the two.
+
+\paragraph{One test.}
+The script takes no argument, and a test binary runs all its steps.
+One test is its build line, run by hand from the top of the tree; here
+\texttt{smoke}:
+
+\begin{lstlisting}[style=sh]
+m="sh scripts/manifest.sh"
+cc -Wall -Wextra -DDW1000_WITH_PROPRIETARY_SFD=1 \
+   -I`$m incdir` -I`$m inc emulation` -I`$m siminc` \
+   -Iport/emulation/dw/osal/src -pthread -o /tmp/smoke \
+   tests/emulation/smoke.c tests/emulation/fixture.c \
+   `$m sources` `$m lead` `$m src emulation` `$m simsrc` `$m libs`
+/tmp/smoke
+\end{lstlisting}
+
+Each step prints one line, \texttt{ok: \textit{step}} or
+\texttt{FAIL: \textit{step} (\textit{reason})}
+(\texttt{tests/common/check.h}); the exit status is 0 when none failed.

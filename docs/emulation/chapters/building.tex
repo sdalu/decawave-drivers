@@ -1,0 +1,178 @@
+% Part I: building and vendoring. Sources: dw1000.cmake, Makefile
+% (sources, check), scripts/manifest.sh (vars), tests/check-emulation-live.sh,
+% emu_log.h, rsvc.c, rt_live.c, osal.c, osal.h.
+\chapter{Building and vendoring}\label{ch:building}
+
+\section{The port is an OSAL}\label{sec:building-osal}
+
+The emulator is the OSAL named \texttt{emulation}.
+It is chosen as any port is: \texttt{OSAL=emulation} on the
+\texttt{make} command line, or the \texttt{EMULATION} variables of
+\texttt{dw1000.cmake}.
+There is no \texttt{make install}: the compile-time options change the
+driver's public headers, so the driver is compiled into each consumer
+with that consumer's options.
+
+The port builds on FreeBSD and Linux.
+\texttt{rsvc.c} names its reader thread \texttt{rsvc} on FreeBSD only.
+It stops with \texttt{\#error} on any other system: it needs the
+thread-name length (\texttt{THREAD\_NAMELEN}) that the lock trace of
+\texttt{RSVC\_WITH\_DEBUG\_LOCK} reads.
+A live node links with \texttt{-pthread} and the driver's
+\texttt{DW1000\_LIBS} (\texttt{-lm}).
+
+\section{The source lists}\label{sec:building-lists}
+
+\texttt{dw1000.cmake} is the one place the files are listed.
+\Cref{tab:building-lists} gives the two lists that make up the emulator.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.43\linewidth}
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Variable & Holds \\
+    \midrule
+    \texttt{DW1000\_OSAL\_EMULATION\_INCLUDE\_DIR}
+      & \texttt{port/emulation/dw/osal/include}: \texttt{dw1000/osal.h},
+        \texttt{dw1000/emulation.h}, \texttt{rsvc.h} \\
+    \texttt{DW1000\_OSAL\_EMULATION\_SOURCES}
+      & the twelve files of \texttt{port/emulation/dw/osal/src}:
+        \texttt{osal.c}, \texttt{node.c}, \texttt{rt\_live.c},
+        \texttt{core.c}, \texttt{reg.c}, \texttt{clock.c},
+        \texttt{deadline.c}, \texttt{status.c}, \texttt{tx.c},
+        \texttt{rx.c}, \texttt{medium\_rsvc.c}, \texttt{rsvc.c} \\
+    \texttt{DW1000\_EMULATION\_SIM\_INCLUDE\_DIR}
+      & \texttt{port/emulation/sim/include}:
+        \texttt{dw1000/emulation\_sim.h} \\
+    \texttt{DW1000\_EMULATION\_SIM\_SOURCES}
+      & \texttt{sim/src/medium\_air.c}, \texttt{sim/src/rt\_virtual.c} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The emulator's lists in \texttt{dw1000.cmake}.}
+  \label{tab:building-lists}
+\end{table}
+
+The first two are the port, and all a live node needs.
+The \texttt{SIM} pair is test-only and is not part of the port:
+\texttt{make sources} does not print it.
+A test that compiles it adds \texttt{port/emulation/dw/osal/src} to its
+include path as well: the air medium includes the model's private
+headers.
+\texttt{scripts/manifest.sh} answers \texttt{siminc} and
+\texttt{simsrc} for the shell builds.
+
+\section{Vendoring into a consumer}\label{sec:building-vendor}
+
+A shell build takes everything from \texttt{make sources}:
+
+\begin{lstlisting}[style=sh]
+eval "$(make -s -C 3rd/decawave-drivers sources OSAL=emulation)"
+cc $DW1000_CFLAGS -pthread -o node main.c \
+   $DW1000_SOURCES $DW1000_OSAL_SOURCES $DW1000_LIBS
+\end{lstlisting}
+
+\texttt{DW1000\_OSAL\_SOURCES} is the twelve files above;
+\texttt{DW1000\_CFLAGS} is the driver's and the port's include
+directories.
+Paths are absolute.
+A CMake consumer composes the same lists itself:
+
+\begin{lstlisting}
+include(3rd/decawave-drivers/dw1000.cmake)
+add_library(dw1000 INTERFACE)
+target_include_directories(dw1000 INTERFACE
+    ${DW1000_INCLUDE_DIR} ${DW1000_OSAL_EMULATION_INCLUDE_DIR})
+target_sources(dw1000 INTERFACE
+    ${DW1000_SOURCES} ${DW1000_OSAL_EMULATION_SOURCES})
+\end{lstlisting}
+
+The driver's options (\texttt{make options}) reach every translation
+unit that includes \texttt{<dw1000/dw1000.h>}, the port's files
+included.
+A medium server written in C includes \texttt{dw1000/emulation.h} for
+the packet and \texttt{rsvc.h} for the service types; it compiles none
+of the port.
+The rsvc header structures and their flags are in \texttt{rsvc.c} only;
+the server declares its own from \cref{fig:wire-packets}.
+
+\section{Options that change the emulator}\label{sec:building-options}
+
+All are off when undefined, except \texttt{DW1000\_HOST\_CLOCK} and
+\texttt{RSVC\_REPLY\_TIMEOUT\_MS}, which take a value.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.42\linewidth}
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Define & Effect \\
+    \midrule
+    \texttt{DW1000\_EMULATION\_DEBUG}
+      & the model's commentary on stderr (\texttt{EMU\_DEBUG}):
+        states, toggles, deadlines, frames \\
+    \texttt{DW1000\_EMULATION\_SPI\_TRACE=1}
+      & one stderr line per host SPI transfer, \texttt{spi W} or
+        \texttt{spi R}, with the bytes; independent of the debug output \\
+    \texttt{DW1000\_EMULATION\_TEST\_HOOKS}
+      & compiles the test hooks (\cref{tab:testing-hooks}) and the
+        receive plan's \texttt{accumulator}; for test builds only \\
+    \texttt{DW1000\_EMULATION\_TEST\_WAKE\_ALWAYS}
+      & the live deadline thread is woken on every release of the lock,
+        not only when the earliest deadline moves; for test builds only \\
+    \texttt{RSVC\_WITH\_DEBUG}
+      & the rsvc client's trace on stderr, prefixed \texttt{[RSVC]} \\
+    \texttt{RSVC\_WITH\_DEBUG\_LOCK}
+      & also traces each take and release of the rsvc lock, with the
+        thread's name; an error without \texttt{RSVC\_WITH\_DEBUG} \\
+    \texttt{RSVC\_REPLY\_TIMEOUT\_MS}
+      & the default bound on a reply, \num{5000};
+        \texttt{rsvc\_set\_reply\_timeout()} changes it per connection \\
+    \texttt{DW1000\_HOST\_CLOCK=0}
+      & the driver runs as on a port with no host clock;
+        \texttt{dw1000\_now()} stays defined. Default 1 \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Compile-time options of the port.}\label{tab:building-options}
+\end{table}
+
+\texttt{EMU\_WARNING} and \texttt{EMU\_FATAL} are not options: a warning
+always goes to stderr, prefixed \texttt{dw1000-emulation:}, and a fatal
+error prints the same way and calls \texttt{abort()}.
+
+The SPI trace is for checking a driver refactor.
+The \texttt{spi W} lines are everything the driver does to the chip, so
+two builds with the same lines, in order and in bytes, do the same
+thing:
+
+\begin{lstlisting}[style=out]
+dw1000-emulation: spi W reg=0x0f off=0 len=4 data=...
+\end{lstlisting}
+
+\section{The live build check}\label{sec:building-check}
+
+\texttt{make check} runs \texttt{tests/check-emulation-live.sh}
+(target \texttt{check-emulation-live}).
+It builds the port as a node outside this tree does: every
+\texttt{port/emulation/dw/osal/src/*.c} by glob, not from the manifest,
+with the driver's and the port's include directories and nothing
+test-only.
+A file that needs a test-only define, or a header only the tests'
+include path reaches, fails here first.
+
+It compiles with \texttt{-Wall -Wextra -Werror} and links three flag
+sets, each against the driver's sources and a \texttt{main()} that names
+the node's surface (the rsvc calls and constants,
+\texttt{dw1000\_emulation\_create()}, \texttt{struct dw1000\_ioline},
+\texttt{dw1000\_spi\_driver\_t}):
+
+\begin{lstlisting}[style=out]
+emulation live build: plain links
+emulation live build: -DDW1000_EMULATION_DEBUG links
+emulation live build: -DRSVC_WITH_DEBUG -DRSVC_WITH_DEBUG_LOCK links
+\end{lstlisting}
+
+Nothing is run.
+Running the port is \texttt{make tests} (\cref{sec:testing-suite}).

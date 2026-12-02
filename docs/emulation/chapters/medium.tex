@@ -1,0 +1,137 @@
+\chapter{The media}\label{ch:medium}
+
+A medium carries a node's frames to the other nodes and brings theirs
+back. The node sees it through \texttt{struct emu\_medium}
+(\texttt{medium.h}, \cref{sec:structure-media}). This chapter gives the
+contract's rules, then the two media: the rsvc medium, which talks to a
+medium server, and the air, on which the test is the medium.
+\Cref{ch:wire} gives the server's wire.
+
+\section{The contract}\label{sec:medium-contract}
+
+\begin{itemize}[noitemsep]
+  \item \textbf{Out.} \texttt{tx(ctx, e, tx)} sends one frame;
+        \texttt{rx\_on(ctx, e)} tells the medium of one receiver enable.
+        Both are called by \texttt{e\_out\_send()}, on the thread whose
+        input queued them, with no lock held (\cref{ch:sequence}).
+  \item \textbf{A return value.} Each returns 0, or $-1$ when the
+        medium is unreachable.
+  \item \textbf{In.} A medium delivers a frame with
+        \texttt{emu\_node\_rx(e, rx)} and a transmit completion with
+        \texttt{emu\_node\_tx\_done(e, stamp, seq)}. Each takes the node's
+        lock, so it must be called without it. A frame whose length is
+        outside 2 to \texttt{DW1000\_LEN\_RX\_BUFFER} is dropped with a
+        warning.
+  \item \textbf{Detach.} After \texttt{detach(ctx, e)} returns, the
+        medium makes no \texttt{emu\_node\_*} call on \texttt{e}. Destroy
+        calls it first (\cref{sec:runtime-life}). The medium's context is
+        freed there.
+\end{itemize}
+
+\paragraph{A failed send is a return value.} On every thread, a $-1$
+puts the model idle through the medium-lost path
+(\cref{sec:sequence-lost}): every deadline disarmed, state
+\texttt{IDLE}. The node is never aborted. A receiver then hears nothing
+again, and a transmitter does not refuse every later command on the
+\enquote{transmit in progress} check.
+
+\section{The rsvc medium}\label{sec:medium-rsvc}
+
+\texttt{emu\_medium\_rsvc} (\texttt{medium\_rsvc.c}) speaks to the
+medium server over the socket client of \texttt{rsvc.c}. Its context,
+made by \texttt{emu\_medium\_rsvc\_ctx(rsvc)}, holds the connection and
+a latch, \texttt{gone}.
+
+\subsection{Out: \texttt{TX} and \texttt{RX\_CONFIG}}
+
+\begin{itemize}[noitemsep]
+  \item \texttt{tx} sets the packet's \texttt{drvid} to the node's
+        address and sends the \texttt{TX} packet the core built, at its
+        length on the wire.
+  \item \texttt{rx\_on} sends an \texttt{RX\_CONFIG} packet, its
+        \texttt{drvid} the node's address, its \texttt{flags} 0, of
+        length \texttt{DW1000\_DRIVER\_PKTLEN\_RX\_CONFIG()}.
+\end{itemize}
+Both go through \texttt{rsvc\_i(rsvc, RSVC\_UWB\_IO, ...)}, which sends
+the request and waits for its reply, bounded by the reply timeout
+(\qty{5}{\second} by default, \texttt{rsvc\_set\_reply\_timeout()}). A
+negative return is \texttt{gone}.
+
+\subsection{The latch}
+
+The latch warns once per spell: set the first time the server does not
+answer, cleared when it answers again. A server that stalls once and
+recovers is reported once per spell, not once ever. The latch lives in
+the medium's context, not in the node. Two threads of a node may send
+at once (the host's write, the deadline thread's pass), and the medium
+takes no lock of the node's, so the latch is one
+\texttt{atomic\_exchange()}: the thread that turns it from clear to set
+warns.
+
+\subsection{In: the handler}
+
+\texttt{rsvc\_uwb\_\allowbreak handler()} runs on the rsvc reader, registered for
+\texttt{RSVC\_UWB\_IO} by \texttt{dw1000\_emulation\_\allowbreak create()}, with the
+node as its argument. The datagram comes from another program, so no
+field is read before the length says it is there. It drops, with a
+warning and the model untouched:
+\begin{itemize}[noitemsep]
+  \item a datagram shorter than \texttt{DW1000\_DRIVER\_PKT\_HDRLEN};
+  \item a datagram longer than \texttt{struct dw1000\_driver\_iopkt};
+  \item an \texttt{RX} too short for a frame and its FCS (under 2 bytes
+        of frame), or whose frame is longer than
+        \texttt{DW1000\_LEN\_RX\_BUFFER};
+  \item a \texttt{TX\_DONE} too short for its \texttt{seq};
+  \item any other type.
+\end{itemize}
+An \texttt{RX} becomes a \texttt{struct emu\_rx} (its stamp converted
+with \texttt{dw1000\_le64\_to\_cpu()}, its ranging flag from
+\texttt{DW1000\_RSVC\_FLG\_RANGING}) and goes to \texttt{emu\_node\_rx()}.
+A \texttt{TX\_DONE} goes to \texttt{emu\_node\_tx\_done()}. Neither
+queues anything to send, so the reader never calls \texttt{rsvc\_i()}
+(\cref{sec:sequence-own}).
+
+\subsection{Detach}
+
+\begin{enumerate}[noitemsep]
+  \item \texttt{rsvc\_unregister(rsvc, RSVC\_UWB\_IO)}: returns once no
+        call of the handler is running, after which none starts. After
+        \texttt{rsvc\_close()} there is no reader, and it is a no-op.
+  \item \texttt{dw1000\_emulation\_\allowbreak stop(e)}: the node's own threads still
+        send through the context; they are stopped before it is freed.
+  \item The context freed.
+\end{enumerate}
+
+\section{The air}\label{sec:medium-air}
+
+\texttt{emu\_medium\_air} (\texttt{sim/src/medium\_air.c}), test-only,
+has the test as its medium. Its context (\texttt{e\_air\_new()}) holds
+the test's ops, \texttt{struct dw1000\_emulation\_\allowbreak air}, and their
+argument. Both ops are required; a missing one is fatal.
+
+\begin{itemize}[noitemsep]
+  \item \texttt{tx} decodes the \texttt{TX} packet into a
+        \texttt{struct dw1000\_emulation\_\allowbreak tx} (\texttt{seq},
+        \texttt{antenna\_delay}, \texttt{ranging}, the frame and its
+        length) and calls the test's \texttt{tx} op. It returns 0.
+  \item \texttt{rx\_on} calls the test's \texttt{rx\_on} op. It returns
+        0.
+  \item In: the test calls \texttt{dw1000\_emulation\_\allowbreak air\_rx()} and
+        \texttt{dw1000\_emulation\_\allowbreak air\_tx\_done()}, which are
+        \texttt{emu\_node\_rx()} and \texttt{emu\_node\_tx\_done()}.
+\end{itemize}
+
+\paragraph{Inline completions.} An op runs with no lock held, so it may
+call the air inputs itself: a send completes, and a receiver hears,
+inside the driver call that asked. The completion is then an input
+nested in the send step of the input that sent, on the same thread; it
+runs its own five steps. A frame passed to an op is valid for the call
+only.
+
+\paragraph{Detach.} \texttt{dw1000\_emulation\_\allowbreak stop(e)}, then the
+context freed. On a live air node
+(\texttt{dw1000\_emulation\_\allowbreak create\_air()}) the stop joins the threads
+that call the ops; on a sim node it does nothing. Inbound calls come
+from the test, which stops making them before it destroys the node.
+\texttt{dw1000\_emulation\_\allowbreak sim\_destroy()} detaches every node of the
+sim.

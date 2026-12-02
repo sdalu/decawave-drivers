@@ -1,0 +1,90 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, calc, fit, backgrounds}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% One SPI write that starts an immediate send, as the input sequence
+% runs it on the host thread
+%   lanes:  host thread (node.c, through e->rt), core, medium
+%   rows:   1 enter: lock, read the next deadline
+%           2 emu_core_spi_write(now, SYS_CTRL, TXSTRT) -> core
+%           3 core: TX, TXFRB, the frame queued in emu_out
+%           4 e_out_take_locked(): the frame and the enables taken
+%           5 leave: wake the deadline thread only if the next
+%             deadline changed
+%           6 medium->tx(frame), no lock held -> medium; 0 back
+%           7 enter; the edges counted into irq_pending; leave, which
+%             wakes the IRQ thread
+%   bars:   the hold of rows 1-5 and the hold of row 7, on the host lane
+%   sources: port/emulation/dw/osal/src/node.c:61-83, 107-117;
+%            rt_live.c:127-166; tx.c:121, 244-252
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, calc, fit, backgrounds
+\begin{tikzpicture}
+  \def\LaneGap{2.2cm}  % between lane heads
+  \def\Step{0.85cm}    % one row
+  \tikzset{
+    every node/.style={font=\small\sffamily, text=s-base01},
+    head/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+      align=center, inner sep=4pt, minimum width=2.8cm,
+      minimum height=0.8cm},
+    life/.style={draw=s-base1, dashed},
+    hold/.style={draw=s-blue, fill=s-blue!15, minimum width=0.3cm},
+    msg/.style={->, thick, draw=s-base01},
+    ret/.style={->, dashed, draw=s-base01},
+    note/.style={font=\footnotesize\sffamily, align=left,
+      text width=2.6cm, anchor=west},
+    lbl/.style={font=\footnotesize\sffamily, align=center},
+  }
+
+  \node[head] (host) {host thread\\\texttt{node.c}};
+  \node[head, right=\LaneGap of host] (core) {core\\\texttt{core.c}};
+  \node[head, right=\LaneGap of core] (med) {medium\\\texttt{medium->tx}};
+
+  % The rows, each a fixed step below the heads.
+  \foreach \i in {1,...,8} {
+    \coordinate (h\i) at ($(host.south)+(0,-\i*\Step)$);
+    \coordinate (c\i) at (core.south |- h\i);
+    \coordinate (m\i) at (med.south |- h\i);
+  }
+  \coordinate (end) at ($(host.south)+(0,-9*\Step)$);
+
+  \foreach \n in {host, core, med}
+    \draw[life] (\n.south) -- (\n.south |- end);
+
+  % The two holds on the host lane.
+  \begin{pgfonlayer}{background}
+    \node[hold, fit={($(h1)+(0,0.2)$)
+                     ($(h5)+(0,-0.2)$)}, inner sep=0pt] (hold1) {};
+    \node[hold, fit={($(h7)+(0,0.25)$)
+                     ($(h8)+(0,-0.2)$)}, inner sep=0pt] (hold2) {};
+  \end{pgfonlayer}
+
+  \node[note, left=0.3cm of h1, anchor=east,
+    align=right, text width=3.0cm] (n1)
+    {enter: lock,\\read next deadline};
+  \draw[msg] (h2) -- node[lbl, above]
+    {\texttt{emu\_core\_spi\_write()}} (c2);
+  \node[note, right=0.2cm of c3] (n3)
+    {\texttt{TXSTRT}: state \texttt{TX}, \texttt{TXFRB} set, the
+     frame queued in \texttt{emu\_out}};
+  \draw[ret] (c4) -- node[lbl, above]
+    {\texttt{e\_out\_take\_locked()}: frame} (h4);
+  \node[note, left=0.3cm of h5, anchor=east,
+    align=right, text width=3.0cm] (n5)
+    {leave: wake the\\deadline thread only\\if the deadline moved};
+  \draw[msg] (h6) -- node[lbl, above, pos=0.25]
+    {\texttt{tx(frame)}, no lock held} (m6);
+  \draw[ret] (m6) ++(0,-0.35) coordinate (back)
+    -- node[lbl, below, pos=0.75] {0, or $-1$} (host.south |- back);
+  \node[note, left=0.3cm of h8, anchor=east,
+    align=right, text width=3.0cm] (n7)
+    {enter; edges to\\\texttt{irq\_pending}; leave\\wakes the IRQ thread};
+\end{tikzpicture}
+
+\end{document}

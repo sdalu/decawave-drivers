@@ -1,0 +1,276 @@
+% Part I: the medium server's wire. Sources: port/emulation/dw/osal/src/
+% rsvc.c (headers, open, close, the reader), medium_rsvc.c, tx.c, rx.c;
+% include/rsvc.h, include/dw1000/emulation.h; tests/emulation/fixture.c
+% (fx_wire, a server); port/emulation/README.md, "The wire".
+\chapter{The medium server's wire}\label{ch:wire}
+
+This chapter is for whoever writes a medium server.
+The server is another program, in any language.
+\texttt{rsvc.h} holds the service types, the error codes and
+\texttt{RSVC\_DATA\_MAXLEN}; \texttt{dw1000/emulation.h} holds the
+\texttt{UWB\_IO} packet.
+The two headers and their flags are private to \texttt{rsvc.c}:
+\cref{fig:wire-packets,tab:wire-flags} are their only statement.
+The server compiles nothing of the port.
+
+\section{Socket and header}\label{sec:wire-socket}
+
+Each node holds one connected \texttt{AF\_UNIX} \texttt{SOCK\_DGRAM}
+socket.
+It binds \texttt{<socket\_path>.<pid>.<n>}, $n$ counting the process's
+connections from 0, and connects to the server's \texttt{socket\_path}.
+The server answers each datagram to the address it came from.
+
+One message is one datagram: a packed header, then the payload
+(\cref{fig:wire-packets}).
+\begin{itemize}[noitemsep]
+  \item Byte order is native: node and server share a host. The node
+        reads the two timestamps through \texttt{dw1000\_le64\_to\_cpu()},
+        the identity on a little-endian host.
+  \item \texttt{id}: the node numbers its requests from 1, per
+        connection; a reply echoes the request's. The node does not read
+        the \texttt{id} of an interrupt; a server sends 0.
+  \item \texttt{status}: 0 on success. A negative status to a
+        \texttt{UWB\_IO} request is taken for a server gone
+        (\cref{sec:live-gone}).
+  \item The payload is at most \texttt{RSVC\_DATA\_MAXLEN}, 1200 bytes:
+        room for an \texttt{RX} with a 1023-byte frame, 1041 bytes on a
+        64-bit host.
+\end{itemize}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}lll>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Flag & Value & Way & Meaning \\
+    \midrule
+    \texttt{RSVC\_HDR\_FLG\_INCLUDE\_NICKNAME} & \texttt{0x01}
+      & node to server & a NUL-terminated nickname (at most 62 bytes)
+        follows the header \\
+    \texttt{RSVC\_HDR\_FLG\_INTERRUPT} & \texttt{0x02}
+      & server to node & unprompted: to the handler registered for its
+        type, not to a waiting call \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The header flags, defined in \texttt{rsvc.c}
+    only.}\label{tab:wire-flags}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{wire-packets}
+  \caption{The two rsvc headers and the four \texttt{UWB\_IO} packets,
+    packed. $W$ is \texttt{sizeof(uintptr\_t)}, 8 on a 64-bit host. Boxes
+    are not to scale.}\label{fig:wire-packets}
+\end{figure}
+
+\section{Service types}\label{sec:wire-types}
+
+Every request must be answered; an unknown type with a non-zero status.
+A request left unanswered costs the node the reply bound, 5~s by
+default, and puts its model idle.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}p{0.17\linewidth}@{}}
+    \toprule
+    Type & Value & Sent by the node & Reply payload \\
+    \midrule
+    \texttt{RSVC\_OPEN} & \texttt{0x0001} & once, by \texttt{rsvc\_open()},
+      with the nickname flag; a negative status fails the open & none \\
+    \texttt{RSVC\_CLOSE} & \texttt{0x0002} & once, by \texttt{rsvc\_close()},
+      which waits for the reply; the server finds the node by its
+      address & none \\
+    \texttt{RSVC\_SEED\_GET} & \texttt{0x0003} & when the node asks, to seed
+      its random generator & a \texttt{u32} seed \\
+    \texttt{RSVC\_UWB\_OPEN} & \texttt{0x0301} & never & \\
+    \texttt{RSVC\_UWB\_CLOSE} & \texttt{0x0302} & never & \\
+    \texttt{RSVC\_UWB\_IO} & \texttt{0x0303} & \texttt{TX},
+      \texttt{RX\_CONFIG}; receives \texttt{RX}, \texttt{TX\_DONE}
+      & none \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The service types of \texttt{rsvc.h}.}\label{tab:wire-types}
+\end{table}
+
+A reply copies at most the length the caller gave; the rest is dropped.
+The UWB channel opens when \texttt{dw1000\_emulation\_create()} registers
+its \texttt{RSVC\_UWB\_IO} handler; there is one handler per type.
+
+\section{The \texttt{UWB\_IO} packets}\label{sec:wire-uwbio}
+
+The \texttt{RSVC\_UWB\_IO} payload is
+\texttt{struct dw1000\_driver\_iopkt}: \texttt{drvid}, a one-byte packet
+type, then one of four bodies (\cref{fig:wire-packets}).
+
+\begin{lstlisting}[style=c]
+struct  __attribute__((packed,aligned(1))) dw1000_driver_iopkt {
+    uintptr_t drvid;
+    uint8_t type;
+    union {
+	struct  {
+	    uint8_t  flags;
+	    uint16_t antenna_delay;
+	    uint32_t seq;		/* echoed in TX_DONE */
+	    uint8_t  frame[DW1000_FRAME_MAXSIZE];
+	} __attribute__((packed)) tx ;
+	struct {
+	    uint64_t timestamp;
+	    uint32_t seq;		/* the TX's, echoed */
+	} __attribute__((packed)) tx_done;
+	struct {
+	    uint8_t  flags;
+	    uint64_t timestamp;
+	    uint8_t  frame[DW1000_FRAME_MAXSIZE];
+	} __attribute__((packed)) rx;
+	struct {
+	    uint8_t  flags;
+	} __attribute__((packed)) rx_config;
+    } __attribute__((packed));
+};
+\end{lstlisting}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}lll>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Packet & Type & Way & Kind \\
+    \midrule
+    \texttt{TX} & \texttt{0x03} & node to server & request; the reply is
+      status 0, no data \\
+    \texttt{RX} & \texttt{0x04} & server to node & interrupt \\
+    \texttt{TX\_DONE} & \texttt{0x05} & server to node & interrupt \\
+    \texttt{RX\_CONFIG} & \texttt{0x06} & node to server & request; the reply
+      is status 0, no data \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The \texttt{UWB\_IO} packet types
+    (\texttt{DW1000\_RSVC\_*}).}\label{tab:wire-packets}
+\end{table}
+
+\begin{itemize}
+  \item \texttt{drvid}: the sending model's address. The node does not read
+        it on input: an \texttt{RX} or a \texttt{TX\_DONE} goes to the one
+        model registered on the connection.
+  \item \texttt{flags} bit \texttt{0x02}, \texttt{DW1000\_RSVC\_FLG\_RANGING}:
+        in \texttt{TX}, the frame's \texttt{TX\_FCTRL.TR}; in \texttt{RX},
+        the sender's, which the node writes to \texttt{RX\_FINFO.RNG}.
+        \texttt{RX\_CONFIG}'s \texttt{flags} is always 0.
+  \item \texttt{antenna\_delay}: the node's \texttt{TX\_ANTD} when the send
+        was built, in device ticks.
+  \item \texttt{seq}: numbers the node's sends from 1. A \texttt{TX\_DONE}
+        echoes the \texttt{TX} it completes, and the node applies it only
+        while that send is in progress. A late completion of a send a
+        \texttt{TRXOFF} abandoned does not end the next one.
+  \item \texttt{frame}: the 802.15.4 frame, FCS included, at its real
+        length. A packet ends with its frame's last byte. The largest
+        frame is \texttt{DW1000\_FRAME\_MAXSIZE}: 127, or 1023 with
+        \texttt{DW1000\_WITH\_PROPRIETARY\_LONG\_FRAME=1}.
+  \item The FCS is the node's: computed by the model unless the host set
+        \texttt{SFCST}, and checked by the model on reception. A server
+        relays it untouched; one it damages arrives as a bad frame.
+  \item \texttt{RX\_CONFIG} says the receiver came on, for two turn-ons
+        only. An immediate host enable (\texttt{RXENAB}) sends one, even
+        with the receiver already on. A delayed enable sends one when the
+        deadline thread fires it at \texttt{DX\_TIME}. The
+        \texttt{WAIT4RESP} turn-on at the end of a send and an
+        \texttt{RXAUTR} re-enable send none.
+  \item The completion of a \texttt{TX} is a \texttt{TX\_DONE} interrupt,
+        which may arrive before the reply to the \texttt{TX}.
+\end{itemize}
+
+\Cref{fig:wire-send} draws one send, from node A to node B.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{wire-send}
+  \caption{One send from A, heard by B. B's receiver is on before A
+    sends.}\label{fig:wire-send}
+\end{figure}
+
+\section{What the node drops}\label{sec:wire-drops}
+
+The node drops each of these and leaves its model untouched.
+The ones with a message print it on stderr.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}p{0.38\linewidth}@{}}
+    \toprule
+    Datagram & Message \\
+    \midrule
+    shorter than the 12-byte header & none (\texttt{RSVC\_WITH\_DEBUG}
+      only) \\
+    longer than the receive buffer (\texttt{MSG\_TRUNC})
+      & \texttt{[RSVC] datagram longer than the receive buffer} \\
+    an interrupt of a type with no handler & none
+      (\texttt{RSVC\_WITH\_DEBUG} only) \\
+    a reply no call is waiting for & none (\texttt{RSVC\_WITH\_DEBUG}
+      only) \\
+    an interrupt shorter than \texttt{drvid} and \texttt{type}
+      & \texttt{interrupt datagram too short for its header} \\
+    an interrupt longer than \texttt{struct dw1000\_driver\_iopkt}: an
+      \texttt{RX} with a frame over \texttt{DW1000\_FRAME\_MAXSIZE} (127
+      by default)
+      & \texttt{interrupt datagram longer than any packet} \\
+    an \texttt{RX} with a frame under 2 bytes
+      & \texttt{RX datagram too short for a frame and its FCS} \\
+    an \texttt{RX} with a frame over \texttt{RX\_BUFFER} (1024);
+      unreachable, the row above drops it first
+      & \texttt{RX frame longer than the receive buffer} \\
+    a \texttt{TX\_DONE} shorter than its \texttt{seq}
+      & \texttt{TX\_DONE datagram too short for its sequence} \\
+    an interrupt of another packet type
+      & \texttt{interrupt datagram of unknown type} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{What the node drops, from the socket inwards.}
+  \label{tab:wire-drops}
+\end{table}
+
+Two more are dropped by the model, not the wire: a frame that finds
+the receiver off (\texttt{packet lost}), and a \texttt{TX\_DONE} that
+does not name the send in progress
+(\texttt{transmit completion ignored}).
+
+\section{Timestamps}\label{sec:wire-time}
+
+All are in device ticks: \texttt{DW1000\_TIME\_CLOCK\_HZ} is
+$\num{499200000} \times 128$~Hz, about \qty{15.65}{\pico\second} a tick.
+40 bits are meaningful, carried in a \texttt{u64}.
+The server's clock is the node's (\cref{sec:live-clock}).
+\texttt{DW1000\_CLOCK\_ROUNDUP(x)} is \texttt{(x + 511) \& \~{}0x1FF}.
+
+\paragraph{\texttt{TX\_DONE}.}
+The server sends its send instant, rounded up to 512 ticks, plus
+\texttt{antenna\_delay}.
+The node writes it to \texttt{TX\_STAMP}, and it less the send's
+\texttt{TX\_ANTD} to \texttt{TX\_RAWST}.
+It asserts that \texttt{TX\_RAWST} is on the 512-tick grid: a stamp off
+the grid aborts the node.
+A delayed send discards the server's stamp: \texttt{TX\_RAWST} is
+\texttt{DX\_TIME} with its low 9 bits clear, \texttt{TX\_STAMP} that plus
+\texttt{TX\_ANTD}.
+
+\paragraph{\texttt{RX}.}
+The server sends the arrival in the receiver's clock (propagation,
+drift), with no antenna delay.
+The node writes it to \texttt{RX\_STAMP}, and
+\texttt{DW1000\_CLOCK\_ROUNDUP(stamp + LDE\_RXANTD)} to
+\texttt{RX\_RAWST}.
+That lands on the grid, but is not how the chip derives a first-path
+stamp.
+
+\paragraph{A delayed send, seen by the others.}
+The node sends a delayed frame when its deadline thread reaches the
+RMARKER.
+The server times the other nodes' arrivals from the instant the
+\texttt{TX} reached it, which carries that thread's wake-up: tens of
+microseconds, metres of range.
+The RMARKER is not on the wire.

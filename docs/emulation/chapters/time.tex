@@ -1,0 +1,184 @@
+\chapter{Time}\label{ch:time}
+
+A node has one timeline. The runtime says where on it an input runs;
+the core never reads a clock. This chapter gives the timeline, the two
+clocks that drive it, and the order in which the virtual runtime runs
+what is due.
+
+\section{One timeline}\label{sec:time-timeline}
+
+Device time is \texttt{emu\_time\_t} (\texttt{core.h}): a
+\texttt{uint64\_t} of ticks at \texttt{DW1000\_TIME\_CLOCK\_HZ}
+(\qty{499.2}{\mega\hertz} $\times$ 128, about \qty{15.65}{\pico\second} a
+tick), unmasked.
+\begin{itemize}[noitemsep]
+  \item The chip's counter is 40 bits (\texttt{DW1000\_TIME\_CLOCK\_BITS})
+        and laps every \qty{17.2}{\second}. A 64-bit time keeps which lap
+        is meant.
+  \item A programmed time (\texttt{DX\_TIME}) is 40 bits.
+        \texttt{e\_clock\_forward(now\_full, at)} (\texttt{clock.c})
+        gives the next 64-bit instant at which the counter reads
+        \texttt{at}: a time just gone by is a whole lap away, as on the
+        chip.
+  \item Deadlines are kept at 64 bits, so the earliest is the smallest.
+  \item \texttt{SYS\_TIME} reads \texttt{now} masked to 40 bits
+        (\texttt{E\_CLOCK\_MASK}) on each host read.
+\end{itemize}
+
+\paragraph{Where \texttt{now} is read.} By the entry point, once, inside
+its hold, from the runtime (\texttt{e->rt->now}), and passed down as
+\texttt{emu\_time\_t now}. No transition reads the clock itself.
+\Cref{tab:time-now} lists what \texttt{now} sets at each entry point.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Entry point & \texttt{now} sets \\
+    \midrule
+    \texttt{emu\_node\_spi\_write()}
+      & a delayed start's lap, receive timeouts \\
+    \texttt{emu\_node\_spi\_read()}
+      & \texttt{SYS\_TIME}, \texttt{HPDWARN}, \texttt{TXPUTE} \\
+    \texttt{emu\_node\_rx()}, \texttt{emu\_node\_tx\_done()}
+      & receive timeouts, the LDE deadline, \texttt{IRQS} \\
+    a pass over the deadlines
+      & which slots are due, and the advance that fires them \\
+    \bottomrule
+  \end{tabularx}
+  \caption{What the instant of an input sets.}\label{tab:time-now}
+\end{table}
+
+\section{The live clock}\label{sec:time-live}
+
+The live runtime's \texttt{now} is \texttt{e\_real\_now()}
+(\texttt{clock.c}): the host's \texttt{CLOCK\_REALTIME} in device ticks,
+64 bits, unmasked.
+
+\begin{lstlisting}[style=c]
+uint64_t e_real_now(void) {
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+	EMU_FATAL("clock_gettime(CLOCK_REALTIME) failed");
+
+    return ((uint64_t)ts.tv_sec * DW1000_TIME_CLOCK_HZ)
+	 + ((uint64_t)ts.tv_nsec * 638976ull) / 10000ull;
+}
+\end{lstlisting}
+
+\begin{itemize}[noitemsep]
+  \item The seconds term wraps modulo $2^{64}$. $2^{40}$ divides $2^{64}$,
+        so the product masked to 40 bits is exact.
+        \texttt{DW1000\_TIME\_CLOCK\_HZ} over $10^9$ is $638976/10^4$
+        exactly, so the nanoseconds term does not overflow.
+  \item \texttt{dw1000\_emulation\_\allowbreak clock()} is \texttt{e\_real\_now()}
+        masked to 40 bits: the clock a medium in the same process stamps
+        with. The medium server keeps the same clock, so the two compare.
+  \item The deadline thread waits with \texttt{pthread\_cond\_timedwait()}
+        on \texttt{CLOCK\_REALTIME} (\texttt{e\_real\_\allowbreak wait\_until()}), the
+        clock \texttt{e\_real\_now()} counts: a step of the host clock
+        moves both.
+  \item The host's own clock is another one: \texttt{dw1000\_now()}
+        (\texttt{osal.c}) reads \texttt{CLOCK\_MONOTONIC}, in
+        microseconds. The test-hook waits are bounded on
+        \texttt{CLOCK\_REALTIME}.
+\end{itemize}
+
+\section{The virtual clock}\label{sec:time-virtual}
+
+A sim (\texttt{dw1000\_emulation\_\allowbreak sim\_create(start)}) has one clock
+for all its nodes, in device ticks, 64 bits, unmasked, starting at
+\texttt{start}. It moves only in
+\texttt{dw1000\_emulation\_\allowbreak sim\_run\_until(sim, t)}.
+\texttt{dw1000\_emulation\_\allowbreak sim\_now()} reads it.
+
+\paragraph{One thread.} A sim and its nodes belong to the thread that
+created the sim. Every sim call, and the enter of every sim node's
+input, checks that thread; another thread is fatal. The virtual runtime
+has no lock and no thread.
+
+\paragraph{Zero time.} A driver call between two \texttt{run\_until}
+calls takes no virtual time: every access in it reads the same
+\texttt{now}. \texttt{dw1000\_now()} and the
+\texttt{\_dw1000\_delay\_usec()} and \texttt{\_dw1000\_delay\_msec()}
+waits stay on host time; they do not move the sim.
+
+\subsection{The queue}
+
+\texttt{run\_until} pops events from one binary min-heap ordered by the
+key \texttt{(at, rank, tie)} (\cref{tab:time-ranks}).
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}c>{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Rank & Event & \texttt{tie}: order within an instant \\
+    \midrule
+    0 & a \texttt{dw1000\_emulation\_\allowbreak sim\_at()} call
+      & insertion sequence \\
+    1 & a node's earliest deadline: \texttt{emu\_node\_advance()}
+      & node creation index \\
+    2 & a node's edges: \texttt{line\_cb} once per edge
+      & insertion sequence \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The ranks of the virtual runtime's events.}\label{tab:time-ranks}
+\end{table}
+
+A node has at most one rank-1 and one rank-2 entry, both kept by its
+leave:
+\begin{itemize}[noitemsep]
+  \item the rank-1 entry is keyed on \texttt{emu\_core\_next\_deadline()}:
+        pushed when a deadline is armed, moved when it moves, removed
+        when none is armed;
+  \item the rank-2 entry is queued at \texttt{now} when the input handed
+        edges over (\texttt{irq\_pending} not zero) and none is queued.
+\end{itemize}
+A deadline the core arms at or before \texttt{now} is keyed at
+\texttt{now}: it runs in this instant, in rank order, and the clock
+never moves back. The live deadline thread does the same on its next
+pass.
+
+A rank-2 entry delivers the edges handed over by the time it runs, each
+one \texttt{line\_cb} call outside the hold. The edges that the
+callback's own driver calls hand over queue the entry again, after this
+one. \texttt{dw1000\_emulation\_\allowbreak sim\_at()} before \texttt{now} is
+fatal.
+
+\subsection{\texttt{run\_until(t)}}
+
+\begin{enumerate}[noitemsep]
+  \item While the earliest event's instant is at or before \texttt{t}:
+        pop it, set \texttt{now} to its instant, run it. What it queues
+        at or before \texttt{t} runs in the same call.
+  \item Set \texttt{now} to \texttt{t}.
+  \item Check every node: an edge still owed (counted in the core, or in
+        \texttt{irq\_pending}) is fatal; a deadline at or before
+        \texttt{t} is fatal.
+\end{enumerate}
+Also fatal: \texttt{t} before \texttt{now}, a call from inside a run,
+and more than \num{1000000} events in one call
+(\texttt{E\_SIM\_EVENT\_CAP}), which is a livelock. A missed or misordered
+event would reorder or hang a run without a word; the checks turn it
+into a stop.
+
+\texttt{line\_cb} and the \texttt{sim\_at()} calls run inside
+\texttt{run\_until}, on the sim's thread. They may call the driver and
+the air inputs, never \texttt{run\_until}.
+
+\Cref{fig:time-delayed-send} follows a delayed send through one
+\texttt{run\_until}, on a node of the fixture
+(\cref{sec:tests-forms}), whose air completes a send \texttt{d} ticks
+after it.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{time-delayed-send}
+  \caption{A delayed send on the virtual runtime, not to scale. The host
+    writes at $t_0$ and calls \texttt{run\_until($t$)} at
+    \texttt{now} $= t_0$. Each box is one event, labelled with its rank;
+    the slot \texttt{E\_DEADLINE\_TX} fires twice, at the transmitter's
+    start and at the RMARKER.}\label{fig:time-delayed-send}
+\end{figure}

@@ -1,0 +1,71 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The four threads of a live node, the one lock, and what each sends
+%   grid:   column 1  rsvc reader, host, deadline (the three that enter
+%                     the hold)
+%           column 2  the node (core under e->lock), the IRQ thread
+%           column 3  the medium, line_cb
+%   edges:  reader, host, deadline -> node (their inputs, in the hold);
+%           node -> medium (frame, RX_CONFIG: sent by host and deadline
+%           threads, no lock held); medium -> reader (RX, TX_DONE,
+%           replies); node -> IRQ thread (edges, irq_pending);
+%           IRQ thread -> line_cb (once per edge, no lock held)
+%   colours: threads blue, the node green, medium and callback grey
+%   sources: port/emulation/dw/osal/src/rt_live.c:8-27, 127-166,
+%            192-272; node.h:57-104; node.c:148-154
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning
+\begin{tikzpicture}
+  \def\ColGap{2.3cm}  % room for the horizontal arrow labels
+  \def\RowGap{0.7cm}
+  \def\BoxH{0.9cm}
+  % the node spans the three threads that enter the hold
+  \pgfmathsetlengthmacro\NodeH{3*\BoxH + 2*\RowGap}
+  \tikzset{
+    node distance=\RowGap and \ColGap,
+    every node/.style={font=\small\sffamily, text=s-base01},
+    box/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+      align=center, inner sep=4pt, minimum height=\BoxH,
+      minimum width=2.8cm, text width=2.6cm},
+    thread/.style={box, draw=s-blue, fill=s-blue!12},
+    nodebox/.style={box, draw=s-green, fill=s-green!12},
+    flow/.style={->, thick, draw=s-base01},
+    lbl/.style={font=\footnotesize\sffamily, align=center},
+  }
+
+  \node[thread] (reader) {\textbf{rsvc reader}};
+  \node[thread, below=of reader] (host) {\textbf{host}};
+  \node[thread, below=of host] (deadline) {\textbf{deadline}};
+  \node[nodebox, right=of host, minimum height=\NodeH] (node)
+    {core\\guarded by\\\texttt{e->lock}};
+  \node[thread, below=1.4cm of node] (irq) {\textbf{IRQ}};
+  \node[box, right=of node] (medium) {medium\\(\texttt{rsvc\_i()})};
+  \node[box, right=of irq] (cb) {\texttt{line\_cb}\\(the driver)};
+
+  \draw[flow] (reader) -- node[lbl, above]
+    {\texttt{RX}, \texttt{TX\_DONE}} (reader -| node.west);
+  \draw[flow] (host) -- node[lbl, above]
+    {SPI, IO lines} (host -| node.west);
+  \draw[flow] (deadline) -- node[lbl, above]
+    {deadlines} (deadline -| node.west);
+  \draw[flow] (node) -- node[lbl, above]
+    {frame,\\\texttt{RX\_CONFIG}} node[lbl, below]
+    {host, deadline;\\no lock} (medium);
+  \draw[flow] (medium.north) |- node[lbl, pos=0.75, above]
+    {datagrams: replies, \texttt{RX}, \texttt{TX\_DONE}}
+    ([yshift=5mm]reader.north) -- (reader.north);
+  \draw[flow] (node) -- node[lbl, right]
+    {edges:\\\texttt{irq\_pending}} (irq);
+  \draw[flow] (irq) -- node[lbl, above] {once per edge} node[lbl, below]
+    {no lock} (cb);
+\end{tikzpicture}
+
+\end{document}
