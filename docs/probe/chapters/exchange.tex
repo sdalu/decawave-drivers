@@ -1,0 +1,276 @@
+\chapter{The exchange}\label{ch:exchange}
+% Long identifiers in \texttt cannot hyphenate; stretch the spaces instead.
+\sloppy
+
+\section{What the probe does}\label{sec:exchange-does}
+
+Each item is something the bench needs and a board does not give.
+
+\begin{enumerate}
+  \item \textbf{One record per exchange attempt, machine-readable.} One
+    line of \texttt{key=value} pairs, mirroring the Ruby roles'
+    \texttt{TWR seq=...} format, so that one parser serves both. An
+    attempt that does not resolve still emits a line, with a status field
+    and whatever instants did arrive (\cref{ch:record}).
+  \item \textbf{Transmit power settable at run time, in \unit{\dB}, with
+    read-back of what was applied.} The read-back is not optional: the
+    chip's \enquote{automatic} setting resolves to a particular value, so
+    a measurement that records the request rather than the result records
+    its own intention (\cref{sec:record-readback}).
+  \item \textbf{Both exchanges}, single- and double-sided, initiator and
+    responder, at a fixed exchange count, so that every pair yields the
+    same fields. The double-sided one reports all three estimates; the
+    single-sided one reports the estimate it can.
+  \item \textbf{One-way roles: transmit-only and receive-only.} They
+    separate transmit heating from receive heating, and the settle rule
+    rests on that separation (\cref{sec:why-heat}). They are not
+    optional extras.
+  \item \textbf{Idle temperature sampling}, radio stopped, for baselines
+    and for the settle-until-stable phase.
+  \item \textbf{The host's share of a delayed send, under a chosen load.}
+    Described in \cref{sec:exchange-lead}.
+  \item \textbf{The same core on Zephyr and on Linux.} Not a
+    reimplementation: the same \texttt{probe/} sources, over
+    \texttt{OSAL=zephyr} and \texttt{OSAL=unix}. This is what makes a
+    board-to-host pair measurable at all. It holds for every role and
+    every read-back: all of them are in \texttt{probe/src}, and a shell
+    only chooses the values it hands them.
+\end{enumerate}
+
+\subsection{The delayed-send measurement}\label{sec:exchange-lead}
+
+\texttt{tx --lead} sends every frame as a delayed send carrying its
+timestamp, the kind of send a stack's ranging frames are. It reports the
+driver's latency histogram and too-late counts for the run. The lead a
+stack can afford is then measured on the host alone, without the stack
+whose timing is in question. Usage is in \cref{ch:running}.
+
+The run takes one of three loads, which add up:
+\begin{description}
+  \item[baseline] nothing else running;
+  \item[+io] the receiver on, a peer's \texttt{tx} flooding it;
+  \item[+cpu] a thread above the sender, busy a set share of every
+    period.
+\end{description}
+
+The stress is written once, in \texttt{stress.c}, over the probe OSAL's
+threads and pinning (\texttt{dw1000\_thread\_start()},
+\texttt{dw1000\_pin()}), so a Pi and a board run the same load.
+
+Contention for the bus alone is not offered. The sender is the one thread
+that owns the chip, its events included, so no other bus user exists to
+delay a send. Preemption (an interrupt, a higher priority) is what gets
+inside it, and the stress thread never touches the chip.
+
+The sender is an ordinary thread unless \texttt{--rt} makes it
+real-time. A stack's sender is an ordinary thread, so the default
+measures the host a stack meets. \texttt{--rt}, named in the summary, is
+a second instrument beside it: the stress is kept one level above the
+sender and below the kernel's interrupt threads.
+
+Only this role makes a delayed send. Only the Pi application is therefore
+built with \texttt{DW1000\_WITH\_PROFILING}, and no other run pays for it.
+
+\section{The double-sided exchange}\label{sec:exchange-ds}
+
+The probe runs two exchanges, single-sided and double-sided two-way
+ranging, selected by a parameter. The record names which produced it:
+\texttt{exchange=ss} or \texttt{exchange=ds}.
+
+The double-sided estimators are those of the Ruby roles'
+\texttt{twr\_init} and \texttt{twr\_resp}, the independent cross-check,
+computed over the same six instants. The frames that carry those instants
+are this instrument's own (\cref{fig:exchange-ds}).
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{exchange-ds}
+  \caption{The four-frame exchange. POLL, RESPONSE and FINAL are timed:
+    $t_{sp}/t_{rp}$, $t_{sr}/t_{rr}$, $t_{sf}/t_{rf}$. After a pause the
+    responder sends REPORT, carrying $t_{rp}$, $t_{sr}$, $t_{rf}$ and its
+    sensors. $\mathrm{round}_1$ and $\mathrm{reply}_2$ are measured on the
+    initiator's clock, $\mathrm{reply}_1$ and $\mathrm{round}_2$ on the
+    responder's.}
+  \label{fig:exchange-ds}
+\end{figure}
+
+Three consequences are built in, not discovered.
+
+\begin{description}
+  \item[Six instants, three of them carried in a frame.] $t_{sp}$,
+    $t_{rr}$ and $t_{sf}$ are the initiator's own. $t_{rp}$, $t_{sr}$ and
+    $t_{rf}$ are the responder's, and travel in REPORT. POLL, RESPONSE and
+    FINAL carry no payload. A frame cannot carry its own transmit instant,
+    so the instants go in a frame of their own: REPORT.
+  \item[REPORT is untimed, so it waits.] It takes no timestamp. The
+    responder sends it after a fixed pause
+    (\texttt{report\_delay\_us} in \texttt{dw1000\_probe\_twr\_params},
+    \qty{2}{\ms}) that leaves the initiator all the time it needs to have
+    its receiver up, on any platform and in either receive mode. Every
+    combination of single and double buffering at the two ends resolves.
+  \item[Only the initiator emits the record.] It holds both ends' numbers
+    because REPORT brought them. The responder's temperature, voltage,
+    receive power and first-path power ride in REPORT beside its instants,
+    so reporting \emph{both} dies' readings is a wire-format requirement,
+    not two local reads. The responder emits \texttt{READY}, a
+    \texttt{STATS} line of its own, and one \texttt{TWRR} line per POLL it
+    heard (what it heard and sent of the exchange, the FINAL's receive
+    diagnostics with it), and no records. The initiator's record cannot
+    tell a lost POLL from a lost RESPONSE; the two logs joined on
+    \texttt{xseq} can (\cref{sec:record-xseq}).
+\end{description}
+
+The price of recording at the initiator: every estimate needs $t_{sr}$,
+which only REPORT brings. An attempt whose REPORT is lost has no distance
+at all.
+
+\subsection{The four intervals}\label{sec:exchange-intervals}
+
+Each interval of the four-frame exchange is measured on one clock:
+\begin{align}
+  \mathrm{round}_1 &= t_{rr} - t_{sp} &
+  \mathrm{reply}_1 &= t_{sr} - t_{rp} \label{eq:exchange-1}\\
+  \mathrm{round}_2 &= t_{rf} - t_{sr} &
+  \mathrm{reply}_2 &= t_{sf} - t_{rr} \label{eq:exchange-2}
+\end{align}
+$\mathrm{round}_1$ and $\mathrm{reply}_2$ are measured on the
+\textbf{initiator's} clock; $\mathrm{reply}_1$ and $\mathrm{round}_2$ on
+the \textbf{responder's}. A crystal offset between the two nodes therefore
+biases them differently, and the three estimators absorb that differently.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{exchange-ss}
+  \caption{The three-frame exchange. POLL ($t_{sp}/t_{rp}$) and RESPONSE
+    ($t_{sr}/t_{rr}$) are timed; REPORT carries $t_{rp}$, $t_{sr}$ and the
+    responder's sensors.}
+  \label{fig:exchange-ss}
+\end{figure}
+
+\section{The single-sided exchange}\label{sec:exchange-ss}
+
+The single-sided exchange has four instants, one estimate and three frames
+(\cref{fig:exchange-ss}). REPORT carries the responder's two instants as
+it does in the four-frame exchange.
+
+It is worth having for two reasons:
+\begin{itemize}
+  \item it is less airtime and fewer chances to lose a frame;
+  \item it is the estimator whose error is \emph{most} informative,
+    because what wrecks it is exactly what double-sided ranging exists to
+    cancel.
+\end{itemize}
+
+\section{The three estimators}\label{sec:exchange-estimators}
+
+Over the intervals of \cref{eq:exchange-1,eq:exchange-2}:
+\begin{align}
+  d_{\mathrm{ss}} &= \frac{\mathrm{round}_1 - \mathrm{reply}_1}{2}
+    && \text{single-sided} \label{eq:exchange-ss}\\
+  d_{\mathrm{sym}} &= \frac{(\mathrm{round}_1 - \mathrm{reply}_1)
+      + (\mathrm{round}_2 - \mathrm{reply}_2)}{4}
+    && \text{symmetric, \enquote{classic}} \label{eq:exchange-sym}\\
+  d_{\mathrm{asym}} &= \frac{\mathrm{round}_1\,\mathrm{round}_2
+      - \mathrm{reply}_1\,\mathrm{reply}_2}
+      {\mathrm{round}_1 + \mathrm{reply}_1 + \mathrm{round}_2
+      + \mathrm{reply}_2}
+    && \text{asymmetric, Neirynck} \label{eq:exchange-asym}
+\end{align}
+
+\Cref{tab:exchange-20ppm} shows them on a true \qty{1032.0}{\mm} link with
+the responder's crystal \qty{20}{ppm} fast, an ordinary part-to-part
+offset, not a fault.
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    Estimator & Reports (\unit{\mm}) & Error (\unit{\mm}) \\
+    \midrule
+    single-sided & $\mathbf{-140.8}$ & $-1172.8$ \\
+    symmetric    & $1172.9$ & $+140.9$ \\
+    Neirynck     & $1032.2$ & $\mathbf{+0.2}$ \\
+    \bottomrule
+  \end{tabular}
+  \caption{The three estimators on a true \qty{1032.0}{\mm} link, responder
+    crystal \qty{20}{ppm} fast.}
+  \label{tab:exchange-20ppm}
+\end{table}
+
+Single-sided does not merely degrade; it goes negative. That is why the
+distance fields are signed. It is also why a \textbf{double-sided exchange
+emits all three} rather than picking one: $\mathrm{round}_1$ and
+$\mathrm{reply}_1$ are present in a four-frame exchange too, so the
+single-sided estimate comes free, over \emph{identical} timestamps.
+Comparing estimators on one exchange is a different and much better
+experiment than comparing them across separate runs, where the link has
+moved underneath.
+
+The spread between the three is therefore not noise to be averaged away.
+It is a measurement of the clock offset between the pair, a property of
+that pair.
+
+\section{Semantic parity, not just format parity}\label{sec:exchange-parity}
+
+Matching field names while computing them differently would be worse than
+not matching at all: the mismatch would stop being visible. The probe
+computes \texttt{sym\_mm} and \texttt{asym\_mm} by the same two formulas
+(\cref{eq:exchange-sym,eq:exchange-asym}) over the same six instants as its
+reference implementation.
+
+\section{Addressing}\label{sec:exchange-addressing}
+
+Addressing is a deliberate departure from the reference. The Ruby exchange
+carries no address: it filters on a mark, a type and a sequence byte
+alone. Taken verbatim, any probe on the channel would answer any other
+probe's POLL, and the requirement not to collide with the production nodes
+would be unfulfillable. The probe therefore adds a peer field to the frame
+header and filters on it (\cref{fig:frame-header}). Like the departures of
+\cref{sec:record-departures}, it is stated in the record rather than
+discovered from a distance that makes no sense.
+
+\section{Start ordering}\label{sec:exchange-start}
+
+\begin{enumerate}
+  \item The responder prints \texttt{READY} before listening.
+  \item The initiator is started after it.
+  \item The initiator runs a stated number of warm-up exchanges,
+    unrecorded, before the counted run begins.
+\end{enumerate}
+A responder that is not yet listening loses the opening exchanges. That
+is the shape of result that makes counts untrustworthy
+(\cref{sec:why-gap}).
+
+\section{The responder's bounded wait}\label{sec:exchange-wait}
+
+The responder's wait is bounded, and ends its run. Both bounds are fields
+of \texttt{dw1000\_probe\_twr\_params} (\cref{tab:exchange-wait}).
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Wait & Field & Bound \\
+    \midrule
+    First POLL & \texttt{first\_poll\_timeout\_us} & \qty{60}{\s} \\
+    Each later POLL & \texttt{poll\_timeout\_us} & \qty{2}{\s} \\
+    \bottomrule
+  \end{tabular}
+  \caption{The responder's two waits.}
+  \label{tab:exchange-wait}
+\end{table}
+
+This is how the gate proves that a run nobody polls ends rather than
+hangs. A wait that runs out ends the run: before any POLL it means nobody
+came; after one, that the initiator has finished.
+
+The responder's count is therefore a ceiling. It counts every POLL the
+responder answers, the initiator's warm-up included, which the responder
+cannot tell from the rest. It must be at least the initiator's count plus
+its warm-up, or the initiator's last exchanges go unanswered. The
+responder's \texttt{STATS} line, with \texttt{of=} the POLLs it answered,
+says which ended the run.
+
+An unbounded wait would be the one failure this instrument could not
+report: absence, indistinguishable from a responder that was never
+started.

@@ -1,0 +1,72 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, calc}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% - The split line: values, mechanism, host glue, driver -
+%   nodes:  shell (full width, top); probe (below, left); osal (below
+%           probe, left); driver (right of osal, to the shell's right edge)
+%   edges:  shell->probe   the parameter structs, the emit_line callback
+%           shell->driver  chip bring-up, the four callbacks in the
+%                          driver configuration (passes right of probe)
+%           probe->osal    sleep, wait and wake, threads and pinning,
+%                          the line sink
+%           probe->driver  dw1000_* calls, dw1000_now()
+%   gaps:   \Gap budgets a two-line arrow label between rows
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, calc
+\begin{tikzpicture}
+  \def\Full{14.8cm}    % the shell's width, and the figure's
+  \def\ProbeW{9.6cm} % probe/'s width; the rest is the shell->driver lane
+  \def\OsalW{4.8cm}
+  \def\Gap{1.5cm}    % between rows: room for the arrow labels
+  \def\ColGap{4mm}
+  \pgfmathsetlengthmacro\DrvW{\Full - \OsalW - \ColGap}
+  \tikzset{
+    every node/.style={font=\small\sffamily, text=s-base01},
+    box/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+                inner sep=5pt, align=left, minimum height=1.2cm},
+    shellbox/.style={box, fill=s-yellow!15, draw=s-yellow},
+    probebox/.style={box, fill=s-blue!12, draw=s-blue},
+    flow/.style={->, thick, draw=s-base01},
+    lbl/.style={midway, right=2pt, align=left,
+                font=\footnotesize\sffamily},
+  }
+  \node[shellbox, text width=\Full-10pt] (shell)
+    {\textbf{the shell}: \texttt{probe/app/unix}, the Zephyr application\\
+     values: addresses, radio, power, counts, gaps, settle};
+  \node[probebox, text width=\ProbeW-10pt,
+        below=\Gap of shell.south west, anchor=north west] (probe)
+    {\textbf{\texttt{probe/}}: the mechanism\\
+     the exchange, the formulas, the record,\\ the settle rule,
+     the four radio callbacks};
+  \node[box, text width=\OsalW-10pt,
+        below=\Gap of probe.south west, anchor=north west] (osal)
+    {\textbf{\texttt{probe/port/<port>/osal/}}\\the host glue};
+  \node[box, text width=\DrvW-10pt,
+        right=\ColGap of osal.north east, anchor=north west] (driver)
+    {\textbf{\texttt{hw/drivers/dw1000/}}: the driver,\\
+     over its own port in \texttt{port/<os>/}};
+
+  % the lanes the arrows run in, derived from the boxes
+  \coordinate (spX) at ($(probe.north west)!0.25!(probe.north east)$);
+  \coordinate (sdX) at ($(probe.north east)!0.3!(shell.south east)$);
+  \coordinate (pdX) at ($(driver.north west)!0.5!(probe.south east)$);
+
+  \draw[flow] (shell.south -| spX) -- (probe.north -| spX)
+    node[lbl] {the parameter structs,\\the \texttt{emit\_line} callback};
+  \draw[flow] (shell.south -| sdX) -- (driver.north -| sdX)
+    node[lbl, text width=3.4cm]
+      {chip bring-up;\\the four callbacks\\registered in the\\driver
+       configuration\\(\texttt{dw1000\_config\_t.cb})};
+  \draw[flow] (probe.south -| osal) -- (osal.north)
+    node[lbl] {sleep, wait and wake,\\threads and pinning,\\the line sink};
+  \draw[flow] (probe.south -| pdX) -- (driver.north -| pdX)
+    node[lbl] {\texttt{dw1000\_*} calls,\\\texttt{dw1000\_now()}};
+\end{tikzpicture}
+\end{document}

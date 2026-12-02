@@ -1,0 +1,30 @@
+% The probe manual: from usage to design.
+% Build: latexmk, in docs/probe/ (latexmkrc: output in build/, docs/ on
+% TEXINPUTS for manual.sty). The PDF is build/probe-manual.pdf.
+% Its sources of fact are probe/README.md and probe/DESIGN.md; a fact
+% changed there is changed here in the same commit.
+\documentclass[11pt]{report}
+\usepackage{manual}   % docs/manual.sty, shared with the other manuals
+
+\manualtitle{The DW1000 probe}{A measurement-only instrument}
+\author{decawave-drivers}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\part{Using the probe}\label{part:usage}
+\input{chapters/intro}
+\input{chapters/running}
+\input{chapters/output}
+\input{chapters/platforms}
+
+\part{Design}\label{part:design}
+\input{chapters/why}
+\input{chapters/placement}
+\input{chapters/exchange}
+\input{chapters/record}
+\input{chapters/interface}
+\input{chapters/facts}
+\end{document}

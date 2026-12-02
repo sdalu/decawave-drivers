@@ -1,0 +1,106 @@
+\documentclass[tikz,border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usepackage{siunitx}
+\usetikzlibrary{positioning, calc}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The responder's CIR read, double buffered, not to scale
+%   air row:      POLL received (t_rp at its RMARKER), RESPONSE sent
+%                 (t_sr at its RMARKER); preambles shaded
+%   axis:         t_rp, rx_ok (the POLL's end), t_sr
+%   receiver row: on; off from rx_ok while ACC_MEM is read (about
+%                 1.7 ms), dw1000_txrx_idle() to dw1000_rx_start(); on
+%   dim:          reply1, t_rp to t_sr, longer by the read
+%   sources:      probe/src/capture.c:190-204 (cir_read), :303-314
+%                 (rx_ok), probe/include/dw1000/probe/exchange.h:186-197,
+%                 probe/README.md:572-585
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized, siunitx
+%   tikz:      positioning, calc
+\begin{tikzpicture}
+  % quantities in the labels' sans-serif text font, not the math one
+  \sisetup{mode = text, reset-text-family = false}
+  % Lengths in cm; none is to scale.
+  \def\Start{0.6}   % axis start to the POLL's first symbol
+  \def\Pre{0.8}     % a preamble: first symbol to RMARKER
+  \def\Body{1.3}    % RMARKER to the frame's end
+  \def\Read{5.2}    % the ACC_MEM read, receiver off
+  \def\Turn{1.3}    % receiver on to the RESPONSE's first symbol
+  \def\Band{0.4}    % height of a frame box and of the receiver band
+  \def\Row{1.1}     % vertical pitch of the rows below the axis
+  \pgfmathsetmacro\xRp{\Start+\Pre}
+  \pgfmathsetmacro\xOk{\xRp+\Body}
+  \pgfmathsetmacro\xOn{\xOk+\Read}
+  \pgfmathsetmacro\xTs{\xOn+\Turn}
+  \pgfmathsetmacro\xSr{\xTs+\Pre}
+  \pgfmathsetmacro\xFe{\xSr+\Body}
+  \tikzset{
+    axis/.style={->, draw=s-base01, thick},
+    lbl/.style={font=\small\sffamily, text=s-base01},
+    note/.style={font=\footnotesize\sffamily, text=s-base01, align=center,
+      inner sep=2pt},
+    dim/.style={<->, draw=s-base01, thin},
+    guide/.style={draw=s-base1, dashed, thin},
+    rxfr/.style={draw=s-green, fill=s-green!15},
+    txfr/.style={draw=s-cyan, fill=s-cyan!15},
+    on/.style={draw=s-blue, fill=s-blue!15},
+    off/.style={draw=s-base1, fill=s-base2},
+  }
+
+  % ── Axis ───────────────────────────────────────────────────────
+  \coordinate (o)   at (0,0);
+  \coordinate (rp)  at (\xRp,0);
+  \coordinate (ok)  at (\xOk,0);
+  \coordinate (on)  at (\xOn,0);
+  \coordinate (sr)  at (\xSr,0);
+  \coordinate (end) at (\xFe+0.6,0);
+  \draw[axis] (o) -- (end) node[at end, right, note] {t};
+  \node[lbl, anchor=east] at (o) {air};
+
+  % ── The two frames ─────────────────────────────────────────────
+  \draw[rxfr] (\Start,0) rectangle (\xOk,\Band);
+  \fill[rxfr, fill=s-green!40] (\Start,0) rectangle (\xRp,\Band);
+  \draw[draw=s-green] (\Start,0) rectangle (\xOk,\Band);
+  \draw[txfr] (\xTs,0) rectangle (\xFe,\Band);
+  \fill[txfr, fill=s-cyan!40] (\xTs,0) rectangle (\xSr,\Band);
+  \draw[draw=s-cyan] (\xTs,0) rectangle (\xFe,\Band);
+  \node[note, anchor=south] at ($(\Start,\Band)!0.5!(\xOk,\Band)$)
+    {POLL, received};
+  \node[note, anchor=south] at ($(\xTs,\Band)!0.5!(\xFe,\Band)$)
+    {RESPONSE, sent};
+
+  \foreach \c in {rp, ok, sr}
+    \draw[draw=s-base01] ($(\c)+(0,-0.08)$) -- ($(\c)+(0,0.08)$);
+  \node[note, anchor=north] at (rp) {\texttt{t\_rp}};
+  \node[note, anchor=north] at (ok) {\texttt{rx\_ok}};
+  \node[note, anchor=north] at (sr) {\texttt{t\_sr}};
+
+  % ── The receiver ───────────────────────────────────────────────
+  \coordinate (rx) at (0,-\Row-\Band/2);
+  \node[lbl, anchor=east] at (rx) {receiver};
+  \draw[on]  (0,-\Row) rectangle (\xOk,-\Row-\Band);
+  \draw[off] (\xOk,-\Row) rectangle (\xOn,-\Row-\Band);
+  \draw[on]  (\xOn,-\Row) rectangle (\xTs,-\Row-\Band);
+  \node[note] at ($(0,-\Row-\Band/2)!0.5!(\xOk,-\Row-\Band/2)$) {on};
+  \node[note] at ($(\xOk,-\Row-\Band/2)!0.5!(\xOn,-\Row-\Band/2)$)
+    {off: read \texttt{ACC\_MEM}, about \qty{1.7}{\ms}};
+  \node[note] at ($(\xOn,-\Row-\Band/2)!0.5!(\xTs,-\Row-\Band/2)$) {on};
+  \node[note, anchor=north] at (\xOk,-\Row-\Band)
+    {\texttt{dw1000\_txrx\_idle()}};
+  \node[note, anchor=north] at (\xOn,-\Row-\Band)
+    {\texttt{dw1000\_rx\_start()}};
+
+  % ── reply1 ─────────────────────────────────────────────────────
+  \coordinate (dimy) at (0,-2.4*\Row);
+  \coordinate (gtop) at (0,-\Row-\Band-0.45);  % clear of the call names
+  \draw[guide] (rp |- gtop) -- (rp |- dimy);
+  \draw[guide] (sr |- gtop) -- (sr |- dimy);
+  \draw[dim] (rp |- dimy) -- node[note, below]
+    {\texttt{reply1}, longer by the read} (sr |- dimy);
+\end{tikzpicture}
+
+\end{document}

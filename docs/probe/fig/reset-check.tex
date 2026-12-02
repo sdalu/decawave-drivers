@@ -1,0 +1,88 @@
+\documentclass[tikz,border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usepackage{siunitx}
+\usetikzlibrary{positioning, calc}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% dw1000_hardreset_check(): RSTn and the two DEV_ID reads, to scale in ms
+%   signal:  RSTn high, pulled low (pull), held 1 ms, released (rel),
+%            high again for 8 ms up to the second read (after)
+%   marks:   read 1 at the end of the hold, still held: must not be
+%            0xDECA0130; read 2 8 ms after the release: must be 0xDECA0130
+%   dims:    1 ms (pull to rel), 8 ms (rel to after), above the signal
+%   table:   the return values 0, -1, -2, -3 under the signal
+%   sources: hw/drivers/dw1000/src/dw1000.c:1207-1235,
+%            hw/drivers/dw1000/include/dw1000/dw1000.h:1512-1541
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized, siunitx
+%   tikz:      positioning, calc
+\begin{tikzpicture}
+  % quantities in the labels' sans-serif text font, not the math one
+  \sisetup{mode = text, reset-text-family = false}
+  \def\Ms{1.2}      % cm per millisecond: the time axis is to scale
+  \def\Hold{1}      % ms RSTn held low before the first read, dw1000.c:1214-1216
+  \def\Settle{8}    % ms from the release to the second read, dw1000.c:1223-1224
+  \def\Pre{1.2}     % ms of RSTn high drawn before the pull
+  \def\Post{0.8}    % ms drawn after the second read
+  \def\High{0.6}    % cm, the high level of RSTn
+  \pgfmathsetmacro\xP{\Pre*\Ms}
+  \pgfmathsetmacro\xR{(\Pre+\Hold)*\Ms}
+  \pgfmathsetmacro\xA{(\Pre+\Hold+\Settle)*\Ms}
+  \pgfmathsetmacro\xE{(\Pre+\Hold+\Settle+\Post)*\Ms}
+  \tikzset{
+    sig/.style={draw=s-blue, thick},
+    lbl/.style={font=\small\sffamily, text=s-base01},
+    note/.style={font=\footnotesize\sffamily, text=s-base01, align=center,
+      inner sep=2pt},
+    dim/.style={<->, draw=s-base01, thin},
+    guide/.style={draw=s-base1, dashed, thin},
+    rd/.style={->, draw=s-red, thick},
+  }
+
+  % ── Signal ─────────────────────────────────────────────────────
+  \coordinate (pull)  at (\xP,0);
+  \coordinate (rel)   at (\xR,0);
+  \coordinate (after) at (\xA,0);
+  \coordinate (hi)    at (0,\High);
+  \draw[sig] (hi) -- (pull |- hi) -- (pull) -- (rel) -- (rel |- hi)
+    -- (\xE,\High);
+  \node[lbl, anchor=east] (rstn) at ($(hi)!0.5!(0,0)$) {RSTn};
+
+  % ── Durations, above the signal ────────────────────────────────
+  \coordinate (dimy) at (0,\High+0.55);
+  \draw[guide] (pull |- hi) -- (pull |- dimy);
+  \draw[guide] (rel |- hi) -- (rel |- dimy);
+  \draw[guide] (after) -- (after |- dimy);
+  \draw[dim] (pull |- dimy) -- node[note, above] {\qty{1}{\ms} held} (rel |- dimy);
+  \draw[dim] (rel |- dimy) -- node[note, above] {\qty{8}{\ms}} (after |- dimy);
+  \node[note, anchor=south east] at (pull |- hi) {pull low};
+  \node[note, anchor=south west] at (rel |- hi) {release};
+
+  % ── The two DEV_ID reads ───────────────────────────────────────
+  \draw[rd] ($(rel)+(-0.12,-0.55)$) -- ($(rel)+(-0.12,-0.05)$)
+    node[at start, below, note] (read1)
+      {DEV\_ID read, RSTn held\\must not be \texttt{0xDECA0130}};
+  \draw[rd] ($(after)+(0,-0.55)$) -- ($(after)+(0,\High-0.05)$)
+    node[at start, below, note] (read2)
+      {DEV\_ID read\\must be \texttt{0xDECA0130}};
+
+  % ── Return values ──────────────────────────────────────────────
+  \coordinate (resNW) at (read1.south -| rstn.west);
+  \node[note, anchor=north west, yshift=-4mm, align=left] (res) at (resNW) {%
+    \begin{tabular}{@{}r@{\quad}l@{\quad}l@{\quad}l@{}}
+      \textbf{returns} & \textbf{held} & \textbf{released} & \\
+      $0$  & not \texttt{0xDECA0130} & \texttt{0xDECA0130}
+           & the reset line reaches the chip \\
+      $-1$ & \texttt{0xDECA0130} & any
+           & the chip answered while held: the line does not reach it \\
+      $-2$ & not \texttt{0xDECA0130} & not \texttt{0xDECA0130}
+           & the chip did not answer after the release \\
+      $-3$ & & & no reset line configured: nothing done \\
+    \end{tabular}};
+\end{tikzpicture}
+
+\end{document}

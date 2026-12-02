@@ -1,0 +1,90 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usepackage{siunitx}
+\usetikzlibrary{positioning, calc, decorations.pathreplacing}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% - The single-sided exchange: three frames on two time axes -
+%   axes:    initiator (left), responder (right); time runs down
+%   instants: sp, rp, sr, rr chained from sp by \Fly (a frame's flight,
+%            exaggerated) and \Reply (a turnaround); REPORT leaves \Pause
+%            after sr (st) and lands at rt; no instant on REPORT
+%   frames:  POLL sp->rp, RESPONSE sr->rr (timed, solid);
+%            REPORT st->rt (untimed, dashed)
+%   braces:  round1 (sp..rr) left, initiator's clock; reply1 (rp..sr)
+%            right, responder's clock; the pause (sr..st), right, grey
+%   note:    what REPORT carries, hung off REPORT's arrival
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized, siunitx
+%   tikz:      positioning, calc, decorations.pathreplacing
+\begin{tikzpicture}
+  % quantities in the labels' sans-serif text font, not the math one
+  \sisetup{mode = text, reset-text-family = false}
+  \def\W{7cm}       % between the two axes
+  \def\Fly{0.7cm}   % a frame's flight (not to scale)
+  \def\Reply{1.2cm} % a turnaround (not to scale)
+  \def\Pause{1.8cm} % the pause before REPORT (not to scale)
+  \def\Tail{2.1cm}  % axis below REPORT's arrival, room for the note
+  \tikzset{
+    every node/.style={font=\small\sffamily, text=s-base01},
+    axis/.style={->, draw=s-base01, line width=0.6pt},
+    who/.style={above, font=\small\sffamily\bfseries},
+    frame/.style={->, thick},
+    ini/.style={draw=s-blue},
+    rsp/.style={draw=s-orange},
+    report/.style={frame, rsp, dashed},
+    fname/.style={midway, sloped, above, font=\footnotesize\sffamily},
+    instL/.style={left=2pt},
+    instR/.style={right=2pt},
+    dot/.style={circle, fill=s-base01, inner sep=0pt, minimum size=3pt},
+    bL/.style={decorate, decoration={brace, amplitude=4pt, raise=9mm},
+               line width=0.6pt},
+    bR/.style={decorate, decoration={brace, amplitude=4pt, mirror,
+               raise=9mm}, line width=0.6pt},
+    lblL/.style={midway, left=11mm, align=right},
+    lblR/.style={midway, right=11mm, align=left},
+  }
+  % the instants, each derived from the one before
+  \coordinate (sp) at (0,0);
+  \coordinate (rp) at ($(sp)+(\W,-\Fly)$);
+  \coordinate (sr) at ($(rp)+(0,-\Reply)$);
+  \coordinate (rr) at ($(sr)+(-\W,-\Fly)$);
+  \coordinate (st) at ($(sr)+(0,-\Pause)$);
+  \coordinate (rt) at ($(st)+(-\W,-\Fly)$);
+  \coordinate (top) at ($(sp)+(0,6mm)$);
+  \coordinate (bot) at ($(rt)+(0,-\Tail)$);
+
+  % axes
+  \draw[axis] (sp |- top) node[who] {initiator} -- (sp |- bot)
+    node[below] {time};
+  \draw[axis] (rp |- top) node[who] {responder} -- (rp |- bot)
+    node[below] {time};
+
+  % frames, instants riding their ends
+  \draw[frame, ini] (sp) node[instL] {$t_\mathrm{sp}$}
+    -- node[fname] {POLL} (rp) node[instR] {$t_\mathrm{rp}$};
+  \draw[frame, rsp] (sr) node[instR] {$t_\mathrm{sr}$}
+    -- node[fname] {RESPONSE} (rr) node[instL] {$t_\mathrm{rr}$};
+  \draw[report] (st) -- node[fname] {REPORT} (rt)
+    node[below right=3mm and 4mm, anchor=north west, text width=6cm,
+         align=left, font=\footnotesize\sffamily]
+      {REPORT is untimed. It carries $t_\mathrm{rp}$, $t_\mathrm{sr}$,
+       the responder's temperature, voltage, receive power and
+       first-path power, and the eight receive diagnostics of its
+       POLL.};
+  \foreach \p in {sp, rp, sr, rr} \node[dot] at (\p) {};
+
+  % round1 on the initiator's clock, reply1 on the responder's
+  \draw[bL, s-blue] (rr) -- (sp)
+    node[lblL] {round1\\$t_\mathrm{rr}-t_\mathrm{sp}$};
+  \draw[bR, s-orange] ($(sr)+(0,1pt)$) -- (rp)
+    node[lblR] {reply1\\$t_\mathrm{sr}-t_\mathrm{rp}$};
+  \draw[bR, s-base1] (st) -- ($(sr)+(0,-1pt)$)
+    node[lblR] {pause\\\texttt{report\_delay\_us}, \qty{2}{\ms};\\in CIR
+      mode\\\texttt{report\_delay\_cir\_us}, \qty{4}{\ms}};
+\end{tikzpicture}
+\end{document}

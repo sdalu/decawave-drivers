@@ -1,0 +1,5 @@
+# Build outputs go to build/, which the repository ignores; docs/ is on
+# TEXINPUTS for manual.sty, the preamble the manuals share.
+$out_dir = 'build';
+$pdf_mode = 1;
+ensure_path('TEXINPUTS', '../');

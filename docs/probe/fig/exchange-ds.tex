@@ -1,0 +1,99 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usepackage{siunitx}
+\usetikzlibrary{positioning, calc, decorations.pathreplacing}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% - The double-sided exchange: four frames on two time axes -
+%   axes:    initiator (left), responder (right); time runs down
+%   instants: sp, rp, sr, rr, sf, rf chained from sp by \Fly (a frame's
+%            flight, exaggerated) and \Reply (a turnaround); REPORT leaves
+%            \Pause after rf (st) and lands at rt; no instant on REPORT
+%   frames:  POLL sp->rp, RESPONSE sr->rr, FINAL sf->rf (timed, solid);
+%            REPORT st->rt (untimed, dashed)
+%   braces:  initiator's clock, left: round1 (sp..rr), reply2 (rr..sf);
+%            responder's clock, right: reply1 (rp..sr), round2 (sr..rf);
+%            the pause (rf..st), right, grey
+%   note:    what REPORT carries, hung off REPORT's arrival
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized, siunitx
+%   tikz:      positioning, calc, decorations.pathreplacing
+\begin{tikzpicture}
+  % quantities in the labels' sans-serif text font, not the math one
+  \sisetup{mode = text, reset-text-family = false}
+  \def\W{7cm}       % between the two axes
+  \def\Fly{0.7cm}   % a frame's flight (not to scale)
+  \def\Reply{1.2cm} % a turnaround (not to scale)
+  \def\Pause{1.3cm} % the pause before REPORT (not to scale)
+  \def\Tail{2.4cm}  % axis below REPORT's arrival, room for the note
+  \tikzset{
+    every node/.style={font=\small\sffamily, text=s-base01},
+    axis/.style={->, draw=s-base01, line width=0.6pt},
+    who/.style={above, font=\small\sffamily\bfseries},
+    frame/.style={->, thick},
+    ini/.style={draw=s-blue},
+    rsp/.style={draw=s-orange},
+    report/.style={frame, rsp, dashed},
+    fname/.style={midway, sloped, above, font=\footnotesize\sffamily},
+    instL/.style={left=2pt},
+    instR/.style={right=2pt},
+    dot/.style={circle, fill=s-base01, inner sep=0pt, minimum size=3pt},
+    bL/.style={decorate, decoration={brace, amplitude=4pt, raise=9mm},
+               line width=0.6pt},
+    bR/.style={decorate, decoration={brace, amplitude=4pt, mirror,
+               raise=9mm}, line width=0.6pt},
+    lblL/.style={midway, left=11mm, align=right},
+    lblR/.style={midway, right=11mm, align=left},
+  }
+  % the instants, each derived from the one before
+  \coordinate (sp) at (0,0);
+  \coordinate (rp) at ($(sp)+(\W,-\Fly)$);
+  \coordinate (sr) at ($(rp)+(0,-\Reply)$);
+  \coordinate (rr) at ($(sr)+(-\W,-\Fly)$);
+  \coordinate (sf) at ($(rr)+(0,-\Reply)$);
+  \coordinate (rf) at ($(sf)+(\W,-\Fly)$);
+  \coordinate (st) at ($(rf)+(0,-\Pause)$);
+  \coordinate (rt) at ($(st)+(-\W,-\Fly)$);
+  \coordinate (top) at ($(sp)+(0,6mm)$);
+  \coordinate (bot) at ($(rt)+(0,-\Tail)$);
+
+  % axes
+  \draw[axis] (sp |- top) node[who] {initiator} -- (sp |- bot)
+    node[below] {time};
+  \draw[axis] (rp |- top) node[who] {responder} -- (rp |- bot)
+    node[below] {time};
+
+  % frames, instants riding their ends
+  \draw[frame, ini] (sp) node[instL] {$t_\mathrm{sp}$}
+    -- node[fname] {POLL} (rp) node[instR] {$t_\mathrm{rp}$};
+  \draw[frame, rsp] (sr) node[instR] {$t_\mathrm{sr}$}
+    -- node[fname] {RESPONSE} (rr) node[instL] {$t_\mathrm{rr}$};
+  \draw[frame, ini] (sf) node[instL] {$t_\mathrm{sf}$}
+    -- node[fname] {FINAL} (rf) node[instR] {$t_\mathrm{rf}$};
+  \draw[report] (st) -- node[fname] {REPORT} (rt)
+    node[below right=3mm and 4mm, anchor=north west, text width=6cm,
+         align=left, font=\footnotesize\sffamily]
+      {REPORT is untimed. It carries $t_\mathrm{rp}$, $t_\mathrm{sr}$,
+       $t_\mathrm{rf}$, the responder's temperature, voltage, receive
+       power and first-path power, and the eight receive diagnostics of
+       its POLL.};
+  \foreach \p in {sp, rp, sr, rr, sf, rf} \node[dot] at (\p) {};
+
+  % intervals on the initiator's clock (left braces, bottom to top)
+  \draw[bL, s-blue] ($(rr)+(0,1pt)$) -- (sp)
+    node[lblL] {round1\\$t_\mathrm{rr}-t_\mathrm{sp}$};
+  \draw[bL, s-blue] (sf) -- ($(rr)+(0,-1pt)$)
+    node[lblL] {reply2\\$t_\mathrm{sf}-t_\mathrm{rr}$};
+  % intervals on the responder's clock (right braces, bottom to top)
+  \draw[bR, s-orange] ($(sr)+(0,1pt)$) -- (rp)
+    node[lblR] {reply1\\$t_\mathrm{sr}-t_\mathrm{rp}$};
+  \draw[bR, s-orange] (rf) -- ($(sr)+(0,-1pt)$)
+    node[lblR] {round2\\$t_\mathrm{rf}-t_\mathrm{sr}$};
+  \draw[bR, s-base1] (st) -- ($(rf)+(0,-1pt)$)
+    node[lblR] {pause\\\texttt{report\_delay\_us}\\\qty{2}{\ms}};
+\end{tikzpicture}
+\end{document}

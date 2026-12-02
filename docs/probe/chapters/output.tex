@@ -1,0 +1,359 @@
+\chapter{Reading the output}\label{ch:output}
+
+\section{The reset line}\label{sec:output-reset}
+
+The reset line is checked first.
+The Unix probe brings the chip up with \texttt{dw1000\_hardreset\_\allowbreak check()}.
+It prints one line, after its start-up banner and before any record:
+
+\begin{lstlisting}[style=out]
+reset: held DEV_ID=0x... released DEV_ID=0x...
+\end{lstlisting}
+
+\begin{itemize}
+  \item \texttt{held} is \texttt{DEV\_ID} read while RSTn is held low, which must not be the chip's answer.
+  \item \texttt{released} is \texttt{DEV\_ID} read after the release, which must be \texttt{0xDECA0130}.
+\end{itemize}
+
+The probe stops with an error in two cases (\cref{fig:reset-check}):
+\begin{itemize}
+  \item the chip answered while RSTn was held: \texttt{the reset line does not reach the DW1000};
+  \item the chip did not identify after the release: \texttt{DW1000 not identified after reset}.
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{reset-check}
+  \caption{The reset check: RSTn held low for \qty{1}{\ms}, then released for \qty{8}{\ms}. \texttt{DEV\_ID} read while held must not be \texttt{0xDECA0130}; read after the release, it must be.}\label{fig:reset-check}
+\end{figure}
+
+\section{The initiator's records: \texttt{TWR} and \texttt{STATS}}\label{sec:output-twr}
+
+The initiator emits the records, not the responder.
+It is the end that holds all six timestamps.
+Three are its own.
+The responder's three arrive in the REPORT, the last frame, which the responder sends to the initiator.
+It emits a \texttt{TWR} line per counted exchange, then one \texttt{STATS} line:
+
+\begin{lstlisting}[style=out]
+TWR seq=0 t_sp=... t_rp=... t_sr=... t_rr=... t_sf=... t_rf=...
+    sym_mm=927.9 asym_mm=949.1 ... exchange=ds ss_mm=1402.3
+    init_ttck_ppm=-1.721 init_carint_ppm=-1.684
+    resp_rxpacc=... ... resp_cir_pwr=... init_rxpacc=... ... init_cir_pwr=...
+    xseq=2 status=ok node=rpi-c role=twr_init run=-
+STATS role=twr_init ... ok=30 of=30 rx_frames=70 drop_unwatched=0 ... rx_rejected=0 ...
+\end{lstlisting}
+
+The numbers in this example are illustrative.
+
+The responder prints \texttt{READY} before it listens, one \texttt{TWRR} line per POLL it heard, and its own \texttt{STATS} line at the end.
+On the responder's \texttt{STATS} line, \texttt{of=} is the POLLs it answered (the warm-up included) and \texttt{ok=} the REPORTs it sent.
+The initiator's \texttt{ok=} is the count of its records with \texttt{status=ok}.
+
+\paragraph{What the receiver took.}
+\texttt{STATS} also accounts for what the receiver took.
+\texttt{rx\_frames=} counts the frames delivered.
+The \texttt{drop\_} keys say why each frame not waited for was set aside.
+\texttt{rx\_rejected=} counts the receptions the chip rejected (a bad header or CRC, an SFD timeout, a lost Reed-Solomon sync); these never reach \texttt{rx\_frames}.
+So a lost REPORT shows as one more rejection when it arrived unreadable, and as nothing at all when it never arrived.
+The \texttt{rej\_} keys (\cref{tab:output-rej}) split \texttt{rx\_rejected} by the first reason the chip gave, in the order a frame meets the checks, and sum to it.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Key & Status bit & The frame \\
+    \midrule
+    \texttt{rej\_sfdto} & RXSFDTO & a preamble, but no SFD after it \\
+    \texttt{rej\_phe} & RXPHE & a PHY header that failed its check \\
+    \texttt{rej\_rfsl} & RXRFSL & a payload the Reed-Solomon decoder lost \\
+    \texttt{rej\_fce} & RXFCE & a payload that failed its CRC \\
+    \texttt{rej\_lde} & LDEERR & no leading edge found, so no timestamp \\
+    \texttt{rej\_filtered} & AFFREJ & refused by frame filtering \\
+    \texttt{rej\_cut} & none & good, but its timestamp run was cut short \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The \texttt{rej\_} keys of the \texttt{STATS} line, in the order a frame meets the checks.}\label{tab:output-rej}
+\end{table}
+
+\paragraph{Provenance.}
+Every line ends with its provenance: \texttt{node=} (the \texttt{--node} name) and, where there is one, \texttt{role=}, then \texttt{run=}.
+The \texttt{run=} value is \texttt{-} in every line, because no API carries a run id yet.
+
+\section{The responder's view: \texttt{TWRR}}\label{sec:output-twrr}
+
+The \texttt{TWRR} line says what the responder made of an exchange.
+So a loss can be given a direction, which the initiator's record alone cannot do:
+
+\begin{lstlisting}[style=out]
+TWRR xseq=2 heard=pf sent=rt final_rxpacc=... ... final_cir_pwr=... node=rpi-d role=twr_resp run=-
+\end{lstlisting}
+
+\begin{itemize}
+  \item \texttt{heard} is \texttt{p} for the POLL alone and \texttt{pf} when the FINAL came too (single-sided, \texttt{p} always).
+  \item \texttt{sent} is \texttt{none} for nothing, \texttt{r} for the RESPONSE, and \texttt{rt} for the RESPONSE and the REPORT.
+  \item The eight \texttt{final\_} values are the FINAL's receive diagnostics, as the \texttt{resp\_} and \texttt{init\_} ones of the \texttt{TWR} line (\cref{tab:output-diag}), and \texttt{-} when no FINAL was heard.
+\end{itemize}
+
+Each node logs what it heard under the exchange number.
+The two logs are joined afterwards on \texttt{xseq}, which needs both of them (\cref{tab:output-lost}).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Lost & Seen as \\
+    \midrule
+    the POLL & an initiator record with \texttt{t\_sp}, no \texttt{TWRR} of its \texttt{xseq} \\
+    the RESPONSE & \texttt{sent} contains \texttt{r} and \texttt{status=no-response} \\
+    the FINAL & \texttt{t\_sf} present and \texttt{heard=p} (double-sided) \\
+    the REPORT & \texttt{sent=rt} and \texttt{status=no-report} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{A lost frame, as the joined \texttt{TWR} and \texttt{TWRR} lines show it.}\label{tab:output-lost}
+\end{table}
+
+\section{The three estimates}\label{sec:output-estimates}
+
+The record carries three distance estimates, all in millimetres (\cref{tab:output-estimates}).
+They do not agree to the millimetre, which is the useful part.
+\Cref{ch:exchange} derives them.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Field & What it is \\
+    \midrule
+    \texttt{sym\_mm} & symmetric double-sided; assumes reply delays match \\
+    \texttt{asym\_mm} & asymmetric double-sided; does not, and is tightest \\
+    \texttt{ss\_mm} & single-sided, from four instants; drift-sensitive \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The distance estimates of the \texttt{TWR} line, in millimetres.}\label{tab:output-estimates}
+\end{table}
+
+\section{The clock offset}\label{sec:output-offset}
+
+The record carries the responder's clock offset two ways (\cref{tab:output-offset}).
+Both are the offset as the initiator's receiver tracked it on the RESPONSE.
+Both are in \unit{ppm}, positive when the responder's clock runs fast.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Field & What it is \\
+    \midrule
+    \texttt{init\_ttck\_ppm} & from the timing tracking, \texttt{RXTOFS} over \texttt{RXTTCKI} \\
+    \texttt{init\_carint\_ppm} & from the carrier integrator, \texttt{DRX\_CAR\_INT} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The responder's clock offset, in \unit{ppm}.}\label{tab:output-offset}
+\end{table}
+
+The second is the finer by a factor of thirty to fifty (\texttt{hw/drivers/dw1000/DESIGN.md} compares them).
+It needs the chip's automatic receiver re-enable off when double buffered.
+With it on, the chip clears the integrator first and the field prints \texttt{-}.
+The Pi application has it off; the Zephyr application has it on.
+
+Either corrects the single-sided estimate the way a ranging stack would, with $e$ the offset as a ratio:
+\[
+  \frac{\mathit{round}_1 - \mathit{reply}_1\,(1 - e)}{2},
+  \qquad
+  \mathit{round}_1 = t_{rr} - t_{sp},
+  \quad
+  \mathit{reply}_1 = t_{sr} - t_{rp}.
+\]
+On a four-frame exchange \texttt{asym\_mm} is the reference to judge that against.
+It is insensitive to the offset in the first place, and the two come from the same instants.
+
+\section{The receive diagnostics}\label{sec:output-diag}
+
+The record carries each side's receive diagnostics: eight per side.
+They are the raw register values that \texttt{dw1000\_rx\_get\_diagnostics()}, in the driver, reads.
+\texttt{resp\_} is the responder's reception of the POLL; \texttt{init\_} is the initiator's of the RESPONSE.
+They are integers as the chip reported them, unscaled; the User Manual section gives each one's units (\cref{tab:output-diag}).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Field (\texttt{resp\_}, \texttt{init\_}) & Register & UM \\
+    \midrule
+    \texttt{rxpacc} & \texttt{RX\_FINFO.RXPACC} & 7.2.18 \\
+    \texttt{rxpacc\_nosat} & \texttt{DRX\_RXPACC\_NOSAT} & \\
+    \texttt{fp\_index} & \texttt{RX\_TIME.FP\_INDEX} & 7.2.23 \\
+    \texttt{fp\_ampl1} & \texttt{RX\_TIME.FP\_AMPL1} & 7.2.23 \\
+    \texttt{fp\_ampl2} & \texttt{RX\_FQUAL.FP\_AMPL2} & 7.2.20 \\
+    \texttt{fp\_ampl3} & \texttt{RX\_FQUAL.FP\_AMPL3} & 7.2.20 \\
+    \texttt{std\_noise} & \texttt{RX\_FQUAL.STD\_NOISE} & 7.2.20 \\
+    \texttt{cir\_pwr} & \texttt{RX\_FQUAL.CIR\_PWR} & 7.2.20 \\
+    \bottomrule
+  \end{tabular}
+  \caption{The receive diagnostics, eight per side, raw.}\label{tab:output-diag}
+\end{table}
+
+\texttt{rxpacc} is before the SFD adjustment the power estimate applies.
+So the receive and first-path power fields (\texttt{resp\_rx}, \texttt{resp\_fp}, \texttt{init\_rx}, \texttt{init\_fp}; \cref{tab:record-reference}) can be recomputed from the six they rest on.
+
+\section{\texttt{xseq}}\label{sec:output-xseq}
+
+\texttt{xseq} is the exchange number the frames carried, 32 bits.
+\texttt{seq} counts the recorded exchanges; \texttt{xseq} counts every one, the warm-up included.
+So with two warm-up exchanges \texttt{seq=0} is \texttt{xseq=2}.
+Both ends must run a probe with the same frame header (\cref{ch:record}).
+
+\section{\texttt{SETUP}}\label{sec:output-setup}
+
+Every role's first line is \texttt{SETUP}: the radio the run had, read back off the chip.
+\texttt{pac} is the exception: the chip holds it only as a tuned word, so it comes from the driver's applied configuration.
+Runs at different settings so stay apart in a capture:
+
+\begin{lstlisting}[style=out]
+SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 node=rpi-d role=twr_resp run=-
+\end{lstlisting}
+
+After the radio, the line says what the run read with:
+\begin{itemize}
+  \item \texttt{dblbuff} and \texttt{rxauto}, from the driver's configuration;
+  \item \texttt{send} (\texttt{immediate} or \texttt{delayed}, or \texttt{-} for a role that sends nothing) and \texttt{cir} (0 or 1), from the role, which knows them and the chip does not.
+\end{itemize}
+The two-way exchanges send immediately, \texttt{tx} with \texttt{--lead} sends delayed, \texttt{rx} and \texttt{temperature} send nothing.
+\texttt{cir} is 1 for a two-way run given \texttt{--cir}, 0 everywhere else.
+
+\section{\texttt{TEMP} and \texttt{SETTLE}}\label{sec:output-temp}
+
+The roles a node runs alone write no \texttt{TWR} record.
+They emit \texttt{TEMP} lines: elapsed seconds, the die in hundredths of a degree, the supply in millivolts.
+They come at the start, once a second and at the end.
+Under \texttt{--settle}, \texttt{rx} emits a \texttt{SETTLE} line per window in their place, closing on \texttt{state=settled} or \texttt{state=gave-up}.
+
+The \texttt{TEMP} lines of \texttt{rx}, and of \texttt{tx} under \texttt{--io}, are all read with the receiver on.
+The first is read after the receiver is started, the last before it is stopped, so the series has no step.
+Such a reading carries the driver's offset for it (\texttt{dw1000\_read\_temp\_vbat()}): temperature \qtyrange{1.7}{3.4}{\celsius} high, supply \qtyrange{425}{650}{\mV} low.
+\texttt{temperature} reads with the radio stopped.
+A settle run:
+
+\begin{lstlisting}[style=out]
+TEMP 0.0 3012 3298 node=rpi-d run=-
+SETTLE window=1 elapsed=30.0 mean=3105 spread=- threshold=20 state=unsettled node=rpi-d role=rx run=-
+...
+SETTLE window=9 elapsed=270.0 mean=3388 spread=14 threshold=20 state=settled node=rpi-d role=rx run=-
+TEMP 270.1 3378 3297 node=rpi-d run=-
+\end{lstlisting}
+
+\texttt{spread} is the largest minus the smallest of the last four window means.
+The die is settled when it is below the threshold.
+Why means and not readings, and why the spread and not each step, is in \cref{part:design} (\cref{sec:facts-settle,sec:facts-threshold}) and in \texttt{include/dw1000/probe/settle.h}.
+
+\section{The summary lines}\label{sec:output-summary}
+
+Each role ends with a summary line of its own.
+
+\begin{itemize}
+  \item \texttt{tx}: \texttt{tx: 3000/3000 started, 3000 completed, 0 consumed}; with \texttt{--lead}, the late ones too, and the latency line; then the frames behind their slot (\cref{sec:running-summary}).
+  \item \texttt{rx}: \texttt{rx: N frames received over S s} and \texttt{rx: N frames REJECTED by the chip}, the second separating corrupt frames from no frames.
+  \item \texttt{rx}: \texttt{rx: N receiver overruns} when both buffers were held and frames were lost.
+        The chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
+        So this line counts only on a node set otherwise.
+\end{itemize}
+
+\section{The status}\label{sec:output-status}
+
+\texttt{status} names the first link that failed in the chain POLL, RESPONSE, FINAL, REPORT, the instants, the arithmetic.
+So an attempt that does not resolve still says what was missing rather than dropping the exchange silently.
+\begin{itemize}
+  \item \texttt{ok} means no link failed.
+  \item \texttt{no-<thing>} is a frame or an instant that did not leave or arrive.
+  \item \texttt{bad-<thing>} is arithmetic that failed on instants that were all there.
+\end{itemize}
+
+\Cref{tab:output-status} lists the values in the order of precedence: the first that applies is the status.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Status & When \\
+    \midrule
+    \texttt{no-poll} & the POLL could not be sent (no transmit completion, \texttt{t\_sp} absent) \\
+    \texttt{no-response} & the POLL went and no RESPONSE came by the deadline \\
+    \texttt{no-final} & the RESPONSE came and the FINAL could not be sent (\texttt{t\_sf} absent) \\
+    \texttt{no-report} & the FINAL went (single-sided: the RESPONSE came) and no REPORT; this leaves no distance at all, every estimate needing the responder's instants \\
+    \texttt{no-t-rf} & double-sided, and the REPORT carried no \texttt{t\_rf}, the responder having run single-sided facing a double-sided initiator; set whatever \texttt{ss\_mm} is, which is judged on its own and printed when it could be computed \\
+    \texttt{bad-distance} & every instant the exchange needs is there and a distance it yields is not: one past 32 bits of tenths of a millimetre, or \texttt{sym\_mm} and \texttt{asym\_mm} with four intervals summing to zero or a product too large for 64 bits \\
+    \texttt{ok} & none of the above; every distance the exchange yields is printed (\texttt{ss\_mm} single-sided, all three double-sided) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The status values, in the order of precedence.}\label{tab:output-status}
+\end{table}
+
+The status never says which values a record carries: the \texttt{-} marks do.
+\texttt{ok} is the exception, which promises every distance the exchange yields.
+\texttt{resp\_temp} and \texttt{resp\_vbat}, the responder's die temperature and supply voltage (\cref{tab:record-reference}), are absent when the responder's die read was refused.
+The \texttt{drop\_*} counters on the \texttt{STATS} line separate \enquote{not heard} from \enquote{heard and rejected}.
+\texttt{drop\_overrun} is the only way a frame this program received is lost; see the ring in \texttt{src/capture.c}.
+
+\section{The CIR lines}\label{sec:output-cir}
+
+With \texttt{--cir}, a two-way run logs the channel impulse response of every frame of an exchange the node receives, the warm-up's included:
+\begin{itemize}
+  \item the initiator, its RESPONSE and REPORT;
+  \item the responder, the POLL and the FINAL.
+\end{itemize}
+The CIR is collected for analysis and never sent over the air.
+Each node logs what it received, and the two logs are joined afterwards on \texttt{xseq}, like the \texttt{TWRR} lines:
+
+\begin{lstlisting}[style=out]
+CIR xseq=7 frame=response fp_index=... rxpacc=... len=4064 data=... node=rpi-c role=twr_init run=-
+\end{lstlisting}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Field & Meaning \\
+    \midrule
+    \texttt{frame} & \texttt{poll}, \texttt{response}, \texttt{final} or \texttt{report} \\
+    \texttt{fp\_index} & that frame's \texttt{RX\_TIME.FP\_INDEX}, raw \\
+    \texttt{rxpacc} & that frame's \texttt{RX\_FINFO.RXPACC}, raw \\
+    \texttt{len} & the octets the CIR holds: 4064, the whole accumulator (\texttt{ACC\_MEM}, UM 7.2.38: 16-bit real then 16-bit imaginary per tap) \\
+    \texttt{data} & those octets in base64 (RFC 4648, with its padding), about \qty{5.4}{\kilo\byte} a line, not meant to be read by eye \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The fields of a \texttt{CIR} line.}\label{tab:output-cir}
+\end{table}
+
+\texttt{fp\_index} and \texttt{rxpacc} place the first path among the taps.
+A node keeps two CIRs an exchange, which is what it receives.
+A frame past them (a stale one of another exchange, accepted before the wait looked at its number) is still a line, \texttt{len=0 data=-}: a lost CIR.
+
+\paragraph{The cost is in the exchange.}
+The accumulator reads as zeros while the receiver is on (\texttt{DW1000.md}).
+So the read happens in \texttt{rx\_ok} with the receiver off, double buffered turning it off and back on.
+A read of the whole accumulator is about \qty{1.7}{\ms} of SPI on a Pi at \qty{20}{\MHz}.
+The reply delays grow by that much, and the timing the distance estimates rest on moves with them.
+So a CIR run is not comparable with a run without: the \texttt{SETUP} line's \texttt{cir=} tells the two apart.
+The responder's read of the POLL lengthens \texttt{reply1} (\cref{fig:cir-read}).
+In a four-frame exchange, the initiator's read of the RESPONSE lengthens \texttt{reply2} the same way.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{cir-read}
+  \caption{The responder, double buffered: after the POLL's \texttt{t\_rp}, the receiver off while \texttt{ACC\_MEM} is read (about \qty{1.7}{\ms}), then on; \texttt{reply1}, up to the RESPONSE's \texttt{t\_sr}, is longer by the read.}\label{fig:cir-read}
+\end{figure}
+
+The lines are written between exchanges, never inside one.
+So \texttt{--gap} on the initiator has to cover the write at both ends, the responder writing its own before it listens for the next POLL.
+A gap too short shows as \texttt{no-response} records.
+\texttt{--cir} needs the driver's accumulator read, which \texttt{build.sh} compiles in; a build without it refuses \texttt{--cir}.
+A single-sided CIR run pauses \qty{4}{\ms} before REPORT instead of \qty{2}{\ms}, at both ends, so the initiator's CIR read is done before the REPORT comes.
+Both ends must be given \texttt{--cir} for the two pauses to agree.

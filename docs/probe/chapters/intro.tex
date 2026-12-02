@@ -1,0 +1,71 @@
+\chapter{The probe}\label{ch:intro}
+
+The probe is an instrument, not a protocol.
+It runs one two-way-ranging exchange between two nodes, writes down every timestamp the chip reported and what those timestamps make of the distance, and exits.
+Or it runs one node alone (transmitting, listening, or idle) and writes down what its die temperature does meanwhile.
+Where a ranging stack decides what to do about a measurement, the probe only records it.
+So when a stack disagrees with the bench, there is something to compare against that has no opinion.
+
+\Cref{part:usage} is the \emph{how}: building, running, and reading the output.
+\Cref{part:design} is the \emph{why}: why there is an instrument at all (\cref{ch:why}), where it lives and how its pieces are split (\cref{ch:placement}), what the exchange looks like (\cref{ch:exchange}), and what each timestamp means (\cref{ch:record}).
+
+\section{What is here}\label{sec:intro-files}
+
+\Cref{tab:intro-files} lists the files under \texttt{probe/}.
+The public API is in \texttt{include/dw1000/probe/}; the files marked private are not part of it.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Path & Contents \\
+    \midrule
+    \texttt{DESIGN.md} & the reasoning \\
+    \addlinespace
+    \multicolumn{2}{@{}l}{\texttt{include/dw1000/probe/}: the API} \\
+    \quad\texttt{record.h} & the record, the line formats, the status values \\
+    \quad\texttt{role.h} & the role names \\
+    \quad\texttt{settle.h} & the settle rule and its parameters \\
+    \quad\texttt{radio.h} & the radio options, their checks and the \texttt{SETUP} line \\
+    \quad\texttt{exchange.h} & \texttt{twr\_init}, \texttt{twr\_resp} and their parameters \\
+    \quad\texttt{solo.h} & \texttt{tx}, \texttt{rx}, \texttt{temperature}, the read-backs \\
+    \quad\texttt{callbacks.h} & the four radio callbacks, with the receiver re-arm \\
+    \quad\texttt{osal.h} & what a host supplies \\
+    \addlinespace
+    \multicolumn{2}{@{}l}{\texttt{src/}: \texttt{role.c}, \texttt{record.c}, \texttt{settle.c}, \texttt{fmt.h}, \texttt{random.h}, free of \texttt{<dw1000/dw1000.h>}} \\
+    \quad\texttt{fmt.h} & the \texttt{-} rule for a string field (private) \\
+    \quad\texttt{random.h} & the generator of the \texttt{tx} jitter and the stress (private) \\
+    \addlinespace
+    \multicolumn{2}{@{}l}{\texttt{src/}: driving the chip} \\
+    \quad\texttt{radio.c} & the radio options' spelling and checks, and the \texttt{SETUP} line \\
+    \quad\texttt{exchange.c} & the two-node exchange \\
+    \quad\texttt{capture.c} & the event pass, the radio callbacks, the capture ring, the counts and the CIR read \\
+    \quad\texttt{capture.h} & the ring and the counts (private) \\
+    \quad\texttt{solo.c} & \texttt{tx}, \texttt{rx}, \texttt{temperature}, and the read-backs \\
+    \quad\texttt{stress.c} & the \texttt{tx} role's preemption stress \\
+    \quad\texttt{stress.h} & its entry points (private) \\
+    \addlinespace
+    \texttt{port/\{posix,zephyr\}/osal/src/osal.c} & the probe's OSAL, one per host \\
+    \texttt{app/unix/} & the Raspberry Pi application, and \texttt{build.sh} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The files of the probe, under \texttt{probe/}.}\label{tab:intro-files}
+\end{table}
+
+\section{The split}\label{sec:intro-split}
+
+The split is the point.
+\texttt{record.c}, \texttt{role.c}, \texttt{settle.c}, \texttt{fmt.h} and \texttt{random.h} are free of \texttt{<dw1000/\allowbreak dw1000.h>}.
+So the line format and the settle rule can be proved with no chip, no driver and no radio at all; \texttt{make tests} does that (\cref{sec:platforms-tests}).
+\texttt{radio.c}, \texttt{exchange.c}, \texttt{capture.c}, \texttt{solo.c} and \texttt{stress.c} are not free of it: they drive the chip.
+
+The probe's OSAL implements \texttt{include/dw1000/probe/osal.h} and nothing else: sleep, wait and wake, threads and pinning, and the line sink.
+
+The probe's state (the capture ring, the counts, the stress) is file-static: one chip instance per process.
+
+\section{One source, two applications}\label{sec:intro-zephyr}
+
+The same \texttt{src/} runs under Zephyr.
+The Zephyr application is this code with a different probe OSAL and a shell around it, not a second implementation.
+Every role and every read-back lives in \texttt{src/}, so the two applications differ only in how a value reaches the role (\cref{sec:platforms-two}).

@@ -1,0 +1,87 @@
+% The preamble the application manuals share (docs/probe, docs/sniffer).
+% A manual loads it with \usepackage{manual}; its latexmkrc puts docs/ on
+% TEXINPUTS. It sets its title with \manualtitle{name}{subtitle}.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{manual}[2026/12/02 decawave-drivers application manuals]
+\RequirePackage[T1]{fontenc}
+\RequirePackage[utf8]{inputenc}
+\RequirePackage{lmodern}
+\RequirePackage[a4paper,margin=25mm,headheight=15pt]{geometry}
+\RequirePackage{microtype}
+% Typewriter text keeps -- as two hyphens (long options), not an en dash.
+\DisableLigatures[-]{encoding = T1, family = tt*}
+% Typewriter text (emitted lines, messages) keeps one space after a colon
+% or full stop, as the program prints it.
+\AddToHook{cmd/ttfamily/after}{\frenchspacing}
+% Typewriter text does not protrude into the margin: an option that starts
+% a line (--opt) would sit about 3 pt left of the text around it.
+\SetProtrusion{encoding = T1, family = tt*}{-={0,0}}
+\RequirePackage{amsmath,amssymb,mathtools}
+\RequirePackage{booktabs,tabularx,siunitx,graphicx,enumitem,csquotes}
+\sisetup{range-phrase = {\text{--}}, range-units = single}
+% \today prints an ISO 8601 date (YYYY-MM-DD), never a US-ordered one.
+\RequirePackage{datetime2}
+\DTMsetstyle{iso}
+\RequirePackage{upquote}
+\RequirePackage{listings}
+\RequirePackage[prefix=s-]{xcolor-solarized}
+% The rule of a listing is pale; what it says (wrap arrow, comments) is
+% darker, both from the figures' palette.
+\colorlet{manualrule}{s-base1}
+\colorlet{manualannotation}{s-base01}
+\RequirePackage{tikz}
+\usetikzlibrary{positioning, fit, calc, backgrounds,
+  decorations.pathreplacing, arrows.meta, shapes.geometric}
+\tikzset{>=stealth}
+\RequirePackage{standalone}   % \input of the standalone figures in fig/
+
+% The chapter on every ordinary page, for a reader who opens the PDF
+% mid-chapter; chapter openings keep the plain style (page number only).
+\RequirePackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand*{\chaptermark}[1]{\markboth{\thechapter\quad #1}{}}
+\fancyhead[L]{\normalfont\small\nouppercase{\leftmark}}
+\fancyfoot[C]{\thepage}
+\renewcommand*{\headrulewidth}{0pt}
+
+% A compact chapter opening: "Chapter N" close above the title.
+\RequirePackage{titlesec}
+\titleformat{\chapter}[display]
+  {\normalfont\huge\bfseries}
+  {\large\chaptertitlename\ \thechapter}
+  {0.35\baselineskip}
+  {}
+\titlespacing*{\chapter}{0pt}{0pt}{1.2\baselineskip}
+
+% Captions below, label in bold, text small.
+\RequirePackage{caption}
+\captionsetup[table]{position=bottom,font=small,labelfont=bf,skip=5pt}
+\captionsetup[figure]{position=bottom,font=small,labelfont=bf,skip=5pt}
+
+% Code, command lines and emitted lines: ASCII only inside listings.
+\lstdefinestyle{probe}{
+  basicstyle=\ttfamily\small, columns=fullflexible, keepspaces=true,
+  upquote=true, breaklines=true, breakatwhitespace=false,
+  postbreak=\mbox{\textcolor{manualannotation}{$\hookrightarrow$}\space},
+  frame=leftline, rulecolor=\color{manualrule}, xleftmargin=1em,
+  captionpos=b, showstringspaces=false}
+\lstset{style=probe}
+\lstdefinestyle{sh}{style=probe, language=sh}
+\lstdefinestyle{c}{style=probe, language=C,
+  keywordstyle=\color{s-blue}, commentstyle=\color{manualannotation}\itshape}
+\lstdefinestyle{out}{style=probe}   % emitted lines, verbatim
+
+% A figure of fig/NAME.tex; a missing one is a build error.
+\newcommand*{\figinput}[1]{\input{fig/#1.tex}}
+
+\RequirePackage[hidelinks,pdfusetitle,pdfdisplaydoctitle,
+  bookmarksnumbered]{hyperref}
+\RequirePackage[nameinlink,noabbrev]{cleveref}   % after hyperref
+
+% The title: the instrument's name large, its subtitle below; the PDF
+% metadata gets a plain-text form of both.
+\newcommand*{\manualtitle}[2]{%
+  \title{\texorpdfstring
+    {{\Huge\bfseries #1}\\[0.5ex]{\Large #2}}
+    {#1 (#2)}}}

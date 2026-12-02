@@ -1,0 +1,123 @@
+\chapter{Interface}\label{ch:interface}
+% Long identifiers in \texttt cannot hyphenate; stretch the spaces instead.
+\sloppy
+
+\section{Two shells}\label{sec:interface-shells}
+
+\begin{itemize}
+  \item On a board: the console shell. The commands register under one
+    top-level noun, \texttt{probe}, with subcommands named after the
+    roles.
+  \item On a Linux host: argv and stdout.
+\end{itemize}
+A measurement is: attach with the command that selects the role and the
+power, then capture the console for the duration. Set-then-measure is the
+order the bench already uses. The commands themselves are in
+\cref{ch:running}; the platforms in \cref{ch:platforms}.
+
+\section{A board's settings stick, a host's do not}\label{sec:interface-stick}
+
+The two shells differ in one way that is behaviour, not spelling
+(\cref{tab:interface-shells}).
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}lXX@{}}
+    \toprule
+    & Board & Host \\
+    \midrule
+    Settings &
+      Node name, addresses, transmit power and double buffering hold
+      until changed, by their own command or by a role's option. &
+      Every invocation starts from the defaults. \\
+    Line buffer &
+      Holds 64 lines; a run that would not fit is refused rather than
+      losing its end. &
+      Grows. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Where the two shells differ in behaviour.}
+  \label{tab:interface-shells}
+\end{table}
+
+A board's settings stick because a board is a long-lived shell and every
+console attachment is expensive.
+
+\section{Records are buffered and dumped after the run}\label{sec:interface-buffered}
+
+Records are never emitted inline. The reference does the same, because a
+write that blocked between the frames of an exchange would land in the
+measurement.
+
+On a board the channel is a UART. A record of a few hundred bytes costs
+milliseconds, an amount that differs between board types because their
+console speeds differ. Emitting inline would backpressure the protocol
+\emph{differently on the two board types}: a board-type-dependent artifact
+in an instrument built to compare board types.
+
+The fixed exchange count has a second job: bounding the buffer. Where the
+rule and the buffer live is in \cref{sec:placement-four}.
+
+\section{The CIR exception}\label{sec:interface-cir}
+
+The CIR lines are the exception, and the contract says so.
+
+A CIR line carries the whole accumulator, 4064 octets as about \qty{5.4}{\kilo\byte} of
+base64, one per frame a node receives in an exchange. Buffered for the
+run, a board would hold a few exchanges' worth and a host megabytes.
+
+So the contract of \texttt{dw1000\_emit()}
+(\texttt{<dw1000/probe/osal.h>}) is \emph{never inside an exchange}, not
+\emph{only between runs}.
+\begin{itemize}
+  \item The roles write the CIR lines of an exchange straight to
+    \texttt{dw1000\_emit()} once the exchange is over: the initiator
+    inside its gap, the responder before it listens for the next POLL.
+  \item Every other line still goes through the run's buffer.
+\end{itemize}
+The write lands in no measurement, but it needs time the run must give it.
+The initiator's gap, counted from the end of an exchange, has to cover
+both ends' writes. That is why \texttt{--gap} is the initiator's to set.
+
+\subsection{What CIR mode costs inside the exchange}\label{sec:interface-cir-cost}
+
+What the mode costs inside the exchange is the read itself. The
+accumulator reads as zeros while the receiver is on (\texttt{DW1000.md}),
+so it is read in \texttt{rx\_ok}, where the frame has just come in.
+\begin{description}
+  \item[Single buffered] the chip is idle already.
+  \item[Double buffered] the driver has the receiver up again for the next
+    frame. The probe turns it off (keeping the events it raised), reads,
+    and enables it again, which is what the driver had done. A frame
+    arriving during the read is lost: the price of keeping double
+    buffering rather than dropping it for CIR runs.
+  \item[Over a send] on the air, or a receiver a send's
+    \texttt{WAIT4RESP} put up, the read would change what the run does
+    next. It is skipped, and the line says the CIR was lost.
+\end{description}
+
+The read is about \qty{1.7}{\ms} of SPI on a Pi at \qty{20}{\MHz}. The
+responder's reply to POLL and the initiator's to RESPONSE each take that
+much longer. The \texttt{SETUP} line's \texttt{cir=1} is what keeps such
+runs apart from the others.
+
+Which frames are read is decided in \texttt{rx\_ok} from what it can see:
+the mark, the destination and the two types the role waits for. The
+source and the exchange number are the wait's to check, so a stale frame
+of the right type is read too. The storage holds two CIRs an exchange; a
+frame past it prints as a lost CIR rather than being dropped.
+
+\section{Rejected alternatives to a run-time setting}\label{sec:interface-rejected}
+
+Do \textbf{not} reach for the alternatives to a run-time setting.
+
+\begin{description}
+  \item[A build option plus a reflash] costs a build and a flash per
+    value. Reflashing power-cycles the board, which resets the die and
+    restarts the thermal settling.
+  \item[Writing memory over SWD] does not work at all. Transmit power
+    reaches the chip from exactly one write site inside the driver's radio
+    tuning, reached only from \texttt{dw1000\_configure()}, reading the
+    driver's own copy of the configuration, which it holds by value.
+    Poking the application's struct reaches neither the copy nor the chip.
+\end{description}

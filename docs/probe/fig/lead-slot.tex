@@ -1,0 +1,111 @@
+\documentclass[tikz,border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, calc}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% One slot of a tx --lead run, not to scale
+%   axis:    slot i (0) to slot i+1 (gap), time to the right
+%   events:  SYS_TIME read (behind the slot), RMARKER (the lead after
+%            the read), TXSTRT (a preamble before RMARKER), frame end
+%            (the airtime after TXSTRT)
+%   frame:   box from TXSTRT to its end, the preamble shaded
+%   dims:    behind and lead above the axis; airtime and gap below it
+%   G row:   G = gap - lead - airtime as lengths laid end to end under
+%            the gap: a fixed threshold, not a sequence of events; a
+%            dashed mark carries G up to the axis
+%   sources: probe/src/solo.c:495-545, probe/README.md:278-299
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, calc
+\begin{tikzpicture}
+  % Lengths in cm; none is to scale, only their order matters.
+  \def\Gap{12.8}    % slot i to slot i+1
+  \def\Behind{1.6}  % slot i to the SYS_TIME read
+  \def\Lead{5.2}    % the read to RMARKER
+  \def\Pre{1.1}     % the preamble: TXSTRT to RMARKER
+  \def\Air{4.0}     % the airtime: TXSTRT to the frame's end
+  \def\Row{0.75}    % vertical pitch of the dimension rows
+  \pgfmathsetmacro\xRead{\Behind}
+  \pgfmathsetmacro\xRm{\Behind+\Lead}
+  \pgfmathsetmacro\xTs{\xRm-\Pre}
+  \pgfmathsetmacro\xEnd{\xTs+\Air}
+  \pgfmathsetmacro\xG{\Gap-\Lead-\Air}
+  \tikzset{
+    axis/.style={->, draw=s-base01, thick},
+    lbl/.style={font=\small\sffamily, text=s-base01},
+    note/.style={font=\footnotesize\sffamily, text=s-base01, align=center,
+      inner sep=2pt},
+    dim/.style={<->, draw=s-base01, thin},
+    thr/.style={<->, draw=s-orange, thin},
+    guide/.style={draw=s-base1, dashed, thin},
+    frame/.style={draw=s-cyan, fill=s-cyan!15},
+    pre/.style={draw=s-cyan, fill=s-cyan!40},
+  }
+
+  % ── Axis and events ────────────────────────────────────────────
+  \coordinate (si)   at (0,0);
+  \coordinate (sj)   at (\Gap,0);
+  \coordinate (read) at (\xRead,0);
+  \coordinate (rm)   at (\xRm,0);
+  \coordinate (ts)   at (\xTs,0);
+  \coordinate (fe)   at (\xEnd,0);
+  \coordinate (g)    at (\xG,0);
+  \coordinate (top)  at (0,2*\Row);
+  \coordinate (bot)  at (0,-4*\Row);
+
+  \fill[pre]   (ts) rectangle (\xRm,0.45);
+  \fill[frame] (rm) rectangle (\xEnd,0.45);
+  \draw[draw=s-cyan] (ts) rectangle (\xEnd,0.45);
+  \node[note] at ($(ts)!0.5!(rm)+(0,0.225)$) {pre.};
+  \node[note] at ($(rm)!0.5!(fe)+(0,0.225)$) {frame};
+
+  \draw[guide] (si |- top) -- (si |- bot);
+  \draw[guide] (sj |- top) -- (sj |- bot);
+  \draw[axis] ($(si)+(-0.4,0)$) -- ($(sj)+(0.6,0)$)
+    node[at end, right, note] {t};
+  \foreach \c in {si, sj, read, rm, ts}
+    \draw[draw=s-base01] ($(\c)+(0,-0.08)$) -- ($(\c)+(0,0.08)$);
+  \node[lbl, anchor=south] at (si |- top) {slot $i$};
+  \node[lbl, anchor=south] at (sj |- top) {slot $i{+}1$};
+
+  \node[note, anchor=north]      at (read) {SYS\_TIME\\read};
+  \node[note, anchor=north east] at (ts)   {TXSTRT};
+  \node[note, anchor=north west] at (rm)   {RMARKER};
+
+  % ── Above: behind and lead ─────────────────────────────────────
+  \draw[guide] (read) -- (read |- 0,1.4*\Row);
+  \draw[guide] (rm)   -- (rm |- 0,1.4*\Row);
+  \draw[dim] (si |- 0,1.4*\Row) -- node[note, above] {behind}
+    (read |- 0,1.4*\Row);
+  \draw[dim] (read |- 0,1.4*\Row) -- node[note, above] {lead}
+    (rm |- 0,1.4*\Row);
+
+  % ── Below: airtime and gap ─────────────────────────────────────
+  \draw[guide] (ts) -- (ts |- 0,-1.4*\Row);
+  \draw[guide] (fe) -- (fe |- 0,-1.4*\Row);
+  \draw[dim] (ts |- 0,-1.4*\Row) -- node[note, below] {airtime}
+    (fe |- 0,-1.4*\Row);
+  \draw[dim] (si |- 0,-2.4*\Row) -- node[note, fill=white, pos=0.62] {gap}
+    (sj |- 0,-2.4*\Row);
+
+  % ── The threshold: G = gap - lead - airtime ────────────────────
+  \draw[guide, draw=s-orange] (g) -- (g |- 0,-3.4*\Row);
+  \draw[thr] (si |- 0,-3.4*\Row) -- node[note, below, text=s-orange] {G}
+    (g |- 0,-3.4*\Row);
+  \draw[thr] (g |- 0,-3.4*\Row) -- node[note, below] {lead}
+    ++(\Lead,0) coordinate (gl);
+  \draw[thr] (gl) -- node[note, below] {airtime} (sj |- 0,-3.4*\Row);
+
+  \node[note, align=left, text width=\Gap cm, anchor=north west,
+        yshift=-1mm] at (bot) {%
+    G = gap $-$ lead $-$ airtime, a fixed threshold: lengths, not
+    events. A frame more than G behind its slot is counted in K.\\
+    Under \texttt{-{}-jitter} (a plain \texttt{tx}, never with
+    \texttt{-{}-lead}), slot $i$ itself moves later by the frame's draw.};
+\end{tikzpicture}
+
+\end{document}

@@ -1,0 +1,136 @@
+\chapter{Why there is an instrument}\label{ch:why}
+% Long identifiers in \texttt cannot hyphenate; stretch the spaces instead.
+\sloppy
+
+This part is design and contract: what the probe is, why it exists apart
+from the production stack, and the contract its record and its exchange
+keep. Building and running it are in \cref{ch:intro,ch:running}. The code
+it describes is \texttt{probe/src/}, \texttt{probe/include/dw1000/probe/}
+and the Unix application in \texttt{probe/app/unix/}. Numbers quoted here
+are quoted because a rule rests on them; the driver-side record is
+\texttt{AUDIT.md}.
+
+The Zephyr application's own facts (the CDC-ACM console wedge, one console
+attachment per role, the console baud in the board overlay, stack sizes,
+immediate logging) are properties of that application and live with it,
+not here.
+
+\section{The gap}\label{sec:why-gap}
+
+A pair-baseline measurement wants the same numbers from every link:
+\begin{itemize}
+  \item received signal strength;
+  \item first-path strength;
+  \item both dies' temperature;
+  \item the distance as measured from each end separately;
+  \item the link's asymmetry.
+\end{itemize}
+The reference implementation, Ruby TWR roles on a Linux host with a
+DW1000, produces all of these. A board
+running the production stack produces one number: the count of exchanges
+that resolved. No board speaks the instrument's exchange.
+
+Counts alone are useless as evidence. Three effects show why.
+\begin{description}
+  \item[Resolved counts cannot explain themselves.] Two pairs at
+    essentially the same distance, with every other radio off, can differ
+    by an order of magnitude in exchanges resolved. Nothing in a count
+    says whether that is the antenna, the placement or the stack.
+  \item[Transmit power matters, not monotonically.] It matters
+    enormously at short range. On a pair at bench distances, completions can fall to
+    zero in both directions at the top of the power range while a low
+    setting completes most of them. Received power tracks the setting, so
+    the effect is real. A board whose transmit power is fixed at build
+    time cannot be swept at all.
+  \item[Die temperature is not stationary during a measurement.] Antenna
+    delay drifts with it, so a measurement taken on a chip that is still
+    warming is not the measurement wanted. Boards report no temperature.
+\end{description}
+
+\section{What heats the chip}\label{sec:why-heat}
+
+What heats the chip is the \emph{receiver being enabled}, not traffic.
+\begin{itemize}
+  \item A chip with its receiver on and nothing arriving climbs by several
+    degrees a minute.
+  \item The same chip with the radio off cools.
+  \item A transmitter sending thousands of frames barely moves.
+\end{itemize}
+The rate is board-dependent, by more than a factor of two between board
+types. The two ends of a cross-type pair therefore settle at different
+temperatures and approach them at different speeds.
+
+Two consequences follow; they shape the settle rule (\cref{sec:facts-settle}).
+\begin{enumerate}
+  \item A node settles itself, alone: no peer, no transmitter, no
+    coordination. Each end enables its receiver and waits for its own
+    temperature to stop moving.
+  \item Receiver-on time is a systematic error source for every ranging
+    measurement on the bench, not only the probe's.
+\end{enumerate}
+
+The probe exists to make every node answer the same questions, by running
+the same instrument everywhere.
+
+\section{What it is, and what it is not}\label{sec:why-scope}
+
+\paragraph{It talks only to other probes.} It does not implement the
+production ranging protocol and does not interoperate with the production
+firmware on air. This is settled, not open. The probe core runs on a Linux
+host as well as on a board, so it costs nothing: every node can be a probe,
+so every pair is a probe pair. The Ruby TWR roles stop being the thing to
+imitate and become the independent cross-check.
+
+\paragraph{It measures the radio path.} The probe measures the antennas,
+the placement, the power and the temperature, not the production
+firmware's behaviour on that path. For \enquote{is this link any good} it
+is the right instrument. For \enquote{why does the production stack do
+badly on this link} it is the wrong one; such questions stay with the
+stacks.
+
+\paragraph{It is small.} The production stack is the thing under test.
+Its known defects are of three kinds:
+\begin{itemize}
+  \item a protocol defect that costs a third of all exchanges between two
+    nodes;
+  \item a received-power estimate off by a fraction of a \unit{\dB};
+  \item a stale transmit completion that hands back the previous frame's
+    timestamp.
+\end{itemize}
+An instrument sharing that code cannot tell whether a bad number is the
+link or the stack. A probe implementing one fixed exchange has very little
+to be wrong about. It carries no ranging protocol, no UAV layer, no
+host-link library, no accelerometer, no GUI and no sniffer.
+
+\section{The independence boundary}\label{sec:why-boundary}
+
+The probe shares \textbf{the DW1000 driver, and nothing above it}
+(\cref{tab:why-boundary}).
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}lX@{}}
+    \toprule
+    & What \\
+    \midrule
+    Shared &
+      The register layout, the timestamp path, the receive-power
+      estimate, the transmit power encoding. \\
+    Not shared &
+      The production stack in its entirety: no protocol core, no ranging
+      state machine, no ranging history, no OSAL of its own, no syslog of
+      its own. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{What the probe shares with the production stack.}
+  \label{tab:why-boundary}
+\end{table}
+
+The shared part is unavoidable. Any instrument for this chip goes through a
+driver, and writing a second one would be a larger thing to be wrong about
+than the one being avoided.
+
+The limitation that follows: \textbf{a driver-level defect is invisible to
+this instrument.} When the probe and the production stack disagree, the
+probe is evidence. When they agree, they may be agreeing on a driver bug.
+\texttt{AUDIT.md} is where that risk is managed.

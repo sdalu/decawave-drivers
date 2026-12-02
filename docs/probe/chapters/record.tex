@@ -1,0 +1,347 @@
+\chapter{The record}\label{ch:record}
+% Long identifiers in \texttt cannot hyphenate; stretch the spaces instead.
+\sloppy
+
+One record is one line per exchange attempt, emitted by the initiator
+(\cref{sec:exchange-ds}). This chapter gives its contract; reading it is in
+\cref{ch:output}.
+
+\section{Field order}\label{sec:record-order}
+
+The line is \texttt{TWR} followed by \texttt{key=value} pairs, in five
+groups, in this order:
+\begin{enumerate}
+  \item the reference's fields, in the order the Ruby roles emit them
+    (\cref{tab:record-reference});
+  \item four fields of the probe's own (\cref{tab:record-own});
+  \item sixteen receive diagnostics, eight per side
+    (\cref{tab:record-diag});
+  \item \texttt{xseq} (\cref{sec:record-xseq});
+  \item \texttt{status=} and the provenance (\cref{sec:record-departures}).
+\end{enumerate}
+The probe's fields come after the reference's, so a positional reader of
+the reference's fields still works.
+
+\section{The reference's fields and their units}\label{sec:record-reference}
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}lXl@{}}
+    \toprule
+    Field & Value & Unit \\
+    \midrule
+    \texttt{seq} & Recorded attempt number & \\
+    \texttt{t\_sp} & POLL sent & device clock ticks \\
+    \texttt{t\_rp} & POLL received & device clock ticks \\
+    \texttt{t\_sr} & RESPONSE sent & device clock ticks \\
+    \texttt{t\_rr} & RESPONSE received & device clock ticks \\
+    \texttt{t\_sf} & FINAL sent & device clock ticks \\
+    \texttt{t\_rf} & FINAL received & device clock ticks \\
+    \texttt{sym\_mm} & Symmetric estimate, \cref{eq:exchange-sym} & \unit{\mm} \\
+    \texttt{asym\_mm} & Asymmetric estimate, \cref{eq:exchange-asym} & \unit{\mm} \\
+    \texttt{resp\_temp} & Responder's die temperature &
+      \qty{0.01}{\degreeCelsius} \\
+    \texttt{resp\_vbat} & Responder's voltage & \unit{\mV} \\
+    \texttt{init\_temp} & Initiator's die temperature &
+      \qty{0.01}{\degreeCelsius} \\
+    \texttt{init\_vbat} & Initiator's voltage & \unit{\mV} \\
+    \texttt{resp\_rx} & Responder's receive power, negated &
+      \qty{0.01}{dBm} \\
+    \texttt{resp\_fp} & Responder's first-path power, negated &
+      \qty{0.01}{dBm} \\
+    \texttt{init\_rx} & Initiator's receive power, negated &
+      \qty{0.01}{dBm} \\
+    \texttt{init\_fp} & Initiator's first-path power, negated &
+      \qty{0.01}{dBm} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The reference's fields, one row each, in the order the Ruby
+    roles emit them. \texttt{resp\_} is the responder, \texttt{init\_}
+    the initiator.}
+  \label{tab:record-reference}
+\end{table}
+
+A missing value is rendered \texttt{-}. Distances are signed
+(\cref{sec:exchange-estimators}).
+
+\section{The probe's own fields}\label{sec:record-own}
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}lX@{}}
+    \toprule
+    Field & Value \\
+    \midrule
+    \texttt{exchange} & Which exchange ran: \texttt{ss} or \texttt{ds}. \\
+    \texttt{ss\_mm} & The single-sided estimate, \cref{eq:exchange-ss},
+      in \unit{\mm}. \\
+    \texttt{init\_ttck\_ppm} & The responder's clock offset from the
+      chip's timing tracking. \\
+    \texttt{init\_carint\_ppm} & The responder's clock offset from the
+      chip's carrier integrator. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The four fields the probe appends after the reference's.}
+  \label{tab:record-own}
+\end{table}
+
+The two clock offsets are the responder's clock offset as the initiator's
+receiver tracked it on the RESPONSE. They are in \unit{ppm} with three decimals
+(parts per billion in the record).
+\begin{itemize}
+  \item They are taken on the RESPONSE because it closes
+    $\mathrm{round}_1$, whose partner $\mathrm{reply}_1$ is the interval
+    on the responder's clock a single-sided estimate has to correct.
+  \item They are read inside \texttt{rx\_ok}, with the frame: double
+    buffered, the integrator is the driver's per-frame sample only until
+    the callback returns.
+\end{itemize}
+
+\section{Receive diagnostics}\label{sec:record-diag}
+
+Sixteen fields follow, eight per side: \texttt{resp\_\textit{name}} and
+\texttt{init\_\textit{name}} for each name of \cref{tab:record-diag}, the
+eight \texttt{resp\_} fields first.
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Name & Register & User Manual \\
+    \midrule
+    \texttt{rxpacc} & \texttt{RXPACC} & 7.2.18 \\
+    \texttt{rxpacc\_nosat} & \texttt{DRX\_RXPACC\_NOSAT} & \\
+    \texttt{fp\_index} & \texttt{FP\_INDEX} & 7.2.23 \\
+    \texttt{fp\_ampl1} & \texttt{FP\_AMPL1} & 7.2.23 \\
+    \texttt{fp\_ampl2} & \texttt{FP\_AMPL2} & 7.2.20 \\
+    \texttt{fp\_ampl3} & \texttt{FP\_AMPL3} & 7.2.20 \\
+    \texttt{std\_noise} & \texttt{STD\_NOISE} & 7.2.20 \\
+    \texttt{cir\_pwr} & \texttt{CIR\_PWR} & 7.2.20 \\
+    \bottomrule
+  \end{tabular}
+  \caption{The receive diagnostics, per side, in order.}
+  \label{tab:record-diag}
+\end{table}
+
+\begin{itemize}
+  \item They are the raw register values
+    \texttt{dw1000\_rx\_get\_diagnostics()} reads, unscaled, in the User
+    Manual's units.
+  \item \texttt{resp\_} is the responder's reception of the POLL;
+    \texttt{init\_} is the initiator's reception of the RESPONSE. These
+    are the frames \texttt{resp\_rx}/\texttt{resp\_fp} and
+    \texttt{init\_rx}/\texttt{init\_fp} are estimated on.
+  \item Six of the eight values are what those estimates are computed
+    from, so a reader can redo them, or compute another.
+  \item Each has its own presence bit and prints \texttt{-} when its
+    frame's values never reached the record.
+  \item The responder's eight travel in REPORT, words 8 to 15 after the
+    presence word, taken when the POLL was captured.
+\end{itemize}
+
+\section{The exchange number: \texttt{xseq}}\label{sec:record-xseq}
+
+The last of the probe's own fields is the exchange number the frames
+carried, \texttt{xseq}.
+\begin{itemize}
+  \item \texttt{seq} counts the recorded attempts.
+  \item \texttt{xseq} counts every attempt, the warm-up included, and is
+    what the frame header carries, on 32 bits.
+\end{itemize}
+
+Every frame of an exchange carries \texttt{xseq}, and each end matches on
+all 32 bits. A frame of an exchange 256 attempts earlier is therefore not
+taken for the current one, and the two ends' accounts of one exchange can
+be joined on it. Both ends must share the header: a probe of either side
+built without it does not match the other's frames.
+
+\Cref{fig:frame-header} shows the header byte by byte, as
+\texttt{frame\_build\_header()} in \texttt{probe/src/exchange.c} builds
+it. The low byte of \texttt{xseq} is where the reference's one-byte
+sequence is (byte 4); bits 8 to 31 are in header bytes 9 to 11.
+\texttt{dst} and \texttt{src} are little-endian.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{frame-header}
+  \caption{The probe frame header. Bytes 0 to 2: the mark \texttt{'d'},
+    \texttt{'w'}, \texttt{'p'}; byte 3: the type; byte 4: \texttt{xseq}
+    bits 0 to 7; bytes 5 and 6: \texttt{dst}; bytes 7 and 8:
+    \texttt{src}; bytes 9 to 11: \texttt{xseq} bits 8 to 31.}
+  \label{fig:frame-header}
+\end{figure}
+
+\section{Departures from the reference}\label{sec:record-departures}
+
+Two departures are deliberate, besides addressing
+(\cref{sec:exchange-addressing}).
+
+\subsection{A line for every attempt, and \texttt{status=}}\label{sec:record-status}
+
+The Ruby roles emit nothing at all for an exchange that does not resolve.
+Mirroring that exactly would make the probe a \emph{regression} on the one
+statistic boards already provide, the resolved count. The probe emits a
+line per attempt, carrying whatever instants arrived.
+
+\texttt{status=} names the first link that failed in the chain
+\begin{center}
+  POLL $\to$ RESPONSE $\to$ FINAL $\to$ REPORT $\to$ the instants $\to$
+  the arithmetic.
+\end{center}
+\begin{itemize}
+  \item \texttt{ok}: none failed.
+  \item \texttt{no-<thing>}: a lost frame or instant.
+  \item \texttt{bad-<thing>}: failed arithmetic.
+\end{itemize}
+The values are in \texttt{<dw1000/probe/record.h>}, in that precedence
+order.
+
+\texttt{status=} never says which values exist: the \texttt{-} marks do.
+The exception is \texttt{ok}, which promises that every distance the
+exchange yields is printed. The record has neither of two alternatives:
+\begin{itemize}
+  \item a separate \texttt{distances=} key, which would restate the
+    presence marks and could contradict \texttt{status=};
+  \item a partial-distance status, because \texttt{bad-distance} already
+    keeps \texttt{ss\_mm} in its cases.
+\end{itemize}
+
+\subsection{Provenance}\label{sec:record-provenance}
+
+The record says where it came from: \texttt{node}, \texttt{role} and
+\texttt{run}. \texttt{run} prints \texttt{-} in every line, because no API
+carries a run id yet.
+
+Transmit power is not on the \texttt{TWR} line. It rides the
+\texttt{STATS} summary, as in the reference, so that one parser still
+serves both.
+
+\section{What a transmit power read-back is worth}\label{sec:record-readback}
+
+A read-back checks the chip, not the driver's arithmetic.
+\begin{itemize}
+  \item The driver's cached transmit power is \textbf{not} the request.
+    The clamp and the encode happen first, and the automatic setting is
+    resolved out of the power table, so the cache already holds the exact
+    word that goes on the wire.
+  \item Reading back does not catch an encoder defect. The decode is the
+    exact inverse of the encode, so a wrong encoder round-trips cleanly
+    through its matching decoder.
+\end{itemize}
+
+What a read-back is worth is narrower, and it is enough: \textbf{it
+asserts that the chip is in the state the driver believes.} A write that
+did not land, a reset, a brownout, a radio that came up wrong: none of
+those are visible in the cache, and all of them invalidate every number in
+the run. For a production stack that is not worth a bus transaction. For
+an instrument it is, because nothing else in the record would reveal it.
+That class includes a board whose DW1000, after a flash, reports no
+transmissions until it is power-cycled.
+
+So the probe does one SPI read per run, as a cheap assertion that the
+radio is configured as assumed. \texttt{dw1000\_tx\_get\_power()} and
+\texttt{dw1000\_tx\_power\_to\_05db()} exist in the driver for it. The
+\texttt{STATS} line reports the read-back value and says it was read, so a
+later reader knows which it is.
+
+\section{Radio configuration parity}\label{sec:record-parity}
+
+Radio configuration parity is not a formality. A field that differs
+between the probe and the production stack fails in one of two ways, and
+how each is caught says what to build (\cref{tab:record-parity}).
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}lXX@{}}
+    \toprule
+    Field & The fault & How it is caught \\
+    \midrule
+    Antenna delay &
+      Calibrated at the wrong distance: a delay tens of ticks out, about
+      a tenth of a metre of range. &
+      In \emph{seconds}: both firmwares log the delay at boot, and the
+      two lines sit next to each other. \\
+    Proprietary SFD bit &
+      Clear in the probe where the production stack sets it. &
+      Only by reading two source trees side by side for a field the
+      probe does not set. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The two classes of parity failure.}
+  \label{tab:record-parity}
+\end{table}
+
+The SFD bit is not cosmetic. It selects the \texttt{CHAN\_CTRL} SFD mode
+and with it the \texttt{RXPACC} adjustment, which is the $N$ of the
+UM~\S4.7.1 power formula. With the bit clear, the probe's received power
+sits a few tenths of a \unit{\dB} from the production stack's: the same
+magnitude as the estimate error this instrument exists to detect.
+
+The second class is slow to find while the boot log carries the antenna
+delay and nothing else. So every run states its \textbf{full} radio
+configuration in one line, in a fixed order: the \texttt{SETUP} line each
+role emits before anything else.
+\begin{itemize}
+  \item The radio: channel, PRF, bitrate, preamble length, PAC, both
+    codes, the SFD, both antenna delays and the transmit power.
+  \item After the radio, the conditions it reads under:
+    \texttt{dblbuff}, \texttt{rxauto}, \texttt{send}, \texttt{cir}.
+\end{itemize}
+The values are read back off the chip, the PAC apart: the chip holds a
+tuned \texttt{DRX\_TUNE2} word and not the size, so \texttt{pac} comes
+from the driver's applied configuration. A difference then costs a diff
+rather than an afternoon; the next such field cannot hide by being one
+nobody thought to check; and two runs at different settings cannot be
+confused afterwards.
+
+Antenna delay alone is not enough, for the same reason. Channel, PRF,
+preamble length, PAC size, data rate, SFD mode and preamble code all move
+both range and received power. The receive-power estimate takes a
+PRF-dependent constant and the preamble accumulation count; choosing the
+wrong constant is an error of several \unit{\dB}, larger than the effects being
+chased. \textbf{The probe does not re-implement it}:
+\texttt{dw1000\_rx\_get\_power\_estimate()} already does, citing
+UM~\S4.7.1 and \S4.7.2. That is the shared-driver boundary working as
+intended (\cref{sec:why-boundary}), and it is also why a defect in that
+estimate is one the probe cannot see.
+
+\subsection{Every radio field is a run-time setting}\label{sec:record-runtime}
+
+Every one of these is a run-time setting on both platforms, as transmit
+power is.
+\begin{enumerate}
+  \item The shell takes the value. \texttt{probe/src/radio.c} spells the
+    options, so both shells take the same ones.
+  \item It validates through the driver before the chip is touched: each
+    field by \texttt{<dw1000/dw1000\_validate.h>}, the combination by
+    \texttt{dw1000\_radio\_is\_valid()}, the check
+    \texttt{dw1000\_configure()} itself makes.
+  \item \texttt{dw1000\_configure()} applies the radio, and moves the
+    estimate's PRF constant and \texttt{RXPACC} adjustment with it. The
+    power fields therefore always describe the configuration the run had.
+\end{enumerate}
+The antenna delays are written by \texttt{dw1000\_initialise()} alone. A
+board changing one brings the chip up again; a host sets them before it
+brings the chip up at all.
+
+An antenna delay is calibrated on one channel. A run on another channel
+keeps the default delay unless given one, and its absolute distances are
+then off by the difference, tens of centimetres between channels. Give
+such a run its own \texttt{--antenna-delay}.
+
+\subsection{Temperature is absolute, by construction}\label{sec:record-temp}
+
+DW1000 die temperature is absolute only after the OTP calibration reading
+is applied. The driver applies it, so reporting one node's reading
+alongside another's is a claim the driver already supports.
+
+\texttt{dw1000\_read\_temp\_vbat()} returns \texttt{bool} and refuses
+(false, nothing written to the chip) while a send is pending. The
+responder reads once, when it has just received the POLL; the initiator
+once, when its exchange is over; neither retries. A \texttt{-} in a
+temperature or voltage field therefore means one of two things:
+\begin{itemize}
+  \item the value never travelled (a peer's reading absent from a REPORT
+    frame);
+  \item the read was refused.
+\end{itemize}

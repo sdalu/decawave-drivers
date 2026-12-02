@@ -1,0 +1,285 @@
+\chapter{Where the probe lives}\label{ch:placement}
+% Long identifiers in \texttt cannot hyphenate; stretch the spaces instead.
+\sloppy
+
+The probe core lives in the \texttt{decawave-drivers} repository, beside
+the driver it characterises, with one thin shell per platform outside it
+(\cref{tab:placement-tree}).
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}lX@{}}
+    \toprule
+    Path & Holds \\
+    \midrule
+    \texttt{probe/} & The core: chip-generic mechanism. \\
+    \texttt{probe/port/<os>/osal/} & Host glue: wait, threads, line sink. \\
+    \texttt{probe/app/unix/} & The Linux shell: pin wiring, argv. \\
+    \texttt{hw/drivers/dw1000/} & The driver (shared, deliberately). \\
+    \texttt{port/<os>/} & The driver's own OSAL ports. \\
+    \texttt{docs/} & The application notes aps011, aps013, aps014,
+      aps006 and others. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The repository, as far as the probe is concerned.}
+  \label{tab:placement-tree}
+\end{table}
+
+\section{Why here}\label{sec:placement-why}
+
+Three reasons, all already true of the repository.
+
+\begin{enumerate}
+  \item \textbf{The subject matter is here.} \texttt{docs/} holds the
+    application notes on sources of error in two-way ranging, on two-way
+    ranging itself, on antenna delay calibration and on channel effects.
+    That is the probe's entire bibliography, next to an \texttt{AUDIT.md}
+    that audits the driver against the User Manual. Everything the probe
+    measures is chip characterisation, not swarm protocol.
+  \item \textbf{The portability is here.} \texttt{dw1000.cmake} declares
+    seven OSAL ports, written and in use. The driver already builds
+    standalone against \texttt{OSAL=unix}. A Linux port of the probe
+    therefore costs a \texttt{main.c}, not a port.
+  \item \textbf{One commit is one instrument.} A measurement is
+    interpretable only if the driver that produced it is known, and the
+    driver is partly what is under suspicion. Co-located, the pairing
+    cannot be forged.
+\end{enumerate}
+
+\section{Why not in the production stack's tree}\label{sec:placement-not-there}
+
+That tree's lower layers cannot be taken without its core.
+\begin{itemize}
+  \item Its OSAL calls into the core's syslog.
+  \item Its hardware-abstraction contract includes a core header.
+  \item Its Zephyr build wraps everything in one config symbol, with the
+    core sources unconditional.
+\end{itemize}
+No configuration takes the OSAL without the core.
+
+This is policy, not accident: that tree's own design document calls the
+core indivisible. Detangling it to host an instrument would mean
+overturning that, in the tree where the protocol under test is actively
+being changed. This repository's Zephyr module is all-or-nothing in the
+same way, but here all-or-nothing yields exactly the driver the probe
+wants: the same mechanism has the opposite consequence.
+
+\section{Naming: \texttt{dw1000\_probe}, not \texttt{probe}}\label{sec:placement-naming}
+
+The component is \texttt{probe/} as a directory. Everything it exports
+carries the driver's prefix (\cref{tab:placement-names}), as the driver's
+ports already do.
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Namespace & Spelling \\
+    \midrule
+    Include path & \texttt{<dw1000/probe/record.h>} \\
+    C symbols and types & \texttt{dw1000\_probe\_*} \\
+    CMake variables & \texttt{DW1000\_PROBE\_*} \\
+    Kconfig & \texttt{CONFIG\_DW1000\_PROBE} \\
+    \bottomrule
+  \end{tabular}
+  \caption{The prefix in each namespace.}
+  \label{tab:placement-names}
+\end{table}
+
+Two reasons beyond convention:
+\begin{itemize}
+  \item A bare \texttt{probe} collides with the bench's own vocabulary,
+    where \emph{probe} means the \textbf{debug adapter}, the CMSIS-DAP or
+    J-Link. Naming the instrument \texttt{probe} too produces sentences
+    like \enquote{flash the probe onto the board through the probe}. There
+    is no compile-level clash in Zephyr, which is what makes it worth
+    writing down: the collision is in comprehension, so nothing would ever
+    have errored.
+  \item \texttt{.probe} is the universal driver-init verb in Zephyr and
+    Linux idiom, so a \texttt{probe\_*} prefix inside a \emph{driver}
+    library reads wrong.
+\end{itemize}
+
+The board's shell noun stays \texttt{probe}. At a board's console there is
+no debug adapter to confuse it with; the ambiguity lives in the flashing
+vocabulary, not the console one.
+
+\section{The split line: mechanism, host, values}\label{sec:placement-split}
+
+This repository is a general library with a licence, version tags and seven
+ports. Bench specifics must not leak into it. A two-way split of
+\enquote{chip-generic versus bench-specific} is the wrong shape, for two
+reasons.
+\begin{itemize}
+  \item Most of what a second bench would change is neither code nor
+    format but \textbf{values}: addresses, radio configuration, antenna
+    delays, counts, gaps, timeouts, settle thresholds. Their type, unit,
+    default and validation are chip facts; only the value is the bench's.
+  \item The driver's port contract offers a delay, the IO lines, SPI and
+    an assert. Where the port has one, it also offers a monotonic host
+    clock (\texttt{dw1000\_now()}, declared in
+    \texttt{<dw1000/dw1000\_time.h>}). It offers \textbf{nothing else}:
+    no wait-for-interrupt-or-timeout. The exchange state machine needs
+    both. It takes the clock from the driver's port, through that one
+    header, so its sources stay free of \texttt{<dw1000/dw1000.h>}. Every
+    consumer that needs the wait hand-rolls it as its own condition
+    variable loop. That is \textbf{host
+    glue}, not bench knowledge; in the shells, a second lab would rewrite
+    plumbing that has nothing to do with its bench.
+\end{itemize}
+The probe OSAL's whole surface (\texttt{<dw1000/probe/osal.h>}) is a sleep,
+the wait and its wake, threads (start, join), pinning (pin, unpin) and the
+line sink.
+
+The line is therefore three-way:
+
+\begin{quote}
+  \textbf{Mechanism in \texttt{probe/}; host glue in
+  \texttt{probe/port/<port>/osal/} beside the driver's ports; values in
+  the shell.}
+
+  Every state machine, formula, format, buffer and rule is chip-generic.
+  Every value it needs is a parameter whose type, unit, default and
+  validation live in \texttt{probe/} and whose value comes from the shell.
+  What the host must supply to run it (a wait, a line sink; the clock is
+  the driver port's) is the probe OSAL's and knows nothing about the
+  bench. The shell is what is left: choosing values, wiring pins, and
+  naming things for the people who run the bench.
+\end{quote}
+
+\Cref{fig:layers} shows what crosses each boundary.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{layers}
+  \caption{The three layers and what crosses each boundary. The shell
+    hands \texttt{probe/} the parameter structs and the
+    \texttt{emit\_line} callback, and gives the driver the chip bring-up
+    and the four callbacks in its configuration. \texttt{probe/} calls
+    its OSAL for sleep, wait, wake, threads, pin and emit, and the driver
+    through \texttt{dw1000\_*} calls and \texttt{dw1000\_now()}.}
+  \label{fig:layers}
+\end{figure}
+
+\subsection{What each layer holds}\label{sec:placement-holds}
+
+\begin{description}
+  \item[\texttt{probe/}, the mechanism.] It holds:
+    \begin{itemize}
+      \item The exchange state machine, the frame layout and the filter
+        on its peer field.
+      \item Timestamp capture, the six instants and the distance
+        formulas.
+      \item Applying the radio configuration and the antenna delays,
+        reading transmit power back off the chip, logging the
+        configuration at boot.
+      \item Temperature and voltage sampling.
+      \item The record: its field set, units, provenance slots and line
+        formatting, \texttt{-} for a missing value included.
+      \item The rule that a run's lines are handed to the shell's
+        \texttt{emit\_line} and written only after the run (the buffer
+        itself is the shell's).
+      \item The settle algorithm's windowed means, consecutive-window
+        test and give-up.
+      \item The set of roles and the identifiers they print.
+      \item The four radio event callbacks the shell registers, with the
+        receiver re-arm they do and the counts they keep (frames,
+        completions, rejections and receiver overruns apart).
+      \item The parameter struct's fields, units, defaults and
+        validation.
+      \item The driver version on the \texttt{STATS} line.
+    \end{itemize}
+  \item[\texttt{probe/port/<port>/osal/}, the host glue.] It knows
+    nothing about any bench: wait for an interrupt or a timeout, a sleep,
+    threads and pinning (the tx role's stress runs on them), and the line
+    sink a record is written to.
+  \item[The shell, the values.] It holds:
+    \begin{itemize}
+      \item Own and peer address.
+      \item Channel, PRF, PAC, preamble length, both codes, bitrate, the
+        SFD bit, both antenna delays and the requested power.
+      \item The sampling interval and duration.
+      \item The node name. The origin has a slot for a run id, but no API
+        carries one yet, so \texttt{run=} prints \texttt{-}.
+      \item The exchange count.
+      \item The settle window length and count, its threshold and its
+        give-up time.
+      \item The command surface and the mapping of verbs to roles.
+      \item How the parameter struct gets filled.
+      \item The pin and build wiring.
+    \end{itemize}
+\end{description}
+
+\subsection{Four rows where the obvious placement is wrong}\label{sec:placement-four}
+
+\begin{description}
+  \item[Formatting is core, not shell.] The line must be byte-identical
+    everywhere, and the record is proved under emulation, where no shell
+    exists. A formatter in the shells would be written twice and would
+    drift.
+  \item[The buffering rule is core; the buffer is the shell's.]
+    Buffer-then-dump is a correctness rule of the instrument, not a
+    convenience of the console (\cref{sec:interface-buffered}). The roles
+    hand every line of a run to an \texttt{emit\_line} callback. They call
+    \texttt{dw1000\_emit()} themselves only for \texttt{SETUP},
+    \texttt{READY} and, in CIR mode, the \texttt{CIR} lines between
+    exchanges (\texttt{<dw1000/probe/exchange.h>}). The buffer behind
+    \texttt{emit\_line}, its size and its dump after the run are the
+    shell's, a host memory-budget decision: the Pi's grows; a board's
+    holds a fixed number of lines and refuses a run it cannot hold. A
+    shell that wrote inline from its callback would manufacture exactly
+    the artifact the rule exists to prevent, which the contract names and
+    no test catches.
+  \item[The radio callbacks are the probe's, not each application's.]
+    \texttt{frame\_wait()}'s correctness depends on which callback re-arms
+    the receiver. The re-arm contract therefore belongs to the probe
+    (\texttt{<dw1000/probe/callbacks.h>}, in \texttt{capture.c}). The
+    shell only registers the four functions in the driver's
+    configuration.
+  \item[The TWR roles take a parameter struct.]
+    \texttt{struct dw1000\_probe\_twr\_params} has a
+    \texttt{DW1000\_PROBE\_TWR\_PARAMS\_DEFAULT} and a
+    \texttt{dw1000\_probe\_twr\_params\_valid()}, as the settle rule has
+    its own pair and the radio its default and its checks. The shell
+    chooses the values; the probe owns their meaning, units and limits.
+\end{description}
+
+This split line is the one judgment call here that no test catches. If it
+is wrong, the symptom is slow: either bench assumptions accumulate in a
+general library, or the two shells start duplicating what \texttt{probe/}
+should have held.
+
+\section{One chip instance per process}\label{sec:placement-one-chip}
+
+The probe's state is file-static:
+\begin{itemize}
+  \item the capture ring and its counts (\texttt{capture.c});
+  \item the reception account and the receiver re-arm mark
+    (\texttt{exchange.c});
+  \item the stress (\texttt{stress.c}).
+\end{itemize}
+A role is the only thread that runs the event pass, which is why none of
+it takes a lock. A second \texttt{dw1000\_t} in the same process would
+share all of it. Two chips are two processes.
+
+\section{Devicetree: the probe writes its own overlays}\label{sec:placement-dt}
+
+An instrument whose devicetree moves when the thing under test moves is a
+bad instrument. The probe therefore does not share the production
+application's board overlays. It writes its own:
+\begin{itemize}
+  \item near-empty ones for a board whose DW1000 comes from upstream
+    Zephyr's own board definition;
+  \item for a board that needs it, the SPI pinctrl and the
+    \texttt{dw1000@0} node;
+  \item nothing of the accelerometer, the LEDs or the button aliases that
+    the production overlays carry.
+\end{itemize}
+
+\paragraph{The console speed is the exception the rule has to name.}
+Where a board's console runs at other than its Zephyr default, the overlay
+must set it, because that is how the bench reaches the board at all. An
+image without it boots correctly, runs correctly, and answers in mojibake.
+The distinction: board wiring and application plumbing are the
+application's own; anything the bench's side of the wire has to agree with
+is shared infrastructure.

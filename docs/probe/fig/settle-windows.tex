@@ -1,0 +1,100 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usepackage{siunitx}
+\usetikzlibrary{positioning, calc, decorations.pathreplacing}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% - The settle rule: four windows of a steady climb -
+%   plot:    x in readings (1 Hz), y in hundredths of a degree above \Base
+%   series:  the die temperature (illustrative, dashed line) climbing
+%            \Step a window, so window k's mean is \MeanOne + (k-1)\Step
+%   windows: \Windows windows of \N readings; the readings as ticks on the
+%            time axis; a brace under each window
+%   means:   a bar per window at its mean, value above it
+%   steps:   <-> between neighbouring means at each window boundary:
+%            \Step < \Thr, passes
+%   spread:  <-> from the lowest to the highest mean, right of the plot:
+%            (\Windows-1)\Step >= \Thr, refused
+%   band:    the threshold drawn as a band \Thr tall from the lowest mean
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized, siunitx
+%   tikz:      positioning, calc, decorations.pathreplacing
+\begin{tikzpicture}[x=0.88mm, y=0.6mm]
+  % quantities in the labels' sans-serif text font, not the math one
+  \sisetup{mode = text, reset-text-family = false}
+  \def\N{30}          % readings per window (30 s at 1 Hz)
+  \def\Windows{4}     % consecutive windows compared
+  \def\MeanOne{3000}  % first window's mean, hundredths of a degree
+  \def\Step{15}       % climb per window, hundredths
+  \def\Thr{20}        % threshold, hundredths
+  \def\Base{2985}     % the y axis starts here
+  \pgfmathtruncatemacro\Total{\N*\Windows}
+  \pgfmathtruncatemacro\Spread{(\Windows-1)*\Step}
+  \pgfmathsetmacro\Slope{\Step/\N}                  % per reading
+  \pgfmathsetmacro\Ystart{\MeanOne-\Base-\Slope*\N/2}
+  \pgfmathsetmacro\Yend{\Ystart+\Slope*\Total}
+  \pgfmathsetmacro\Ytop{\Yend+8}
+  \tikzset{
+    every node/.style={font=\small\sffamily, text=s-base01},
+    axis/.style={->, draw=s-base01, line width=0.6pt},
+    die/.style={draw=s-base1, dashed, thick},
+    mean/.style={draw=s-blue, line width=1.6pt},
+    rd/.style={draw=s-base1, line width=0.4pt},
+    steparr/.style={<->, draw=s-green, thick},
+    spreadarr/.style={<->, draw=s-red, thick},
+    band/.style={fill=s-green!12},
+    wbrace/.style={decorate, decoration={brace, amplitude=4pt, mirror,
+                   raise=3pt}, draw=s-base01, line width=0.5pt},
+    small/.style={font=\footnotesize\sffamily},
+  }
+  % threshold band, from the lowest mean
+  \fill[band] (0,{\MeanOne-\Base}) rectangle (\Total,{\MeanOne-\Base+\Thr});
+  \node[small, text=s-green, anchor=south east] at (\Total,{\MeanOne-\Base})
+    {threshold \Thr\ above the lowest mean};
+
+  % axes
+  \draw[axis] (0,0) -- (\Total+6,0) node[right] {readings, \qty{1}{\Hz}};
+  \draw[axis] (0,0) -- (0,\Ytop)
+    node[above, align=center] {mean, hundredths\\of a degree};
+
+  % the readings, as ticks on the time axis
+  \foreach \i in {1,...,\Total} \draw[rd] (\i-0.5,0) -- ++(0,-2);
+
+  % the die temperature (illustrative)
+  \draw[die] (0,\Ystart) -- (\Total,\Yend)
+    node[at start, anchor=north east, align=right, small, text=s-base1] {die temperature\\(illustrative)};
+
+  % per window: brace, mean bar, value, y tick
+  \foreach \k in {1,...,\Windows} {
+    \pgfmathsetmacro\xa{(\k-1)*\N}
+    \pgfmathsetmacro\xb{\k*\N}
+    \pgfmathtruncatemacro\m{\MeanOne+(\k-1)*\Step}
+    \draw[wbrace] (\xa,-2) -- (\xb,-2)
+      node[midway, below=6pt, align=center, small]
+        {window \k\\\N\ readings};
+    \draw[mean] (\xa,\m-\Base) -- (\xb,\m-\Base)
+      node[midway, above=1pt, text=s-blue] {\m};
+    \draw[draw=s-base01] (0,\m-\Base) -- ++(-1.5,0)
+      node[left, small] {\m};
+  }
+
+  % steps between neighbouring means, at each window boundary
+  \foreach \k in {1,...,3} {
+    \pgfmathsetmacro\xb{\k*\N}
+    \pgfmathsetmacro\ya{\MeanOne+(\k-1)*\Step-\Base}
+    \draw[steparr] (\xb,\ya) -- (\xb,\ya+\Step)
+      node[midway, right=1pt, small, text=s-green]
+        {step \Step${}<\Thr$};
+  }
+
+  % the spread of the four means
+  \draw[spreadarr] (\Total+4,{\MeanOne-\Base})
+    -- (\Total+4,{\MeanOne-\Base+\Spread})
+    node[midway, right=2pt, align=left, text=s-red]
+      {spread \Spread${}\geq\Thr$\\refused};
+\end{tikzpicture}
+\end{document}

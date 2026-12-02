@@ -1,0 +1,70 @@
+\documentclass[tikz,border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, decorations.pathreplacing}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The probe's 12-byte frame header (FRAME_HDR_LEN), byte by byte
+%   cells:   b0..b11, each one byte, its offset above it
+%            0-2 'd' 'w' 'p', 3 type, 4 xseq 7:0, 5-6 dst (LE),
+%            7-8 src (LE), 9-11 xseq 15:8, 23:16, 31:24
+%   colours: the exchange number xseq in one colour across its two parts
+%   braces:  one per field, under the cells
+%   source:  probe/src/exchange.c:118 (FRAME_HDR_LEN),
+%            :198-213 (frame_build_header), :186 (put_u16le)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, decorations.pathreplacing
+\begin{tikzpicture}
+  \def\Cell{1.2cm}  % width of one byte
+  \tikzset{
+    byte/.style={draw=s-base01, fill=s-base3, text=s-base01,
+      font=\footnotesize\sffamily, align=center,
+      minimum width=\Cell, minimum height=0.95cm, text width=\Cell-4pt,
+      inner sep=0pt, outer sep=0pt},
+    fmark/.style={byte, fill=s-base2},
+    ftype/.style={byte, fill=s-violet!12},
+    fxseq/.style={byte, fill=s-blue!15},
+    fdst/.style={byte, fill=s-green!15},
+    fsrc/.style={byte, fill=s-yellow!20},
+    off/.style={font=\footnotesize\sffamily, text=s-base1},
+    dbracem/.style={decorate,
+      decoration={brace, amplitude=5pt, mirror, raise=3pt},
+      draw=s-base01, line width=0.5pt},
+    flbl/.style={font=\footnotesize\sffamily, text=s-base01, align=center,
+      below=9pt},
+  }
+
+  \node[fmark, label={[off]above:0}] (b0) {\texttt{'d'}};
+  \foreach \i/\s/\t [remember=\i as \p (initially 0)] in {
+      1/mark/\texttt{'w'},
+      2/mark/\texttt{'p'},
+      3/type/type,
+      4/xseq/xseq\\7:0,
+      5/dst/dst\\7:0,
+      6/dst/dst\\15:8,
+      7/src/src\\7:0,
+      8/src/src\\15:8,
+      9/xseq/xseq\\15:8,
+      10/xseq/xseq\\23:16,
+      11/xseq/xseq\\31:24}
+    \node[f\s, right=0pt of b\p, label={[off]above:\i}] (b\i) {\t};
+
+  \draw[dbracem] (b0.south west) -- (b2.south east)
+    node[midway, flbl] {mark \texttt{"dwp"}};
+  \draw[dbracem] (b3.south west) -- (b3.south east)
+    node[midway, flbl] {type};
+  \draw[dbracem] (b4.south west) -- (b4.south east)
+    node[midway, flbl] {xseq\\bits 0 to 7};
+  \draw[dbracem] (b5.south west) -- (b6.south east)
+    node[midway, flbl] {dst\\little-endian};
+  \draw[dbracem] (b7.south west) -- (b8.south east)
+    node[midway, flbl] {src\\little-endian};
+  \draw[dbracem] (b9.south west) -- (b11.south east)
+    node[midway, flbl] {xseq\\bits 8 to 31};
+\end{tikzpicture}
+
+\end{document}

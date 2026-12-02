@@ -1,0 +1,213 @@
+\chapter{Facts worth not rediscovering}\label{ch:facts}
+% Long identifiers in \texttt cannot hyphenate; stretch the spaces instead.
+\sloppy
+
+\section{Transmit power encoding}\label{sec:facts-power}
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Macro & Value \\
+    \midrule
+    \texttt{DW1000\_TX\_POWER\_AUTO} & \texttt{0} \\
+    \texttt{DW1000\_TX\_POWER\_05DB(v)} & \texttt{v | 0x80} \\
+    \texttt{DW1000\_TX\_POWER(v)} & \texttt{DW1000\_TX\_POWER\_05DB(2*v)} \\
+    \bottomrule
+  \end{tabular}
+  \caption{The transmit power encoding.}
+  \label{tab:facts-power}
+\end{table}
+
+The range is 61 half-dB steps, \qty{30.5}{\decibel}, per UM~\S7.2.31.1:
+7 coarse steps of \qty{2.5}{\decibel} and 32 fine steps of
+\qty{0.5}{\decibel}. Coarse steps of \qty{3}{\decibel}, and with them a
+\qty{33.5}{\decibel} range, are wrong for this chip. This is a
+driver-level claim the probe cannot
+independently check (\cref{sec:why-boundary}).
+
+\section{Antenna delay: read it, do not transcribe it}\label{sec:facts-antenna}
+
+The antenna delay:
+\begin{itemize}
+  \item is calibrated per platform;
+  \item differs between a board and a host adapter;
+  \item moves with temperature by a per-module amount.
+\end{itemize}
+A figure copied into a document goes stale silently, and a tenth of a
+metre of calibration distance is centimetres of range, the size of the
+effects being chased. The probe therefore logs its own at boot, and the
+two ends are compared by inspection, never by a constant written down
+here.
+
+\section{The reset is checked, not just pulsed}\label{sec:facts-reset}
+
+A chip the reset line does not reach starts each run in whatever state the
+last run left it, and no measurement may rest on that.
+\texttt{dw1000\_hardreset()} pulses the line and cannot tell. The Unix
+probe uses \texttt{dw1000\_hardreset\_check()}, which proves the line
+reaches the chip (silent while held, identified after release) and stops
+the run otherwise.
+
+\section{The settle rule}\label{sec:facts-settle}
+
+Settling needs the receiver enabled; not traffic, and not a timer.
+\begin{itemize}
+  \item A node with its receiver on and nothing arriving heats at several
+    degrees a minute; with the radio off it cools
+    (\cref{sec:why-heat}).
+  \item A node therefore settles itself, alone. The settle phase of a pair
+    is two independent settle phases, which can run before the peer is
+    even flashed.
+  \item A soak with the radio off settles nothing.
+  \item A timer alone is not a settle. The criterion has to watch the
+    temperature stop moving \emph{between} windows, not within one,
+    because a chip climbing steadily has a small spread inside any short
+    window.
+\end{itemize}
+
+The rule, adjustable once measured:
+\begin{quote}
+  \textbf{Four consecutive \qty{30}{\s} windows whose means differ by less
+  than \qty{0.2}{\degreeCelsius}, giving up at \qty{15}{\minute}.}
+\end{quote}
+
+\enquote{Differ by less than} is read as the \textbf{spread} of the four
+means, the largest minus the smallest, not as each step between
+neighbours. A die climbing \qty{0.15}{\degreeCelsius} a window passes a
+step test indefinitely while moving \qty{0.45}{\degreeCelsius} across the
+four, and a steady climb is exactly what the rule is there to refuse
+(\cref{fig:settle-windows}).
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{settle-windows}
+  \caption{A die climbing 15 hundredths of a degree a window, against the
+    default threshold of 20. Four windows of 30 readings have means 3000,
+    3015, 3030 and 3045 (hundredths of a degree): each step of 15 passes,
+    the spread of 45 does not.}
+  \label{fig:settle-windows}
+\end{figure}
+
+\subsection{Where the rule runs}\label{sec:facts-settle-code}
+
+\begin{itemize}
+  \item The rule is \texttt{probe/src/settle.c}, free of the driver and
+    tested on readings alone.
+  \item It runs inside the rx role (\texttt{rx --settle}), because the
+    receiver being on is what settles a die.
+  \item Its windows are counted in readings, thirty at \qty{1}{\Hz}, so
+    that it is a pure function of what it was fed.
+  \item Its output is a \texttt{SETTLE} line per window rather than a
+    \texttt{TEMP} line per reading. This bounds a settle run's lines by
+    its give-up time: thirty-two at the defaults, which a board's buffer
+    holds.
+\end{itemize}
+
+\section{The threshold is below one reading}\label{sec:facts-threshold}
+
+The threshold is below what one reading can resolve, and that is not a
+mistake. Consecutive samples of a chip sitting still read one of two
+adjacent codes and nothing between. That step is about
+\qty{1.1}{\degreeCelsius}, one LSB of the DW1000's 8-bit SAR. Two
+consequences:
+\begin{itemize}
+  \item \textbf{Compare window means, never raw readings.} A raw-reading
+    comparison against \qty{0.2}{\degreeCelsius} can only pass by
+    coincidence. An implementer who writes it that way sees a settle phase
+    that never converges and concludes the chip never settles.
+  \item The mean works because the readings \textbf{dither} between
+    adjacent codes. Thirty samples at \qty{1}{\Hz} put the standard error
+    of the mean well under the threshold. Sample fewer, or at a rate where
+    the readings stop dithering, and the resolution goes away with it.
+\end{itemize}
+
+It also recalibrates the temperature figures of \cref{sec:why-heat}: a
+change of about \qty{1}{\degreeCelsius} is one LSB, at the edge of what a
+single reading can see. Read small deltas accordingly.
+
+\section{What emulation gives, and what it does not}\label{sec:facts-emulation}
+
+Running the probe against \texttt{OSAL=emulation}, which is how the
+chip-free tests work, comes with standing facts, all deliberate. The
+port's own contract is \texttt{port/emulation/README.md}.
+
+\paragraph{Received power reads as absent.} \texttt{RX\_FINFO}'s
+accumulation and rate fields are unwritten and \texttt{RX\_FQUAL} is all
+zero, because there is no signal model behind them.
+\texttt{dw1000\_rx\_get\_power\_estimate()} has nothing to work from, and
+the record prints \texttt{-} for the power fields. That is the model being
+honest: a schema-valid fabricated power estimate would be far worse than
+an obviously absent one.
+
+\paragraph{The line callback runs on the model's IRQ thread, and may call
+the driver.}
+\begin{itemize}
+  \item The model counts each rising edge of its interrupt line. Its own
+    IRQ thread calls the line callback once per edge, in order, never
+    concurrently with itself and holding no lock, where a real port's IRQ
+    thread stands.
+  \item A driver call from it that waits on the medium is answered by the
+    medium's reader, which is free. \texttt{dw1000\_process\_events()}
+    may therefore run there, double buffered included.
+  \item An edge is delivered after the call that raised it has returned.
+    \texttt{dw1000\_emulation\_irq\_drain()} waits for the edges still
+    owed.
+  \item The callback may not run the driver while another thread does.
+    The driver takes no lock, so a node that calls it from the callback
+    and from a thread of its own serialises the two itself
+    (\texttt{port/emulation/README.md}, Threads).
+\end{itemize}
+
+The probe does not use the permission, and the rule it is written against
+is not the emulation's. Its roles take the events on their own thread, and
+the wake the callback calls only sets the latch
+(\texttt{<dw1000/probe/osal.h>}). On a board the wake context is an
+interrupt handler, where a blocking SPI transaction is not allowed, and
+that holds for every such OSAL. The contract therefore states the rule
+without resting it on any port's internals, and a probe that runs on both
+stays correct on the host that allows more.
+
+\paragraph{The chip's status register has a hazard of its own on a
+board.} Anything that read-modify-writes the status register from both an
+interrupt handler and the main loop can lose an edge: the derived
+interrupt state ends up describing neither read, and a rising edge
+disappears. The symptom is a transmission whose completion the host is
+never told about, although the register says it happened. The probe's
+protection is the same probe OSAL rule, the status register having one
+reader. It is protection by discipline; on hardware a lost edge costs a
+measurement.
+
+\paragraph{Emulation tells whether the exchange is logically correct, not
+whether it is fast enough.} A sub-millisecond responder against a software
+re-arm that cannot beat it is a race between real latencies, and the model
+has neither: it has no notion of how long a host takes to get from
+\texttt{tx\_done} to re-arming the receiver. Correctness under emulation is
+worth having. \enquote{Fast enough} remains a hardware measurement, per
+platform, and a cross-platform pair is what finds it.
+
+\paragraph{A model owns threads and must be stopped, not dropped.} The
+shutdown order does not commute:
+\begin{enumerate}
+  \item stop the model;
+  \item close the connection;
+  \item destroy the model;
+\end{enumerate}
+and none of the three from the line callback. A test that creates one
+model and exits is fine: threads die with the process. Anything that
+creates and discards models in a loop, sweeping a parameter for instance,
+leaks its threads apiece. \textbf{The leak surfaces away from its
+cause}: as a failure to create the $n$th model, far from the call that
+leaked the first.
+
+\section{Out of scope}\label{sec:facts-scope}
+
+\begin{itemize}
+  \item Anything that makes the probe resemble the production firmware:
+    the ranging protocol, multi-node rounds, initiator election, the UAV
+    layer, the host-link library, the accelerometer, the GUI, sniffing.
+  \item Anything bench-specific inside \texttt{probe/}. A change there that
+    would need to know a node's address, a hub port, or the shape of a
+    bench configuration file belongs in a shell
+    (\cref{sec:placement-split}).
+\end{itemize}

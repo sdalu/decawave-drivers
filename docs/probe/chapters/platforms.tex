@@ -1,0 +1,78 @@
+\chapter{Platforms and trust}\label{ch:platforms}
+
+\section{Two platforms, one instrument}\label{sec:platforms-two}
+
+Both applications run the roles in \texttt{src/}; what differs is the shell around them (\cref{tab:platforms}).
+Both register the probe's four radio callbacks (\texttt{include/dw1000/probe/callbacks.h}) in the driver's configuration, and no callback of their own.
+The re-arm and every count a role reports are the probe's.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+    \toprule
+     & Raspberry Pi (\texttt{app/unix}) & Zephyr board (\texttt{probe} shell noun) \\
+    \midrule
+    roles & \texttt{twr\_init} \texttt{twr\_resp} \texttt{tx} \texttt{rx} \texttt{temperature} & the same, plus \texttt{temp} as an old name for \texttt{temperature} \\
+    read-backs & \texttt{info} \texttt{config} \texttt{power} & the same, plus \texttt{radio}; \texttt{power <dB>} and \texttt{radio <options>} also set \\
+    radio & the options of \cref{tab:running-radio} & the same options, on a role or on \texttt{probe radio}; antenna delays default to 16433 \\
+    settings & node, addresses, radio, power, buffering hold for the process & \texttt{probe node}, \texttt{probe addr}, \texttt{probe radio}, \texttt{probe power}, \texttt{probe dblbuff} \\
+    role options & before the role & after it; the two addresses are options too; no \texttt{--lead}, \texttt{--io}, \texttt{--cpu} yet \\
+    a setting lasts & one invocation, defaults every time & until changed: settings stick \\
+    run length & unbounded: the line buffer grows & the 64-line buffer: twr counts up to 60, \texttt{rx}/\texttt{temperature} up to \qty{62}{\s}, the settle give-up up to 62 windows \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The two applications.}\label{tab:platforms}
+\end{table}
+
+A board refuses a run its buffer cannot hold rather than lose its end.
+\texttt{tx} lasts as long as its frames take, so a board checks it against the gaps alone and says afterwards if lines were lost.
+
+\section{What \texttt{make tests} proves}\label{sec:platforms-tests}
+
+\texttt{make tests-probe} runs four tests, none needing hardware.
+
+\paragraph{format.}
+The line format, the arithmetic behind it, the settle rule, and the CIR line's base64, against \texttt{port/emulation}, with no radio at all.
+The settle rule is tested on a still die, a die dithering a whole LSB between readings, and a steady climb the rule must refuse.
+
+\paragraph{exchange.}
+The roles against \texttt{port/emulation}:
+\begin{itemize}
+  \item that a responder run nobody polls \emph{ends} rather than hanging, and that its \texttt{STATS} line says what it heard and why none of it was used;
+  \item that an initiator, against a stand-in responder, resolves a four-frame and a single-sided exchange and records the responder's numbers as REPORT brought them, and records \texttt{no-report} and \texttt{no-response} when those frames do not come;
+  \item that \texttt{tx} is told of every frame it sent;
+        with a lead, sends each one delayed, zeroes the driver's too-late counters first, and counts a frame whose retry was refused too;
+        counts a send refused as busy apart;
+        refuses \texttt{--io} without keep-on, and with it hears more frames than it sends, and none without \texttt{--io};
+        and runs under a stress it stops after;
+  \item that \texttt{rx} counts received and rejected frames apart, that \texttt{rx --settle} ends on the rule's verdict, and that \texttt{temperature} samples as asked;
+  \item that the radio options take what the driver takes and refuse what it refuses, the combination included, and that the \texttt{SETUP} line follows a reconfiguration;
+  \item built a third time with the accumulator read, that CIR mode writes each end's two CIR lines an exchange between exchanges, with the content the model's accumulator was given, single and double buffered, and a third frame as a lost CIR, where the default build refuses the mode.
+\end{itemize}
+It overrides the POLL budgets, because a gate cannot prove a wait terminates by waiting out a sixty-second one.
+
+\paragraph{options.}
+The Unix shell's command surface (\texttt{parse\_args()}, in \texttt{app/unix/options.c}): every verb and its arguments, every option's accepted and refused values, a value given twice, and each refusal's message and exit code.
+
+\paragraph{osal.}
+The probe's POSIX OSAL alone (\texttt{port/posix}, which the Pi application and the tests both use):
+the clock, wait and wake, a thread at the caller's priority, a \texttt{SCHED\_FIFO} thread above it (given as root, refused otherwise), and pinning.
+Pinning must leave the caller and its thread on one processor and give the set back.
+The test is built natively, and on FreeBSD also as a Linux binary when \texttt{/compat/linux} has a compiler, so both of the file's spellings run.
+
+\medskip
+Neither application is built by \texttt{make tests}: the Pi's needs bitters and Linux, the board's a Zephyr workspace.
+The tests link \texttt{exchange.c}, and they build with no Zephyr tree in sight.
+That link is itself the check that \texttt{exchange.c} has no Zephyr coupling.
+
+\section{Two things to know before trusting a number}\label{sec:platforms-trust}
+
+\paragraph{Buffering moves the answer.}
+Every combination of single and double buffering at the two ends resolves.
+Each end's buffering moves \texttt{asym\_mm} by about two centimetres, about five with both ends switched together (\texttt{DW1000.md} has the measurement).
+Which mode is right is not established.
+So the probe's absolute distances are not calibrated to better than a few centimetres; compare runs taken in the same mode.
+
+\paragraph{An antenna delay holds for one channel.}
+A run on another channel needs its own \texttt{--antenna-delay} for its absolute distances to mean anything.
