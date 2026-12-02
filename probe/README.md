@@ -294,8 +294,8 @@ one). The stress line comes with `--cpu`, the heard line with `--io`.
 The percentiles are 4.1 us buckets' upper edges; the max is exact. A
 `--gap` not above the lead and the frame's airtime is a frame still
 waiting when the next is due, and the next is refused, not started.
-The Pi application is built with `DW1000_WITH_PROFILING` for this; no
-other role makes a delayed send.
+The Pi application is built with `DW1000_WITH_PROFILING` for this;
+`advance` is the only other role that makes a delayed send.
 
 The last line, which every `tx` run prints, dates each frame as it
 comes to its send with the bus held. G is the gap less the lead and the

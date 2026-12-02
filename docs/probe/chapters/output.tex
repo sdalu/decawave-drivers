@@ -242,7 +242,7 @@ After the radio, the line says what the run read with:
   \item \texttt{dblbuff} and \texttt{rxauto}, from the driver's configuration;
   \item \texttt{send} (\texttt{immediate} or \texttt{delayed}, or \texttt{-} for a role that sends nothing) and \texttt{cir} (0 or 1), from the role, which knows them and the chip does not.
 \end{itemize}
-The two-way exchanges send immediately, \texttt{tx} with \texttt{--lead} sends delayed, \texttt{rx} and \texttt{temperature} send nothing.
+The two-way exchanges send immediately, \texttt{tx} with \texttt{--lead} and \texttt{advance send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{advance receive} send nothing.
 \texttt{cir} is 1 for a two-way run given \texttt{--cir}, 0 everywhere else.
 
 \section{\texttt{TEMP} and \texttt{SETTLE}}\label{sec:output-temp}
@@ -280,6 +280,8 @@ Each role ends with a summary line of its own.
   \item \texttt{rx}: \texttt{rx: N receiver overruns} when both buffers were held and frames were lost.
         The chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
         So this line counts only on a node set otherwise.
+  \item \texttt{advance send}: \texttt{advance: N frames, S sent,} \texttt{L late, R refused, X lost} (\cref{tab:output-advtx}'s \texttt{status}).
+  \item \texttt{advance receive}: \texttt{advance: N frames received over S s,} \texttt{F foreign, J rejected, O lost to the ring}: the frames of the role's, the other frames heard, the receptions the chip rejected, and the frames the capture ring lost before they were read.
 \end{itemize}
 
 \section{The status}\label{sec:output-status}
@@ -375,3 +377,125 @@ A gap too short shows as \texttt{no-response} records.
 \texttt{--cir} needs the driver's accumulator read, which \texttt{build.sh} compiles in; a build without it refuses \texttt{--cir}.
 A single-sided CIR run pauses \qty{4}{\ms} before REPORT instead of \qty{2}{\ms}, at both ends, so the initiator's CIR read is done before the REPORT comes.
 Both ends must be given \texttt{--cir} for the two pauses to agree.
+
+\section{The advance lines: \texttt{ADVTX} and \texttt{ADVRX}}\label{sec:output-advance}
+
+The sender's lines are \texttt{SETUP}, an \texttt{ADVANCE} banner, then per cycle a \texttt{TEMP} line and one \texttt{ADVTX} line per frame, in send order:
+
+\begin{lstlisting}[style=out]
+ADVANCE side=send cycles=150 first_us=16000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
+ADVTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
+ADVTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
+\end{lstlisting}
+
+The banner repeats the cycle's values in microseconds (\texttt{first\_us} the long lead, \texttt{fired\_us} the short one) and says which code made the run:
+\begin{itemize}
+  \item \texttt{driver}, the driver's version with its commit (\texttt{DW1000\_VERSION\_FULL});
+  \item \texttt{app}, the application's build (\texttt{probe-unix} here);
+  \item \texttt{firmware}, a firmware's commit where the application has one, \texttt{-} otherwise.
+\end{itemize}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Key & What it is \\
+    \midrule
+    \texttt{kind} & \texttt{I} \texttt{D} \texttt{X} \texttt{Y} \texttt{W} \texttt{V}, as \cref{tab:advance-cycle} has them \\
+    \texttt{seq} & the frame's number in the run, from 1; the analyser pairs on it \\
+    \texttt{cycle}, \texttt{index} & the cycle, from 0, and the frame's place in it, from 0 \\
+    \texttt{lead\_us} & D, X, Y: the lead of the send that fired; W: the idle time; V: the on time; I: 0 \\
+    \texttt{tx} & \texttt{TX\_STAMP}, 40-bit ticks; \texttt{-} when the frame did not go \\
+    \texttt{dx} & the programmed \texttt{DX\_TIME} of a delayed frame, else \texttt{-} \\
+    \texttt{off\_us} & how long the receiver was off before the frame (\cref{tab:output-off}); \texttt{-} when it was never on \\
+    \texttt{on\_us} & V: the on time the host measured, else \texttt{-} \\
+    \texttt{status} & \texttt{ok}; \texttt{late}, \texttt{busy}, \texttt{refused} (the start refused); \texttt{lost} (no completion) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The keys of an \texttt{ADVTX} line.}\label{tab:output-advtx}
+\end{table}
+
+The receiver's banner is \texttt{ADVANCE side=receive seconds=...} with the same three identities, then one \texttt{ADVRX} line per frame of the role's it heard:
+
+\begin{lstlisting}[style=out]
+ADVRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=advance run=-
+\end{lstlisting}
+
+\texttt{kind}, \texttt{seq}, \texttt{cycle}, \texttt{index} and \texttt{lead\_us} are the frame's, as the sender sent them.
+\texttt{rx} is \texttt{RX\_STAMP}, 40-bit ticks.
+Other frames are counted, not logged.
+
+\paragraph{The off time.}
+The sender measures \texttt{off\_us} on its own host clock.
+It runs from the \texttt{TRXOFF} that turned the receiver off for the frame to the start returning, plus, for a delayed frame, its lead: the wait from the start to \texttt{DX\_TIME}.
+The preamble before the RMARKER is not counted.
+\Cref{tab:output-off} gives its size per kind, with \texttt{--rxon}.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Kind & \texttt{off\_us} is about \\
+    \midrule
+    I & the write and the start, tens of \unit{\us} \\
+    D & the lead \\
+    X & the long lead less \qty{1}{\ms}, then the short lead (\qty{17}{\ms}) \\
+    Y & the same, idle in place of the armed send \\
+    W & the idle time \\
+    V & from the \texttt{TRXOFF} that ends its on time: tens of \unit{\us} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The off time of each kind of frame, with \texttt{--rxon} at the default leads.}\label{tab:output-off}
+\end{table}
+
+With the receiver never on there is no \texttt{TRXOFF} to count from, and \texttt{off\_us} is \texttt{-}.
+V is the exception: its receiver is on before it in every run, so it always has one.
+\Cref{sec:advance-off} says why.
+
+\section{The analysis: \texttt{advance-analyse.rb}}\label{sec:output-analyse}
+
+\texttt{probe/tools/advance-analyse.rb} reads the two logs, the sender's first, and skips every line but \texttt{ADVTX} and \texttt{ADVRX}.
+It also reads logs in a positional form, \texttt{TX} or \texttt{RX}, then the kind, the frame number, the lead in \unit{\ms} and the stamp; these carry no off time.
+Its output, on the emulation's logs (\texttt{make tests}), where every condition is 0:
+
+\begin{lstlisting}[style=out]
+frames: sent 54, received 54, unreceived -, unpaired -
+receiver drift against the sender: +5.000 ppm (5 pairs with nothing between; local window 0.5 s)
+kind lead_ms pairs  mean_ns median_ns spread_ns rate_ppm  off_ms rate_off_ppm
+D      2.000     3    -0.01     -0.01      0.00   -0.003   2.015       -0.003
+D     16.000     3    -0.00     +0.00      0.00   -0.000  16.014       -0.000
+I      0.000     5    -0.00     -0.00      0.02        -       -            -
+V      0.500     3    -0.00     -0.01      0.02   -0.008   0.047       -0.082
+X      2.000     3    -0.01     -0.01      0.01   -0.004  17.060       -0.000
+\end{lstlisting}
+
+The first line counts the frames of each log.
+\texttt{unreceived} lists the frame numbers the receiver missed; \texttt{unpaired}, the events left outside a pair.
+The second is the drift of the two clocks over the whole run, from the pairs with nothing between (\cref{sec:advance-method}).
+Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the control, the pairs with nothing between.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Column & What it is \\
+    \midrule
+    \texttt{kind}, \texttt{lead\_ms} & the condition: the event's kind and its \texttt{lead\_us}, in \unit{\ms} \\
+    \texttt{pairs} & the pairs of immediate frames around an event of the condition \\
+    \texttt{mean\_ns}, \texttt{median\_ns} & the advance's mean and median, in \unit{\ns} \\
+    \texttt{spread\_ns} & its spread: 1.4826 times the median absolute deviation, in \unit{\ns} \\
+    \texttt{rate\_ppm} & the mean advance over the lead, in \unit{ppm}; \texttt{-} for a lead of 0 \\
+    \texttt{off\_ms} & the events' mean off time (\texttt{off\_us}), in \unit{\ms} \\
+    \texttt{rate\_off\_ppm} & the mean advance over the off time, in \unit{ppm} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The columns of the analyser's table. \texttt{off\_ms} and \texttt{rate\_off\_ppm} are \texttt{-} when any event of the condition has no off time.}\label{tab:output-analyse}
+\end{table}
+
+X is listed at the lead it fired with.
+So its \texttt{rate\_ppm} is over \qty{2}{\ms}, though its receiver was off about \qty{17}{\ms}; its \texttt{rate\_off\_ppm} is over the \qty{17}{\ms}.
+A short off time magnifies the stamps' noise: V's \qty{47}{\us} above turns \qty{0.004}{\ns} into \qty{0.08}{ppm}.
+A run with the receiver never on has no off time: it is read by its advance and \texttt{rate\_ppm}.

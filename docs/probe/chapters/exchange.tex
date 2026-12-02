@@ -29,6 +29,11 @@ Each item is something the bench needs and a board does not give.
     and for the settle-until-stable phase.
   \item \textbf{The host's share of a delayed send, under a chosen load.}
     Described in \cref{sec:exchange-lead}.
+  \item \textbf{The counter's advance with the receiver off against
+    on.} The \texttt{advance} role: a sender's fixed cycle of immediate
+    and delayed frames, and a receiver that timestamps them, so that a
+    script on the host can say how far the sender's counter moved across
+    each event, seen by another chip's clock (\cref{ch:advance}).
   \item \textbf{The same core on Zephyr and on Linux.} Not a
     reimplementation: the same \texttt{probe/} sources, over
     \texttt{OSAL=zephyr} and \texttt{OSAL=unix}. This is what makes a
@@ -68,7 +73,7 @@ measures the host a stack meets. \texttt{--rt}, named in the summary, is
 a second instrument beside it: the stress is kept one level above the
 sender and below the kernel's interrupt threads.
 
-Only this role makes a delayed send. Only the Pi application is therefore
+Only this role makes a delayed send through the driver's send. Only the Pi application is therefore
 built with \texttt{DW1000\_WITH\_PROFILING}, and no other run pays for it.
 
 \section{The double-sided exchange}\label{sec:exchange-ds}

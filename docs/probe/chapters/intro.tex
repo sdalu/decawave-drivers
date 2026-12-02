@@ -3,11 +3,12 @@
 The probe is an instrument, not a protocol.
 It runs one two-way-ranging exchange between two nodes, writes down every timestamp the chip reported and what those timestamps make of the distance, and exits.
 Or it runs one node alone (transmitting, listening, or idle) and writes down what its die temperature does meanwhile.
+Or it has one node send a fixed cycle of frames and another timestamp them, to measure how far the sender's counter advances with its receiver off (\texttt{advance}).
 Where a ranging stack decides what to do about a measurement, the probe only records it.
 So when a stack disagrees with the bench, there is something to compare against that has no opinion.
 
 \Cref{part:usage} is the \emph{how}: building, running, and reading the output.
-\Cref{part:design} is the \emph{why}: why there is an instrument at all (\cref{ch:why}), where it lives and how its pieces are split (\cref{ch:placement}), what the exchange looks like (\cref{ch:exchange}), and what each timestamp means (\cref{ch:record}).
+\Cref{part:design} is the \emph{why}: why there is an instrument at all (\cref{ch:why}), where it lives and how its pieces are split (\cref{ch:placement}), what the exchange looks like (\cref{ch:exchange}), what each timestamp means (\cref{ch:record}), and how the advance role measures (\cref{ch:advance}).
 
 \section{What is here}\label{sec:intro-files}
 
@@ -30,6 +31,7 @@ The public API is in \texttt{include/dw1000/probe/}; the files marked private ar
     \quad\texttt{radio.h} & the radio options, their checks and the \texttt{SETUP} line \\
     \quad\texttt{exchange.h} & \texttt{twr\_init}, \texttt{twr\_resp} and their parameters \\
     \quad\texttt{solo.h} & \texttt{tx}, \texttt{rx}, \texttt{temperature}, the read-backs \\
+    \quad\texttt{advance.h} & the advance role, its sender and its receiver \\
     \quad\texttt{callbacks.h} & the four radio callbacks, with the receiver re-arm \\
     \quad\texttt{osal.h} & what a host supplies \\
     \addlinespace
@@ -45,7 +47,9 @@ The public API is in \texttt{include/dw1000/probe/}; the files marked private ar
     \quad\texttt{solo.c} & \texttt{tx}, \texttt{rx}, \texttt{temperature}, and the read-backs \\
     \quad\texttt{stress.c} & the \texttt{tx} role's preemption stress \\
     \quad\texttt{stress.h} & its entry points (private) \\
+    \quad\texttt{advance.c} & the advance role \\
     \addlinespace
+    \texttt{tools/advance-analyse.rb} & the advance role's analysis, on the host \\
     \texttt{port/\{posix,zephyr\}/osal/src/osal.c} & the probe's OSAL, one per host \\
     \texttt{app/unix/} & the Raspberry Pi application, and \texttt{build.sh} \\
     \bottomrule

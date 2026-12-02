@@ -28,6 +28,8 @@ probe [options] tx <count>
 probe [options] rx <seconds>
 probe [options] --settle rx
 probe [options] temperature [<seconds>]
+probe [options] advance send <cycles>
+probe [options] advance receive <seconds>
 probe [options] info | config | power
 \end{lstlisting}
 
@@ -41,7 +43,8 @@ probe [options] info | config | power
     \texttt{own\_addr} & this node's address; hex accepted (\texttt{0xc939}) \\
     \texttt{peer\_addr} & the responder's address; \texttt{twr\_init} only, and not \texttt{own\_addr}; \texttt{twr\_resp} answers whoever polls it and takes none \\
     \texttt{count} & exchanges (\texttt{twr\_*}) or frames (\texttt{tx}) to run \\
-    \texttt{seconds} & how long to listen (\texttt{rx}) or sample (\texttt{temperature}); a \texttt{temperature} run with none takes one reading \\
+    \texttt{seconds} & how long to listen (\texttt{rx}, \texttt{advance receive}) or sample (\texttt{temperature}); a \texttt{temperature} run with none takes one reading \\
+    \texttt{cycles} & the cycles \texttt{advance send} sends (\cref{sec:running-advance}) \\
     \bottomrule
   \end{tabularx}
   \caption{The positional arguments.}\label{tab:running-args}
@@ -112,6 +115,7 @@ The options fall in three groups: those every role takes (\cref{tab:running-ever
     \texttt{--settle-windows=N} & \texttt{rx} & windows whose means must agree (default 4) \\
     \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=S} & \texttt{rx} & stop trying after (default 900) \\
+    \texttt{--leads} \dots & \texttt{advance} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-advance}) \\
     \bottomrule
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
@@ -284,7 +288,7 @@ C and T together are the frames that went out, so S less both is completions tha
 
 The percentiles are \qty{4.1}{\us} buckets' upper edges; the max is exact.
 A \texttt{--gap} not above the lead and the frame's airtime is a frame still waiting when the next is due, and the next is refused, not started.
-The Pi application is built with \texttt{DW1000\_WITH\_PROFILING} for this; no other role makes a delayed send.
+The Pi application is built with \texttt{DW1000\_WITH\_PROFILING} for this; no other role makes a delayed send through the driver's send.
 
 \begin{figure}[htbp]
   \centering
@@ -303,6 +307,51 @@ Under \texttt{--jitter} the next frame may come early in its own slot, so a fram
 \Cref{fig:lead-slot} shows one slot of a \texttt{--lead} run, not to scale.
 G is a fixed threshold: the gap less the lead and the frame's whole airtime.
 Under \texttt{--jitter}, a plain \texttt{tx}, slot $i$ itself moves by the frame's draw.
+
+\section{The advance role}\label{sec:running-advance}
+
+The \texttt{advance} role measures how far a sender's counter moves, seen by another chip's clock, while its receiver is off against on.
+The cycle and the method are in \cref{ch:advance}.
+It takes two nodes: \texttt{advance send} on one, \texttt{advance receive} on the other.
+Each writes its log; the analysis runs on the host (\cref{sec:output-analyse}).
+
+Start the receiver first.
+Give it longer than the sender's cycles take: about \qty{0.12}{\s} a cycle at the defaults, \qty{0.2}{\s} with \texttt{--idleoff} and a few sweeps.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=sh]
+probe --node=rpi-d advance receive 60 > rx.log
+probe --node=rpi-b --rxon --idleoff advance send 150 > tx.log
+probe/tools/advance-analyse.rb tx.log rx.log
+\end{lstlisting}
+\end{minipage}\par
+
+The cycle's options are the sender's (\cref{tab:running-advance}).
+\texttt{advance receive} refuses every one of them, \texttt{--gap} included.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Option & Meaning \\
+    \midrule
+    \texttt{--leads=MS,MS} & the long and the short lead (default \texttt{16,2}) \\
+    \texttt{--gap=MS} & after each frame's completion, before the next frame (default 10) \\
+    \texttt{--rxon} & the receiver on between the sends (default: never on) \\
+    \texttt{--idleoff} & the Y and W frames too \\
+    \texttt{--sweep=MS,...} & a W frame after each idle time \\
+    \texttt{--onsweep=MS,...} & a V frame after each on time \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The options of \texttt{advance send}. The kinds I, D, X, Y, W and V are those of \cref{tab:advance-cycle}.}\label{tab:running-advance}
+\end{table}
+
+Every value is in milliseconds, with three decimals at most, from \qty{1}{\us} to \qty{40}{\ms}; a list holds eight values at most.
+The long lead must be above \qty{1}{\ms}, the margin by which X is taken back short of its instant.
+Both leads must be above the frame's preamble airtime, which the sender checks once the radio is up: a lead within it is refused before anything is sent (\texttt{a lead is not above the preamble airtime}).
+
+The Zephyr board does not run the role yet (\cref{tab:platforms}).
 
 \section{The rawest transmit: \texttt{PROBE\_TXTEST}}\label{sec:running-txtest}
 

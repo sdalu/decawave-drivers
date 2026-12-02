@@ -1,0 +1,114 @@
+\chapter{The advance role}\label{ch:advance}
+% Sources: probe/DESIGN.md and probe/README.md, "The advance role";
+% DW1000.md, "The clock runs at one rate with the receiver on and another
+% with it off"; probe/src/advance.c, probe/tools/advance-analyse.rb.
+
+A DW1000's counter runs at one rate with its receiver on and another with it off.
+A frame sent after the sender's receiver has been off carries a counter that has advanced on the frames sent just after the receiver was on: \qtyrange{0.43}{2.6}{ppm} of the off time on the three chips measured, \qtyrange{2.0}{2.6}{ppm} on the strongest.
+What the chip does meanwhile makes no difference: idle, a delayed send, or a send armed and taken back.
+With the receiver never on, every interval advances \qtyrange{0.02}{0.05}{ppm}.
+The step is immediate both ways: complete within \qty{0.2}{\ms} of the \texttt{TRXOFF}, and back within \qty{0.23}{\ms} of the receiver's enable.
+
+The chip cannot see this in its own stamps: a delayed frame's \texttt{TX\_STAMP} is its programmed instant by construction (UM~§3.3).
+Only a second chip, timestamping the frames over the air, can.
+The role is that measurement, in the probe's core, so that every host runs the same cycle and its logs go through one script.
+
+\section{The method}\label{sec:advance-method}
+
+Frames carry their number.
+The sender logs each one's \texttt{TX\_STAMP}, the receiver each one's \texttt{RX\_STAMP}.
+For two immediate frames $a$ and $b$, both heard:
+\begin{align}
+  \rho &= \frac{rx_b - rx_a}{tx_b - tx_a} - 1
+    && \text{a pair with nothing between} \label{eq:advance-rho}\\
+  \mathrm{advance} &= (tx_b - tx_a) - \frac{rx_b - rx_a}{1 + \rho}
+    && \text{a pair around one event } s \label{eq:advance}
+\end{align}
+
+\begin{itemize}
+  \item $\rho$ is the drift of the two clocks, a few \unit{ppm}.
+        It follows the dies' temperatures through a run.
+        So each pair takes the mean $\rho$ of the pairs with nothing between within \qty{0.5}{\s} of it on the sender's clock, not a run-wide mean.
+  \item The pairs with nothing between are the control, and come out at 0.
+  \item The first rate is the advance over the lead the event's frame carries, in \unit{ppm} (\texttt{rate\_ppm}).
+  \item The second is the advance over the time the sender's receiver was off before the frame (\texttt{rate\_off\_ppm}), which the sender measures on its host clock under \texttt{--rxon} (\cref{sec:advance-off}).
+        This is the rate the effect is about: X, Y and W carry a \qty{2}{\ms} or \qty{16}{\ms} lead, and all follow about \qty{17}{\ms} off.
+  \item Time is the 40-bit counter unwrapped by accumulation; it wraps every \qty{17.2}{\s}.
+\end{itemize}
+
+\section{The cycle}\label{sec:advance-cycle}
+
+Every event sits between two immediate frames, \qty{10}{\ms} each side.
+A cycle closes on an immediate frame, which with the next cycle's first is a pair with nothing between.
+The events separate what the chip does before a frame from how long its receiver was off (\cref{tab:advance-cycle}).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}Xl@{}}
+    \toprule
+    Kind & Before the frame & The frame \\
+    \midrule
+    I & nothing & at once \\
+    D & \texttt{DX\_TIME} = \texttt{SYS\_TIME} + \qty{2}{\ms} & delayed \\
+    X & armed at \qty{16}{\ms}, \texttt{TRXOFF} at \qty{15}{\ms}, re-armed at \qty{2}{\ms} & delayed \\
+    D & \texttt{DX\_TIME} = \texttt{SYS\_TIME} + \qty{16}{\ms} & delayed \\
+    Y & \qty{15}{\ms} idle, then armed at \qty{2}{\ms} (\texttt{--idleoff}) & delayed \\
+    W & \qty{16}{\ms} idle (\texttt{--idleoff}), or $t$ (\texttt{--sweep}) & at once \\
+    V & \qty{16}{\ms} idle, the receiver on $t$, then off (\texttt{--onsweep}) & at once \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The frame kinds of a cycle at the default leads. Every event (D to V) follows an I and is followed by one.}\label{tab:advance-cycle}
+\end{table}
+
+\begin{lstlisting}[style=out]
+I  D  I  X  I  D  I  [Y  I  W  I]  [W  I]...  [V  I]...  I
+\end{lstlisting}
+
+\begin{itemize}
+  \item X, Y and W share the receiver-off time (about \qty{17}{\ms}) and differ in what was armed.
+        Equal advances say the state of the receiver is what counts, not the send.
+  \item W over a sweep of idle times says how fast the step comes; V, how fast it goes.
+  \item Every value is an option (\texttt{--leads}, \texttt{--sweep}, \texttt{--onsweep}, \texttt{--gap}); the table has the defaults.
+  \item With \texttt{--rxon} the receiver is started after each completion and stopped before the next frame is written.
+        Without it, it is never on but in V.
+\end{itemize}
+
+\Cref{fig:advance-cycle} shows one X, with \texttt{--rxon}, to scale.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{advance-cycle}
+  \caption{One X of the cycle, with \texttt{--rxon} at the default leads, to scale. X is armed at \qty{16}{\ms}, taken back by \texttt{TRXOFF} \qty{1}{\ms} short of that instant and re-armed at \qty{2}{\ms}; the sender's receiver is off about \qty{17}{\ms} before it. The immediate frames a and b around it are the pair whose advance is measured.}\label{fig:advance-cycle}
+\end{figure}
+
+\section{The receiver-off time}\label{sec:advance-off}
+
+The sender measures the off time on its own host clock, from the \texttt{TRXOFF} that turned the receiver off for the frame to the start returning, plus, for a delayed frame, the wait from the start to \texttt{DX\_TIME}.
+The preamble before the RMARKER is not counted.
+
+With the receiver never on there is no \texttt{TRXOFF} to count from.
+The receiver has been off since the run began, so every frame's off time is the whole run, the same for the events and for the immediate frames around them.
+No value would mean anything.
+So the sender prints \texttt{-}, the analyser prints \texttt{-} for \texttt{off\_ms} and \texttt{rate\_off\_ppm}, and such a run is read by its advance and \texttt{rate\_ppm}.
+V is the exception: its receiver is on before it in every run, so it always has an off time.
+
+\section{Why by hand}\label{sec:advance-hand}
+
+The sender writes the frame, its frame control and \texttt{DX\_TIME}, and starts it with \texttt{dw1000\_tx\_start()}, never through \texttt{dw1000\_tx\_send()}.
+X needs a send taken back by \texttt{TRXOFF}, which the driver's send cannot do.
+Every kind goes the same way, so that X differs from D by the cancel alone.
+The sender waits for each completion before writing the next frame (Errata TX-2), on the capture's latch like every role, with no SPI traffic in a lead but the pass an interrupt asks for.
+
+\section{The receiver}\label{sec:advance-receiver}
+
+The receiver is the role's own, not \texttt{rx}: \texttt{rx} counts frames and logs none.
+It reads each frame from the capture ring with its \texttt{RX\_STAMP}, 40 bits, and writes one \texttt{ADVRX} line per frame of the role's.
+Single buffered, it re-arms the receiver after each frame from the role's loop, as \texttt{rx} does.
+
+\section{What the emulation proves}\label{sec:advance-emulation}
+
+The emulation's clock has no receiver-state effect.
+A medium stamps each arrival from the sender's \texttt{TX\_STAMP} on a receiver clock \qty{5}{ppm} fast, and the analyser must find every condition at 0 (\texttt{tests/probe/advance.c}, then \texttt{tests/probe/advance-check.rb}).
+That pins the cycle, the frame numbering, the pairing, the drift and the 40-bit unwrap.
+It says nothing of a chip.
