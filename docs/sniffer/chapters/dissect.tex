@@ -1,0 +1,295 @@
+\chapter{The dissector interface}\label{ch:dissect}
+
+This chapter says why the dissector interface is shaped the way it is,
+and how the wireshark dissector is tested. \Cref{ch:dissectors}
+describes how to use both.
+
+\section{Dissectors: two routes, one interface}\label{sec:dissect-routes}
+
+A dissector is code from outside this program that is shown each
+captured frame and may do two things with it:
+\begin{itemize}[noitemsep]
+  \item write one line about it, for \texttt{-v} and for the pcapng
+        packet comment;
+  \item say whether it should be forwarded at all.
+\end{itemize}
+It may do nothing else. The frame is \texttt{const}, and no hook alters
+what is written or sent.
+
+Two routes supply one, and the interface (\texttt{dissect.h}) is the
+same either way (\cref{tab:dissect-routes}).
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.3\linewidth}>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Route & Selected by & Good for \\
+    \midrule
+    compiled in & \texttt{DISSECTORS=<tree>} at build time
+                & the dissector you always want, in the repository that
+                  owns the protocol \\
+    loaded      & \texttt{--dissector=PATH[:args]} at start-up
+                & iterating without rebuilding, and shipping one binary \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The two routes to a dissector.}\label{tab:dissect-routes}
+\end{table}
+
+\texttt{DISSECTORS=} names a tree that exports \texttt{make -s sources},
+as the driver and bitters do for \texttt{build.sh}. It sets
+\texttt{DISSECT\_SOURCES}, and \texttt{DISSECT\_INIT}: the \emph{name}
+of the function that calls \texttt{dissect\_register()}.
+\texttt{build.sh} passes that name through as
+\texttt{-DSNIFFER\_DISSECT\_INIT=}, and \texttt{main.c} declares it
+\texttt{extern} and calls it under \texttt{\#ifdef}. So neither
+\texttt{build.sh} nor \texttt{main.c} knows a protocol, and the tree
+that owns the frame layout is the tree that lists its own files.
+\texttt{sniffer/dissectors/ieee802154} is a worked example and the
+interface's reference.
+
+\Cref{fig:dissect-order} shows the order in which dissectors are
+consulted, a loaded dissector shadowing a compiled-in one, and the one
+dissector that decides under \texttt{--dissect-filter}. The subsections
+below give the reason for each.
+
+\subsection{Why the interface mentions no driver type}
+
+This constraint shapes the whole of \texttt{dissect.h}.
+\texttt{struct capture\_frame} embeds
+\texttt{uint8\_t data[DW1000\_FRAME\_MAXSIZE]}. That array is 127
+bytes or 1023, depending on the option
+\texttt{DW1000\_WITH\_PROPRIETARY\_LONG\_FRAME}. Hand
+one of those across a \texttt{dlopen} boundary, and a plugin built with
+a different option set reads a struct of a different shape, with no
+symptom until the numbers come out wrong. The repository's top-level
+\texttt{README.md} refuses to ship the driver as a shared library for
+this reason, and a dissector interface carrying a driver type would
+walk into it.
+
+So a dissector sees \texttt{struct dissect\_frame}: a pointer, a
+length, and fixed-width fields. \texttt{capture\_to\_dissect()} in
+\texttt{capture.c} is the one place the two representations meet. That
+is why it is there and not in \texttt{forward.c}, where its only caller
+is, and why \texttt{tests/sniffer/capture.c} checks the mapping.
+\begin{itemize}
+  \item It carries both lengths. A dissector walking a variable-length
+        payload must bound itself by what arrived, not by what the
+        driver said arrived.
+  \item One flag, \texttt{DISSECT\_F\_METADATA}, guards the radio fields
+        (\cref{sec:diss-fields}). A flag, not a sentinel per field,
+        because 0 is also a real reading (a clock offset of 0, a first
+        path of 0). A zero cannot say \enquote{not read}, and a
+        dissector that tests one flag cannot mistake a stale slot for a
+        measurement.
+  \item The sentinel that remains, \texttt{DISSECT\_POWER\_NONE}, says
+        something inside a reading (\cref{sec:diss-fields}), which the
+        flag does not.
+\end{itemize}
+
+\subsection{Why the registration call is in a file of its own}
+
+\texttt{dissect\_register()} lives in the sniffer. \texttt{dissect.c}
+loads plugins with \texttt{RTLD\_NOW}, and the executable exports
+nothing: the interface is one way, so there is no \texttt{-rdynamic}. A
+shared object that calls \texttt{dissect\_register()} therefore does not
+load at all:
+\begin{lstlisting}[style=out]
+Undefined symbol "dissect_register"
+\end{lstlisting}
+The example keeps that one call in \texttt{register.c}, which
+\texttt{DISSECT\_SOURCES} includes and \texttt{make plugin} leaves out.
+The dissector itself references nothing in the sniffer and builds both
+ways unchanged. \texttt{register.c}'s own comment is where this is
+written down for whoever copies it.
+
+One decision in the loader: a \texttt{--dissector=} argument with no
+\texttt{/} in it is refused, not passed to \texttt{dlopen(3)}, which
+would search the library path for it. This program runs privileged on a
+Pi, so a bare name is an invitation to load whatever a search path
+turns up first.
+
+\subsection{One version check, and why it is the struct's}
+
+\texttt{struct dissector.abi} is compared with \texttt{DISSECT\_ABI} in
+\texttt{dissect\_register()} and in the loader, which both routes pass
+through. One check thus covers a compiled-in dissector and a shared
+object, and its message names both numbers. The entry point's name
+(\texttt{uwb\_dissector}) and the frame struct carry no version of
+their own. A second mechanism would be a second place for the two to
+disagree, and a plugin built against another header is rebuilt, not
+detected by the length of a struct it reads. A shared object exporting
+only \texttt{uwb\_dissector\_v1} is refused as not a dissector.
+
+\subsection{Why loaded dissectors describe first}
+
+\texttt{dissect\_describe()} takes the first dissector that claims a
+frame. The compiled-in IEEE 802.15.4 dissector describes every frame it
+can parse, so in registration order it would always win, and a
+specialist loaded with \texttt{--dissector} would have no effect.
+Dissectors with a \texttt{dlopen} handle are therefore asked before
+compiled-in ones, each group in registration order. A specialist named
+on the command line is the operator's intent, and the generalist still
+gets every frame the specialist declines. The order is applied in
+\texttt{dissect.c} when consulting, not by reordering registration, and
+\texttt{--list-dissectors} prints it, shadowed dissectors last.
+
+
+\subsection{Why one named dissector filters}
+
+\texttt{--dissect-filter=NAME} makes one dissector decide, and the
+others are not asked. The three alternatives each fail in a way a
+capture tool cannot afford.
+\begin{description}[style=nextline]
+  \item[Forward a frame if any \texttt{accept()} takes it.]
+    The compiled-in 802.15.4 dissector accepts every frame it can parse,
+    so a specialist could never drop a frame beside it.
+  \item[Let the loaded dissectors decide and the compiled-in ones not.]
+    The rule changes meaning with how a dissector was supplied, and a
+    build with only compiled-in dissectors would have nobody to ask.
+  \item[A tri-state \texttt{accept()}: accept, refuse, no opinion.]
+    Every plugin must then state an opinion on every frame, a plugin
+    that predates it reads as refusing everything, and the rule that
+    combines several opinions has to be invented.
+\end{description}
+Naming the dissector costs the operator one word and leaves nothing to
+combine. A name that is unknown, or that belongs to a dissector with no
+\texttt{accept()}, ends the run before the capture starts instead of
+filtering nothing. A second \texttt{--dissect-filter} is refused for the
+same reason.
+
+\subsection{Why a loaded dissector shadows a compiled-in one, and is
+  handed it}
+
+A name stands for one dissector, so that \texttt{--dissect-filter=NAME}
+is unambiguous: two dissectors of one route with the same name are
+refused. A loaded dissector may take the name of a compiled-in one;
+that is how an operator replaces the generalist with an improved build
+of it. The compiled-in one is then consulted for nothing, and only the
+loaded one can reach it.
+
+It is handed over in \texttt{open()}, not offered through a host
+callback, because the executable exports no symbols. It is not linked
+\texttt{-rdynamic}, and a plugin referencing one would fail to load
+with \texttt{RTLD\_NOW}; so a pointer in an argument is the only thing
+a plugin can be given. That keeps the interface one way: the sniffer
+calls the dissector, and the dissector may call the one it was handed.
+The shadowed dissector is opened before the loaded one and closed after
+it, so the pointer is valid for the loaded dissector's whole life.
+
+\begin{figure}[hbp]
+  \centering
+  \figinput{dissect-order}
+  \caption{Loaded dissectors are asked before compiled-in ones; a loaded
+    one shadows a compiled-in one of the same name and is handed it in
+    \texttt{open(args, shadowed)}; under \texttt{--dissect-filter} one
+    named dissector decides.}\label{fig:dissect-order}
+\end{figure}
+
+\subsection{Where a dissector runs, and what it costs}
+
+In \texttt{forward\_frame()}, on the forwarder, at normal priority, and
+nowhere else. Never in the receive callback: a dissector is exactly the
+unbounded work the ring exists to keep out of \texttt{rx\_ok} while the
+next frame lands in the other buffer (\cref{sec:ring}). On its own
+thread it cannot delay the reader at all. \texttt{accept()} runs first,
+so a frame nothing wants costs neither a \texttt{describe()} nor a
+syscall. \texttt{describe()} runs only when its line has somewhere to
+go.
+
+A slow dissector is therefore measurable, not mysterious. It shows up
+as the ring's high-water mark climbing toward 16, then as the
+ring's overrun count moving, while the chip's count stays where it was
+(\cref{sec:loss-accounts}). That is the number to decide by, and it is
+the reason \texttt{--dissect-filter} is off by default. Filtering
+trades dissector time for the \texttt{sendmsg(2)} it avoids, and which
+way that trade goes depends on the traffic; the counters are how a
+bench answers it.
+
+The account counts what the filter dropped once, in
+\texttt{dissect\_stats()}, and prints it with the filter's name and
+route; the forwarder keeps no count of its own.
+
+\section{The wireshark dissector, and what it is not}
+\label{sec:wireshark}
+
+\texttt{sniffer/wireshark/uwbs.lua} is a wireshark dissector for the
+\emph{ethernet} output. It reads the \texttt{UWBS} header
+(\cref{sec:wire-format}), exposes every field as something to filter
+and sort on, and hands the frame to wireshark's own 802.15.4 dissector.
+The pcapng output needs nothing of the sort, because link type 195 is
+already understood. The dissector closes the gap on the other path,
+whose payload would otherwise reach wireshark as bytes nothing
+understood.
+
+It reads the payload's own protocol no further than 802.15.4, and
+deliberately. A Lua dissector for a protocol whose layout is defined in
+C elsewhere is a second copy of that layout in a second language, and
+that copy drifts. \texttt{DISSECTORS=} exists so that the dissector for
+such a protocol can \texttt{\#include} the definition instead.
+
+\subsection{How it is tested without wireshark}\label{sec:wireshark-tests}
+
+In two layers (\cref{sec:diss-lua-tests}), because they need different
+things installed.
+
+\paragraph{\texttt{tests/check-wireshark.sh}.}
+This layer needs nothing at all. It reads \texttt{wire.h}'s table and the Lua's \texttt{tvb()} calls with
+awk, and checks that every offset the script reads is a documented
+field and every documented field is read. That catches the drift that
+happens: a field added to the header and not to the script.
+
+\paragraph{\texttt{tests/check-lua.sh}.}
+This layer needs a Lua interpreter. It parses the script with every
+\texttt{luac} it can find, then runs it:
+\begin{itemize}[noitemsep]
+  \item \texttt{tests/lua/wsstub.lua} fakes the part of wireshark's Lua
+        API the script uses;
+  \item \texttt{tests/lua/emit.c} encodes a header with the real
+        \texttt{wire\_encode()}, and prints both the bytes and the values
+        that went into them;
+  \item \texttt{tests/lua/uwbs\_test.lua} feeds the bytes to the
+        dissector and compares field by field.
+\end{itemize}
+So what is compared is the C encoder against the Lua decoder, with
+nothing transcribed from \texttt{wire.h} twice; a test with a
+hand-typed header would agree with itself.
+
+What makes that worth the code is the endianness. The stub honours
+wireshark's distinction between \texttt{tree:add()} (big endian) and
+\texttt{tree:add\_le()} (little endian). Reading a field the wrong way
+round on a little-endian wire format fails here, not silently in the
+field.
+
+\subsection{Lua 5.4 is the minimum, deliberately}\label{sec:wireshark-lua}
+
+The bitwise operators need Lua 5.3 or later (\cref{sec:diss-lua}).
+The line is drawn at 5.4 because that is what wireshark 4.4 and later
+build against. Supporting 5.2 is possible (a single-bit test is
+\lstinline[style=c]|(v % (m + m)) >= m| in arithmetic) and is left out
+on purpose. It costs a helper, and a paragraph explaining why the helper
+exists, to keep a promise nothing here runs against and so nothing here
+checks.
+
+The failure under Lua 5.2 is a parse error that names the operator, not
+the version (\cref{sec:diss-lua}). The script's header comment says so,
+so that whoever reads that error finds the answer next to it.
+
+\texttt{tests/check-lua.sh} enforces the same minimum, and asks each
+candidate its version instead of trusting its name. An unversioned
+\texttt{lua} that turns out to be 5.2 is passed over, not reported as a
+failure: an old interpreter on the machine the tree sits on says
+nothing about the sniffer. A version named explicitly through
+\texttt{LUA=} or \texttt{LUAC=} is different: one below the minimum is
+an error there, because it was asked for.
+
+Neither layer is the real thing, hence the capture opened once by hand
+(\cref{sec:diss-lua-tests}). The stub was written from the same
+documentation as the dissector, so a misunderstanding shared by both
+passes here and fails in wireshark: testing against a mock proves the
+mock agrees.
+
+Where Lua lives differs by system, so nothing is hardcoded:
+\texttt{LUA} and \texttt{LUAC} override the search
+(\cref{sec:diss-lua-tests}). No Lua include directory is wanted anywhere, because the harness is Lua,
+not a C program linked against liblua; writing the stub twice, once
+against the Lua C API, would buy no coverage.

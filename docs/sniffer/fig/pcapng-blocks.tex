@@ -1,0 +1,93 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, fit, backgrounds}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% A pcapng file as uwb-sniffer writes it, and one packet's options
+%   strip:   SHB | IDB | EPB | EPB | EPB | ..., the file in order
+%   details: under the strip, SHB and IDB stacked left, the first EPB
+%            right; each joined to its block in the strip by a dashed
+%            line; the EPB's box is fitted round its fields and options
+%   EPB:     its fixed fields, then its options as cells, in the order
+%            write_epb() writes them, each with when it is written
+%   sources: sniffer/DESIGN.md:497-517 (the text figure),
+%            app/unix/pcapng.c:145-165 (codes, bit 24, link type 195),
+%            :206 (shb_userappl), :232-242 (IDB), :592-603 (EPB options)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, fit, backgrounds
+\begin{tikzpicture}
+  \def\Blk{1.5cm}     % one block in the file strip
+  \def\Drop{1.1cm}    % strip to the detail boxes
+  \tikzset{
+    every node/.style={font=\footnotesize\sffamily, text=s-base01},
+    blk/.style={draw=s-base01, minimum width=\Blk, minimum height=0.7cm,
+      inner sep=0pt, outer sep=0pt, font=\small\sffamily},
+    shb/.style={blk, fill=s-violet!15},
+    idb/.style={blk, fill=s-yellow!20},
+    epb/.style={blk, fill=s-blue!15},
+    detail/.style={draw=s-base01, align=left, inner sep=5pt,
+      text width=#1},
+    opt/.style={draw=s-base01, fill=s-base3, align=left, inner sep=3pt,
+      outer sep=0pt, minimum height=0.9cm, text width=2.9cm},
+    when/.style={opt, fill=s-base2, text width=2.9cm},
+    link/.style={draw=s-base1, dashed, thin},
+    title/.style={font=\small\sffamily\bfseries},
+  }
+
+  % The file
+  \node[shb] (s) {SHB};
+  \node[idb, right=0pt of s] (i) {IDB};
+  \node[epb, right=0pt of i] (e1) {EPB};
+  \node[epb, right=0pt of e1] (e2) {EPB};
+  \node[epb, right=0pt of e2] (e3) {EPB};
+  \node[blk, right=0pt of e3, draw=none] (more) {\dots};
+  \node[left=2mm of s] {file:};
+
+  % SHB and IDB
+  \node[detail=4.6cm, fill=s-violet!8, below=\Drop of s.south west,
+        anchor=north east, xshift=1.2cm] (sd)
+    {\textbf{SHB}\\
+     byte-order magic, version 1.0,\\section length unknown\\
+     \texttt{shb\_userappl} (4):\\\texttt{"uwb-sniffer <version>"}};
+  \node[detail=4.6cm, fill=s-yellow!10, below=8mm of sd] (id)
+    {\textbf{IDB}\\
+     link type 195, snaplen\\\texttt{DW1000\_FRAME\_MAXSIZE}\\
+     \texttt{if\_tsresol} (9): 9, nanoseconds};
+
+  % The first EPB: its fields, then its options in order
+  \node[detail=6.1cm, draw=none, right=2cm of sd.north east,
+        anchor=north west] (ed)
+    {\textbf{EPB}\\
+     interface 0, timestamp (ns), captured len,\\original len, frame\\
+     options, in this order:};
+  \node[opt, below=0pt of ed.south west, anchor=north west, xshift=3mm]
+    (o1) {\texttt{epb\_flags} (2):\\bit 24, CRC error};
+  \node[when, right=0pt of o1] (w1) {a bad-FCS frame only};
+  \node[opt, below=0pt of o1] (o2)
+    {\texttt{opt\_comment} (1):\\the readable line};
+  \node[when, right=0pt of o2] (w2) {when it has any part};
+  \node[opt, below=0pt of o2] (o3)
+    {\texttt{opt\_comment} (1):\\\texttt{"uwbs:"} + hex};
+  \node[when, right=0pt of o3] (w3) {every frame};
+  \node[opt, below=0pt of o3] (o4) {\texttt{opt\_endofopt} (0)};
+  \node[when, right=0pt of o4] (w4) {always};
+
+  \coordinate[below=3mm of o4.south] (ebot);
+  \coordinate[right=3mm of w1.east] (eright);
+  \begin{scope}[on background layer]
+    \node[draw=s-base01, fill=s-blue!8, inner sep=0pt,
+          fit=(ed)(ebot)(eright)] (edb) {};
+  \end{scope}
+
+  \draw[link] (s.south) -- (sd.north);
+  \coordinate[above=4mm of id.north] (idin);
+  \draw[link] (i.south) |- (idin) -- (id.north);
+  \draw[link] (e1.south) -- (edb.north);
+\end{tikzpicture}
+
+\end{document}

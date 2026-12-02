@@ -1,0 +1,66 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The ring: how a capture count picks a slot, and what an overrun does
+%   cells:   slots 0..15 (CAPTURE_RING_DEPTH), each holding frame n with
+%            n mod 16 = slot: 16, 17, 18 in slots 0-2, 3..15 in 3-15
+%   colours: slot 3 (frame 3, about to be written over by frame 19) red;
+%            frames 16-18 (the newest) blue; the rest grey
+%   markers: under slot 3, the consumer and producer before the put;
+%            under slot 4, the consumer after _book_overrun()
+%   sources: sniffer/DESIGN.md:72-90 (the text figure),
+%            app/unix/capture.c:206-215 (_book_overrun),
+%            :218-238 (_put: claim, book, slot = seq % RX_RING),
+%            app/unix/capture.h:193 (CAPTURE_RING_DEPTH 16)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning
+\begin{tikzpicture}
+  \def\Cell{0.85cm}   % one slot
+  \def\Depth{16}
+  \tikzset{
+    every node/.style={font=\small\sffamily, text=s-base01},
+    slot/.style={draw=s-base01, fill=s-base2, minimum width=\Cell,
+      minimum height=0.8cm, inner sep=0pt, outer sep=0pt},
+    new/.style={slot, fill=s-blue!15},
+    over/.style={slot, fill=s-red!20},
+    idx/.style={font=\footnotesize\sffamily, text=s-base1},
+    ptr/.style={->, thick, draw=s-base01},
+    ptrafter/.style={->, thick, dashed, draw=s-green},
+    lbl/.style={font=\footnotesize\sffamily, align=left},
+  }
+
+  \node[new, label={[idx]above:0}] (s0) {16};
+  \foreach \i [remember=\i as \p (initially 0)] in {1, ..., 15} {
+    \pgfmathtruncatemacro\n{\i < 3 ? \i + \Depth : \i}
+    \ifnum\i<3
+      \node[new, right=0pt of s\p, label={[idx]above:\i}] (s\i) {\n};
+    \else\ifnum\i=3
+      \node[over, right=0pt of s\p, label={[idx]above:\i}] (s\i) {\n};
+    \else
+      \node[slot, right=0pt of s\p, label={[idx]above:\i}] (s\i) {\n};
+    \fi\fi
+  }
+  \node[idx, left=2pt of s0] (framelbl) {frame};
+  \node[idx, above=2pt of framelbl] (slotlbl) {slot};
+  \node[lbl, above=0.45cm of s0.north west, anchor=south west] (rule)
+    {$n$ = frames published (\texttt{rx\_frame\_seq});
+     frame $n$ lives in slot $n \bmod 16$};
+
+  \draw[ptr] ([yshift=-1.9cm]s3.south) -- (s3.south)
+    node[at start, lbl, anchor=north west, xshift=-3mm]
+      {consumer: \texttt{rx\_read\_upto} = 3, oldest unconsumed\\
+       producer: \texttt{rx\_frame\_seq} = 19, 19 mod 16 = 3};
+  \draw[ptrafter] ([yshift=-0.7cm]s4.south) -- (s4.south)
+    node[at start, lbl, anchor=north west, text=s-green, xshift=-3mm]
+      {after \texttt{\_book\_overrun()}:\\\texttt{rx\_read\_upto} = 4};
+
+\end{tikzpicture}
+
+\end{document}

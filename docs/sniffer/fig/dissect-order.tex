@@ -1,0 +1,94 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, fit, backgrounds}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% Which dissector is asked, and in what order
+%   left:   the dissectors in the order they are consulted, by example:
+%           loaded a, loaded b; compiled-in c; compiled-in b, shadowed by
+%           the loaded b (not asked, listed last), each route in
+%           registration order, grouped by route
+%   edge:   compiled-in b -> loaded b (arc on the right); its note, below
+%           the compiled-in group: handed in open(args, shadowed);
+%           opened before it, closed after it
+%   right:  one frame's way through the forwarder: frame, accept() of
+%           the --dissect-filter one only (refused: filter dropped),
+%           describe() in the order at left (first to claim wins), only
+%           under -v or -w (want_line, main.c:911-912), sinks
+%   sources: sniffer/DESIGN.md:800-845 (the order, the filter, the
+%            shadowing), :853-855 (accept() first);
+%            app/unix/dissect.c:92-117 (_consulted), :333-353 (open order),
+%            :393-395 (a shadowed one has no name), :452-492 (accept,
+%            describe); app/unix/dissect.h:151-162 (open(args, shadowed));
+%            app/unix/forward.c:61-71 (accept, then describe)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, fit, backgrounds
+\begin{tikzpicture}
+  \def\Step{3mm}       % between two dissectors of one route
+  \def\RouteGap{1.1cm} % between the two routes: room for a group label
+  \def\ColGap{2.4cm}   % the order to the frame's way
+  \tikzset{
+    every node/.style={font=\small\sffamily, text=s-base01},
+    dis/.style={draw=s-base01, fill=s-base3, rounded corners=3pt,
+      align=center, inner sep=3pt, minimum height=0.75cm,
+      minimum width=3cm, text width=2.8cm},
+    gone/.style={dis, draw=s-base1, dashed, text=s-base1},
+    way/.style={dis, fill=s-base2, minimum width=4cm, text width=3.8cm},
+    group/.style={rounded corners=5pt, inner sep=6pt},
+    glbl/.style={font=\footnotesize\sffamily, align=left},
+    rank/.style={font=\footnotesize\sffamily, text=s-base1},
+    flow/.style={->, thick, draw=s-base01},
+    ask/.style={->, dashed, draw=s-blue},
+    lbl/.style={font=\footnotesize\sffamily, align=left},
+  }
+
+  % The consulting order
+  \node[dis, label={[rank, label distance=9pt]left:1st}] (la) {\texttt{a}};
+  \node[dis, below=\Step of la, label={[rank, label distance=9pt]left:2nd}] (lb) {\texttt{b}};
+  \node[dis, below=\RouteGap of lb, label={[rank, label distance=9pt]left:3rd}] (cc)
+    {\texttt{c}};
+  \node[gone, below=\Step of cc, label={[rank, label distance=9pt]left:not asked}] (cb)
+    {\texttt{b}, shadowed\\by the loaded \texttt{b}};
+
+  \begin{scope}[on background layer]
+    \node[group, fill=s-blue!10, draw=s-blue, fit=(la)(lb),
+          label={[glbl]above:loaded: \texttt{-{}-dissector=PATH[:args]}}]
+      (gl) {};
+    \node[group, fill=s-green!10, draw=s-green, fit=(cc)(cb),
+          label={[glbl]above:compiled in: \texttt{DISSECTORS=<tree>}}]
+      (gc) {};
+  \end{scope}
+
+  \draw[flow, draw=s-violet] (cb.east) to[out=0, in=0, looseness=1.2]
+    (lb.east);
+  \node[lbl, below=3mm of gc.south west, anchor=north west,
+        text=s-violet, text width=3.4cm, align=flush left] (hand)
+    {the compiled-in \texttt{b} is handed to the loaded \texttt{b} in
+     \texttt{open(args, shadowed)}; opened before it, closed after it};
+
+  % One frame's way through the forwarder
+  \node[way, right=\ColGap of la.north east, anchor=north west] (fr)
+    {a frame, from the ring};
+  \node[way, below=6mm of fr] (acc)
+    {\texttt{accept()} of the named dissector\\
+     {\footnotesize with \texttt{-{}-dissect-filter} only}};
+  \node[way, below=6mm of acc] (desc)
+    {\texttt{describe()}: the first, in the order at left, to claim it\\
+     {\footnotesize under \texttt{-v} or \texttt{-w}}};
+  \node[way, below=6mm of desc] (sinks)
+    {sinks: \texttt{-v} line, pcapng, ethernet};
+
+  \draw[flow] (fr) -- (acc);
+  \draw[flow] (acc) -- node[lbl, right] {accepted} (desc);
+  \draw[flow] (desc) -- (sinks);
+  \node[lbl, right=7mm of acc, text=s-red] (drop)
+    {refused:\\filter\\dropped};
+  \draw[flow, draw=s-red] (acc) -- (drop);
+\end{tikzpicture}
+
+\end{document}

@@ -1,0 +1,145 @@
+% Part I: building and wiring. Source: sniffer/README.md, "Building" and
+% "Wiring".
+\chapter{Building and wiring}\label{ch:building}
+
+\section{Building}\label{sec:build}
+
+One script builds the sniffer:
+
+\begin{lstlisting}[style=sh]
+sh sniffer/app/unix/build.sh                  # -> build/uwb-sniffer
+\end{lstlisting}
+
+The sniffer's sources are in \texttt{sniffer/app/unix/}; this manual
+names each by its file name alone.
+The script names no sources itself.
+It reads the file list out of each tree's own manifest
+(\texttt{make -s sources}, here and in bitters), so neither list can go
+stale.
+\texttt{-n} prints the compiler command and compiles nothing; \texttt{-o}
+names the executable.
+
+\subsection{What it needs}\label{sec:build-needs}
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Dependency & Requirement \\
+    \midrule
+    bitters & 1.3.4 or later; looked for at \texttt{\$HOME/Repos/bitters}
+      unless \texttt{BITTERS=} says otherwise \\
+    \texttt{libpopt} & headers included; used by \texttt{cmdline.c} \\
+    \texttt{-ldl} & \texttt{dissect.c} calls \texttt{dlopen(3)}; part of
+      libc on glibc 2.34 and later and on the BSDs, where the flag is
+      harmless \\
+    Linux & bitters reaches the GPIO and SPI character devices directly \\
+    \bottomrule
+  \end{tabularx}
+  \caption{What the build needs.}\label{tab:build-needs}
+\end{table}
+
+A bitters elsewhere is named on the command line:
+
+\begin{lstlisting}[style=sh]
+BITTERS=/elsewhere/bitters sh sniffer/app/unix/build.sh -o /tmp/sniffer
+\end{lstlisting}
+
+The target is Linux, and the sniffer does not build on anything else.
+It is meant for the Raspberry Pi.
+
+\subsection{Variables}\label{sec:build-vars}
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Variable & Effect \\
+    \midrule
+    \texttt{BITTERS=} & where bitters is; default
+      \texttt{\$HOME/Repos/bitters} \\
+    \texttt{DISSECTORS=} & a tree of dissectors to compile in
+      (\cref{sec:diss-routes}) \\
+    \texttt{OPTFLAGS=} & replaces the optimisation flags, \texttt{-O2 -g}
+      by default \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The variables \texttt{build.sh} reads.}\label{tab:build-vars}
+\end{table}
+
+\texttt{DISSECTORS=} is read through the same \texttt{make -s sources}
+interface.
+\texttt{sniffer/\allowbreak dissectors/\allowbreak ieee802154/\allowbreak Makefile}
+documents what such a tree must export.
+Without it, no dissector is compiled in, and neither is the code that
+would have called one.
+
+The build is optimised (\texttt{-O2 -g}).
+A build to step through overrides it:
+
+\begin{lstlisting}[style=sh]
+OPTFLAGS='-O0 -g' sh sniffer/app/unix/build.sh
+\end{lstlisting}
+
+\subsection{The driver it compiles in}\label{sec:build-driver}
+
+Only the receive half of the driver is compiled in:
+\texttt{DW1000\_\allowbreak SOURCES\_\allowbreak CORE} and
+\texttt{DW1000\_\allowbreak SOURCES\_\allowbreak VALIDATE}, not
+\texttt{DW1000\_\allowbreak SOURCES\_\allowbreak SEND}.
+\texttt{hw/\allowbreak drivers/\allowbreak dw1000/\allowbreak src/\allowbreak dw1000.c}
+never calls into
+\texttt{hw/\allowbreak drivers/\allowbreak dw1000/\allowbreak src/\allowbreak dw1000\_send.c},
+and a sniffer never transmits.
+This is the receive-only case \texttt{dw1000.cmake} documents.
+
+\texttt{build.sh} builds without the driver's proprietary long frames
+(\texttt{DW1000\_\allowbreak WITH\_\allowbreak PROPRIETARY\_\allowbreak LONG\_\allowbreak FRAME=0}).
+The largest frame the receiver takes is then 127 bytes; a longer frame is
+not received.
+The capture ring's slots are sized to that limit.
+
+For \texttt{--sfd=decawave} (\cref{sec:run-values}), \texttt{build.sh}
+compiles the Decawave SFD in
+(\texttt{DW1000\_\allowbreak WITH\_\allowbreak PROPRIETARY\_\allowbreak SFD=1}).
+
+\section{Wiring}\label{sec:wiring}
+
+On a Raspberry Pi, the DecaWave module connects to the pins of
+\cref{tab:wiring}.
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{@{}rll@{}}
+    \toprule
+    RPI & DWM1000 & Meaning \\
+    \midrule
+    14 & GND    & Ground \\
+    15 & IRQ    & DWM1000 interrupt \\
+    16 & WAKEUP & DWM1000 wakeup \\
+    17 & 3V3    & Power \qty{3.3}{\volt} \\
+    18 & RESET  & DWM1000 reset \\
+    19 & MOSI   & SPI MOSI \\
+    21 & MISO   & SPI MISO \\
+    23 & SCLK   & SPI clock \\
+    24 & CS     & SPI chip select \\
+    \bottomrule
+  \end{tabular}
+  \caption{The Raspberry Pi pins and the DWM1000 signals.}\label{tab:wiring}
+\end{table}
+
+The reset pin wants no pull: the chip drives RSTn high itself.
+The sniffer requests it open-drain with no pull.
+That needs bitters 1.3.4 or later; an older one is a build error.
+
+The wakeup pin wants a pull-up held across boot, which the Pi does not do
+by itself.
+\texttt{uwb\_init()} prints the \texttt{raspi-gpio set} line
+(\texttt{pu}) to put in a boot-time script.
+
+This is the one pin map in use.
+\texttt{probe/app/unix/config.h} and the production Linux application share
+it, so a Pi that already runs either of those runs the sniffer with nothing
+rewired.
+It lives in \texttt{config.h}.
+The SPI settings and the three GPIO configurations are identical too.

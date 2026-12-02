@@ -1,0 +1,308 @@
+% Part I: what the sniffer writes. Source: sniffer/README.md, "Output:
+% ethernet, pcapng, or both" and "How it receives".
+\chapter{Output: ethernet, pcapng, or both}\label{ch:output}
+
+\section{How it receives}\label{sec:out-receive}
+
+Three threads run while the capture does (\cref{fig:threads}).
+\begin{itemize}
+  \item The reader's callback copies each frame, and its readings, into a
+    ring slot and returns.
+  \item The forwarder takes frames out of the ring, oldest first, and runs
+    the dissectors and the outputs.
+  \item The reader never waits for the forwarder.
+    When the forwarder falls more than 16 frames behind, the oldest entries
+    are overwritten and counted.
+  \item An overrun on the \emph{chip} (both buffers held and a third frame
+    arriving) is counted apart, through the driver's \texttt{rx\_error}
+    callback.
+  \item The logger writes stderr (\cref{sec:run-streams}).
+\end{itemize}
+\Cref{sec:ring} gives the reasons for this shape.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{threads}
+  \caption{The three threads: the reader fills the ring, the forwarder
+    empties it into the dissectors and the sinks, the logger writes
+    stderr.}\label{fig:threads}
+\end{figure}
+
+The account (\texttt{--stats N}, or when the run ends) says whether the
+ring's depth of 16 is enough for a given run: the high-water mark out of
+16, alongside the ring loss (\cref{sec:out-account}).
+A mark that stays low has room to spare.
+A mark that reaches 16 means a dissector or an output is too slow for the
+traffic; the ring loss then says how many frames that cost.
+
+The radio runs double buffered by default.
+\texttt{--no-dblbuff} runs it single buffered without a rebuild, which
+leaves the chip deaf for the whole read-out of every frame.
+The driver's guide (\texttt{hw/drivers/dw1000/README.md},
+\enquote{Double buffered receive}) states what double buffering asks of
+the host.
+
+\subsection{The receiver re-enable}\label{sec:out-rxautr}
+
+The chip's receiver re-enable (RXAUTR) is always off, with no option.
+The driver keeps the receiver on (\texttt{rx\_keep\_on}) once it has taken
+each frame's readings.
+Every frame lost on the air is then a counted receive error.
+The receiver is down for the host's reaction time after every frame; a
+frame that starts in that window is missed.
+\Cref{sec:rxautr} gives the reasons.
+
+\subsection{Frame filtering}\label{sec:out-filtering}
+
+Frame filtering is always off, and no flag turns it on
+(\cref{sec:frame-filtering}).
+
+\section{The ethernet output}\label{sec:out-ethernet}
+
+Each captured frame carries a 32-byte header ahead of it on the wire,
+little endian.
+The header starts with the magic \texttt{UWBS} and a version byte (3).
+It holds:
+
+\begin{itemize}
+  \item a sequence number, with which a receiver can see a gap;
+  \item the driver's own reported length, so a frame the ring had to
+    truncate does not look like a whole one;
+  \item the two loss counts (\cref{sec:out-account}).
+\end{itemize}
+
+A receiver checks the magic and the version byte, and refuses a version it
+does not read.
+\texttt{wire.h} is the header's byte-for-byte layout;
+\cref{fig:wire-header} draws it.
+
+\section{The pcapng output}\label{sec:out-pcapng}
+
+\texttt{-w FILE} (or \texttt{-w -} for stdout) writes the same captured
+frames as a pcapng file, link type 195 (IEEE 802.15.4 with FCS).
+It replaces the ethernet output or runs beside it.
+Wireshark and \texttt{tcpdump -r} read the file with no plugin.
+A run that only writes pcapng opens no ethernet socket.
+
+\section{Frames that failed their CRC}\label{sec:out-badfcs}
+
+Frames that failed their CRC are captured too, always; no option leaves
+them out.
+Such a frame is flagged, not dropped.
+Its bytes are as the chip kept them, FCS included, and none of them can be
+trusted.
+A bad frame has no ranging bit.
+\Cref{tab:badfcs} shows where the flag appears; \cref{sec:badcrc} gives
+the reasons.
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Where & What marks the frame \\
+    \midrule
+    \texttt{UWBS} header & the bad-FCS bit of the flags (bit 3) \\
+    Wireshark & the field \texttt{uwbs.bad\_fcs}; the expert warning
+      \enquote{FCS failed at the sniffer}; \texttt{(FCS failed)} in the Info
+      column \\
+    pcapng & the packet's first comment begins \texttt{fcs=bad}; the
+      \texttt{epb\_flags} option with bit 24 set \\
+    \texttt{-v} & \texttt{BAD-FCS} in the line \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Where a frame that failed its CRC is flagged.}\label{tab:badfcs}
+\end{table}
+
+Bit 24 of \texttt{epb\_flags} is the link-layer-dependent error, CRC
+error, as draft-ietf-opsawg-pcapng-06 section 4.3.1 defines it.
+How a reader displays that bit has not been checked.
+
+\section{The metadata}\label{sec:out-metadata}
+
+Every frame also carries what the chip knew about it beyond its bytes:
+\begin{itemize}
+  \item the arrival timestamp (RMARKER);
+  \item the two power estimates;
+  \item the transmitter's clock offset, two ways: the time tracking's
+    offset and interval, and the carrier integrator, raw and converted;
+  \item the first-path index;
+  \item the two noise figures.
+\end{itemize}
+
+This costs about ten register reads a frame, and is on by default.
+\texttt{--no-metadata} turns it off, for a run that wants the highest
+frame rate instead.
+On the wire, the metadata is the header's optional 40 bytes after the
+first 32.
+
+\texttt{drift\_ppm} and \texttt{carrier\_ppm} are both the transmitter's
+clock against this receiver's, positive when the transmitter runs fast.
+The two raw fields on the wire, \texttt{clock\_offset} (\texttt{RXTOFS})
+and \texttt{carrier\_integrator}, are the other way round, as the chip
+reports them: positive when this receiver's clock runs fast
+(\texttt{wire.h}).
+
+A figure the chip did not give reads \texttt{n/a}:
+\begin{itemize}
+  \item \texttt{signal} and \texttt{firstpath}, when there is no usable
+    power estimate;
+  \item \texttt{drift\_ppm}, when the clock interval is 0.
+\end{itemize}
+The \texttt{-v} line reads \texttt{signal=n/a} the same way.
+
+\section{The pcapng comments}\label{sec:out-comments}
+
+A pcapng packet carries up to two comments.
+The first is for reading:
+
+\begin{lstlisting}[style=out]
+rx_time=317732323353 signal=-79.399dBm firstpath=-84.551dBm drift_ppm=2.763 carrier_ppm=2.009 fp=47684 noise=40/934
+\end{lstlisting}
+
+\Cref{fig:vline} takes it apart, field by field.
+The radio fields are there only with the metadata read-out.
+The comment begins \texttt{fcs=bad} on a frame that failed its CRC.
+It ends with a bar between two spaces and a dissector's line, when one
+described the frame.
+A frame with none of the three has no first comment.
+
+The second comment is on every packet.
+It is the text \texttt{uwbs:} followed by the whole \texttt{UWBS} header
+the ethernet output sends, as lowercase hex, laid out as \texttt{wire.h}
+describes.
+A saved file thus keeps everything the ethernet stream carries.
+To decode one, strip the prefix and convert back; for the hex digits
+\texttt{HEX}:
+
+\begin{lstlisting}[style=sh]
+printf %s HEX | xxd -r -p
+\end{lstlisting}
+
+\section{The packet times}\label{sec:out-times}
+
+The packet's time in the pcapng file, in nanoseconds, is the chip's
+receive timestamp anchored to the host clock.
+It never goes backwards.
+The time between two frames is the chip's, exact to about
+\qty{15.65}{\pico\second}.
+A frame captured with \texttt{--no-metadata} has the host clock's time.
+\Cref{sec:pcapng-time} gives the anchoring rules.
+
+\section{Ending a run}\label{sec:out-end}
+
+\texttt{--count N} stops the run after N frames have been delivered: past
+the dissect filter, and accepted by every output still open.
+\texttt{--stats N} prints the reception account (\cref{sec:out-account})
+every N seconds without stopping.
+
+\subsection{An output that fails}\label{sec:out-fail}
+
+The reader of an output may go away: wireshark closed on the end of
+\texttt{-w - | wireshark -k -i -}, or the file's disk full.
+The program does not die on \texttt{SIGPIPE}.
+That output is reported once, closed, and not written again; the other
+outputs go on.
+When no output is left, the run ends with the warning
+\texttt{every output has failed: ending the run}, and prints the reception
+account.
+
+A busy ethernet link (\texttt{ENOBUFS}, \texttt{EAGAIN} or \texttt{EINTR}
+from the send) is not a failure.
+Those frames are dropped, counted in the account, and not counted by
+\texttt{--count}.
+The first such drop prints one warning, and no other:
+
+\begin{lstlisting}[style=out]
+ethernet link busy (REASON): dropping frames (counted)
+\end{lstlisting}
+
+\texttt{REASON} is the error's text (\texttt{strerror(3)}).
+
+\subsection{Ctrl-C}\label{sec:out-ctrlc}
+
+Ctrl-C (or a \texttt{TERM}) stops the reader rather than killing the
+program.
+The forwarder then sends what the ring still holds, and the run prints its
+reception account on stderr.
+
+A second Ctrl-C (or \texttt{TERM}) abandons the drain:
+\begin{itemize}
+  \item the forwarder stops at the next frame;
+  \item the run prints the same account without waiting for it, plus a
+    line \texttt{abandoned: N frame(s) left in the ring};
+  \item it exits at once, with the same status as a run that finished.
+\end{itemize}
+The account is given \qty{1}{\second} to reach stderr; a stderr that is
+itself stalled loses it rather than holding the exit.
+The second signal is for when the first one hangs.
+The frames still in the ring are not sent.
+A pcapng file may end in a cut block when the forwarder was in the middle
+of writing one; the first Ctrl-C keeps the file whole.
+A third signal changes nothing.
+\Cref{fig:stop}, in Part~II, draws the stop.
+
+\section{The reception account}\label{sec:out-account}
+
+The account is one line per figure on stderr, each prefixed
+\texttt{total:} (or \texttt{stats:} under \texttt{--stats}).
+\Cref{tab:account} lists the lines.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}p{0.3\linewidth}@{}}
+    \toprule
+    Line & Printed \\
+    \midrule
+    \texttt{captured G good and B bad (FCS failed), taken from the ring T,
+      ring high-water H/16} & always \\
+    \texttt{delivered N} & always \\
+    \texttt{filter \textquotesingle NAME\textquotesingle{} (ROUTE):
+      dropped N}, \texttt{ROUTE} being \texttt{loaded} or
+      \texttt{compiled-in} & with \texttt{--dissect-filter} \\
+    \texttt{NAME: N written}, with \texttt{, FAILED} appended when that
+      output failed & per output, \texttt{NAME} being \texttt{pcapng} or
+      \texttt{ethernet} \\
+    \texttt{ethernet: N dropped (link busy)} & when not 0 \\
+    \texttt{captured after the stop N} & when not 0 \\
+    \texttt{lost N to the ring (forwarding fell behind), truncated N}
+      & when either is not 0 \\
+    \texttt{dissected N, unrecognised N} & when a dissector is registered \\
+    \texttt{chip errors N (overrun N, phy N, fcs N, sync N, lde N,
+      sfd-timeout N, rejected N, unexplained N)} & when not 0 \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The lines of the reception account.}\label{tab:account}
+\end{table}
+
+\enquote{Taken from the ring} includes the frames the filter dropped and
+those no output delivered; \texttt{delivered} counts the rest.
+The chip error counts per name can sum to more than the total: one
+recovery can carry several of the error bits, and each is counted.
+The ring loss and the chip overrun are counted apart.
+A ring loss means the forwarder fell behind; a chip overrun means the
+reader fell behind the radio.
+\Cref{fig:frame-path} draws the frame's path with the point where each line
+of the account is counted; \cref{sec:loss-accounts} gives the reasons.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{frame-path}
+  \caption{A frame's path, from the air to the outputs, and the count of
+    the account taken at each point where it can be lost.}
+  \label{fig:frame-path}
+\end{figure}
+
+While the run goes on, the reader warns when a count moves, at most once a
+second for each:
+
+\begin{lstlisting}[style=out]
+lost N frame(s): forwarding fell behind the radio
+lost N frame(s): the chip overran (both buffers held)
+\end{lstlisting}
+
+A run that ends on \texttt{--count}, or because no output is left, keeps
+receiving until the reader sees the stop.
+Those frames are stored nowhere, and are counted as
+\texttt{captured after the stop}, not as ring loss.

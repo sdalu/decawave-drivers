@@ -1,0 +1,37 @@
+% Part I: what the sniffer is. Source: sniffer/README.md, its opening.
+\chapter{What the sniffer is}\label{ch:intro}
+
+The sniffer captures UWB frames off a DW1000 and forwards each one, whole.
+A frame goes out inside an ethernet frame to another host, into a local
+pcapng file, or both; wireshark or tcpdump then looks at it.
+
+The radio is configured from the command line (\cref{tab:options}).
+The receiver runs with no timeout, and the driver keeps it on after every
+frame.
+Nothing is transmitted: the sniffer is a listener.
+
+\section{What it is not}\label{sec:intro-not}
+
+The sniffer is an application and nothing else.
+It has no library part, no port layer, and no entry in
+\texttt{dw1000.cmake}.
+The reason is the one that keeps \texttt{probe/app/unix} out of it too:
+nothing else consumes it.
+
+\section{What it consumes}\label{sec:intro-consumes}
+
+\begin{itemize}
+  \item The DW1000 driver, its receive half only (\cref{sec:build-driver}).
+  \item bitters\footnote{\url{https://gitlab.inria.fr/dalu/bitters}}, for
+    the Raspberry Pi's GPIO and SPI.
+\end{itemize}
+
+\section{How this manual is organised}\label{sec:intro-manual}
+
+Part~I says how to use the sniffer: building and wiring
+(\cref{ch:building}), running it (\cref{ch:running}), what it writes
+(\cref{ch:output}) and the dissectors (\cref{ch:dissectors}).
+Part~II says why it is shaped this way: the receive path
+(\cref{ch:receiving}), the wire format (\cref{ch:wire}), the outputs
+(\cref{ch:outputs}), the loss accounts (\cref{ch:accounts}), the dissector
+interface (\cref{ch:dissect}) and the scope (\cref{ch:scope}).

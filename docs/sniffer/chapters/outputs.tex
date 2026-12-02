@@ -1,0 +1,290 @@
+\chapter{Why the outputs behave so}\label{ch:outputs}
+
+This chapter says how the outputs fail, which stream carries what, and
+why the file format is pcapng. \Cref{ch:output} describes the outputs
+from the user's side.
+
+\section{When an output fails}\label{sec:output-fails}
+
+The reception account is the run's product, so a dead output ends the
+run cleanly instead of killing it. \texttt{SIGPIPE} is ignored, which
+turns a closed pipe into \texttt{EPIPE} from \texttt{write(2)},
+reported by the sink.
+
+The policy lives in \texttt{forward.c}, so the host tests reach it.
+\begin{itemize}[noitemsep]
+  \item Each sink is open or failed.
+  \item On a sink's first write failure, \texttt{forward\_frame()} marks
+        it failed and closes it.
+  \item A failed sink is never written again, so a dead output costs one
+        warning, not one per frame.
+\end{itemize}
+
+A sink's \texttt{write} returns one of three values;
+\texttt{forward.c} keeps each sink's written and dropped counts.
+\begin{itemize}[noitemsep]
+  \item 0: written;
+  \item \texttt{FORWARD\_SINK\_DROPPED}: a frame it let pass without
+        failing;
+  \item a negative value: a failure.
+\end{itemize}
+
+\texttt{forward\_frame()} returns one of four outcomes
+(\cref{tab:forward-outcomes}). \texttt{--count} counts delivered frames
+only, so a count means frames that reached their outputs.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Outcome & Meaning \\
+    \midrule
+    \texttt{FORWARD\_FILTERED}      & the dissect filter refused the frame \\
+    \texttt{FORWARD\_DELIVERED}     & every sink open at the call wrote it \\
+    \texttt{FORWARD\_DROPPED}       & no sink failed, but an open output dropped it \\
+    \texttt{FORWARD\_NOT\_DELIVERED} & a sink failed on it \\
+    \bottomrule
+  \end{tabularx}
+  \caption{What \texttt{forward\_frame()} returns.}\label{tab:forward-outcomes}
+\end{table}
+
+The \texttt{-v} line is a sink flagged as not an output: it cannot
+fail, and it does not keep a run alive. \texttt{forward\_outputs\_open()}
+says how many outputs are left. \texttt{forward\_run()} ends the run,
+with one warning, when it reaches zero.
+
+The ethernet sink returns \texttt{FORWARD\_SINK\_DROPPED} for a busy
+link (\cref{sec:out-fail}): the frame is counted for that sink and not
+as delivered, and the sink stays open.
+
+After the account is printed, \texttt{main()} returns
+\texttt{EXIT\_ERROR} when any sink failed or \texttt{forward\_\allowbreak close()}
+failed. A script can thus tell a capture that lost an output from a
+clean one (\cref{sec:run-exit}).
+
+\section{stdout carries capture data, and nothing else}
+\label{sec:stdout}
+
+Every informational line this program prints goes to stderr, never
+stdout (\cref{sec:run-streams} lists them).
+\texttt{config.h}'s \texttt{INFO} and \texttt{WARN} macros are both
+defined that way.
+
+That would be harmless if this program produced only ethernet frames.
+It is not harmless with \texttt{-w -}, where stdout \emph{is} the
+pcapng stream: one line of English in the middle of it makes the file
+unreadable from that byte on. \texttt{tcpdump(1)} follows the same
+convention, for the same reason.
+
+\texttt{-V}'s version line, the one exception, is printed, and the
+process exits, before any capture file is opened, so it can never land
+inside one.
+
+\section{stderr goes through a logger thread}\label{sec:logger}
+
+The reader must never wait on stderr. A pipe nobody reads, or a terminal
+under Ctrl-S, blocks a \texttt{write(2)} to stderr. A reader blocked
+there (on a loss warning, a \texttt{--stats} account, or behind the
+forwarder's \texttt{-v} line holding the stdio lock) would stop
+draining the chip. The chip would then overrun, and a second Ctrl-C
+would never reach \texttt{\_exit()}.
+
+So while the threads run, one thread writes stderr: the logger
+(\texttt{log.c}, \cref{fig:threads}). \texttt{INFO} and \texttt{WARN}
+call \texttt{log\_line()}, which:
+\begin{enumerate}[noitemsep]
+  \item formats the line into a stack buffer;
+  \item copies it into a ring slot under \texttt{log\_lock};
+  \item returns.
+\end{enumerate}
+It never waits for room. The reader, the forwarder and the logger
+itself all write through it. The ring holds \texttt{LOG\_RING\_LINES}
+slots (the 64 lines of \cref{sec:run-streams}) of \texttt{LOG\_LINE\_MAX}
+(256) bytes; the logger empties it with \texttt{write(2)}, which may
+block. \Cref{tab:log-cases} lists what happens at the edges; the
+dropped-lines line and the \qty{1}{\second} of a fatal error are in
+\cref{sec:run-streams}.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.35\linewidth}>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Case & What happens \\
+    \midrule
+    ring full
+      & the line is dropped and counted (\texttt{log\_dropped()}) \\
+    lines dropped
+      & the logger writes the count where they would have been \\
+    line longer than \texttt{LOG\_LINE\_MAX}
+      & cut, ending in \texttt{[...]} (\texttt{LOG\_TRUNC\_MARK}) \\
+    before \texttt{log\_start()}, after \texttt{log\_stop()}
+      & \texttt{log\_line()} writes stderr directly \\
+    \texttt{DIE}
+      & \texttt{log\_stop(LOG\_DIE\_MS)} for the queued lines, then
+        writes stderr directly and exits with \texttt{EXIT\_ERROR} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The log ring at its edges.}\label{tab:log-cases}
+\end{table}
+
+\texttt{log\_lock} inherits priority, as the ring's lock does, and is
+held for one line's copy. The logger frees a slot only once it is
+written, so the ring holds \texttt{LOG\_RING\_LINES} lines whatever the
+logger is doing. The logger runs at \texttt{SCHED\_OTHER}, like the
+forwarder; failing to lower its priority is a warning. It is created
+with \texttt{SIGINT} and \texttt{SIGTERM} blocked, just before the
+forwarder, so that signals still reach the reader.
+
+\texttt{main()} stops the logger in one of two ways
+(\cref{tab:log-stop}; the whole stop is in \cref{sec:loop}).
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    End & Sequence \\
+    \midrule
+    finished  & join the forwarder, the account, close the outputs,
+                \texttt{log\_stop(5000)}, exit \\
+    abandoned & the account through \texttt{log\_line()},
+                \texttt{log\_stop(1000)}, \texttt{\_exit()} whatever it
+                returned \\
+    \bottomrule
+  \end{tabularx}
+  \caption{How \texttt{main()} stops the logger.}\label{tab:log-stop}
+\end{table}
+
+\texttt{log\_stop()} asks the logger to write what it holds and joins
+it. It gives up at its timeout, leaving the logger detached. On the
+abandon path that is the bound on the exit of \cref{sec:out-ctrlc}.
+
+\section{pcapng, not classic pcap}\label{sec:pcapng}
+
+Wireshark reads the ethernet frame only through \texttt{uwbs.lua}
+(\cref{sec:diss-wireshark}); the pcapng output (\cref{sec:out-pcapng})
+is what it reads with no plugin.
+
+pcapng, not classic pcap, because classic pcap has no per-packet option
+space, and the metadata (\cref{sec:metadata}) would have nowhere to go.
+In pcapng it rides in each Enhanced Packet Block's \texttt{opt\_comment}
+(option code 1), which wireshark shows as the packet's comment.
+\texttt{format\_meta\_comment()} in \texttt{pcapng.c} formats that one
+line.
+
+\subsection{The second comment}
+
+That line is rounded and partial. So every packet carries a second
+\texttt{opt\_comment}, last (\cref{sec:out-comments}): the header
+\texttt{wire\_encode()} writes, behind \texttt{PCAPNG\_UWBS\_PREFIX}
+(\texttt{pcapng.h}). It is written for
+every frame, with metadata or without, because the header's own flag
+says which.
+\begin{itemize}[noitemsep]
+  \item The rejected alternative, a binary custom option (code 2989),
+        needs an IANA Private Enterprise Number and a tool that knows
+        it, and tools drop what they do not know. Every tool keeps a
+        comment.
+  \item The readable comment stays first, so the link type and what
+        wireshark shows are unchanged.
+  \item The header is one format decoded one way: the ethernet stream
+        and a saved file share the layout of \texttt{wire.h} and one
+        encoder.
+\end{itemize}
+
+\subsection{Link type and resolution}
+
+The link type is 195 (\texttt{LINKTYPE\_IEEE802\_15\_4\_WITH\_FCS}),
+not 230 (the \texttt{\_NOFCS} variant). The frame the driver reports,
+and this program forwards, includes the CRC: nothing here strips it,
+matching \texttt{capture.h}'s note that a sniffer forwards the frame
+whole.
+
+\texttt{if\_tsresol} is written as 9 (\texttt{write\_idb()} in
+\texttt{pcapng.c}). The timestamps this writer gives every packet are
+nanoseconds, and pcapng's own default resolution is microseconds;
+leaving it unstated would understate the precision written.
+
+\subsection{The packet timestamp}\label{sec:pcapng-time}
+
+The packet timestamp is the chip's \texttt{rx\_time}, not the host's
+read-out instant (\texttt{frame\_timestamp()} in \texttt{pcapng.c}).
+The host clock (\texttt{frame->wall}, \texttt{CLOCK\_REALTIME} at the
+start of the receive callback) carries the scheduling jitter of that
+start. The chip's stamp is exact to
+$1/(128 \times \qty{499.2}{\mega\hertz})$ (\cref{sec:out-times}). The
+gaps between frames are what a reader of the file measures.
+
+The chip's counter is 40 bits: it wraps every \qty{17.2}{\second}, and
+has no calendar. So the timestamp is an anchor frame's host time plus
+the chip time since it. It is unwrapped by taking the number of wraps
+that lands closest to the host clock's own delta. The anchor is renewed
+on a frame that:
+\begin{itemize}
+  \item comes more than \qty{1}{\second} after the previous frame by the
+        host clock. With several wraps possible the closest one is not
+        a safe pick, so a gap that long is where the wrap count
+        becomes ambiguous.
+  \item derives a time more than \qty{2}{\milli\second} from its own
+        host time. The receiver chip's clock and this host's clock
+        differ by a few tens of ppm, which is \qty{2}{\milli\second}
+        after about a minute or two, and a stepped host clock shows the
+        same way. The bound keeps the file near the real time, while the
+        intervals inside one anchor stay the chip's.
+  \item falls more than \qty{1e14}{\nano\second} from the anchor. This
+        is a bound on the conversion's 64-bit arithmetic, not on the
+        clocks.
+\end{itemize}
+\Cref{fig:time-anchor} draws the anchor, the wrap, the three renewals
+and the hold below.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{time-anchor}
+  \caption{A packet's time: the anchor frame's host time plus the chip
+    time since it, the 40-bit wrap, the three renewals of the anchor,
+    and the \qty{1}{\nano\second} hold.}\label{fig:time-anchor}
+\end{figure}
+
+A renewal can move the time backwards: a chip clock faster than this
+host's runs ahead of the host clock until the \qty{2}{\milli\second}
+bound is hit. So a timestamp not after the previous one in the file is
+written as the previous plus \qty{1}{\nano\second}, and the anchor is
+kept as computed. No packet is stamped earlier than the one before it.
+
+A frame without metadata has no chip time. It takes the host time
+(\cref{sec:out-times}) and drops the anchor, since the next frame cannot
+be placed against it.
+
+Chip time units become nanoseconds as
+$\mathit{units} \times 625 / 39936$, the exact ratio, rounded to
+nearest, in integers throughout. The product stays far below $2^{63}$
+for any span the bounds allow. The direct form,
+$\mathit{units} \times 10^{9} / 63897600000$, would overflow at
+$2^{33}$ units (\qty{0.13}{\second} of chip time).
+
+\subsection{The destination is optional}
+
+Because \texttt{-w} gives the capture somewhere to go,
+\texttt{<dst\_macaddr>} is optional, not required. \texttt{cmdline.c}'s
+destination check allows it, and \texttt{main.c} reads the
+\texttt{dst\_valid} flag before opening a socket at all. So the last
+command of \cref{sec:run-example}, with no destination, runs on one host
+and opens no ethernet socket.
+
+\subsection{The blocks}
+
+The writer emits exactly the three block types of the pcapng
+specification (Section Header, Interface Description, Enhanced Packet),
+in the host's own byte order, and nothing else. \texttt{pcapng.c}'s own
+header comment states this. It is what keeps the second half of
+\texttt{tests-sniffer} provable with no chip.
+\Cref{fig:pcapng-blocks} shows a file, and one packet's options in the
+order \texttt{write\_epb()} writes them.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{pcapng-blocks}
+  \caption{A pcapng file as written: SHB, IDB, then one EPB per frame,
+    with the options of one EPB in the order
+    \texttt{write\_epb()} writes them.}\label{fig:pcapng-blocks}
+\end{figure}

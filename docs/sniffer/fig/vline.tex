@@ -1,0 +1,93 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The -v line and the first pcapng comment, field by field
+%   rows:    the -v line of README.md's example, one box per field;
+%            the first comment of README.md's example, cut in two rows
+%            (it is one line); each box numbered above
+%   legends: under each example, the numbered fields and their meaning,
+%            including those the example does not show (BAD-FCS,
+%            TRUNCATED, fcs=bad, the dissector's part)
+%   sources: sniffer/README.md:81-89 (-v example), :147-156, :170-173
+%            (comment example); app/unix/main.c:239-268 (_report_frame);
+%            app/unix/pcapng.c:252-319 (format_meta_comment), :511-541
+%            (fcs=bad first, " | " and the dissector's line);
+%            app/unix/wire.h:48, :57 (seq, rx_time)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning
+\begin{tikzpicture}
+  \def\Sp{1.6mm}       % one space between two fields
+  \def\LegW{14.6cm}    % the legends' width
+  \tikzset{
+    every node/.style={font=\footnotesize\sffamily, text=s-base01},
+    fld/.style={draw=s-base1, fill=s-base2, font=\footnotesize\ttfamily,
+      inner xsep=2pt, inner ysep=3pt, minimum height=0.6cm,
+      label={[num]above:#1}},
+    radio/.style={fld=#1, fill=s-green!12},
+    num/.style={circle, draw=s-base01, inner sep=0.5pt,
+      minimum size=3.6mm, font=\scriptsize\sffamily},
+    title/.style={font=\small\sffamily\bfseries},
+    legend/.style={align=flush left, text width=\LegW},
+  }
+
+  % The -v line
+  \node[title] (vt) {the \texttt{-v} line, on stderr};
+  \node[fld=1, below=6mm of vt.south west, anchor=north west] (v1) {rx};
+  \node[fld=2, right=\Sp of v1] (v2) {seq=12};
+  \node[fld=3, right=\Sp of v2] (v3) {len=21/21};
+  \node[fld=4, right=\Sp of v3] (v4) {ranging};
+  \node[radio=5, right=\Sp of v4] (v5) {rx\_time=317732323353};
+  \node[radio=6, right=\Sp of v5] (v6) {signal=-79.4dBm};
+  \node[fld=7, right=\Sp of v6] (v7) {| ...};
+  \node[legend, below=3mm of v1.south west, anchor=north west] (vl)
+    {\textbf{1} a frame forwarded: one line each.
+     \textbf{2} the capture's frame number, from 0.
+     \textbf{3} bytes captured / the length the driver reported;
+     \texttt{BAD-FCS} and \texttt{TRUNCATED} follow when they apply.
+     \textbf{4} the frame's ranging bit.
+     \textbf{5} the receive time (\texttt{RMARKER}) on the 40-bit chip
+     clock.
+     \textbf{6} the signal power, to 0.1 dBm; \texttt{n/a} when the chip
+     gave no estimate.
+     \textbf{7} a dissector's line, when one described the frame.
+     Green: with the metadata read-out only.};
+
+  % The first pcapng comment
+  \node[title, below=7mm of vl.south west, anchor=north west] (ct)
+    {the first pcapng comment (one line, here cut in two)};
+  \node[radio=2, below=6mm of ct.south west, anchor=north west] (c1)
+    {rx\_time=317732323353};
+  \node[radio=3, right=\Sp of c1] (c2) {signal=-79.399dBm};
+  \node[radio=3, right=\Sp of c2] (c3) {firstpath=-84.551dBm};
+  \node[radio=4, below=6mm of c1.south west, anchor=north west] (c4)
+    {drift\_ppm=2.763};
+  \node[radio=5, right=\Sp of c4] (c5) {carrier\_ppm=2.009};
+  \node[radio=6, right=\Sp of c5] (c6) {fp=47684};
+  \node[radio=7, right=\Sp of c6] (c7) {noise=40/934};
+  \node[legend, below=3mm of c4.south west, anchor=north west] (cl)
+    {\textbf{1} \texttt{fcs=bad}, first, on a frame that failed its CRC.
+     \textbf{2} the receive time, as 5 in the \texttt{-v} line.
+     \textbf{3} the signal and first-path power estimates, to 0.001 dBm;
+     \texttt{n/a} when unavailable.
+     \textbf{4} the transmitter's clock against this receiver's, from
+     the time tracking ($-$\texttt{clock\_offset} /
+     \texttt{clock\_interval}), positive when the transmitter runs fast;
+     \texttt{n/a} without \texttt{RX\_TTCKI}.
+     \textbf{5} the same offset from the carrier integrator
+     (\texttt{carrier\_drift}).
+     \textbf{6} the first-path index.
+     \textbf{7} the two noise figures, \texttt{std\_noise} /
+     \texttt{max\_noise}.
+     \textbf{8} \texttt{|} and a dissector's line, when one described
+     the frame.
+     A frame with neither 1, nor 2 to 7, nor 8 has no first comment.};
+\end{tikzpicture}
+
+\end{document}

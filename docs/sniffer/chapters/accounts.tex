@@ -1,0 +1,144 @@
+\chapter{Accounting for frames}\label{ch:accounts}
+
+This chapter says where a frame can be lost, which count says so, and
+how a frame that failed its CRC is kept. \Cref{sec:out-account} lists
+the lines of the reception account as printed.
+
+\section{Two loss accounts, kept separate}\label{sec:loss-accounts}
+
+A run reports two counts of lost frames, not one, because different
+things fix them. \Cref{tab:accounts} lists the two overruns and the
+chip's receive errors. \Cref{fig:frame-path} shows the other counts a
+frame can move on its way: the filter's drops, the link-busy drops, the
+frames captured after the stop and the truncated ones.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.2\linewidth}
+      >{\raggedright\arraybackslash}p{0.3\linewidth}
+      >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Count & Kept in & What it means \\
+    \midrule
+    ring overrun
+      & \texttt{capture\_stats().\allowbreak overrun}
+      & the forwarder (dissectors and outputs) fell behind the radio by
+        more than the ring holds: the ring wrapped over frames not yet
+        taken \\
+    chip overrun (\texttt{RXOVRR})
+      & \texttt{capture\_stats().\allowbreak lost\_chip}, and
+        \texttt{uwb\_rx\_errors()->\allowbreak overrun}
+      & the reader fell behind the \emph{chip}: both buffers were still
+        held when a third frame arrived, so the chip dropped it \\
+    the other receive errors (\texttt{phy}, \texttt{fcs}, \texttt{sync},
+    \texttt{lde}, \texttt{sfd\_timeout}, \texttt{rejected})
+      & \texttt{uwb\_rx\_errors()}
+      & a frame never decoded at all; a link problem, not a host-speed
+        one. \texttt{fcs} is the exception: that frame was decoded and is
+        in the ring too (\cref{sec:badcrc}), and \texttt{rx\_error}
+        counts it as well \\
+    \texttt{unexplained}
+      & \texttt{uwb\_rx\_errors()->\allowbreak unexplained}
+      & a status word matching none of the bits above; a run where this
+        is not zero is a run to go and look at the driver for \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The loss counts of the reception account.}\label{tab:accounts}
+\end{table}
+
+The two overruns measure two different threads
+(\cref{sec:out-account}).
+\begin{itemize}[noitemsep]
+  \item A ring loss is the forwarder too slow to \emph{forward}: a
+        dissector, the pcapng reader or the ethernet link.
+  \item A chip overrun is the reader too slow to \emph{read out}. A slow
+        output cannot cause it, since the reader never waits for one
+        (\cref{sec:ring}).
+\end{itemize}
+One count for both could not say why a frame went missing.
+
+\subsection{Each frame carries both counts}
+
+Both counts ride on each frame, stamped where they are accounted.
+\begin{description}[style=nextline]
+  \item[The chip's, at capture time.]
+    \texttt{\_rx\_error()} calls \texttt{capture\_note\_chip\_loss()}
+    when \texttt{RXOVRR} is set, and \texttt{capture\_put()} stamps the
+    running total on the frame (\texttt{capture\_frame.lost\_chip}).
+  \item[The ring's, at get time.]
+    The producer books it as it writes over an unread frame, so the
+    account is current while the forwarder is stuck in a write.
+    \texttt{capture\_get()} stamps the running total on the frame it
+    hands back (\texttt{capture\_frame.lost\_ring}).
+\end{description}
+Either field steps between two frames exactly where frames were lost
+between them, so a receiver sees which frame a loss preceded.
+\texttt{wire\_encode()} and the sinks read both from the frame; nothing
+on the forwarding side reads a counter of its own.
+
+Classifying the receive-error status word (\texttt{\_rx\_error()} in
+\texttt{uwb\_dw1000.c}) is what makes the lower half of
+\cref{tab:accounts} possible at all.
+
+\section{Frames that failed their CRC}\label{sec:badcrc}
+
+A frame whose data failed its CRC (\texttt{RXFCE}) is captured,
+flagged, and counted apart. The driver hands it over through the
+optional \texttt{rx\_bad\_frame} callback. That callback runs before the
+error path resets the receiver, so the chip still holds the frame as it
+received it. \Cref{tab:badfcs} lists where a bad frame is flagged in each
+output.
+
+\subsection{Read out in the callback}
+
+The read-out is in that callback, not later, for the same reason as for
+a good frame (\cref{sec:readout}). The buffer, the stamp and the
+diagnostics swing with the double buffer pointer, and the error path
+resets the receiver. So \texttt{\_rx\_bad\_frame()} in
+\texttt{uwb\_dw1000.c} calls \texttt{capture\_put\_bad()} there.
+\texttt{capture\_put\_bad()} reads the payload and the metadata through
+the same \texttt{capture\_ops} as \texttt{capture\_put()}, and publishes
+the slot the same way. The two producers share one function in
+\texttt{capture.c}; they differ in the flag they start from and in the
+counter they move. \texttt{rx\_error} runs afterwards, as for any
+receive error, and still counts the failure under \texttt{fcs}, so the
+chip error account is unchanged by this.
+
+\subsection{Always on}
+
+A sniffer that drops what it could not verify cannot say what was on
+the air. A dropped bad frame would look like a lost one; a flagged one
+tells corruption from loss. A bad frame is the evidence of a marginal
+link. A consumer that does not want them filters on the flag
+(\texttt{uwbs.bad\_fcs}, \texttt{DISSECT\_F\_BAD\_FCS}); the capture
+does not decide for it. The cost is one \texttt{RX\_FINFO} read in the
+driver per failing frame, and the ring's slot for it.
+
+\subsection{In the capture}
+
+\begin{itemize}[noitemsep]
+  \item In the capture the flag is \texttt{CAPTURE\_F\_BAD\_FCS}.
+  \item For dissectors, \texttt{DISSECT\_F\_BAD\_FCS} is a flag bit in an
+        existing field, so \texttt{DISSECT\_ABI} does not move.
+  \item A bad frame carries no ranging bit (\cref{sec:out-badfcs})
+        because the status word of a failed pass has none.
+  \item Its length is \texttt{RXFLEN} with the FCS counted, as for a good
+        frame. A corrupted frame's length can itself be wrong, so the
+        truncation guard applies to it like to any other.
+\end{itemize}
+
+The count is \texttt{capture\_stats().captured\_bad}, kept apart from
+\texttt{captured} so that \texttt{captured} still means frames that can
+be believed. The reception account prints both. The bad frames are in
+the ring, so they share its overrun accounting and \texttt{seq}
+numbering with the good ones.
+
+\subsection{How it is tested}
+
+\texttt{tests/sniffer/badcrc.c} runs the driver on the emulated chip,
+with the sniffer's two producers registered as its callbacks. It
+delivers a good frame and one whose last FCS byte is inverted, and
+reads both out of the ring. The pcapng, wire and Lua tests check the
+flag in each output. \texttt{uwb\_dw1000.c} itself needs a Pi and is
+only syntax-checked on a development host; the test uses its own thin
+read-out through the driver for the payload and the arrival stamp.

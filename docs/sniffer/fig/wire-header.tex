@@ -1,0 +1,136 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, calc, decorations.pathreplacing}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The UWBS wire header (32 bytes) and its metadata block (40 bytes),
+% eight bytes a row, little endian, every field at its offset
+%   rows:    r0..r3 the header (offsets 0, 8, 16, 24), r4..r8 the
+%            metadata (32 .. 64), then the frame at hdr_len
+%   fields:  0 magic 4, 4 version 1, 5 hdr_len 1, 6 flags 2,
+%            8 seq 4, 12 reported_len 2, 14 captured_len 2,
+%            16 lost_ring 4, 20 lost_chip 4, 24 wall_ns 8,
+%            32 rx_time 8, 40 clock_offset 4, 44 clock_interval 4,
+%            48 power_signal 4, 52 power_firstpath 4, 56 first_path 2,
+%            58 std_noise 2, 60 max_noise 2, 62 reserved 2,
+%            64 carrier_integrator 4, 68 carrier_drift 4
+%   zoom:    flags (offset 6) opened above row 0: bits 15..4 unused,
+%            then bits 3..0
+%   signs:   the raw clock_offset and carrier_integrator have the chip's
+%            sign (this receiver fast: positive), carrier_drift the
+%            transmitter's; a note under the frame row says so
+%            (wire.h:71-75, capture.h:64-78, pcapng.c:254-268)
+%   left:    each row's offset; the frame's is hdr_len
+%   braces:  right of the rows: header, metadata
+%   source:  sniffer/app/unix/wire.h:41-77 (the offset table),
+%            :91-101 (WIRE_VERSION, sizes, WIRE_F_* bits)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, calc, decorations.pathreplacing
+\begin{tikzpicture}
+  \def\Byte{1.33cm}   % width of one byte
+  \def\RowH{1.25cm}  % one row of eight bytes: three lines of text
+  \def\BitH{1.35cm}  % one flag bit: three lines of text
+  \tikzset{
+    every node/.style={font=\footnotesize\sffamily, text=s-base01},
+    fld/.style={draw=s-base01, align=center, inner xsep=0pt,
+      inner ysep=3pt,
+      outer sep=0pt, minimum height=\RowH,
+      minimum width=#1*\Byte, text width=#1*\Byte-4pt},
+    fld/.default=1,
+    hdr/.style={fld=#1, fill=s-blue!12},
+    meta/.style={fld=#1, fill=s-green!12},
+    bit/.style={fld=1.75, fill=s-yellow!15, minimum height=\BitH},
+    off/.style={font=\footnotesize\sffamily, text=s-base1},
+    zoom/.style={draw=s-base1, dashed, thin},
+    dbracem/.style={decorate,
+      decoration={brace, amplitude=5pt, mirror, raise=4pt},
+      draw=s-base01, line width=0.5pt},
+    blbl/.style={right=11pt, align=left, text width=2.6cm},
+  }
+
+  % Row 0 and the byte numbers above it
+  \node[hdr=4, label={[off]left:0}] (magic)
+    {\texttt{magic}\\\scriptsize \texttt{"UWBS"}};
+  \node[hdr=1, right=0pt of magic] (version)
+    {\texttt{version}\\\scriptsize 3};
+  \node[hdr=1, right=0pt of version] (hdrlen)
+    {\texttt{hdr\_len}\\\scriptsize 32 or\\32+40};
+  \node[hdr=2, right=0pt of hdrlen] (flags) {\texttt{flags}};
+
+  % Row 1 to 3
+  \node[hdr=4, below=0pt of magic.south west, anchor=north west, label={[off]left:8}] (seq)
+    {\texttt{seq}\\\scriptsize frame number, from 0};
+  \node[hdr=2, right=0pt of seq] (replen) {\texttt{reported\_len}\\\scriptsize what the\\driver said};
+  \node[hdr=2, right=0pt of replen] (caplen) {\texttt{captured\_len}\\\scriptsize frame bytes\\that follow};
+  \node[hdr=4, below=0pt of seq.south west, anchor=north west, label={[off]left:16}] (lring)
+    {\texttt{lost\_ring}\\\scriptsize cumulative, forwarding fell behind};
+  \node[hdr=4, right=0pt of lring] (lchip)
+    {\texttt{lost\_chip}\\\scriptsize cumulative, both buffers held (\texttt{RXOVRR})};
+  \node[hdr=8, below=0pt of lring.south west, anchor=north west, label={[off]left:24}] (wall)
+    {\texttt{wall\_ns}\\\scriptsize \texttt{CLOCK\_REALTIME} at read-out,
+     ns since the epoch};
+
+  % Row 4 to 8: the metadata block
+  \node[meta=8, below=0pt of wall.south west, anchor=north west, label={[off]left:32}] (rxtime)
+    {\texttt{rx\_time}\\\scriptsize \texttt{RMARKER} on the 40-bit chip
+     clock};
+  \node[meta=4, below=0pt of rxtime.south west, anchor=north west, label={[off]left:40}] (cko)
+    {\texttt{clock\_offset}\\\scriptsize \texttt{RX\_TTCKO}, signed; the chip's sign};
+  \node[meta=4, right=0pt of cko] (cki)
+    {\texttt{clock\_interval}\\\scriptsize \texttt{RX\_TTCKI}, 0 when
+     unavailable};
+  \node[meta=4, below=0pt of cko.south west, anchor=north west, label={[off]left:48}] (psig)
+    {\texttt{power\_signal}\\\scriptsize milli-dBm};
+  \node[meta=4, right=0pt of psig] (pfp)
+    {\texttt{power\_firstpath}\\\scriptsize milli-dBm};
+  \node[meta=2, below=0pt of psig.south west, anchor=north west, label={[off]left:56}] (fp)
+    {\texttt{first\_path}};
+  \node[meta=2, right=0pt of fp] (stdn) {\texttt{std\_noise}};
+  \node[meta=2, right=0pt of stdn] (maxn) {\texttt{max\_noise}};
+  \node[meta=2, right=0pt of maxn, fill=s-base2] (resv)
+    {\texttt{reserved}\\\scriptsize written as zero};
+  \node[meta=4, below=0pt of fp.south west, anchor=north west, label={[off]left:64}] (car)
+    {\texttt{carrier\_integrator}\\\scriptsize \texttt{DRX\_CAR\_INT}, signed, raw; the chip's sign};
+  \node[meta=4, right=0pt of car] (drift)
+    {\texttt{carrier\_drift}\\\scriptsize parts per $10^{12}$, signed; the transmitter's sign};
+
+  % The frame, at hdr_len
+  \node[fld=8, below=0pt of car.south west, anchor=north west, fill=s-base3, dashed,
+        label={[off]left:\texttt{hdr\_len}}] (frame)
+    {the frame: \texttt{captured\_len} bytes, CRC included};
+  \node[below=2mm of frame.south west, anchor=north west, align=left,
+        text width=8*\Byte] (signs)
+    {Signs: the chip's (\texttt{clock\_offset}, which is \texttt{RXTOFS},
+     and \texttt{carrier\_integrator}) is positive when this receiver's
+     clock runs fast; the transmitter's (\texttt{carrier\_drift}, and
+     \texttt{drift\_ppm} and \texttt{carrier\_ppm} in the pcapng comment)
+     is positive when the transmitter's clock runs fast.};
+
+  % The flags, zoomed: bits 3..0, above row 0
+  \node[fld=1, fill=s-base2, minimum height=\BitH,
+        above=1.1cm of magic.north west, anchor=south west] (bx)
+    {bits\\15..4\\\scriptsize unused};
+  \node[bit, right=0pt of bx.north east, anchor=north west] (b3)
+    {bit 3\\{\tiny\texttt{WIRE\_F\_BAD\_FCS}}\\\scriptsize failed its CRC};
+  \node[bit, right=0pt of b3.north east, anchor=north west] (b2)
+    {bit 2\\{\tiny\texttt{WIRE\_F\_RANGING}}\\\scriptsize ranging};
+  \node[bit, right=0pt of b2.north east, anchor=north west] (b1)
+    {bit 1\\{\tiny\texttt{WIRE\_F\_METADATA}}\\\scriptsize metadata follows};
+  \node[bit, right=0pt of b1.north east, anchor=north west] (b0)
+    {bit 0\\{\tiny\texttt{WIRE\_F\_TRUNCATED}}\\\scriptsize truncated};
+  \draw[zoom] (flags.north west) -- (bx.south west);
+  \draw[zoom] (flags.north east) -- (b0.south east);
+
+  % What the rows are
+  \draw[dbracem] (wall.south east) -- (flags.north east)
+    node[midway, blbl] {header,\\32 bytes,\\always};
+  \draw[dbracem] (drift.south east) -- (rxtime.north east)
+    node[midway, blbl] {metadata,\\40 bytes, iff\\\texttt{WIRE\_F\_METADATA}};
+\end{tikzpicture}
+
+\end{document}

@@ -1,0 +1,251 @@
+% Part I: dissectors and wireshark. Source: sniffer/README.md,
+% "Dissectors" and "Reading the ethernet output in wireshark".
+\chapter{Dissectors}\label{ch:dissectors}
+
+A dissector turns a frame's bytes into one line of text, and can say
+whether a frame should be forwarded at all.
+It affects three things:
+\begin{itemize}
+  \item the \texttt{-v} line (\cref{sec:run-verbose});
+  \item the pcapng packet comment (\cref{sec:out-comments});
+  \item whether the frame goes out, only with
+    \texttt{--dissect-filter=NAME}, and only for the dissector named
+    (\cref{sec:diss-filter}).
+\end{itemize}
+It cannot change what is captured or written.
+A line is asked for only under \texttt{-v} or \texttt{-w}.
+\Cref{sec:dissect-routes} gives the reasons for the interface.
+
+\section{Two ways to supply one}\label{sec:diss-routes}
+
+Compiled in, from a tree named at build time:
+
+\begin{lstlisting}[style=sh]
+DISSECTORS=$PWD/sniffer/dissectors/ieee802154 \
+    sh sniffer/app/unix/build.sh
+\end{lstlisting}
+
+Loaded at start-up, from a shared object:
+
+\begin{lstlisting}[style=sh]
+make -C sniffer/dissectors/ieee802154 plugin
+uwb-sniffer --dissector=./sniffer/dissectors/ieee802154/ieee802154.so \
+    -w capture.pcapng
+\end{lstlisting}
+
+\subsection{\texttt{--dissector}}\label{sec:diss-option}
+
+\begin{itemize}
+  \item It may be given up to 8 times.
+  \item It takes arguments after a colon:
+    \lstinline[style=sh]|--dissector=./ieee802154.so:types=data,ack|.
+  \item The path must contain a \texttt{/}; a bare name is refused rather
+    than looked for on the library path.
+  \item The arguments are at most 127 bytes; longer ones are refused, not
+    cut.
+\end{itemize}
+
+The path and the arguments split at the last colon, and only when that
+colon follows the file's extension (a \texttt{.} in the last path
+component before it).
+\texttt{/mnt/a:b/x.so} is all path; \texttt{/mnt/a:b/x.so:k=v} is that
+path and the arguments \texttt{k=v}.
+Arguments holding a colon of their own are not supported.
+
+\texttt{--no-dissect} registers no dissector at all.
+
+\subsection{\texttt{--list-dissectors}}\label{sec:diss-list}
+
+\texttt{--list-dissectors} prints what is registered and exits without
+touching the radio.
+Each line gives:
+\begin{itemize}
+  \item the dissector's name and version;
+  \item its route, \texttt{loaded} or \texttt{compiled-in};
+  \item its hooks, \texttt{accept} and \texttt{describe};
+  \item where they apply, a mark: \texttt{filter} on the one
+    \texttt{--dissect-filter} selected (so give both to see which), and
+    \texttt{shadowed by NAME} on a compiled-in dissector a loaded one
+    replaces.
+\end{itemize}
+
+\subsection{The shared object}\label{sec:diss-abi}
+
+A shared object exports one function, \texttt{uwb\_dissector}, returning
+its \texttt{struct dissector}.
+The struct's \texttt{abi} must equal \texttt{DISSECT\_ABI} (3) in
+\texttt{dissect.h}; otherwise the dissector is refused with both numbers.
+A plugin built against another header is rebuilt, not accommodated.
+
+\section{Names, shadowing and order}\label{sec:diss-order}
+
+A name identifies one dissector per route.
+Two compiled-in dissectors, or two loaded ones, with the same name are
+refused.
+A dissector with neither \texttt{accept()} nor \texttt{describe()} is
+refused too, with the warning
+\texttt{refusing \textquotesingle NAME\textquotesingle: it has neither
+accept() nor describe()}.
+A loaded dissector that is refused ends the run with
+\texttt{failed to load dissector: PATH}.
+A dissector whose \texttt{open()} fails ends the run before the capture
+starts, with \texttt{a dissector refused to open}.
+
+A loaded dissector whose name equals a compiled-in one's \emph{shadows} it.
+The sniffer then consults the compiled-in one for nothing: not
+\texttt{accept()}, not \texttt{describe()}, and
+\texttt{--dissect-filter=NAME} names the loaded one.
+The compiled-in one is reachable only through the loaded one.
+
+For the line, dissectors loaded with \texttt{--dissector} are asked before
+compiled-in ones.
+Within each group the order is registration order.
+\texttt{--list-dissectors} prints them in that order, shadowed ones last.
+The first dissector that claims the frame writes the line.
+
+A plugin that shadows a compiled-in dissector is handed it.
+\texttt{open(args, shadowed)} receives the compiled-in
+\texttt{struct dissector} it shadows, already opened, or \texttt{NULL}
+when there is none.
+The plugin may call \texttt{shadowed->accept} and
+\texttt{shadowed->describe} (each may be \texttt{NULL}) from its own hooks,
+on the forwarding thread.
+It thus defers to the dissector it replaces for the frames it does not
+handle itself.
+The pointer stays valid until the plugin's own \texttt{close()}.
+A dissector with nothing to defer to ignores the argument.
+\Cref{fig:dissect-order}, in Part~II, draws the order.
+
+\section{What a dissector may read}\label{sec:diss-fields}
+
+A frame's radio fields are the receive time, the clock offset, the
+carrier, the powers, and the first-path and noise figures.
+They are readings only when the frame has \texttt{DISSECT\_F\_METADATA}.
+That flag is set exactly when the capture ran with the metadata read-out
+(\cref{sec:out-metadata}).
+Without it the fields are all 0, and a dissector must not read them.
+\texttt{DISSECT\_POWER\_NONE} remains as a value inside a reading: no
+usable power estimate.
+
+A frame that failed its CRC has \texttt{DISSECT\_F\_BAD\_FCS}.
+It reaches the dissector filter and \texttt{describe()} like any other
+frame.
+A dissector that does not look at the flag takes a bad frame for a good
+one; one that parses addresses out of it is reading bytes that cannot be
+trusted.
+
+\section{The reference dissector}\label{sec:diss-ieee802154}
+
+\texttt{sniffer/dissectors/ieee802154} is a worked example.
+It is useful in its own right, since every frame here is 802.15.4-shaped,
+and it is the reference for writing another.
+\begin{itemize}
+  \item It parses the 802.15.4-2003 and -2006 headers (frame versions 0
+    and 1).
+  \item It takes any other version, and any frame that failed its FCS, for
+    a frame it cannot account for.
+  \item It registers both ways from one source file.
+  \item It uses all three hooks: \texttt{open}, \texttt{accept},
+    \texttt{describe}.
+  \item Its \texttt{Makefile} documents the interface a dissector tree
+    must present.
+\end{itemize}
+
+A dissector for a protocol \emph{inside} the frame belongs in that
+protocol's own repository; \cref{sec:wireshark} says why.
+
+\section{The dissect filter}\label{sec:diss-filter}
+
+\texttt{--dissect-filter=NAME} is off by default, and takes one name,
+once.
+The dissector \texttt{NAME} alone decides which frames are forwarded; no
+other \texttt{accept()} is called.
+
+The name must be one \texttt{--list-dissectors} shows, and that dissector
+must have an \texttt{accept()} hook.
+Otherwise the sniffer stops before the capture starts.
+It stops the same way under \texttt{--no-dissect}, which leaves no name to
+give.
+
+Before the capture starts, the sniffer says which dissector filters
+(\texttt{ROUTE} being \texttt{loaded} or \texttt{compiled-in}):
+
+\begin{lstlisting}[style=out]
+only the frames the ROUTE dissector 'NAME' accepts are forwarded
+\end{lstlisting}
+
+The reception account counts what the filter dropped:
+\texttt{filter \textquotesingle NAME\textquotesingle{} (ROUTE): dropped N}
+(\cref{tab:account}).
+The ring's high-water mark says what the filter costs.
+
+\section{Reading the ethernet output in wireshark}\label{sec:diss-wireshark}
+
+The pcapng output needs nothing: link type 195 is IEEE 802.15.4 with FCS,
+and wireshark dissects it already.
+The ethernet output would otherwise arrive as bytes nothing understood.
+\texttt{sniffer/wireshark/uwbs.lua} is for that:
+\begin{itemize}
+  \item it reads the \texttt{UWBS} header;
+  \item it makes every field filterable, for example
+    \texttt{uwbs.lost\_ring > 0}, \texttt{uwbs.truncated} or
+    \texttt{uwbs.power\_signal < -90000};
+  \item it hands the frame itself to wireshark's 802.15.4 dissector.
+\end{itemize}
+It reads header version 3 only.
+
+To install it:
+
+\begin{lstlisting}[style=sh]
+cp sniffer/wireshark/uwbs.lua ~/.local/lib/wireshark/plugins/
+\end{lstlisting}
+
+then Ctrl-Shift-L in wireshark to reload, and:
+
+\begin{lstlisting}[style=sh]
+tcpdump -i eth1 -w - ether proto 0x270f | wireshark -k -i -
+\end{lstlisting}
+
+The script binds to ethertype 9999, \texttt{--prototype}'s default.
+A capture made with another value wants that number set in
+Preferences~>~Protocols~>~UWBS.
+Changing it there moves the binding at once: the old ethertype is released
+and the new one bound, with no reload.
+
+\subsection{Lua 5.4 or later}\label{sec:diss-lua}
+
+\textbf{The script needs Lua 5.4 or later, and so wireshark 4.4 or
+later.}
+It uses the bitwise operators, which arrived in Lua 5.3.
+A wireshark built against 5.2 does not merely misread the script: it fails
+to parse it, and the error names the operator rather than the version.
+A complaint about \lstinline[style=out]|')' expected near '&'| means
+exactly that.
+
+\subsection{Its tests}\label{sec:diss-lua-tests}
+
+\texttt{make tests} (its \texttt{tests-sniffer} target) tests the script in
+two layers.
+\begin{itemize}
+  \item \texttt{tests/check-wireshark.sh} needs nothing installed.
+    It checks that the script reads the header at the offsets
+    \texttt{wire.h} documents.
+  \item \texttt{tests/check-lua.sh} parses the script with every
+    \texttt{luac} it finds, then runs it against a header the real
+    \texttt{wire.c} encoded.
+    It skips cleanly where no Lua is installed.
+\end{itemize}
+
+\texttt{LUA=} and \texttt{LUAC=} override which interpreter is used.
+The defaults cover both \texttt{lua5.4} (Linux) and \texttt{lua54}
+(FreeBSD) naming:
+
+\begin{lstlisting}[style=sh]
+LUA=lua55 LUAC=luac55 sh tests/check-lua.sh
+\end{lstlisting}
+
+Neither layer can prove that wireshark agrees with the harness about its
+own API.
+Opening a capture in wireshark once by hand is still worth it.
+\Cref{sec:wireshark-tests} gives how the layers work, and
+\cref{sec:wireshark-lua} why the minimum is 5.4.

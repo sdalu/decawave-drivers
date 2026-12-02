@@ -1,0 +1,81 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% How a run ends, by event: one row per event, one lane per thread
+%   columns: event; reader (main thread); forwarder; logger
+%   rows:    1st SIGINT/TERM; forwarder done; 2nd SIGINT/TERM; 3rd and
+%            later; --count reached, or no output left
+%   cells:   tiled, the lanes tinted by thread; an empty cell is a thread
+%            the event does not involve
+%   sources: sniffer/DESIGN.md:626-646 (the event table),
+%            :572-580 (log_stop() on each end), :653-667 (the abandon);
+%            app/unix/main.c:517 (50 ms), :521-522 (5000, 1000),
+%            :49 (POLL_TIMEOUT_MS, 1 s)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning
+\begin{tikzpicture}
+  \def\EvW{2.5cm}    % the event column
+  \def\RdW{4.3cm}    % the reader's lane
+  \def\FwW{3.95cm}    % the forwarder's lane
+  \def\LgW{3.0cm}    % the logger's lane
+  \tikzset{
+    every node/.style={font=\footnotesize\sffamily, text=s-base01},
+    cell/.style={draw=white, line width=1pt, align=flush left, inner sep=4pt,
+      outer sep=0pt},
+    ev/.style={cell, text width=\EvW, fill=s-base2},
+    rd/.style={cell, text width=\RdW, fill=s-blue!10},
+    fw/.style={cell, text width=\FwW, fill=s-green!10},
+    lg/.style={cell, text width=\LgW, fill=s-violet!10},
+    head/.style={font=\small\sffamily\bfseries, minimum height=0.8cm},
+    % one height per row, so that the cells of a row line up
+    h1/.style={minimum height=2.3cm},
+    h2/.style={minimum height=2.0cm},
+    h3/.style={minimum height=2.3cm},
+    h4/.style={minimum height=0.8cm},
+    h5/.style={minimum height=1.9cm},
+  }
+  % \Row{name}{height style}{event}{reader}{forwarder}{logger}
+  \def\Row#1#2#3#4#5#6#7{%
+    \node[ev, #3, below=0pt of #1e] (#2e) {#4};
+    \node[rd, #3, right=0pt of #2e] (#2r) {#5};
+    \node[fw, #3, right=0pt of #2r] (#2f) {#6};
+    \node[lg, #3, right=0pt of #2f] (#2l) {#7};}
+
+  \node[ev, head] (he) {event};
+  \node[rd, head, right=0pt of he] (hr) {reader (main thread)};
+  \node[fw, head, right=0pt of hr] (hf) {forwarder};
+  \node[lg, head, right=0pt of hf] (hl) {logger};
+
+  \Row{h}{a}{h1}{1st \texttt{SIGINT}/\texttt{TERM}}
+    {\texttt{stop\_requested} set; \texttt{poll(2)} returns
+     \texttt{EINTR}; leaves \texttt{loop()};
+     \texttt{capture\_finish()}; waits in 50~ms steps}
+    {forwards what the ring holds, then \texttt{-ESHUTDOWN} from
+     \texttt{capture\_wait()}: \texttt{forwarder\_done}, returns}
+    {}
+  \Row{a}{b}{h2}{forwarder done}
+    {join, account, close the outputs, \texttt{log\_stop(5000)}, exit}
+    {}
+    {writes what it holds and is joined; detached at the timeout}
+  \Row{b}{c}{h3}{2nd \texttt{SIGINT}/\texttt{TERM}}
+    {\texttt{abandon\_requested}: account, ``abandoned: N frame(s)
+     left in the ring'', \texttt{log\_stop(1000)}, \texttt{\_exit()}}
+    {returns before its next frame, ring left as is}
+    {one second to write the account; detached at the timeout}
+  \Row{c}{d}{h4}{3rd and later}{nothing}{}{}
+  \Row{d}{e}{h5}{\texttt{-{}-count} reached, or no output left}
+    {sees \texttt{stop\_requested} at its next wake-up, within 1~s;
+     then as after the 1st signal}
+    {\texttt{capture\_consumer\_gone()}, sets
+     \texttt{stop\_requested}, returns at once}
+    {}
+\end{tikzpicture}
+
+\end{document}

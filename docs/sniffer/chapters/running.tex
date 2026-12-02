@@ -1,0 +1,189 @@
+% Part I: running the sniffer. Source: sniffer/README.md, "Usage",
+% "Exit status" and "Example".
+\chapter{Running the sniffer}\label{ch:running}
+
+\section{Synopsis}\label{sec:run-synopsis}
+
+\begin{lstlisting}[style=sh]
+uwb-sniffer [OPTIONS]* [<dst_macaddr>]
+\end{lstlisting}
+
+\Cref{tab:options} lists the options as \texttt{cmdline.c} declares them.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.36\linewidth}
+      >{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}p{0.25\linewidth}@{}}
+    \toprule
+    Option & Value & Default \\
+    \midrule
+    \texttt{-P}, \texttt{--prototype} & ethertype & 9999 (0x270F) \\
+    \texttt{-i}, \texttt{--interface} & interface name
+      & the first wired interface up, not loopback \\
+    \texttt{-c}, \texttt{--channel} & channel & 5 \\
+    \texttt{-b}, \texttt{--bitrate} & kbps & 6800 \\
+    \texttt{-p}, \texttt{--prf} & MHz & 64 \\
+    \texttt{--preamble} & symbols & 128 \\
+    \texttt{--pac} & symbols & 8 \\
+    \texttt{--code} & preamble code, both ways & 10 \\
+    \texttt{--tx-code}, \texttt{--rx-code} & preamble code, one way & 10 \\
+    \texttt{--sfd} & \texttt{decawave} or \texttt{standard}
+      & \texttt{standard} \\
+    \texttt{--antenna-delay} & device ticks, both ways & 16475 \\
+    \texttt{--tx-antenna-delay}, \texttt{--rx-antenna-delay}
+      & device ticks, one way & 16475 \\
+    \texttt{-w}, \texttt{--write} & FILE, \texttt{-} for stdout & none \\
+    \texttt{--no-metadata} & & metadata read \\
+    \texttt{--dblbuff}, \texttt{--no-dblbuff} & & \texttt{--dblbuff} \\
+    \texttt{--count} & N frames, at least 1 & no limit \\
+    \texttt{--stats} & N seconds & 0, no periodic account \\
+    \texttt{--dissector} & \texttt{PATH[:args]}, repeatable, at most 8
+      & none \\
+    \texttt{--dissect-filter} & NAME, once & none \\
+    \texttt{--list-dissectors} & & \\
+    \texttt{--no-dissect} & & \\
+    \texttt{-v}, \texttt{--verbose} & & \\
+    \texttt{-V}, \texttt{--version} & & \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The options of \texttt{uwb-sniffer}.}\label{tab:options}
+\end{table}
+
+\section{Values and checks}\label{sec:run-values}
+
+The radio options are the probe's, with the same names, values and units
+(\texttt{probe/README.md}).
+A radio set up for a probe run is given to the sniffer as it stands,
+antenna delays in ticks included.
+\texttt{make check} holds the two to each other.
+
+An antenna delay is 0 to 65535 ticks.
+One left unset keeps the driver configuration's own (16475).
+
+\texttt{--sfd=decawave} is how to hear nodes that use the Decawave SFD.
+With it, the receiver hears only the Decawave sequence.
+
+\texttt{<dst\_macaddr>} is written \texttt{00:1a:2b:3c:4d:5e}: six
+two-digit hex fields, and no other form.
+It sends frames over ethernet; \texttt{-w} writes pcapng; both may be
+given.
+At least one of the two is required, except with
+\texttt{--list-dissectors}.
+
+Every radio value is checked before the chip is touched.
+A bad one ends the program with the reason.
+The accepted values are the driver's, in
+\texttt{<dw1000/dw1000\_validate.h>}, and \texttt{cmdline.c} calls straight
+into it.
+
+\texttt{-P} must be 0 or in \texttt{0x05DD..0xFFFF}.
+A receiving stack reads a value at or below \texttt{0x05DC} as a length,
+not a type.
+
+An option that takes a value is refused when given twice, except
+\texttt{--dissector}, which is repeatable.
+An option popt does not know, a value it cannot read and an option missing
+its value end the run with the offender named.
+
+\texttt{-V} prints the driver release the sniffer was built against, and
+exits.
+
+\section{The line per frame}\label{sec:run-verbose}
+
+\texttt{-v} prints a line per frame, on the forwarding thread
+(\cref{sec:out-receive}):
+
+\begin{lstlisting}[style=out]
+rx seq=12 len=21/21 ranging rx_time=317732323353 signal=-79.4dBm | ...
+\end{lstlisting}
+
+\Cref{fig:vline} takes the line apart, field by field, beside the first
+pcapng comment (\cref{sec:out-comments}).
+\texttt{BAD-FCS} and \texttt{TRUNCATED} appear after the lengths when
+they apply; \texttt{ranging} marks a frame with the chip's ranging bit.
+The \texttt{rx\_time} and \texttt{signal} fields need the metadata
+read-out (\cref{sec:out-metadata}).
+The part after the bar is a dissector's line, when one described the
+frame (\cref{sec:diss-order}).
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{vline}
+  \caption{The \texttt{-v} line and the first pcapng comment, field by
+    field.}\label{fig:vline}
+\end{figure}
+
+\section{Stderr and stdout}\label{sec:run-streams}
+
+Everything a person reads goes to stderr: the \texttt{-v} lines, the
+reception account, every warning, the boot-time \texttt{raspi-gpio} hint
+and the tcpdump hint.
+Stdout carries only the pcapng stream under \texttt{-w -}, or
+\texttt{-V}'s version line.
+So this works:
+
+\begin{lstlisting}[style=sh]
+uwb-sniffer -w - | wireshark -k -i -
+\end{lstlisting}
+
+While the capture runs, a logger thread writes stderr
+(\cref{sec:out-receive}).
+A stderr nobody reads (a pipe left unread, a terminal under Ctrl-S) never
+holds the capture back.
+Past 64 lines waiting, lines are dropped.
+A line \texttt{N log line(s) dropped} takes their place once stderr moves
+again.
+A fatal error gives the logger up to \qty{1}{\second} to write what it
+holds, then prints its own line.
+\Cref{sec:stdout,sec:logger} give the reasons.
+
+\section{Exit status}\label{sec:run-exit}
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabularx}{\linewidth}{@{}c>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Status & When \\
+    \midrule
+    0 & the run ended and no output failed; \texttt{-V};
+      \texttt{--list-dissectors} \\
+    1 & usage: no \texttt{<dst\_macaddr>} and no \texttt{-w}, or more than
+      one address \\
+    2 & a refused option or value, a setup failure, or an output that failed
+      during the run or on closing \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The exit status.}\label{tab:exit}
+\end{table}
+
+\section{Example}\label{sec:run-example}
+
+Frames forwarded over ethernet on \texttt{eth1}, with ethertype 6666:
+
+\begin{lstlisting}[style=sh]
+uwb-sniffer -i eth1 -P 6666                                 \
+    -c 5 -b 6800 -p 64                                      \
+    --code=10 --preamble=128 --pac=8                        \
+    dc:4a:3e:06:6f:7b
+\end{lstlisting}
+
+On the receiving host, tcpdump filters on the type and on the Pi's own
+address.
+The sniffer prints the tcpdump line to use, with its real address filled
+in, once the interface is up:
+
+\begin{lstlisting}[style=sh]
+tcpdump ether proto 6666 and ether src aa:bb:cc:dd:ee:ff
+\end{lstlisting}
+
+That captures the ethernet frames, header and payload alike; tcpdump does
+not decode the \texttt{UWBS} header.
+Two ways decode it: \texttt{uwbs.lua} loaded into wireshark
+(\cref{sec:diss-wireshark}), or a local capture handed straight to
+wireshark, with no ethernet destination and no socket opened:
+
+\begin{lstlisting}[style=sh]
+uwb-sniffer -c 5 -b 6800 -p 64 -w - | wireshark -k -i -
+\end{lstlisting}

@@ -1,0 +1,68 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The three threads of a capture, and the two rings between them
+%   grid:   row 1  chip, reader, ring
+%           row 2       log ring, forwarder
+%           row 3       logger,   dissectors
+%           row 4       stderr,   sinks
+%   edges:  chip->reader (poll(2), drain), reader->ring (capture_put()),
+%           ring->forwarder (capture_get()), forwarder->dissectors->sinks;
+%           reader->log ring, forwarder->log ring (log_line()),
+%           log ring->logger->stderr
+%   colours: threads blue, rings yellow, chip and outputs grey
+%   sources: sniffer/README.md:391-415 (the figure and its text),
+%            sniffer/DESIGN.md:37-41 (the thread table),
+%            app/unix/capture.h:193 (16), app/unix/log.h:30 (64)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning
+\begin{tikzpicture}
+  \def\ColGap{2.6cm}  % room for the horizontal arrow labels
+  \def\RowGap{0.9cm}
+  \tikzset{
+    node distance=\RowGap and \ColGap,
+    every node/.style={font=\small\sffamily, text=s-base01},
+    box/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+      align=center, inner sep=4pt, minimum height=1cm,
+      minimum width=3.2cm, text width=3cm},
+    thread/.style={box, draw=s-blue, fill=s-blue!12},
+    ring/.style={box, draw=s-yellow, fill=s-yellow!15},
+    flow/.style={->, thick, draw=s-base01},
+    lbl/.style={font=\footnotesize\sffamily, align=center},
+  }
+
+  \node[box, minimum width=2cm, text width=1.8cm] (chip) {DW1000};
+  \node[thread, right=of chip] (reader)
+    {\textbf{reader}\\\texttt{SCHED\_FIFO}};
+  \node[ring, right=of reader] (ring) {ring, 16 slots};
+  \node[thread, below=of ring] (fwd)
+    {\textbf{forwarder}\\\texttt{SCHED\_OTHER}};
+  \node[box, below=of fwd] (dis) {dissectors};
+  \node[box, below=of dis] (sinks)
+    {sinks, in order:\\\texttt{-v} line, pcapng, ethernet};
+  \node[ring, below=of reader] (log) {log ring, 64 lines};
+  \node[thread, below=of log] (logger)
+    {\textbf{logger}\\\texttt{SCHED\_OTHER}};
+  \node[box, below=of logger] (stderr) {stderr};
+
+  \draw[flow] (chip) -- node[lbl, above] {\texttt{poll(2)},\\drain}
+    (reader);
+  \draw[flow] (reader) -- node[lbl, above] {\texttt{capture\_put()}}
+    (ring);
+  \draw[flow] (ring) -- node[lbl, right] {\texttt{capture\_get()}} (fwd);
+  \draw[flow] (fwd) -- (dis);
+  \draw[flow] (dis) -- node[lbl, right] {then} (sinks);
+  \draw[flow] (reader) -- node[lbl, left] {\texttt{log\_line()}} (log);
+  \draw[flow] (fwd) -- node[lbl, above] {\texttt{log\_line()}} (log);
+  \draw[flow] (log) -- (logger);
+  \draw[flow] (logger) -- (stderr);
+\end{tikzpicture}
+
+\end{document}

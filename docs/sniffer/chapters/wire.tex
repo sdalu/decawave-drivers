@@ -1,0 +1,139 @@
+\chapter{The wire format and the metadata}\label{ch:wire}
+
+This chapter says what each forwarded frame carries besides its bytes,
+and why that is read where it is. \Cref{sec:out-ethernet,sec:out-metadata}
+describe both from the user's side.
+
+\section{The wire format, and why it looks like that}
+\label{sec:wire-format}
+
+An ethernet payload that is the captured frame and nothing else loses
+four things.
+\begin{enumerate}[noitemsep]
+  \item A frame shorter than 46 bytes cannot be recovered at all. The
+        NIC pads to \texttt{ETH\_ZLEN}, and nothing says where the frame
+        stopped. On 802.15.4-shaped traffic that is most of the short
+        frames.
+  \item A frame the ring had to truncate goes out looking whole.
+  \item There is nowhere to put what the chip knew about the frame.
+  \item Nothing numbers the frames, so a receiver cannot see the gap an
+        overrun left.
+\end{enumerate}
+
+So captured frames carry the fixed header of \cref{sec:out-ethernet}
+ahead of them (its version byte is \texttt{WIRE\_VERSION}), and the
+optional metadata block after it (\cref{sec:out-metadata}).
+\Cref{fig:wire-header} draws both. The header comment of
+\texttt{wire.h} is the offset, size and field table, flag bits
+included; \texttt{wire\_encode()} in \texttt{wire.c} is the encoder,
+one field at a time.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{wire-header}
+  \caption{The 32-byte \texttt{UWBS} header and the 40-byte metadata
+    block, as laid out in \texttt{wire.h}.}\label{fig:wire-header}
+\end{figure}
+
+Two choices in the format are deliberate rather than obvious.
+
+\paragraph{Written byte by byte.}
+The header is never written by copying a packed struct into the buffer.
+A struct can say one thing on the sender and another on the receiver:
+padding, alignment and byte order are the compiler's to choose, and a
+wire format is exactly what must not depend on them.
+
+\paragraph{Power estimates as integers.}
+The two power estimates are milli-dBm integers, not the doubles the
+driver reports them as. A receiver of a float would have to share this
+program's NaN and infinity conventions. An integer sentinel
+(\texttt{CAPTURE\_POWER\_NONE}, which tells \enquote{no usable
+estimate} from a genuine reading of zero) needs no such agreement.
+
+\subsection{The bad-CRC bit belongs to the version}
+
+The flags word carries one bit for a frame that failed its CRC
+(\cref{sec:badcrc}). A receiver that did not know the bit would take
+such a frame for a good one. So a reader of version 3 knows the bit,
+and refuses any other version rather than showing a bad frame as good.
+
+\subsection{One version read, any other refused}
+
+The magic lets a receiver tell this stream from other traffic. The
+version byte lets a field be added later without changing the magic. A
+receiver reads one version and refuses any other: \texttt{uwbs.lua}
+shows the magic, the version and the header length of a header it does
+not read, raises an expert warning naming both versions, and decodes
+nothing else. There is no reader for an older version, and no raw mode
+that sends the frame without the header: before 1.0 the one current
+format is the only one (\cref{sec:out-of-scope}).
+
+\section{Where the metadata is read, and why}\label{sec:metadata}
+
+\texttt{struct capture\_meta} carries the per-frame metadata
+(\cref{sec:out-metadata}) alongside the frame. It is read inside
+the \texttt{rx\_ok} callback, through the function pointer
+\texttt{capture\_ops::\allowbreak read\_meta}.
+
+It has to be read there or not at all. \texttt{RX\_TIME},
+\texttt{RX\_FQUAL}, \texttt{RX\_TTCKI} and \texttt{RX\_TTCKO} all swing
+with the double buffer pointer, which the driver toggles the moment the
+callback returns (\cref{sec:readout}). The driver's
+\texttt{hw/drivers/dw1000/README.md}, \enquote{Double buffered
+receive}, states it; the same note is in \texttt{capture.h} and in
+\texttt{\_read\_meta()} of \texttt{uwb\_dw1000.c}. Without the
+metadata the sniffer could say what a frame contained and nothing about
+how it arrived.
+
+The read-out's cost, and \texttt{--no-metadata} that buys it back, are
+in \cref{sec:out-metadata}. A frame read without it carries no
+\texttt{CAPTURE\_F\_METADATA}, not a block of zeroes a consumer could
+mistake for a reading.
+
+\subsection{What is deliberately not reported}
+
+\paragraph{No power correction.}
+\texttt{dw1000\_rx\_power\_correction()} is not applied before
+reporting. It maps the raw estimate onto the curve of the User Manual's
+\S4.7, figure~22. Applying it here would leave a consumer no way back to
+what the chip said. Reporting is this program's job; the curve is the
+consumer's to apply.
+
+\paragraph{No drift ratio.}
+The clock drift is not reported as the ratio
+\texttt{dw1000\_rx\_get\_clock\_drift()} returns. That is a double whose
+zero means both \enquote{no drift} and \enquote{no reading yet}
+(\texttt{RX\_TTCKI} reads 0 before the first frame is demodulated). The
+offset and the interval are carried separately instead, and the
+division is left to whoever reads the capture.
+
+\subsection{The carrier integrator, and \texttt{RXAUTR} off}
+\label{sec:rxautr}
+
+The carrier integrator is not in the swinging set. Double buffered,
+only the driver's sample of it belongs to this frame; with
+\texttt{RXAUTR} set, the chip clears it before anything can read it.
+
+So \texttt{RXAUTR} is always off (\cref{sec:out-rxautr}):
+\texttt{.rxauto = 0} in \texttt{uwb\_dw1000.c}, as in
+\texttt{probe/\allowbreak app/\allowbreak unix/\allowbreak main.c}.
+\begin{itemize}[noitemsep]
+  \item With \texttt{RXAUTR} on, the chip re-enables the receiver before
+        the host sees a failed reception. Frames are lost that no
+        counter shows, and the integrator reads 0.
+  \item With it off, measured, the gaps in the sequence numbers equal
+        the \texttt{RXRFSL} count.
+\end{itemize}
+\texttt{DW1000.md} holds both chip facts (\enquote{RXAUTR loses frames
+the host never sees fail}, \enquote{RXAUTR clears the carrier
+integrator before a host can read it}).
+
+With \texttt{RXAUTR} off the driver always converts the integrator, so
+the carrier drift always carries a reading. The driver returns
+\texttt{NAN} only with \texttt{rxauto} and double buffering both set; a
+\texttt{NAN} is the driver breaking that contract, and the run ends on
+it (\texttt{\_read\_meta()} in \texttt{uwb\_dw1000.c}).
+
+The carrier figure is sent converted
+as well as raw, because the conversion needs the channel and the
+bitrate, which a reader of the capture does not have.

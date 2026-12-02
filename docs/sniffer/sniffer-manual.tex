@@ -1,0 +1,31 @@
+% The sniffer manual: from usage to design.
+% Build: latexmk, in docs/sniffer/ (latexmkrc: output in build/, docs/ on
+% TEXINPUTS for manual.sty). The PDF is build/sniffer-manual.pdf.
+% Its sources of fact are sniffer/README.md and sniffer/DESIGN.md; a fact
+% changed there is changed here in the same commit.
+\documentclass[11pt]{report}
+\usepackage{manual}   % docs/manual.sty, shared with the other manuals
+
+\manualtitle{The DW1000 sniffer}{Capture UWB frames, forward them whole}
+\author{decawave-drivers}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\part{Using the sniffer}\label{part:usage}
+\input{chapters/intro}
+\input{chapters/building}
+\input{chapters/running}
+\input{chapters/output}
+\input{chapters/dissectors}
+
+\part{Design}\label{part:design}
+\input{chapters/receiving}
+\input{chapters/wire}
+\input{chapters/outputs}
+\input{chapters/accounts}
+\input{chapters/dissect}
+\input{chapters/scope}
+\end{document}

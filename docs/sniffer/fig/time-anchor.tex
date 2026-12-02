@@ -1,0 +1,112 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, calc}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% pcapng packet times: a host-clock anchor plus the chip's time since it
+%   lanes:   rx_time, the 40-bit chip counter, as a sawtooth (a wrap at
+%            each drop); the host clock as the axis; under the axis, one
+%            band per anchor
+%   frames:  f1..f7 on the axis, joined to their rx_time by guides:
+%            f1 anchors; f2, f3 take anchor + chip time, f3 across a wrap;
+%            f4 comes more than 1 s after f3 and anchors again; f5 takes
+%            anchor + chip time; f6's derived time is more than 2 ms from
+%            its host time, so it anchors again, and its host time is not
+%            after f5's time: it is written as f5's plus 1 ns; f7 takes
+%            anchor + chip time
+%   rules:   numbered under the drawing, the numbers marked on it; the
+%            1e14 ns renewal and the frame without metadata are in the
+%            rules only
+%   not to scale
+%   sources: sniffer/DESIGN.md:456-489 (the anchoring),
+%            app/unix/pcapng.c:349-372 (the rules, TS_GAP_NS,
+%            TS_DRIFT_NS, TS_SPAN_NS), :424-466 (frame_time),
+%            :468-484 (frame_timestamp, the 1 ns hold)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, calc
+\begin{tikzpicture}
+  % Internal geometry of one fixed drawing, in cm, not to scale.
+  \def\Len{12.0}        % the axis
+  \def\SawY{1.0}        % the sawtooth's base above the axis
+  \def\SawH{1.3}        % its height: the counter's full 40-bit range
+  \def\Wrap{3.6}        % one wrap of the counter, 17.2 s
+  \def\Phase{2.3}       % the first wrap's position on the axis
+  \tikzset{
+    every node/.style={font=\footnotesize\sffamily, text=s-base01},
+    axis/.style={->, thick, draw=s-base01},
+    saw/.style={draw=s-violet, thick},
+    guide/.style={draw=s-base1, dashed, thin},
+    frame/.style={circle, fill=s-base01, inner sep=1.3pt},
+    band/.style={draw=s-blue, fill=s-blue!15, minimum height=0.35cm,
+      inner sep=0pt},
+    num/.style={circle, draw=s-base01, fill=white, inner sep=0.5pt,
+      minimum size=3.6mm, font=\scriptsize\sffamily},
+    lane/.style={anchor=east, align=right},
+    rules/.style={align=flush left, text width=\Len cm+1.4cm},
+  }
+
+  % Lanes
+  \draw[axis] (0,0) -- (\Len,0) node[right] {t};
+  \node[lane] (hc) at (0,0) {host clock};
+  \node[lane] at ({0},{\SawY+\SawH/2}) {\texttt{rx\_time},\\40 bits};
+
+  % The counter: ramps, a drop at each wrap
+  \pgfmathsetmacro\SlopeH{\SawH/\Wrap}
+  \pgfmathsetmacro\StartH{\SawH*(1-\Phase/\Wrap)}
+  \draw[saw] ({0},{\SawY+\StartH}) -- ({\Phase},{\SawY+\SawH})
+    -- ({\Phase},{\SawY}) -- ({\Phase+\Wrap},{\SawY+\SawH})
+    -- ({\Phase+\Wrap},{\SawY}) -- ({\Phase+2*\Wrap},{\SawY+\SawH})
+    -- ({\Phase+2*\Wrap},{\SawY})
+    -- ({\Len-0.4},{\SawY+\SlopeH*(\Len-0.4-\Phase-2*\Wrap)});
+  \node[above, text=s-violet] at ({\Phase},{\SawY+\SawH}) {wrap, every 17.2 s};
+
+  % Frames: positions on the axis
+  \foreach \n/\x in {1/0.6, 2/1.6, 3/3.0, 4/6.6, 5/7.5, 6/9.0, 7/10.8} {
+    \coordinate (f\n) at (\x,0);
+    \pgfmathsetmacro\h{mod(\x-\Phase+3*\Wrap,\Wrap)*\SlopeH}
+    \draw[guide] (f\n) -- ({\x},{\SawY+\h});
+    \node[frame] at (f\n) {};
+    \node[frame, fill=s-violet] at ({\x},{\SawY+\h}) {};
+    \node[below=1pt] at (f\n) {$f_\n$};
+  }
+
+  % One band per anchor
+  \node[band, below=0.55cm of f1, anchor=north west,
+        minimum width=3.0cm-0.6cm] (a1) {anchor 1};
+  \node[band, below=0.55cm of f4, anchor=north west,
+        minimum width=9.0cm-6.6cm] (a2) {anchor 2};
+  \node[band, below=0.55cm of f6, anchor=north west,
+        minimum width=\Len cm-9.0cm-0.3cm] (a3) {anchor 3};
+
+  % The numbers of the rules, on the drawing
+  \node[num, below=1mm of a1.south west] {1};
+  \node[num, below=1mm of a1.south] {2};
+  \node[num, below=1mm of a2.south west] {3};
+  \node[num, below=1mm of a3.south west, xshift=-2mm] {4};
+  \node[num, below=1mm of a3.south west, xshift=2mm] {6};
+
+  \coordinate (rl) at (a1.south -| hc.west);
+  \node[rules, below=1.1cm of rl, anchor=north west] (r)
+    {\textbf{1} The first frame anchors: its time is its host time, and
+     the anchor keeps that host time and its \texttt{rx\_time}.
+     \textbf{2} A frame after it: the anchor's host time plus the chip
+     time since the anchor's \texttt{rx\_time}, taking the number of
+     wraps that lands closest to the host clock's own delta.
+     The anchor is renewed, and the frame takes its host time, when
+     \textbf{3} the frame comes more than 1 s after the previous one by
+     the host clock;
+     \textbf{4} the derived time is more than 2 ms from the frame's host
+     time;
+     \textbf{5} the host clock is more than $10^{14}$ ns past the anchor.
+     \textbf{6} A time not after the previous one in the file is written
+     as the previous plus 1 ns; the anchor stays as computed.
+     A frame without metadata takes its host time and drops the anchor.
+     Not to scale.};
+\end{tikzpicture}
+
+\end{document}

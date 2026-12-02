@@ -1,0 +1,78 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning, fit, backgrounds}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% The read-outs inside the callback, the outputs outside it
+%   nodes:  chip, put (capture_put()), ring (rx_ring[16]), run
+%           (forward_run()); under run, wire_encode() -> eth_send() and
+%           pcapng_write() -> file / stdout
+%   edges:  chip->put rx_ok(status, length, ranging); put->ring;
+%           ring->run capture_wait(), capture_get(), oldest first;
+%           run->wire, run->pcap forward_frame(), forward.c
+%   groups: reader thread (put), forwarder thread (run and below), each
+%           on the background with its note to the right
+%   sources: sniffer/DESIGN.md:110-165 (the section and its text figure)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning, fit, backgrounds
+\begin{tikzpicture}
+  \def\RowGap{1.1cm}   % room for a one-line arrow label
+  \def\Stub{0.9cm}    % run to the fork: room for a two-line label
+  \def\Split{1.6cm}    % half the distance between the two output columns
+  \tikzset{
+    node distance=\RowGap,
+    every node/.style={font=\small\sffamily, text=s-base01},
+    box/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+      align=center, inner sep=4pt, minimum height=0.8cm,
+      minimum width=3.2cm},
+    ring/.style={box, draw=s-yellow, fill=s-yellow!15},
+    flow/.style={->, thick, draw=s-base01},
+    lbl/.style={font=\footnotesize\sffamily, align=left, right=3pt},
+    group/.style={rounded corners=5pt, inner sep=7pt},
+    note/.style={font=\footnotesize\sffamily, align=left},
+  }
+
+  \node[box] (chip) {DW1000, double buffered receiver};
+  \node[box, below=of chip] (put) {\texttt{capture\_put()}};
+  \node[ring, below=of put] (ring) {\texttt{rx\_ring[16]}};
+  \node[box, below=of ring] (run) {\texttt{forward\_run()}};
+  \node[box, minimum width=2.8cm, below=\Stub+0.6cm of run, xshift=-\Split] (wire)
+    {\texttt{wire\_encode()}};
+  \node[box, minimum width=2.8cm, below=\Stub+0.6cm of run, xshift=\Split] (pcap)
+    {\texttt{pcapng\_write()}};
+  \node[box, minimum width=2.8cm, below=0.6cm of wire] (eth)
+    {\texttt{eth\_send()}};
+  \node[box, minimum width=2.8cm, below=0.6cm of pcap] (file)
+    {file / stdout};
+
+  \draw[flow] (chip) -- node[lbl]
+    {\texttt{rx\_ok(status, length, ranging)}} (put);
+  \draw[flow] (put) -- (ring);
+  \draw[flow] (ring) -- node[lbl]
+    {\texttt{capture\_wait()}, \texttt{capture\_get()}, oldest first} (run);
+  \draw[flow] (run.south) -- node[lbl]
+    {\texttt{forward\_frame()},\\\texttt{forward.c}} ++(0,-\Stub)
+    -| (wire.north);
+  \draw[flow] (run.south) -- ++(0,-\Stub) -| (pcap.north);
+  \draw[flow] (wire) -- (eth);
+  \draw[flow] (pcap) -- (file);
+
+  \begin{scope}[on background layer]
+    \node[group, fill=s-blue!8, draw=s-blue, fit=(put)] (gr)
+      {};
+    \node[group, fill=s-green!8, draw=s-green,
+          fit=(run)(wire)(pcap)(eth)(file)] (gf) {};
+  \end{scope}
+  \node[note, right=4mm of gr.east] {reader thread, inside the callback;\\
+    never waits for the forwarder};
+  \node[note, right=2mm of ring.east] {\texttt{capture.c}};
+  \node[note, right=4mm of gf.north east, anchor=north west]
+    {forwarder thread,\\normal priority};
+\end{tikzpicture}
+
+\end{document}

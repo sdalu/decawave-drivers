@@ -1,0 +1,91 @@
+\documentclass[tikz, border=10pt]{standalone}
+\usepackage[prefix=s-]{xcolor-solarized}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\tikzset{>=stealth}
+
+\begin{document}
+
+% A frame's path, and where each count of the account is taken
+%   stages: air, chip, reader, ring, forwarder, filter, sinks, delivered,
+%           one column, top to bottom
+%   edges:  each stage to the next; what goes on is noted left of the
+%           edge (green), what is lost or set aside branches right
+%           (red, dashed) to a note
+%   sources: sniffer/DESIGN.md:366-395 (the text figure),
+%            app/unix/capture.c:250-262, :290-291 (truncated),
+%            :359-364 (the account table)
+%
+% Requires in preamble:
+%   packages:  tikz, xcolor-solarized
+%   tikz:      positioning
+\begin{tikzpicture}
+  \def\Gap{1.9cm}      % between stages: room for a four-line note
+  \def\Branch{0.9cm}   % edge to a loss note
+  \tikzset{
+    node distance=\Gap,
+    every node/.style={font=\small\sffamily, text=s-base01},
+    stage/.style={draw=s-base01, fill=s-base2, rounded corners=3pt,
+      align=center, inner sep=3pt, minimum height=0.8cm,
+      minimum width=4.4cm, text width=4.2cm},
+    thread/.style={stage, draw=s-blue, fill=s-blue!12},
+    ring/.style={stage, draw=s-yellow, fill=s-yellow!15},
+    flow/.style={->, thick, draw=s-base01},
+    pass/.style={font=\footnotesize\sffamily, text=s-green,
+      align=flush right,
+      text width=3.6cm, left=4pt},
+    loss/.style={font=\footnotesize\sffamily, text=s-red,
+      align=flush left,
+      text width=6.2cm, right=\Branch},
+    lossflow/.style={->, dashed, draw=s-red},
+  }
+
+  \node[stage] (air) {air};
+  \node[stage, below=of air] (chip) {DW1000, two receive buffers};
+  \node[thread, below=of chip] (reader)
+    {\textbf{reader}: \texttt{capture\_put()},\\\texttt{capture\_put\_bad()}};
+  \node[ring, below=of reader] (ring) {ring, 16 slots};
+  \node[thread, below=of ring] (fwd)
+    {\textbf{forwarder}: \texttt{capture\_get()}};
+  \node[stage, below=of fwd] (filter)
+    {dissect filter,\\with \texttt{-{}-dissect-filter} only};
+  \node[stage, below=of filter] (sinks)
+    {sinks, in order:\\\texttt{-v} line, pcapng, ethernet};
+  \node[stage, fill=s-green!12, draw=s-green, below=of sinks] (done)
+    {delivered: every open output wrote it};
+
+  \draw[flow] (air) -- (chip)
+    node[midway, loss] (l1)
+      {never decoded: chip error \texttt{phy}, \texttt{sync}, \texttt{lde},
+       \texttt{sfd-timeout}, \texttt{rejected}};
+  \draw[flow] (chip) -- (reader)
+    node[midway, pass]
+      {CRC failed: chip error \texttt{fcs}, and the frame goes on, flagged}
+    node[midway, loss] (l2)
+      {both held when a third frame lands: chip error \texttt{overrun}
+       (\texttt{RXOVRR}), and \texttt{lost\_chip}, stamped on the next
+       frame captured};
+  \draw[flow] (reader) -- (ring)
+    node[midway, pass] {captured, or captured bad; longer than its slot: cut, flagged \texttt{TRUNCATED}, counted in \texttt{truncated}}
+    node[midway, loss] (l3)
+      {after \texttt{-{}-count} or no output left: captured after the stop,
+       not stored};
+  \draw[flow] (ring) -- (fwd)
+    node[midway, loss] (l4)
+      {a put over an unconsumed slot: ring loss (\texttt{overrun}),
+       booked here};
+  \draw[flow] (fwd) -- (filter)
+    node[midway, pass] {taken from the ring};
+  \draw[flow] (filter) -- (sinks)
+    node[midway, loss] (l5) {refused: filter dropped};
+  \draw[flow] (sinks) -- (done)
+    node[midway, loss] (l6)
+      {ethernet \texttt{ENOBUFS}, \texttt{EAGAIN} or \texttt{EINTR}:
+       dropped (link busy); a write that fails: that output
+       \texttt{FAILED}, closed};
+
+  \foreach \l in {l1, l2, l3, l4, l5, l6}
+    \draw[lossflow] (\l.west -| air) -- (\l.west);
+\end{tikzpicture}
+
+\end{document}

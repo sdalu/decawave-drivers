@@ -1,0 +1,313 @@
+\chapter{Receiving}\label{ch:receiving}
+
+This chapter says how a frame gets from the chip into the program, and
+how a run ends.
+\Cref{sec:out-receive} describes the same path from the user's side; the
+three threads are drawn in \cref{fig:threads}. The code lives in
+\texttt{sniffer/app/unix/}; it is pointed at by the name of a function
+or a rule, not by a line number.
+
+\section{Why a ring, not a slot}\label{sec:ring}
+
+Frames are held in a ring (\texttt{capture.c}, 16 entries), not in
+one slot. The callback that received a frame puts it there; a second
+thread takes it out and forwards it.
+
+The design is \texttt{probe/src/exchange.c}'s: a monotonic count of
+frames captured, the slot being that count modulo the ring's depth, and
+a producer that never refuses. The sniffer's reason for it is not the
+probe's (the probe has gaps between waits in which a peer's answer
+could be discarded). It is that forwarding costs far more than
+receiving, and costs an amount nobody bounds:
+\begin{itemize}[noitemsep]
+  \item \texttt{eth\_send()} is a blocking \texttt{sendmsg(2)};
+  \item \texttt{pcapng\_write()} is a \texttt{write(2)} to a file or a
+        pipe whose reader may stall;
+  \item a dissector runs whatever code its author wrote.
+\end{itemize}
+None of them may delay the next read-out off the chip.
+
+So the program runs two threads on the frames, and the ring lies
+between them. A third thread, the logger, owns stderr
+(\cref{sec:logger}). The rejected alternative, one thread that forwards
+each frame as it reads it, stalls the radio for as long as the slowest
+output. With the ring, a slow output is absorbed by the ring instead.
+\Cref{tab:threads} lists the three threads.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.2\linewidth}
+      >{\raggedright\arraybackslash}p{0.17\linewidth}
+      >{\raggedright\arraybackslash}X
+      >{\raggedright\arraybackslash}p{0.2\linewidth}@{}}
+    \toprule
+    Thread & Priority & Runs & Touches \\
+    \midrule
+    reader (the main thread)
+      & \texttt{SCHED\_FIFO}, from \texttt{bitters\_\allowbreak reduced\_\allowbreak latency()}
+      & \texttt{poll(2)} on the interrupt, \texttt{drain\_events()}, the
+        \texttt{rx\_ok}, \texttt{rx\_bad\_frame} and \texttt{rx\_error}
+        callbacks, \texttt{capture\_put()}, \texttt{capture\_put\_bad()}
+      & the chip, bitters, the ring's producer half \\
+    forwarder (\texttt{\_forwarder()} in \texttt{main.c}, around
+    \texttt{forward\_run()} in \texttt{forward.c})
+      & \texttt{SCHED\_OTHER}, set by itself at its start
+      & \texttt{capture\_wait()}, \texttt{capture\_get()},
+        \texttt{forward\_frame()}: the dissectors and the sinks
+      & the ring's consumer half, the dissectors, the outputs; never the
+        driver or bitters \\
+    logger (\texttt{\_logger()} in \texttt{log.c})
+      & \texttt{SCHED\_OTHER}, set by itself at its start
+      & \texttt{write(2)} of each queued line
+      & the log ring's consumer half, stderr \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The three threads of a capture.}\label{tab:threads}
+\end{table}
+
+The forwarder is created after all the setup, with the process already
+real-time and its memory locked. It therefore starts at the reader's
+priority and lowers itself first thing. A failure to lower is a
+warning, not a reason to stop. bitters' own GPIO IRQ thread stays
+unused: the reader polls the interrupt's file descriptor itself.
+
+\subsection{Synchronisation}
+
+The ring's synchronisation lives in \texttt{capture.c} and nowhere
+else.
+\begin{itemize}[noitemsep]
+  \item One mutex guards the sequence counters, the stats, the chip loss
+        count and the counts the forwarder publishes
+        (\cref{sec:loop}).
+  \item One condition variable is what the forwarder sleeps on. Each
+        frame published signals it, and so does
+        \texttt{capture\_finish()}.
+\end{itemize}
+\texttt{capture\_put()} takes the mutex twice: to claim a slot, and to
+publish it. It does the read-out from the chip between the two, without
+the mutex. One invariant makes that safe, stated where it is enforced:
+the forwarder copies only frames whose sequence lies between the oldest
+still whole and the newest published, and the oldest counts the claimed
+slot as already written over. The slot being filled is therefore never
+one the forwarder may copy. \texttt{capture\_get()} copies a frame out
+under the mutex. \texttt{capture\_stats()} hands back a snapshot copied
+under it, never a pointer into live state.
+
+The producer never waits for the consumer. A full ring drops its oldest
+entry and counts it. It does not hold the callback until the forwarder
+catches up, which would turn a slow output back into a chip overrun.
+The only wait the reader can meet is the mutex, held by the forwarder
+for one frame's copy at most. The mutex inherits priority, so a
+forwarder preempted while holding it runs at the reader's priority
+until it lets go.
+
+\Cref{fig:ring} shows how a capture count picks a slot, and what an
+overrun does to it (\texttt{\_put()} and \texttt{\_book\_overrun()} in
+\texttt{capture.c}). Frame $n$ lives in slot $n \bmod 16$, $n$ being
+the count of frames published (\texttt{rx\_frame\_seq}). In the
+figure, \texttt{capture\_put()} of frame 19 claims slot~3 under the
+lock. \texttt{\_book\_overrun()} finds the oldest whole frame,
+$20 - 16 = 4$, past \texttt{rx\_read\_upto}~=~3, so it adds one to the
+overrun count and sets \texttt{rx\_read\_upto} to~4. The read-out then
+fills slot~3 without the lock, and the next \texttt{capture\_get()}
+takes frame~4.
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{ring}
+  \caption{The ring of 16 slots: frame $n$ in slot $n \bmod 16$, and an
+    overrun booked by \texttt{\_book\_overrun()}. Blue is frames 16 to 18;
+    red is the slot frame 19 claims.}\label{fig:ring}
+\end{figure}
+
+The ring's sequence counters and every count in
+\texttt{capture\_stats()} are 64 bits, so the arithmetic that books an
+overrun cannot wrap on a 32-bit host. The wire header keeps its 32-bit
+fields: \texttt{seq} takes the low 32 bits of the count, and the two
+loss counts saturate at 32 bits (\cref{sec:wire-format}).
+
+\subsection{The depth of 16}
+
+The depth is measured, not guessed. \texttt{capture\_stats()} reports
+two figures:
+\begin{itemize}[noitemsep]
+  \item \texttt{high\_water}: the deepest the ring was ever seen to be,
+        at most 16;
+  \item \texttt{overrun}: the count of frames the ring lost by wrapping
+        over them unread.
+\end{itemize}
+\Cref{sec:out-receive} says how to read the two.
+
+The depth of 16 is chosen to absorb a stall on the forwarding side; it is not
+tuned to a measured worst case. It is deeper than the probe's four
+because the two rings absorb different things. The probe's covers the
+one or two frames a two-node exchange makes in a gap. This one covers
+however many frames arrive while the forwarder is inside a dissector,
+\texttt{sendmsg(2)} or \texttt{write(2)}, with every frame on the
+channel wanted.
+
+\section{Why the read-out is in the callback, and the output is not}
+\label{sec:readout}
+
+The receiver runs double buffered by default; \texttt{--no-dblbuff}
+falls back to single buffering (\cref{sec:out-receive}). Under double
+buffering the driver re-enables the receiver in the good-frame path
+\emph{before} calling \texttt{rx\_ok}, and toggles the host-side buffer
+pointer the moment \texttt{rx\_ok} returns. Two obligations follow, and
+they are the whole shape of \texttt{capture\_put()}:
+\begin{enumerate}[noitemsep]
+  \item The callback must not re-enable the receiver itself: the driver
+        already has.
+  \item Everything the frame is wanted for must be read out before the
+        callback returns. \texttt{RX\_BUFFER} swings with the pointer,
+        and so, in double-buffered mode, do \texttt{RX\_TIME},
+        \texttt{RX\_FQUAL}, \texttt{RX\_TTCKI} and \texttt{RX\_TTCKO}.
+\end{enumerate}
+
+\enquote{Everything the frame is wanted for} means the payload and also
+the metadata (\cref{sec:metadata}). That is why
+\texttt{capture\_ops::read\_meta} exists as a second, separate read-out
+instead of being folded into \texttt{read\_frame\_data()}: a run that
+wants the highest frame rate leaves it out (\texttt{--no-metadata}) and
+spends no time on registers nobody asked for.
+
+The output is the opposite case. \texttt{eth\_send()} and
+\texttt{pcapng\_write()} are blocking calls into the kernel. Doing
+either inside \texttt{rx\_ok} would hold the callback open across that
+call while the next frame is already landing in the other buffer. So
+the callback does only the read-outs and returns. The forwarder takes
+frames out of the ring, outside the callback and on a thread of its
+own, where a blocking call costs the forwarding path time and nothing
+else (\cref{fig:readout}).
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{readout}
+  \caption{The read-outs run inside \texttt{rx\_ok}, in
+    \texttt{capture\_put()} on the reader; the outputs run outside it, on
+    the forwarder.}\label{fig:readout}
+\end{figure}
+
+\section{The receive loop: bounded draining and a clean stop}
+\label{sec:loop}
+
+The reader's loop (\texttt{loop()} in \texttt{main.c}) waits in
+\texttt{poll(2)} and, on every wake-up, calls \texttt{drain\_\allowbreak events()}
+(\texttt{drain.h}). It forwards nothing: the frames its callbacks put
+in the ring leave on the forwarder.
+
+\subsection{Bounded draining}
+
+\texttt{dw1000\_process\_events()} (in
+\texttt{hw/drivers/dw1000/src/dw1000\_txrx.c}) takes one snapshot of
+the status register, handles at most one frame from it, and returns
+whether it did. With two frames sitting in the two buffers, one call
+leaves one of them waiting. So it is called until it returns false,
+bounded at \texttt{DRAIN\_MAX} (16) iterations.
+
+The loop is bounded, not a bare \texttt{while}, because the condition
+waited on is a bit in a register at the other end of an SPI bus. A
+status bit nothing here knows how to clear would turn an unbounded loop
+into a program that never returns to \texttt{poll(2)}. 16 is the
+ring's own depth, so one wake-up never puts more frames in the ring
+than it holds.
+
+The \texttt{poll(2)} timeout is one second (\texttt{POLL\_TIMEOUT\_MS}),
+the same figure and the same reasoning as
+\texttt{probe/app/unix/main.c}'s \texttt{PROBE\_EVENT\_WAIT\_TIMEOUT\_US}.
+A wake-up is not expected to arrive that way; every real one arrives on
+the interrupt's file descriptor. The timeout bounds how long a missed
+edge goes unnoticed, and how long the reader takes to see a stop the
+forwarder asked for.
+
+\subsection{One stop flag}
+
+One flag, \texttt{stop\_requested}, ends the run, whoever asks. It is a
+C11 \texttt{atomic\_bool}, checked at compile time to be lock-free. It
+is written from a signal handler and read and written by two threads:
+a \texttt{volatile sig\_atomic\_t} is atomic against a handler only,
+not between threads, and the handler cannot take the ring's mutex.
+
+A run ends in one of two ways.
+\begin{description}[style=nextline]
+  \item[\texttt{SIGINT} or \texttt{SIGTERM}.]
+    \texttt{\_on\_signal()} sets the flag. It is installed without
+    \texttt{SA\_RESTART}, and the forwarder is created with both signals
+    blocked, so the signal lands on the reader and its \texttt{poll(2)}
+    returns \texttt{EINTR}. The reader leaves its loop, the receiver is
+    left as it is, and \texttt{capture\_finish()} tells the forwarder
+    nothing more is coming. The forwarder forwards everything still in
+    the ring, sees \texttt{-ESHUTDOWN} from \texttt{capture\_wait()},
+    and returns.
+  \item[\texttt{--count N} reached, or no output left.]
+    The forwarder sets the flag and returns at once, leaving whatever is
+    in the ring. The reader sees the flag at its next wake-up, within
+    the poll timeout.
+\end{description}
+
+\Cref{fig:stop} shows how a run ends, event by event (\texttt{main()},
+\texttt{\_abandon()} and \texttt{loop()} in \texttt{main.c},
+\texttt{forward\_run()} in \texttt{forward.c}).
+
+\begin{figure}[htbp]
+  \centering
+  \figinput{stop}
+  \caption{How a run ends: the reader, the forwarder and the logger over
+    the first, second and third signal, and the end on \texttt{--count}
+    or with no output left.}\label{fig:stop}
+\end{figure}
+
+Either way \texttt{main()} waits for the forwarder before printing the
+final account and closing the outputs. It sleeps in
+\qty{50}{\milli\second} steps until the forwarder has set
+\texttt{forwarder\_done} as its last act, then joins it. Then it prints
+the account, closes the outputs and calls \texttt{log\_stop(5000)}
+(\cref{sec:logger}). \texttt{SIGPIPE} stays ignored for the whole
+process.
+
+\subsection{The second signal abandons the drain}
+
+A second \texttt{SIGINT} or \texttt{SIGTERM} gives up the drain
+(\cref{sec:out-ctrlc}). The drain lasts as long as the slowest output,
+and a reader of a pipe or a link that is slow or has stopped reading
+would make it endless.
+\begin{itemize}[noitemsep]
+  \item \texttt{\_on\_signal()} counts the signals in an atomic and sets
+        \texttt{abandon\_requested} on the second.
+  \item The forwarder checks that flag before each frame and returns
+        \texttt{FORWARD\_END\_ABANDONED}, leaving the ring as it is.
+  \item The main thread's wait ends on the flag too. \texttt{\_abandon()}
+        then prints the account from one \texttt{capture\_stats()}
+        snapshot, and the left-in-the-ring count (captured and bad, less
+        consumed and overrun). It gives the logger \qty{1}{\second} to write
+        it (\texttt{log\_stop(1000)}) and ends with \texttt{\_exit()}.
+\end{itemize}
+\texttt{\_abandon()} does not join, since the forwarder may be blocked
+in a write. It does not call \texttt{exit()}, which would flush the
+stdio streams and wait for the lock the forwarder holds mid-write. The
+sinks are not closed, which is the cut block of \cref{sec:out-ctrlc}. The exit
+status is \texttt{EXIT\_ERROR} when an output had failed by the
+forwarder's last publish. The wait and \texttt{\_exit()} are in
+\texttt{main.c}, which the suite does not run;
+\texttt{tests/sniffer/forward.c} covers the forwarder's end.
+
+\subsection{The account}
+
+The reader prints the account: periodically under \texttt{--stats N},
+and once at the end (\cref{sec:out-account}). Both read the same thing: one
+\texttt{capture\_stats()} snapshot, plus \texttt{uwb\_rx\_errors()},
+which only the reader writes and reads. The forwarder publishes its own
+counts into that snapshot through \texttt{capture\_forwarded()} after
+every frame, under the ring's mutex: frames delivered, each output's
+written, dropped and failed counts, and the dissectors' stats. So a
+forwarder blocked in an output still has its account printed, by the
+thread that is not blocked, and the periodic line and the total cannot
+disagree. Losses are warned about when a count moves, not on every
+frame, so a burst of losses does not itself cost the reader time.
+
+When \texttt{forward\_run()} ends on \texttt{--count} or on no output
+left, it calls \texttt{capture\_\allowbreak consumer\_\allowbreak gone()} before it sets the
+stop flag. From then on \texttt{capture\_put()} stores nothing and
+counts the frame in \texttt{captured\_after\_stop}
+(\cref{sec:out-account}), and no overrun is booked. The reader keeps putting until its next wake-up sees the flag,
+and a ring nobody reads loses nothing.

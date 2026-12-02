@@ -1,0 +1,183 @@
+\chapter{Portability, tests and scope}\label{ch:scope}
+
+This chapter says which files build where, what tests them, what the
+build chooses, and what the program deliberately does not do.
+\Cref{sec:build} gives the build commands.
+
+\section{Eight portable files, three Pi-only ones}\label{sec:portable}
+
+\texttt{capture.c} reaches the chip only through
+\texttt{struct capture\_ops}, a pair of function pointers, instead of
+calling \texttt{uwb\_read\_frame\_data()} directly. That seam makes
+\texttt{capture.c}, \texttt{wire.c}, \texttt{pcapng.c},
+\texttt{dissect.c} and \texttt{forward.c} buildable and testable with no
+chip and no Linux: none of the five calls into the driver, into bitters,
+or onto an \texttt{AF\_PACKET} socket. They do reach
+\texttt{<dw1000/dw1000.h>}, by way of \texttt{capture.h}, for
+\texttt{DW1000\_FRAME\_MAXSIZE} and nothing else.
+\texttt{tests/tests-sniffer.sh} therefore passes the driver's include
+directory and the emulation port's, while linking no driver source file
+into the tests of those five.
+
+\Cref{tab:portable} lists every translation unit by where it builds.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    File & Builds where, and why \\
+    \midrule
+    \texttt{capture.c}, \texttt{wire.c}, \texttt{pcapng.c},
+    \texttt{dissect.c}, \texttt{forward.c}
+      & anywhere: none calls the driver, bitters or a socket;
+        \texttt{capture.c} reaches the chip through
+        \texttt{struct capture\_ops} \\
+    \texttt{log.c}
+      & anywhere: the logger thread needs nothing but POSIX threads \\
+    \texttt{eth\_addr.c}
+      & anywhere: \texttt{eth\_parse\_addr()}, kept apart from
+        \texttt{eth.c} \\
+    \texttt{cmdline.c}
+      & where \texttt{libpopt} is installed;
+        \texttt{tests/tests-sniffer.sh} builds it there and says so where
+        it is not \\
+    \texttt{drain.h}
+      & anywhere: the receive loop's bounded drain is a header, portable
+        for the same reason as the five \\
+    \midrule
+    \texttt{eth.c}
+      & Linux only: it wants \texttt{AF\_PACKET} and Linux's
+        \texttt{struct ifreq} \\
+    \texttt{main.c}, \texttt{uwb\_dw1000.c}
+      & Linux only, and only on a Pi: they want bitters and the Linux GPIO
+        and SPI character devices \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The eight portable translation units and the portable header,
+    above the rule; the three Pi-only translation units below
+    it.}\label{tab:portable}
+\end{table}
+
+\texttt{eth\_addr.c} holds \texttt{eth\_parse\_addr()} apart from
+\texttt{eth.c} so that \texttt{tests/sniffer/eth\_addr.c} can build it.
+It accepts six two-digit hex fields separated by \texttt{:} and nothing
+else.
+
+\texttt{sh sniffer/app/unix/build.sh -n} shows the real compiler
+invocation; only a Raspberry Pi can run it
+for real.
+
+\subsection{The forwarding policy is portable too}
+
+\texttt{forward.c} holds the forwarding policy, and is portable because
+it sees the outputs only as \texttt{struct forward\_sink}: a context
+pointer with a \texttt{write} and a \texttt{close} function.
+\texttt{main.c} builds the sinks: the \texttt{-v} line, the pcapng
+file, the ethernet link, in that order, each only when the command line
+asks for it. It hands the array to \texttt{forward\_frame()}, which:
+\begin{enumerate}[noitemsep]
+  \item runs the dissectors;
+  \item drops a frame the filter refuses before any sink sees it;
+  \item passes the dissector's line to each sink;
+  \item calls every sink, even when an earlier one failed.
+\end{enumerate}
+The \texttt{-v} line is a sink, not a callback, so that
+\texttt{forward.c} names nothing of \texttt{main.c}'s reporting. The
+options it needs (filter on or off, whether a line is wanted) arrive in
+a \texttt{struct forward\_opts}, never from the global config.
+
+\subsection{The tests}
+
+One test per concern (\cref{tab:tests}). Each is run by
+\texttt{tests/tests-sniffer.sh}, itself run by the
+\texttt{tests-sniffer} target of \texttt{make tests} (the
+\texttt{tests} and \texttt{tests-sniffer} rules in the
+\texttt{Makefile}). The sniffer's logic is reachable from tests: the
+ring, its overrun accounting, its truncation, the wire encoding, the
+pcapng block layout. \texttt{tests/tests-emulation.sh} buys the driver
+the same thing, and \texttt{tests/probe/format.c} the probe's line
+format, for the same reason.
+
+\begin{table}[htbp]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Test (\texttt{tests/sniffer/}) & What it drives \\
+    \midrule
+    \texttt{capture.c}   & the ring and the wire encoder, with its own
+                           fake \texttt{capture\_ops} pair \\
+    \texttt{ring.c}      & the ring across two threads: a producer with a
+                           fake chip against a slow and a fast consumer;
+                           worth building with \texttt{-fsanitize=thread} \\
+    \texttt{pcapng.c}    & the pcapng writer, with frames built by hand \\
+    \texttt{dissect.c}   & the dissector registry, loading the shared
+                           objects it builds for the purpose \\
+    \texttt{forward.c}   & the forwarding policy and the forwarder's loop,
+                           with fake sinks that record their calls \\
+    \texttt{log.c}       & the logger against a stderr that is a pipe it
+                           fills; worth building with
+                           \texttt{-fsanitize=thread} too \\
+    \texttt{drain.c}     & the bounded drain, against stubs for the chip \\
+    \texttt{badcrc.c}    & the ring against the emulated chip, linking the
+                           driver and the emulation port
+                           (\cref{sec:badcrc}) \\
+    \texttt{ieee802154.c} & the reference dissector's header parse, on
+                           hand-built frames \\
+    \texttt{cmdline.c}   & the real option parser \\
+    \texttt{eth\_addr.c} & \texttt{eth\_parse\_addr()} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The sniffer's tests.}\label{tab:tests}
+\end{table}
+
+\section{Frame filtering: off, and no switch to turn it on}
+\label{sec:frame-filtering}
+
+\texttt{main.c} disables hardware frame filtering explicitly
+(\texttt{uwb\_rx\_set\_frame\_filtering(0)}), instead of relying on the
+chip's own reset state. It is the one setting that, if it were ever on,
+would make this program silently deaf to every frame not addressed to
+it: it would report nothing, and no error.
+
+There is no \texttt{--filter} flag. Hardware filtering matches against
+the PAN id and the addresses in \texttt{PANADR} and \texttt{EUI} (User
+Manual \S5.2.1), and this program never writes either. A flag's only
+possible effect would be to make the sniffer deaf.
+
+\section{The build: optimised by default}\label{sec:build-optimised}
+
+\texttt{build.sh} compiles at \texttt{-O2 -g}, not \texttt{-g -O0}.
+Between the SPI read-out inside \texttt{rx\_ok} and the
+\texttt{sendmsg(2)} or \texttt{write(2)} that follows it nothing else
+runs. How much of the radio's frame rate the host keeps up with is the
+one number this program is judged on, and an unoptimised build spends
+that for nothing. \texttt{-g} stays, because a sniffer that stops
+sniffing on a bench is debugged where it stands. \texttt{OPTFLAGS}
+overrides both, for a build to step through (\cref{sec:build-vars}).
+
+\section{Deliberately out of scope}\label{sec:out-of-scope}
+
+\paragraph{This program never transmits.}
+The send half of the driver is not in the binary
+(\cref{sec:build-driver}).
+
+\paragraph{It does not itself know any protocol.}
+Every path through this program (\texttt{capture.c}, \texttt{wire.c},
+\texttt{pcapng.c}, \texttt{eth.c}) treats a frame's bytes as an opaque
+blob to copy, count and forward. Dissection happens only through the
+dissector interface (\cref{sec:dissect-routes}), in code that came from
+somewhere else. The full decode is the receiving wireshark's job, which
+is most of why the pcapng path exists.
+
+\paragraph{It is not a ranging instrument.}
+It carries no exchange protocol, no two-way timing, and no distance
+computation. \texttt{probe/} is the instrument built for that, and its
+own design document explains why it is kept separate from the
+production stack as well.
+
+\paragraph{No legacy before 1.0.}
+One spelling per option, no raw mode, one wire version read by
+\texttt{uwbs.lua}. An option that takes one value is refused when given
+twice (\texttt{\_once()} in \texttt{cmdline.c}), because popt keeps the
+last value without a word. Proprietary long frames stay disabled
+(\cref{sec:build-driver}).
