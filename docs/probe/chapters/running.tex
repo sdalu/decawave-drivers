@@ -260,11 +260,16 @@ tx: K frames more than G us behind the slot, the furthest M us
     \toprule
     Value & Meaning \\
     \midrule
-    S & the frames started \\
+    S & the frames started: the send returned 0 \\
+    L & late: the chip refused the programmed time (\texttt{DW1000\_TX\_ERR\_TOO\_LATE}), its retry too \\
+    B & busy: an earlier frame still on the air or armed (\texttt{DW1000\_TX\_ERR\_BUSY}) \\
+    R & refused: any other error \\
     C & the completions the driver reported \\
     T & the completions taken over before they were reported (\texttt{dw1000\_tx\_get\_consumed()}): the previous frame went out, and no \texttt{tx\_done} came for it \\
     X & of T, those a next send took over \\
     Y & of T, those a receiver start took over (the \texttt{--io=rearm} callbacks re-arm one) \\
+    F & on the latency line: the first attempts the chip refused as late \\
+    R (latency line) & the retries the chip refused as late too; not the \texttt{tx:} line's R \\
     P & stress periods missed; the line comes with \texttt{--cpu} \\
     H & frames heard between the sends; the line comes with \texttt{--io} \\
     K & frames more than G\,\unit{\us} behind their slot \\
@@ -272,7 +277,7 @@ tx: K frames more than G us behind the slot, the furthest M us
     M & the furthest a frame was behind its slot, in \unit{\us} \\
     \bottomrule
   \end{tabularx}
-  \caption{The values of the \texttt{tx} summary that the text explains.}\label{tab:running-summary}
+  \caption{The values of the \texttt{tx} summary. Every attempt is counted once, in S, L, B or R, by what the send returned.}\label{tab:running-summary}
 \end{table}
 
 C and T together are the frames that went out, so S less both is completions that never came.
