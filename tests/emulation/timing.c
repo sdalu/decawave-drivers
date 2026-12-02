@@ -12,8 +12,8 @@
  * timeouts the model can raise (RXRFTO and RXPTO).
  *
  * The medium is the fixture (fixture.h). It stamps with fx_now(), the
- * clock the model's SYS_TIME reads (here the test clock, which a step
- * may freeze), so the two halves can be compared to the tick.
+ * clock the model's SYS_TIME reads (the test clock on the air, the
+ * sim's own in a sim), so the two halves can be compared to the tick.
  *
  * It also holds its frames: nothing is delivered unless a step says so,
  * because a timeout is a thing that happens when no frame arrives. A
@@ -361,37 +361,30 @@ sim_wait_for(dw1000_t *dw, struct fx *f, const bool *flag)
 /* Steps on the frozen clock                                            */
 /*----------------------------------------------------------------------*/
 
-/* A step converted to the test clock freezes it, drives the driver,
- * waits for the medium, and then moves the clock to each armed deadline in
- * turn, settling after each, so that what it asserts is an exact tick
- * count and no wait of its own can be outrun by the model. It thaws
- * before it returns, every way out.
+/* A step on the frozen clock runs on the sim node. Its clock moves only
+ * inside the sim's run_until, so it is frozen between two of them by
+ * construction, and every run_until returns with nothing left due up to
+ * its end: what a step asserts is an exact tick count, no wait of a step
+ * can be outrun by the model, and none needs a timeout.
  */
-#define SETTLE_TIMEOUT_MS 2000
 
-/* Moves the frozen clock on by @p ticks and waits for the model to be
- * done with whatever that made due. */
-static const char *
-advance(uint64_t ticks)
+/* Moves the sim's clock on by @p ticks, to the tick, running everything
+ * that comes due on the way. */
+static void
+advance(struct fx *f, uint64_t ticks)
 {
-    dw1000_emulation_clock_advance(ticks);
-    if (!dw1000_emulation_settle(emup, SETTLE_TIMEOUT_MS))
-	return REASON("the model did not settle within %d ms of an advance"
-		      " of %" PRIu64 " ticks", SETTLE_TIMEOUT_MS, ticks);
-    return NULL;
+    struct dw1000_emulation_sim *sim = fx_sim(f);
+
+    dw1000_emulation_sim_run_until(sim,
+				   dw1000_emulation_sim_now(sim) + ticks);
 }
 
-/* Runs @p fn with the clock frozen. */
+/* Runs @p fn on the sim node @p dw of @p f. */
 static const char *
 frozen(const char *(*fn)(dw1000_t *, struct fx *),
        dw1000_t *dw, struct fx *f)
 {
-    const char *why;
-
-    dw1000_emulation_clock_freeze();
-    why = fn(dw, f);
-    dw1000_emulation_clock_thaw();
-    return why;
+    return fn(dw, f);
 }
 
 /* Whether the medium holds the completion a step asked it to hold
@@ -407,14 +400,13 @@ hold_taken(struct fx *f)
     return !pending;
 }
 
-/* Waits for the model to be done with whatever is due, the clock not
- * moving: a start it drops or a send it refuses has then left nothing
- * on its way to the medium. An immediate send reaches the medium before
- * its start returns. */
-static const char *
-settle(void)
+/* Runs everything due now, the clock not moving: a start the model drops
+ * or a send it refuses has then left nothing on its way to the medium.
+ * An immediate send reaches the medium before its start returns. */
+static void
+settle(struct fx *f)
 {
-    return advance(0);
+    fx_quiet(f);
 }
 
 /* dw1000_now(), through the link's --wrap (tests/tests-emulation.sh):
@@ -441,16 +433,16 @@ __wrap_dw1000_now(void)
  * it runs with both frozen (frozen_sighted()) and moves both by the same
  * span (sightings_advance()), so the span between two sightings is
  * exact whichever clock the build dates them on. */
-static const char *
-sightings_advance(unsigned usec)
+static void
+sightings_advance(struct fx *f, unsigned usec)
 {
 #if DW1000_HOST_CLOCK
     now_frozen += usec;
 #endif
-    return advance(DW1000_USEC_TO_CLOCK(usec));
+    advance(f, DW1000_USEC_TO_CLOCK(usec));
 }
 
-/* Runs @p fn with the test clock frozen, and the host clock too. */
+/* Runs @p fn on the sim node @p dw of @p f, the host clock frozen. */
 static const char *
 frozen_sighted(const char *(*fn)(dw1000_t *, struct fx *),
 	       dw1000_t *dw, struct fx *f)
@@ -459,63 +451,6 @@ frozen_sighted(const char *(*fn)(dw1000_t *, struct fx *),
 
     now_frozen = __real_dw1000_now();
     why        = frozen(fn, dw, f);
-    now_frozen = 0;
-    return why;
-}
-
-/* The same steps on the sim node. Its clock moves only inside the sim's
- * run_until, so it is frozen between two of them by construction, and
- * every run_until returns with nothing left due up to its end: no wait
- * of a step can be outrun by the model, and none needs a timeout.
- */
-
-/* Moves the sim's clock on by @p ticks, to the tick, running everything
- * that comes due on the way. */
-static void
-sim_advance(struct fx *f, uint64_t ticks)
-{
-    struct dw1000_emulation_sim *sim = fx_sim(f);
-
-    dw1000_emulation_sim_run_until(sim,
-				   dw1000_emulation_sim_now(sim) + ticks);
-}
-
-/* Runs everything due now, the clock not moving: a start the model drops
- * or a send it refuses has then left nothing on its way to the medium.
- * An immediate send reaches the medium before its start returns. */
-static void
-sim_settle(struct fx *f)
-{
-    fx_quiet(f);
-}
-
-/* Runs @p fn on the sim node @p dw of @p f. */
-static const char *
-sim_frozen(const char *(*fn)(dw1000_t *, struct fx *),
-	   dw1000_t *dw, struct fx *f)
-{
-    return fn(dw, f);
-}
-
-/* sightings_advance() on the sim node of @p f. */
-static void
-sim_sightings_advance(struct fx *f, unsigned usec)
-{
-#if DW1000_HOST_CLOCK
-    now_frozen += usec;
-#endif
-    sim_advance(f, DW1000_USEC_TO_CLOCK(usec));
-}
-
-/* Runs @p fn on the sim node @p dw of @p f, the host clock frozen. */
-static const char *
-sim_frozen_sighted(const char *(*fn)(dw1000_t *, struct fx *),
-		   dw1000_t *dw, struct fx *f)
-{
-    const char *why;
-
-    now_frozen = __real_dw1000_now();
-    why        = sim_frozen(fn, dw, f);
     now_frozen = 0;
     return why;
 }
@@ -615,7 +550,7 @@ sys_time_frozen(dw1000_t *dw, struct fx *f)
 	return REASON("SYS_TIME reads 0x%010" PRIx64 ", the clock 0x%010"
 		      PRIx64, reg, clock);
 
-    sim_advance(f, MSEC(20));
+    advance(f, MSEC(20));
     later = dw1000_get_system_time(dw);
     if (later != ((reg + MSEC(20)) & mask))
 	return REASON("SYS_TIME advanced %" PRId64 " ticks over 20 ms of"
@@ -627,7 +562,7 @@ sys_time_frozen(dw1000_t *dw, struct fx *f)
 static const char *
 step_sys_time(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(sys_time_frozen, dw, f);
+    return frozen(sys_time_frozen, dw, f);
 }
 
 /* A delayed send, on the frozen clock. The frame must leave at the
@@ -666,14 +601,14 @@ tx_delayed_frozen(dw1000_t *dw, struct fx *f)
     if (dw1000_tx_start(dw, DW1000_TX_DELAYED_START) != 0)
 	return "dw1000_tx_start refused a send programmed 5 ms ahead";
 
-    sim_advance(f, (uint64_t)ahead - 1);
+    advance(f, (uint64_t)ahead - 1);
     count = fx_counts(f).tx;
     if (count != before)
 	return "the frame went out a tick before its programmed time";
     if (line_state(NULL))
 	return "the line rose a tick before the programmed time";
 
-    sim_advance(f, 1);
+    advance(f, 1);
     count = fx_counts(f).tx;
     seen  = fx_counts(f).tx_seen_at;
     if (count != before + 1)
@@ -703,7 +638,7 @@ tx_delayed_frozen(dw1000_t *dw, struct fx *f)
 static const char *
 step_tx_delayed(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(tx_delayed_frozen, dw, f);
+    return frozen(tx_delayed_frozen, dw, f);
 }
 
 /* TX_ANTD rewritten between a send and its completion: the send keeps
@@ -742,7 +677,7 @@ tx_antd_kept_frozen(dw1000_t *dw, struct fx *f)
     }
     _dw1000_reg_write16(dw, DW1000_REG_TX_ANTD, DW1000_OFF_NONE,
 			(uint16_t)(antd + 512));
-    sim_advance(f, (uint64_t)ahead);
+    advance(f, (uint64_t)ahead);
     if (!sim_wait_for(dw, f, &evt.tx_done)) {
 	why = "no completion for the delayed send";
 	goto done;
@@ -798,7 +733,7 @@ done:
 static const char *
 step_tx_antd_kept(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(tx_antd_kept_frozen, dw, f);
+    return frozen(tx_antd_kept_frozen, dw, f);
 }
 
 /* A delayed send programmed for a time already gone by. UM 3.3 raises
@@ -831,7 +766,7 @@ tx_delayed_late_frozen(dw1000_t *dw, struct fx *f)
     /* The driver answered TRXOFF, so the held frame must have been
      * dropped rather than going out a lap later.
      */
-    sim_advance(f, MSEC(50));
+    advance(f, MSEC(50));
     after = fx_counts(f).tx;
     if (after != before)
 	return "the cancelled frame was transmitted anyway";
@@ -863,7 +798,7 @@ tx_delayed_late_frozen(dw1000_t *dw, struct fx *f)
 static const char *
 step_tx_delayed_late(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(tx_delayed_late_frozen, dw, f);
+    return frozen(tx_delayed_late_frozen, dw, f);
 }
 
 /* The step above left a node that has seen one late send. A good delayed
@@ -1132,7 +1067,7 @@ rx_start_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 static const char *
 step_rx_start_beside_completion(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(rx_start_beside_completion_frozen, dw, f);
+    return frozen(rx_start_beside_completion_frozen, dw, f);
 }
 
 /* The receiver reset owed from an error handled over a send is applied
@@ -1365,17 +1300,17 @@ flags_at_instant_frozen(dw1000_t *dw, struct fx *f)
 
     if ((why = flags_are(dw, done, 2, "at the command")) != NULL)
 	goto done;
-    sim_advance(f, wait / 2);
+    advance(f, wait / 2);
     if ((why = flags_are(dw, done, 2, "halfway to the start")) != NULL)
 	goto done;
-    sim_advance(f, wait - wait / 2 - 1);
+    advance(f, wait - wait / 2 - 1);
     if ((why = flags_are(dw, done, 2, "a tick before the start")) != NULL)
 	goto done;
-    sim_advance(f, 1);
+    advance(f, 1);
     if ((why = flags_are(dw, txfrb, 4, "at the start")) != NULL)
 	goto done;
 
-    sim_advance(f, TX_TON);
+    advance(f, TX_TON);
     count = fx_counts(f).tx;
     if (count != before + 1) {
 	why = REASON("the medium saw %u sends at the RMARKER, want 1",
@@ -1403,7 +1338,7 @@ done:
 static const char *
 step_tx_delayed_flags_at_instant(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(flags_at_instant_frozen, dw, f);
+    return frozen(flags_at_instant_frozen, dw, f);
 }
 
 /* The medium's count of sends, compared with @p want at @p when. */
@@ -1471,18 +1406,18 @@ two_phases_frozen(dw1000_t *dw, struct fx *f)
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TXDLYS);
 
-    sim_advance(f, wait - 1);
+    advance(f, wait - 1);
     if ((why = flags_are(dw, tx_flags, 2, "a tick before the start")) != NULL)
 	goto done;
-    sim_advance(f, 1);
+    advance(f, 1);
     if ((why = flags_are(dw, txfrb, 4, "at the start")) != NULL)
 	goto done;
     if ((why = sends_are(f, before, 0, "at the start")) != NULL)
 	goto done;
-    sim_advance(f, TX_TON - 1);
+    advance(f, TX_TON - 1);
     if ((why = sends_are(f, before, 0, "a tick before the RMARKER")) != NULL)
 	goto done;
-    sim_advance(f, 1);
+    advance(f, 1);
     if ((why = sends_are(f, before, 1, "at the RMARKER")) != NULL)
 	goto done;
 
@@ -1503,7 +1438,7 @@ done:
 static const char *
 step_tx_delayed_two_phases(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(two_phases_frozen, dw, f);
+    return frozen(two_phases_frozen, dw, f);
 }
 
 /* A TRXOFF between the two phases cancels the send: past the
@@ -1550,14 +1485,14 @@ trxoff_between_phases_frozen(dw1000_t *dw, struct fx *f)
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 		       DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_TXDLYS);
 
-    sim_advance(f, wait + 1);
+    advance(f, wait + 1);
     if ((why = flags_are(dw, txfrb, 4, "past the start")) != NULL)
 	goto done;
 
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 		       DW1000_FLG_SYS_CTRL_TRXOFF);
 
-    sim_advance(f, TX_TON);
+    advance(f, TX_TON);
     if ((why = sends_are(f, before, 0, "past the RMARKER")) != NULL)
 	goto done;
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
@@ -1579,7 +1514,7 @@ done:
 static const char *
 step_tx_delayed_trxoff_between_phases(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(trxoff_between_phases_frozen, dw, f);
+    return frozen(trxoff_between_phases_frozen, dw, f);
 }
 
 /* TXFRB raises the line for a host that has unmasked it. UM 7.2.16 gives
@@ -1719,7 +1654,7 @@ rx_keep_on_after_timeout_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    sim_advance(f, FWTO_TICKS - 1);
+    advance(f, FWTO_TICKS - 1);
     pmsc = sys_state_pmsc(dw);
     if (pmsc != 5) {
 	why = REASON("PMSC reads %u a tick before the frame wait timeout,"
@@ -1731,7 +1666,7 @@ rx_keep_on_after_timeout_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    sim_advance(f, 1);
+    advance(f, 1);
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
     if (!(st & DW1000_FLG_SYS_STATUS_RXRFTO)) {
 	why = REASON("RXRFTO not set %" PRIu64 " ticks after the start"
@@ -1770,7 +1705,7 @@ done:
 static const char *
 step_rx_keep_on_after_timeout(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(rx_keep_on_after_timeout_frozen, dw, f);
+    return frozen(rx_keep_on_after_timeout_frozen, dw, f);
 }
 
 /* rx_keep_on: the pass that reports a receive error re-enables the
@@ -2090,7 +2025,7 @@ done:
 static const char *
 step_rx_keep_on_stops_at_txrx_off(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen(rx_keep_on_stops_frozen, dw, f);
+    return frozen(rx_keep_on_stops_frozen, dw, f);
 }
 
 /* A delayed send armed 5 ms ahead, which the chip drops, a plain one or,
@@ -2595,7 +2530,7 @@ dropped_send_found_out_frozen(dw1000_t *dw, struct fx *f)
     /* Second sighting, 3 ms on, past the airtime and the one millisecond
      * margin: dropped, reported, and the receiver enabled.
      */
-    sim_sightings_advance(f, 3000);
+    sightings_advance(f, 3000);
     rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
     if (rc != 0) {
 	why = REASON("the second rx_start past the dropped send's bound"
@@ -2649,7 +2584,7 @@ done:
 static const char *
 step_dropped_send_found_out(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen_sighted(dropped_send_found_out_frozen, dw, f);
+    return frozen_sighted(dropped_send_found_out_frozen, dw, f);
 }
 
 /* A second look at a dropped send within the same microsecond of the
@@ -2791,7 +2726,7 @@ real_send_not_dropped_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    sim_sightings_advance(f, 3000);
+    sightings_advance(f, 3000);
     rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
     if (rc != 0 || evt.tx_dropped) {
 	why = REASON("rx_start 3 ms into a real send answered %d (dropped:"
@@ -2828,7 +2763,7 @@ done:
 static const char *
 step_real_send_not_dropped(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen_sighted(real_send_not_dropped_frozen, dw, f);
+    return frozen_sighted(real_send_not_dropped_frozen, dw, f);
 }
 
 /* The transmit flags of a completion that is consumed rather than
@@ -2894,7 +2829,7 @@ dropped_start_after_consumed_frozen(dw1000_t *dw, struct fx *f)
 		      " not 0", rc);
 	goto done;
     }
-    sim_settle(f);
+    settle(f);
     tx_after = fx_counts(f).tx;
     if (tx_after != tx_before) {
 	why = "A: the send meant to be dropped reached the medium";
@@ -2953,7 +2888,7 @@ dropped_start_after_consumed_frozen(dw1000_t *dw, struct fx *f)
 	why = "B: the dropped start was called dropped at its first sighting";
 	goto done;
     }
-    sim_sightings_advance(f, 3000);
+    sightings_advance(f, 3000);
     dw1000_process_events(dw);
     if (!evt.tx_dropped) {
 	why = "B: the dropped start was not found out at its second"
@@ -2984,7 +2919,7 @@ done:
 static const char *
 step_dropped_start_after_a_consumed_completion(dw1000_t *dw, struct fx *f)
 {
-    return sim_frozen_sighted(dropped_start_after_consumed_frozen, dw, f);
+    return frozen_sighted(dropped_start_after_consumed_frozen, dw, f);
 }
 
 /* A send needs no idle from the host: the receiver is listening, and
@@ -3201,7 +3136,7 @@ state_beside_completion_frozen(dw1000_t *dw, struct fx *f)
     if (!TIMING_DBLBUFF)
 	return NULL;                 /* double buffered only */
 
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     fx_lock(f)->deliver = false;
     fx_unlock(f);
 
@@ -3212,7 +3147,7 @@ state_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 	why = "the frame to hold was refused";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
 	why = "the frame to hold did not complete";
 	goto done;
     }
@@ -3225,7 +3160,7 @@ state_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 	why = "dw1000_rx_start did not start the reception";
 	goto done;
     }
-    if (!wait_line(IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_line(f)) {
 	why = "no interrupt for the held frame";
 	goto done;
     }
@@ -3279,7 +3214,7 @@ state_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 	why = "the second frame to hold was refused";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
 	why = "the second frame to hold did not complete";
 	goto done;
     }
@@ -3292,7 +3227,7 @@ state_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 	why = "dw1000_rx_start did not start the second reception";
 	goto done;
     }
-    if (!wait_line(IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_line(f)) {
 	why = "no interrupt for the second held frame";
 	goto done;
     }
@@ -3369,7 +3304,7 @@ state_beside_completion_single_frozen(dw1000_t *dw, struct fx *f)
     if (TIMING_DBLBUFF)
 	return NULL;                 /* single buffered only */
 
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
 
     /* A frame for the receiver to hold, sent now and looped back below. */
     p = fx_lock(f);
@@ -3383,7 +3318,7 @@ state_beside_completion_single_frozen(dw1000_t *dw, struct fx *f)
 	why = "the frame to hold was refused";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
 	why = "the frame to hold did not complete";
 	goto done;
     }
@@ -3396,7 +3331,7 @@ state_beside_completion_single_frozen(dw1000_t *dw, struct fx *f)
 	why = "dw1000_rx_start did not start the reception";
 	goto done;
     }
-    if (!wait_line(IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_line(f)) {
 	why = "no interrupt for the held frame";
 	goto done;
     }
@@ -3466,7 +3401,7 @@ state_beside_completion_single_frozen(dw1000_t *dw, struct fx *f)
 	why = "the send after the WAIT4RESP one was refused";
 	goto done;
     }
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
 	why = "no completion for the send after the WAIT4RESP one: its start"
 	      " went into a listening receiver";
 	goto done;
@@ -3638,7 +3573,7 @@ raw_start_into_listening_frozen(dw1000_t *dw, struct fx *f)
     const char *why = NULL;
     int         rc;
 
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     fx_lock(f)->deliver = false;
     fx_unlock(f);
 
@@ -3672,8 +3607,7 @@ raw_start_into_listening_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    if ((why = sightings_advance(3000)) != NULL)
-	goto done;
+    sightings_advance(f, 3000);
     rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
     if (rc != 0 || evt.tx_dropped) {
 	why = REASON("the first rx_start over the suspected raw start"
@@ -3683,8 +3617,7 @@ raw_start_into_listening_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    if ((why = sightings_advance(3000)) != NULL)
-	goto done;
+    sightings_advance(f, 3000);
     rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
     if (rc != 0) {
 	why = REASON("the second rx_start past the raw start's bound"
@@ -3734,8 +3667,7 @@ raw_start_past_tx_buffer_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
     (void)dw1000_tx_start(dw, DW1000_TX_IMMEDIATE);
-    if ((why = settle()) != NULL)
-	goto done;
+    settle(f);
 
     if (fx_counts(f).tx != before)
 	why = REASON("%u frame(s) reached the medium from a send running"
@@ -3993,7 +3925,6 @@ tx_frame_length_wraps_frozen(dw1000_t *dw, struct fx *f)
     };
     unsigned       before, after;
     int            rc;
-    const char    *why;
 
     fx_lock(f)->deliver = false;
     fx_unlock(f);
@@ -4008,8 +3939,7 @@ tx_frame_length_wraps_frozen(dw1000_t *dw, struct fx *f)
 	return REASON("segments of 200 and SIZE_MAX - 150 bytes answered"
 		      " %d, not DW1000_TX_ERR_FRAME_SIZE", rc);
 
-    if ((why = settle()) != NULL)
-	return why;
+    settle(f);
     after = fx_counts(f).tx;
     if (after != before)
 	return REASON("%u refused frame(s) went out anyway", after - before);
@@ -5336,7 +5266,6 @@ step_rx_frame_wait_timeout(dw1000_t *dw, struct fx *f)
 static const char *
 rx_preamble_timeout_frozen(dw1000_t *dw, struct fx *f)
 {
-    const char *why;
     uint64_t    started, rose;
     uint32_t    st;
 
@@ -5351,8 +5280,7 @@ rx_preamble_timeout_frozen(dw1000_t *dw, struct fx *f)
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
 
-    if ((why = advance(RXPTO_TICKS - 1)) != NULL)
-	return why;
+    advance(f, RXPTO_TICKS - 1);
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
     if (st & DW1000_FLG_SYS_STATUS_RXPTO)
 	return REASON("RXPTO set a tick before (2456+1) PACs of 8 symbols,"
@@ -5360,8 +5288,7 @@ rx_preamble_timeout_frozen(dw1000_t *dw, struct fx *f)
     if (line_state(NULL))
 	return "the line rose a tick before the preamble detection timeout";
 
-    if ((why = advance(1)) != NULL)
-	return why;
+    advance(f, 1);
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
     if (!(st & DW1000_FLG_SYS_STATUS_RXPTO))
 	return REASON("RXPTO not set after (2456+1) PACs of 8 symbols,"
@@ -5373,7 +5300,7 @@ rx_preamble_timeout_frozen(dw1000_t *dw, struct fx *f)
 	return REASON("RXPTO raised the line after %" PRId64 " ticks, want"
 		      " %" PRIu64, delta(started, rose), RXPTO_TICKS);
 
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!sim_wait_irq(dw, f))
 	return "no interrupt for the preamble detection timeout";
     if (!evt.rx_timeout)
 	return "the rx_timeout callback was not called";
@@ -5404,7 +5331,7 @@ rx_frame_beats_timeout_frozen(dw1000_t *dw, struct fx *f)
     const char *why = NULL;
     uint32_t    st;
 
-    fx_lock(f)->deliver = true;                  /* the frame held from step_tx */
+    fx_lock(f)->deliver = true;     /* the frame the steps before sent last */
     fx_unlock(f);
 
     evt_reset();
@@ -5420,15 +5347,14 @@ rx_frame_beats_timeout_frozen(dw1000_t *dw, struct fx *f)
      * is the only one there can be, the clock standing still. Nothing
      * else is delivered from here, so a re-enabled receiver hears
      * nothing. */
-    if (!wait_line(IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_line(f)) {
 	why = "no interrupt for the frame";
 	goto done;
     }
     fx_lock(f)->deliver = false;
     fx_unlock(f);
 
-    if ((why = advance(FWTO_TICKS)) != NULL)
-	goto done;
+    advance(f, FWTO_TICKS);
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
     if (st & DW1000_FLG_SYS_STATUS_RXRFTO) {
 	why = "the timeout fired even though a frame arrived";
@@ -5607,7 +5533,7 @@ rx_delayed_frozen(dw1000_t *dw, struct fx *f)
     int64_t     ahead;
     unsigned    before, count;
     int         rc;
-    const char *why;
+    const char *why = NULL;
 
     fx_lock(f)->deliver = false;
     fx_unlock(f);
@@ -5630,16 +5556,14 @@ rx_delayed_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    if ((why = advance((uint64_t)ahead - 1)) != NULL)
-	goto done;
+    advance(f, (uint64_t)ahead - 1);
     count = fx_counts(f).rx_config;
     if (count != before) {
 	why = "the receiver turned on a tick before its programmed time";
 	goto done;
     }
 
-    if ((why = advance(1)) != NULL)
-	goto done;
+    advance(f, 1);
     count = fx_counts(f).rx_config;
     if (count != before + 1)
 	why = REASON("the medium was asked for %u receptions at the"
@@ -5669,7 +5593,7 @@ rx_delayed_timeout_frozen(dw1000_t *dw, struct fx *f)
     uint64_t    now, dx;
     int64_t     ahead;
     uint32_t    st;
-    const char *why;
+    const char *why = NULL;
 
     fx_lock(f)->deliver = false;
     fx_unlock(f);
@@ -5689,22 +5613,20 @@ rx_delayed_timeout_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    if ((why = advance((uint64_t)ahead + RXPTO_TICKS - 1)) != NULL)
-	goto done;
+    advance(f, (uint64_t)ahead + RXPTO_TICKS - 1);
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
     if (st & DW1000_FLG_SYS_STATUS_RXPTO) {
 	why = "RXPTO set a tick before DX_TIME plus its period";
 	goto done;
     }
 
-    if ((why = advance(1)) != NULL)
-	goto done;
+    advance(f, 1);
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
     if (!(st & DW1000_FLG_SYS_STATUS_RXPTO))
 	why = REASON("RXPTO not set at DX_TIME plus %" PRIu64 " ticks"
 		     " (SYS_STATUS 0x%08" PRIx32 "): the timeout did not"
 		     " count from DX_TIME", RXPTO_TICKS, st);
-    else if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    else if (!sim_wait_irq(dw, f))
 	why = "no interrupt for the delayed receive's preamble timeout";
 
 done:
@@ -5743,7 +5665,6 @@ step_rx_delayed_timeout(dw1000_t *dw, struct fx *f)
 static const char *
 wait4resp_frozen(dw1000_t *dw, struct fx *f)
 {
-    const char *why;
     unsigned    rxcfg_before;
     uint64_t    started, rose;
     uint32_t    st;
@@ -5762,14 +5683,14 @@ wait4resp_frozen(dw1000_t *dw, struct fx *f)
 		       DW1000_TX_RESPONSE_EXPECTED) != 0)
 	return "dw1000_tx_send refused a send with a response expected";
 
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!sim_wait_irq(dw, f))
 	return "no interrupt for the transmission";
     if (!evt.tx_done)
 	return "the tx_done callback was not called";
 
     /* The receiver is on now, and nothing asked it to be: no RX_CONFIG
-     * was sent, because this turn-on happens inside the model on the
-     * reader thread and there is no request it could make there.
+     * was sent, because this turn-on happens inside the model as it
+     * takes the send's completion, and asks the medium for nothing.
      */
     if (fx_counts(f).rx_config != rxcfg_before)
 	return "the model asked the medium to start receiving; a WAIT4RESP"
@@ -5780,8 +5701,7 @@ wait4resp_frozen(dw1000_t *dw, struct fx *f)
      * ever here.
      */
     evt_reset();
-    if ((why = advance(FWTO_TICKS - 1)) != NULL)
-	return why;
+    advance(f, FWTO_TICKS - 1);
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
     if (st & DW1000_FLG_SYS_STATUS_RXRFTO)
 	return REASON("RXRFTO set a tick before %d units of 65536 ticks"
@@ -5790,8 +5710,7 @@ wait4resp_frozen(dw1000_t *dw, struct fx *f)
     if (line_state(NULL))
 	return "the line rose a tick before the frame wait timeout";
 
-    if ((why = advance(1)) != NULL)
-	return why;
+    advance(f, 1);
     st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
     if (!(st & DW1000_FLG_SYS_STATUS_RXRFTO))
 	return REASON("RXRFTO not set %" PRIu64 " ticks after the turn-on"
@@ -5804,7 +5723,7 @@ wait4resp_frozen(dw1000_t *dw, struct fx *f)
 		      " send, want %" PRIu64, delta(started, rose),
 		      FWTO_TICKS);
 
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS))
+    if (!sim_wait_irq(dw, f))
 	return "no interrupt for the frame wait timeout after WAIT4RESP";
     if (!evt.rx_timeout)
 	return "the rx_timeout callback was not called";
@@ -5844,7 +5763,7 @@ polled_delayed_ack_frozen(dw1000_t *dw, struct fx *f)
     uint8_t     ctrl0;
     int         i, rc;
 
-    cfgp->rx_keep_on = 0;                       /* manual policy */
+    sim_cfgp->rx_keep_on = 0;                       /* manual policy */
 
     p = fx_lock(f);
     p->deliver       = false;
@@ -5870,8 +5789,7 @@ polled_delayed_ack_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    if ((why = advance((uint64_t)ahead)) != NULL)
-	goto done;
+    advance(f, (uint64_t)ahead);
     for (i = 0; i < 200 && !dw1000_tx_is_status_done(dw); i++)
 	usleep(10000);
     if (!dw1000_tx_is_status_done(dw)) {
@@ -6276,6 +6194,9 @@ step_send_stays_on_its_thread(dw1000_t *dw, struct fx_wire *w)
  * takes the whole process with it, so a model that still aborted would
  * not reach the end of this function, let alone the steps after it.
  */
+// How long the deadline thread may take to finish one more pass.
+#define PASS_TIMEOUT_MS 2000
+
 static const char *
 step_medium_vanishes(dw1000_t *dw, struct fx_wire *w)
 {
@@ -6288,6 +6209,7 @@ step_medium_vanishes(dw1000_t *dw, struct fx_wire *w)
     dw1000_spi_driver_t  sp;
     dw1000_config_t      cfg;
     uint64_t             dx;
+    unsigned             ran;
 
     (void)dw; (void)w;
 
@@ -6347,18 +6269,20 @@ step_medium_vanishes(dw1000_t *dw, struct fx_wire *w)
     /* A delayed send, which the deadline thread fires into the medium
      * that is gone: the failure is a return value on that thread too,
      * and the model is idle after it. The wait is past the start time,
-     * and settle waits until the thread has fired and drained it.
+     * and then until the thread has run one more pass, the one that
+     * fired the send and drained it.
      */
     dw1000_txrx_off(&d);
     dx = (dw1000_get_system_time(&d) + MSEC(5)) &
 	 ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
     dw1000_txrx_set_time(&d, dx);
+    ran = dw1000_emulation_timer_actions(em);
     /* Accepted, or the deadline thread has nothing to fire. */
     if (dw1000_tx_send(&d, (uint8_t *)payload, PAYLOAD_LEN,
 		       DW1000_TX_DELAYED_START) != 0)
 	return "the delayed send was refused against the vanished medium";
     usleep(10 * 1000);
-    (void)dw1000_emulation_settle(em, SETTLE_TIMEOUT_MS);
+    (void)dw1000_emulation_timer_wait_actions(em, ran + 1, PASS_TIMEOUT_MS);
 
     dw1000_txrx_off(&d);
     dw1000_tx_send(&d, (uint8_t *)payload, PAYLOAD_LEN, DW1000_TX_IMMEDIATE);
@@ -6450,7 +6374,7 @@ completion_overtaken_frozen(dw1000_t *dw, struct fx *f)
     uint32_t    consumed = dw1000_tx_get_consumed(dw);
     uint32_t    taken;
 
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     rearm = false;
 
     p = fx_lock(f);
@@ -6464,7 +6388,7 @@ completion_overtaken_frozen(dw1000_t *dw, struct fx *f)
 	why = "the send was refused";
 	goto done;
     }
-    if (!wait_line(IRQ_TIMEOUT_MS)) {
+    if (!sim_wait_line(f)) {
 	why = "no interrupt for the send's completion";
 	goto done;
     }
@@ -6478,7 +6402,7 @@ completion_overtaken_frozen(dw1000_t *dw, struct fx *f)
 	why = "the second send was refused";
 	goto done;
     }
-    (void)wait_for(dw, &evt.tx_done, IRQ_TIMEOUT_MS);
+    (void)sim_wait_for(dw, f, &evt.tx_done);
 
     taken = dw1000_tx_get_consumed(dw) - consumed;
     if (taken + (evt.tx_done ? 1u : 0u) != 2)
@@ -6782,7 +6706,7 @@ delayed_rx_over_send_frozen(dw1000_t *dw, struct fx *f)
     unsigned    pmsc, before, count;
     int         rc;
 
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     rearm = false;
 
     p = fx_lock(f);
@@ -6818,7 +6742,7 @@ delayed_rx_over_send_frozen(dw1000_t *dw, struct fx *f)
     }
     before = fx_counts(f).rx_config;
     fx_release_held(f);
-    if (!wait_irq(dw, IRQ_TIMEOUT_MS) || !evt.tx_done) {
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
 	why = "no completion for the send";
 	goto done;
     }
@@ -6830,8 +6754,7 @@ delayed_rx_over_send_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    if ((why = advance((uint64_t)ahead - 1)) != NULL)
-	goto done;
+    advance(f, (uint64_t)ahead - 1);
     pmsc = sys_state_pmsc(dw);
     count = fx_counts(f).rx_config;
     if (pmsc != 3) {
@@ -6845,8 +6768,7 @@ delayed_rx_over_send_frozen(dw1000_t *dw, struct fx *f)
 	goto done;
     }
 
-    if ((why = advance(1)) != NULL)
-	goto done;
+    advance(f, 1);
     pmsc = sys_state_pmsc(dw);
     count = fx_counts(f).rx_config;
     if (pmsc != 5) {
@@ -7010,7 +6932,7 @@ once_start_response_beside_completion_frozen(dw1000_t *dw, struct fx *f)
     uint32_t       status;
     unsigned       pmsc;
 
-    cfgp->rx_keep_on = 0;
+    sim_cfgp->rx_keep_on = 0;
     rearm = false;
 
     p = fx_lock(f);
@@ -7573,7 +7495,7 @@ main(void)
     alarm(60);
 
     /* Before any model exists, which is when a clock may be installed.
-     * It runs as real time does until a step freezes it. */
+     * It runs as real time does: no step freezes it. */
     dw1000_emulation_clock_set(dw1000_emulation_clock_test());
 
     /* The air: nothing is delivered unless a step says so. */
@@ -7671,23 +7593,23 @@ main(void)
 #endif
     step("tx latency saturates", step_tx_latency_saturates(&dw, f));
 #endif
-    step("tx frame length wraps", step_tx_frame_length_wraps(&dw, f));
+    step("tx frame length wraps", step_tx_frame_length_wraps(&sdw, sf));
     step("tx frame too long",    step_tx_frame_too_long(&dw, f));
     step("macros at their edges", step_macro_edges());
     step("rx frame wait timeout",step_rx_frame_wait_timeout(&dw, f));
-    step("rx preamble timeout",  step_rx_preamble_timeout(&dw, f));
-    step("rx frame beats timeout", step_rx_frame_beats_timeout(&dw, f));
+    step("rx preamble timeout",  step_rx_preamble_timeout(&sdw, sf));
+    step("rx frame beats timeout", step_rx_frame_beats_timeout(&sdw, sf));
     step("a late frame is dropped by the round trip",
 	 step_late_frame_round_trip(&wdw, wire));
     step("unanswered call",      step_unanswered_call(&wdw, wire));
     step("late reply is dropped", step_late_reply(&wdw, wire));
     step("a send leaves on the thread that queued it, not the reader's",
 	 step_send_stays_on_its_thread(&wdw, wire));
-    step("rx delayed",           step_rx_delayed(&dw, f));
-    step("rx delayed, late",     step_rx_delayed_late(&dw, f));
+    step("rx delayed",           step_rx_delayed(&sdw, sf));
+    step("rx delayed, late",     step_rx_delayed_late(&sdw, sf));
     step("rx delayed, timeout counts from DX_TIME",
-	 step_rx_delayed_timeout(&dw, f));
-    step("wait4resp auto-rx",    step_wait4resp(&dw, f));
+	 step_rx_delayed_timeout(&sdw, sf));
+    step("wait4resp auto-rx",    step_wait4resp(&sdw, sf));
     step("tx while busy",        step_tx_while_busy(&dw, f));
     step("tx over a stale rx error", step_tx_over_stale_rx_error(&dw, f));
     step("rx start beside the completion", step_rx_start_beside_completion(&sdw, sf));
@@ -7727,13 +7649,13 @@ main(void)
     step("a send needs no idle",  step_send_needs_no_idle(&dw, f));
     step("a standing completion is consumed", step_standing_completion_is_consumed(&dw, f));
     step("state follows a re-arm from rx_ok", step_state_follows_rearm(&dw, f));
-    step("a frame beside the completion leaves the state up", step_state_beside_completion(&dw, f));
+    step("a frame beside the completion leaves the state up", step_state_beside_completion(&sdw, sf));
     step("a frame beside the completion leaves a single buffered WAIT4RESP up",
-	 step_state_beside_completion_single(&dw, f));
+	 step_state_beside_completion_single(&sdw, sf));
     step("the delayed-receive fallback keeps the state", step_delayed_rx_fallback_keeps_state(&dw, f));
     step("a refused delayed start is not wanted", step_refused_delayed_start_not_wanted(&dw, f));
     step("stop with no flags stops the policy", step_stop_no_flags_stops_policy(&dw, f));
-    step("a raw start into a listening receiver is dropped and found out", step_raw_start_into_listening_dropped(&dw, f));
+    step("a raw start into a listening receiver is dropped and found out", step_raw_start_into_listening_dropped(&sdw, sf));
     {
 	step("embedding over NO_AUTO_CRC is refused",
 	     step_embed_no_auto_crc_refused(&dw, f));
@@ -7750,11 +7672,11 @@ main(void)
     }
     {
 	step("a completion overtaken by rx_start is counted",
-	     step_completion_overtaken_by_rx_start(&dw, f));
+	     step_completion_overtaken_by_rx_start(&sdw, sf));
     }
     {
 	step("a polled delayed-send acknowledgement releases the TX clock",
-	     step_polled_delayed_ack_releases_tx_clock(&dw, f));
+	     step_polled_delayed_ack_releases_tx_clock(&sdw, sf));
     }
     {
 	step("a polled RX timeout acknowledgement resets the receiver",
@@ -7774,7 +7696,7 @@ main(void)
     }
     {
 	step("a delayed receive over a send keeps its deadline",
-	     step_delayed_rx_over_send_keeps_deadline(&dw, f));
+	     step_delayed_rx_over_send_keeps_deadline(&sdw, sf));
     }
     {
 	step("a refused delayed start ends the keep-on policy",
@@ -7788,7 +7710,7 @@ main(void)
     {
 	step("a start recorded over a send survives a response beside its"
 	     " completion",
-	     step_once_start_response_beside_completion(&dw, f));
+	     step_once_start_response_beside_completion(&sdw, sf));
     }
     {
 	step("TXFRS unmasked for an owed restart is masked again",
@@ -7809,7 +7731,7 @@ main(void)
     }
     {
 	step("a send running past TX_BUFFER is dropped",
-	     step_raw_start_past_tx_buffer_dropped(&dw, f));
+	     step_raw_start_past_tx_buffer_dropped(&sdw, sf));
 	step("CALSTART clears when the measurement is done",
 	     step_pg_calstart_self_clears(&dw, f));
 	step("with LDE loading off a good frame reaches rx_ok",
