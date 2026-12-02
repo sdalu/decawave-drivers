@@ -20,8 +20,7 @@
 
 #include "dw1000/emulation_sim.h"
 
-#include "model.h"
-#include "medium.h"
+#include "node.h"
 #include "air.h"
 
 
@@ -125,11 +124,8 @@ dw1000_emulation_create_air(const struct dw1000_emulation_air *air, void *ctx,
     e->line_cb    = line_cb;
     e->line_args  = line_args;
 
-    E_SET_STATE(e, OFF);
-
-    e_reg_attach(e);
-
-    dw1000_emulation_reset(e);
+    // No lock: nothing else can reach the node yet.
+    emu_core_init(&e->core);
 
     /* Last, so that nothing the threads can reach is still being built. */
     if (pthread_create(&e->irq_thread, NULL, e_irq_thread, e) != 0)

@@ -180,12 +180,12 @@ E_DEFINE_ACCESS(PMSC,       E_ACCESS(   4,  RW  ),  // 0x00 PMSC_CTRL0
 
 
 void
-e_reg_sanitize(struct dw1000_emulation *e,
+e_reg_sanitize(struct emu_core *c,
 	       int idx, size_t length, size_t offset) {
     if (idx >= DW1000_COUNT_REGISTERS) {
 	EMU_FATAL("writing beyond register address space");
     }
-    struct e_register *reg = &e->reg[idx];
+    struct e_register *reg = &c->reg[idx];
     if (reg->data[0] == NULL || reg->data[1] == NULL) {
 	EMU_FATAL("register 0x%02x not allocated", idx);
     }
@@ -216,12 +216,12 @@ e_reg_seek_segment(struct e_register *reg, int idx, size_t offset,
     return seg_idx;
 }
 
-void e_reg_write(struct dw1000_emulation *e, int idx, size_t offset,
+void e_reg_write(struct emu_core *c, int idx, size_t offset,
 		 uint8_t *data, size_t length, bool system) {
-    e_reg_sanitize(e, idx, length, offset);
+    e_reg_sanitize(c, idx, length, offset);
 
-    struct e_register *reg        = E_REG(e, idx);
-    int                side       = E_SWINGSET(e, system);
+    struct e_register *reg        = E_REG(c, idx);
+    int                side       = E_SWINGSET(c, system);
     uint8_t           *reg_data_c = reg->data[side];
     uint8_t           *reg_data_o = reg->data[(side + 1) % 2];
     size_t             reg_start  = 0;
@@ -292,13 +292,13 @@ void e_reg_write(struct dw1000_emulation *e, int idx, size_t offset,
 
 
 
-void e_reg_read(struct dw1000_emulation *e, int idx,  size_t offset,
+void e_reg_read(struct emu_core *c, int idx,  size_t offset,
 		uint8_t *data, size_t length,  bool system) {
-    e_reg_sanitize(e, idx, length, offset);
+    e_reg_sanitize(c, idx, length, offset);
 
 
-    struct e_register *reg       = E_REG(e, idx);
-    uint8_t           *reg_data  = reg->data[E_SWINGSET(e, system)];
+    struct e_register *reg       = E_REG(c, idx);
+    uint8_t           *reg_data  = reg->data[E_SWINGSET(c, system)];
     size_t             reg_start = 0;
     size_t             reg_end   = offset + length;
     int                seg_idx   =
@@ -346,49 +346,49 @@ void e_reg_read(struct dw1000_emulation *e, int idx,  size_t offset,
 
 
 void
-e_reg_attach(struct dw1000_emulation *e) {
-    E_REG_ATTACH(e, SYS_TIME,    SINGLE); // refreshed on every read
-    E_REG_ATTACH(e, DX_TIME,     SINGLE); // delayed send and receive
-    E_REG_ATTACH(e, RX_FWTO,     SINGLE); // frame wait timeout
-    E_REG_ATTACH(e, DEV_ID,      SINGLE);
-    E_REG_ATTACH(e, SYS_CFG,     SINGLE); // DIS_DRXB, RXWTOE, RXAUTR
-    E_REG_ATTACH(e, TX_FCTRL,    SINGLE); // todo
-    E_REG_ATTACH(e, TX_BUFFER,   SINGLE);
-    E_REG_ATTACH(e, SYS_CTRL,    SINGLE);
-    E_REG_ATTACH(e, SYS_MASK,    SINGLE);
-    E_REG_ATTACH(e, SYS_STATUS,  DOUBLE);
-    E_REG_ATTACH(e, RX_FINFO,    DOUBLE);
-    E_REG_ATTACH(e, RX_BUFFER,   DOUBLE);
-    E_REG_ATTACH(e, RX_FQUAL,    DOUBLE);
-    E_REG_ATTACH(e, RX_TTCKI,    DOUBLE);
-    E_REG_ATTACH(e, RX_TTCKO,    DOUBLE);
-    E_REG_ATTACH(e, RX_TIME,     DOUBLE);
-    E_REG_ATTACH(e, TX_TIME,     SINGLE);
-    E_REG_ATTACH(e, TX_ANTD,     SINGLE); // todo
-    E_REG_ATTACH(e, TX_POWER,    SINGLE); // todo
-    E_REG_ATTACH(e, CHAN_CTRL,   SINGLE); // ignored
-    E_REG_ATTACH(e, USR_SFD,     SINGLE); // ignored
-    E_REG_ATTACH(e, AGC_CTRL,    SINGLE); // ignored
-    E_REG_ATTACH(e, EXT_SYNC,    SINGLE); // ignored
-    E_REG_ATTACH(e, GPIO_CTRL,   SINGLE);
-    E_REG_ATTACH(e, DRX_CONF,    SINGLE); // RXPACC_NOSAT, DRX_CAR_INT, DRX_PRETOC, DRX_TUNE2
-    E_REG_ATTACH(e, RF_CONF,     SINGLE); // ignored
-    E_REG_ATTACH(e, TX_CAL,      SINGLE); // #define DW1000_OFF_TC_SARC : SAR_LTEMP / SAR_LVBAT
-    E_REG_ATTACH(e, FS_CTRL,     SINGLE); // ignored
-    E_REG_ATTACH(e, AON,         SINGLE); // ignored
-    E_REG_ATTACH(e, OTP_IF,      SINGLE); // ignored
-    E_REG_ATTACH(e, LDE_IF,      SINGLE);
-    E_REG_ATTACH(e, PMSC,        SINGLE); // PMSC_CTRL1 LDERUNE only
+e_reg_attach(struct emu_core *c) {
+    E_REG_ATTACH(c, SYS_TIME,    SINGLE); // refreshed on every read
+    E_REG_ATTACH(c, DX_TIME,     SINGLE); // delayed send and receive
+    E_REG_ATTACH(c, RX_FWTO,     SINGLE); // frame wait timeout
+    E_REG_ATTACH(c, DEV_ID,      SINGLE);
+    E_REG_ATTACH(c, SYS_CFG,     SINGLE); // DIS_DRXB, RXWTOE, RXAUTR
+    E_REG_ATTACH(c, TX_FCTRL,    SINGLE); // todo
+    E_REG_ATTACH(c, TX_BUFFER,   SINGLE);
+    E_REG_ATTACH(c, SYS_CTRL,    SINGLE);
+    E_REG_ATTACH(c, SYS_MASK,    SINGLE);
+    E_REG_ATTACH(c, SYS_STATUS,  DOUBLE);
+    E_REG_ATTACH(c, RX_FINFO,    DOUBLE);
+    E_REG_ATTACH(c, RX_BUFFER,   DOUBLE);
+    E_REG_ATTACH(c, RX_FQUAL,    DOUBLE);
+    E_REG_ATTACH(c, RX_TTCKI,    DOUBLE);
+    E_REG_ATTACH(c, RX_TTCKO,    DOUBLE);
+    E_REG_ATTACH(c, RX_TIME,     DOUBLE);
+    E_REG_ATTACH(c, TX_TIME,     SINGLE);
+    E_REG_ATTACH(c, TX_ANTD,     SINGLE); // todo
+    E_REG_ATTACH(c, TX_POWER,    SINGLE); // todo
+    E_REG_ATTACH(c, CHAN_CTRL,   SINGLE); // ignored
+    E_REG_ATTACH(c, USR_SFD,     SINGLE); // ignored
+    E_REG_ATTACH(c, AGC_CTRL,    SINGLE); // ignored
+    E_REG_ATTACH(c, EXT_SYNC,    SINGLE); // ignored
+    E_REG_ATTACH(c, GPIO_CTRL,   SINGLE);
+    E_REG_ATTACH(c, DRX_CONF,    SINGLE); // RXPACC_NOSAT, DRX_CAR_INT, DRX_PRETOC, DRX_TUNE2
+    E_REG_ATTACH(c, RF_CONF,     SINGLE); // ignored
+    E_REG_ATTACH(c, TX_CAL,      SINGLE); // #define DW1000_OFF_TC_SARC : SAR_LTEMP / SAR_LVBAT
+    E_REG_ATTACH(c, FS_CTRL,     SINGLE); // ignored
+    E_REG_ATTACH(c, AON,         SINGLE); // ignored
+    E_REG_ATTACH(c, OTP_IF,      SINGLE); // ignored
+    E_REG_ATTACH(c, LDE_IF,      SINGLE);
+    E_REG_ATTACH(c, PMSC,        SINGLE); // PMSC_CTRL1 LDERUNE only
 
-    E_REG_ATTACH(e, EUI,         SINGLE);
-    E_REG_ATTACH(e, PANADR,      SINGLE);
-    E_REG_ATTACH(e, SYS_STATE,   SINGLE);
-    E_REG_ATTACH(e, RX_SNIFF,    SINGLE);
-    E_REG_ATTACH(e, ACK_RESP_T,  SINGLE);
-    E_REG_ATTACH(e, ACC_MEM,     SINGLE); // read through e_acc_read()
-    E_REG_ATTACH(e, DIG_DIAG,    SINGLE);
+    E_REG_ATTACH(c, EUI,         SINGLE);
+    E_REG_ATTACH(c, PANADR,      SINGLE);
+    E_REG_ATTACH(c, SYS_STATE,   SINGLE);
+    E_REG_ATTACH(c, RX_SNIFF,    SINGLE);
+    E_REG_ATTACH(c, ACK_RESP_T,  SINGLE);
+    E_REG_ATTACH(c, ACC_MEM,     SINGLE); // read through e_acc_read()
+    E_REG_ATTACH(c, DIG_DIAG,    SINGLE);
 
 
-    e->reg[DW1000_REG_SYS_STATUS].passthrough = reg_p_SYS_STATUS;
-    e->reg[DW1000_REG_SYS_STATUS].readonly    = reg_ro_SYS_STATUS;
+    c->reg[DW1000_REG_SYS_STATUS].passthrough = reg_p_SYS_STATUS;
+    c->reg[DW1000_REG_SYS_STATUS].readonly    = reg_ro_SYS_STATUS;
 }

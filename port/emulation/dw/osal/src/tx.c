@@ -16,23 +16,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include <pthread.h>
 
 #include "model.h"
-
-
-void dw1000_emulation_drop_next_start(struct dw1000_emulation *e) {
-    e_lock(e);
-    e->drop_next_start = true;
-    e_unlock(e);
-}
-
-unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e) {
-    e_lock(e);
-    unsigned count = e->rf_writes_in_send;
-    e_unlock(e);
-    return count;
-}
 
 
 /*-- Transmit ----------------------------------------------------------*/
@@ -50,13 +35,13 @@ unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e) {
  * CHAN_CTRL.DWSFD gets a Ton short by up to 56 symbols here, which moves
  * the TXPUTE boundary and nothing else.
  */
-static uint64_t e_tx_ton(struct dw1000_emulation *e) {
+static uint64_t e_tx_ton(struct emu_core *c) {
     static const uint16_t plen_symbols[16] = {
 	   0,   64, 1024, 4096,    0,  128, 1536,    0,
 	   0,  256, 2048,    0,    0,  512,    0,    0,
     };
 
-    uint32_t tx_fctrl = E_REG_IC_READ32_KEY(e, TX_FCTRL);
+    uint32_t tx_fctrl = E_REG_IC_READ32_KEY(c, TX_FCTRL);
     unsigned plen     = (tx_fctrl >> DW1000_SFT_TX_FCTRL_TXPSR) & 0xF;
     unsigned bitrate  = (tx_fctrl >> DW1000_SFT_TX_FCTRL_TXBR ) & 0x3;
     unsigned prf      = (tx_fctrl >> DW1000_SFT_TX_FCTRL_TXPRF) & 0x3;
@@ -71,17 +56,15 @@ static uint64_t e_tx_ton(struct dw1000_emulation *e) {
 /* Queue a copy of the held frame for the medium (struct emu_out), in
  * the hold that decided to send it: the decision and the frame that goes
  * out cannot be separated. The entry point that runs the transition
- * takes it out of the queue in the same hold (e_out_take_locked()) and
+ * takes it out of the queue in the same hold (emu_core_take_tx()) and
  * sends it once the hold is over, so a second frame never finds the
  * first still queued.
- * The mutex must be held.
  */
-static void e_tx_queue_locked(struct dw1000_emulation *e) {
-    E_ASSERT_LOCKED(e);
-    DW1000_ASSERT(!e->out.tx_ready, "one frame queued at a time");
-    e->out.tx.pkt   = e->tx_pkt;
-    e->out.tx.len   = e->tx_pktlen;
-    e->out.tx_ready = true;
+static void e_tx_queue_locked(struct emu_core *c) {
+    DW1000_ASSERT(!c->out.tx_ready, "one frame queued at a time");
+    c->out.tx.pkt   = c->tx_pkt;
+    c->out.tx.len   = c->tx_pktlen;
+    c->out.tx_ready = true;
 }
 
 /* The transmitter enable, as the four transmit event flags see it. UM
@@ -93,19 +76,18 @@ static void e_tx_queue_locked(struct dw1000_emulation *e) {
  * chip would: the flags cleared may have held the line up, and this
  * send's completion must be a rising edge of its own. TXFRB set can
  * raise the line for a host that has unmasked MTXFRB; the edge is
- * counted with the others. The mutex must be held.
+ * counted with the others.
  */
-static void e_tx_enable_flags_locked(struct dw1000_emulation *e,
+static void e_tx_enable_flags_locked(struct emu_core *c,
 				     emu_time_t now) {
-    E_ASSERT_LOCKED(e);
     // 40 bits: TXPUTE is bit 34, and the 32-bit accessors would drop it
-    uint64_t sys_status = E_REG_IC_READ40_KEY(e, SYS_STATUS);
+    uint64_t sys_status = E_REG_IC_READ40_KEY(c, SYS_STATUS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_TXFRB);
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPRS);
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXPHS);
     DW1000_CLR_FLG(sys_status, SYS_STATUS_TXFRS);
-    E_REG_IC_WRITE40_KEY(e, sys_status, SYS_STATUS);
-    e_irq_update_locked(e, now);
+    E_REG_IC_WRITE40_KEY(c, sys_status, SYS_STATUS);
+    e_irq_update_locked(c, now);
 }
 
 /* A delayed send has come due, in two phases on the one slot.
@@ -115,35 +97,31 @@ static void e_tx_enable_flags_locked(struct dw1000_emulation *e,
  * medium, and the slot is re-armed for the RMARKER. At the RMARKER (TX):
  * the frame goes to the medium, so that the server sees it at the
  * instant TX_STAMP names. A TRXOFF or a reset between the two disarms
- * the slot, and the second phase sends nothing. The mutex must be held.
+ * the slot, and the second phase sends nothing.
  */
-void e_fire_tx(struct dw1000_emulation *e, emu_time_t now,
+void e_fire_tx(struct emu_core *c, emu_time_t now,
 	       emu_time_t at, uint64_t arg) {
-    E_ASSERT_LOCKED(e);
     (void)at; (void)arg;
 
-    if (E_IS_STATE(e, TX_WAIT)) {
-	E_SET_STATE(e, TX);
-	e_tx_enable_flags_locked(e, now);
-	e_deadline_arm_locked(e, E_DEADLINE_TX, e->tx_rmarker, 0);
+    if (E_IS_STATE(c, TX_WAIT)) {
+	E_SET_STATE(c, TX);
+	e_tx_enable_flags_locked(c, now);
+	e_deadline_arm_locked(c, E_DEADLINE_TX, c->tx_rmarker, 0);
 	return;
     }
-    if (!E_IS_STATE(e, TX)) {
+    if (!E_IS_STATE(c, TX)) {
 	EMU_DEBUG("tx: delayed send no longer current, dropped");
 	return;
     }
-    e_tx_queue_locked(e);
+    e_tx_queue_locked(c);
 }
 
 
-/* TXSTRT, in the hold of the SYS_CTRL write that carries it. The mutex
- * must be held.
- */
-void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
-    E_ASSERT_LOCKED(e);
+/* TXSTRT, in the hold of the SYS_CTRL write that carries it. */
+void e_tx_start_locked(struct emu_core *c, emu_time_t now) {
 
-    uint32_t tx_fctrl   = E_REG_IC_READ32_KEY(e, TX_FCTRL);
-    uint32_t sys_ctrl   = E_REG_IC_READ32_KEY(e, SYS_CTRL);
+    uint32_t tx_fctrl   = E_REG_IC_READ32_KEY(c, TX_FCTRL);
+    uint32_t sys_ctrl   = E_REG_IC_READ32_KEY(c, SYS_CTRL);
     int      len        = DW1000_GET_VAL(tx_fctrl, TX_FCTRL_TFLE_TFLEN);
     int      offset     = DW1000_GET_VAL(tx_fctrl, TX_FCTRL_TXBOFFS   );
     int      ranging    = DW1000_GET_FLG(tx_fctrl, TX_FCTRL_TR        );
@@ -155,13 +133,13 @@ void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
     /* Asked for by dw1000_emulation_drop_next_start(): the start is
      * taken and nothing happens, as under Errata TX-1.
      */
-    if (e->drop_next_start) {
-	e->drop_next_start = false;
+    if (c->drop_next_start) {
+	c->drop_next_start = false;
 	EMU_WARNING("transmit start dropped on request");
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
-	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
+	E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
 	return;
     }
 
@@ -174,12 +152,12 @@ void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
      * a host that breaks it now loses the frame the way the chip loses
      * it, rather than the run.
      */
-    if (E_IS_STATE(e, RX) || E_IS_STATE(e, RX_WAIT)) {
-	EMU_WARNING("transmit start dropped (state=%s)", E_GET_STATE_STR(e));
+    if (E_IS_STATE(c, RX) || E_IS_STATE(c, RX_WAIT)) {
+	EMU_WARNING("transmit start dropped (state=%s)", E_GET_STATE_STR(c));
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
-	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
+	E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
 	return;
     }
 
@@ -194,12 +172,12 @@ void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
-	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
+	E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
 	return;
     }
 
     // Sanity check
-    DW1000_ASSERT(E_IS_STATE(e, IDLE),
+    DW1000_ASSERT(E_IS_STATE(c, IDLE),
 		  "transmit started from idle");
     DW1000_ASSERT(! DW1000_GET_FLG(sys_ctrl, SYS_CTRL_RXENAB),
 		  "transmit started with the receiver off");
@@ -220,43 +198,43 @@ void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
     DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_SFCST);
     DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXSTRT);
     DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_TXDLYS);
-    E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
+    E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
 
     /* Build the frame now, not when it goes out. The chip reads TX_BUFFER
      * as it transmits, but a host is told not to touch the buffer while a
      * send is pending, so taking a copy here differs from the chip only
      * for a host that has already broken that rule.
      */
-    struct dw1000_driver_iopkt *iopkt = &e->tx_pkt;
+    struct dw1000_driver_iopkt *iopkt = &c->tx_pkt;
     memset(iopkt, 0, sizeof(*iopkt));
     iopkt->type             = DW1000_RSVC_TX;
     iopkt->tx.flags         = flags;
-    iopkt->tx.antenna_delay = E_REG_IC_READ16_KEY(e, TX_ANTD);
-    e->tx_antd              = iopkt->tx.antenna_delay;
-    iopkt->tx.seq           = ++e->tx_seq;
+    iopkt->tx.antenna_delay = E_REG_IC_READ16_KEY(c, TX_ANTD);
+    c->tx_antd              = iopkt->tx.antenna_delay;
+    iopkt->tx.seq           = ++c->tx_seq;
 
     // Deal with CRC
     DW1000_ASSERT(len >= 2, "frame long enough to hold the FCS");
     uint16_t crc16;
     if (sfcst) {
 	// CRC has been provided, copy
-	memcpy(iopkt->tx.frame, &E_REG_DATA_KEY(e, TX_BUFFER)[offset], len);
+	memcpy(iopkt->tx.frame, &E_REG_DATA_KEY(c, TX_BUFFER)[offset], len);
 	// memcpy, not a cast: see the receive path for why
 	uint16_t fcs;
 	memcpy(&fcs, &iopkt->tx.frame[len - 2], sizeof(fcs));
 	crc16 = dw1000_le16_to_cpu(fcs);
     } else {
 	// Compute CRC16 CCITT
-	crc16 = e_crc16_ccitt(&E_REG_DATA_KEY(e, TX_BUFFER)[offset], len - 2);
+	crc16 = e_crc16_ccitt(&E_REG_DATA_KEY(c, TX_BUFFER)[offset], len - 2);
 
 	// Copy data and CRC
 	uint16_t crc16_le = dw1000_cpu_to_le16(crc16);
-        memcpy(iopkt->tx.frame, &E_REG_DATA_KEY(e, TX_BUFFER)[offset], len - 2);
+        memcpy(iopkt->tx.frame, &E_REG_DATA_KEY(c, TX_BUFFER)[offset], len - 2);
 	memcpy(&iopkt->tx.frame[len-2], (uint8_t *)&crc16_le, 2);
     }
 
-    e->tx_pktlen  = DW1000_DRIVER_PKTLEN_TX(len);
-    e->tx_delayed = delayed;
+    c->tx_pktlen  = DW1000_DRIVER_PKTLEN_TX(len);
+    c->tx_delayed = delayed;
 
     EMU_DEBUG("tx_start: %s packet"
 	      " (offset=%d, size=%d, auto-crc=%c"
@@ -268,10 +246,10 @@ void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
      * one hold.
      */
     if (!delayed) {
-	e->tx_rawst = 0;
-	e_tx_enable_flags_locked(e, now);
-	E_SET_STATE(e, TX);
-	e_tx_queue_locked(e);
+	c->tx_rawst = 0;
+	e_tx_enable_flags_locked(c, now);
+	E_SET_STATE(c, TX);
+	e_tx_queue_locked(c);
 	return;
     }
 
@@ -281,8 +259,8 @@ void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
      * internal start time, waits for the counter to reach that, and
      * begins preamble.
      */
-    uint64_t dx    = E_REG_IC_READ40_KEY(e, DX_TIME) & ~0x1FFull;
-    uint64_t ton   = e_tx_ton(e);
+    uint64_t dx    = E_REG_IC_READ40_KEY(c, DX_TIME) & ~0x1FFull;
+    uint64_t ton   = e_tx_ton(c);
     uint64_t start = (dx - ton) & E_CLOCK_MASK;
 
     /* UM 3.3: "it is the internal start time mentioned above that is used
@@ -304,26 +282,25 @@ void e_tx_start_locked(struct dw1000_emulation *e, emu_time_t now) {
      * that, which is a different lap from the one the RMARKER alone
      * would have picked.
      */
-    e->tx_start   = e_clock_forward(now, start);
-    e->tx_rmarker = e->tx_start + ton;
-    e->tx_rawst   = dx;
+    c->tx_start   = e_clock_forward(now, start);
+    c->tx_rmarker = c->tx_start + ton;
+    c->tx_rawst   = dx;
 
-    E_SET_STATE(e, TX_WAIT);
-    e_deadline_arm_locked(e, E_DEADLINE_TX, e->tx_start, 0);
+    E_SET_STATE(c, TX_WAIT);
+    e_deadline_arm_locked(c, E_DEADLINE_TX, c->tx_start, 0);
 
     EMU_DEBUG("tx_start: delayed, preamble in %" PRId64 " ticks,"
 	      " RMARKER at 0x%010" PRIx64,
-	      (int64_t)(e->tx_start - now), dx);
+	      (int64_t)(c->tx_start - now), dx);
 }
 
 
-/* The transmit completion of emu_node_tx_done(), with the model's mutex
- * held. Returns false when the completion is ignored, the model left as
- * it was and the interrupt line not recomputed.
+/* The transmit completion of emu_node_tx_done(). Returns false when the
+ * completion is ignored, the model left as it was and the interrupt line
+ * not recomputed.
  */
-bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
+bool e_tx_done_locked(struct emu_core *c, emu_time_t now,
 		      uint64_t stamp, uint32_t seq) {
-    E_ASSERT_LOCKED(e);
     EMU_DEBUG("RSVC INT <TX_DONE> (ts=0x%010" PRIx64 ", seq=%" PRIu32 ")",
 	      stamp, seq);
 
@@ -334,9 +311,9 @@ bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
      * would drag whatever state the host has since reached (a fresh
      * receive, say) back to IDLE behind its back.
      */
-    if (! E_IS_STATE(e, TX)) {
+    if (! E_IS_STATE(c, TX)) {
 	EMU_WARNING("transmit completion ignored (state=%s)",
-		    E_GET_STATE_STR(e));
+		    E_GET_STATE_STR(c));
 	return false;
     }
     /* The same, when the host has started another send since: the
@@ -344,10 +321,10 @@ bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
      * of the abandoned one would end it early with the wrong TXFRS
      * and timestamp.
      */
-    if (seq != e->tx_seq) {
+    if (seq != c->tx_seq) {
 	EMU_WARNING("transmit completion ignored (send %" PRIu32
 		    ", current %" PRIu32 ")",
-		    seq, e->tx_seq);
+		    seq, c->tx_seq);
 	return false;
     }
 
@@ -355,10 +332,10 @@ bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
      * was told and stamped with: a host may rewrite TX_ANTD while the
      * frame is on the air, and the stamps are this send's.
      */
-    uint64_t antd = e->tx_antd;
+    uint64_t antd = c->tx_antd;
     uint64_t raw;
 
-    if (e->tx_delayed) {
+    if (c->tx_delayed) {
 	/* A delayed send does not need to be told when it happened:
 	 * UM 3.3 says the chip works its transmitter start time
 	 * backwards from the programmed time precisely so that the
@@ -374,7 +351,7 @@ bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
 	 * that needs a field on the wire, and the protocol has none;
 	 * see port/emulation/README.md.
 	 */
-	raw = e->tx_rawst;
+	raw = c->tx_rawst;
     } else {
 	raw = (stamp - antd) & E_CLOCK_MASK;
 
@@ -384,26 +361,26 @@ bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
 		      "transmit timestamp on a 512-tick boundary");
     }
 
-    E_REG_IC_WRITE40_KEY(e, (raw + antd) & E_CLOCK_MASK,
+    E_REG_IC_WRITE40_KEY(c, (raw + antd) & E_CLOCK_MASK,
 			 TX_TIME, TX_TIME_TX_STAMP);
-    E_REG_IC_WRITE40_KEY(e, raw, TX_TIME, TX_TIME_TX_RAWST);
-    e->tx_delayed = false;
+    E_REG_IC_WRITE40_KEY(c, raw, TX_TIME, TX_TIME_TX_RAWST);
+    c->tx_delayed = false;
 
     // Mark every part of the packet as transmitted
-    uint32_t sys_status = E_REG_IC_READ32_KEY(e, SYS_STATUS);
+    uint32_t sys_status = E_REG_IC_READ32_KEY(c, SYS_STATUS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_TXPRS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_TXPHS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_TXFRS);
-    E_REG_IC_WRITE32_KEY(e, sys_status, SYS_STATUS);
+    E_REG_IC_WRITE32_KEY(c, sys_status, SYS_STATUS);
 
     // Check if we need to move to RX or IDLE
-    uint32_t sys_ctrl = E_REG_IC_READ32_KEY(e, SYS_CTRL);
+    uint32_t sys_ctrl = E_REG_IC_READ32_KEY(c, SYS_CTRL);
     bool rx_enable = DW1000_GET_FLG(sys_ctrl, SYS_CTRL_WAIT4RESP);
 
     if (rx_enable) {
 	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_WAIT4RESP);
-	E_REG_IC_WRITE32_KEY(e, sys_ctrl, SYS_CTRL);
-	E_SET_STATE(e, RX);
+	E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
+	E_SET_STATE(c, RX);
 
 	/* This is a receiver turn-on like any other, so the timeouts
 	 * start counting here too: UM 7.2.14 says the frame wait
@@ -414,9 +391,9 @@ bool e_tx_done_locked(struct dw1000_emulation *e, emu_time_t now,
 	 * W4R_TIM, the programmable turnaround delay of ACK_RESP_T,
 	 * is not modelled: the receiver comes on immediately.
 	 */
-	e_rx_arm_timeouts_locked(e, now);
+	e_rx_arm_timeouts_locked(c, now);
     } else {
-	E_SET_STATE(e, IDLE);
+	E_SET_STATE(c, IDLE);
     }
 
     return true;

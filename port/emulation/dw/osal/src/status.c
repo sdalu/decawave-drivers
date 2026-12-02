@@ -19,7 +19,7 @@
 #include <pthread.h>
 #include <time.h>
 
-#include "model.h"
+#include "node.h"
 
 
 /* The swinging bits of SYS_STATUS: the four of UM table 7, the ones the
@@ -55,17 +55,13 @@ _Static_assert((E_MSK_SYS_STATUS_SWING & ~(0xffu << (8 * E_SYS_STATUS_SWING_BYTE
  * chip's flags part of a buffer's latch, which is the very thing the
  * measurement says they are not, and would carry them into IRQS, whose
  * behaviour with the pointers aligned nothing measured.
- *
- * The mutex must be held for all three.
  */
-void e_rx_live_set_locked(struct dw1000_emulation *e, uint32_t sys_status) {
-    E_ASSERT_LOCKED(e);
-    e->rx_live = sys_status & E_MSK_SYS_STATUS_SWING;
+void e_rx_live_set_locked(struct emu_core *c, uint32_t sys_status) {
+    c->rx_live = sys_status & E_MSK_SYS_STATUS_SWING;
 }
 
-void e_rx_live_clear_locked(struct dw1000_emulation *e) {
-    E_ASSERT_LOCKED(e);
-    e->rx_live = 0;
+void e_rx_live_clear_locked(struct emu_core *c) {
+    c->rx_live = 0;
 }
 
 /* What a host read of SYS_STATUS shows in those bits.
@@ -84,10 +80,9 @@ void e_rx_live_clear_locked(struct dw1000_emulation *e) {
  * (`pending` 2); there the set the host is on is that buffer's own latch
  * and must read as such, or the frame waiting in it could never be seen.
  */
-void e_status_live_view_locked(struct dw1000_emulation *e, size_t offset,
+void e_status_live_view_locked(struct emu_core *c, size_t offset,
 			       uint8_t *data, size_t length) {
-    E_ASSERT_LOCKED(e);
-    if (!e->dblbuff || (e->rbp_host != e->rbp_ic) || (e->pending != 0))
+    if (!c->dblbuff || (c->rbp_host != c->rbp_ic) || (c->pending != 0))
 	return;
     if ((offset > E_SYS_STATUS_SWING_BYTE) ||
 	((offset + length) <= E_SYS_STATUS_SWING_BYTE))
@@ -95,7 +90,7 @@ void e_status_live_view_locked(struct dw1000_emulation *e, size_t offset,
 
     const uint8_t mask = (uint8_t)(E_MSK_SYS_STATUS_SWING >>
 				   (8 * E_SYS_STATUS_SWING_BYTE));
-    const uint8_t live = (uint8_t)(e->rx_live >>
+    const uint8_t live = (uint8_t)(c->rx_live >>
 				   (8 * E_SYS_STATUS_SWING_BYTE));
     uint8_t      *byte = &data[E_SYS_STATUS_SWING_BYTE - offset];
 
@@ -134,21 +129,20 @@ void e_status_live_view_locked(struct dw1000_emulation *e, size_t offset,
  * bits it would be indistinguishable from "just behind us".
  *
  * Called before anything reads SYS_STATUS, with the instant its entry
- * point read. The mutex must be held.
+ * point read.
  */
-void e_status_derived_locked(struct dw1000_emulation *e, emu_time_t now) {
-    E_ASSERT_LOCKED(e);
-    uint64_t sys_stat = E_REG_IC_READ40_KEY(e, SYS_STATUS);
+void e_status_derived_locked(struct emu_core *c, emu_time_t now) {
+    uint64_t sys_stat = E_REG_IC_READ40_KEY(c, SYS_STATUS);
     bool     hpdwarn  = false;
     bool     txpute   = false;
     int64_t  togo     = 0;
     bool     pending  = false;
 
-    if (E_IS_STATE(e, TX_WAIT) && e->deadline[E_DEADLINE_TX].armed) {
-	togo    = (int64_t)(e->tx_start - now);
+    if (E_IS_STATE(c, TX_WAIT) && c->deadline[E_DEADLINE_TX].armed) {
+	togo    = (int64_t)(c->tx_start - now);
 	pending = true;
-    } else if (E_IS_STATE(e, RX_WAIT) && e->deadline[E_DEADLINE_RX].armed) {
-	togo    = (int64_t)(e->deadline[E_DEADLINE_RX].at - now);
+    } else if (E_IS_STATE(c, RX_WAIT) && c->deadline[E_DEADLINE_RX].armed) {
+	togo    = (int64_t)(c->deadline[E_DEADLINE_RX].at - now);
 	pending = true;
     }
 
@@ -161,7 +155,7 @@ void e_status_derived_locked(struct dw1000_emulation *e, emu_time_t now) {
 	 * go. The manual notes a host is unlikely ever to catch this,
 	 * the window being a few symbol times; it is just as narrow here.
 	 */
-	txpute = E_IS_STATE(e, TX_WAIT) && !hpdwarn &&
+	txpute = E_IS_STATE(c, TX_WAIT) && !hpdwarn &&
 	         (togo > 0) && ((uint64_t)togo < E_TX_POWERUP_TICKS);
     }
 
@@ -170,7 +164,7 @@ void e_status_derived_locked(struct dw1000_emulation *e, emu_time_t now) {
     if (txpute)  DW1000_SET_FLG(sys_stat, SYS_STATUS_TXPUTE);
     else         DW1000_CLR_FLG(sys_stat, SYS_STATUS_TXPUTE);
 
-    E_REG_IC_WRITE40_KEY(e, sys_stat, SYS_STATUS);
+    E_REG_IC_WRITE40_KEY(c, sys_stat, SYS_STATUS);
 }
 
 
@@ -211,13 +205,11 @@ void dw1000_emulation_irq_hold(struct dw1000_emulation *e, bool hold) {
 
 
 /* Recompute IRQS at @p now and count the rising edge in out.irq_edges,
- * for e_out_send() to deliver. The model's mutex must be held; nothing
- * here leaves the model.
+ * for e_out_send() to deliver. Nothing here leaves the core.
  */
-void e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now) {
-    E_ASSERT_LOCKED(e);
+void e_irq_update_locked(struct emu_core *c, emu_time_t now) {
     // HPDWARN and TXPUTE are conditions; settle them before reading.
-    e_status_derived_locked(e, now);
+    e_status_derived_locked(c, now);
 
     /* Re-compute IRQS.
      *
@@ -232,8 +224,8 @@ void e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now) {
      * whole mask/clear/unmask/HRBPT dance of UM 4.3.3 exists: the line
      * follows the bits the host can see.
      */
-    uint32_t sys_status = E_REG_HOST_READ32_KEY(e, SYS_STATUS);
-    uint32_t sys_mask   = E_REG_IC_READ32_KEY(e, SYS_MASK);
+    uint32_t sys_status = E_REG_HOST_READ32_KEY(c, SYS_STATUS);
+    uint32_t sys_mask   = E_REG_IC_READ32_KEY(c, SYS_MASK);
     bool     irqs       = (sys_status & sys_mask) != 0;
 
     /* Written back as byte 0 alone. The whole word came from the host's
@@ -245,13 +237,13 @@ void e_irq_update_locked(struct dw1000_emulation *e, emu_time_t now) {
     uint8_t byte0 = (uint8_t)sys_status;
     if (irqs) { byte0 |=  (uint8_t)DW1000_FLG_SYS_STATUS_IRQS; }
     else      { byte0 &= ~(uint8_t)DW1000_FLG_SYS_STATUS_IRQS; }
-    E_REG_IC_WRITE_KEY(e, &byte0, 1, SYS_STATUS);
+    E_REG_IC_WRITE_KEY(c, &byte0, 1, SYS_STATUS);
 
     // The line is level-sensitive on the chip; what a host sees is the
     // edge, so only the low-to-high transition is counted.
-    if (!e->irq && irqs)
-	e->out.irq_edges++;
-    e->irq = irqs;
+    if (!c->irq && irqs)
+	c->out.irq_edges++;
+    c->irq = irqs;
 }
 
 /* Drive the line: @p edges for the IRQ thread, from e_out_send(). The

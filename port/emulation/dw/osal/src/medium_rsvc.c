@@ -9,9 +9,8 @@
  * The rsvc medium: a frame or a receiver enable sent to the medium
  * server, a datagram the server sends checked and handed to the receiver
  * or the transmitter, and the latch that says whether the server is
- * still answering. Also the two inputs every medium delivers,
- * emu_node_rx() and emu_node_tx_done(), each one hold and then the
- * send of what that hold queued.
+ * still answering. The datagrams become the node's inputs,
+ * emu_node_rx() and emu_node_tx_done() (node.c).
  */
 
 #include <stdbool.h>
@@ -19,8 +18,7 @@
 #include <stdint.h>
 #include <pthread.h>
 
-#include "model.h"
-#include "medium.h"
+#include "node.h"
 
 
 /* Send one packet to the server, and keep the latch. A server that has
@@ -85,51 +83,6 @@ const struct emu_medium emu_medium_rsvc = {
     .rx_on  = e_medium_rsvc_rx_on,
     .detach = e_medium_rsvc_detach,
 };
-
-
-/* The two inputs below run on the rsvc reader with this medium. Neither
- * queues a frame or a receiver enable in any state (an automatic
- * re-enable tells the medium nothing, e_rx_auto_reenable()), so what
- * they take is empty and the reader never calls rsvc_i(), whose reply
- * only the reader can read. They take it all the same: what a thread
- * sends is what its own hold queued, on every medium.
- */
-void emu_node_rx(struct dw1000_emulation *e, const struct emu_rx *rx) {
-    struct emu_sends own;
-    bool taken = false;
-
-    if ((rx->len < 2) || (rx->len > DW1000_LEN_RX_BUFFER)) {
-	EMU_WARNING("RX frame of %zu bytes, outside 2 to %d, dropped",
-		    rx->len, DW1000_LEN_RX_BUFFER);
-	return;
-    }
-
-    e_lock(e);
-    emu_time_t now = e_clock_full();
-    if (e_rx_arrival_locked(e, now, rx, &taken)) {
-	e_irq_update_locked(e, now);
-	if (taken)
-	    e_dblbuff_advance_ic_locked(e);
-    }
-    e_out_take_locked(e, &own);
-    e_unlock(e);
-
-    e_out_send(e, &own);
-}
-
-void emu_node_tx_done(struct dw1000_emulation *e,
-		      uint64_t stamp, uint32_t seq) {
-    struct emu_sends own;
-
-    e_lock(e);
-    emu_time_t now = e_clock_full();
-    if (e_tx_done_locked(e, now, stamp, seq))
-	e_irq_update_locked(e, now);
-    e_out_take_locked(e, &own);
-    e_unlock(e);
-
-    e_out_send(e, &own);
-}
 
 
 void rsvc_uwb_handler(rsvc_t *rsvc, uint16_t type, void *data, size_t length, void *args) {

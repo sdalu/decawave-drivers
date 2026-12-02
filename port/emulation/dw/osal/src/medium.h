@@ -21,26 +21,9 @@
 
 #include "dw1000/emulation.h"
 #include "rsvc.h"
+#include "core.h"
 
 struct dw1000_emulation;
-
-/* A frame going out: the TX packet as the transmitter builds it, and its
- * length on the wire (DW1000_DRIVER_PKTLEN_TX of the frame's length).
- */
-struct emu_tx {
-    struct dw1000_driver_iopkt pkt;
-    size_t                     len;
-};
-
-/* A frame coming in. `stamp` is in host order; `frame` holds `len`
- * bytes, the FCS included.
- */
-struct emu_rx {
-    uint64_t       stamp;
-    bool           ranging;
-    size_t         len;
-    const uint8_t *frame;
-};
 
 /* A medium. tx and rx_on are called with no lock held, and return 0, or
  * -1 when the medium is unreachable. After detach returns, the medium

@@ -19,7 +19,7 @@
 #include <pthread.h>
 #include <time.h>
 
-#include "model.h"
+#include "node.h"
 
 
 /*-- The clock ---------------------------------------------------------*/

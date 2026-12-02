@@ -89,7 +89,8 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # a build step that discovers its own inputs is what check-manifest.sh
 # exists to punish.
 status=0
-for t in format options exchange exchange_profiling exchange_cir; do
+for t in format options exchange exchange_profiling exchange_cir \
+	 exchange_wake_always; do
     case $t in
     options)            file=options
 			extra="-I$top/probe/app/unix
@@ -102,6 +103,8 @@ for t in format options exchange exchange_profiling exchange_cir; do
 			extra="-DDW1000_WITH_ACCUMULATOR=1
 			       -DDW1000_EMULATION_TEST_HOOKS=1
 			       -Wl,--wrap=dw1000_emit" ;;
+    exchange_wake_always) file=exchange
+			extra=-DDW1000_EMULATION_TEST_WAKE_ALWAYS=1 ;;
     *)                  file=$t
 			extra=         ;;
     esac

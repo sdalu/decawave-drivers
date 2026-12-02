@@ -15,6 +15,8 @@
 #ifndef DW1000_EMULATION_INTERNAL_H
 #define DW1000_EMULATION_INTERNAL_H
 
+struct emu_core;
+
 
 /*----------------------------------------------------------------------*/
 /* The device clock                                                     */
@@ -101,9 +103,9 @@ static inline int64_t e_clock_delta(uint64_t a, uint64_t b) {
 #define E_DEFINE_ACCESS(type, ...)				\
     static struct e_access a_##type [] = { __VA_ARGS__, E_END }
 
-void e_reg_read(struct dw1000_emulation *e, int idx,  size_t offset,
+void e_reg_read(struct emu_core *e, int idx,  size_t offset,
 		uint8_t *data, size_t length,  bool system);
-void e_reg_write(struct dw1000_emulation *e, int idx, size_t offset,
+void e_reg_write(struct emu_core *e, int idx, size_t offset,
 		 uint8_t *data, size_t length, bool system);
 
 struct e_access {
@@ -308,21 +310,21 @@ struct e_register {
 
 
 static inline
-void e_reg_write_16(struct dw1000_emulation *e, uint16_t u16,
+void e_reg_write_16(struct emu_core *e, uint16_t u16,
 		    int idx, size_t offset, bool system) {
     uint16_t data = dw1000_cpu_to_le16(u16);
     e_reg_write(e, idx, offset, (uint8_t*) &data, sizeof(data), system);
 }
 
 static inline
-void e_reg_write_32(struct dw1000_emulation *e, uint32_t u32,
+void e_reg_write_32(struct emu_core *e, uint32_t u32,
 		    int idx, size_t offset, bool system) {
     uint32_t data = dw1000_cpu_to_le32(u32);
     e_reg_write(e, idx, offset, (uint8_t*) &data, sizeof(data), system);
 }
 
 static inline
-void e_reg_write_40(struct dw1000_emulation *e, uint64_t u40,
+void e_reg_write_40(struct emu_core *e, uint64_t u40,
 		    int idx, size_t offset, bool system) {
     uint64_t data = dw1000_cpu_to_le64(u40);
     e_reg_write(e, idx, offset, (uint8_t*) &data, 5, system);
@@ -331,7 +333,7 @@ void e_reg_write_40(struct dw1000_emulation *e, uint64_t u40,
 
 
 static inline
-uint16_t e_reg_read_16(struct dw1000_emulation *e, int idx,
+uint16_t e_reg_read_16(struct emu_core *e, int idx,
 		       size_t offset, bool system) {
     uint16_t data;
     e_reg_read(e, idx, offset, (uint8_t *)&data, sizeof(data), system);
@@ -339,7 +341,7 @@ uint16_t e_reg_read_16(struct dw1000_emulation *e, int idx,
 }
 
 static inline
-uint32_t e_reg_read_32(struct dw1000_emulation *e, int idx,
+uint32_t e_reg_read_32(struct emu_core *e, int idx,
 		       size_t offset, bool system) {
     uint32_t data;
     e_reg_read(e, idx, offset, (uint8_t *)&data, sizeof(data), system);
@@ -347,7 +349,7 @@ uint32_t e_reg_read_32(struct dw1000_emulation *e, int idx,
 }
 
 static inline
-uint64_t e_reg_read_40(struct dw1000_emulation *e, int idx,
+uint64_t e_reg_read_40(struct emu_core *e, int idx,
 		       size_t offset, bool system) {
     uint64_t data = 0;
     e_reg_read(e, idx, offset, (uint8_t *)&data, 5, system);

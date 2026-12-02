@@ -18,42 +18,38 @@
 #include <pthread.h>
 #include <time.h>
 
-#include "model.h"
+#include "node.h"
 
 
 /*-- The deadline thread -----------------------------------------------*/
 
-/* Arm a deadline. The mutex must be held. Re-arming a slot replaces what
+/* Arm a deadline. Re-arming a slot replaces what
  * was there: the chip's timeouts are counters, not a queue.
  */
-void e_deadline_arm_locked(struct dw1000_emulation *e, int which,
+void e_deadline_arm_locked(struct emu_core *c, int which,
 			   uint64_t at, uint64_t arg) {
-    E_ASSERT_LOCKED(e);
     DW1000_ASSERT(which >= 0 && which < E_DEADLINE_COUNT,
 		  "deadline index in range");
-    e->deadline[which].armed = true;
-    e->deadline[which].at    = at;
-    e->deadline[which].arg   = arg;
-    pthread_cond_signal(&e->timer_cond);
+    c->deadline[which].armed = true;
+    c->deadline[which].at    = at;
+    c->deadline[which].arg   = arg;
 }
 
-/* Cancel a deadline. The mutex must be held. A slot is fired in the
- * same hold that finds it due (emu_core_advance()), so a cancel either
+/* Cancel a deadline. A slot is fired in the same transition
+ * that finds it due (emu_core_advance()), so a cancel either
  * comes before the action or after it, never while it is on its way.
  */
-void e_deadline_disarm_locked(struct dw1000_emulation *e, int which) {
-    E_ASSERT_LOCKED(e);
+void e_deadline_disarm_locked(struct emu_core *c, int which) {
     DW1000_ASSERT(which >= 0 && which < E_DEADLINE_COUNT,
 		  "deadline index in range");
-    e->deadline[which].armed = false;
+    c->deadline[which].armed = false;
 }
 
 /* Everything programmed is off the books: what TRXOFF and the reset do.
  */
-void e_deadline_disarm_all_locked(struct dw1000_emulation *e) {
-    E_ASSERT_LOCKED(e);
+void e_deadline_disarm_all_locked(struct emu_core *c) {
     for (int i = 0 ; i < E_DEADLINE_COUNT ; i++) {
-	e_deadline_disarm_locked(e, i);
+	e_deadline_disarm_locked(c, i);
     }
 }
 
@@ -63,32 +59,30 @@ void e_deadline_disarm_all_locked(struct dw1000_emulation *e) {
  * earliest is the smallest.
  */
 static int
-e_deadline_next_locked(const struct dw1000_emulation *e) {
-    E_ASSERT_LOCKED(e);
+e_deadline_next_locked(const struct emu_core *c) {
     int best = -1;
 
     for (int i = 0 ; i < E_DEADLINE_COUNT ; i++) {
-	if (!e->deadline[i].armed)
+	if (!c->deadline[i].armed)
 	    continue;
-	if ((best < 0) || (e->deadline[i].at < e->deadline[best].at))
+	if ((best < 0) || (c->deadline[i].at < c->deadline[best].at))
 	    best = i;
     }
     return best;
 }
 
-bool emu_core_next_deadline(const struct dw1000_emulation *e,
+bool emu_core_next_deadline(const struct emu_core *c,
 			    emu_time_t *at) {
-    E_ASSERT_LOCKED(e);
-    int next = e_deadline_next_locked(e);
+    int next = e_deadline_next_locked(c);
 
     if (next < 0)
 	return false;
-    *at = e->deadline[next].at;
+    *at = c->deadline[next].at;
     return true;
 }
 
 /* What each slot does when it comes due, indexed by slot. */
-typedef void e_fire_fn(struct dw1000_emulation *e, emu_time_t now,
+typedef void e_fire_fn(struct emu_core *c, emu_time_t now,
 		       emu_time_t at, uint64_t arg);
 
 static e_fire_fn *const e_fire[E_DEADLINE_COUNT] = {
@@ -98,21 +92,20 @@ static e_fire_fn *const e_fire[E_DEADLINE_COUNT] = {
     [E_DEADLINE_LDE ] = e_fire_lde,
 };
 
-void emu_core_advance(struct dw1000_emulation *e, emu_time_t now) {
-    E_ASSERT_LOCKED(e);
+void emu_core_advance(struct emu_core *c, emu_time_t now) {
     /* One slot at a time, re-chosen after each: an action may arm a
      * slot (the RMARKER phase of a send, the timeouts of a delayed
      * receive) that is itself due at @p now.
      */
     for (;;) {
-	int next = e_deadline_next_locked(e);
-	if ((next < 0) || (e->deadline[next].at > now))
+	int next = e_deadline_next_locked(c);
+	if ((next < 0) || (c->deadline[next].at > now))
 	    return;
 
-	emu_time_t at  = e->deadline[next].at;
-	uint64_t   arg = e->deadline[next].arg;
-	e_deadline_disarm_locked(e, next);
-	e_fire[next](e, now, at, arg);
+	emu_time_t at  = c->deadline[next].at;
+	uint64_t   arg = c->deadline[next].arg;
+	e_deadline_disarm_locked(c, next);
+	e_fire[next](c, now, at, arg);
     }
 }
 
@@ -145,7 +138,7 @@ void *e_timer_thread(void *args) {
 	emu_time_t now = e_clock_full();
 	emu_time_t at;
 
-	if (!emu_core_next_deadline(e, &at)) {
+	if (!emu_core_next_deadline(&e->core, &at)) {
 	    // Nothing armed: sleep until something is, or until shutdown.
 	    e_cond_wait(e, &e->timer_cond);
 	    continue;
@@ -169,8 +162,9 @@ void *e_timer_thread(void *args) {
 	e->in_advance = true;
 #endif
 	struct emu_sends own;
-	emu_core_advance(e, now);
+	emu_core_advance(&e->core, now);
 	e_out_take_locked(e, &own);
+	// Not signalled: this thread re-derives its wait on its next pass.
 	e_unlock(e);
 	e_out_send(e, &own);
 	e_lock(e);
@@ -200,7 +194,7 @@ static bool e_timer_quiet_locked(struct dw1000_emulation *e) {
 	return false;
 
     emu_time_t at;
-    return !emu_core_next_deadline(e, &at) || (at > e_clock_full());
+    return !emu_core_next_deadline(&e->core, &at) || (at > e_clock_full());
 }
 
 /* e_timer_quiet_locked(), waited for until @p until (CLOCK_REALTIME): the

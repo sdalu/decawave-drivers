@@ -195,6 +195,9 @@ IRQ thread ◄──────────────────────
   to the medium, then hands the edges to the IRQ thread. The edges are
   one count, whoever raised them. A medium that fails puts the model
   idle; it never aborts the node.
+- **The medium sees each thread's sends in that thread's order only**: a
+  delayed frame sent by the deadline thread can reach it after a later
+  `RX_CONFIG` from the host.
 - **A thread never sends what another queued.** The rsvc reader's inputs
   queue no frame and no `RX_CONFIG`, so the reader never calls
   `rsvc_i()`, whose reply only the reader reads.
@@ -218,6 +221,13 @@ IRQ thread ◄──────────────────────
   earliest first, a tie to the lower slot (`emu_core_advance()`); then
   it sends. A TRXOFF therefore cancels an action before it runs, never
   while it is on its way.
+- **The deadline thread is woken when the earliest deadline changes.** A
+  call reads it on taking the mutex and again before releasing it, and
+  signals the thread only if it was armed, disarmed or moved; SPI
+  traffic that arms nothing wakes nobody.
+- `DW1000_EMULATION_TEST_WAKE_ALWAYS` (test build) wakes it on every
+  release instead, to keep the mutex contended: `tests/tests-probe.sh`
+  runs `exchange` in it as `exchange_wake_always`.
 - The deadline thread blocks in `rsvc_i()` while it sends a frame or an
   `RX_CONFIG`, so a server slow to reply delays every timeout by as much: reply
   first, work after.
@@ -279,13 +289,13 @@ time is the default because the server stamps with real time. The
 test-hook holds and `dw1000_now()` stay on real time.
 
 **Where `now` is read.** By the entry point, under the model's mutex.
-It is passed down as `emu_time_t now` (`model.h`); no transition reads
+It is passed down as `emu_time_t now` (`core.h`); no transition reads
 the clock itself.
 
 | Entry point                          | Reads `now`                   | `now` sets                                               |
 |--------------------------------------|-------------------------------|----------------------------------------------------------|
-| SPI write (`_dw1000_spi_send`)       | after the reset check         | a delayed start's lap, receive timeouts                  |
-| SPI read (`_dw1000_spi_recv`)        | after the reset check         | `SYS_TIME` (`now` masked to 40 bits), HPDWARN and TXPUTE |
+| SPI write (`emu_node_spi_write`)     | on taking the mutex           | a delayed start's lap, receive timeouts                  |
+| SPI read (`emu_node_spi_read`)       | on taking the mutex           | `SYS_TIME` (`now` masked to 40 bits), HPDWARN and TXPUTE |
 | `emu_node_rx`, `emu_node_tx_done`    | on taking the mutex           | receive timeouts, the LDE deadline, IRQS                 |
 | deadline thread                      | once per pass                 | which slots are due, and the advance that fires them     |
 
@@ -510,28 +520,41 @@ frame arrives                                   + lde_delay
 `dw/osal/src/`, one file per part of the model, all listed in
 `dw1000.cmake`:
 
-- `model.h`: `struct dw1000_emulation`, states, deadline slots, receive
-  plans, the output queue (`struct emu_out`); the prototypes shared
-  between the files below.
-- `osal.c`: OSAL glue: `dw1000_now()`, SPI header decode, IO lines,
-  `ACC_MEM` read; `create`, `stop`, `destroy`, `reset`; the take and
-  the send of the queued outputs (`e_out_take_locked()`, `e_out_send()`)
-  and the medium-lost transition.
+- `core.h`: the core's contract: `emu_time_t`, the frame types
+  `emu_tx` and `emu_rx`, the `emu_core_*` inputs, knobs and outputs.
+  The caller serialises every call; no core function blocks, reads a
+  clock or takes a lock.
+- `model.h`: `struct emu_core`: registers, states, deadline slots,
+  receive plans, the output queue (`struct emu_out`); the prototypes
+  shared between the core's files. No thread, lock or medium.
+- `core.c`: the SPI write and the command it carries, the SPI read
+  (`ACC_MEM` included), the reset, the inputs from the medium, the
+  medium-lost transition, the CRC, the knobs' bodies, the takes of the
+  queued outputs.
+- `node.h`: `struct dw1000_emulation`, the core first, with the mutex,
+  the threads, the medium and the line callback.
+- `node.c`: the input sequence (enter, core input, take, leave, send):
+  `emu_node_spi_write()`, `emu_node_spi_read()`, `emu_node_reset()`,
+  `emu_node_reset_line()`,
+  `emu_node_rx()`, `emu_node_tx_done()`; the take and the send of the
+  queued outputs (`e_out_take_locked()`, `e_out_send()`); the deadline
+  wake; the public knobs and `reset`.
+- `osal.c`: OSAL glue: `dw1000_now()`, SPI header decode, IO lines, SPI
+  to the node; `create`, `stop`, `destroy`.
 - `reg.c`: register access tables, swinging sets, `e_reg_write()`,
   `e_reg_read()`.
 - `status.c`: `SYS_STATUS` live and derived views, the IRQ line and its
   thread.
 - `clock.c`: the device clock, the seam, the test clock.
 - `timer.c`: deadline slots, the deadline thread, holds, `settle`.
-- `rx.c`: receiver, timeouts, double buffer, LDE phase, receive plans, a
-  frame's arrival.
+- `rx.c`: receiver, timeouts, double buffer, LDE phase, a frame's
+  receive plan and its arrival.
 - `tx.c`: immediate and delayed send, `TX_DONE`.
-- `medium.h`: `struct emu_medium` (`tx`, `rx_on`, `detach`), the frame
-  types `emu_tx` and `emu_rx`, the inputs `emu_node_rx()` and
-  `emu_node_tx_done()`.
+- `medium.h`: `struct emu_medium` (`tx`, `rx_on`, `detach`), the inputs
+  a medium delivers, `emu_node_rx()` and `emu_node_tx_done()`.
 - `medium_rsvc.c`: the rsvc medium: `TX` and `RX_CONFIG` out, the
   `RSVC_UWB_IO` handler (datagram checks, decode), the unreachable
-  latch; the two inputs.
+  latch.
 - `rsvc.c`: the socket client: requests, replies, the reader thread.
 - `emulation.h`: register access macros (`E_REG_*`), private.
 - `emu_log.h`: `EMU_DEBUG`, `EMU_WARNING`, `EMU_FATAL`.
