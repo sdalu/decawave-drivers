@@ -688,9 +688,15 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	_dw1000_state_rx_frame_in(dw, tx_completed);
 
     // Call the corresponding callback if present
+#if DW1000_WITH_PROFILING_SPI
+    _dw1000_spi_profile_rx_ok(dw, length);
+#endif
     if (cfg->cb.rx_ok) {
 	cfg->cb.rx_ok(dw, status, length, ranging);
     }
+#if DW1000_WITH_PROFILING_SPI
+    _dw1000_spi_profile_rx_ok_done(dw);
+#endif
 
     // Toggle the Host side Receive Buffer Pointer
     if (cfg->dblbuff) {
@@ -801,6 +807,11 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
 
 bool dw1000_process_events(dw1000_t *dw) {
     const dw1000_config_t *cfg = dw->config;
+
+#if DW1000_WITH_PROFILING_SPI
+    // Every transfer of the pass, its kind known only at its end
+    const uint8_t spi_outer = _dw1000_spi_profile_open(dw, DW1000_SPI_AT_PASS);
+#endif
 
     // Set for events that are handled and reported but do not survive in
     // the status word returned below: the overrun, whose bits are
@@ -996,6 +1007,9 @@ bool dw1000_process_events(dw1000_t *dw) {
 	    cfg->cb.rx_error(dw, DW1000_FLG_SYS_STATUS_HPDWARN);
     }
 
+#if DW1000_WITH_PROFILING_SPI
+    _dw1000_spi_profile_close_pass(dw, spi_outer);
+#endif
     return processed || (status & (DW1000_FLG_SYS_STATUS_RXFCG     |
 				   DW1000_FLG_SYS_STATUS_TXFRS     |
 				   DW1000_MSK_SYS_STATUS_ALL_RX_TO |

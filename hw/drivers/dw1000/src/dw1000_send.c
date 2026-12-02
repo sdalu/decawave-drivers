@@ -390,8 +390,39 @@ dw1000_tx_send(
 
 #if DW1000_WITH_EXTENDED_SEND
 
+#if DW1000_WITH_PROFILING_SPI
+static int
+_dw1000_tx_extended_vsendv(
+	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode,
+	va_list ap);
+
+// The send below, its transfers one tx sample of the SPI profile
+// (DW1000_WITH_PROFILING_SPI): from the idle check to the TXSTRT, the
+// retry included, whatever path was open around it paused meanwhile.
 int
 dw1000_tx_extended_vsendv(
+	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode,
+	va_list ap)
+{
+    const uint8_t outer = _dw1000_spi_profile_open(dw, DW1000_SPI_AT_SEND);
+    const int     rc    = _dw1000_tx_extended_vsendv(dw, iovec, iovcnt,
+							 tx_mode, ap);
+
+    // The PSDU as the chip sends it: the segments, and the CRC it adds
+    size_t psdu = (tx_mode & DW1000_TX_NO_AUTO_CRC) ? 0 : DW1000_CRC_LENGTH;
+    for (int i = 0 ; i < iovcnt ; i++)
+	psdu += iovec[i].iov_len;
+
+    _dw1000_spi_profile_close_send(dw, outer, rc == 0, psdu);
+    return rc;
+}
+
+static int
+_dw1000_tx_extended_vsendv(
+#else
+int
+dw1000_tx_extended_vsendv(
+#endif
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode,
 	va_list ap)
 {

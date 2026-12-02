@@ -83,6 +83,22 @@ _dw1000_delay_msec(uint16_t ms) {
  */
 #define DW1000_HOST_CLOCK 0
 
+/* The cycle clock of DW1000_WITH_PROFILING_SPI, standing still: nothing
+ * here takes time to measure. Defined so the option compiles here, as
+ * every other option does.
+ */
+#define DW1000_CYCLE_CLOCK 1
+
+static inline uint32_t
+_dw1000_cycles_get(void) {
+    return 0;
+}
+
+static inline uint32_t
+_dw1000_cycles_hz(void) {
+    return 1;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* IO line                                                              */

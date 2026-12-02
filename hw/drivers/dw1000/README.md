@@ -590,6 +590,63 @@ driver can recognise: a frame being read out is covered by `rx_held`, and
 a frame reported by the chip and not yet reported to the host by the test
 above. The flag remains for a host doing its own sequencing.
 
+## Measuring the SPI cost of a frame
+
+`DW1000_WITH_PROFILING_SPI` (default 0) times every SPI transfer on the
+port's cycle clock and counts it, for two paths. Time and count are
+kept apart: each access has a fixed host cost the bus clock does not
+show.
+
+```text
+ dw1000_process_events()                          one pass
+ ├─ SYS_STATUS read ─┐
+ ├─ read-out, clear ─┤ held: the pass's kind is not known yet
+ ├─ rx_ok ───────────┤──── "callback" part
+ │   └─ dw1000_tx_extended_send() ── tx path only; the pass pauses
+ └─ re-arm ──────────┘
+    good frame reported? ── yes: one rx sample (driver + callback)
+                         └─ no:  other passes + 1, nothing sampled
+```
+
+| Path | One sample is                                | Not sampled                 |
+| ---- | -------------------------------------------- | --------------------------- |
+| rx   | an event pass that reported a good frame     | other passes (counted)      |
+| tx   | a `dw1000_tx_extended_vsendv()` returning 0  | refused sends (counted)     |
+
+A transfer outside both paths (a `dw1000_rx_start()` of the host, a
+plain `dw1000_tx_send()` outside a pass) is not counted. Per path:
+frames, PSDU and access ranges, a histogram of the time per frame
+(256 buckets of 8.192 us, 2.097 ms) and the sums, rx split into driver
+and callback.
+
+```c
+dw1000_spi_profile_t p;
+char line[512];
+
+dw1000_spi_profile_get(dw, &p);     /* under the guard of the passes */
+dw1000_spi_profile_format(line, sizeof(line), &p);
+dw1000_spi_profile_reset(dw);       /* also done by dw1000_init() */
+```
+
+The line, on one line (`<dw1000/dw1000.h>` says what each figure is):
+
+```text
+SPI rx: N=n, psdu a-b B, accesses a-b, time p50/p95/max a/b/c us
+(over 2097 us: k), total D+C=A acc, D+C=T us; tx: N=n, psdu a-b B,
+accesses a-b, time p50/p95/max a/b/c us (over 2097 us: k),
+total A acc, T us; other passes P, refused sends R
+```
+
+The port supplies the clock: `DW1000_CYCLE_CLOCK`,
+`_dw1000_cycles_get()` and `_dw1000_cycles_hz()` in its
+`<dw1000/osal.h>` (Zephyr, Unix, emulation, null); elsewhere the option
+stops the build. On Zephyr the clock is the timing API
+(`CONFIG_TIMING_FUNCTIONS`, selected by `CONFIG_DW1000_PROFILING_SPI`):
+on a Cortex-M the DWT cycle counter at the CPU clock, 64 MHz on an
+nRF52840, started by the port when `dw1000_initialise()` sets the low
+SPI speed. The cost of its two reads per transfer on the board is still
+to be measured there.
+
 ## What the driver does not do
 
 Absences worth knowing before you design around them:
@@ -637,6 +694,12 @@ were never tagged and are folded into 1.4.0.
 
 ### Since v1.5.0 (unreleased)
 
+- `DW1000_WITH_PROFILING_SPI` (default 0, Kconfig
+  `CONFIG_DW1000_PROFILING_SPI`) adds `dw1000_spi_profile_get()`,
+  `dw1000_spi_profile_reset()` and `dw1000_spi_profile_format()`, and
+  2240 bytes to `dw1000_t` (amd64). A port that wants it defines the cycle clock
+  (`DW1000_CYCLE_CLOCK`); the ones in this tree without it (chibios,
+  cf2, mynewt) stop the build with the option on.
 - New optional callback `cb.rx_bad_frame`, for a frame that failed its
   CRC; `rx_error` is still called after it, and `NULL` changes nothing.
 - `dw1000_tx_fctrl()` returns `int`: `DW1000_TX_ERR_FRAME_SIZE` for a

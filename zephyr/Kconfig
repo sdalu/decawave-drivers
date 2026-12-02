@@ -73,6 +73,23 @@ config DW1000_PROFILING_TXSTRT
 	  and delays the cancel of a send the chip found too late by one
 	  read.
 
+config DW1000_PROFILING_SPI
+        bool "Keep the SPI cost of a received and of a sent frame"
+	default n
+	select TIMING_FUNCTIONS
+	help
+	  Times every SPI transfer on the timing API (the DWT cycle
+	  counter at the CPU clock on a Cortex-M) and counts it,
+	  for two paths: the event pass that reports a good frame (the
+	  driver's part and the rx_ok callback's) and
+	  dw1000_tx_extended_vsendv(). Per path a histogram of the time
+	  per frame, the access count and PSDU ranges, and their sums;
+	  read with dw1000_spi_profile_get(), printed with
+	  dw1000_spi_profile_format(). Two cycle counter reads per
+	  transfer inside a path, and about 2.2 KiB in dw1000_t. On an
+	  nRF52840 the counter runs at 64 MHz, 15.6 ns a step; the cost
+	  of its reads there is still to be measured on the board.
+
 config DW1000_PROPRIETARY_PREAMBLE_LENGTH
         bool "Add support for proprietary preamble length"
 	default y

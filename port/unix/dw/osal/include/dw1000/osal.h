@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <sys/uio.h>
 #include <signal.h>
+#include <time.h>
 
 #include <bitters/gpio.h>
 #include <bitters/spi.h>
@@ -63,6 +64,24 @@ _dw1000_delay_msec(uint16_t ms) {
 
 /* A host clock, dw1000_now() in src/osal.c (<dw1000/dw1000_time.h>). */
 #define DW1000_HOST_CLOCK 1
+
+/* The cycle clock of DW1000_WITH_PROFILING_SPI: CLOCK_MONOTONIC in
+ * nanoseconds, kept to its low 32 bits; a difference of two readings
+ * holds for 4.29 s. */
+#define DW1000_CYCLE_CLOCK 1
+
+static inline uint32_t
+_dw1000_cycles_get(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000000000u
+		      + (uint64_t)ts.tv_nsec);
+}
+
+static inline uint32_t
+_dw1000_cycles_hz(void) {
+    return 1000000000u;
+}
 
 
 /*----------------------------------------------------------------------*/

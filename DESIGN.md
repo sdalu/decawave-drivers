@@ -110,6 +110,7 @@ the macros, the source implements the SPI transfers. The whole contract:
 | `dw1000_spi_driver_t`                | bus handle, plus `int error` |
 | `_dw1000_spi_send/recv()`            | header then data, CS around  |
 | `_dw1000_spi_low_speed/high_speed()` | probe slowly, then run fast  |
+| `DW1000_CYCLE_CLOCK`, `_dw1000_cycles_get/hz()` | optional: the clock of `DW1000_WITH_PROFILING_SPI` |
 
 Copy `port/null`, which implements all of it wired to nothing, and fill
 it in. Three rules the existing ports learned the hard way.
@@ -142,6 +143,29 @@ one host's controller is settled in that host's port, never in the core.
 The two speeds are a chip requirement, not a convenience: the DW1000
 must be probed below 3 MHz until its PLL is up, and run fast afterwards.
 `dw1000_initialise()` calls both.
+
+## Where an SPI transfer counts
+
+`DW1000_WITH_PROFILING_SPI` charges each transfer to one path. The
+kind of an event pass is known only once its status word has been
+read, and that read is itself a transfer of the pass, so the pass's
+transfers are held in a tally of their own and either committed as an
+rx sample or dropped when the pass ends. One index, `spi_at`, says
+where the next transfer goes:
+
+| `spi_at` | Set by                         | Restored by                  |
+| -------- | ------------------------------ | ---------------------------- |
+| `PASS`   | `dw1000_process_events()` entry | its exit                    |
+| `RX_OK`  | just before `rx_ok`            | its return (back to `PASS`)  |
+| `SEND`   | `dw1000_tx_extended_vsendv()`  | its return (back to the one before) |
+| `NONE`   | default                        |                              |
+
+A send saves the index and puts it back, so a send from `rx_ok` or
+`tx_done` pauses the pass and every transfer counts once. The transfer
+reads the clock only when the index is not `NONE`, so outside the paths
+the cost is a load and a branch. The pass is the unit rather than the
+frame's own reads because the figure wanted is what one received
+frame costs the host, re-arm and status traffic included.
 
 ## Why the options are compile-time
 
@@ -368,19 +392,20 @@ with the defaults:
 | -------- | ------------------------------------------------------------------ | ------ |
 | PREAMBLE | `PROPRIETARY_PREAMBLE_LENGTH`                                      | 2      |
 | R        | `PROPRIETARY_SFD` `PROPRIETARY_LONG_FRAME` `SFD_TIMEOUT` `SFD_TIMEOUT_DEFAULT` | 16 |
-| P        | `EXTENDED_SEND` `PROFILING` `PROFILING_TXSTRT`                     | 6      |
+| P        | `EXTENDED_SEND` `PROFILING` `PROFILING_TXSTRT` `PROFILING_SPI`     | 12     |
 | EVENTS   | `EVENT_COUNTERS`                                                   | 2      |
 | ACC      | `ACCUMULATOR`                                                      | 2      |
 | TEMP     | `TEMP_COMPENSATION`                                                | 2      |
 | DEBUG    | `DEBUG`                                                            | 2      |
 
-P has 6 values, not 8: `PROFILING_TXSTRT` without `PROFILING` is an
-`#error` (`NEEDS` in the script), so it is not a value.
+P has 12 values, not 16: `PROFILING_TXSTRT` without `PROFILING` is an
+`#error` (`NEEDS` in the script), so it is not a value. `PROFILING_SPI`
+is in P because its `#if` in `dw1000_send.c` nests in `EXTENDED_SEND`.
 
 | Run                   | Compiles                                    | Time  |
 | --------------------- | ------------------------------------------- | ----- |
-| `make check`          | 211: at most two factors off the defaults   | 40 s  |
-| `make check FULL=yes` | 3072: all 4096 combinations, 1024 skipped   | 8 min |
+| `make check`          | 337: at most two factors off the defaults   | 40 s   |
+| `make check FULL=yes` | 6144: all 8192 combinations, 2048 skipped   | 16 min |
 
 The base point is the defaults, as the README's table gives them. The
 default run compiles the base, each factor through all its values, and

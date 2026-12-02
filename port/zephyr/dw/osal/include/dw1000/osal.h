@@ -92,6 +92,12 @@
 #define DW1000_WITH_PROFILING_TXSTRT			0
 #endif
 
+#if defined(CONFIG_DW1000_PROFILING_SPI)
+#define DW1000_WITH_PROFILING_SPI			1
+#else
+#define DW1000_WITH_PROFILING_SPI			0
+#endif
+
 /*----------------------------------------------------------------------*/
 /* Debug / Assert                                                       */
 /*----------------------------------------------------------------------*/
@@ -121,6 +127,33 @@ _dw1000_delay_msec(uint16_t ms) {
 
 /* A host clock, dw1000_now() in src/osal.c (<dw1000/dw1000_time.h>). */
 #define DW1000_HOST_CLOCK 1
+
+/* The cycle clock of DW1000_WITH_PROFILING_SPI: the timing API
+ * (CONFIG_TIMING_FUNCTIONS, which the option selects). On a Cortex-M
+ * with a DWT it is the 32-bit cycle counter at the CPU clock, so a
+ * difference of two readings kept to 32 bits wraps correctly; the
+ * kernel's cycle counter would not do, at 32768 Hz on an nRF52 with the
+ * RTC system timer. Started by _dw1000_spi_low_speed() (src/osal.c),
+ * which dw1000_initialise() calls before any transfer. */
+#if DW1000_WITH_PROFILING_SPI
+#if (KERNEL_VERSION_NUMBER < 0x030100) || defined(CONFIG_LEGACY_INCLUDE_PATH)
+#include <timing/timing.h>
+#else
+#include <zephyr/timing/timing.h>
+#endif
+
+#define DW1000_CYCLE_CLOCK 1
+
+static inline uint32_t
+_dw1000_cycles_get(void) {
+    return (uint32_t)timing_counter_get();
+}
+
+static inline uint32_t
+_dw1000_cycles_hz(void) {
+    return (uint32_t)timing_freq_get();
+}
+#endif
 
 
 /*----------------------------------------------------------------------*/

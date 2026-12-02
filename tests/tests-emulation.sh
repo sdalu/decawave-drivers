@@ -7,7 +7,7 @@
 # the core, the port, the fixture and each test into a temporary
 # directory, and run it.
 #
-# Three tests, each saying in its own header comment what it covers:
+# Four tests, each saying in its own header comment what it covers:
 #   smoke   a frame out and a frame back, the four callbacks, a bad FCS,
 #           the teardown of a connection (its descriptor, the model
 #           destroyed before the connection is closed), and in its
@@ -21,6 +21,9 @@
 #           which need chip time inside one driver call (the lead
 #           measurement, the late send with no retry), and five on the
 #           wire
+#   spi_profile
+#           DW1000_WITH_PROFILING_SPI: the path each SPI transfer counts
+#           in, a send, a frame, a send from rx_ok, and the line
 #   dblbuff the double receive buffer: the swinging set, HRBPT, overrun,
 #           the chip's own flags when the two pointers are aligned, and
 #           the frame whose LDE run a TRXOFF cut, reported through
@@ -94,7 +97,8 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # punish a build step that discovers its own inputs, and a test added
 # here should be added here deliberately.
 tests="smoke smoke_accumulator smoke_asan smoke_tsan timing timing_dblbuff
-       timing_profiling timing_chipclock dblbuff dblbuff_longframe"
+       timing_profiling timing_chipclock dblbuff dblbuff_longframe
+       spi_profile"
 
 status=0
 for t in $tests; do
@@ -132,6 +136,12 @@ for t in $tests; do
     # running it (dw1000_emulation_timer_hold()), which only this flag
     # compiles in
     dblbuff) extra="$extra -DDW1000_EMULATION_TEST_HOOKS=1" ;;
+    # spi_profile.c counts every SPI transfer through the link's --wrap
+    # of the port's two transfer functions, against what the driver
+    # booked; it is built with the option alone
+    spi_profile) extra="$extra -DDW1000_WITH_PROFILING_SPI=1
+			-Wl,--wrap=_dw1000_spi_send
+			-Wl,--wrap=_dw1000_spi_recv" ;;
     esac
 
     if ! $cc $cflags $sfdopt $extra $inc -DDW1000_VERSION_GIT="\"$gitver\"" \

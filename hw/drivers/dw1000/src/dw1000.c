@@ -72,6 +72,10 @@
 #include "dw1000/osal.h"
 #include "dw1000/dw1000.h"
 
+#if DW1000_WITH_PROFILING_SPI
+#include <stdio.h>
+#endif
+
 
 /*===========================================================================*/
 /* Local definitions                                                         */
@@ -1058,6 +1062,33 @@ uint16_t _dw1000_rx_get_pacc_count(dw1000_t *dw) {
 }
 
 
+#if DW1000_WITH_PROFILING_SPI
+// The cycle clock at the start of a transfer, read only when the
+// transfer counts somewhere (DW1000_WITH_PROFILING_SPI).
+static inline uint32_t
+_dw1000_spi_profile_start(const dw1000_t *dw)
+{
+    return (dw->spi_at != DW1000_SPI_AT_NONE) ? _dw1000_cycles_get() : 0;
+}
+
+// The transfer started at @p t0 is over: its time and one access to the
+// tally it counts in. spi_at is the one the start read: nothing a
+// transfer runs opens or closes a path.
+static inline void
+_dw1000_spi_profile_stop(dw1000_t *dw, uint32_t t0)
+{
+    if (dw->spi_at == DW1000_SPI_AT_NONE)
+	return;
+
+    const uint32_t      t1 = _dw1000_cycles_get();
+    dw1000_spi_tally_t *t  = &dw->spi_tally[dw->spi_at - 1];
+
+    t->cycles += (uint32_t)(t1 - t0);     // modulo 2^32: the clock wraps
+    t->count++;
+}
+#endif
+
+
 /*===========================================================================*/
 /* Exported functions                                                        */
 /*===========================================================================*/
@@ -1076,7 +1107,13 @@ void _dw1000_reg_read(dw1000_t *dw,
     size_t hdrlen;
     _dw1000_spi_header(reg, offset, false, hdr, &hdrlen);
 
+#if DW1000_WITH_PROFILING_SPI
+    const uint32_t t0 = _dw1000_spi_profile_start(dw);
+#endif
     _dw1000_spi_recv(dw->config->spi, hdr, hdrlen, data, length);
+#if DW1000_WITH_PROFILING_SPI
+    _dw1000_spi_profile_stop(dw, t0);
+#endif
 }
 
 
@@ -1091,7 +1128,13 @@ void _dw1000_reg_write(dw1000_t *dw,
     size_t hdrlen;
     _dw1000_spi_header(reg, offset, true, hdr, &hdrlen);
 
+#if DW1000_WITH_PROFILING_SPI
+    const uint32_t t0 = _dw1000_spi_profile_start(dw);
+#endif
     _dw1000_spi_send(dw->config->spi, hdr, hdrlen, data, length);
+#if DW1000_WITH_PROFILING_SPI
+    _dw1000_spi_profile_stop(dw, t0);
+#endif
 }
 
 
@@ -1176,6 +1219,9 @@ void dw1000_init(dw1000_t *dw, const dw1000_config_t *cfg) {
 #if DW1000_WITH_PROFILING_TXSTRT
     dw->tx_latency_to_txstrt.min = UINT32_MAX;
 #endif
+#endif
+#if DW1000_WITH_PROFILING_SPI
+    dw1000_spi_profile_reset(dw);      // no sample yet
 #endif
 }
 
@@ -2363,6 +2409,204 @@ uint8_t dw1000_tx_calibrate_pg_delay(dw1000_t *dw, uint16_t target_count) {
     _dw1000_pg_cal_leave(dw, &saved);
 
     return best;
+}
+#endif
+
+
+#if DW1000_WITH_PROFILING_SPI
+// SPI profile (DW1000_WITH_PROFILING_SPI)
+//----------------------------------------------------------------------
+
+uint8_t
+_dw1000_spi_profile_open(dw1000_t *dw, uint8_t at)
+{
+    const uint8_t outer = dw->spi_at;
+
+    dw->spi_tally[at - 1] = (dw1000_spi_tally_t){ 0 };
+    if (at == DW1000_SPI_AT_PASS) {
+	dw->spi_tally[DW1000_SPI_AT_RX_OK - 1] = (dw1000_spi_tally_t){ 0 };
+	dw->spi_rx_frame = 0;
+	dw->spi_rx_psdu  = 0;
+    }
+    dw->spi_at = at;
+    return outer;
+}
+
+// Cycles to nanoseconds, saturating; exact below 2^64 / 10^9 cycles,
+// which no frame comes near
+static uint64_t
+_dw1000_spi_profile_ns(uint64_t cycles)
+{
+    const uint64_t hz = _dw1000_cycles_hz();
+
+    if (cycles > UINT64_MAX / 1000000000u)
+	return UINT64_MAX;
+    return (cycles * 1000000000u) / hz;
+}
+
+// One frame into @p p: @p all its transfers, @p cb those of them made
+// inside rx_ok. Not once frames has reached UINT32_MAX: the path stops
+// as a unit, so the ranks stay those of the buckets.
+static void
+_dw1000_spi_profile_add(dw1000_spi_path_t *p, const dw1000_spi_tally_t *all,
+			const dw1000_spi_tally_t *cb, size_t psdu)
+{
+    if (p->frames == UINT32_MAX)
+	return;
+
+    const uint64_t ns    = _dw1000_spi_profile_ns(all->cycles);
+    const uint64_t cb_ns = _dw1000_spi_profile_ns(cb->cycles);
+    const uint32_t s     = (ns > UINT32_MAX) ? UINT32_MAX : (uint32_t)ns;
+    const uint32_t len   = (psdu > UINT32_MAX) ? UINT32_MAX : (uint32_t)psdu;
+    const uint64_t b     = ns >> DW1000_SPI_PROFILE_SHIFT;
+
+    p->frames++;
+    if (all->count < p->count_min) p->count_min = all->count;
+    if (all->count > p->count_max) p->count_max = all->count;
+    if (len < p->psdu_min) p->psdu_min = len;
+    if (len > p->psdu_max) p->psdu_max = len;
+    if (s > p->time_max) p->time_max = s;
+    p->count    += all->count;
+    p->time     += ns;
+    p->cb_count += cb->count;
+    p->cb_time  += cb_ns;
+    if (b < DW1000_SPI_PROFILE_BUCKETS)
+	p->bucket[b]++;
+    else
+	p->overflow++;
+}
+
+void
+_dw1000_spi_profile_close_pass(dw1000_t *dw, uint8_t outer)
+{
+    dw->spi_at = outer;
+
+    if (! dw->spi_rx_frame) {
+	if (dw->spi_profile.other_passes != UINT32_MAX)
+	    dw->spi_profile.other_passes++;
+	return;
+    }
+
+    const dw1000_spi_tally_t *pass = &dw->spi_tally[DW1000_SPI_AT_PASS  - 1];
+    const dw1000_spi_tally_t *cb   = &dw->spi_tally[DW1000_SPI_AT_RX_OK - 1];
+    const dw1000_spi_tally_t  all  = {
+	.cycles = pass->cycles + cb->cycles,
+	.count  = pass->count  + cb->count,
+    };
+    _dw1000_spi_profile_add(&dw->spi_profile.rx, &all, cb, dw->spi_rx_psdu);
+}
+
+void
+_dw1000_spi_profile_close_send(dw1000_t *dw, uint8_t outer,
+			       bool sent, size_t psdu)
+{
+    static const dw1000_spi_tally_t none = { 0 };
+
+    dw->spi_at = outer;
+
+    if (! sent) {
+	if (dw->spi_profile.refused_sends != UINT32_MAX)
+	    dw->spi_profile.refused_sends++;
+	return;
+    }
+    _dw1000_spi_profile_add(&dw->spi_profile.tx,
+			    &dw->spi_tally[DW1000_SPI_AT_SEND - 1], &none,
+			    psdu);
+}
+
+// Nanoseconds to microseconds, rounded up
+static unsigned long
+_dw1000_spi_profile_us_ceil(uint64_t ns)
+{
+    return (unsigned long)(ns / 1000 + (ns % 1000 != 0));
+}
+
+// Nanoseconds to microseconds, rounded to the nearest
+static unsigned long
+_dw1000_spi_profile_us(uint64_t ns)
+{
+    return (unsigned long)(ns / 1000 + (ns % 1000 >= 500));
+}
+
+// The bucket holding the frame of the given rank (1 based), as its upper
+// edge in microseconds, never above the exact max; the max itself when
+// the rank lies in the overflow
+static unsigned long
+_dw1000_spi_profile_rank_us(const dw1000_spi_path_t *p, uint32_t rank)
+{
+    uint32_t seen = 0;
+
+    for (size_t b = 0 ; b < DW1000_SPI_PROFILE_BUCKETS ; b++) {
+	seen += p->bucket[b];
+	if (seen >= rank) {
+	    uint64_t edge = (uint64_t)(b + 1) << DW1000_SPI_PROFILE_SHIFT;
+	    if (edge > p->time_max)
+		edge = p->time_max;
+	    return _dw1000_spi_profile_us_ceil(edge);
+	}
+    }
+    return _dw1000_spi_profile_us_ceil(p->time_max);
+}
+
+// One path's part of the line. @p split adds the driver and callback
+// parts of the sums. @p buf is sized for the longest part, every figure
+// being a bounded integer, so the part is never cut.
+static void
+_dw1000_spi_profile_path(char *buf, size_t len, const char *name,
+			 const dw1000_spi_path_t *p, bool split)
+{
+    const uint64_t range = (uint64_t)DW1000_SPI_PROFILE_BUCKETS
+			   << DW1000_SPI_PROFILE_SHIFT;
+
+    if (p->frames == 0) {
+	(void)snprintf(buf, len, "%s: N=0", name);
+	return;
+    }
+
+    // The rank of percentile p is ceil(p * N / 100)
+    const uint64_t n = p->frames;
+    const unsigned long p50 =
+	_dw1000_spi_profile_rank_us(p, (uint32_t)((n * 50 + 99) / 100));
+    const unsigned long p95 =
+	_dw1000_spi_profile_rank_us(p, (uint32_t)((n * 95 + 99) / 100));
+
+    const int head = snprintf(buf, len,
+	"%s: N=%lu, psdu %lu-%lu B, accesses %lu-%lu,"
+	" time p50/p95/max %lu/%lu/%lu us (over %lu us: %lu), total ",
+	name, (unsigned long)p->frames,
+	(unsigned long)p->psdu_min, (unsigned long)p->psdu_max,
+	(unsigned long)p->count_min, (unsigned long)p->count_max,
+	p50, p95, _dw1000_spi_profile_us_ceil(p->time_max),
+	_dw1000_spi_profile_us(range), (unsigned long)p->overflow);
+    if ((head < 0) || ((size_t)head >= len))
+	return;
+
+    if (split)
+	(void)snprintf(buf + head, len - (size_t)head,
+	    "%llu+%llu=%llu acc, %lu+%lu=%lu us",
+	    (unsigned long long)(p->count - p->cb_count),
+	    (unsigned long long)p->cb_count, (unsigned long long)p->count,
+	    _dw1000_spi_profile_us(p->time - p->cb_time),
+	    _dw1000_spi_profile_us(p->cb_time),
+	    _dw1000_spi_profile_us(p->time));
+    else
+	(void)snprintf(buf + head, len - (size_t)head,
+	    "%llu acc, %lu us",
+	    (unsigned long long)p->count, _dw1000_spi_profile_us(p->time));
+}
+
+int
+dw1000_spi_profile_format(char *buf, size_t len,
+			  const dw1000_spi_profile_t *prof)
+{
+    // Some twenty figures of at most 20 digits each, and their words
+    char rx[512], tx[512];
+
+    _dw1000_spi_profile_path(rx, sizeof(rx), "SPI rx", &prof->rx, true);
+    _dw1000_spi_profile_path(tx, sizeof(tx), "tx",     &prof->tx, false);
+    return snprintf(buf, len, "%s; %s; other passes %lu, refused sends %lu",
+		    rx, tx, (unsigned long)prof->other_passes,
+		    (unsigned long)prof->refused_sends);
 }
 #endif
 

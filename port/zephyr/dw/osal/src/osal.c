@@ -146,7 +146,20 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
         memset(data, 0, datalen);
 }
 
+/* Also starts the cycle clock of DW1000_WITH_PROFILING_SPI, once:
+ * dw1000_initialise() calls this before its first transfer, and no
+ * profiled path opens before dw1000_initialise(). Here rather than at
+ * the clock's first read, which would put a test on every timed
+ * transfer, inside the time measured. */
 void _dw1000_spi_low_speed(dw1000_spi_driver_t *spi) {
+#if DW1000_WITH_PROFILING_SPI
+    static bool timing_started;
+    if (! timing_started) {
+	timing_init();
+	timing_start();
+	timing_started = true;
+    }
+#endif
     spi->config = spi->config_low_speed;
 }
 
