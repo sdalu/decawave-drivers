@@ -22,7 +22,15 @@
  * the contract requires wake() to survive.
  */
 
+/* The generated header is <zephyr/version.h> in every kernel recent
+ * enough to have it; the unprefixed one survives only as a legacy
+ * include path, gone by default since Zephyr 4.5. Older kernels have
+ * only <version.h>. */
+#if __has_include(<zephyr/version.h>)
+#include <zephyr/version.h>
+#else
 #include <version.h>
+#endif
 #if (KERNEL_VERSION_NUMBER < 0x030100) || defined(CONFIG_LEGACY_INCLUDE_PATH)
 #include <kernel.h>
 #include <sys/printk.h>
