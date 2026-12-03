@@ -9,13 +9,14 @@
 
 % One X of the advance cycle, with --rxon, the default leads, to scale
 %   tx row:       I (frame a), X (event s), I (frame b), each a tick on
-%                 the sender's time axis; the X's first instant, armed at
-%                 the long lead and taken back, dashed
+%                 the sender's time axis; X, re-armed at the short lead,
+%                 fires at the instant of the send armed at the long lead
+%                 and taken back, so that instant is X's tick
 %   dims:         10 ms gap, 15 ms to the TRXOFF, 2 ms short lead, 10 ms gap
 %   receiver row: the sender's receiver, on after each completion, off
 %                 before the next frame is written: on 10 ms, off about
-%                 17 ms (X's off_us), on 10 ms
-%   marks:        arm 16 ms (receiver off, X armed); TRXOFF, arm 2 ms
+%                 17 ms (X's off_us, the long lead), on 10 ms
+%   marks:        arm 17 ms (receiver off, X armed); TRXOFF, arm 2 ms
 %   brace:        the pair a, b around s, whose advance is measured
 %   sources:      probe/DESIGN.md, "The advance role" (the cycle figure),
 %                 probe/src/advance.c (adv_rearmed, adv_rx_off,
@@ -30,15 +31,13 @@
   % Times in ms; \U cm per ms.
   \def\U{0.34}
   \def\Gap{10}      % after each frame's completion
-  \def\First{16}    % the long lead
+  \def\First{17}    % the long lead
   \def\Fired{2}     % the short lead
-  \def\Cancel{1}    % X taken back this far short of its first instant
   \def\Band{0.4}    % height of the receiver band
   \def\Row{1.3}     % pitch from the axis to the receiver band
   \pgfmathsetmacro\xArm{\Gap*\U}
-  \pgfmathsetmacro\xOff{(\Gap+\First-\Cancel)*\U}
-  \pgfmathsetmacro\xFirst{(\Gap+\First)*\U}
-  \pgfmathsetmacro\xX{(\Gap+\First-\Cancel+\Fired)*\U}
+  \pgfmathsetmacro\xOff{(\Gap+\First-\Fired)*\U}
+  \pgfmathsetmacro\xX{(\Gap+\First)*\U}
   \pgfmathsetmacro\xB{\xX+\Gap*\U}
   \tikzset{
     axis/.style={->, draw=s-base01, thick},
@@ -48,7 +47,6 @@
     dim/.style={<->, draw=s-base01, thin},
     guide/.style={draw=s-base1, dashed, thin},
     frame/.style={draw=s-cyan, line width=2pt},
-    gone/.style={draw=s-red, dashed, thick},
     on/.style={draw=s-blue, fill=s-blue!15},
     off/.style={draw=s-base1, fill=s-base2},
     pair/.style={decorate, decoration={brace, amplitude=5pt, mirror},
@@ -60,17 +58,14 @@
   \coordinate (a) at (0,0);
   \coordinate (arm) at (\xArm,0);
   \coordinate (cut) at (\xOff,0);
-  \coordinate (first) at (\xFirst,0);
   \coordinate (s) at (\xX,0);
   \coordinate (b) at (\xB,0);
   \draw[axis] (o) -- ($(b)+(0.8,0)$) node[at end, right, note] {t};
   \node[lbl, anchor=east] at (o) {tx};
 
   \draw[frame] (a) -- ++(0,0.45) node[above, note] {I (a)};
-  \draw[frame] (s) -- ++(0,0.45) node[above, note, anchor=south west, xshift=-3pt] {X (s)};
+  \draw[frame] (s) -- ++(0,0.45) node[above, note] {X (s), at the 17 ms send's instant};
   \draw[frame] (b) -- ++(0,0.45) node[above, note] {I (b)};
-  \draw[gone] (first) -- ++(0,0.95) node[above, note]
-    {16 ms instant, taken back};
 
   % ── The intervals ─────────────────────────────────────────────
   \coordinate (d) at (0,-0.45);
@@ -87,12 +82,12 @@
   \draw[on]  (a |- rt) rectangle (arm |- rb)
     node[midway, note] {on};
   \draw[off] (arm |- rt) rectangle (s |- rb)
-    node[midway, note] {off, about \qty{17}{\ms}: \texttt{off\_us} of X};
+    node[midway, note] {off \qty{17}{\ms}, the long lead: \texttt{off\_us} of X};
   \draw[on]  (s |- rt) rectangle (b |- rb)
     node[midway, note] {on};
   \draw[off] (b |- rt) rectangle ($(b |- rb)+(0.8,0)$);
 
-  \node[note, anchor=north] at (arm |- rb) {arm \qty{16}{\ms}};
+  \node[note, anchor=north] at (arm |- rb) {arm \qty{17}{\ms}};
   \node[note, anchor=north] at (cut |- rb) {\texttt{TRXOFF}, arm \qty{2}{\ms}};
   \draw[guide] (cut |- d) -- (cut |- rt);
   \draw[guide] (arm |- d) -- (arm |- rt);

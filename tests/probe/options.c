@@ -351,7 +351,7 @@ case_advance(void)
     parse(ARGV("advance", "send", "3"), false);
     WANT_GO_ON();
     CHECK(o.role == DW1000_PROBE_ROLE_ADVANCE && o.advance_send);
-    CHECK(o.advance.cycles == 3 && o.advance.first_us == 16000 &&
+    CHECK(o.advance.cycles == 3 && o.advance.first_us == 17000 &&
           o.advance.fired_us == 2000 && o.advance.gap_us == 10000 &&
           !o.advance.rxon && !o.advance.idleoff);
     CHECK(o.advance.sweeps == 0 && o.advance.onsweeps == 0);
@@ -379,6 +379,12 @@ case_advance(void)
     parse(ARGV("--rxon", "advance", "receive", "60"), false);
     WANT_USAGE("probe: an option given does not apply to 'advance receive'");
     parse(ARGV("--leads=1,2", "advance", "send", "3"), false);
+    WANT_USAGE("probe: these advance values cannot run");
+    /* The short lead is X's margin ahead of its first instant: from
+     * 1 ms, and below the long lead, which X and Y span in all */
+    parse(ARGV("--leads=8,0.5", "advance", "send", "3"), false);
+    WANT_USAGE("probe: these advance values cannot run");
+    parse(ARGV("--leads=2,2", "advance", "send", "3"), false);
     WANT_USAGE("probe: these advance values cannot run");
     parse(ARGV("--rxon", "tx", "3"), false);
     WANT_USAGE("probe: an option given does not apply to 'tx'");

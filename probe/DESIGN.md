@@ -893,9 +893,9 @@ frame carries, in ppm, as the first measurement had it; a second rate is
 over the time the sender's receiver was off before the frame, which the
 sender measures on its host clock under `--rxon` (README, "The advance
 role"). The second is the one the finding is about: X and Y carry a
-2 ms lead and follow about 17 ms off, W carries none and follows about
-16 ms, as the 16 ms D does. Time is the 40-bit counter unwrapped by
-accumulation (it wraps every 17.2 s).
+2 ms lead, W none and the long D 17 ms, and all four follow the same
+17 ms off. Time is the 40-bit counter unwrapped by accumulation (it
+wraps every 17.2 s).
 
 **The cycle.** Every event sits between two immediate frames, 10 ms
 each side; a cycle closes on an immediate frame, which with the next
@@ -906,28 +906,30 @@ the chip does before a frame from how long its receiver was off:
 |------|----------------------------------------------------|------------|
 | I    | nothing                                            | at once    |
 | D    | `DX_TIME` = `SYS_TIME` + 2 ms                      | delayed    |
-| X    | armed at 16 ms, `TRXOFF` at 15 ms, re-armed at 2 ms | delayed    |
-| D    | `DX_TIME` = `SYS_TIME` + 16 ms                     | delayed    |
+| X    | armed at 17 ms, `TRXOFF` at 15 ms, re-armed at 2 ms | delayed    |
+| D    | `DX_TIME` = `SYS_TIME` + 17 ms                     | delayed    |
 | Y    | 15 ms idle, then armed at 2 ms (`--idleoff`)       | delayed    |
-| W    | 16 ms idle (`--idleoff`), or t (`--sweep`)         | at once    |
-| V    | 16 ms idle, the receiver on t, then off (`--onsweep`) | at once |
+| W    | 17 ms idle (`--idleoff`), or t (`--sweep`)         | at once    |
+| V    | 17 ms idle, the receiver on t, then off (`--onsweep`) | at once |
 
-X and Y share the receiver-off time (about 17 ms) and differ in what was
-armed; W and the 16 ms D share theirs (about 16 ms) and differ in
-whether the frame waited for `DX_TIME`. Equal advances say the state of
-the receiver is what counts, not the send. W over a sweep of idle times
-says how fast the step comes; V, how fast it goes. Every value is an
-option (`--leads`, `--sweep`, `--onsweep`, `--gap`); the table has the
-defaults. With `--rxon` the receiver is started after each completion
-and stopped before the next frame is written; without it, it is never on
-but in V. One X, with `--rxon`:
+X, Y, W and the long D share one receiver-off time, the long lead
+(17 ms): X and Y differ in what was armed, W and D in whether the frame
+waited for `DX_TIME`, X and D in whether the send was taken back. Equal
+advances say the state of the receiver is what counts, not the send. X
+is taken back the short lead ahead of its first instant, so the short
+lead is at least 1 ms and below the long one. W over a sweep of idle
+times says how fast the step comes; V, how fast it goes. Every value is
+an option (`--leads`, `--sweep`, `--onsweep`, `--gap`); the table has
+the defaults. With `--rxon` the receiver is started after each
+completion and stopped before the next frame is written; without it, it
+is never on but in V. One X, with `--rxon`:
 
 ```text
 tx    I                                               X            I
     ──┼───────────────────────────────────────────────┼────────────┼─▸
       │◂─ 10 ms ──▸│◂─────── 15 ms ────────▸│◂ 2 ms ─▸│◂─ 10 ms ──▸│
 rx  ░░░▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓░░░
-                   arm 16 ms                TRXOFF, arm 2 ms
+                   arm 17 ms                TRXOFF, arm 2 ms
 ```
 
 **Why by hand.** The sender writes the frame, its frame control and

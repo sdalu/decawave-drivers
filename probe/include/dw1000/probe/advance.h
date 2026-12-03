@@ -52,9 +52,10 @@
 /* Defaults and bounds                                                       */
 /*===========================================================================*/
 
-/** @brief The long lead: X armed at it and taken back, D at it, Y and W
- *         idle for about it. */
-#define DW1000_PROBE_ADVANCE_FIRST_US   16000u
+/** @brief The long lead, the span of every receiver-off event: D at it,
+ *         X armed at it, W and V idle for it, X and Y off for it in all
+ *         (the short lead included). */
+#define DW1000_PROBE_ADVANCE_FIRST_US   17000u
 
 /** @brief The short lead: D at it, X and Y re-armed at it. */
 #define DW1000_PROBE_ADVANCE_FIRED_US    2000u
@@ -69,8 +70,9 @@
 /** @brief How long past its lead a frame's completion is waited for. */
 #define DW1000_PROBE_ADVANCE_DONE_US    50000u
 
-/** @brief How far ahead of its instant the X send is taken back. The
- *         long lead must be above it. */
+/** @brief The least margin ahead of its first instant at which the X
+ *         send is taken back. X is taken back the short lead ahead of
+ *         it, so the short lead must be at least this. */
 #define DW1000_PROBE_ADVANCE_CANCEL_US   1000u
 
 /** @brief The most values a sweep takes. */
@@ -91,11 +93,12 @@
  *
  * Every cycle sends, each between two immediate frames (kind I): a
  * delayed frame at @p fired_us (D), a send armed at @p first_us, taken
- * back by TRXOFF DW1000_PROBE_ADVANCE_CANCEL_US short of its instant and
- * re-armed at @p fired_us (X), and a delayed frame at @p first_us (D).
- * With @p idleoff, @p first_us less DW1000_PROBE_ADVANCE_CANCEL_US of
- * idle then a delayed send at @p fired_us (Y), and @p first_us of idle
- * then an immediate send (W). Per @p sweep_us value t, t of idle then an
+ * back by TRXOFF @p fired_us short of its instant and re-armed at
+ * @p fired_us (X), and a delayed frame at @p first_us (D). With
+ * @p idleoff, @p first_us less @p fired_us of idle then a delayed send
+ * at @p fired_us (Y), and @p first_us of idle then an immediate send
+ * (W). So X, Y, W and the long D all spend @p first_us with the
+ * receiver off before the frame. Per @p sweep_us value t, t of idle then an
  * immediate send (W). Per @p onsweep_us value t, @p first_us of idle,
  * the receiver on for t, then off and an immediate send (V). The cycle
  * ends on an immediate frame, which with the next cycle's first is a
@@ -123,7 +126,7 @@ struct dw1000_probe_advance_params {
                                  application has one; NULL prints `-`      */
 };
 
-/** @brief The defaults: 16 and 2 ms, 10 ms after each frame, the
+/** @brief The defaults: 17 and 2 ms, 10 ms after each frame, the
  *         receiver never on, no Y, W or V. */
 #define DW1000_PROBE_ADVANCE_PARAMS_DEFAULT {                   \
         .cycles   = 0,                                          \
@@ -136,8 +139,8 @@ struct dw1000_probe_advance_params {
  * @brief Whether a sender can run @p p.
  *
  * At least one cycle; both leads, every sweep and on time from 1 us to
- * DW1000_PROBE_ADVANCE_LEAD_MAX_US; the long lead above
- * DW1000_PROBE_ADVANCE_CANCEL_US; a gap from
+ * DW1000_PROBE_ADVANCE_LEAD_MAX_US; the short lead at least
+ * DW1000_PROBE_ADVANCE_CANCEL_US and below the long lead; a gap from
  * 1 us to DW1000_PROBE_ADVANCE_LEAD_MAX_US; at most
  * DW1000_PROBE_ADVANCE_SWEEP_MAX values per sweep. The leads against
  * the preamble airtime are the run's to check, once the radio is known.

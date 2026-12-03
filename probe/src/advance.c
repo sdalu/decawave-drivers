@@ -64,8 +64,9 @@ dw1000_probe_advance_params_valid(const struct dw1000_probe_advance_params *p,
         w = "at least one cycle";
     else if (!adv_in_range(p->first_us) || !adv_in_range(p->fired_us))
         w = "each lead from 1 us to the most";
-    else if (p->first_us <= DW1000_PROBE_ADVANCE_CANCEL_US)
-        w = "the long lead above the 1 ms X is taken back short of";
+    else if (p->fired_us < DW1000_PROBE_ADVANCE_CANCEL_US ||
+             p->fired_us >= p->first_us)
+        w = "the short lead from 1 ms (X's margin) and below the long one";
     else if (!adv_in_range(p->gap_us))
         w = "a gap from 1 us to the most";
     else if (p->sweeps > DW1000_PROBE_ADVANCE_SWEEP_MAX ||
@@ -386,8 +387,9 @@ adv_delayed(struct sender *s, uint32_t lead_us)
     adv_finish(s, &a, before);
 }
 
-/* X: armed at the long lead, taken back by TRXOFF short of it whatever
- * rxon says, re-armed at the short lead. */
+/* X: armed at the long lead, taken back by TRXOFF the short lead short
+ * of it whatever rxon says, re-armed at the short lead: off for the long
+ * lead in all. */
 static void
 adv_rearmed(struct sender *s)
 {
@@ -398,7 +400,7 @@ adv_rearmed(struct sender *s)
     adv_rx_off(s, &a);
     adv_load(s, a.kind, p->fired_us);
     a.rc = adv_arm(s, p->first_us, &first_dx);
-    adv_sleep(s, p->first_us - DW1000_PROBE_ADVANCE_CANCEL_US);
+    adv_sleep(s, p->first_us - p->fired_us);
     dw1000_txrx_off(s->dw);
     const uint32_t before = _dw1000_probe_tx_count();
     if (a.rc == 0) {
@@ -409,8 +411,8 @@ adv_rearmed(struct sender *s)
     adv_finish(s, &a, before);
 }
 
-/* Y: idle for the long lead less the cancel margin, then a delayed send
- * at the short lead. */
+/* Y: idle for the long lead less the short one, then a delayed send at
+ * the short lead: off for the long lead in all, as X. */
 static void
 adv_idle_delayed(struct sender *s)
 {
@@ -419,7 +421,7 @@ adv_idle_delayed(struct sender *s)
 
     adv_rx_off(s, &a);
     adv_load(s, a.kind, p->fired_us);
-    adv_sleep(s, p->first_us - DW1000_PROBE_ADVANCE_CANCEL_US);
+    adv_sleep(s, p->first_us - p->fired_us);
     const uint32_t before = _dw1000_probe_tx_count();
     a.wait_us = p->fired_us;
     a.armed   = true;

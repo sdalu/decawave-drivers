@@ -128,7 +128,7 @@ usage(FILE *out, const char *prog)
         "  --settle-give-up=S     rx: give up after (default 900)\n"
         "                    each --settle-* implies --settle\n"
         "  --leads=MS,MS     advance send: the long and the short lead\n"
-        "                    (default 16,2)\n"
+        "                    (default 17,2)\n"
         "  --gap=MS          advance send: after each frame (default 10)\n"
         "  --rxon            advance send: the receiver on between the sends\n"
         "                    (default: never on)\n"

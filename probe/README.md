@@ -158,7 +158,7 @@ probe [options] info | config | power
   --settle-threshold=DEG  the spread of those means below (default 0.2)
   --settle-give-up=S      stop trying after (default 900)
                     each --settle-* implies --settle
-  --leads=MS,MS     advance send: the long and the short lead (16,2)
+  --leads=MS,MS     advance send: the long and the short lead (17,2)
   --gap=MS          advance send: after each frame (default 10)
   --rxon            advance send: the receiver on between the sends
   --idleoff         advance send: the Y and W frames too
@@ -710,7 +710,7 @@ The sender's lines: `SETUP`, an `ADVANCE` banner, then per cycle a
 `TEMP` line and one `ADVTX` line per frame, in send order:
 
 ```text
-ADVANCE side=send cycles=150 first_us=16000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
+ADVANCE side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
 ADVTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
 ADVTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
 ```
@@ -750,11 +750,11 @@ condition is 0:
 frames: sent 54, received 54, unreceived -, unpaired -
 receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
 kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
-D      2.000     3   0     +0.02    0.01      0.01   +0.009   2.019       +0.009
-D     16.000     3   0     +0.01    0.01      0.01   +0.001  16.014       +0.001
-I      0.000     5   0     -0.00    0.01      0.00        -       -            -
-V      0.500     3   0     +0.02    0.00      0.00   +0.031   0.112       +0.137
-X      2.000     3   0     +0.02    0.01      0.00   +0.011  17.089       +0.001
+D      2.000     3   0     +0.01    0.00      0.00   +0.006   2.014       +0.006
+D     17.000     3   0     +0.02    0.00      0.00   +0.001  17.018       +0.001
+I      0.000     5   0     +0.00    0.01      0.00        -       -            -
+V      0.500     3   0     +0.02    0.01      0.00   +0.032   0.132       +0.120
+X      2.000     3   0     +0.02    0.00      0.00   +0.008  17.110       +0.001
 ```
 
 One line per condition, kind and lead: the pairs, the outliers (`out`),
@@ -766,8 +766,8 @@ advance over it (`rate_off_ppm`). `unreceived` and `unpaired` list the
 frame numbers the receiver missed and the events left outside a pair.
 X is listed at the lead it fired with, so its `rate_ppm` is over 2 ms
 though its receiver was off about 17 ms; its `rate_off_ppm` is over the
-17 ms. A short off time magnifies the stamps' noise: V's 112 us above
-turns 0.02 ns into 0.14 ppm.
+17 ms. A short off time magnifies the stamps' noise: V's 132 us above
+turns 0.02 ns into 0.12 ppm.
 
 Every figure is a median, and the drift each pair takes is the median
 of the control pairs within 0.5 s of it. A few pairs per run are far
@@ -792,7 +792,7 @@ with `--rxon`:
 |------|------------------------------------------------------|
 | I    | the write and the start, tens of us                   |
 | D    | the lead                                             |
-| X    | the long lead less 1 ms, then the short lead (17 ms) |
+| X    | the long lead less the short, then the short (17 ms) |
 | Y    | the same, idle in place of the armed send             |
 | W    | the idle time                                        |
 | V    | from the `TRXOFF` that ends its on time: tens of us   |
