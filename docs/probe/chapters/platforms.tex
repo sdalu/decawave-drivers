@@ -13,7 +13,7 @@ The re-arm and every count a role reports are the probe's.
     \toprule
      & Raspberry Pi (\texttt{app/unix}) & Zephyr board (\texttt{probe} shell noun) \\
     \midrule
-    roles & \texttt{twr\_init} \texttt{twr\_resp} \texttt{tx} \texttt{rx} \texttt{temperature} \texttt{advance} & the same but \texttt{advance}, not wired yet, plus \texttt{temp} as an old name for \texttt{temperature} \\
+    roles & \texttt{twr\_init} \texttt{twr\_resp} \texttt{tx} \texttt{rx} \texttt{temperature} \texttt{advance} & the same, plus \texttt{temp} as an old name for \texttt{temperature} \\
     read-backs & \texttt{info} \texttt{config} \texttt{power} & the same, plus \texttt{radio}; \texttt{power <dB>} and \texttt{radio <options>} also set \\
     radio & the options of \cref{tab:running-radio} & the same options, on a role or on \texttt{probe radio}; antenna delays default to 16433 \\
     settings & node, addresses, radio, power, buffering hold for the process & \texttt{probe node}, \texttt{probe addr}, \texttt{probe radio}, \texttt{probe power}, \texttt{probe dblbuff} \\

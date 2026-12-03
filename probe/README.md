@@ -816,7 +816,7 @@ are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |
-| roles | `twr_init` `twr_resp` `tx` `rx` `temperature` `advance` | the same but `advance`, not wired yet, plus `temp` as an old name for `temperature` |
+| roles | `twr_init` `twr_resp` `tx` `rx` `temperature` `advance` | the same, plus `temp` as an old name for `temperature` |
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
