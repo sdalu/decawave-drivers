@@ -709,6 +709,20 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.6.2
+
+- On Zephyr, a counter the devicetree chooses as
+  `decawave,dw1000-profile-counter` times the SPI profile, and its times
+  are then elapsed time, sleep included. Without the choice the profile
+  keeps the timing API (the DWT cycle counter on a Cortex-M), which
+  stops while the core sleeps in WFI.
+- The probe's advance role: every receiver-off event of the cycle (X,
+  Y, W, V and the long D) spans the long lead, now 17 ms by default
+  (16 ms before, for W, V and the long D). The short lead must be at
+  least 1 ms and below the long one; `--leads` outside that is refused.
+  `tools/advance-analyse.rb` reports medians, a 95 % interval and an
+  outlier count in place of the mean, its drift a median too.
+
 ### 1.6.1
 
 - `dw1000_spi_profile_format()` writes the line straight into its
