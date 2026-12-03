@@ -17,7 +17,7 @@ The re-arm and every count a role reports are the probe's.
     read-backs & \texttt{info} \texttt{config} \texttt{power} & the same, plus \texttt{radio}; \texttt{power <dB>} and \texttt{radio <options>} also set \\
     radio & the options of \cref{tab:running-radio} & the same options, on a role or on \texttt{probe radio}; antenna delays default to 16433 \\
     settings & node, addresses, radio, power, buffering hold for the process & \texttt{probe node}, \texttt{probe addr}, \texttt{probe radio}, \texttt{probe power}, \texttt{probe dblbuff} \\
-    role options & before the role & after it; the two addresses are options too; no \texttt{--lead}, \texttt{--io}, \texttt{--cpu} yet \\
+    role options & before the role or after its arguments & after them; the two addresses are options too; no \texttt{--lead}, \texttt{--io}, \texttt{--cpu} yet \\
     a setting lasts & one invocation, defaults every time & until changed: settings stick \\
     run length & unbounded: the line buffer grows & the 64-line buffer: twr counts up to 60, \texttt{rx}/\texttt{temperature} up to \qty{62}{\s}, the settle give-up up to 62 windows \\
     \bottomrule

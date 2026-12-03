@@ -43,7 +43,7 @@ void
 usage(FILE *out, const char *prog)
 {
     fprintf(out,
-        "usage: %s [options] <role> <arguments>\n"
+        "usage: %s [options] <role> <arguments> [options]\n"
         "\n"
         "roles:\n"
         "  twr_init <own_addr> <peer_addr> <count>\n"
@@ -599,6 +599,35 @@ parse_positional(struct probe_options *o, char **args, int nargs)
     return PROBE_PARSE_GO_ON;
 }
 
+/* Options given after the role's arguments, the order a board's shell
+ * takes (`probe advance send 150 --rxon`), moved in front of the verb,
+ * in their order, so that the loop of parse_args() reads them as if they
+ * led and every check of an option holds wherever it was given. After
+ * the verb a word is an option when it starts with "--" and is more
+ * than that, which no positional argument (an address, a count, a side)
+ * does; a "--" before the verb ends the options, and nothing after it
+ * moves. */
+static void
+hoist_options(int argc, char *argv[])
+{
+    int verb = 1;
+
+    for (; verb < argc && argv[verb][0] == '-'; verb++)
+        if (strcmp(argv[verb], "--") == 0)
+            return;
+
+    for (int i = verb + 1; i < argc; i++) {
+        if (strncmp(argv[i], "--", 2) != 0 || argv[i][2] == '\0')
+            continue;
+
+        char *opt = argv[i];
+
+        memmove(&argv[verb + 1], &argv[verb],
+                (size_t)(i - verb) * sizeof(argv[0]));
+        argv[verb++] = opt;
+    }
+}
+
 /* argv into o, every refusal made before the chip is touched: the exit
  * code to leave with, PROBE_PARSE_GO_ON for a run, or
  * PROBE_PARSE_VERSION for the caller to print the version. */
@@ -613,6 +642,7 @@ parse_args(int argc, char *argv[], struct probe_options *o)
          i++)
         value_options[i].seen = false;
 
+    hoist_options(argc, argv);
     while (argc > 1 && argv[1][0] == '-') {
         const char *a = argv[1];
         const char *why;

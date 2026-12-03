@@ -98,6 +98,10 @@ probe [options] advance send <cycles>
 probe [options] advance receive <seconds>
 probe [options] info | config | power
 
+  The options go before the role or after its arguments, the order
+  a board's shell takes (probe advance send 150 --rxon); a -- before
+  the role ends them.
+
   own_addr    this node's address, hex accepted (0xc939)
   peer_addr   the responder's (twr_init only, and not own_addr);
               twr_resp answers whoever polls it and takes none
@@ -826,7 +830,7 @@ are the probe's.
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
-| role options | before the role | after it; the two addresses are options too; no `--lead`, `--io`, `--cpu` yet |
+| role options | before the role or after its arguments | after them; the two addresses are options too; no `--lead`, `--io`, `--cpu` yet |
 | a setting lasts | one invocation, defaults every time | until changed: settings stick |
 | run length | unbounded: the line buffer grows | the 64-line buffer: twr counts up to 60, `rx`/`temperature` up to 62 s, the settle give-up up to 62 windows |
 

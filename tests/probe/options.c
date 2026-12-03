@@ -716,7 +716,7 @@ case_help_version(void)
 {
     parse(ARGV("--help"), false);
     CHECK(p.rc == EXIT_OK);
-    CHECK(starts(p.out, "usage: probe [options] <role> <arguments>\n"));
+    CHECK(starts(p.out, "usage: probe [options] <role> <arguments> [options]\n"));
     CHECK(p.err[0] == '\0');
 
     /* main() prints the version, since its bitters half is main()'s. */
@@ -736,6 +736,50 @@ case_double_dash(void)
     /* After "--", an option is read as the verb. */
     parse(ARGV("--", "--settle", "rx"), false);
     WANT_USAGE("probe: unknown role '--settle'");
+    return NULL;
+}
+
+/* Options after the role's arguments, the order a board's shell takes:
+ * read as if they led, checked as if they led, and none after a "--". */
+static const char *
+case_options_after(void)
+{
+    parse(ARGV("advance", "send", "2", "--leads=8,1.5", "--gap=5",
+               "--rxon", "--idleoff", "--sweep=0.1,0.2", "--onsweep=0.5"),
+          false);
+    WANT_GO_ON();
+    CHECK(o.role == DW1000_PROBE_ROLE_ADVANCE && o.advance_send);
+    CHECK(o.advance.cycles == 2 && o.advance.first_us == 8000 &&
+          o.advance.fired_us == 1500 && o.advance.gap_us == 5000 &&
+          o.advance.rxon && o.advance.idleoff);
+    CHECK(o.advance.sweeps == 2 && o.advance.sweep_us[1] == 200 &&
+          o.advance.onsweeps == 1 && o.advance.onsweep_us[0] == 500);
+
+    /* Split between the two places, the radio's among them */
+    parse(ARGV("--rxon", "advance", "send", "3", "--idleoff",
+               "--node=B2", "--sfd=decawave"), false);
+    WANT_GO_ON();
+    CHECK(o.advance.cycles == 3 && o.advance.rxon && o.advance.idleoff);
+    CHECK(strcmp(o.node_name, "B2") == 0);
+
+    /* The positional arguments stay where they were */
+    parse(ARGV("twr_init", "0x0b", "0x0d", "5", "--ss"), false);
+    WANT_GO_ON();
+    CHECK(o.twr.ss && o.twr.own_addr == 0x0b && o.twr.peer_addr == 0x0d);
+    CHECK(o.count == 5 && o.twr.count == 5);
+
+    /* The same refusals as before the role */
+    parse(ARGV("advance", "receive", "60", "--rxon"), false);
+    WANT_USAGE("probe: an option given does not apply to 'advance receive'");
+    parse(ARGV("--gap=5", "advance", "send", "2", "--gap=6"), true);
+    if (p.status != EXIT_ERROR ||
+        !starts(p.err, "--gap given twice: one value decides\n"))
+        return REASON("--gap before and after: exit %d, stderr '%.*s'",
+                      p.status, LINE(p.err));
+
+    /* After a "--", nothing is an option */
+    parse(ARGV("--", "advance", "send", "3", "--rxon"), false);
+    WANT_USAGE("usage: probe ");
     return NULL;
 }
 
@@ -775,6 +819,7 @@ main(void)
     step("radio options pass through",     case_radio());
     step("--help, --version",              case_help_version());
     step("\"--\" ends the options",        case_double_dash());
+    step("options after the arguments",   case_options_after());
     step("unknown option, unknown verb",   case_unknown());
 
     return failures == 0 ? 0 : 1;

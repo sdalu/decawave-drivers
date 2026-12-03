@@ -31,6 +31,10 @@ probe [options] temperature [<seconds>]
 probe [options] advance send <cycles>
 probe [options] advance receive <seconds>
 probe [options] info | config | power
+
+  The options go before the role or after its arguments, the order
+  a board's shell takes (probe advance send 150 --rxon); a -- before
+  the role ends them.
 \end{lstlisting}
 
 \begin{table}[htbp]
