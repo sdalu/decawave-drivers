@@ -128,21 +128,55 @@ _dw1000_delay_msec(uint16_t ms) {
 /* A host clock, dw1000_now() in src/osal.c (<dw1000/dw1000_time.h>). */
 #define DW1000_HOST_CLOCK 1
 
-/* The cycle clock of DW1000_WITH_PROFILING_SPI: the timing API
- * (CONFIG_TIMING_FUNCTIONS, which the option selects). On a Cortex-M
- * with a DWT it is the 32-bit cycle counter at the CPU clock, so a
- * difference of two readings kept to 32 bits wraps correctly; the
- * kernel's cycle counter would not do, at 32768 Hz on an nRF52 with the
- * RTC system timer. Started by _dw1000_spi_low_speed() (src/osal.c),
- * which dw1000_initialise() calls before any transfer. */
+/* The cycle clock of DW1000_WITH_PROFILING_SPI, a 32-bit counter, so
+ * that a difference of two readings kept to 32 bits wraps correctly.
+ * Started by _dw1000_spi_low_speed() (src/osal.c), which
+ * dw1000_initialise() calls before any transfer.
+ *
+ * With a counter chosen in the devicetree
+ * (decawave,dw1000-profile-counter), that counter: it runs while the
+ * core sleeps, so a transfer the thread waits for in k_sem_take() is
+ * timed whole. On an nRF52840, a TIMER at prescaler 0, 16 MHz.
+ *
+ * Without one, the timing API (CONFIG_TIMING_FUNCTIONS, which the
+ * option then selects): on a Cortex-M the DWT cycle counter at the CPU
+ * clock, which stops while the core sleeps in WFI, so a transfer counts
+ * only the CPU's own time around it.
+ *
+ * The kernel's cycle counter would do for neither, at 32768 Hz on an
+ * nRF52 with the RTC system timer. */
 #if DW1000_WITH_PROFILING_SPI
+#define DW1000_CYCLE_CLOCK 1
+
+#if DT_HAS_CHOSEN(decawave_dw1000_profile_counter)
+#if (KERNEL_VERSION_NUMBER < 0x030100) || defined(CONFIG_LEGACY_INCLUDE_PATH)
+#include <drivers/counter.h>
+#else
+#include <zephyr/drivers/counter.h>
+#endif
+
+#define DW1000_CYCLE_COUNTER \
+    DEVICE_DT_GET(DT_CHOSEN(decawave_dw1000_profile_counter))
+
+/* _dw1000_spi_low_speed() has checked the counter is ready, started
+ * and 32 bits wide, so the read has no failure left to report */
+static inline uint32_t
+_dw1000_cycles_get(void) {
+    uint32_t ticks = 0;
+    (void)counter_get_value(DW1000_CYCLE_COUNTER, &ticks);
+    return ticks;
+}
+
+static inline uint32_t
+_dw1000_cycles_hz(void) {
+    return counter_get_frequency(DW1000_CYCLE_COUNTER);
+}
+#else
 #if (KERNEL_VERSION_NUMBER < 0x030100) || defined(CONFIG_LEGACY_INCLUDE_PATH)
 #include <timing/timing.h>
 #else
 #include <zephyr/timing/timing.h>
 #endif
-
-#define DW1000_CYCLE_CLOCK 1
 
 static inline uint32_t
 _dw1000_cycles_get(void) {
@@ -153,6 +187,7 @@ static inline uint32_t
 _dw1000_cycles_hz(void) {
     return (uint32_t)timing_freq_get();
 }
+#endif
 #endif
 
 

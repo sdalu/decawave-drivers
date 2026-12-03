@@ -644,12 +644,25 @@ total A acc, T us; other passes P, refused sends R
 The port supplies the clock: `DW1000_CYCLE_CLOCK`,
 `_dw1000_cycles_get()` and `_dw1000_cycles_hz()` in its
 `<dw1000/osal.h>` (Zephyr, Unix, emulation, null); elsewhere the option
-stops the build. On Zephyr the clock is the timing API
-(`CONFIG_TIMING_FUNCTIONS`, selected by `CONFIG_DW1000_PROFILING_SPI`):
-on a Cortex-M the DWT cycle counter at the CPU clock, 64 MHz on an
-nRF52840, started by the port when `dw1000_initialise()` sets the low
-SPI speed. The cost of its two reads per transfer on the board is still
-to be measured there.
+stops the build. On Zephyr the port starts the clock when
+`dw1000_initialise()` sets the low SPI speed, and the clock is either:
+
+| Devicetree                                  | Clock                                 | Times      |
+| ------------------------------------------- | ------------------------------------- | ---------- |
+| chooses `decawave,dw1000-profile-counter`   | that counter, 32 bits                 | elapsed    |
+| no such choice                              | the timing API (DWT on a Cortex-M)    | CPU only   |
+
+On an nRF52840 the counter is a TIMER at prescaler 0, 16 MHz:
+
+```dts
+/ { chosen { decawave,dw1000-profile-counter = &timer3; }; };
+&timer3 { status = "okay"; prescaler = <0>; };
+```
+
+The DWT counter stops while the core sleeps in WFI, and a thread
+waiting for an SPI transfer sleeps: a transfer then counts only the
+CPU's own time around it. A counter that is not ready or not 32 bits
+wide stops the node with `k_panic()` at the first `dw1000_initialise()`.
 
 ## What the driver does not do
 

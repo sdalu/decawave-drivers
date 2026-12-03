@@ -153,11 +153,29 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
  * transfer, inside the time measured. */
 void _dw1000_spi_low_speed(dw1000_spi_driver_t *spi) {
 #if DW1000_WITH_PROFILING_SPI
-    static bool timing_started;
-    if (! timing_started) {
+    static bool clock_started;
+    if (! clock_started) {
+#if DT_HAS_CHOSEN(decawave_dw1000_profile_counter)
+	// A counter that is not ready, or not 32 bits wide, would give
+	// every transfer a wrong time: stop here rather than profile
+	const struct device *counter = DW1000_CYCLE_COUNTER;
+	if (! device_is_ready(counter) ||
+	    (counter_get_max_top_value(counter) != UINT32_MAX)) {
+	    printk("dw1000: profile counter %s not ready or not 32-bit\n",
+		   counter->name);
+	    k_panic();
+	}
+	const int rc = counter_start(counter);
+	if ((rc != 0) && (rc != -EALREADY)) {
+	    printk("dw1000: profile counter %s: start failed (%d)\n",
+		   counter->name, rc);
+	    k_panic();
+	}
+#else
 	timing_init();
 	timing_start();
-	timing_started = true;
+#endif
+	clock_started = true;
     }
 #endif
     spi->config = spi->config_low_speed;
