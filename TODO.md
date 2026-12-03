@@ -145,3 +145,75 @@ variant, and the step edits. Risks, most serious first:
 6. Not measured: whether every one of the 1-in-8 failures is a host-time
    deadline; the `STUB_DELIVER_GAP_US` pacing may be a second cause.
 7. Not checked: `dw1000_lead.c` seeing `h2 − h0 == 0` while frozen.
+
+
+## Fewer and cheaper SPI accesses per frame on Zephyr
+
+**Status**: designed, not built; the measurements below are the case.
+
+### Problem
+
+On an nRF52840-MDK with Zephyr 4.4, SPIM3 at 16 MHz, redskin's received
+frame costs 22 to 23 register accesses and about 1 ms of SPI time
+(`DW1000_WITH_PROFILING_SPI`, the chosen counter): 12 in the driver's
+pass, 11 in the callback. A send costs 10 to 11. One access, a 5-octet
+read of `DEV_ID`, splits as follows (mean of 1000, ns):
+
+| Build | Setup  | Transfer | Wake-up | Access |
+|-------|--------|----------|---------|--------|
+| -Os   | 8 530  | 12 069   | 20 101  | 40 701 |
+| -O2   | 7 295  | 10 000   | 14 001  | 31 296 |
+
+Setup is `spi_transceive()` to the first `nrfx_spim_xfer()`; transfer
+is to the last SPIM interrupt; wake-up is from that interrupt to the
+caller running again, through the `spi_context` semaphore. The bus
+carries the octets for about 3 us of the 12 to 10; the wake-up alone is
+a third to half of the access. Zephyr 4.5's SPIM driver adds about 5 us
+of setup.
+
+### Design
+
+Two independent halves; either pays alone.
+
+1. **Port: a polled path for small accesses.** On the Nordic SPIM, an
+   access of at most `CONFIG_DW1000_SPI_ONE_BUFFER_MAX` octets is run by
+   the port itself: take the SPI bus's lock, start the SPIM, spin on its
+   END event, release. No semaphore and no thread switch. Larger
+   accesses (frame data) keep `spi_transceive()`.
+
+   ```text
+   now:    setup ─▸ xfer ─▸ irq ─▸ k_sem_give ─▸ switch ─▸ caller
+   polled: setup ─▸ xfer ─▸ spin on END ─────────────────▸ caller
+   ```
+
+   Gain: the wake-up, 14 to 20 us an access, about 0.3 to 0.45 ms a
+   received frame. Cost: Nordic-only code in `port/zephyr`, beside
+   Zephyr's driver and against its internals (the bus lock, the chip
+   select, the SPIM instance), which 4.5 rewrote; the CPU spins for the
+   transfer, 10 to 12 us. The legacy SPI controller, which the same
+   frame runs on in 926 us against 1000 on SPIM3, is a cheaper first
+   step: a devicetree change, measured.
+
+2. **Driver: fewer accesses.** Every access is a register file and an
+   offset; the octets of one file read in one access cost one header
+   instead of two. Candidates, to rank on a trace of a real pass:
+
+   - fields of one file read in separate accesses in the pass (the
+     reception's `RX_FINFO`, `RX_TIME`, the diagnostics), read once and
+     kept for the callback, which reads them again;
+   - `SYS_STATUS` read twice in a row at the start of a double-buffered
+     pass, as the emulation's trace shows;
+   - values fixed by the configuration (`DRX_CONF`, `LDE_IF` fields)
+     read per frame, cached at configure time.
+
+   The callback's 11 are the stack's (spank): what the driver keeps, it
+   can hand over through `dw1000_rx_get_info()` and its siblings without
+   a new access.
+
+### Cost
+
+Half 1 is a port change with its own test on the bench (the M5 split
+again, and the frame time). Half 2 changes the order and the number of
+accesses the emulation's `tests/spi-trace.sh` records, so each merge is
+checked against the model, and needs the list of a real pass first: the
+SPI profile counts accesses, it does not name them.
