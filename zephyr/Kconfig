@@ -156,6 +156,7 @@ config DW1000_TEMP_COMPENSATION
 config DW1000_SPI_ONE_BUFFER_MAX
         int "Largest register access sent as one SPI buffer, 0 for none"
 	range 0 256
+	default 64 if SOC_NRF52840
 	default 32 if SOC_FAMILY_NORDIC_NRF || SOC_FAMILY_NRF
 	default 0
 	help
@@ -168,18 +169,18 @@ config DW1000_SPI_ONE_BUFFER_MAX
 	  its legacy SPI, 2 to 3 us on the nRF52832 and nothing there
 	  past about 15 octets, and a controller that chains buffers
 	  for free gains nothing from the copy. The default is
-	  therefore 32 on the Nordic nRF family, where the cost was
-	  measured, and 0 elsewhere: measure the controller before
-	  raising it. 0 leaves every access as two buffers and compiles
-	  the copy out.
+	  therefore 64 on the nRF52840, where 64 against 32 saves about
+	  16 us a received frame, 32 on the rest of the Nordic nRF
+	  family, where the cost was measured, and 0 elsewhere: measure
+	  the controller before raising it. 0 leaves every access as two
+	  buffers and compiles the copy out.
 
 	  The copy is paid in stack by every thread that reads or
-	  writes a register: 48 bytes more for a write and 72 for a
-	  read at 32, 272 and 520 at 256 (compiler figures, Cortex-M4,
-	  -Os), so size the stacks for the value chosen. The lead of a
-	  delayed send depends on it
-	  too (140 us on SPIM3): a lead fixed by hand is tied to this
-	  value.
+	  writes a register: 40 bytes more for a write and 64 for a
+	  read at 32, 72 and 128 at 64, 264 and 512 at 256 (compiler
+	  figures, Cortex-M4, -Os), so size the stacks for the value
+	  chosen. The lead of a delayed send depends on it too (140 us
+	  on SPIM3): a lead fixed by hand is tied to this value.
 
 endif
 

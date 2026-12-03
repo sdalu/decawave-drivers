@@ -190,8 +190,9 @@ One option belongs to the Zephyr port only and does not change the
 headers: `CONFIG_DW1000_SPI_ONE_BUFFER_MAX`. A register access is a
 header followed by its data. Some SPI controllers send two buffers as
 two transfers, which is slow, so an access of at most this many octets
-(header included) is copied into one buffer instead. The default is 32
-on Nordic nRF SoCs and 0 (off) everywhere else.
+(header included) is copied into one buffer instead. The default is 64
+on the nRF52840, 32 on the other Nordic nRF SoCs and 0 (off) everywhere
+else.
 
 How much it gains depends on the controller (median of 200 accesses):
 
