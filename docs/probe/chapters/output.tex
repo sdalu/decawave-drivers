@@ -488,7 +488,7 @@ It also reads logs in a positional form, \texttt{TX} or \texttt{RX}, then the ki
 Its output, on the emulation's logs (\texttt{make tests}), where every condition is 0:
 
 \begin{lstlisting}[style=out]
-frames: sent 54, received 54, unreceived -, unpaired -
+frames: sent 54, received 54, unreceived -, unpaired -, damaged tx - rx -
 receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
 kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
 D      2.000     3   0     +0.01    0.00      0.00   +0.006   2.014       +0.006
@@ -499,7 +499,7 @@ X      2.000     3   0     +0.02    0.00      0.00   +0.008  17.110       +0.001
 \end{lstlisting}
 
 The first line counts the frames of each log.
-\texttt{unreceived} lists the frame numbers the receiver missed; \texttt{unpaired}, the events left outside a pair.
+\texttt{unreceived} lists the frame numbers the receiver missed; \texttt{unpaired}, the events left outside a pair; \texttt{damaged}, the numbers of the lines of each log skipped because they do not parse (a key that lost its \texttt{=}, a stamp that lost a digit), which a console that drops characters produces.
 The second is the drift of the two clocks over the whole run, from the pairs with nothing between (\cref{sec:advance-method}).
 Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the control, the pairs with nothing between.
 

@@ -66,13 +66,23 @@ module AdvanceAnalyse
         (d > (1 << 39) ? d - (1 << 40) : d).to_f
     end
 
-    # What a log reads into: frame number to Frame
+    # What a log reads into: frame number to Frame, and the numbers of
+    # the lines it skipped as damaged
     module Log
+        # A line of the right kind that does not parse: a console that
+        # drops characters (`index=3` arriving as `index`) gives these
+        class Damaged < StandardError; end
+
         def self.read(path, tag, legacy)
-            File.foreach(path).with_object({}) do |line, frames|
+            damaged = []
+            frames = File.foreach(path).with_index(1)
+                         .with_object({}) do |(line, no), h|
                 seq, frame = parse(line, tag, legacy)
-                frames[seq] = frame if frame
+                h[seq] = frame if frame
+            rescue Damaged
+                damaged << no
             end
+            [frames, damaged]
         end
 
         def self.parse(line, tag, legacy)
@@ -84,11 +94,17 @@ module AdvanceAnalyse
             positional(words[1..])
         end
 
-        # ADVTX / ADVRX: key=value
+        # ADVTX / ADVRX: key=value; damaged when a word is no pair, or
+        # the kind, the frame number, the lead or the stamp is not one
         def self.keyed(words)
+            raise Damaged unless words.all? { it.include?("=") }
+
             f = words.to_h { it.split("=", 2) }
             ts = f["tx"] || f["rx"]
-            return if ts.nil? || ts == "-" || (f["status"] || "ok") != "ok"
+            raise Damaged unless f["kind"]&.match?(/\A[A-Z]\z/) &&
+                                 [f["seq"], f["lead_us"]].all? { count(it) } &&
+                                 (ts == "-" || count(ts))
+            return if ts == "-" || (f["status"] || "ok") != "ok"
 
             [f["seq"].to_i,
              Frame.new(f["kind"], f["lead_us"].to_i, ts.to_i,
@@ -114,16 +130,19 @@ module AdvanceAnalyse
 
     # The two logs, paired
     class Run
-        attr_reader :tx, :rx
+        attr_reader :tx, :rx, :damaged
 
         def self.load(tx_path, rx_path)
-            new(Log.read(tx_path, "ADVTX", "TX"),
-                Log.read(rx_path, "ADVRX", "RX"))
+            tx, tx_damaged = Log.read(tx_path, "ADVTX", "TX")
+            rx, rx_damaged = Log.read(rx_path, "ADVRX", "RX")
+            new(tx, rx, damaged: { tx: tx_damaged, rx: rx_damaged })
         end
 
-        def initialize(tx, rx)
+        # damaged: the line numbers each log skipped
+        def initialize(tx, rx, damaged: { tx: [], rx: [] })
             @tx = tx
             @rx = rx
+            @damaged = damaged
         end
 
         # [a, b, s]: s the frame between, nil for none
@@ -260,7 +279,9 @@ module AdvanceAnalyse
         drift = format("%+.3f", run.drift * 1e6)
         "frames: sent #{run.tx.size}, received #{run.rx.size}, " \
             "unreceived #{list(run.unreceived)}, " \
-            "unpaired #{list(run.unpaired)}\n" \
+            "unpaired #{list(run.unpaired)}, " \
+            "damaged tx #{list(run.damaged[:tx])} " \
+            "rx #{list(run.damaged[:rx])}\n" \
             "receiver drift against the sender: #{drift} ppm, median " \
             "(#{run.base.size} pairs with nothing between; " \
             "local window #{WINDOW} s)"

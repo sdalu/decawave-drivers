@@ -23,9 +23,14 @@
 # out at GAIN_NS and the control at 0, within TOLERANCE_NS, and the
 # jumped control pairs must be counted as outliers.
 #
+# Last, a log with one line damaged as a console damages them (a key
+# that lost its `=`, a stamp that lost a digit to a letter): those lines
+# are skipped and their numbers reported, and every other line is read.
+#
 # Prints one line per check, "ok: ..." or "FAIL: ...", and exits 1 on any
 # failure, as the C tests do.
 
+require "tmpdir"
 require_relative "../../probe/tools/advance-analyse"
 
 TOLERANCE_NS = 0.05
@@ -75,6 +80,20 @@ def jumped_run
     AdvanceAnalyse::Run.new(tx, rx)
 end
 
+# The damaged log: three good lines, two damaged
+DAMAGED_LOG = <<~LOG
+    ADVTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=1000 dx=- status=ok
+    ADVTX kind=D seq=2 cycle=0 index lead_us=2000 tx=2000 dx=1990 status=ok
+    junk ADVTX kind=I seq=3 cycle=0 index=2 lead_us=0 tx=3000 dx=- status=ok
+    ADVTX kind=I seq=4 cycle=0 index=3 lead_us=0 tx=40O0 dx=- status=ok
+    ADVTX kind=I seq=5 cycle=0 index=4 lead_us=0 tx=5000 dx=- status=ok
+LOG
+damaged_frames, damaged_lines = Dir.mktmpdir do |d|
+    path = File.join(d, "tx.log")
+    File.write(path, DAMAGED_LOG)
+    AdvanceAnalyse::Log.read(path, "ADVTX", "TX")
+end
+
 groups = run.groups
 far = groups.reject { it.median_ns.abs <= TOLERANCE_NS }
 built = jumped_run
@@ -105,6 +124,10 @@ failed = [
     check("analyser: control pairs that jumped move no advance",
           jump_far.empty? ? nil : jumped.values.map { AdvanceAnalyse.line(it) }
                                         .join("; ")),
+    check("analyser: damaged lines skipped and reported",
+          damaged_frames.keys == [1, 3, 5] && damaged_lines == [2, 4] ? nil :
+              "frames #{damaged_frames.keys.inspect}, " \
+              "damaged #{damaged_lines.inspect}"),
     check("analyser: control pairs that jumped are outliers",
           jumped["I"]&.outliers == jumps ? nil :
               "#{jumped["I"]&.outliers} outliers, want #{jumps}")

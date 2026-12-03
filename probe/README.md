@@ -747,7 +747,7 @@ Its output, on the emulation's logs (`make tests`), where every
 condition is 0:
 
 ```text
-frames: sent 54, received 54, unreceived -, unpaired -
+frames: sent 54, received 54, unreceived -, unpaired -, damaged tx - rx -
 receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
 kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
 D      2.000     3   0     +0.01    0.00      0.00   +0.006   2.014       +0.006
@@ -763,7 +763,10 @@ interval (`ci95_ns`) and its spread (1.4826 times the median absolute
 deviation), the median over the lead in ppm (`rate_ppm`, the original
 method's), then the events' mean off time (`off_ms`) and the median
 advance over it (`rate_off_ppm`). `unreceived` and `unpaired` list the
-frame numbers the receiver missed and the events left outside a pair.
+frame numbers the receiver missed and the events left outside a pair;
+`damaged`, the numbers of the lines of each log skipped because they do
+not parse (a key that lost its `=`, a stamp that lost a digit), which a
+console that drops characters produces.
 X is listed at the lead it fired with, so its `rate_ppm` is over 2 ms
 though its receiver was off about 17 ms; its `rate_off_ppm` is over the
 17 ms. A short off time magnifies the stamps' noise: V's 132 us above
