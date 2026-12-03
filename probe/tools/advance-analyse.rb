@@ -17,25 +17,40 @@
 #    nothing between them or exactly one frame of another kind, s.
 # 2. Drift. From each pair with nothing between:
 #      rho = (rx_b - rx_a) / (tx_b - tx_a) - 1.
-#    Each pair gets the mean rho of those within WINDOW seconds of it on
-#    the sender's clock (time unwrapped over the 40-bit counter), since
-#    the drift follows the dies' temperatures through a run.
+#    Each pair gets the median rho of those within WINDOW seconds of it
+#    on the sender's clock (time unwrapped over the 40-bit counter),
+#    since the drift follows the dies' temperatures through a run. The
+#    median, not the mean: a control pair whose sender gained over its
+#    gap (its receiver stopped by a frame it heard) is off by the whole
+#    effect being measured, and a mean would carry it into every pair
+#    of the window, times the pair's length.
 # 3. Advance. For each pair, in ticks:
 #      advance = (tx_b - tx_a) - (rx_b - rx_a) / (1 + rho).
 #    Pairs with nothing between are the control, and come out at 0.
-# 4. Per condition (kind and lead): the count, the mean, the median and
-#    the spread (1.4826 times the median absolute deviation) of the
-#    advance in ns, and the mean over the lead, in ppm (rate_ppm). Then
+# 4. Per condition (kind and lead): the count, the outliers, and the
+#    median of the advance in ns with its 95 % confidence interval
+#    (half width) and its spread (1.4826 times the median absolute
+#    deviation), then the median over the lead, in ppm (rate_ppm). Then
 #    the mean off time of the events (off_ms: the sender's receiver off
-#    before the frame, the off_us its ADVTX lines carry) and the mean
+#    before the frame, the off_us its ADVTX lines carry) and the median
 #    advance over it (rate_off_ppm); `-` when any event of the condition
 #    has no off time.
+#
+# No mean: a few pairs per run are far off (a stamp taken on a wrong
+# edge, a gap the sender's receiver spent off), and they move a mean by
+# nanoseconds between two runs whose medians agree to a tenth. They are
+# counted instead: an outlier lies more than OUTLIER spreads, and at
+# least OUTLIER_FLOOR_NS, from the median. The interval is distribution
+# free, from order statistics: the values of rank n/2 -+ 0.98 sqrt(n)
+# (Conover, Practical Nonparametric Statistics, 3.2).
 
 module AdvanceAnalyse
     MASK   = (1 << 40) - 1
     HZ     = 6.38976e10
     NS     = 1e9 / HZ
     WINDOW = 0.5
+    OUTLIER = 5
+    OUTLIER_FLOOR_NS = 1.0
     EVENTS = %w[D W C X Y V].freeze
 
     class Error < StandardError; end
@@ -93,8 +108,9 @@ module AdvanceAnalyse
     end
 
     # One condition's numbers
-    Group = Data.define(:kind, :lead_us, :count, :mean_ns, :median_ns,
-                        :spread_ns, :rate_ppm, :off_us, :rate_off_ppm)
+    Group = Data.define(:kind, :lead_us, :count, :outliers, :median_ns,
+                        :ci95_ns, :spread_ns, :rate_ppm, :off_us,
+                        :rate_off_ppm)
 
     # The two logs, paired
     class Run
@@ -130,7 +146,7 @@ module AdvanceAnalyse
 
         def base = pairs.select { it[2].nil? }
 
-        def drift = base_drifts.sum / base_drifts.size
+        def drift = AdvanceAnalyse.median(base_drifts.sort)
 
         def groups
             raise Error, "no pair of immediate frames with nothing between" \
@@ -179,14 +195,14 @@ module AdvanceAnalyse
 
         def base_at = @base_at ||= base.map { at[it[0]] }
 
-        # The mean drift of the base pairs within WINDOW of seq; the run's
-        # when none is that close
+        # The median drift of the base pairs within WINDOW of seq; the
+        # run's when none is that close
         def drift_at(seq)
             t = at[seq]
             near = base_at.each_index.select { (base_at[it] - t).abs <= WINDOW }
             return drift if near.empty?
 
-            near.sum { base_drifts[it] } / near.size
+            AdvanceAnalyse.median(near.map { base_drifts[it] }.sort)
         end
 
         # The mean off time of the events of a condition's pairs, nil for
@@ -197,10 +213,12 @@ module AdvanceAnalyse
         end
 
         def group(kind, lead_us, ticks, off)
-            mean, median, spread = AdvanceAnalyse.stats(ticks)
-            Group.new(kind, lead_us, ticks.size, mean * NS, median * NS,
-                      spread * NS, AdvanceAnalyse.ppm(mean, lead_us), off,
-                      off && AdvanceAnalyse.ppm(mean, off))
+            st = AdvanceAnalyse.stats(ticks.map { it * NS })
+            median = st[:median] / NS
+            Group.new(kind, lead_us, ticks.size, st[:outliers], st[:median],
+                      st[:ci95], st[:spread],
+                      AdvanceAnalyse.ppm(median, lead_us), off,
+                      off && AdvanceAnalyse.ppm(median, off))
         end
     end
 
@@ -209,18 +227,32 @@ module AdvanceAnalyse
         us.zero? ? nil : ticks / (us * 1e-6 * HZ) * 1e6
     end
 
-    # Mean, median, and 1.4826 times the median absolute deviation
+    # The median of sorted values
+    def self.median(v)
+        n = v.size
+        n.odd? ? v[n / 2] : (v[(n / 2) - 1] + v[n / 2]) / 2.0
+    end
+
+    # Of values in ns: the median, the half width of its 95 % interval
+    # (order statistics), the spread (1.4826 times the median absolute
+    # deviation) and the count of outliers
     def self.stats(values)
         v = values.sort
-        median = v[v.size / 2]
-        mad = v.map { (it - median).abs }.sort[v.size / 2]
-        [v.sum / v.size, median, mad * 1.4826]
+        n = v.size
+        med = median(v)
+        spread = median(v.map { (it - med).abs }.sort) * 1.4826
+        half = 0.98 * Math.sqrt(n)
+        lo = v[((n / 2.0) - half).floor.clamp(0, n - 1)]
+        hi = v[((n / 2.0) + half).ceil.clamp(0, n - 1)]
+        limit = [OUTLIER * spread, OUTLIER_FLOOR_NS].max
+        { median: med, ci95: (hi - lo) / 2.0, spread: spread,
+          outliers: v.count { (it - med).abs > limit } }
     end
 
     def self.report(run, out = $stdout)
         out.puts header(run)
-        out.puts "kind lead_ms pairs  mean_ns median_ns spread_ns rate_ppm  " \
-                 "off_ms rate_off_ppm"
+        out.puts "kind lead_ms pairs out median_ns ci95_ns spread_ns " \
+                 "rate_ppm  off_ms rate_off_ppm"
         run.groups.each { out.puts line(it) }
     end
 
@@ -229,19 +261,19 @@ module AdvanceAnalyse
         "frames: sent #{run.tx.size}, received #{run.rx.size}, " \
             "unreceived #{list(run.unreceived)}, " \
             "unpaired #{list(run.unpaired)}\n" \
-            "receiver drift against the sender: #{drift} ppm " \
+            "receiver drift against the sender: #{drift} ppm, median " \
             "(#{run.base.size} pairs with nothing between; " \
             "local window #{WINDOW} s)"
     end
 
     def self.list(seqs) = seqs.empty? ? "-" : seqs.join(",")
 
-    LINE = "%<kind>-4s %<lead>7.3f %<count>5d %<mean>+8.2f %<median>+9.2f " \
-           "%<spread>9.2f %<rate>8s %<off>7s %<rate_off>12s"
+    LINE = "%<kind>-4s %<lead>7.3f %<count>5d %<out>3d %<median>+9.2f " \
+           "%<ci>7.2f %<spread>9.2f %<rate>8s %<off>7s %<rate_off>12s"
 
     def self.line(g)
         format(LINE, kind: g.kind, lead: g.lead_us / 1000.0, count: g.count,
-                     mean: g.mean_ns, median: g.median_ns,
+                     out: g.outliers, median: g.median_ns, ci: g.ci95_ns,
                      spread: g.spread_ns, rate: num("%+.3f", g.rate_ppm),
                      off: num("%.3f", g.off_us&./(1000.0)),
                      rate_off: num("%+.3f", g.rate_off_ppm))

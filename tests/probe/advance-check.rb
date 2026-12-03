@@ -15,6 +15,14 @@
 # advance over it (rate_off_ppm) is 0 to the same resolution: the
 # advance it implies over the mean off time is within TOLERANCE_NS.
 #
+# Then a run built here, not by the emulation: a sender whose counter
+# gains GAIN_NS across every event, and also across one control pair in
+# JUMP_EVERY (its receiver stopped by a frame it heard), the receiver's
+# clock DRIFT_PPM off. The drift is taken from the control pairs, so a
+# mean would carry the jumps into every pair: the events must still come
+# out at GAIN_NS and the control at 0, within TOLERANCE_NS, and the
+# jumped control pairs must be counted as outliers.
+#
 # Prints one line per check, "ok: ..." or "FAIL: ...", and exits 1 on any
 # failure, as the C tests do.
 
@@ -22,6 +30,9 @@ require_relative "../../probe/tools/advance-analyse"
 
 TOLERANCE_NS = 0.05
 KINDS        = %w[D I V W X Y].freeze
+GAIN_NS      = 40.0
+JUMP_EVERY   = 6
+DRIFT_PPM    = -5.0
 
 def check(what, failure)
     puts failure ? "FAIL: #{what} (#{failure})" : "ok: #{what}"
@@ -31,9 +42,46 @@ end
 dir = ARGV.fetch(0)
 run = AdvanceAnalyse::Run.load(File.join(dir, "tx.log"),
                                File.join(dir, "rx.log"))
+# The built run: cycles of I, D, I, I; every gap 10 ms on the sender's
+# counter, plus the gains; the receiver stamps at the drift, rounded to
+# a tick
+def jumped_run
+    hz = AdvanceAnalyse::HZ
+    gap = (0.010 * hz).round
+    gain = (GAIN_NS * 1e-9 * hz).round
+    tx = {}
+    rx = {}
+    true_t = 0
+    counter = 0
+    base_pairs = 0
+    (1..400).each do |seq|
+        kind = seq % 4 == 2 ? "D" : "I"
+        if seq > 1
+            true_t += gap
+            counter += gap
+            if kind == "I" && tx[seq - 1].kind == "D"
+                counter += gain
+            elsif kind == "I" && seq % 4 != 3
+                base_pairs += 1
+                counter += gain if (base_pairs % JUMP_EVERY).zero?
+            end
+        end
+        stamp = counter & AdvanceAnalyse::MASK
+        heard = (true_t * (1 + (DRIFT_PPM * 1e-6))).round & AdvanceAnalyse::MASK
+        tx[seq] = AdvanceAnalyse::Frame.new(kind, kind == "D" ? 16_000 : 0,
+                                            stamp, nil)
+        rx[seq] = AdvanceAnalyse::Frame.new(kind, 0, heard, nil)
+    end
+    AdvanceAnalyse::Run.new(tx, rx)
+end
+
 groups = run.groups
-far = groups.reject do |g|
-    [g.mean_ns, g.median_ns].all? { it.abs <= TOLERANCE_NS }
+far = groups.reject { it.median_ns.abs <= TOLERANCE_NS }
+built = jumped_run
+jumps = built.base.size / JUMP_EVERY
+jumped = built.groups.to_h { [it.kind, it] }
+jump_far = [["D", GAIN_NS], ["I", 0.0]].reject do |kind, want|
+    jumped[kind] && (jumped[kind].median_ns - want).abs <= TOLERANCE_NS
 end
 seen = groups.map(&:kind).uniq.sort
 events = groups.reject { it.kind == "I" }
@@ -53,7 +101,13 @@ failed = [
           far.empty? ? nil : far.map { AdvanceAnalyse.line(it) }.join("; ")),
     check("analyser: rate over the off time 0, every event",
           off_far.empty? ? nil : off_far.map { AdvanceAnalyse.line(it) }
-                                        .join("; "))
+                                        .join("; ")),
+    check("analyser: control pairs that jumped move no advance",
+          jump_far.empty? ? nil : jumped.values.map { AdvanceAnalyse.line(it) }
+                                        .join("; ")),
+    check("analyser: control pairs that jumped are outliers",
+          jumped["I"]&.outliers == jumps ? nil :
+              "#{jumped["I"]&.outliers} outliers, want #{jumps}")
 ].any?
 AdvanceAnalyse.report(run) if failed
 exit(failed ? 1 : 0)

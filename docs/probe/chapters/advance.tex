@@ -28,7 +28,8 @@ For two immediate frames $a$ and $b$, both heard:
 \begin{itemize}
   \item $\rho$ is the drift of the two clocks, a few \unit{ppm}.
         It follows the dies' temperatures through a run.
-        So each pair takes the mean $\rho$ of the pairs with nothing between within \qty{0.5}{\s} of it on the sender's clock, not a run-wide mean.
+        So each pair takes the median $\rho$ of the pairs with nothing between within \qty{0.5}{\s} of it on the sender's clock, not a run-wide value.
+        The median, not the mean: a control pair whose sender gained over its gap is off by the whole effect, and a mean would carry it into every pair of the window.
   \item The pairs with nothing between are the control, and come out at 0.
   \item The first rate is the advance over the lead the event's frame carries, in \unit{ppm} (\texttt{rate\_ppm}).
   \item The second is the advance over the time the sender's receiver was off before the frame (\texttt{rate\_off\_ppm}), which the sender measures on its host clock under \texttt{--rxon} (\cref{sec:advance-off}).

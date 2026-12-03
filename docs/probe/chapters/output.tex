@@ -489,13 +489,13 @@ Its output, on the emulation's logs (\texttt{make tests}), where every condition
 
 \begin{lstlisting}[style=out]
 frames: sent 54, received 54, unreceived -, unpaired -
-receiver drift against the sender: +5.000 ppm (5 pairs with nothing between; local window 0.5 s)
-kind lead_ms pairs  mean_ns median_ns spread_ns rate_ppm  off_ms rate_off_ppm
-D      2.000     3    -0.01     -0.01      0.00   -0.003   2.015       -0.003
-D     16.000     3    -0.00     +0.00      0.00   -0.000  16.014       -0.000
-I      0.000     5    -0.00     -0.00      0.02        -       -            -
-V      0.500     3    -0.00     -0.01      0.02   -0.008   0.047       -0.082
-X      2.000     3    -0.01     -0.01      0.01   -0.004  17.060       -0.000
+receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
+kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
+D      2.000     3   0     +0.02    0.01      0.01   +0.009   2.019       +0.009
+D     16.000     3   0     +0.01    0.01      0.01   +0.001  16.014       +0.001
+I      0.000     5   0     -0.00    0.01      0.00        -       -            -
+V      0.500     3   0     +0.02    0.00      0.00   +0.031   0.112       +0.137
+X      2.000     3   0     +0.02    0.01      0.00   +0.011  17.089       +0.001
 \end{lstlisting}
 
 The first line counts the frames of each log.
@@ -512,11 +512,13 @@ Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the
     \midrule
     \texttt{kind}, \texttt{lead\_ms} & the condition: the event's kind and its \texttt{lead\_us}, in \unit{\ms} \\
     \texttt{pairs} & the pairs of immediate frames around an event of the condition \\
-    \texttt{mean\_ns}, \texttt{median\_ns} & the advance's mean and median, in \unit{\ns} \\
+    \texttt{out} & the outliers: pairs more than 5 spreads, and at least \qty{1}{\ns}, from the median; counted, not removed \\
+    \texttt{median\_ns} & the advance's median, in \unit{\ns} \\
+    \texttt{ci95\_ns} & the half width of the median's 95\,\% confidence interval, in \unit{\ns}: the values of rank $n/2 \pm 0.98\sqrt{n}$ \\
     \texttt{spread\_ns} & its spread: 1.4826 times the median absolute deviation, in \unit{\ns} \\
-    \texttt{rate\_ppm} & the mean advance over the lead, in \unit{ppm}; \texttt{-} for a lead of 0 \\
+    \texttt{rate\_ppm} & the median advance over the lead, in \unit{ppm}; \texttt{-} for a lead of 0 \\
     \texttt{off\_ms} & the events' mean off time (\texttt{off\_us}), in \unit{\ms} \\
-    \texttt{rate\_off\_ppm} & the mean advance over the off time, in \unit{ppm} \\
+    \texttt{rate\_off\_ppm} & the median advance over the off time, in \unit{ppm} \\
     \bottomrule
   \end{tabularx}
   \caption{The columns of the analyser's table. \texttt{off\_ms} and \texttt{rate\_off\_ppm} are \texttt{-} when any event of the condition has no off time.}\label{tab:output-analyse}
@@ -524,5 +526,10 @@ Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the
 
 X is listed at the lead it fired with.
 So its \texttt{rate\_ppm} is over \qty{2}{\ms}, though its receiver was off about \qty{17}{\ms}; its \texttt{rate\_off\_ppm} is over the \qty{17}{\ms}.
-A short off time magnifies the stamps' noise: V's \qty{47}{\us} above turns \qty{0.004}{\ns} into \qty{0.08}{ppm}.
+A short off time magnifies the stamps' noise: V's \qty{112}{\us} above turns \qty{0.02}{\ns} into \qty{0.14}{ppm}.
+
+Every figure is a median, and so is the drift each pair takes (\cref{sec:advance-method}).
+A few pairs per run are far off: a stamp taken on a wrong edge, or a control gap the sender's receiver spent off because a frame it heard stopped it, which gains the whole effect.
+A mean carries them: two runs a minute apart whose medians agree to \qty{0.2}{\ns} gave means \qty{20}{\ns} apart, and control pairs that jumped, averaged into the drift, took a quarter off every advance.
+A condition with many outliers, or an interval wider than its spread, is a run to look at before its median is quoted.
 A run with the receiver never on has no off time: it is read by its advance and \texttt{rate\_ppm}.

@@ -882,17 +882,20 @@ pair around one event s:    advance = (tx_b - tx_a) - (rx_b - rx_a) / (1 + rho)
 ```
 
 `rho` is the drift of the two clocks, a few ppm, which follows the dies'
-temperatures through a run; each pair takes the mean `rho` of the pairs
-with nothing between within 0.5 s of it on the sender's clock, not a
-run-wide mean. The pairs with nothing between are the control and come
-out at 0. The rate is the advance over the lead the frame carries, in
-ppm, as the first measurement had it; a second rate is over the time the
-sender's receiver was off before the frame, which the sender measures on
-its host clock under `--rxon` (README, "The advance role"). The second
-is the one the finding is about: X and Y carry a 2 ms lead and follow
-about 17 ms off, W carries none and follows about 16 ms, as the 16 ms D
-does. Time is the 40-bit counter unwrapped by accumulation (it wraps
-every 17.2 s).
+temperatures through a run; each pair takes the median `rho` of the
+pairs with nothing between within 0.5 s of it on the sender's clock, not
+a run-wide value. The median, not the mean: a control pair whose sender
+gained over its gap (its receiver stopped by a frame it heard) is off by
+the whole effect, and a mean carries it into every pair of the window,
+times the pair's length. The pairs with nothing between are the control
+and come out at 0. The rate is the median advance over the lead the
+frame carries, in ppm, as the first measurement had it; a second rate is
+over the time the sender's receiver was off before the frame, which the
+sender measures on its host clock under `--rxon` (README, "The advance
+role"). The second is the one the finding is about: X and Y carry a
+2 ms lead and follow about 17 ms off, W carries none and follows about
+16 ms, as the 16 ms D does. Time is the 40-bit counter unwrapped by
+accumulation (it wraps every 17.2 s).
 
 **The cycle.** Every event sits between two immediate frames, 10 ms
 each side; a cycle closes on an immediate frame, which with the next

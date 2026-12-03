@@ -748,25 +748,39 @@ condition is 0:
 
 ```text
 frames: sent 54, received 54, unreceived -, unpaired -
-receiver drift against the sender: +5.000 ppm (5 pairs with nothing between; local window 0.5 s)
-kind lead_ms pairs  mean_ns median_ns spread_ns rate_ppm  off_ms rate_off_ppm
-D      2.000     3    -0.01     -0.01      0.00   -0.003   2.015       -0.003
-D     16.000     3    -0.00     +0.00      0.00   -0.000  16.014       -0.000
-I      0.000     5    -0.00     -0.00      0.02        -       -            -
-V      0.500     3    -0.00     -0.01      0.02   -0.008   0.047       -0.082
-X      2.000     3    -0.01     -0.01      0.01   -0.004  17.060       -0.000
+receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
+kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
+D      2.000     3   0     +0.02    0.01      0.01   +0.009   2.019       +0.009
+D     16.000     3   0     +0.01    0.01      0.01   +0.001  16.014       +0.001
+I      0.000     5   0     -0.00    0.01      0.00        -       -            -
+V      0.500     3   0     +0.02    0.00      0.00   +0.031   0.112       +0.137
+X      2.000     3   0     +0.02    0.01      0.00   +0.011  17.089       +0.001
 ```
 
-One line per condition, kind and lead: the pairs, the advance's mean,
-median and spread (1.4826 times the median absolute deviation) in ns,
-the mean over the lead in ppm (`rate_ppm`, the original method's), then
-the events' mean off time (`off_ms`) and the mean advance over it
-(`rate_off_ppm`). `unreceived` and `unpaired` list the frame numbers
-the receiver missed and the events left outside a pair. X is listed at
-the lead it fired with, so its `rate_ppm` is over 2 ms though its
-receiver was off about 17 ms; its `rate_off_ppm` is over the 17 ms.
-A short off time magnifies the stamps' noise: V's 47 us above turns
-0.004 ns into 0.08 ppm.
+One line per condition, kind and lead: the pairs, the outliers (`out`),
+the advance's median in ns with the half width of its 95 % confidence
+interval (`ci95_ns`) and its spread (1.4826 times the median absolute
+deviation), the median over the lead in ppm (`rate_ppm`, the original
+method's), then the events' mean off time (`off_ms`) and the median
+advance over it (`rate_off_ppm`). `unreceived` and `unpaired` list the
+frame numbers the receiver missed and the events left outside a pair.
+X is listed at the lead it fired with, so its `rate_ppm` is over 2 ms
+though its receiver was off about 17 ms; its `rate_off_ppm` is over the
+17 ms. A short off time magnifies the stamps' noise: V's 112 us above
+turns 0.02 ns into 0.14 ppm.
+
+Every figure is a median, and the drift each pair takes is the median
+of the control pairs within 0.5 s of it. A few pairs per run are far
+off: a stamp taken on a wrong edge, or a control gap the sender's
+receiver spent off because a frame it heard stopped it, which gains the
+whole effect. A mean carries them: two runs a minute apart whose medians
+agree to 0.2 ns gave means 20 ns apart, and control pairs that jumped,
+averaged into the drift, took a quarter off every advance. An outlier
+lies more than 5 spreads, and at least 1 ns, from the median; it is
+counted, not removed. The interval is distribution free, from the
+values of rank n/2 ± 0.98 √n. A condition with many outliers, or an
+interval wider than its spread, is a run to look at before its median
+is quoted.
 
 The off time is measured by the sender on its own host clock, from the
 `TRXOFF` that turned the receiver off for the frame to the start
