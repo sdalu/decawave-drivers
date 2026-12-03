@@ -1541,6 +1541,11 @@ dw1000_spi_profile_reset(dw1000_t *dw)
  *          nearest microsecond. With no frame a path reads `N=0`
  *          alone.
  *
+ *          The line is written straight into @p buf, so the stack it
+ *          takes is one vsnprintf() and a few hundred bytes, whatever
+ *          the line's length: a 2 KiB thread can call it.
+ *
+
  * @param buf   where the line goes
  * @param len   size of @p buf
  * @param prof  the profile, from @p dw1000_spi_profile_get()

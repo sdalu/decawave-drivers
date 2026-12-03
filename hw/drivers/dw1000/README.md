@@ -628,6 +628,10 @@ dw1000_spi_profile_format(line, sizeof(line), &p);
 dw1000_spi_profile_reset(dw);       /* also done by dw1000_init() */
 ```
 
+The line is written straight into `line`, so the call's stack is one
+`vsnprintf()` and the driver's own frames, which `make tests` holds
+under 512 bytes.
+
 The line, on one line (`<dw1000/dw1000.h>` says what each figure is):
 
 ```text

@@ -59,6 +59,8 @@
 # DW1000_HOST_CLOCK=0, so the driver runs as on a port without a
 # host clock: the dropped-send check then dates on the chip's clock.
 #
+# Then one measure, not a run: the stack of the SPI line's functions.
+#
 # Here: one summary line per test, and the test's own lines kept when
 # something failed; with EMULATION_LOGS naming a directory, every test's
 # own lines are kept there too, as TEST.log (tests/spi-trace.sh reads
@@ -176,5 +178,40 @@ for t in $tests; do
 	cp "$tmp/run.log" "$EMULATION_LOGS/$t.log"
     fi
 done
+
+# dw1000_spi_profile_format() is called from small stacks (a 2 KiB
+# Zephyr shell thread), so its own frames, the line's three functions
+# but not the libc vsnprintf() under them, are held under 512 bytes at
+# -Os. A local line buffer, one per path, is what this catches: two
+# 512 byte ones made the chain 1168 bytes on amd64.
+echo "emulation: measuring the SPI line's stack, $cc"
+core=
+for f in `$m sources`; do
+    case $f in */src/dw1000.c) core=$top/$f ;; esac
+done
+if [ -z "$core" ]; then
+    echo "emulation: the manifest names no src/dw1000.c"
+    status=1
+elif ! $cc -Os -fstack-usage $sfdopt -DDW1000_WITH_PROFILING_SPI=1 $inc \
+	-c "$core" -o "$tmp/stack.o" > "$tmp/build.log" 2>&1 ||
+     [ ! -f "$tmp/stack.su" ]; then
+    sed 's/^/  /' "$tmp/build.log"
+    echo "emulation: the stack measure does not build (-fstack-usage)"
+    status=1
+else
+    used=`awk -F'\t' '
+	$1 ~ /:(dw1000_spi_profile_format|_dw1000_spi_profile_path|_dw1000_spi_profile_put)$/ {
+	    s += $2; n++
+	}
+	END { print n + 0, s + 0 }' "$tmp/stack.su"`
+    set -- $used
+    if [ "$1" -eq 3 ] && [ "$2" -le 512 ]; then
+	echo "emulation: spi line stack test passed ($2 bytes)"
+    else
+	echo "emulation: spi line stack test FAILED" \
+	     "($1 of 3 functions, $2 bytes, limit 512)"
+	status=1
+    fi
+fi
 
 exit $status

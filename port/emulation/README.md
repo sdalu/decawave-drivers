@@ -716,6 +716,11 @@ Every `timing` build also takes the test hooks and
 `dblbuff_longframe` exists because errata RX-1 needs a TX write past
 byte 127, which a 127-byte frame cannot reach.
 
+After the builds, the script compiles `dw1000.c` at `-Os` with
+`-fstack-usage` and holds the three frames under
+`dw1000_spi_profile_format()` to 512 bytes, libc's `vsnprintf()` not
+counted: the line is formatted on small stacks.
+
 
 ## Traces
 

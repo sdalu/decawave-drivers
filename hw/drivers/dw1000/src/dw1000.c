@@ -73,6 +73,8 @@
 #include "dw1000/dw1000.h"
 
 #if DW1000_WITH_PROFILING_SPI
+#include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #endif
 
@@ -2548,18 +2550,52 @@ _dw1000_spi_profile_rank_us(const dw1000_spi_path_t *p, uint32_t rank)
     return _dw1000_spi_profile_us_ceil(p->time_max);
 }
 
-// One path's part of the line. @p split adds the driver and callback
-// parts of the sums. @p buf is sized for the longest part, every figure
-// being a bounded integer, so the part is never cut.
+// The line being written: straight into the caller's buffer, @p n
+// counting what would have been written had it been large enough, as
+// snprintf() counts. No piece goes through a buffer of its own, so the
+// stack holds one vsnprintf() whatever the line's length.
+typedef struct {
+    char  *buf;
+    size_t len;
+    size_t n;
+    bool   failed;
+} _dw1000_spi_profile_out_t;
+
+// The format strings are checked as snprintf()'s were, where the
+// compiler can
+#if defined(__GNUC__)
 static void
-_dw1000_spi_profile_path(char *buf, size_t len, const char *name,
+_dw1000_spi_profile_put(_dw1000_spi_profile_out_t *out, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+#endif
+
+static void
+_dw1000_spi_profile_put(_dw1000_spi_profile_out_t *out, const char *fmt, ...)
+{
+    const bool room = out->n < out->len;
+    va_list    ap;
+
+    va_start(ap, fmt);
+    const int r = vsnprintf(room ? out->buf + out->n : NULL,
+			    room ? out->len - out->n : 0, fmt, ap);
+    va_end(ap);
+    if (r < 0)
+	out->failed = true;
+    else
+	out->n += (size_t)r;
+}
+
+// One path's part of the line. @p split adds the driver and callback
+// parts of the sums.
+static void
+_dw1000_spi_profile_path(_dw1000_spi_profile_out_t *out, const char *name,
 			 const dw1000_spi_path_t *p, bool split)
 {
     const uint64_t range = (uint64_t)DW1000_SPI_PROFILE_BUCKETS
 			   << DW1000_SPI_PROFILE_SHIFT;
 
     if (p->frames == 0) {
-	(void)snprintf(buf, len, "%s: N=0", name);
+	_dw1000_spi_profile_put(out, "%s: N=0", name);
 	return;
     }
 
@@ -2570,7 +2606,7 @@ _dw1000_spi_profile_path(char *buf, size_t len, const char *name,
     const unsigned long p95 =
 	_dw1000_spi_profile_rank_us(p, (uint32_t)((n * 95 + 99) / 100));
 
-    const int head = snprintf(buf, len,
+    _dw1000_spi_profile_put(out,
 	"%s: N=%lu, psdu %lu-%lu B, accesses %lu-%lu,"
 	" time p50/p95/max %lu/%lu/%lu us (over %lu us: %lu), total ",
 	name, (unsigned long)p->frames,
@@ -2578,11 +2614,9 @@ _dw1000_spi_profile_path(char *buf, size_t len, const char *name,
 	(unsigned long)p->count_min, (unsigned long)p->count_max,
 	p50, p95, _dw1000_spi_profile_us_ceil(p->time_max),
 	_dw1000_spi_profile_us(range), (unsigned long)p->overflow);
-    if ((head < 0) || ((size_t)head >= len))
-	return;
 
     if (split)
-	(void)snprintf(buf + head, len - (size_t)head,
+	_dw1000_spi_profile_put(out,
 	    "%llu+%llu=%llu acc, %lu+%lu=%lu us",
 	    (unsigned long long)(p->count - p->cb_count),
 	    (unsigned long long)p->cb_count, (unsigned long long)p->count,
@@ -2590,7 +2624,7 @@ _dw1000_spi_profile_path(char *buf, size_t len, const char *name,
 	    _dw1000_spi_profile_us(p->cb_time),
 	    _dw1000_spi_profile_us(p->time));
     else
-	(void)snprintf(buf + head, len - (size_t)head,
+	_dw1000_spi_profile_put(out,
 	    "%llu acc, %lu us",
 	    (unsigned long long)p->count, _dw1000_spi_profile_us(p->time));
 }
@@ -2599,14 +2633,21 @@ int
 dw1000_spi_profile_format(char *buf, size_t len,
 			  const dw1000_spi_profile_t *prof)
 {
-    // Some twenty figures of at most 20 digits each, and their words
-    char rx[512], tx[512];
+    _dw1000_spi_profile_out_t out = { .buf = buf, .len = len };
 
-    _dw1000_spi_profile_path(rx, sizeof(rx), "SPI rx", &prof->rx, true);
-    _dw1000_spi_profile_path(tx, sizeof(tx), "tx",     &prof->tx, false);
-    return snprintf(buf, len, "%s; %s; other passes %lu, refused sends %lu",
-		    rx, tx, (unsigned long)prof->other_passes,
-		    (unsigned long)prof->refused_sends);
+    // A buffer too short for the first piece still ends in a NUL
+    if (len > 0)
+	buf[0] = '\0';
+
+    _dw1000_spi_profile_path(&out, "SPI rx", &prof->rx, true);
+    _dw1000_spi_profile_put(&out, "; ");
+    _dw1000_spi_profile_path(&out, "tx", &prof->tx, false);
+    _dw1000_spi_profile_put(&out, "; other passes %lu, refused sends %lu",
+			    (unsigned long)prof->other_passes,
+			    (unsigned long)prof->refused_sends);
+    if (out.failed || (out.n > INT_MAX))
+	return -1;
+    return (int)out.n;
 }
 #endif
 
