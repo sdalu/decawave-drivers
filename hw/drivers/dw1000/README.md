@@ -709,6 +709,20 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.7.0
+
+- On the nRF52840 the Zephyr port sends a register access of up to 64
+  octets as one SPI buffer (`CONFIG_DW1000_SPI_ONE_BUFFER_MAX`, 32
+  before; the rest of the Nordic family keeps 32): every thread that
+  reads or writes a register takes 32 bytes more stack for a write and
+  64 for a read. Set the option back to 32 to keep the 1.6 stacks.
+- The Unix probe takes its options after the role's arguments too, the
+  order a board's shell takes: `probe advance send 150 --rxon` as well
+  as `probe --rxon advance send 150`.
+- `tools/advance-analyse.rb` skips a log line that does not parse (a
+  console that dropped characters) and names it on its header line
+  (`damaged tx ... rx ...`), where it stopped.
+
 ### 1.6.2
 
 - On Zephyr, a counter the devicetree chooses as
