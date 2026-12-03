@@ -32,7 +32,7 @@ For two immediate frames $a$ and $b$, both heard:
   \item The pairs with nothing between are the control, and come out at 0.
   \item The first rate is the advance over the lead the event's frame carries, in \unit{ppm} (\texttt{rate\_ppm}).
   \item The second is the advance over the time the sender's receiver was off before the frame (\texttt{rate\_off\_ppm}), which the sender measures on its host clock under \texttt{--rxon} (\cref{sec:advance-off}).
-        This is the rate the effect is about: X, Y and W carry a \qty{2}{\ms} or \qty{16}{\ms} lead, and all follow about \qty{17}{\ms} off.
+        This is the rate the effect is about: X and Y carry a \qty{2}{\ms} lead and follow about \qty{17}{\ms} off; W carries none and follows about \qty{16}{\ms}, as the \qty{16}{\ms} D does.
   \item Time is the 40-bit counter unwrapped by accumulation; it wraps every \qty{17.2}{\s}.
 \end{itemize}
 
@@ -66,7 +66,8 @@ I  D  I  X  I  D  I  [Y  I  W  I]  [W  I]...  [V  I]...  I
 \end{lstlisting}
 
 \begin{itemize}
-  \item X, Y and W share the receiver-off time (about \qty{17}{\ms}) and differ in what was armed.
+  \item X and Y share the receiver-off time (about \qty{17}{\ms}) and differ in what was armed.
+        W and the \qty{16}{\ms} D share theirs (about \qty{16}{\ms}) and differ in whether the frame waited for \texttt{DX\_TIME}.
         Equal advances say the state of the receiver is what counts, not the send.
   \item W over a sweep of idle times says how fast the step comes; V, how fast it goes.
   \item Every value is an option (\texttt{--leads}, \texttt{--sweep}, \texttt{--onsweep}, \texttt{--gap}); the table has the defaults.

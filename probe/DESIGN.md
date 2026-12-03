@@ -886,11 +886,12 @@ temperatures through a run; each pair takes the mean `rho` of the pairs
 with nothing between within 0.5 s of it on the sender's clock, not a
 run-wide mean. The pairs with nothing between are the control and come
 out at 0. The rate is the advance over the lead the frame carries, in
-ppm, as the first measurement had it; a second rate is over the time
-the sender's receiver was off before the frame, which the sender
-measures on its host clock under `--rxon` (README, "The advance
-role"). The second is the one the finding is about: X, Y and W carry a
-2 ms or 16 ms lead and all follow about 17 ms off. Time is the 40-bit counter unwrapped by accumulation (it wraps
+ppm, as the first measurement had it; a second rate is over the time the
+sender's receiver was off before the frame, which the sender measures on
+its host clock under `--rxon` (README, "The advance role"). The second
+is the one the finding is about: X and Y carry a 2 ms lead and follow
+about 17 ms off, W carries none and follows about 16 ms, as the 16 ms D
+does. Time is the 40-bit counter unwrapped by accumulation (it wraps
 every 17.2 s).
 
 **The cycle.** Every event sits between two immediate frames, 10 ms
@@ -908,14 +909,15 @@ the chip does before a frame from how long its receiver was off:
 | W    | 16 ms idle (`--idleoff`), or t (`--sweep`)         | at once    |
 | V    | 16 ms idle, the receiver on t, then off (`--onsweep`) | at once |
 
-X, Y and W share the receiver-off time (about 17 ms) and differ in what
-was armed: equal advances say the state of the receiver is what counts,
-not the send. W over a sweep of idle times says how fast the step
-comes; V, how fast it goes. Every value is an option (`--leads`,
-`--sweep`, `--onsweep`, `--gap`); the table has the defaults. With
-`--rxon` the receiver is started after each completion and stopped
-before the next frame is written; without it, it is never on but in V.
-One X, with `--rxon`:
+X and Y share the receiver-off time (about 17 ms) and differ in what was
+armed; W and the 16 ms D share theirs (about 16 ms) and differ in
+whether the frame waited for `DX_TIME`. Equal advances say the state of
+the receiver is what counts, not the send. W over a sweep of idle times
+says how fast the step comes; V, how fast it goes. Every value is an
+option (`--leads`, `--sweep`, `--onsweep`, `--gap`); the table has the
+defaults. With `--rxon` the receiver is started after each completion
+and stopped before the next frame is written; without it, it is never on
+but in V. One X, with `--rxon`:
 
 ```text
 tx    I                                               X            I
