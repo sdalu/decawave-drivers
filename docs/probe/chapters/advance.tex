@@ -88,7 +88,7 @@ I  D  I  X  I  D  I  [Y  I  W  I]  [W  I]...  [V  I]...  I
 \section{The receiver-off time}\label{sec:advance-off}
 
 The sender measures the off time on its own host clock, from the \texttt{TRXOFF} that turned the receiver off for the frame to the start returning, plus, for a delayed frame, the wait from the start to \texttt{DX\_TIME}.
-The preamble before the RMARKER is not counted.
+\texttt{DX\_TIME} is the instant of the RMARKER, which the preamble and the SFD precede on the air: a delayed frame's off time includes their airtime, about \qty{0.14}{\ms} at preamble 128, PRF 64 and 6.8\,Mb/s, and an immediate frame's, which ends at the start, does not.
 
 With the receiver never on there is no \texttt{TRXOFF} to count from.
 The receiver has been off since the run began, so every frame's off time is the whole run, the same for the events and for the immediate frames around them.

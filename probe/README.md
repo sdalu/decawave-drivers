@@ -788,8 +788,11 @@ is quoted.
 The off time is measured by the sender on its own host clock, from the
 `TRXOFF` that turned the receiver off for the frame to the start
 returning, plus, for a delayed frame, its lead, the wait from the start
-to `DX_TIME`; the preamble before the RMARKER is not counted. Per kind,
-with `--rxon`:
+to `DX_TIME`. `DX_TIME` is the instant of the RMARKER, which the
+preamble and the SFD precede on the air: a delayed frame's off time
+includes their airtime, about 0.14 ms at preamble 128, PRF 64 and
+6.8 Mb/s, and an immediate frame's, which ends at the start, does not.
+Per kind, with `--rxon`:
 
 | Kind | `off_us` is about                                    |
 |------|------------------------------------------------------|

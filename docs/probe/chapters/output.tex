@@ -456,7 +456,7 @@ Other frames are counted, not logged.
 \paragraph{The off time.}
 The sender measures \texttt{off\_us} on its own host clock.
 It runs from the \texttt{TRXOFF} that turned the receiver off for the frame to the start returning, plus, for a delayed frame, its lead: the wait from the start to \texttt{DX\_TIME}.
-The preamble before the RMARKER is not counted.
+\texttt{DX\_TIME} is the instant of the RMARKER, which the preamble and the SFD precede on the air: a delayed frame's off time includes their airtime, about \qty{0.14}{\ms} at preamble 128, PRF 64 and 6.8\,Mb/s, and an immediate frame's, which ends at the start, does not.
 \Cref{tab:output-off} gives its size per kind, with \texttt{--rxon}.
 
 \begin{table}[htbp]
