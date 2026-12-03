@@ -696,6 +696,12 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.6.1
+
+- `dw1000_spi_profile_format()` writes the line straight into its
+  buffer: its own frames take 140 bytes on Cortex-M4, where 1.6.0 took
+  1064 and overflowed a 2 KiB Zephyr shell thread.
+
 ### 1.6.0
 
 - A port provides `_dw1000_ioline_pull_low()` and
