@@ -34,8 +34,8 @@
  *    and so is a clock that is neither, nothing emitted.
  *
  * The medium is a thread in this process, the stub of the other probe
- * tests' kind: it answers every send at once and delivers one frame on
- * the receiver start the test asks for. The whole run is under
+ * tests' kind: it answers every send at once and delivers the frames the
+ * test asks for, one per receiver start. The whole run is under
  * alarm(60).
  */
 
@@ -208,7 +208,7 @@ struct stub {
     int             fd;
     pthread_mutex_t lock;
     unsigned        sent;       /* frames on the air                  */
-    bool            deliver;    /* one frame on the next receiver start */
+    unsigned        deliver;    /* frames left, one per receiver start */
 };
 
 static struct stub stub;
@@ -247,8 +247,9 @@ stub_rx_config(struct stub *s, const struct sockaddr_un *peer,
     stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
     pthread_mutex_lock(&s->lock);
-    deliver    = s->deliver;
-    s->deliver = false;
+    deliver = s->deliver > 0;
+    if (deliver)
+	s->deliver--;
     pthread_mutex_unlock(&s->lock);
     if (!deliver)
 	return;
@@ -475,12 +476,12 @@ line_bytes(const char *op)
     return 0;
 }
 
-/* One frame from the stub for the run's first receiver start, the one
- * the role makes before its operations: its preamble count one that
- * leaves a power estimate (a plan of zeros leaves none). The role, not
- * the test, receives it. */
+/* @p n frames from the stub, one per receiver start from the run's
+ * first, the one the role makes before its operations, on: each with a
+ * preamble count that leaves a power estimate (a plan of zeros leaves
+ * none). The role, not the test, receives them. */
 static const char *
-receive_one(void)
+receive_frames(unsigned n)
 {
     const struct dw1000_emulation_rx_plan plan = {
 	.diag = { .rxpacc = 120, .rxpacc_nosat = 110, .fp_index = 740,
@@ -488,9 +489,10 @@ receive_one(void)
 		  .std_noise = 40, .cir_pwr = 1500 },
     };
 
-    dw1000_emulation_rx_next(emulation, &plan);
+    for (unsigned i = 0; i < n; i++)
+	dw1000_emulation_rx_next(emulation, &plan);
     pthread_mutex_lock(&stub.lock);
-    stub.deliver = true;
+    stub.deliver = n;
     pthread_mutex_unlock(&stub.lock);
     return NULL;
 }
@@ -550,7 +552,7 @@ step_table(void)
     const char *why;
     unsigned sent;
 
-    if ((why = receive_one()) != NULL)
+    if ((why = receive_frames(1)) != NULL)
 	return why;
     pthread_mutex_lock(&stub.lock);
     stub.sent = 0;
@@ -579,7 +581,7 @@ step_chip(void)
 {
     const char *why;
 
-    if ((why = receive_one()) != NULL)
+    if ((why = receive_frames(1)) != NULL)
 	return why;
     params.clock = DW1000_PROBE_SPITIME_CLOCK_CHIP;
     run();
@@ -602,12 +604,17 @@ step_dblbuff(void)
 {
     const char *why;
 
-    if ((why = receive_one()) != NULL)
+    if ((why = receive_frames(2)) != NULL)
 	return why;
     run();
-    if ((why = check_run()) != NULL)
+    if ((why = check_run()) != NULL || (why = banner_frame(true)) != NULL)
 	return why;
-    return banner_frame(true);
+    /* Double buffered, the count is RX_FINFO of the host side buffer:
+     * the whole estimate, 21, and the read-out, 102, as after a frame */
+    if (line_bytes("power") != 21 || line_bytes("rxframe") != 102)
+	return REASON("power %" PRIu64 ", rxframe %" PRIu64 ", want 21, 102",
+		      line_bytes("power"), line_bytes("rxframe"));
+    return NULL;
 }
 
 
@@ -717,7 +724,8 @@ main(void)
 		" buffered\n");
 	return 1;
     }
-    step("double buffered, after a frame: its octets on the bus",
+    step("double buffered, after two frames: its octets on the bus, the"
+	 " whole power estimate and read-out",
 	 step_dblbuff());
 
     dw1000_txrx_off(&dw);

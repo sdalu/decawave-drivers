@@ -436,7 +436,7 @@ The first operation, \texttt{empty}, measures it: the two reads with nothing bet
 With either clock, every other sample is net of the \texttt{empty} line's median, floored at 0.
 The chip clock is the same on every board, and it runs while the core sleeps in a DMA transfer.
 What the chip needs between two samples is outside the time: a send's completion, a \texttt{TRXOFF}.
-Before its operations the role listens up to \qty{2}{\s} for one frame, any sender's: run \texttt{probe tx} on another node meanwhile.
+Before its operations the role listens up to \qty{2}{\s} for one frame, two double buffered, any sender's: run \texttt{probe tx} on another node meanwhile.
 The chip resets with the probe, and until a frame the power estimate and \texttt{rxframe} stop at a preamble count of 0, 16 octets short.
 The banner's \texttt{frame} says whether one came; with none the run goes on and warns.
 The lines are in \cref{sec:output-spitime}.

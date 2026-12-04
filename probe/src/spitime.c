@@ -679,19 +679,22 @@ dw1000_probe_spitime_run(dw1000_t *dw,
     dw1000_txrx_off(dw);
     dw1000_rx_set_timeout(dw, 0);
 
-    /* One frame first, any sender's: the chip resets with the probe, and
+    /* Frames first, any sender's: the chip resets with the probe, and
      * until a frame the power estimate and the read-out of a frame stop
-     * at a preamble count of 0, 16 octets short. The banner says whether
-     * one came. */
+     * at a preamble count of 0, 16 octets short. Double buffered the
+     * count is RX_FINFO of the host side buffer, which after one frame
+     * is the other one, so a frame in each: two. The banner says whether
+     * they came. */
     if (p->frame_wait_us > 0) {
+        const uint32_t      want     = dw->config->dblbuff ? 2 : 1;
         const uint32_t      before   = _dw1000_probe_rx_count();
         const dw1000_time_t deadline = dw1000_now() + p->frame_wait_us;
 
         if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) >= 0)
-            while (_dw1000_probe_rx_count() == before &&
+            while (_dw1000_probe_rx_count() - before < want &&
                    dw1000_now() < deadline)
                 _dw1000_probe_events_wait(dw, deadline);
-        result.framed = _dw1000_probe_rx_count() != before;
+        result.framed = _dw1000_probe_rx_count() - before >= want;
         dw1000_txrx_off(dw);
     }
     spt_banner(p, hz, chip, result.framed, &origin, emit_line);

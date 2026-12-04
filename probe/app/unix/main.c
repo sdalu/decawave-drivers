@@ -779,8 +779,8 @@ run_spitime(const struct probe_options *o)
         return EXIT_ERROR;
     }
     if (!result.framed)
-        WARN("spitime: no frame in %u s: power and rxframe are the no-frame "
-             "path", DW1000_PROBE_SPITIME_FRAME_WAIT_US / 1000000u);
+        WARN("spitime: too few frames in %u s: power and rxframe are the "
+             "no-frame path", DW1000_PROBE_SPITIME_FRAME_WAIT_US / 1000000u);
     INFO("spitime: %" PRIu32 " operations, %" PRIu32 " samples kept, %"
          PRIu32 " dropped", result.ops, result.kept, result.dropped);
     return EXIT_OK;

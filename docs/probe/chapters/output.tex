@@ -599,4 +599,4 @@ It is dropped too when its octets differ from those of the operation's first sam
 Double buffered, the driver reads less: two registers come from its event pass.
 \texttt{rxauto} adds an idle to each send.
 \texttt{DW1000\_WITH\_PROFILING} and \texttt{DW1000\_WITH\_PROFILING\_TXSTRT} add a \texttt{SYS\_TIME} read each.
-With no frame received since the reset (\texttt{frame=0}), the power estimate and \texttt{rxframe} read 16 octets fewer.
+With no frame received since the reset, or double buffered fewer than two (\texttt{frame=0}), the power estimate and \texttt{rxframe} read 16 octets fewer.

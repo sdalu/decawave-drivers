@@ -1042,8 +1042,11 @@ the call alone, as a stack makes it, and not the state it leaves.
 preamble count the power estimate and the read-out of a frame stop
 early, 16 octets short of a reception's. So the role listens up to
 `DW1000_PROBE_SPITIME_FRAME_WAIT_US` (2 s) for one frame, any sender's,
-before its operations, and the banner says whether one came (`frame=`):
-the octets of those two lines are then a reception's.
+before its operations, and the banner says whether it came (`frame=`):
+the octets of those two lines are then a reception's. Double buffered
+it waits for two: the count is `RX_FINFO` of the host side buffer,
+which the driver toggles to the other one after the first frame, so
+with one frame every later count reads 0.
 
 **The clock.** Two, chosen by `--clock`. `host`, the default, is the
 port's cycle clock (`DW1000_CYCLE_CLOCK`, `_dw1000_cycles_get()`,

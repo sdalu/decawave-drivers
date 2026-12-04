@@ -74,7 +74,8 @@ struct dw1000_probe_spitime_params {
                                  DW1000_PROBE_SPITIME_COUNT_MAX            */
     enum dw1000_probe_spitime_clock clock; /**< the clock, host by default */
     uint32_t    frame_wait_us; /**< how long the receiver waits for one
-                                 frame before the operations, any sender's:
+                                 frame, two double buffered, before the
+                                 operations, any sender's:
                                  the reads of power and rxframe take their
                                  whole path only after one; 0 waits none */
     const char *app;        /**< the application's build identity, one
@@ -89,7 +90,8 @@ struct dw1000_probe_spitime_result {
                                  is neither: refused before the
                                  SETUP line, nothing emitted               */
     bool     framed;        /**< a frame was received before the
-                                 operations (`frame=1`)                     */
+                                 operations, two double buffered
+                                 (`frame=1`)                                */
     uint32_t ops;           /**< operations timed, one SPIOP line each     */
     uint32_t kept;          /**< samples kept, all operations              */
     uint32_t dropped;       /**< samples dropped: the call refused (a send

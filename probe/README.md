@@ -914,11 +914,13 @@ The clock is the host's by default: the port's cycle clock, or
 before and after the call. With either clock the `empty` line's median,
 the clock's own cost, is taken off every other sample, floored at 0.
 
-Before its operations the role listens up to 2 s for one frame, any
-sender's (`probe tx` on another node), and the banner says whether one
-came (`frame=`). The chip resets with the probe, and until a frame the
-power estimate and `rxframe` stop at a preamble count of 0, 16 octets
-short; with none the run goes on and warns.
+Before its operations the role listens up to 2 s for one frame, two
+double buffered, any sender's (`probe tx` on another node), and the
+banner says whether they came (`frame=`). The chip resets with the
+probe, and until a frame the power estimate and `rxframe` stop at a
+preamble count of 0, 16 octets short; double buffered the count is the
+host side buffer's, which after one frame is the other one. Without
+them the run goes on and warns.
 
 The lines: `SETUP`, a `SPITIME` banner, then one `SPIOP` line per
 operation, in a fixed order:
@@ -955,7 +957,8 @@ leaves out the reads the driver samples in its event pass, `rxauto`
 adds an idle to each send, `DW1000_WITH_PROFILING` and
 `DW1000_WITH_PROFILING_TXSTRT` add a `SYS_TIME` read each. The power
 estimate and `rxframe` read 16 octets fewer when the chip holds no
-frame's preamble count (`frame=0`: no frame since the reset).
+frame's preamble count (`frame=0`: no frame since the reset, or
+double buffered fewer than two).
 
 ## Two platforms, one instrument
 
