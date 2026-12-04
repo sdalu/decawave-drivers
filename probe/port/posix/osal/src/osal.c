@@ -8,14 +8,14 @@
 /*
  * probe/include/dw1000/probe/osal.h under POSIX: a sleep, a
  * pthread-backed latched binary semaphore for dw1000_wait() /
- * dw1000_wake(), a line on stdout, threads, and pinning.
- * The clock is the driver port's dw1000_now().
+ * dw1000_wake(), a line on stdout, threads, pinning, and the hardware
+ * counters. The clock is the driver port's dw1000_now().
  *
  * One file for every POSIX host, and for both probe ports that run on
  * one: unix (the Raspberry Pi application) and emulation (the tests).
- * So the OSAL the tests pass on is the OSAL the Pi runs. Only pinning is
- * spelled per system (Linux, FreeBSD); a system with neither spelling
- * refuses it rather than pretending.
+ * So the OSAL the tests pass on is the OSAL the Pi runs. Only pinning
+ * (Linux, FreeBSD) and the counters (Linux) are spelled per system; a
+ * system without the spelling refuses them rather than pretending.
  *
  * "Interrupt context" here is a thread calling dw1000_wake(): the
  * application's own handling of the DW1000's interrupt line on the Pi
@@ -42,6 +42,21 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <time.h>
+
+/* The counters are built only where asked for (the Pi build passes
+ * DW1000_PROBE_WITH_PERF): <linux/perf_event.h> is the kernel's, and a
+ * cross compile from another system may not find a usable one. */
+#if !defined(DW1000_PROBE_WITH_PERF)
+#define DW1000_PROBE_WITH_PERF 0
+#endif
+
+#if defined(__linux__) && DW1000_PROBE_WITH_PERF
+#include <string.h>
+#include <unistd.h>
+#include <linux/perf_event.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#endif
 
 #if defined(__FreeBSD__)
 #include <sys/param.h>
@@ -273,6 +288,100 @@ dw1000_pin(void)
 
 void
 dw1000_unpin(void)
+{
+}
+#endif
+
+/*===========================================================================*/
+/* Hardware counters                                                         */
+/*===========================================================================*/
+
+#if defined(__linux__) && DW1000_PROBE_WITH_PERF
+/* A perf group on the calling thread (pid 0, any CPU): instructions, the
+ * leader, and CPU cycles, user and kernel both, the hypervisor's not;
+ * read together in one read(2) (PERF_FORMAT_GROUP). The counters are the
+ * thread's: one thread opens, reads and closes them. */
+static _Thread_local int os_counter_fd[2] = { -1, -1 };
+
+static int
+os_counter_open(uint64_t config, int group)
+{
+    struct perf_event_attr attr;
+
+    memset(&attr, 0, sizeof(attr));
+    attr.type           = PERF_TYPE_HARDWARE;
+    attr.size           = sizeof(attr);
+    attr.config         = config;
+    attr.read_format    = PERF_FORMAT_GROUP;
+    attr.disabled       = group == -1;
+    attr.exclude_kernel = 0;
+    attr.exclude_hv     = 1;
+    return (int)syscall(SYS_perf_event_open, &attr, 0, -1, group, 0);
+}
+
+bool
+dw1000_counters_open(void)
+{
+    int lead, cycles;
+
+    if (os_counter_fd[0] >= 0)
+	return true;
+    if ((lead = os_counter_open(PERF_COUNT_HW_INSTRUCTIONS, -1)) < 0)
+	return false;
+    if ((cycles = os_counter_open(PERF_COUNT_HW_CPU_CYCLES, lead)) < 0 ||
+	ioctl(lead, PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP) != 0) {
+	if (cycles >= 0)
+	    close(cycles);
+	close(lead);
+	return false;
+    }
+    os_counter_fd[0] = lead;
+    os_counter_fd[1] = cycles;
+    return true;
+}
+
+void
+dw1000_counters_read(uint64_t *instructions, uint64_t *cycles)
+{
+    uint64_t v[3];    /* the count of events, then each one's value */
+
+    *instructions = UINT64_MAX;
+    *cycles       = UINT64_MAX;
+    if (os_counter_fd[0] < 0 ||
+	read(os_counter_fd[0], v, sizeof(v)) != (ssize_t)sizeof(v) ||
+	v[0] != 2)
+	return;
+    *instructions = v[1];
+    *cycles       = v[2];
+}
+
+void
+dw1000_counters_close(void)
+{
+    for (int i = 1; i >= 0; i--)
+	if (os_counter_fd[i] >= 0) {
+	    close(os_counter_fd[i]);
+	    os_counter_fd[i] = -1;
+	}
+}
+
+#else
+/* No counters this file knows how to open: refused, read as absent. */
+bool
+dw1000_counters_open(void)
+{
+    return false;
+}
+
+void
+dw1000_counters_read(uint64_t *instructions, uint64_t *cycles)
+{
+    *instructions = UINT64_MAX;
+    *cycles       = UINT64_MAX;
+}
+
+void
+dw1000_counters_close(void)
 {
 }
 #endif

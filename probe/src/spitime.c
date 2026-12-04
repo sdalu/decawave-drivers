@@ -21,6 +21,13 @@
  * driver's source, register by register, below; with
  * DW1000_PROBE_SPITIME_TEST_HOOK the suite counts them on the bus and
  * compares, sample by sample (tests/probe/spitime.c).
+ *
+ * A diagnostic run (params.counters, DW1000_PROBE_SPITIME_EXTRAS) adds
+ * three metrics per sample: the host's instructions and cycles, read
+ * just outside the clock reads, and the time inside SPI transfers, the
+ * driver's span (DW1000_WITH_PROFILING_SPI) opened and closed just
+ * inside them. Each covers the span the sample's time does: a part of
+ * the pass, or a latency, is cut at the callback's hook as its time is.
  */
 
 #include <inttypes.h>
@@ -204,6 +211,10 @@ void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
                                   uint32_t net_ns);
 #define SPT_HOOK(op, begin) _dw1000_probe_spitime_hook(op, begin)
 #define SPT_SAMPLE(op, raw, net) _dw1000_probe_spitime_sample(op, raw, net)
+/* And with the SPI span and the count, per timed call: the transfers the
+ * span saw and the accesses the count did. */
+void _dw1000_probe_spitime_span(const char *op, uint32_t transfers,
+                                uint32_t accesses);
 #else
 #define SPT_HOOK(op, begin) do { } while (0)
 #define SPT_SAMPLE(op, raw, net) do { (void)(raw); (void)(net); } while (0)
@@ -220,6 +231,28 @@ static const char *const spt_outcome_name[] = { "ok", "unfinished", "other" };
  * without DW1000_WITH_SPI_COUNT. */
 #define SPT_LIVE UINT32_MAX
 
+/* The diagnostic run's metrics: instructions, cycles, bus time. */
+enum { SPT_X_INSTR, SPT_X_CYCLES, SPT_X_BUS, SPT_NX };
+
+/* The SPI span, in a diagnostic run of a build that has it. */
+#define SPT_SPAN (DW1000_PROBE_SPITIME_EXTRAS && DW1000_WITH_PROFILING_SPI)
+
+/* Which span of the sample its metrics cover, as its time does: the
+ * timed call; the callback, between the hook's two marks; the call less
+ * the callback; the call's start to the callback's. */
+enum { SPT_V_CALL, SPT_V_CB, SPT_V_DRIVER, SPT_V_TO_CB };
+
+/* The metrics at one instant: the counters (UINT64_MAX for one the host
+ * lacks) and the span's cycles and transfers since the call began. */
+struct spt_mark {
+    uint64_t instr, cycles;
+    uint64_t bus;
+    uint32_t transfers;
+};
+
+/* The marks: the call's begin and end, the callback's begin and end. */
+enum { SPT_M_BEGIN, SPT_M_END, SPT_M_CB0, SPT_M_CB1, SPT_NM };
+
 struct spt {
     dw1000_t   *dw;
     bool        chip;        /* timed on SYS_TIME                      */
@@ -235,7 +268,142 @@ struct spt {
                                 other sample, either clock             */
     uint8_t     frame[127];  /* what the writes and the sends carry    */
     uint8_t     rx[127];     /* where the reads land                   */
+#if DW1000_PROBE_SPITIME_EXTRAS
+    bool        counters;    /* the counters run (dw1000_counters_open) */
+    bool        span;        /* the SPI span runs                       */
+    bool        timing;      /* inside a timed call: the hooks mark     */
+    uint8_t     view;        /* the operation's span: SPT_V_*           */
+    uint8_t     marked;      /* the marks taken, a bit per SPT_M_*      */
+    uint64_t    span_cyc;    /* the span so far in the call: its cycles */
+    uint32_t    span_cnt;    /*  and its transfers                      */
+    struct spt_mark at[SPT_NM];
+    uint32_t    empty_x[SPT_NX]; /* the empty line's medians            */
+#endif
 };
+
+/* The run's, for the callbacks' hooks. */
+static struct spt *spt_cur;
+
+#if DW1000_PROBE_SPITIME_EXTRAS
+/* The span closed: what it held added to the call's. */
+static void
+spt_span_close(struct spt *s)
+{
+#if SPT_SPAN
+    uint32_t c, n;
+
+    dw1000_spi_span_close(s->dw, &c, &n);
+    s->span_cyc += c;
+    s->span_cnt += n;
+#else
+    (void)s;
+#endif
+}
+
+static void
+spt_span_open(struct spt *s)
+{
+#if SPT_SPAN
+    dw1000_spi_span_open(s->dw);
+#else
+    (void)s;
+#endif
+}
+
+/* Mark @p i: the counters read, and the span's so far. */
+static void
+spt_mark(struct spt *s, unsigned i)
+{
+    struct spt_mark *m = &s->at[i];
+
+    m->bus       = s->span_cyc;
+    m->transfers = s->span_cnt;
+    if (s->counters)
+        dw1000_counters_read(&m->instr, &m->cycles);
+    else
+        m->instr = m->cycles = UINT64_MAX;
+    s->marked |= (uint8_t)(1u << i);
+}
+
+/* Before the clock's first read: the counters' first reading. */
+static void
+spt_x_begin(struct spt *s)
+{
+    if (!s->counters && !s->span)
+        return;
+    s->marked   = 0;
+    s->span_cyc = 0;
+    s->span_cnt = 0;
+    s->timing   = true;
+    spt_mark(s, SPT_M_BEGIN);
+}
+
+/* After the clock's last read: the last one. */
+static void
+spt_x_end(struct spt *s)
+{
+    if (!s->counters && !s->span)
+        return;
+    spt_mark(s, SPT_M_END);
+    s->timing = false;
+}
+
+/* Inside the clock's reads, around the call: the span. */
+static void
+spt_x_open(struct spt *s)
+{
+    if (s->span)
+        spt_span_open(s);
+}
+
+static void
+spt_x_close(struct spt *s)
+{
+    if (s->span)
+        spt_span_close(s);
+}
+
+/* A callback's hook, at its start (@p begin) or its end: the span cut
+ * there and the counters read, when the operation's metrics cover a
+ * part of the call. */
+static void
+spt_x_cb(bool begin)
+{
+    struct spt *s = spt_cur;
+
+    if (s == NULL || !s->timing || s->view == SPT_V_CALL)
+        return;
+    if (s->span) {
+        spt_span_close(s);
+        spt_span_open(s);
+    }
+    spt_mark(s, begin ? SPT_M_CB0 : SPT_M_CB1);
+}
+#define SPT_X_BEGIN(s) spt_x_begin(s)
+#define SPT_X_END(s)   spt_x_end(s)
+#define SPT_X_OPEN(s)  spt_x_open(s)
+#define SPT_X_CLOSE(s) spt_x_close(s)
+#define SPT_X_CB(b)    spt_x_cb(b)
+#else
+#define SPT_X_BEGIN(s) do { } while (0)
+#define SPT_X_END(s)   do { } while (0)
+#define SPT_X_OPEN(s)  do { } while (0)
+#define SPT_X_CLOSE(s) do { } while (0)
+#define SPT_X_CB(b)    do { } while (0)
+#endif
+
+/* The suite's span check: the call's transfers as the span saw them,
+ * against its accesses as the count did. */
+#if DW1000_PROBE_SPITIME_TEST_HOOK && SPT_SPAN && DW1000_WITH_SPI_COUNT
+#define SPT_SPAN_HOOK(s)                                                \
+    do {                                                                \
+        if ((s)->span)                                                  \
+            _dw1000_probe_spitime_span((s)->op, (s)->span_cnt,          \
+                                       (s)->accesses);                  \
+    } while (0)
+#else
+#define SPT_SPAN_HOOK(s) do { } while (0)
+#endif
 
 /* The driver's SPI count around the call (DW1000_WITH_SPI_COUNT): two
  * loads, no SPI, so inside the chip's clock reads and outside the
@@ -258,25 +426,38 @@ struct spt {
 
 /* The call, timed: the clock read before and after, nothing else. The
  * chip's two SYS_TIME reads are outside the hook's window and the
- * count's, so that the octets counted are the call's own. */
+ * count's, so that the octets counted are the call's own. In a
+ * diagnostic run the counters are read just outside the host clock's
+ * reads (inside the chip's), and the SPI span is open just around the
+ * call. */
 #define SPT_TIME(s, ...)                                                \
     do {                                                                \
         if ((s)->chip) {                                                \
             const uint64_t c0_ = dw1000_get_system_time((s)->dw);       \
             SPT_HOOK((s)->op, true);                                    \
             SPT_COUNT_BEGIN(s);                                         \
+            SPT_X_BEGIN(s);                                             \
+            SPT_X_OPEN(s);                                              \
             __VA_ARGS__;                                                \
+            SPT_X_CLOSE(s);                                             \
+            SPT_X_END(s);                                               \
             SPT_COUNT_END(s);                                           \
+            SPT_SPAN_HOOK(s);                                           \
             SPT_HOOK((s)->op, false);                                   \
             const uint64_t c1_ = dw1000_get_system_time((s)->dw);       \
             (s)->ticks = (c1_ - c0_) & SPT_CLOCK_MASK;                  \
         } else {                                                        \
             SPT_HOOK((s)->op, true);                                    \
             SPT_COUNT_BEGIN(s);                                         \
+            SPT_X_BEGIN(s);                                             \
             const uint32_t t0_ = spt_clock();                           \
+            SPT_X_OPEN(s);                                              \
             __VA_ARGS__;                                                \
+            SPT_X_CLOSE(s);                                             \
             const uint32_t t1_ = spt_clock();                           \
+            SPT_X_END(s);                                               \
             SPT_COUNT_END(s);                                           \
+            SPT_SPAN_HOOK(s);                                           \
             SPT_HOOK((s)->op, false);                                   \
             (s)->ticks = (uint32_t)(t1_ - t0_);                         \
         }                                                               \
@@ -585,6 +766,7 @@ static void
 spt_rx_ok_hook(bool begin)
 {
     if (begin) {
+        SPT_X_CB(true);
 #if DW1000_WITH_SPI_COUNT
         dw1000_spi_count_get(spt_dw, &spt_cb.o0, &spt_cb.a0);
 #endif
@@ -595,6 +777,7 @@ spt_rx_ok_hook(bool begin)
 #if DW1000_WITH_SPI_COUNT
     dw1000_spi_count_get(spt_dw, &spt_cb.o1, &spt_cb.a1);
 #endif
+    SPT_X_CB(false);
     spt_cb.seen = true;
 }
 
@@ -735,12 +918,14 @@ spt_lat_rx_hook(bool begin)
 {
     if (spt_lat.mode == SPT_LAT_EOF) {
         if (begin) {
+            SPT_X_CB(true);
             spt_lat.sys  = dw1000_get_system_time(spt_dw);
             spt_lat.seen = true;
         }
         return;
     }
     if (begin) {
+        SPT_X_CB(true);
         spt_lat.t0 = spt_clock();
         return;
     }
@@ -762,6 +947,7 @@ spt_lat_rx_hook(bool begin)
     spt_lat.rc = -1;
 #endif
     spt_lat.t1   = spt_clock();
+    SPT_X_CB(false);
     spt_lat.seen = true;
 }
 
@@ -770,6 +956,7 @@ spt_lat_tx_hook(bool begin)
 {
     if (!begin)
         return;
+    SPT_X_CB(true);
     spt_lat.sys   = dw1000_get_system_time(spt_dw);
     spt_lat.stamp = dw1000_tx_get_rmarker_time(spt_dw);
     spt_lat.seen  = true;
@@ -933,6 +1120,7 @@ struct spt_op {
                                 with the clock's cost: not net of it  */
     bool        chip_ticks;  /* the sample is in chip ticks, whatever
                                 the run's clock                       */
+    uint8_t     view;        /* the span its metrics cover: SPT_V_*  */
 };
 
 /* `empty` first: its median is what either clock takes off the others. */
@@ -968,28 +1156,30 @@ static const struct spt_op spt_ops[] = {
        .host_only = true },
     { .name = "rxdriver",
        .setup = spt_rx_up_full, .sample = op_rxdriver, .teardown = spt_rx_down,
-       .host_only = true, .raw_only = true },
+       .host_only = true, .raw_only = true, .view = SPT_V_DRIVER },
     { .name = "rxcb",
        .setup = spt_rx_up_full, .sample = op_rxcb, .teardown = spt_rx_down,
-       .host_only = true },
+       .host_only = true, .view = SPT_V_CB },
     { .name = "rxpass_min",
        .setup = spt_rx_up_min, .sample = op_rxpass, .teardown = spt_rx_down,
        .host_only = true },
     { .name = "rxdriver_min",
        .setup = spt_rx_up_min, .sample = op_rxdriver, .teardown = spt_rx_down,
-       .host_only = true, .raw_only = true },
+       .host_only = true, .raw_only = true, .view = SPT_V_DRIVER },
     { .name = "rxcb_min",
        .setup = spt_rx_up_min, .sample = op_rxcb, .teardown = spt_rx_down,
-       .host_only = true },
+       .host_only = true, .view = SPT_V_CB },
     { .name = "eof2cb_rx",
        .setup = spt_eof_rx_up, .sample = op_eof2cb_rx, .teardown = spt_lat_down,
-       .raw_only = true, .chip_ticks = true },
+       .raw_only = true, .chip_ticks = true,
+       .view = SPT_V_TO_CB },
     { .name = "eof2cb_tx",
        .setup = spt_eof_tx_up, .sample = op_eof2cb_tx,
-       .teardown = spt_eof_tx_down, .raw_only = true, .chip_ticks = true },
+       .teardown = spt_eof_tx_down, .raw_only = true, .chip_ticks = true,
+       .view = SPT_V_TO_CB },
     { .name = "turnaround",
        .setup = spt_turn_up, .sample = op_turnaround, .teardown = spt_lat_down,
-       .host_only = true, .raw_only = true },
+       .host_only = true, .raw_only = true, .view = SPT_V_CB },
 };
 
 
@@ -1008,12 +1198,103 @@ struct spt_path {
     uint32_t n;             /* samples on the path                     */
     uint32_t mismatched;    /* of them, counted octets != model        */
     uint32_t floored;       /* of them, below the empty median: net 0  */
+#if DW1000_PROBE_SPITIME_EXTRAS
+    uint32_t nx[SPT_NX];    /* of them, with each metric measured       */
+#endif
 };
 
 /* One operation's samples, static as the header says: the path's index
  * in the high word, the raw time in ns in the low one, so that one sort
  * groups the paths and orders each by time. */
 static uint64_t spt_key[DW1000_PROBE_SPITIME_COUNT_MAX];
+
+#if DW1000_PROBE_SPITIME_EXTRAS
+/* The diagnostic run's metrics, keyed the same way: per metric, the
+ * samples that have it. */
+static uint64_t spt_xkey[SPT_NX][DW1000_PROBE_SPITIME_COUNT_MAX];
+
+/* A counter from one mark to another: UINT64_MAX when either lacks it. */
+static uint64_t
+spt_xdiff(uint64_t a, uint64_t b)
+{
+    return (a == UINT64_MAX || b == UINT64_MAX) ? UINT64_MAX : b - a;
+}
+
+/* The metrics from mark @p a to mark @p b into @p v. */
+static void
+spt_x_span(const struct spt *s, unsigned a, unsigned b, uint64_t v[SPT_NX])
+{
+    v[SPT_X_INSTR]  = spt_xdiff(s->at[a].instr, s->at[b].instr);
+    v[SPT_X_CYCLES] = spt_xdiff(s->at[a].cycles, s->at[b].cycles);
+    v[SPT_X_BUS]    = s->span ? s->at[b].bus - s->at[a].bus : UINT64_MAX;
+}
+
+/* The sample's metrics, over the span its time covers (the operation's
+ * view, when the sample took it: an outcome other keeps the whole
+ * call's time, and so its metrics); UINT64_MAX for one not measured.
+ * The bus time in ns. */
+static void
+spt_x_sample(const struct spt *s, uint64_t v[SPT_NX])
+{
+    const uint8_t cb   = (1u << SPT_M_CB0) | (1u << SPT_M_CB1);
+    const uint8_t call = (1u << SPT_M_BEGIN) | (1u << SPT_M_END);
+    uint8_t       view = s->view;
+    const uint8_t need = view == SPT_V_TO_CB ? (1u << SPT_M_CB0)
+                       : view == SPT_V_CALL  ? 0 : cb;
+
+    for (unsigned k = 0; k < SPT_NX; k++)
+        v[k] = UINT64_MAX;
+    if ((!s->counters && !s->span) || (s->marked & call) != call)
+        return;
+    if (s->outcome != SPT_OK || (s->marked & need) != need)
+        view = SPT_V_CALL;
+    switch (view) {
+    case SPT_V_CB:
+        spt_x_span(s, SPT_M_CB0, SPT_M_CB1, v);
+        break;
+    case SPT_V_TO_CB:
+        spt_x_span(s, SPT_M_BEGIN, SPT_M_CB0, v);
+        break;
+    case SPT_V_DRIVER: {
+        uint64_t c[SPT_NX];
+
+        spt_x_span(s, SPT_M_BEGIN, SPT_M_END, v);
+        spt_x_span(s, SPT_M_CB0, SPT_M_CB1, c);
+        for (unsigned k = 0; k < SPT_NX; k++)
+            if (v[k] != UINT64_MAX)
+                v[k] = v[k] > c[k] ? v[k] - c[k] : 0;
+        break;
+    }
+    default:
+        spt_x_span(s, SPT_M_BEGIN, SPT_M_END, v);
+        break;
+    }
+#if SPT_SPAN
+    if (v[SPT_X_BUS] != UINT64_MAX)
+        v[SPT_X_BUS] = v[SPT_X_BUS] > UINT64_MAX / 1000000000u
+                     ? (uint64_t)UINT32_MAX
+                     : v[SPT_X_BUS] * 1000000000u / _dw1000_cycles_hz();
+#endif
+}
+#endif
+
+/* The median and the p99 of a metric's @p m samples in @p key, sorted,
+ * net of @p off, floored at 0, into @p med and @p p99; `-` for none. */
+static void
+spt_metric(const uint64_t *key, uint32_t m, uint32_t off, char *med,
+           char *p99, size_t len)
+{
+    if (m == 0) {
+        snprintf(med, len, "-");
+        snprintf(p99, len, "-");
+        return;
+    }
+    const uint32_t r50 = (uint32_t)key[(m + 1) / 2 - 1];
+    const uint32_t r99 = (uint32_t)key[((uint64_t)m * 99 + 99) / 100 - 1];
+
+    snprintf(med, len, "%" PRIu32, r50 > off ? r50 - off : 0u);
+    snprintf(p99, len, "%" PRIu32, r99 > off ? r99 - off : 0u);
+}
 
 /* Heapsort, in place: no allocation, no libc qsort(), and n log n for
  * the Unix build's larger buffers. */
@@ -1076,7 +1357,8 @@ spt_clock_kind(bool chip)
 
 static void
 spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
-           bool chip, bool framed, const struct dw1000_probe_origin *o,
+           bool chip, bool framed, bool counters,
+           const struct dw1000_probe_origin *o,
            void (*emit_line)(const char *line))
 {
     char line[DW1000_PROBE_RECORD_MAX];
@@ -1086,11 +1368,11 @@ spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
 
     snprintf(line, sizeof(line),
              "SPITIME count=%" PRIu32 " clock=%s clock_hz=%s clock_kind=%s"
-             " frame=%d opt=%s sched=%s governor=%s driver=%s"
+             " frame=%d opt=%s sched=%s governor=%s counters=%d driver=%s"
              " app=%s firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
              p->count, chip ? "chip" : "host", chip ? "-" : hz_s,
              spt_clock_kind(chip), framed ? 1 : 0, fmt_str(p->opt),
-             fmt_str(p->sched), fmt_str(p->governor),
+             fmt_str(p->sched), fmt_str(p->governor), counters ? 1 : 0,
              DW1000_VERSION_FULL, fmt_str(p->app),
              fmt_str(p->firmware), fmt_str(o->node),
              DW1000_PROBE_ROLE_ARGS(o->role));
@@ -1115,18 +1397,33 @@ spt_path_of(struct spt_path *paths, uint32_t *npaths, uint32_t b,
     return (*npaths)++;
 }
 
+/* The diagnostic metrics of one path: per metric, its samples sorted
+ * (@p key), how many (@p n, 0 for none) and the empty median taken off
+ * (@p off). */
+struct spt_xline {
+    const uint64_t *key[SPT_NX];
+    uint32_t        n[SPT_NX];
+    uint32_t        off[SPT_NX];
+};
+
 /* One SPIOP line: @p path of @p op, ranked @p rank of @p npaths, its raw
- * times sorted in @p key, net of @p off. */
+ * times sorted in @p key, net of @p off, and its metrics @p x. */
 static void
 spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
          const struct spt_path *path, const uint64_t *key, uint32_t refused,
-         uint32_t off, const struct dw1000_probe_origin *o,
+         uint32_t off, const struct spt_xline *x,
+         const struct dw1000_probe_origin *o,
          void (*emit_line)(const char *line))
 {
     char line[DW1000_PROBE_RECORD_MAX];
     char acc_s[12], model_s[12], mm_s[12], bytes_s[12];
+    char xmed[SPT_NX][12], xp99[SPT_NX][12];
     const bool counted = DW1000_WITH_SPI_COUNT;
     const uint32_t n = path->n;
+
+    for (unsigned k = 0; k < SPT_NX; k++)
+        spt_metric(x->key[k], x->n[k], x->off[k], xmed[k], xp99[k],
+                   sizeof(xmed[k]));
 
     /* Nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th. Net is raw
      * less the empty median, floored at 0: monotone, so the ranks hold. */
@@ -1149,7 +1446,9 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
              " floored=%" PRIu32
              " median_ns=%" PRIu32 " p99_ns=%" PRIu32 " min_ns=%" PRIu32
              " max_ns=%" PRIu32 " raw_median_ns=%" PRIu32
-             " raw_p99_ns=%" PRIu32 " node=%s"
+             " raw_p99_ns=%" PRIu32 " instr_median=%s instr_p99=%s"
+             " cycles_median=%s cycles_p99=%s bus_median_ns=%s"
+             " bus_p99_ns=%s node=%s"
              " role=" DW1000_PROBE_ROLE_FMT " run=-",
              op->name, rank, npaths, counted || !live ? bytes_s : "-",
              counted ? acc_s : "-", counted ? "bus" : "source",
@@ -1158,6 +1457,9 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
              path->floored,
              SPT_NET(med - 1), SPT_NET(p99 - 1), SPT_NET(0), SPT_NET(n - 1),
              SPT_RAW(med - 1), SPT_RAW(p99 - 1),
+             xmed[SPT_X_INSTR], xp99[SPT_X_INSTR],
+             xmed[SPT_X_CYCLES], xp99[SPT_X_CYCLES],
+             xmed[SPT_X_BUS], xp99[SPT_X_BUS],
              fmt_str(o->node), DW1000_PROBE_ROLE_ARGS(o->role));
 #undef SPT_RAW
 #undef SPT_NET
@@ -1183,6 +1485,11 @@ if (op->setup != NULL)
     op->setup(s);
 const bool     empty = op->sample == op_empty;
 const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
+#if DW1000_PROBE_SPITIME_EXTRAS
+    uint32_t nx[SPT_NX] = { 0 };
+
+    s->view = op->view;
+#endif
 
     for (uint32_t i = 0; i < count; i++) {
         s->outcome = SPT_OK;
@@ -1217,9 +1524,24 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
         paths[pi].floored    += off != 0 && raw < off;
         SPT_SAMPLE(op->name, raw, net);
         spt_key[kept++] = ((uint64_t)pi << 32) | raw;
+#if DW1000_PROBE_SPITIME_EXTRAS
+        uint64_t v[SPT_NX];
+
+        spt_x_sample(s, v);
+        for (unsigned k = 0; k < SPT_NX; k++) {
+            if (v[k] == UINT64_MAX)
+                continue;
+            paths[pi].nx[k]++;
+            spt_xkey[k][nx[k]++] = ((uint64_t)pi << 32) |
+                                   (v[k] > UINT32_MAX ? UINT32_MAX : v[k]);
+        }
+#endif
     }
     if (op->teardown != NULL)
         op->teardown(s);
+#if DW1000_PROBE_SPITIME_EXTRAS
+    s->view = SPT_V_CALL;
+#endif
     r->dropped += refused;
     r->kept    += kept;
     r->ops++;
@@ -1233,7 +1555,9 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
                  "SPIOP op=%s path=- paths=0 bytes=- accesses=- src=%s"
                  " model=- mismatch=- outcome=- count=0 refused=%" PRIu32
                  " floored=- median_ns=- p99_ns=- min_ns=- max_ns=-"
-                 " raw_median_ns=- raw_p99_ns=- node=%s"
+                 " raw_median_ns=- raw_p99_ns=-"
+                 " instr_median=- instr_p99=- cycles_median=- cycles_p99=-"
+                 " bus_median_ns=- bus_p99_ns=- node=%s"
                  " role=" DW1000_PROBE_ROLE_FMT " run=-",
                  op->name, DW1000_WITH_SPI_COUNT ? "bus" : "source",
                  refused, fmt_str(o->node), DW1000_PROBE_ROLE_ARGS(o->role));
@@ -1249,6 +1573,17 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
         start[i] = at;
         at += paths[i].n;
     }
+#if DW1000_PROBE_SPITIME_EXTRAS
+    /* The same, per metric, over the samples that have it. */
+    uint32_t xstart[SPT_NX][SPT_PATHS_MAX];
+    for (unsigned k = 0; k < SPT_NX; k++) {
+        spt_sort(spt_xkey[k], nx[k]);
+        for (uint32_t i = 0, at = 0; i < npaths; i++) {
+            xstart[k][i] = at;
+            at += paths[i].nx[k];
+        }
+    }
+#endif
     bool done[SPT_PATHS_MAX] = { false };
     for (uint32_t rank = 0; rank < npaths; rank++) {
         uint32_t best = SPT_PATHS_MAX;
@@ -1261,8 +1596,22 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
         if (empty && rank == 0)
             s->empty_ns = (uint32_t)spt_key[start[best] +
                                             (paths[best].n + 1) / 2 - 1];
+
+        struct spt_xline x = { .n = { 0 } };
+#if DW1000_PROBE_SPITIME_EXTRAS
+        for (unsigned k = 0; k < SPT_NX; k++) {
+            const uint32_t m = paths[best].nx[k];
+
+            x.key[k] = &spt_xkey[k][xstart[k][best]];
+            x.n[k]   = m;
+            x.off[k] = empty || op->raw_only ? 0 : s->empty_x[k];
+            if (empty && rank == 0)
+                s->empty_x[k] = m == 0 ? 0 :
+                    (uint32_t)x.key[k][(m + 1) / 2 - 1];
+        }
+#endif
         spt_line(op, rank, npaths, &paths[best], &spt_key[start[best]],
-                 refused, off, o, emit_line);
+                 refused, off, &x, o, emit_line);
     }
 }
 
@@ -1317,15 +1666,28 @@ dw1000_probe_spitime_run(dw1000_t *dw,
         result.framed = _dw1000_probe_rx_count() - before >= want;
         dw1000_txrx_off(dw);
     }
-    spt_banner(p, hz, chip, result.framed, &origin, emit_line);
+    /* A diagnostic run: the counters, where the host has them, and the
+     * SPI span, where the build does. The banner says whether the
+     * counters ran. */
+#if DW1000_PROBE_SPITIME_EXTRAS
+    const bool counters = p->counters && dw1000_counters_open();
+#else
+    const bool counters = false;
+#endif
+    spt_banner(p, hz, chip, result.framed, counters, &origin, emit_line);
 
     memset(&s, 0, sizeof(s));
+#if DW1000_PROBE_SPITIME_EXTRAS
+    s.counters = counters;
+    s.span     = SPT_SPAN && p->counters;
+#endif
     s.dw   = dw;
     s.chip = chip;
     s.mask = dw1000_interrupt_get_mask(dw);
     s.event_us = p->event_wait_us != 0 ? p->event_wait_us
                                        : DW1000_PROBE_SPITIME_EVENT_WAIT_US;
     spt_dw = dw;
+    spt_cur = &s;
     for (size_t i = 0; i < sizeof(s.frame); i++)
         s.frame[i] = (uint8_t)i;
 
@@ -1333,6 +1695,9 @@ dw1000_probe_spitime_run(dw1000_t *dw,
         spt_run_op(&s, &spt_ops[i], p->count, hz, &origin, emit_line,
                    &result);
 
+    spt_cur = NULL;
+    if (counters)
+        dw1000_counters_close();
     dw1000_txrx_off(dw);
     return result;
 }

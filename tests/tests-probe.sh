@@ -34,7 +34,8 @@
 #             operation's line, and the octets each timed call puts on
 #             the bus, counted through the port's two transfers wrapped
 #             by the linker, against the line and the table; with
-#             the chip's clock too, each sample net of the empty median
+#             the chip's clock too, each sample net of the empty median;
+#             and a diagnostic run, its bus time from the SPI span
 #   options   the Unix probe's argv (probe/app/unix/options.c, free of
 #             bitters): parse_args() on argv arrays, the options it
 #             stores and the codes and messages it refuses with
@@ -170,16 +171,21 @@ fi
 
 # The spitime test: the role against port/emulation, built with its hook
 # and the port's two SPI transfers wrapped by the linker, so that the
-# test counts every octet a timed call puts on the bus. Twice: as the
-# suite builds the driver, octets from the source model; and as the Pi
+# test counts every octet a timed call puts on the bus. Three times: as
+# the suite builds the driver, octets from the source model; as the Pi
 # probe builds it (build.sh), DW1000_WITH_PROFILING and the driver's own
-# count, DW1000_WITH_SPI_COUNT, which the test checks against the bus.
-for spt in plain "counted -DDW1000_WITH_SPI_COUNT=1 -DDW1000_WITH_PROFILING=1"; do
+# count, DW1000_WITH_SPI_COUNT, which the test checks against the bus;
+# and with the SPI profile too, DW1000_WITH_PROFILING_SPI, whose span
+# gives a diagnostic run its bus time. Each keeps the diagnostic run's
+# metrics, DW1000_PROBE_SPITIME_EXTRAS, as the Pi probe does.
+counted="-DDW1000_WITH_SPI_COUNT=1 -DDW1000_WITH_PROFILING=1"
+for spt in plain "counted $counted" \
+	   "profiled $counted -DDW1000_WITH_PROFILING_SPI=1"; do
     set -- $spt
     sptname=$1; shift
     echo "probe: building the spitime test ($sptname), port/emulation, spitime.c, $cc"
     if ! $cc $cflags $sfdopt $inc "$@" -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
-	    -DDW1000_PROBE_SPITIME_TEST_HOOK=1 \
+	    -DDW1000_PROBE_SPITIME_TEST_HOOK=1 -DDW1000_PROBE_SPITIME_EXTRAS=1 \
 	    -Wl,--wrap=_dw1000_spi_send -Wl,--wrap=_dw1000_spi_recv \
 	    -o "$tmp/spitime" "$top/tests/probe/spitime.c" $src $libs \
 	    > "$tmp/build.log" 2>&1; then

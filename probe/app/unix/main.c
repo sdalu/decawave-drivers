@@ -798,6 +798,7 @@ run_spitime(const struct probe_options *o, bool realtime)
         .sched    = realtime ? "rt" : "other",
         .governor = cpu_governor(governor, sizeof(governor)),
         .app   = "probe-unix",
+        .counters = o->spitime_counters,
     };
     struct dw1000_probe_spitime_result result =
         dw1000_probe_spitime_run(&dw0, &p, o->node_name, line_buf_append);

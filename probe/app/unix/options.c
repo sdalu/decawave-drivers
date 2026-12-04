@@ -157,6 +157,8 @@ usage(FILE *out, const char *prog)
         "                    at most, up to 40, eight per list)\n"
         "  --clock=host|chip spitime: the host's clock (default), or the\n"
         "                    chip's SYS_TIME; either net of the empty pair's median\n"
+        "  --counters        spitime: a diagnostic run (not the headline):\n"
+        "                    each call's instructions, cycles and bus time\n"
         "\n"
         "  --help            this, and exit\n"
         "  --version         the probe's driver and bitters, and exit\n",
@@ -431,6 +433,8 @@ parse_option(struct probe_options *o, const char *a)
         o->spitime_clock_set = true;
     } else if (strncmp(a, "--clock=", 8) == 0) {
         DIE("invalid --clock value '%s' (host or chip)", a + 8);
+    } else if (strcmp(a, "--counters") == 0) {
+        o->spitime_counters = true;
     } else if (strncmp(a, "--power=", 8) == 0) {
         if (!dw1000_probe_parse_power(a + 8, &o->power))
             DIE("invalid --power value '%s'", a + 8);
@@ -522,6 +526,8 @@ parse_verb(struct probe_options *o, const char *verb, const char *end)
         (o->rxoffstep_set && !is_rxoffstep) ||
         (o->spitime_clock_set && !(action == ACTION_ROLE &&
                                    role == DW1000_PROBE_ROLE_SPITIME)) ||
+        (o->spitime_counters && !(action == ACTION_ROLE &&
+                                  role == DW1000_PROBE_ROLE_SPITIME)) ||
         (o->jitter_us &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
         (o->jitter_us && o->delayed.lead_us) ||

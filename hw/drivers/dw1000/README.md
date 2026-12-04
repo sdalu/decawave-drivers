@@ -626,6 +626,13 @@ frames, PSDU and access ranges, a histogram of the time per frame
 (256 buckets of 8.192 us, 2.097 ms) and the sums, rx split into driver
 and callback.
 
+A caller can also time a span of its own: `dw1000_spi_span_open()`
+zeroes it, and `dw1000_spi_span_close()` returns the cycle clock ticks
+spent inside SPI transfers since, and the number of transfers. Every
+transfer counts in the span, in a path or not; passes and sends nest
+inside it and leave it open. The probe's `spitime` role opens one
+around each call of its diagnostic run.
+
 ```c
 dw1000_spi_profile_t p;
 char line[512];

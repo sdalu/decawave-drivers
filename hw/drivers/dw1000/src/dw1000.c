@@ -1066,27 +1066,37 @@ uint16_t _dw1000_rx_get_pacc_count(dw1000_t *dw) {
 
 #if DW1000_WITH_PROFILING_SPI
 // The cycle clock at the start of a transfer, read only when the
-// transfer counts somewhere (DW1000_WITH_PROFILING_SPI).
+// transfer counts somewhere, a path or the caller's span
+// (DW1000_WITH_PROFILING_SPI).
 static inline uint32_t
 _dw1000_spi_profile_start(const dw1000_t *dw)
 {
-    return (dw->spi_at != DW1000_SPI_AT_NONE) ? _dw1000_cycles_get() : 0;
+    return dw->spi_timed ? _dw1000_cycles_get() : 0;
 }
 
 // The transfer started at @p t0 is over: its time and one access to the
-// tally it counts in. spi_at is the one the start read: nothing a
-// transfer runs opens or closes a path.
+// tally of the path it counts in, and to the span's when it is open.
+// spi_at and spi_span are the ones the start read: nothing a transfer
+// runs opens or closes a path or the span.
 static inline void
 _dw1000_spi_profile_stop(dw1000_t *dw, uint32_t t0)
 {
-    if (dw->spi_at == DW1000_SPI_AT_NONE)
+    if (! dw->spi_timed)
 	return;
 
-    const uint32_t      t1 = _dw1000_cycles_get();
-    dw1000_spi_tally_t *t  = &dw->spi_tally[dw->spi_at - 1];
+    const uint32_t t1 = _dw1000_cycles_get();
+    const uint32_t dt = (uint32_t)(t1 - t0);  // modulo 2^32: the clock wraps
 
-    t->cycles += (uint32_t)(t1 - t0);     // modulo 2^32: the clock wraps
-    t->count++;
+    if (dw->spi_at != DW1000_SPI_AT_NONE) {
+	dw1000_spi_tally_t *t = &dw->spi_tally[dw->spi_at - 1];
+
+	t->cycles += dt;
+	t->count++;
+    }
+    if (dw->spi_span) {
+	dw->spi_span_tally.cycles += dt;
+	dw->spi_span_tally.count++;
+    }
 }
 #endif
 
@@ -2439,6 +2449,7 @@ _dw1000_spi_profile_open(dw1000_t *dw, uint8_t at)
 	dw->spi_rx_psdu  = 0;
     }
     dw->spi_at = at;
+    dw->spi_timed = 1;
     return outer;
 }
 
@@ -2490,6 +2501,7 @@ void
 _dw1000_spi_profile_close_pass(dw1000_t *dw, uint8_t outer)
 {
     dw->spi_at = outer;
+    dw->spi_timed = (outer != DW1000_SPI_AT_NONE) || dw->spi_span;
 
     if (! dw->spi_rx_frame) {
 	if (dw->spi_profile.other_passes != UINT32_MAX)
@@ -2513,6 +2525,7 @@ _dw1000_spi_profile_close_send(dw1000_t *dw, uint8_t outer,
     static const dw1000_spi_tally_t none = { 0 };
 
     dw->spi_at = outer;
+    dw->spi_timed = (outer != DW1000_SPI_AT_NONE) || dw->spi_span;
 
     if (! sent) {
 	if (dw->spi_profile.refused_sends != UINT32_MAX)

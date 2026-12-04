@@ -560,8 +560,8 @@ The \texttt{spitime} role (\cref{sec:running-spitime}) writes \texttt{SETUP}, a 
 Here the banner and one line, from the emulation, 20 samples:
 
 \begin{lstlisting}[style=out]
-SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
-SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 src=bus model=5 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
+SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test counters=0 driver=1.8.0 app=test firmware=- node=node role=spitime run=-
+SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 src=bus model=5 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 instr_median=- instr_p99=- cycles_median=- cycles_p99=- bus_median_ns=- bus_p99_ns=- node=node role=spitime run=-
 \end{lstlisting}
 
 The banner gives the samples asked per operation (\texttt{count}), the clock (\texttt{clock}, \texttt{host} or \texttt{chip}) and its rate (\texttt{clock\_hz}).
@@ -570,6 +570,7 @@ The chip clock's is \texttt{-}: \qty{63.8976}{\GHz} does not fit the field, and 
 \texttt{clock\_kind} is \texttt{elapsed} when the clock runs while the core sleeps, \texttt{cpu} when it counts the CPU's own time only, as a Cortex-M DWT does, stopped in WFI: a board's \texttt{cpu} figures are not comparable with a Pi's.
 \texttt{frame} is 1 when a frame was received before the operations, else 0.
 \texttt{opt} is the build's optimisation, \texttt{sched} \texttt{rt} under a real-time policy and \texttt{other} not, \texttt{governor} the CPU frequency governor; \texttt{-} when unknown.
+\texttt{counters} is 1 when the run read the host's counters (\texttt{--counters}, on a host that has them), else 0.
 \texttt{driver}, \texttt{app} and \texttt{firmware} are the \texttt{RXOFFSTEP} banner's (\cref{sec:output-rxoffstep}).
 
 \begin{table}[htbp]
@@ -594,6 +595,9 @@ The chip clock's is \texttt{-}: \qty{63.8976}{\GHz} does not fit the field, and 
     \texttt{p99\_ns} & the 99th percentile, net, nearest rank: the $\lceil 0.99\,n \rceil$-th sample \\
     \texttt{min\_ns}, \texttt{max\_ns} & the fastest and the slowest sample, net \\
     \texttt{raw\_median\_ns}, \texttt{raw\_p99\_ns} & the same ranks before the \texttt{empty} median is taken off \\
+    \texttt{instr\_median}, \texttt{instr\_p99} & the instructions per call, net of the \texttt{empty} line's, median and 99th percentile; \texttt{-} but in a diagnostic run on a host that counts them \\
+    \texttt{cycles\_median}, \texttt{cycles\_p99} & the CPU cycles per call, the same way \\
+    \texttt{bus\_median\_ns}, \texttt{bus\_p99\_ns} & the time inside SPI transfers per call, the same way; \texttt{-} but in a diagnostic run of a build with \texttt{DW1000\_WITH\_PROFILING\_SPI} \\
     \bottomrule
   \end{tabularx}
   \caption{The keys of a \texttt{SPIOP} line.}\label{tab:output-spiop}
