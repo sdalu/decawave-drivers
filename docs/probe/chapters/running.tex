@@ -122,7 +122,7 @@ The options fall in three groups: those every role takes (\cref{tab:running-ever
     \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=S} & \texttt{rx} & stop trying after (default 900) \\
     \texttt{--leads} \dots & \texttt{rxoffstep} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-rxoffstep}) \\
-    \texttt{--clock=host|chip} & \texttt{spitime} & the host's clock (default), or the chip's \texttt{SYS\_TIME}, net of the empty pair's median (\cref{sec:running-spitime}) \\
+    \texttt{--clock=host|chip} & \texttt{spitime} & the host's clock (default), or the chip's \texttt{SYS\_TIME}; either net of the empty pair's median (\cref{sec:running-spitime}) \\
     \bottomrule
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
@@ -412,9 +412,9 @@ probe --node=rpi-b --clock=chip spitime 1000 > spitime-chip.log
 Each operation is sampled \texttt{count} times, one driver call per sample.
 With \texttt{--clock=host}, the default, the clock is the port's cycle clock, or \texttt{dw1000\_now()} without one.
 With \texttt{--clock=chip} it is the chip's \texttt{SYS\_TIME}, read before and after the call.
-The chip clock's two reads cost a fixed offset.
+Either clock's two reads cost a fixed offset: tens of ns for the host's, two SPI reads for the chip's.
 The first operation, \texttt{empty}, measures it: the two reads with nothing between.
-With the chip clock, every other sample is net of the \texttt{empty} line's median, floored at 0.
+With either clock, every other sample is net of the \texttt{empty} line's median, floored at 0.
 The chip clock is the same on every board, and it runs while the core sleeps in a DMA transfer.
 What the chip needs between two samples is outside the time: a send's completion, a \texttt{TRXOFF}.
 Before its operations the role listens up to \qty{2}{\s} for one frame, any sender's: run \texttt{probe tx} on another node meanwhile.

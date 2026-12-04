@@ -610,9 +610,9 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
         }
         bytes = b;
 
-        /* With the chip's clock, net of the clock's own cost. */
+        /* Net of the clock's own cost, either clock. */
         const uint32_t raw = spt_to_ns(s->ticks, hz, s->chip);
-        const uint32_t off = (s->chip && !empty) ? s->empty_ns : 0;
+        const uint32_t off = empty ? 0 : s->empty_ns;
         const uint32_t net = raw > off ? raw - off : 0;
 
         SPT_SAMPLE(op->name, raw, net);

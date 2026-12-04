@@ -179,7 +179,7 @@ probe [options] info | config | power
                     (the leads and the lists: ms, three decimals at
                     most, up to 40, eight a list)
   --clock=host|chip spitime: the host's clock (default), or the
-                    chip's SYS_TIME, net of the empty pair's median
+                    chip's SYS_TIME; either net of the empty pair's median
 ```
 
 The options come before the role; `--help` prints them and `--version`
@@ -860,8 +860,8 @@ probe --node=rpi-b --clock=chip spitime 1000 > spitime-chip.log
 
 The clock is the host's by default: the port's cycle clock, or
 `dw1000_now()`. `--clock=chip` times on the chip's `SYS_TIME`, read
-before and after the call, and takes the `empty` line's median off
-every other sample, floored at 0.
+before and after the call. With either clock the `empty` line's median,
+the clock's own cost, is taken off every other sample, floored at 0.
 
 Before its operations the role listens up to 2 s for one frame, any
 sender's (`probe tx` on another node), and the banner says whether one
@@ -980,9 +980,9 @@ gaps alone and says afterwards if lines were lost.
   operation puts on the bus the octets its line says, single and
   double buffered, before and after a frame; that single buffered,
   after a frame, the octets are the table of `DESIGN.md`; that with
-  `--clock=chip` the octets are the same and every sample, seen raw
-  and net through a second hook, is net of the `empty` median, floored
-  at 0; that a count of 0 or above 1000, or an unknown clock, is
+  `--clock=chip` the octets are the same, and with either clock every
+  sample, seen raw and net through a second hook, is net of the `empty`
+  median, floored at 0; that a count of 0 or above 1000, or an unknown clock, is
   refused, nothing emitted.
 - **options**: the Unix shell's command surface (`parse_args()`, in
   `app/unix/options.c`): every verb and its arguments, every option's

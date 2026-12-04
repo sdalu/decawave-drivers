@@ -147,7 +147,7 @@ usage(FILE *out, const char *prog)
         "                    (the leads and the lists: ms, three decimals\n"
         "                    at most, up to 40, eight per list)\n"
         "  --clock=host|chip spitime: the host's clock (default), or the\n"
-        "                    chip's SYS_TIME, net of the empty pair's median\n"
+        "                    chip's SYS_TIME; either net of the empty pair's median\n"
         "\n"
         "  --help            this, and exit\n"
         "  --version         the probe's driver and bitters, and exit\n",

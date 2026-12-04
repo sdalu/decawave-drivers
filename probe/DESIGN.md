@@ -1003,10 +1003,10 @@ cycle counter its port has or lacks. It runs while the core sleeps
 in a DMA transfer, where a CPU cycle counter such as the DWT stops.
 Its cost is two SPI reads of 6 octets around the call, a fixed offset
 that the first operation, `empty` (the two reads back to back,
-nothing between), measures: with the chip clock every other sample is
-net of the `empty` line's median, floored at 0, and `empty` itself is
-printed raw. With the host clock nothing is subtracted (a read costs
-tens of ns), and `empty` is printed all the same, as that cost. Its
+nothing between), measures. The host clock's two reads cost an offset
+too, tens of ns; so with either clock every other sample is net of the
+`empty` line's median, floored at 0, and `empty` itself is printed raw:
+the two modes then measure the same thing. Its
 step is the register's: the chip reads the low 9 bits of `SYS_TIME`
 as 0 (port/emulation/README.md), so 512 ticks, about 8.01 ns, where
 the emulation reads them. The two reads sit outside the test hook's

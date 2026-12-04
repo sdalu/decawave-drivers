@@ -28,7 +28,7 @@
  *    clock the banner says `clock=chip clock_hz=-`, the octets are the
  *    same, and every sample, seen raw and net through the role's sample
  *    hook, is its raw time less the empty line's median, floored at 0;
- *    with the host's, every sample is its raw time.
+ *    with the host's the same.
  *
  *  - THE COUNT. 0 and DW1000_PROBE_SPITIME_COUNT_MAX + 1 are refused,
  *    and so is a clock that is neither, nothing emitted.
@@ -438,20 +438,18 @@ line_field(const char *op, const char *key)
     return 0;
 }
 
-/* Every sample kept against its raw time: with the chip's clock, net of
- * the empty line's median, floored at 0, but for `empty`'s own; with the
- * host's, as measured. */
+/* Every sample kept against its raw time: net of the empty line's
+ * median, floored at 0, but for `empty`'s own, with either clock. */
 static const char *
 check_net(void)
 {
-    const bool     chip  = params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
     const uint64_t empty = line_field("empty", "median_ns");
 
     if (nsamples != NOPS * COUNT)
 	return REASON("%u samples seen, want %zu", nsamples, NOPS * COUNT);
     for (unsigned i = 0; i < nsamples; i++) {
 	const struct sample *x = &samples[i];
-	const uint64_t off = (chip && strcmp(x->op, "empty") != 0) ? empty : 0;
+	const uint64_t off = strcmp(x->op, "empty") != 0 ? empty : 0;
 	const uint64_t want = x->raw > off ? x->raw - off : 0;
 
 	if (x->net != want)

@@ -16,8 +16,9 @@
  * One node, no partner. Per operation, @p count samples of one driver
  * call each, timed on the host (the port's cycle clock,
  * DW1000_CYCLE_CLOCK, or without one dw1000_now()) or on the chip's own
- * SYS_TIME, net of the empty pair's median (dw1000_probe_spitime_clock).
- * The first operation, `empty`, times nothing: the clock's own cost.
+ * SYS_TIME (dw1000_probe_spitime_clock). The first operation, `empty`,
+ * times nothing: the clock's own cost, whose median every other sample
+ * is net of, floored at 0.
  * What the chip needs between two samples
  * (a send's completion, a TRXOFF) is done outside the time. Per
  * operation one `SPIOP` line: the octets the call puts on the SPI bus,
@@ -54,11 +55,11 @@
 /**
  * @brief Which clock a run times with.
  *
- * HOST is the port's cycle clock, or dw1000_now(); nothing is
- * subtracted. CHIP is SYS_TIME read before and after the call, the
- * 40-bit difference at 63.8976 GHz, its step the register's (the low 9
- * bits read 0: 512 ticks, about 8 ns); each sample but `empty`'s is net
- * of the `empty` line's median, floored at 0.
+ * HOST is the port's cycle clock, or dw1000_now(). CHIP is SYS_TIME
+ * read before and after the call, the 40-bit difference at 63.8976 GHz,
+ * its step the register's (the low 9 bits read 0: 512 ticks, about
+ * 8 ns). With either, each sample but `empty`'s is net of the `empty`
+ * line's median, floored at 0.
  */
 enum dw1000_probe_spitime_clock {
     DW1000_PROBE_SPITIME_CLOCK_HOST = 0, /**< the host's: `clock=host`   */

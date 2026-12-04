@@ -584,8 +584,8 @@ The chip clock's is \texttt{-}: \qty{63.8976}{\GHz} does not fit the field, and 
   \caption{The keys of a \texttt{SPIOP} line.}\label{tab:output-spiop}
 \end{table}
 
-With the chip clock, every sample but \texttt{empty}'s is net of the \texttt{empty} line's median, floored at 0.
-The \texttt{empty} line is printed with either clock; with the host clock nothing is subtracted.
+With either clock, every sample but \texttt{empty}'s is net of the \texttt{empty} line's median, floored at 0.
+The \texttt{empty} line itself is printed raw.
 
 A sample is dropped when its call is refused, a send busy or too late.
 It is dropped too when its octets differ from those of the operation's first sample kept.
