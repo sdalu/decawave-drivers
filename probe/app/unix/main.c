@@ -783,6 +783,12 @@ run_spitime(const struct probe_options *o)
              "no-frame path", DW1000_PROBE_SPITIME_FRAME_WAIT_US / 1000000u);
     INFO("spitime: %" PRIu32 " operations, %" PRIu32 " samples kept, %"
          PRIu32 " dropped", result.ops, result.kept, result.dropped);
+    if (result.mismatched != 0) {
+        WARN("spitime: %" PRIu32 " samples put other octets on the bus "
+             "than the source model says (mismatch= on their lines)",
+             result.mismatched);
+        return EXIT_ERROR;
+    }
     return EXIT_OK;
 }
 

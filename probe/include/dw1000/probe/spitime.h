@@ -94,6 +94,9 @@ struct dw1000_probe_spitime_result {
                                  (`frame=1`)                                */
     uint32_t ops;           /**< operations timed, one SPIOP line each     */
     uint32_t kept;          /**< samples kept, all operations              */
+    uint32_t mismatched;    /**< samples whose counted octets differ from
+                                 the source model (DW1000_WITH_SPI_COUNT):
+                                 kept, and the run is in error              */
     uint32_t dropped;       /**< samples dropped: the call refused (a send
                                  busy or too late), or a path whose octets
                                  differ from the operation's first sample  */

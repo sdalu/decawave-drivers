@@ -26,6 +26,8 @@
 #   BITTERS    the bitters tree; default $HOME/Repos/bitters
 #   CC         compiler binary                                  (cc)
 #   CCEXTRA    flags that particular binary needs
+#   OPT        the optimisation flag                            (-O2);
+#              -O0 for a debugger. The probe prints it (opt=)
 #
 # Exit: 0 built, 1 build failed, 2 usage error.
 set -eu
@@ -42,6 +44,7 @@ top=$(CDPATH='' cd -- "$appdir/../../.." && pwd)      || exit 1
 : "${BITTERS:=$HOME/Repos/bitters}"
 : "${CC:=cc}"
 : "${CCEXTRA:=}"
+: "${OPT:=-O2}"
 
 dryrun=0 out=build/probe
 while getopts no: opt; do
@@ -99,7 +102,8 @@ done
 # shellcheck disable=SC2086
 {
     set -- $CCEXTRA -std=c17 -D_GNU_SOURCE
-    set -- "$@" -g -O0 -Wall -Wextra -pthread
+    set -- "$@" -g $OPT -Wall -Wextra -pthread
+    set -- "$@" "-DPROBE_BUILD_OPT=\"$OPT\""
 
     set -- "$@" -I "$appdir"
     set -- "$@" -I "$PROBE_INCLUDE"
@@ -123,6 +127,9 @@ done
     # without it reads nothing, and the 8 KiB CIR mode holds cost a Pi
     # nothing it would notice.
     set -- "$@" -DDW1000_WITH_ACCUMULATOR=1
+    # The SPI octet count, so that spitime reports the octets each call
+    # put on the bus as counted, not as computed: two adds per access.
+    set -- "$@" -DDW1000_WITH_SPI_COUNT=1
 
     set -- "$@" -DBITTERS_WITH_GPIO -DBITTERS_WITH_SPI
     set -- "$@" -DBITTERS_WITH_GPIO_IRQ -DBITTERS_WITH_THREADS

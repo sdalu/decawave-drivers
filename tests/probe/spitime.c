@@ -99,7 +99,9 @@ static const struct {
     { "txstart",          2 },
     { "dxstart",         33 },
 #if DW1000_WITH_EXTENDED_SEND
-    { "dxstamp",         75 },
+    /* DW1000_WITH_PROFILING reads SYS_TIME once more for the latency */
+    { "dxstamp",         75 + (DW1000_WITH_PROFILING ? 6 : 0) },
+    { "dxstamp10",       76 + (DW1000_WITH_PROFILING ? 6 : 0) },
 #endif
     { "rxstart",          8 },
     { "rxstart_nosync",   3 },
@@ -130,13 +132,15 @@ void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
 
 static bool     in_sample;
 static uint32_t on_bus;
+static uint32_t on_bus_acc;     /* accesses, as the transfers count them */
 
-/* Per operation: the samples the hook saw, the octets of the first, and
- * whether a later one differed. */
+/* Per operation: the samples the hook saw, the octets and accesses of the
+ * first, and whether a later one differed. */
 struct hooked {
     const char *name;
     uint32_t    samples;
     uint32_t    bytes;
+    uint32_t    accesses;
     bool        varied;
 };
 static struct hooked hooked[OPS_MAX];
@@ -146,8 +150,10 @@ void
 __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
 			size_t hdrlen, uint8_t *data, size_t datalen)
 {
-    if (in_sample)
+    if (in_sample) {
 	on_bus += (uint32_t)(hdrlen + datalen);
+	on_bus_acc++;
+    }
     __real__dw1000_spi_send(spi, hdr, hdrlen, data, datalen);
 }
 
@@ -155,8 +161,10 @@ void
 __wrap__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
 			size_t hdrlen, uint8_t *data, size_t datalen)
 {
-    if (in_sample)
+    if (in_sample) {
 	on_bus += (uint32_t)(hdrlen + datalen);
+	on_bus_acc++;
+    }
     __real__dw1000_spi_recv(spi, hdr, hdrlen, data, datalen);
 }
 
@@ -166,8 +174,9 @@ _dw1000_probe_spitime_hook(const char *op, bool begin)
     unsigned i;
 
     if (begin) {
-	on_bus    = 0;
-	in_sample = true;
+	on_bus     = 0;
+	on_bus_acc = 0;
+	in_sample  = true;
 	return;
     }
     in_sample = false;
@@ -177,9 +186,11 @@ _dw1000_probe_spitime_hook(const char *op, bool begin)
     if (i == nhooked) {
 	if (nhooked == OPS_MAX)
 	    return;
-	hooked[nhooked++] = (struct hooked){ .name = op, .bytes = on_bus };
+	hooked[nhooked++] = (struct hooked){ .name = op, .bytes = on_bus,
+					     .accesses = on_bus_acc };
     }
-    if (hooked[i].samples != 0 && hooked[i].bytes != on_bus)
+    if (hooked[i].samples != 0 &&
+	(hooked[i].bytes != on_bus || hooked[i].accesses != on_bus_acc))
 	hooked[i].varied = true;
     hooked[i].samples++;
 }
@@ -373,12 +384,38 @@ run(void)
 
 static const char *check_net(void);
 
+/* The counted octets and accesses on line @p l: with
+ * DW1000_WITH_SPI_COUNT, src=bus, the accesses the bus saw, the model
+ * equal to the octets and no mismatch; without, src=source and no count. */
+static const char *
+check_counted(const char *l, const struct hooked *h)
+{
+#if DW1000_WITH_SPI_COUNT
+    uint64_t acc, model, mm, bytes;
+
+    if (strstr(l, " src=bus ") == NULL || !field_u64(l, "accesses", &acc) ||
+	!field_u64(l, "model", &model) || !field_u64(l, "mismatch", &mm) ||
+	!field_u64(l, "bytes", &bytes))
+	return REASON("counted fields: %s", l);
+    if (acc != h->accesses || model != bytes || mm != 0)
+	return REASON("%s: %" PRIu64 " accesses (bus %" PRIu32 "), model %"
+		      PRIu64 " for %" PRIu64 " octets, %" PRIu64 " mismatched",
+		      h->name, acc, h->accesses, model, bytes, mm);
+#else
+    (void)h;
+    if (strstr(l, " accesses=- src=source model=- mismatch=- ") == NULL)
+	return REASON("computed fields: %s", l);
+#endif
+    return NULL;
+}
+
 /* The lines of the last run against the hook: every operation, in
  * order, every sample kept and on the bus as its line says. */
 static const char *
 check_run(void)
 {
     char head[DW1000_PROBE_RECORD_MAX];
+    const char *why;
 
     if (result.failed || result.ops != NOPS ||
 	result.kept != NOPS * COUNT || result.dropped != 0)
@@ -420,7 +457,11 @@ check_run(void)
 			  want_ops[i].name, hooked[i].name,
 			  hooked[i].samples, hooked[i].bytes,
 			  hooked[i].varied ? ", varying" : "", bytes);
+	if ((why = check_counted(l, &hooked[i])) != NULL)
+	    return why;
     }
+    if (result.mismatched != 0)
+	return REASON("%" PRIu32 " samples mismatched", result.mismatched);
     return check_net();
 }
 

@@ -1078,7 +1078,16 @@ costs what, and the operations are what a stack composes. The two
 whole sequences timed (`rxframe`, `txframe`) are the probe's own, call
 for call, so that their sum can be checked against their parts.
 
-**The operations**, in run order. `bytes` is counted from the driver's
+**The octets.** Built with `DW1000_WITH_SPI_COUNT` (the Pi probe is),
+`bytes` and `accesses` are the driver's own count of what the call put
+on the bus, read around it (`dw1000_spi_count_get()`), and `src=bus`.
+The role still computes the octets from the driver's source, `model=`,
+and a sample where the two differ is counted in `mismatch=`: the Unix
+probe then exits in error, since either the model or the path the call
+took is not what the table says. Without the count, `bytes` is the
+model, `src=source`, and `accesses`, `model` and `mismatch` are `-`.
+
+**The operations**, in run order. `bytes` as computed from the driver's
 source: each access is its SPI header (1 octet at sub-index 0, 2 below
 128, 3 above) and its data. Single buffered, `rxauto` off, no profiling
 option, a frame received since the reset:
@@ -1095,6 +1104,7 @@ option, a frame received since the reset:
 | `txstart`        | `dw1000_tx_start()`, immediate: `SYS_CTRL`       |     2 |
 | `dxstart`        | `dw1000_txrx_set_time()` and `dw1000_tx_start()`, delayed |    33 |
 | `dxstamp`        | `dw1000_tx_extended_send()`, 36 octets, 40-bit timestamp at 0 |    75 |
+| `dxstamp10`      | the same, the timestamp at 10, inside the frame  |    76 |
 | `rxstart`        | `dw1000_rx_start()`, immediate                   |     8 |
 | `rxstart_nosync` | the same with `DW1000_RX_NO_DBLBUFF_SYNC`        |     3 |
 | `drift`          | `dw1000_rx_get_clock_drift()`: `RX_TTCKI`, `RX_TTCKO` |  10 |
@@ -1113,7 +1123,8 @@ Where the octets come from, where they are not one access:
   the time.
 - `dxstamp`: the frame (37), `TX_FCTRL` (5), the dating `SYS_TIME` (6),
   `DX_TIME` (6), the timestamp (6), the start as above without the
-  read-back (15).
+  read-back (15). `dxstamp10`: the timestamp's write at sub-index 10
+  takes a 2-octet header (7), as a timestamp after a MAC header does.
 - `rxstart`: the double buffer sync reads `SYS_STATUS` (5) on every
   start, single buffered too, then `RXENAB` (3). It adds `HRBPT` (3)
   when the pointers are apart, which a `TRXOFF` has just realigned.

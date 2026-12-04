@@ -170,23 +170,30 @@ fi
 
 # The spitime test: the role against port/emulation, built with its hook
 # and the port's two SPI transfers wrapped by the linker, so that the
-# test counts every octet a timed call puts on the bus.
-echo "probe: building the spitime test, port/emulation, spitime.c, $cc"
-if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
-	-DDW1000_PROBE_SPITIME_TEST_HOOK=1 \
-	-Wl,--wrap=_dw1000_spi_send -Wl,--wrap=_dw1000_spi_recv \
-	-o "$tmp/spitime" "$top/tests/probe/spitime.c" $src $libs \
-	> "$tmp/build.log" 2>&1; then
-    sed 's/^/  /' "$tmp/build.log"
-    echo "probe: the spitime test does not build"
-    status=1
-elif "$tmp/spitime" > "$tmp/run.log" 2>&1; then
-    echo "probe: spitime test passed"
-else
-    sed 's/^/  /' "$tmp/run.log"
-    echo "probe: spitime test FAILED"
-    status=1
-fi
+# test counts every octet a timed call puts on the bus. Twice: as the
+# suite builds the driver, octets from the source model; and as the Pi
+# probe builds it (build.sh), DW1000_WITH_PROFILING and the driver's own
+# count, DW1000_WITH_SPI_COUNT, which the test checks against the bus.
+for spt in plain "counted -DDW1000_WITH_SPI_COUNT=1 -DDW1000_WITH_PROFILING=1"; do
+    set -- $spt
+    sptname=$1; shift
+    echo "probe: building the spitime test ($sptname), port/emulation, spitime.c, $cc"
+    if ! $cc $cflags $sfdopt $inc "$@" -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
+	    -DDW1000_PROBE_SPITIME_TEST_HOOK=1 \
+	    -Wl,--wrap=_dw1000_spi_send -Wl,--wrap=_dw1000_spi_recv \
+	    -o "$tmp/spitime" "$top/tests/probe/spitime.c" $src $libs \
+	    > "$tmp/build.log" 2>&1; then
+	sed 's/^/  /' "$tmp/build.log"
+	echo "probe: the spitime test ($sptname) does not build"
+	status=1
+    elif "$tmp/spitime" > "$tmp/run.log" 2>&1; then
+	echo "probe: spitime test ($sptname) passed"
+    else
+	sed 's/^/  /' "$tmp/run.log"
+	echo "probe: spitime test ($sptname) FAILED"
+	status=1
+    fi
+done
 
 # The OSAL test: the POSIX OSAL, and port/emulation for the dw1000_now()
 # it defines. The test and the POSIX OSAL are compiled with the probe's

@@ -81,7 +81,10 @@ Build for a Raspberry Pi with a DW1000 attached:
 ```sh
 sh probe/app/unix/build.sh                    # -> build/probe
 BITTERS=/elsewhere/bitters sh probe/app/unix/build.sh -o /tmp/probe
+OPT=-O0 sh probe/app/unix/build.sh             # for a debugger
 ```
+
+The build is optimised, `-O2`, unless `OPT` says otherwise.
 
 `-n` prints the compiler command without compiling. It needs
 [bitters][bitters] 1.3.4 or later (default `$HOME/Repos/bitters`; an
@@ -771,9 +774,9 @@ The sender's lines: `SETUP`, a `RXOFFSTEP` banner, then per cycle a
 `TEMP` line and one `ROSTEPTX` line per frame, in send order:
 
 ```text
-RXOFFSTEP side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
-ROSTEPTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
-ROSTEPTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
+RXOFFSTEP side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=rxoffstep run=-
+ROSTEPTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=rxoffstep run=-
+ROSTEPTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=rxoffstep run=-
 ```
 
 | Key       | What it is                                                    |
@@ -796,7 +799,7 @@ where the application has one, `-` otherwise. The receiver's banner is
 line per frame of the role's it heard:
 
 ```text
-ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=advance run=-
+ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=rxoffstep run=-
 ```
 
 `rx` is `RX_STAMP`, 40-bit ticks. Other frames are counted, not logged;
@@ -927,9 +930,9 @@ operation, in a fixed order:
 
 ```text
 SPITIME count=1000 clock=chip clock_hz=- frame=1 driver=1.7.1 app=probe-unix firmware=- node=rpi-b role=spitime run=-
-SPIOP op=empty bytes=0 count=1000 median_ns=151 p99_ns=277 min_ns=149 max_ns=277 node=rpi-b role=spitime run=-
-SPIOP op=finfo bytes=5 count=1000 median_ns=139 p99_ns=224 min_ns=136 max_ns=224 node=rpi-b role=spitime run=-
-SPIOP op=rxframe bytes=115 count=1000 median_ns=2691 p99_ns=2997 min_ns=2665 max_ns=2997 node=rpi-b role=spitime run=-
+SPIOP op=empty bytes=0 accesses=0 src=bus model=0 mismatch=0 count=1000 median_ns=151 p99_ns=277 min_ns=149 max_ns=277 node=rpi-b role=spitime run=-
+SPIOP op=finfo bytes=5 accesses=1 src=bus model=5 mismatch=0 count=1000 median_ns=139 p99_ns=224 min_ns=136 max_ns=224 node=rpi-b role=spitime run=-
+SPIOP op=rxframe bytes=115 accesses=19 src=bus model=115 mismatch=0 count=1000 median_ns=2691 p99_ns=2997 min_ns=2665 max_ns=2997 node=rpi-b role=spitime run=-
 ```
 
 (The times shown are the emulation's, from `make tests`, not a Pi's.)
@@ -940,9 +943,13 @@ SPIOP op=rxframe bytes=115 count=1000 median_ns=2691 p99_ns=2997 min_ns=2665 max
 | `clock`    | `host` or `chip`, as `--clock` chose                         |
 | `clock_hz` | the host clock's rate: the port's cycle clock, or 1000000 for `dw1000_now()`; `-` for the chip's (63.8976 GHz) |
 | `frame`    | 1 when a frame was received before the operations, else 0   |
-| `op`       | `empty` first: the two clock reads alone, 0 octets; with the chip's clock, its median is taken off the others |
+| `op`       | `empty` first: the two clock reads alone, 0 octets; with either clock, its median is taken off the others |
 | `op`       | then the operations, as `DESIGN.md` tabulates them          |
 | `bytes`    | octets on the SPI bus per call, SPI headers included; `-` when no sample was kept |
+| `accesses` | register accesses per call, as the driver counted them; `-` without the count |
+| `src`      | `bus`: `bytes` and `accesses` are the driver's count (`DW1000_WITH_SPI_COUNT`, which the Pi probe builds with); `source`: `bytes` is computed from the driver's source |
+| `model`    | the octets computed from the source, the count's check; `-` without the count |
+| `mismatch` | samples whose count differs from `model`: any makes the run exit in error; `-` without the count |
 | `median_ns`, `p99_ns` | nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
 | `min_ns`, `max_ns` | the fastest and the slowest sample                  |
 
@@ -950,7 +957,10 @@ SPIOP op=rxframe bytes=115 count=1000 median_ns=2691 p99_ns=2997 min_ns=2665 max
 is dropped when its call is refused (a send busy or too late), or when
 its octets differ from the operation's first sample kept: `count` is
 then below the banner's. The summary line is `spitime: N operations, K
-samples kept, D dropped`.
+samples kept, D dropped`. With the count, a sample whose octets differ
+from the source model is kept, counted in `mismatch=`, and the run
+exits in error: the model, or the path the call took, is not what
+`DESIGN.md` says.
 
 `bytes` depends on the build and the configuration: double buffering
 leaves out the reads the driver samples in its event pass, `rxauto`

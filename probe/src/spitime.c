@@ -11,7 +11,7 @@
  * probe/DESIGN.md, "The spitime role", for the operations.
  *
  * The clock is the host's or the chip's SYS_TIME (spitime.h); the first
- * operation, `empty`, times the clock alone, and with the chip's its
+ * operation, `empty`, times the clock alone, and with either clock its
  * median is taken off every other sample.
  *
  * Each operation is a function that does what the chip needs before a
@@ -93,8 +93,11 @@
                        3 * ACC(DW1000_OFF_TC_SARC, 2) +                   \
                        ACC(DW1000_OFF_TC_SARL, 2))
 
-/* The extended send's timestamp: 40 bits at the frame's start. */
+/* The extended send's timestamp, 40 bits: at the frame's start
+ * (dxstamp), and at TS_OFFSET_IN, inside the frame as after a MAC
+ * header, where its write takes a 2-octet SPI header (dxstamp10). */
 #define TS_OFFSET     0u
+#define TS_OFFSET_IN  10u
 #define TS_LEN        5u
 
 /* The preamble accumulation count (_dw1000_rx_get_pacc_count()): RX_FINFO,
@@ -208,29 +211,55 @@ struct spt {
     bool        chip;        /* timed on SYS_TIME                      */
     const char *op;          /* the operation being sampled            */
     uint64_t    ticks;       /* the last sample, on the clock          */
-    uint32_t    empty_ns;    /* the empty line's median: with the chip's
-                                clock, taken off every other sample    */
+    uint32_t    octets;      /* its octets and accesses, as counted
+                                (DW1000_WITH_SPI_COUNT)                */
+    uint32_t    accesses;
+    uint32_t    empty_ns;    /* the empty line's median: taken off every
+                                other sample, either clock             */
     uint8_t     frame[127];  /* what the writes and the sends carry    */
     uint8_t     rx[127];     /* where the reads land                   */
 };
 
+/* The driver's SPI count around the call (DW1000_WITH_SPI_COUNT): two
+ * loads, no SPI, so inside the chip's clock reads and outside the
+ * host's, where they would add to the time. */
+#if DW1000_WITH_SPI_COUNT
+#define SPT_COUNT_BEGIN(s)                                              \
+    uint32_t o0_, a0_;                                                  \
+    dw1000_spi_count_get((s)->dw, &o0_, &a0_)
+#define SPT_COUNT_END(s)                                                \
+    do {                                                                \
+        uint32_t o1_, a1_;                                              \
+        dw1000_spi_count_get((s)->dw, &o1_, &a1_);                      \
+        (s)->octets   = o1_ - o0_;                                      \
+        (s)->accesses = a1_ - a0_;                                      \
+    } while (0)
+#else
+#define SPT_COUNT_BEGIN(s) do { } while (0)
+#define SPT_COUNT_END(s)   do { } while (0)
+#endif
+
 /* The call, timed: the clock read before and after, nothing else. The
- * chip's two SYS_TIME reads are outside the hook's window, so that the
- * octets counted are the call's own. */
+ * chip's two SYS_TIME reads are outside the hook's window and the
+ * count's, so that the octets counted are the call's own. */
 #define SPT_TIME(s, ...)                                                \
     do {                                                                \
         if ((s)->chip) {                                                \
             const uint64_t c0_ = dw1000_get_system_time((s)->dw);       \
             SPT_HOOK((s)->op, true);                                    \
+            SPT_COUNT_BEGIN(s);                                         \
             __VA_ARGS__;                                                \
+            SPT_COUNT_END(s);                                           \
             SPT_HOOK((s)->op, false);                                   \
             const uint64_t c1_ = dw1000_get_system_time((s)->dw);       \
             (s)->ticks = (c1_ - c0_) & SPT_CLOCK_MASK;                  \
         } else {                                                        \
             SPT_HOOK((s)->op, true);                                    \
+            SPT_COUNT_BEGIN(s);                                         \
             const uint32_t t0_ = spt_clock();                           \
             __VA_ARGS__;                                                \
             const uint32_t t1_ = spt_clock();                           \
+            SPT_COUNT_END(s);                                           \
             SPT_HOOK((s)->op, false);                                   \
             (s)->ticks = (uint32_t)(t1_ - t0_);                         \
         }                                                               \
@@ -375,7 +404,7 @@ op_dxstart(struct spt *s)
  * dating SYS_TIME read, DX_TIME, the timestamp, the delayed start; then
  * taken back by TRXOFF. No retry: a late one is dropped. */
 static uint32_t
-op_dxstamp(struct spt *s)
+spt_dxstamp(struct spt *s, size_t ts_offset)
 {
     const uint32_t lead =
         (uint32_t)DW1000_USEC_TO_CLOCK((uint64_t)SPT_LEAD_US);
@@ -389,15 +418,18 @@ op_dxstamp(struct spt *s)
                      DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
                      DW1000_TX_DELAYED_DELAY                        |
                      DW1000_TX_DELAYED_RETRY_DELAY,
-                     (size_t)TS_OFFSET, lead, (uint32_t)0));
+                     ts_offset, lead, (uint32_t)0));
     dw1000_txrx_off(s->dw);
     if (rc != 0)
         return 0;
     return b_tx_idle(s->dw) + ACC(0, sizeof(frame)) + B_WORD +
-           B_TIME + B_TIME + ACC(TS_OFFSET, TS_LEN) + B_TX_DELAYED +
+           B_TIME + B_TIME + ACC(ts_offset, TS_LEN) + B_TX_DELAYED +
            /* the latency sample's SYS_TIME read */
            (DW1000_WITH_PROFILING ? B_TIME : 0);
 }
+
+static uint32_t op_dxstamp(struct spt *s)   { return spt_dxstamp(s, TS_OFFSET); }
+static uint32_t op_dxstamp10(struct spt *s) { return spt_dxstamp(s, TS_OFFSET_IN); }
 #endif
 
 static uint32_t
@@ -502,8 +534,7 @@ struct spt_op {
     uint32_t  (*sample)(struct spt *s);  /* the octets, 0 if refused */
 };
 
-/* `empty` first: its median is what the chip's clock takes off the
- * others. */
+/* `empty` first: its median is what either clock takes off the others. */
 static const struct spt_op spt_ops[] = {
     { "empty",          NULL,           op_empty          },
     { "finfo",          NULL,           op_finfo          },
@@ -520,6 +551,7 @@ static const struct spt_op spt_ops[] = {
     { "dxstart",        spt_load_short, op_dxstart        },
 #if DW1000_WITH_EXTENDED_SEND
     { "dxstamp",        NULL,           op_dxstamp        },
+    { "dxstamp10",      NULL,           op_dxstamp10      },
 #endif
     { "rxstart",        NULL,           op_rxstart        },
     { "rxstart_nosync", NULL,           op_rxstart_nosync },
@@ -592,7 +624,8 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
            struct dw1000_probe_spitime_result *r)
 {
     char     line[DW1000_PROBE_RECORD_MAX];
-    uint32_t bytes = 0, kept = 0;
+    char     acc_s[12], model_s[12], mm_s[12];
+    uint32_t bytes = 0, accesses = 0, model = 0, kept = 0, mismatched = 0;
 
     s->op = op->name;
     if (op->setup != NULL)
@@ -600,15 +633,33 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
     const bool empty = op->sample == op_empty;
 
     for (uint32_t i = 0; i < count; i++) {
-        const uint32_t b = op->sample(s);
+        const uint32_t m = op->sample(s);
 
-        /* Kept only on the path of the first sample kept: one line, one
-         * octet count. 0 is a refusal, but for `empty`, which has none. */
-        if ((b == 0 && !empty) || (kept != 0 && b != bytes)) {
+        /* 0 is a refusal, but for `empty`, which has none. */
+        if (m == 0 && !empty) {
             r->dropped++;
             continue;
         }
-        bytes = b;
+#if DW1000_WITH_SPI_COUNT
+        /* The octets as counted; the model, from the source, is the
+         * check: a sample where the two differ is counted, and kept. */
+        const uint32_t b = s->octets;
+        if (m != b)
+            mismatched++;
+#else
+        const uint32_t b = m;
+#endif
+        /* Kept only on the path of the first sample kept: one line, one
+         * octet count. */
+        if (kept != 0 && b != bytes) {
+            r->dropped++;
+            continue;
+        }
+        if (kept == 0) {
+            bytes    = b;
+            model    = m;
+            accesses = s->accesses;
+        }
 
         /* Net of the clock's own cost, either clock. */
         const uint32_t raw = spt_to_ns(s->ticks, hz, s->chip);
@@ -618,13 +669,23 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
         SPT_SAMPLE(op->name, raw, net);
         spt_ns[kept++] = net;
     }
-    r->kept += kept;
+    r->kept       += kept;
+    r->mismatched += mismatched;
     r->ops++;
+
+    /* Counted, the accesses and the model of the first sample kept;
+     * computed, neither. */
+    snprintf(acc_s, sizeof(acc_s), "%" PRIu32, accesses);
+    snprintf(model_s, sizeof(model_s), "%" PRIu32, model);
+    snprintf(mm_s, sizeof(mm_s), "%" PRIu32, mismatched);
+    const bool counted = DW1000_WITH_SPI_COUNT;
 
     if (kept == 0) {
         snprintf(line, sizeof(line),
-                 "SPIOP op=%s bytes=- count=0 median_ns=- p99_ns=- min_ns=-"
+                 "SPIOP op=%s bytes=- accesses=- src=%s model=- mismatch=-"
+                 " count=0 median_ns=- p99_ns=- min_ns=-"
                  " max_ns=- node=%s role=%s run=-", op->name,
+                 counted ? "bus" : "source",
                  fmt_str(o->node), dw1000_probe_role_name(o->role));
         emit_line(line);
         return;
@@ -637,10 +698,14 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
     if (empty)
         s->empty_ns = spt_ns[med - 1];
     snprintf(line, sizeof(line),
-             "SPIOP op=%s bytes=%" PRIu32 " count=%" PRIu32
+             "SPIOP op=%s bytes=%" PRIu32 " accesses=%s src=%s model=%s"
+             " mismatch=%s count=%" PRIu32
              " median_ns=%" PRIu32 " p99_ns=%" PRIu32 " min_ns=%" PRIu32
              " max_ns=%" PRIu32 " node=%s role=%s run=-",
-             op->name, bytes, kept, spt_ns[med - 1], spt_ns[p99 - 1],
+             op->name, bytes, counted ? acc_s : "-",
+             counted ? "bus" : "source", counted ? model_s : "-",
+             counted ? mm_s : "-",
+             kept, spt_ns[med - 1], spt_ns[p99 - 1],
              spt_ns[0], spt_ns[kept - 1], fmt_str(o->node),
              dw1000_probe_role_name(o->role));
     emit_line(line);

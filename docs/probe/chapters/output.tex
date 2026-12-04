@@ -416,9 +416,9 @@ Both ends must be given \texttt{--cir} for the two pauses to agree.
 The sender's lines are \texttt{SETUP}, a \texttt{RXOFFSTEP} banner, then per cycle a \texttt{TEMP} line and one \texttt{ROSTEPTX} line per frame, in send order:
 
 \begin{lstlisting}[style=out]
-RXOFFSTEP side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
-ROSTEPTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
-ROSTEPTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
+RXOFFSTEP side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=rxoffstep run=-
+ROSTEPTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=rxoffstep run=-
+ROSTEPTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=rxoffstep run=-
 \end{lstlisting}
 
 The banner repeats the cycle's values in microseconds (\texttt{first\_us} the long lead, \texttt{fired\_us} the short one) and says which code made the run:
@@ -452,7 +452,7 @@ The banner repeats the cycle's values in microseconds (\texttt{first\_us} the lo
 The receiver's banner is \texttt{RXOFFSTEP side=receive seconds=...} with the same three identities, then one \texttt{ROSTEPRX} line per frame of the role's it heard:
 
 \begin{lstlisting}[style=out]
-ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=advance run=-
+ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=rxoffstep run=-
 \end{lstlisting}
 
 \texttt{kind}, \texttt{seq}, \texttt{cycle}, \texttt{index} and \texttt{lead\_us} are the frame's, as the sender sent them.
@@ -560,8 +560,8 @@ Here three of them, from the emulation, with the chip clock:
 
 \begin{lstlisting}[style=out]
 SPITIME count=20 clock=chip clock_hz=- frame=1 driver=1.7.1 app=test firmware=- node=node role=spitime run=-
-SPIOP op=empty bytes=0 count=20 median_ns=151 p99_ns=277 min_ns=149 max_ns=277 node=node role=spitime run=-
-SPIOP op=finfo bytes=5 count=20 median_ns=139 p99_ns=224 min_ns=136 max_ns=224 node=node role=spitime run=-
+SPIOP op=empty bytes=0 accesses=0 src=bus model=0 mismatch=0 count=20 median_ns=151 p99_ns=277 min_ns=149 max_ns=277 node=node role=spitime run=-
+SPIOP op=finfo bytes=5 accesses=1 src=bus model=5 mismatch=0 count=20 median_ns=139 p99_ns=224 min_ns=136 max_ns=224 node=node role=spitime run=-
 \end{lstlisting}
 
 The banner gives the samples asked per operation (\texttt{count}), the clock (\texttt{clock}, \texttt{host} or \texttt{chip}) and its rate (\texttt{clock\_hz}).
@@ -579,6 +579,10 @@ The chip clock's is \texttt{-}: \qty{63.8976}{\GHz} does not fit the field, and 
     \midrule
     \texttt{op} & the operation; \texttt{empty} first, the two clock reads alone \\
     \texttt{bytes} & the octets on the SPI bus per call, SPI headers included; \texttt{-} when no sample was kept \\
+    \texttt{accesses} & the register accesses per call, as the driver counted them; \texttt{-} without the count \\
+    \texttt{src} & \texttt{bus}: \texttt{bytes} and \texttt{accesses} are the driver's count; \texttt{source}: \texttt{bytes} is computed from the driver's source \\
+    \texttt{model} & the octets computed from the source, the count's check; \texttt{-} without the count \\
+    \texttt{mismatch} & the samples whose count differs from \texttt{model}; \texttt{-} without the count \\
     \texttt{count} & the samples kept \\
     \texttt{median\_ns} & the median, nearest rank: the $\lceil n/2 \rceil$-th sample, in \unit{\ns} \\
     \texttt{p99\_ns} & the 99th percentile, nearest rank: the $\lceil 0.99\,n \rceil$-th sample \\
@@ -594,6 +598,11 @@ The \texttt{empty} line itself is printed raw.
 A sample is dropped when its call is refused, a send busy or too late.
 It is dropped too when its octets differ from those of the operation's first sample kept.
 \texttt{count} is then below the banner's.
+
+Built with \texttt{DW1000\_WITH\_SPI\_COUNT}, as the Pi probe is, \texttt{bytes} and \texttt{accesses} are the driver's own count of what the call put on the bus (\texttt{src=bus}).
+The octets computed from the source are its check (\texttt{model}).
+A sample where the two differ is kept and counted (\texttt{mismatch}), and the run exits in error.
+Without the count, \texttt{bytes} is the computed one (\texttt{src=source}).
 
 \texttt{bytes} follows the build and the configuration.
 Double buffered, the driver reads less: two registers come from its event pass.
