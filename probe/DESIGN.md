@@ -980,6 +980,13 @@ outside the time: a send's completion waited for, a delayed send taken
 back by `TRXOFF`, the receiver turned off after a start. So a sample is
 the call alone, as a stack makes it, and not the state it leaves.
 
+**A frame first.** The chip resets with the probe, and with no frame's
+preamble count the power estimate and the read-out of a frame stop
+early, 16 octets short of a reception's. So the role listens up to
+`DW1000_PROBE_SPITIME_FRAME_WAIT_US` (2 s) for one frame, any sender's,
+before its operations, and the banner says whether one came (`frame=`):
+the octets of those two lines are then a reception's.
+
 **The clock.** Two, chosen by `--clock`. `host`, the default, is the
 port's cycle clock (`DW1000_CYCLE_CLOCK`, `_dw1000_cycles_get()`,
 `_dw1000_cycles_hz()`), the one the driver's SPI profile uses:

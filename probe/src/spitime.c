@@ -564,7 +564,7 @@ spt_to_ns(uint64_t ticks, uint32_t hz, bool chip)
 
 static void
 spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
-           bool chip, const struct dw1000_probe_origin *o,
+           bool chip, bool framed, const struct dw1000_probe_origin *o,
            void (*emit_line)(const char *line))
 {
     char line[DW1000_PROBE_RECORD_MAX];
@@ -573,9 +573,11 @@ spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
     snprintf(hz_s, sizeof(hz_s), "%" PRIu32, hz);
 
     snprintf(line, sizeof(line),
-             "SPITIME count=%" PRIu32 " clock=%s clock_hz=%s driver=%s"
+             "SPITIME count=%" PRIu32 " clock=%s clock_hz=%s frame=%d"
+             " driver=%s"
              " app=%s firmware=%s node=%s role=%s run=-",
              p->count, chip ? "chip" : "host", chip ? "-" : hz_s,
+             framed ? 1 : 0,
              DW1000_VERSION_FULL, fmt_str(p->app),
              fmt_str(p->firmware), fmt_str(o->node),
              dw1000_probe_role_name(o->role));
@@ -671,12 +673,28 @@ dw1000_probe_spitime_run(dw1000_t *dw,
      * are taken back before their instant. */
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_SPITIME, node_name,
                             DW1000_PROBE_SEND_IMMEDIATE, false, 0);
-    spt_banner(p, hz, chip, &origin, emit_line);
     _dw1000_probe_events_start(dw);
 
     /* From IDLE, the receiver with no chip-side timeout. */
     dw1000_txrx_off(dw);
     dw1000_rx_set_timeout(dw, 0);
+
+    /* One frame first, any sender's: the chip resets with the probe, and
+     * until a frame the power estimate and the read-out of a frame stop
+     * at a preamble count of 0, 16 octets short. The banner says whether
+     * one came. */
+    if (p->frame_wait_us > 0) {
+        const uint32_t      before   = _dw1000_probe_rx_count();
+        const dw1000_time_t deadline = dw1000_now() + p->frame_wait_us;
+
+        if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) >= 0)
+            while (_dw1000_probe_rx_count() == before &&
+                   dw1000_now() < deadline)
+                _dw1000_probe_events_wait(dw, deadline);
+        result.framed = _dw1000_probe_rx_count() != before;
+        dw1000_txrx_off(dw);
+    }
+    spt_banner(p, hz, chip, result.framed, &origin, emit_line);
 
     memset(&s, 0, sizeof(s));
     s.dw   = dw;

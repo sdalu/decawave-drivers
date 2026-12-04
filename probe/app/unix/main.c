@@ -744,6 +744,7 @@ run_spitime(const struct probe_options *o)
     const struct dw1000_probe_spitime_params p = {
         .count = (uint32_t)o->count,
         .clock = o->spitime_clock,
+        .frame_wait_us = DW1000_PROBE_SPITIME_FRAME_WAIT_US,
         .app   = "probe-unix",
     };
     struct dw1000_probe_spitime_result result =
@@ -754,6 +755,9 @@ run_spitime(const struct probe_options *o)
              DW1000_PROBE_SPITIME_COUNT_MAX);
         return EXIT_ERROR;
     }
+    if (!result.framed)
+        WARN("spitime: no frame in %u s: power and rxframe are the no-frame "
+             "path", DW1000_PROBE_SPITIME_FRAME_WAIT_US / 1000000u);
     INFO("spitime: %" PRIu32 " operations, %" PRIu32 " samples kept, %"
          PRIu32 " dropped", result.ops, result.kept, result.dropped);
     return EXIT_OK;

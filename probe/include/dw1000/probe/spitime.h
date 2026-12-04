@@ -47,6 +47,10 @@
  *         (rxframe, txframe, dxstamp), the CRC included for rxframe. */
 #define DW1000_PROBE_SPITIME_FRAME_LEN 36u
 
+/** @brief How long a run waits for a frame before its operations, in us:
+ *         the shells' default for @p frame_wait_us. */
+#define DW1000_PROBE_SPITIME_FRAME_WAIT_US 2000000u
+
 /**
  * @brief Which clock a run times with.
  *
@@ -68,6 +72,10 @@ struct dw1000_probe_spitime_params {
     uint32_t    count;      /**< samples per operation, 1 to
                                  DW1000_PROBE_SPITIME_COUNT_MAX            */
     enum dw1000_probe_spitime_clock clock; /**< the clock, host by default */
+    uint32_t    frame_wait_us; /**< how long the receiver waits for one
+                                 frame before the operations, any sender's:
+                                 the reads of power and rxframe take their
+                                 whole path only after one; 0 waits none */
     const char *app;        /**< the application's build identity, one
                                  word (`probe-unix`); NULL prints `-`      */
     const char *firmware;   /**< the firmware's commit, one word, when the
@@ -79,6 +87,8 @@ struct dw1000_probe_spitime_result {
     bool     failed;        /**< @p count out of range, or a @p clock that
                                  is neither: refused before the
                                  SETUP line, nothing emitted               */
+    bool     framed;        /**< a frame was received before the
+                                 operations (`frame=1`)                     */
     uint32_t ops;           /**< operations timed, one SPIOP line each     */
     uint32_t kept;          /**< samples kept, all operations              */
     uint32_t dropped;       /**< samples dropped: the call refused (a send
@@ -90,7 +100,7 @@ struct dw1000_probe_spitime_result {
  * @brief Time every operation @p p->count times.
  *
  * Emits `SETUP`, then a `SPITIME` banner (`count=`, `clock=`,
- * `clock_hz=`, `-` for the chip's, the
+ * `clock_hz=`, `-` for the chip's, `frame=`, the
  * driver's version, @p p->app and @p p->firmware), then one `SPIOP` line
  * per operation, in a fixed order. A dropped sample is not retried:
  * `count=` on its line is the samples kept.

@@ -863,11 +863,17 @@ The clock is the host's by default: the port's cycle clock, or
 before and after the call, and takes the `empty` line's median off
 every other sample, floored at 0.
 
+Before its operations the role listens up to 2 s for one frame, any
+sender's (`probe tx` on another node), and the banner says whether one
+came (`frame=`). The chip resets with the probe, and until a frame the
+power estimate and `rxframe` stop at a preamble count of 0, 16 octets
+short; with none the run goes on and warns.
+
 The lines: `SETUP`, a `SPITIME` banner, then one `SPIOP` line per
 operation, in a fixed order:
 
 ```text
-SPITIME count=1000 clock=chip clock_hz=- driver=1.7.1 app=probe-unix firmware=- node=rpi-b role=spitime run=-
+SPITIME count=1000 clock=chip clock_hz=- frame=1 driver=1.7.1 app=probe-unix firmware=- node=rpi-b role=spitime run=-
 SPIOP op=empty bytes=0 count=1000 median_ns=151 p99_ns=277 min_ns=149 max_ns=277 node=rpi-b role=spitime run=-
 SPIOP op=finfo bytes=5 count=1000 median_ns=139 p99_ns=224 min_ns=136 max_ns=224 node=rpi-b role=spitime run=-
 SPIOP op=rxframe bytes=115 count=1000 median_ns=2691 p99_ns=2997 min_ns=2665 max_ns=2997 node=rpi-b role=spitime run=-
@@ -880,6 +886,7 @@ SPIOP op=rxframe bytes=115 count=1000 median_ns=2691 p99_ns=2997 min_ns=2665 max
 | `count`    | banner: samples asked per operation; `SPIOP`: samples kept  |
 | `clock`    | `host` or `chip`, as `--clock` chose                         |
 | `clock_hz` | the host clock's rate: the port's cycle clock, or 1000000 for `dw1000_now()`; `-` for the chip's (63.8976 GHz) |
+| `frame`    | 1 when a frame was received before the operations, else 0   |
 | `op`       | `empty` first: the two clock reads alone, 0 octets; with the chip's clock, its median is taken off the others |
 | `op`       | then the operations, as `DESIGN.md` tabulates them          |
 | `bytes`    | octets on the SPI bus per call, SPI headers included; `-` when no sample was kept |
@@ -897,7 +904,7 @@ leaves out the reads the driver samples in its event pass, `rxauto`
 adds an idle to each send, `DW1000_WITH_PROFILING` and
 `DW1000_WITH_PROFILING_TXSTRT` add a `SYS_TIME` read each. The power
 estimate and `rxframe` read 16 octets fewer when the chip holds no
-frame's preamble count (no frame since the reset).
+frame's preamble count (`frame=0`: no frame since the reset).
 
 ## Two platforms, one instrument
 

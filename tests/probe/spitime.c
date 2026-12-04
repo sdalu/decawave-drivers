@@ -353,7 +353,7 @@ static dw1000_t dw;
 static struct dw1000_emulation *emulation;
 
 static struct dw1000_probe_spitime_params params = {
-    .count = COUNT, .app = "test",
+    .count = COUNT, .app = "test", .frame_wait_us = 300000,
 };
 
 static struct dw1000_probe_spitime_result result;
@@ -388,8 +388,8 @@ check_run(void)
 	return REASON("%u lines, want %zu", nlines, NOPS + 1);
     const bool chip = params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
     snprintf(head, sizeof(head), "SPITIME count=%d clock=%s clock_hz=%s "
-	     "driver=", COUNT, chip ? "chip" : "host",
-	     chip ? "-" : "1000000000");
+	     "frame=%d driver=", COUNT, chip ? "chip" : "host",
+	     chip ? "-" : "1000000000", result.framed ? 1 : 0);
     if (strncmp(lines[0], head, strlen(head)) != 0 ||
 	strstr(lines[0], " app=test firmware=- node=node role=spitime"
 	       " run=-") == NULL)
@@ -477,9 +477,10 @@ line_bytes(const char *op)
     return 0;
 }
 
-/* The receiver started for one frame from the stub, then stopped: the
- * chip's receive registers hold that frame's, its preamble count one
- * that leaves a power estimate (a plan of zeros leaves none). */
+/* One frame from the stub for the run's first receiver start, the one
+ * the role makes before its operations: its preamble count one that
+ * leaves a power estimate (a plan of zeros leaves none). The role, not
+ * the test, receives it. */
 static const char *
 receive_one(void)
 {
@@ -493,15 +494,20 @@ receive_one(void)
     pthread_mutex_lock(&stub.lock);
     stub.deliver = true;
     pthread_mutex_unlock(&stub.lock);
-    dw1000_txrx_off(&dw);
-    if (dw1000_rx_start(&dw, DW1000_RX_IMMEDIATE) < 0)
-	return "the receiver does not start";
-    for (int i = 0; i < 200 && !dw1000_rx_is_status_done(&dw); i++)
-	dw1000_sleep(1000);
-    if (!(dw1000_rx_is_status_done(&dw) & DW1000_FLG_SYS_STATUS_RXFCG))
-	return "no frame from the stub";
-    dw1000_txrx_off(&dw);
     return NULL;
+}
+
+/* Whether the banner says @p framed. */
+static const char *
+banner_frame(bool framed)
+{
+    const char *want = framed ? " frame=1 " : " frame=0 ";
+
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], "SPITIME ", 8) == 0)
+	    return strstr(lines[i], want) != NULL && result.framed == framed
+		? NULL : REASON("banner, want%s: %s", want, lines[i]);
+    return "no SPITIME banner";
 }
 
 static const char *
@@ -530,7 +536,7 @@ step_no_frame(void)
     const char *why;
 
     run();
-    if ((why = check_run()) != NULL)
+    if ((why = check_run()) != NULL || (why = banner_frame(false)) != NULL)
 	return why;
     if (line_bytes("power") != 9 || line_bytes("rxframe") != 99)
 	return REASON("power %" PRIu64 ", rxframe %" PRIu64 ", want 9, 99",
@@ -552,7 +558,7 @@ step_table(void)
     stub.sent = 0;
     pthread_mutex_unlock(&stub.lock);
     run();
-    if ((why = check_run()) != NULL)
+    if ((why = check_run()) != NULL || (why = banner_frame(true)) != NULL)
 	return why;
     for (unsigned i = 0; i < NOPS; i++)
 	if (line_bytes(want_ops[i].name) != want_ops[i].bytes)
@@ -580,6 +586,8 @@ step_chip(void)
     params.clock = DW1000_PROBE_SPITIME_CLOCK_CHIP;
     run();
     why = check_run();
+    if (why == NULL)
+	why = banner_frame(true);
     params.clock = DW1000_PROBE_SPITIME_CLOCK_HOST;
     if (why != NULL)
 	return why;
@@ -599,7 +607,9 @@ step_dblbuff(void)
     if ((why = receive_one()) != NULL)
 	return why;
     run();
-    return check_run();
+    if ((why = check_run()) != NULL)
+	return why;
+    return banner_frame(true);
 }
 
 
