@@ -850,6 +850,12 @@ harness's logs carry no off time, and give `-` too.
 ## The spitime role
 
 The time of each low-level driver operation, on the node it runs on.
+Each sample is the exact driver call (`dw1000_rx_get_frame_info()`,
+`dw1000_tx_start()`, ...), timed around it as a stack calls it: its
+code, every SPI transfer it makes (reads it adds, such as a
+`SYS_STATUS` or `SYS_TIME` read, included) and the port's transfer
+setup. It is not the bus time of one register access; `bytes` counts
+all the octets the call put on the bus.
 One node, no partner; the run's radio options apply. What is timed
 and why is in [`DESIGN.md`](DESIGN.md#the-spitime-role).
 

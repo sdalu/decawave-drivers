@@ -410,6 +410,8 @@ probe --node=rpi-b --clock=chip spitime 1000 > spitime-chip.log
 \end{minipage}\par
 
 Each operation is sampled \texttt{count} times, one driver call per sample.
+A sample is the exact public driver call, as a stack makes it: its code, every SPI transfer it makes (a read-back or a double buffer sync included) and the port's setup of each.
+It is not the bus time of the one register the operation is named for; \texttt{bytes} counts every octet the call put on the bus.
 With \texttt{--clock=host}, the default, the clock is the port's cycle clock, or \texttt{dw1000\_now()} without one.
 With \texttt{--clock=chip} it is the chip's \texttt{SYS\_TIME}, read before and after the call.
 Either clock's two reads cost a fixed offset: tens of ns for the host's, two SPI reads for the chip's.

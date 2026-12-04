@@ -975,7 +975,12 @@ What one driver operation costs the host: its time, and the octets it
 puts on the SPI bus. One node, no partner, the run's radio.
 
 **What is timed.** One driver call per sample, the clock read just
-before and just after it. What the chip needs between two samples is
+before and just after it: the exact public call a stack makes, not
+the SPI transfer of the register it is named for. Its own code, every
+transfer it makes (a read-back, a double buffer sync) and the port's
+setup of each are inside the time, and `bytes` counts them all; the
+bus time of the transfers alone is the SPI profile's
+(`DW1000_WITH_PROFILING_SPI`). What the chip needs between two samples is
 outside the time: a send's completion waited for, a delayed send taken
 back by `TRXOFF`, the receiver turned off after a start. So a sample is
 the call alone, as a stack makes it, and not the state it leaves.
