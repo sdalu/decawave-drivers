@@ -388,7 +388,12 @@ Each item is something the bench needed and could not get from a board.
    host can say how far the sender's counter moved across each event,
    seen by another chip's clock. See [The rxoffstep role](#the-rxoffstep-role).
 
-8. **The same core on Zephyr and on Linux.** Not a reimplementation:
+8. **The host time of each driver operation.** The `spitime` role:
+   per low-level operation, the time one driver call takes on this
+   host and the octets it puts on the bus. See
+   [The spitime role](#the-spitime-role).
+
+9. **The same core on Zephyr and on Linux.** Not a reimplementation:
    the same `probe/` sources, over `OSAL=zephyr` and `OSAL=unix`. This
    is what makes a board-to-host pair measurable at all. It holds for
    every role and every read-back: all of them are in `probe/src`, and
@@ -963,6 +968,100 @@ a receiver clock 5 ppm fast, the analyser must find every condition at
 0 (`tests/probe/rxoffstep.c`, then `tests/probe/rxoffstep-check.rb`). That
 pins the cycle, the frame numbering, the pairing, the drift and the
 40-bit unwrap; it says nothing of a chip.
+
+## The spitime role
+
+What one driver operation costs the host: its time, and the octets it
+puts on the SPI bus. One node, no partner, the run's radio.
+
+**What is timed.** One driver call per sample, the clock read just
+before and just after it. What the chip needs between two samples is
+outside the time: a send's completion waited for, a delayed send taken
+back by `TRXOFF`, the receiver turned off after a start. So a sample is
+the call alone, as a stack makes it, and not the state it leaves.
+
+**The clock.** The port's cycle clock (`DW1000_CYCLE_CLOCK`,
+`_dw1000_cycles_get()`, `_dw1000_cycles_hz()`), the one the driver's
+SPI profile uses: nanoseconds on Unix and the emulation, the CPU clock
+on a board. Without one, `dw1000_now()`, in microseconds. Samples are
+held in a static buffer of 1000; median and P99 by sorting, nearest
+rank.
+
+**Why one call per sample.** A sequence timed whole hides which call
+costs what, and the operations are what a stack composes. The two
+whole sequences timed (`rxframe`, `txframe`) are the probe's own, call
+for call, so that their sum can be checked against their parts.
+
+**The operations**, in run order. `bytes` is counted from the driver's
+source: each access is its SPI header (1 octet at sub-index 0, 2 below
+128, 3 above) and its data. Single buffered, `rxauto` off, no profiling
+option, a frame received since the reset:
+
+| `op`             | the call                                         | bytes |
+|------------------|--------------------------------------------------|------:|
+| `finfo`          | `dw1000_rx_get_frame_info()`: `RX_FINFO`         |     5 |
+| `rxread12`, `36`, `127` | `dw1000_rx_read_frame_data()`, n octets   | 1 + n |
+| `txwrite12`, `36`, `127` | `dw1000_tx_write_frame_data()`, n octets | 1 + n |
+| `rxstamp`        | `dw1000_rx_get_rmarker_time()`                   |     6 |
+| `status`         | `dw1000_pending_interrupt()`: `SYS_STATUS`, 4 octets |   5 |
+| `fctrl`          | `dw1000_tx_fctrl()`                              |     5 |
+| `txstart`        | `dw1000_tx_start()`, immediate: `SYS_CTRL`       |     2 |
+| `dxstart`        | `dw1000_txrx_set_time()` and `dw1000_tx_start()`, delayed |    33 |
+| `dxstamp`        | `dw1000_tx_extended_send()`, 36 octets, 40-bit timestamp at 0 |    75 |
+| `rxstart`        | `dw1000_rx_start()`, immediate                   |     8 |
+| `rxstart_nosync` | the same with `DW1000_RX_NO_DBLBUFF_SYNC`        |     3 |
+| `drift`          | `dw1000_rx_get_clock_drift()`: `RX_TTCKI`, `RX_TTCKO` |  10 |
+| `power`          | `dw1000_rx_get_power_estimate()`                 |    25 |
+| `tempvbat`       | `dw1000_read_temp_vbat()`, its 4 us wait included |   22 |
+| `rxframe`        | `capture_rx_frame()`'s calls on 36 octets        |   115 |
+| `txframe`        | `dw1000_tx_send()`, 36 octets, as `tx` sends     |    44 |
+
+Where the octets come from, where they are not one access:
+
+- `dxstart`: `DX_TIME` (6); in the start, the TX clock forced
+  (`PMSC_CTRL0` read and written, 4), the TX events cleared (5),
+  `SYS_CTRL` (2), `HPDWARN` and `TXPUTE` read (4); then `SYS_TIME` and
+  `DX_TIME` read back to date the send for the dropped-send check (12).
+  The `SYS_TIME` read that computes `DX_TIME` is the caller's, outside
+  the time.
+- `dxstamp`: the frame (37), `TX_FCTRL` (5), the dating `SYS_TIME` (6),
+  `DX_TIME` (6), the timestamp (6), the start as above without the
+  read-back (15).
+- `rxstart`: the double buffer sync reads `SYS_STATUS` (5) on every
+  start, single buffered too, then `RXENAB` (3). It adds `HRBPT` (3)
+  when the pointers are apart, which a `TRXOFF` has just realigned.
+- `power`: `RX_FINFO` (5), `DRX_RXPACC_NOSAT` (4), then `FP_AMPL1`,
+  `FP_AMPL2`, `FP_AMPL3`, `CIR_PWR` (4 each). A preamble count of 0 (no
+  frame since the reset) stops it after the first two: 9.
+- `tempvbat`: three `RF_CONF` octets (3 each), `TC_SARC` cleared and
+  set (3 each), `TC_SARL` read (4), `TC_SARC` cleared (3).
+- `rxframe`: 37, 6, the power estimate (25), the time tracking (10),
+  `DRX_CAR_INT` (5), the diagnostics (32: the preamble count's 9, then
+  `FP_INDEX`, `FP_AMPL1`, `FP_AMPL2`, `FP_AMPL3`, `CIR_PWR` at 4 and
+  `STD_NOISE` at 3).
+- `txframe`: the frame (37), `TX_FCTRL` (5), `SYS_CTRL` (2): the
+  transmitter is known free from the driver's state, so no read.
+
+What moves them: double buffered, `DRX_RXPACC_NOSAT` and `DRX_CAR_INT`
+are the driver's samples from its event pass and not read (`power` 21,
+`rxframe` 102); `rxauto` idles the transceiver at each send's start
+(17: `SYS_MASK` read, cleared and restored, `TRXOFF`);
+`DW1000_WITH_PROFILING` reads `SYS_TIME` once more in `dxstamp`, and
+`DW1000_WITH_PROFILING_TXSTRT` once more in every delayed start (6
+each). The role computes `bytes` for the build and the configuration
+it runs with. A sample on another path than its operation's first (a
+send refused, a power estimate with no count) is dropped.
+
+The driver has no public call that switches the receive buffers alone
+(`HRBPT` is written only inside the sync), so no operation times one.
+
+**What the emulation proves.** Built with
+`DW1000_PROBE_SPITIME_TEST_HOOK` and the port's `_dw1000_spi_send()` and
+`_dw1000_spi_recv()` wrapped by the linker, the suite counts every
+octet each timed call puts on the bus and compares it with the line,
+sample by sample, single and double buffered, before and after a frame
+(`tests/probe/spitime.c`). That pins `bytes`; the times are the host's
+and the emulation's, not a chip's.
 
 ## Facts worth not rediscovering
 

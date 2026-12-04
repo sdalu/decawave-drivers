@@ -268,6 +268,7 @@ After the radio, the line says what the run read with:
   \item \texttt{send} (\texttt{immediate} or \texttt{delayed}, or \texttt{-} for a role that sends nothing) and \texttt{cir} (0 or 1), from the role, which knows them and the chip does not.
 \end{itemize}
 The two-way exchanges send immediately, \texttt{tx} with \texttt{--lead} and \texttt{rxoffstep send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{rxoffstep receive} send nothing.
+\texttt{spitime} sends immediately: its delayed sends are taken back before their instant.
 \texttt{cir} is 1 for a two-way run given \texttt{--cir}, 0 everywhere else.
 A two-way run given \texttt{--payload} adds \texttt{payload=} after \texttt{cir=}, the padded length in octets (\cref{sec:running-payload}).
 A run without it has no \texttt{payload=} key, and its line is the one it always was.
@@ -309,6 +310,7 @@ Each role ends with a summary line of its own.
         So this line counts only on a node set otherwise.
   \item \texttt{rxoffstep send}, the counts of \cref{tab:output-rosteptx}'s \texttt{status}: \texttt{rxoffstep: N frames, S sent,} \texttt{L late, R refused, X lost,} \texttt{C cancelled, A aired}.
   \item \texttt{rxoffstep receive}, the frames of the role's, the other frames heard, the receptions the chip rejected, and the frames the capture ring lost before they were read: \texttt{rxoffstep: N frames received over S s,} \texttt{F foreign, J rejected,} \texttt{O lost to the ring}.
+  \item \texttt{spitime}: \texttt{spitime: N operations,} \texttt{K samples kept,} \texttt{D dropped}, the operations timed, the samples kept and those dropped.
 \end{itemize}
 
 \section{The status}\label{sec:output-status}
@@ -546,3 +548,46 @@ Several receivers can listen to one sender, \texttt{rxoffstep receive} on each; 
 Each is analysed on its own, under its path, then together: per further receiver and condition, its advance less the first's, pair by pair over the pairs both made, with the same columns (\texttt{rx} the receiver's place).
 The advance is the sender's, so the difference is 0 within the stamps' noise; one that is not is on a receiver's side.
 A run with the receiver never on has no off time: it is read by its advance and \texttt{rate\_ppm}.
+
+\section{The operation lines: \texttt{SPITIME} and \texttt{SPIOP}}\label{sec:output-spitime}
+
+The \texttt{spitime} role (\cref{sec:running-spitime}) writes \texttt{SETUP}, a \texttt{SPITIME} banner, then one \texttt{SPIOP} line per operation, in run order.
+Here two of them, from the emulation:
+
+\begin{lstlisting}[style=out]
+SPITIME count=20 clock_hz=1000000000 driver=1.7.1 app=test firmware=- node=node role=spitime run=-
+SPIOP op=finfo bytes=5 count=20 median_ns=97 p99_ns=119 min_ns=96 max_ns=119 node=node role=spitime run=-
+SPIOP op=rxframe bytes=115 count=20 median_ns=4566 p99_ns=5108 min_ns=4553 max_ns=5108 node=node role=spitime run=-
+\end{lstlisting}
+
+The banner gives the samples asked per operation (\texttt{count}) and the clock's rate (\texttt{clock\_hz}).
+That rate is the port's cycle clock, or 1000000 for \texttt{dw1000\_now()}.
+\texttt{driver}, \texttt{app} and \texttt{firmware} are the \texttt{RXOFFSTEP} banner's (\cref{sec:output-rxoffstep}).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Key & What it is \\
+    \midrule
+    \texttt{op} & the operation \\
+    \texttt{bytes} & the octets on the SPI bus per call, SPI headers included; \texttt{-} when no sample was kept \\
+    \texttt{count} & the samples kept \\
+    \texttt{median\_ns} & the median, nearest rank: the $\lceil n/2 \rceil$-th sample, in \unit{\ns} \\
+    \texttt{p99\_ns} & the 99th percentile, nearest rank: the $\lceil 0.99\,n \rceil$-th sample \\
+    \texttt{min\_ns}, \texttt{max\_ns} & the fastest and the slowest sample \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The keys of a \texttt{SPIOP} line.}\label{tab:output-spiop}
+\end{table}
+
+A sample is dropped when its call is refused, a send busy or too late.
+It is dropped too when its octets differ from those of the operation's first sample kept.
+\texttt{count} is then below the banner's.
+
+\texttt{bytes} follows the build and the configuration.
+Double buffered, the driver reads less: two registers come from its event pass.
+\texttt{rxauto} adds an idle to each send.
+\texttt{DW1000\_WITH\_PROFILING} and \texttt{DW1000\_WITH\_PROFILING\_TXSTRT} add a \texttt{SYS\_TIME} read each.
+With no frame received since the reset, the power estimate and \texttt{rxframe} read 16 octets fewer.

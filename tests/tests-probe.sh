@@ -17,7 +17,7 @@
 # the check, the same way format.c already links port/emulation's clock
 # in without calling it just to prove that builds too.
 #
-# FIVE TESTS, each saying in its own header comment what it covers:
+# SIX TESTS, each saying in its own header comment what it covers:
 #   format    the lines, the arithmetic behind them and the settle rule,
 #             no radio
 #   exchange  the roles against port/emulation: that a responder run
@@ -30,6 +30,10 @@
 #             two logs they wrote: every frame paired, and an advance of
 #             0 for every condition, the emulation's clock having no
 #             receiver-state effect
+#   spitime   the spitime role against port/emulation: every
+#             operation's line, and the octets each timed call puts on
+#             the bus, counted through the port's two transfers wrapped
+#             by the linker, against the line and the table
 #   options   the Unix probe's argv (probe/app/unix/options.c, free of
 #             bitters): parse_args() on argv arrays, the options it
 #             stores and the codes and messages it refuses with
@@ -160,6 +164,26 @@ elif ruby "$top/tests/probe/rxoffstep-check.rb" "$tmp/rxoffstep.out" \
 else
     sed 's/^/  /' "$tmp/run.log"
     echo "probe: rxoffstep test's analyser FAILED"
+    status=1
+fi
+
+# The spitime test: the role against port/emulation, built with its hook
+# and the port's two SPI transfers wrapped by the linker, so that the
+# test counts every octet a timed call puts on the bus.
+echo "probe: building the spitime test, port/emulation, spitime.c, $cc"
+if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
+	-DDW1000_PROBE_SPITIME_TEST_HOOK=1 \
+	-Wl,--wrap=_dw1000_spi_send -Wl,--wrap=_dw1000_spi_recv \
+	-o "$tmp/spitime" "$top/tests/probe/spitime.c" $src $libs \
+	> "$tmp/build.log" 2>&1; then
+    sed 's/^/  /' "$tmp/build.log"
+    echo "probe: the spitime test does not build"
+    status=1
+elif "$tmp/spitime" > "$tmp/run.log" 2>&1; then
+    echo "probe: spitime test passed"
+else
+    sed 's/^/  /' "$tmp/run.log"
+    echo "probe: spitime test FAILED"
     status=1
 fi
 

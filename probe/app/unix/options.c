@@ -31,6 +31,7 @@
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/settle.h>
 #include <dw1000/probe/solo.h>
+#include <dw1000/probe/spitime.h>
 
 #include "options.h"
 
@@ -68,6 +69,10 @@ usage(FILE *out, const char *prog)
         "              the counter's advance with the receiver off against\n"
         "              on: the sender's cycle of frames (ROSTEPTX lines), the\n"
         "              receiver's stamps of them (ROSTEPRX lines)\n"
+        "  spitime <count>\n"
+        "              time each driver operation count times, 1 to 1000\n"
+        "              (SPIOP lines: octets on the bus, median, P99,\n"
+        "              min, max)\n"
         "\n"
         "read-backs (bring the radio up, print, exit):\n"
         "  info        chip and lot id, OTP references, radio, power\n"
@@ -547,6 +552,7 @@ parse_positional(struct probe_options *o, char **args, int nargs)
         case DW1000_PROBE_ROLE_TEMPERATURE:
                                           want = nargs > 0 ? 1 : 0;  break;
         case DW1000_PROBE_ROLE_RXOFFSTEP:   want = 2;                  break;
+        case DW1000_PROBE_ROLE_SPITIME:   want = 1;                  break;
         default:                                                     break;
         }
     }
@@ -568,6 +574,15 @@ parse_positional(struct probe_options *o, char **args, int nargs)
     }
     if (o->action == ACTION_ROLE && o->role == DW1000_PROBE_ROLE_RXOFFSTEP)
         return parse_rxoffstep(o, args);
+    if (o->action == ACTION_ROLE && o->role == DW1000_PROBE_ROLE_SPITIME) {
+        if (!parse_ulong(args[0], 1, DW1000_PROBE_SPITIME_COUNT_MAX, &v)) {
+            fprintf(stderr, "%s: invalid count '%s' (1..%u)\n", prog,
+                    args[0], DW1000_PROBE_SPITIME_COUNT_MAX);
+            return EXIT_USAGE;
+        }
+        o->count = (long)v;
+        return PROBE_PARSE_GO_ON;
+    }
     if (o->is_twr ||
         (o->action == ACTION_ROLE && o->role == DW1000_PROBE_ROLE_TX)) {
         if (!parse_ulong(args[0], 1, LONG_MAX, &v)) {

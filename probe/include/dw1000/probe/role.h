@@ -37,17 +37,20 @@ typedef enum {
     DW1000_PROBE_ROLE_TEMPERATURE,     /**< radio stopped, sample the die         */
     DW1000_PROBE_ROLE_RXOFFSTEP,         /**< the counter's advance, receiver off
                                             against on (rxoffstep.h)            */
+    DW1000_PROBE_ROLE_SPITIME,         /**< the host time of each driver
+                                            operation (spitime.h)               */
     DW1000_PROBE_ROLE__COUNT
 } dw1000_probe_role_t;
 
 /**
  * @brief The canonical spelling of a role, as printed in `role=`.
  *
- * These six spellings and no others, the first five matching the
+ * These seven spellings and no others, the first five matching the
  * reference instrument's own role names so that a record from either
  * names its role the same way:
  *
  *     "twr_init"  "twr_resp"  "tx"  "rx"  "temperature"  "rxoffstep"
+ *     "spitime"
  *
  * They are written out here because this is where a `resp`-versus-
  * `twr_resp` drift would otherwise happen unseen, inside an

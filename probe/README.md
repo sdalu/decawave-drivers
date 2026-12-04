@@ -30,6 +30,7 @@ probe/
                          solo.h       tx, rx, temperature, the read-backs
                          rxoffstep.h    the rxoffstep role, its sender and
                                       its receiver
+                         spitime.h    the spitime role
                          callbacks.h  the four radio callbacks, with the
                                       receiver re-arm
                          osal.h       what a host supplies
@@ -51,6 +52,7 @@ probe/
                          stress.c     the tx role's preemption stress
                          stress.h     its entry points (private)
                          rxoffstep.c    the rxoffstep role
+                         spitime.c    the spitime role
   tools/rxoffstep-analyse.rb  the rxoffstep role's analysis, on the host
   port/{posix,zephyr}/osal/src/osal.c
   app/unix/              the Raspberry Pi application, and build.sh
@@ -60,7 +62,7 @@ The split is the point. `record.c`, `role.c`, `settle.c`, `fmt.h` and
 `random.h` are free of `<dw1000/dw1000.h>`, so the line format and the
 settle rule can be proved with no chip, no driver and no radio at all,
 which is what `make tests` does. `radio.c`, `exchange.c`, `capture.c`,
-`solo.c` and `stress.c` are not free of it: they drive the chip. The
+`solo.c`, `stress.c`, `rxoffstep.c` and `spitime.c` are not free of it: they drive the chip. The
 probe's OSAL implements `include/dw1000/probe/osal.h` and nothing
 else: sleep, wait and wake, threads and pinning, and the line sink.
 
@@ -96,6 +98,7 @@ probe [options] --settle rx
 probe [options] temperature [<seconds>]
 probe [options] rxoffstep send <cycles>
 probe [options] rxoffstep receive <seconds>
+probe [options] spitime <count>
 probe [options] info | config | power
 
   The options go before the role or after its arguments, the order
@@ -105,7 +108,8 @@ probe [options] info | config | power
   own_addr    this node's address, hex accepted (0xc939)
   peer_addr   the responder's (twr_init only, and not own_addr);
               twr_resp answers whoever polls it and takes none
-  count       exchanges (twr_*) or frames (tx) to run
+  count       exchanges (twr_*) or frames (tx) to run; spitime:
+              samples per operation, 1 to 1000
   seconds     how long to listen (rx) or sample (temperature); a
               temperature run with none takes one reading
 
@@ -542,7 +546,8 @@ After the radio, the line says what the run read with: `dblbuff` and
 `delayed`, or `-` for a role that sends nothing) and `cir` (0 or 1)
 from the role, which knows them and the chip does not. The two-way
 exchanges send immediately, `tx` with `--lead` and `rxoffstep send` send
-delayed, `rx`, `temperature` and `rxoffstep receive` send nothing, and `cir` is 1 for a two-way run given
+delayed, `spitime` sends immediately (its delayed sends are taken back
+before their instant), `rx`, `temperature` and `rxoffstep receive` send nothing, and `cir` is 1 for a two-way run given
 `--cir`, 0 everywhere else. A two-way run given `--payload` adds
 `payload=` after `cir=`, the padded length in octets; a run without
 it has no `payload=` key, and its line is the one it always was.
@@ -840,6 +845,49 @@ is read by its advance and `rate_ppm`. V is the exception: its
 receiver is on before it in every run, so it always has one. The older
 harness's logs carry no off time, and give `-` too.
 
+## The spitime role
+
+The host time of each low-level driver operation, on the node it runs
+on. One node, no partner; the run's radio options apply. What is timed
+and why is in [`DESIGN.md`](DESIGN.md#the-spitime-role).
+
+```sh
+probe --node=rpi-b spitime 1000 > spitime.log
+```
+
+The lines: `SETUP`, a `SPITIME` banner, then one `SPIOP` line per
+operation, in a fixed order:
+
+```text
+SPITIME count=1000 clock_hz=1000000000 driver=1.7.1 app=probe-unix firmware=- node=rpi-b role=spitime run=-
+SPIOP op=finfo bytes=5 count=1000 median_ns=97 p99_ns=119 min_ns=96 max_ns=119 node=rpi-b role=spitime run=-
+SPIOP op=rxframe bytes=115 count=1000 median_ns=4566 p99_ns=5108 min_ns=4553 max_ns=5108 node=rpi-b role=spitime run=-
+```
+
+(The times shown are the emulation's, from `make tests`, not a Pi's.)
+
+| Key        | What it is                                                  |
+|------------|-------------------------------------------------------------|
+| `count`    | banner: samples asked per operation; `SPIOP`: samples kept  |
+| `clock_hz` | the clock's rate: the port's cycle clock, or 1000000 for `dw1000_now()` |
+| `op`       | the operation, as `DESIGN.md` tabulates them                |
+| `bytes`    | octets on the SPI bus per call, SPI headers included; `-` when no sample was kept |
+| `median_ns`, `p99_ns` | nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
+| `min_ns`, `max_ns` | the fastest and the slowest sample                  |
+
+`driver`, `app` and `firmware` are the rxoffstep banner's. A sample
+is dropped when its call is refused (a send busy or too late), or when
+its octets differ from the operation's first sample kept: `count` is
+then below the banner's. The summary line is `spitime: N operations, K
+samples kept, D dropped`.
+
+`bytes` depends on the build and the configuration: double buffering
+leaves out the reads the driver samples in its event pass, `rxauto`
+adds an idle to each send, `DW1000_WITH_PROFILING` and
+`DW1000_WITH_PROFILING_TXSTRT` add a `SYS_TIME` read each. The power
+estimate and `rxframe` read 16 octets fewer when the chip holds no
+frame's preamble count (no frame since the reset).
+
 ## Two platforms, one instrument
 
 Both applications run the roles in `src/`; what differs is the shell
@@ -850,7 +898,7 @@ are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |
-| roles | `twr_init` `twr_resp` `tx` `rx` `temperature` `rxoffstep` | the same, plus `temp` as an old name for `temperature` |
+| roles | `twr_init` `twr_resp` `tx` `rx` `temperature` `rxoffstep` `spitime` | the same but `spitime`, plus `temp` as an old name for `temperature` |
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
@@ -864,7 +912,7 @@ gaps alone and says afterwards if lines were lost.
 
 ## What `make tests` proves
 
-`make tests-probe` runs five tests, none needing hardware:
+`make tests-probe` runs six tests, none needing hardware:
 
 - **format**: the line format, the arithmetic behind it and the settle
   rule (a still die, a die dithering a whole LSB between readings, a
@@ -907,6 +955,14 @@ gaps alone and says afterwards if lines were lost.
   installed, `tools/rxoffstep-analyse.rb` on the two logs: every frame
   heard and paired, every kind a condition, every advance 0 within
   0.05 ns, the emulation's clock having no receiver-state effect.
+- **spitime**: the spitime role against `port/emulation`, built with
+  its test hook and the port's two SPI transfers wrapped by the
+  linker: that every operation has its line, in order, every sample
+  kept, median, P99 and maximum in order; that every sample of an
+  operation puts on the bus the octets its line says, single and
+  double buffered, before and after a frame; that single buffered,
+  after a frame, the octets are the table of `DESIGN.md`; that a count
+  of 0 or above 1000 is refused, nothing emitted.
 - **options**: the Unix shell's command surface (`parse_args()`, in
   `app/unix/options.c`): every verb and its arguments, every option's
   accepted and refused values, a value given twice, and each refusal's

@@ -545,6 +545,7 @@ case_role_names(void)
 {
     static const char *want[] = {
 	"twr_init", "twr_resp", "tx", "rx", "temperature", "rxoffstep",
+	"spitime",
     };
     size_t i;
     const char *got;

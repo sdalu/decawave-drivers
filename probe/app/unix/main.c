@@ -9,7 +9,8 @@
  * DW1000 probe: Linux/Raspberry Pi application.
  *
  * Where a board's shell offers the roles as `probe` commands, this
- * offers the same (twr_init, twr_resp, tx, rx, temperature, rxoffstep) and the
+ * offers the same (twr_init, twr_resp, tx, rx, temperature, rxoffstep), the
+ * spitime role, and the
  * same three read-backs (info, config, power) as one argv-driven run:
  * bring the radio up, run the selected role once, report a summary,
  * exit. Both drive the roles in probe/src, so what is left here is
@@ -59,6 +60,7 @@
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/settle.h>
 #include <dw1000/probe/solo.h>
+#include <dw1000/probe/spitime.h>
 
 #include "config.h"
 #include "options.h"
@@ -736,6 +738,26 @@ run_rxoffstep(const struct probe_options *o)
     return EXIT_OK;
 }
 
+static int
+run_spitime(const struct probe_options *o)
+{
+    const struct dw1000_probe_spitime_params p = {
+        .count = (uint32_t)o->count,
+        .app   = "probe-unix",
+    };
+    struct dw1000_probe_spitime_result result =
+        dw1000_probe_spitime_run(&dw0, &p, o->node_name, line_buf_append);
+    line_buf_dump();
+    if (result.failed) {
+        WARN("spitime: the count is not from 1 to %u",
+             DW1000_PROBE_SPITIME_COUNT_MAX);
+        return EXIT_ERROR;
+    }
+    INFO("spitime: %" PRIu32 " operations, %" PRIu32 " samples kept, %"
+         PRIu32 " dropped", result.ops, result.kept, result.dropped);
+    return EXIT_OK;
+}
+
 /* The role argv chose, on the interrupt line, then the radio shut down:
  * the exit code. */
 static int
@@ -767,6 +789,9 @@ run_role(const struct probe_options *o, bool realtime)
         break;
     case DW1000_PROBE_ROLE_RXOFFSTEP:
         rc = run_rxoffstep(o);
+        break;
+    case DW1000_PROBE_ROLE_SPITIME:
+        rc = run_spitime(o);
         break;
     default:
         break;

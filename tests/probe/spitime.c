@@ -1,0 +1,636 @@
+/*
+ * Copyright (c) 2026
+ * Stephane D'Alu, Inria Chroma / Inria Agora, INSA Lyon, CITI Lab.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * The spitime role (<dw1000/probe/spitime.h>) against port/emulation.
+ *
+ *  - THE LINES. A run emits its SPITIME banner, then one SPIOP line per
+ *    operation, in the role's order, each with every sample kept, its
+ *    median no less than its minimum, its P99 no less than its median,
+ *    its maximum no less than its P99.
+ *
+ *  - THE OCTETS. Built with DW1000_PROBE_SPITIME_TEST_HOOK and the
+ *    port's _dw1000_spi_send() and _dw1000_spi_recv() wrapped (the
+ *    linker's --wrap), every transfer inside a timed call is counted,
+ *    header and data: every sample of an operation puts on the bus the
+ *    octets its line says. Single buffered, after one received frame,
+ *    the line's octets are the table probe/DESIGN.md gives.
+ *
+ *  - THE BUFFERING. The same, double buffered, and with no frame
+ *    received since the reset: the octets the driver's samples replace
+ *    are not on the bus, and the hook still agrees with every line.
+ *
+ *  - THE COUNT. 0 and DW1000_PROBE_SPITIME_COUNT_MAX + 1 are refused,
+ *    nothing emitted.
+ *
+ * The medium is a thread in this process, the stub of the other probe
+ * tests' kind: it answers every send at once and delivers one frame on
+ * the receiver start the test asks for. The whole run is under
+ * alarm(60).
+ */
+
+#include <errno.h>
+#include <inttypes.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include "dw1000/probe/spitime.h"
+
+#include "dw1000/dw1000.h"
+#include "dw1000/dw1000_send.h"
+#include "dw1000/emulation.h"
+#include "dw1000/osal.h"
+#include "dw1000/probe/callbacks.h"
+#include "dw1000/probe/osal.h"
+#include "dw1000/probe/record.h"
+#include "rsvc.h"
+
+#define CHECK_REASON_MAX 512
+#include "../common/check.h"
+#include "../emulation/stub.h"
+
+#if !DW1000_PROBE_SPITIME_TEST_HOOK
+#error "the spitime test counts the octets through the role's hook"
+#endif
+
+#define ANTD       16436
+#define COUNT      20
+#define LINES_MAX  64
+#define OPS_MAX    32
+
+/* The operations, in the role's order, and their octets single
+ * buffered after a frame received (probe/DESIGN.md). */
+static const struct {
+    const char *name;
+    uint32_t    bytes;
+} want_ops[] = {
+    { "finfo",            5 },
+    { "rxread12",        13 },
+    { "rxread36",        37 },
+    { "rxread127",      128 },
+    { "txwrite12",       13 },
+    { "txwrite36",       37 },
+    { "txwrite127",     128 },
+    { "rxstamp",          6 },
+    { "status",           5 },
+    { "fctrl",            5 },
+    { "txstart",          2 },
+    { "dxstart",         33 },
+#if DW1000_WITH_EXTENDED_SEND
+    { "dxstamp",         75 },
+#endif
+    { "rxstart",          8 },
+    { "rxstart_nosync",   3 },
+    { "drift",           10 },
+    { "power",           25 },
+    { "tempvbat",        22 },
+    { "rxframe",        115 },
+    { "txframe",         44 },
+};
+#define NOPS (sizeof(want_ops) / sizeof(want_ops[0]))
+
+
+/*----------------------------------------------------------------------*/
+/* The octets on the bus                                                */
+/*----------------------------------------------------------------------*/
+
+void __real__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+void __real__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+void __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+void __wrap__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+void _dw1000_probe_spitime_hook(const char *op, bool begin);
+
+static bool     in_sample;
+static uint32_t on_bus;
+
+/* Per operation: the samples the hook saw, the octets of the first, and
+ * whether a later one differed. */
+struct hooked {
+    const char *name;
+    uint32_t    samples;
+    uint32_t    bytes;
+    bool        varied;
+};
+static struct hooked hooked[OPS_MAX];
+static unsigned nhooked;
+
+void
+__wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			size_t hdrlen, uint8_t *data, size_t datalen)
+{
+    if (in_sample)
+	on_bus += (uint32_t)(hdrlen + datalen);
+    __real__dw1000_spi_send(spi, hdr, hdrlen, data, datalen);
+}
+
+void
+__wrap__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			size_t hdrlen, uint8_t *data, size_t datalen)
+{
+    if (in_sample)
+	on_bus += (uint32_t)(hdrlen + datalen);
+    __real__dw1000_spi_recv(spi, hdr, hdrlen, data, datalen);
+}
+
+void
+_dw1000_probe_spitime_hook(const char *op, bool begin)
+{
+    unsigned i;
+
+    if (begin) {
+	on_bus    = 0;
+	in_sample = true;
+	return;
+    }
+    in_sample = false;
+    for (i = 0; i < nhooked; i++)
+	if (strcmp(hooked[i].name, op) == 0)
+	    break;
+    if (i == nhooked) {
+	if (nhooked == OPS_MAX)
+	    return;
+	hooked[nhooked++] = (struct hooked){ .name = op, .bytes = on_bus };
+    }
+    if (hooked[i].samples != 0 && hooked[i].bytes != on_bus)
+	hooked[i].varied = true;
+    hooked[i].samples++;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* The stub medium                                                      */
+/*----------------------------------------------------------------------*/
+
+struct stub {
+    int             fd;
+    pthread_mutex_t lock;
+    unsigned        sent;       /* frames on the air                  */
+    bool            deliver;    /* one frame on the next receiver start */
+};
+
+static struct stub stub;
+
+static void
+stub_tx(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
+	uint64_t id, const struct dw1000_driver_iopkt *in)
+{
+    struct dw1000_driver_iopkt out;
+
+    pthread_mutex_lock(&s->lock);
+    s->sent++;
+    pthread_mutex_unlock(&s->lock);
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+
+    memset(&out, 0, sizeof(out));
+    out.drvid             = in->drvid;
+    out.type              = DW1000_RSVC_TX_DONE;
+    out.tx_done.timestamp = (DW1000_CLOCK_ROUNDUP(dw1000_emulation_clock())
+			     + in->tx.antenna_delay) &
+			    ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    out.tx_done.seq       = in->tx.seq;
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &out,
+	      offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
+	      sizeof(out.tx_done.seq));
+}
+
+static void
+stub_rx_config(struct stub *s, const struct sockaddr_un *peer,
+	       socklen_t peerlen, uint64_t id)
+{
+    struct dw1000_driver_iopkt out;
+    bool deliver;
+
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+
+    pthread_mutex_lock(&s->lock);
+    deliver    = s->deliver;
+    s->deliver = false;
+    pthread_mutex_unlock(&s->lock);
+    if (!deliver)
+	return;
+
+    /* A 36-octet frame, CRC included, once the receiver is up. */
+    dw1000_sleep(1000);
+    memset(&out, 0, sizeof(out));
+    out.type         = DW1000_RSVC_RX;
+    out.rx.timestamp = 1000000;
+    for (size_t i = 0; i < DW1000_PROBE_SPITIME_FRAME_LEN - 2; i++)
+	out.rx.frame[i] = (uint8_t)(0xA0 + i);
+    const uint16_t crc = crc16_ccitt(out.rx.frame,
+				     DW1000_PROBE_SPITIME_FRAME_LEN - 2);
+    out.rx.frame[DW1000_PROBE_SPITIME_FRAME_LEN - 2] = (uint8_t)crc;
+    out.rx.frame[DW1000_PROBE_SPITIME_FRAME_LEN - 1] = (uint8_t)(crc >> 8);
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0, RSVC_HDR_FLG_INTERRUPT,
+	      &out, offsetof(struct dw1000_driver_iopkt, rx.frame) +
+	      DW1000_PROBE_SPITIME_FRAME_LEN);
+}
+
+static void *
+stub_medium(void *args)
+{
+    struct stub *s = args;
+
+    for (;;) {
+	uint8_t buf[sizeof(struct rsvc_inhdr) + RSVC_DATA_MAXLEN];
+	struct sockaddr_un peer;
+	socklen_t peerlen = sizeof(peer);
+	struct rsvc_inhdr hdr;
+	struct dw1000_driver_iopkt in;
+	ssize_t n;
+
+	n = recvfrom(s->fd, buf, sizeof(buf), 0,
+		     (struct sockaddr *)&peer, &peerlen);
+	if (n < (ssize_t)sizeof(hdr))
+	    break;
+	memcpy(&hdr, buf, sizeof(hdr));
+
+	if (hdr.type == RSVC_CLOSE) {
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
+	    break;
+	}
+	if (hdr.type != RSVC_UWB_IO) {
+	    /* Every request is answered: silence is a five-second stall. */
+	    stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
+	    continue;
+	}
+
+	const size_t paylen = (size_t)n - sizeof(hdr);
+	memset(&in, 0, sizeof(in));
+	memcpy(&in, buf + sizeof(hdr), paylen < sizeof(in) ? paylen : sizeof(in));
+	if (in.type == DW1000_RSVC_TX)
+	    stub_tx(s, &peer, peerlen, hdr.id, &in);
+	else if (in.type == DW1000_RSVC_RX_CONFIG)
+	    stub_rx_config(s, &peer, peerlen, hdr.id);
+	else
+	    stub_send(s->fd, &peer, peerlen, RSVC_UWB_IO, hdr.id, -1, 0,
+		      NULL, 0);
+    }
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* The lines                                                            */
+/*----------------------------------------------------------------------*/
+
+static char     lines[LINES_MAX][DW1000_PROBE_RECORD_MAX];
+static unsigned nlines;
+
+static void
+collect(const char *line)
+{
+    if (nlines < LINES_MAX)
+	snprintf(lines[nlines++], sizeof(lines[0]), "%s", line);
+}
+
+/* The value of " key=" in @p line, as a number; false when absent or not
+ * a number. */
+static bool
+field_u64(const char *line, const char *key, uint64_t *v)
+{
+    char pat[32];
+    const char *p;
+    char *end;
+
+    snprintf(pat, sizeof(pat), " %s=", key);
+    if ((p = strstr(line, pat)) == NULL)
+	return false;
+    p += strlen(pat);
+    *v = strtoull(p, &end, 10);
+    return end != p && (*end == ' ' || *end == '\0');
+}
+
+
+/*----------------------------------------------------------------------*/
+/* The steps                                                            */
+/*----------------------------------------------------------------------*/
+
+static dw1000_t dw;
+static struct dw1000_emulation *emulation;
+
+static const struct dw1000_probe_spitime_params params = {
+    .count = COUNT, .app = "test",
+};
+
+static struct dw1000_probe_spitime_result result;
+
+/* A run, its lines collected and printed, the hook's counts fresh. */
+static void
+run(void)
+{
+    nlines  = 0;
+    nhooked = 0;
+    result  = dw1000_probe_spitime_run(&dw, &params, "node", collect);
+    for (unsigned i = 0; i < nlines; i++)
+	printf("%s\n", lines[i]);
+}
+
+/* The lines of the last run against the hook: every operation, in
+ * order, every sample kept and on the bus as its line says. */
+static const char *
+check_run(void)
+{
+    char head[DW1000_PROBE_RECORD_MAX];
+
+    if (result.failed || result.ops != NOPS ||
+	result.kept != NOPS * COUNT || result.dropped != 0)
+	return REASON("failed %d, %" PRIu32 " ops, %" PRIu32 " kept, %"
+		      PRIu32 " dropped", (int)result.failed, result.ops,
+		      result.kept, result.dropped);
+    if (nlines != NOPS + 1)
+	return REASON("%u lines, want %zu", nlines, NOPS + 1);
+    snprintf(head, sizeof(head), "SPITIME count=%d clock_hz=1000000000 "
+	     "driver=", COUNT);
+    if (strncmp(lines[0], head, strlen(head)) != 0 ||
+	strstr(lines[0], " app=test firmware=- node=node role=spitime"
+	       " run=-") == NULL)
+	return REASON("banner: %s", lines[0]);
+    if (nhooked != NOPS)
+	return REASON("the hook saw %u operations, want %zu", nhooked, NOPS);
+
+    for (unsigned i = 0; i < NOPS; i++) {
+	const char *l = lines[i + 1];
+	char op[48];
+	uint64_t bytes, count, med, p99, min, max;
+
+	snprintf(op, sizeof(op), "SPIOP op=%s ", want_ops[i].name);
+	if (strncmp(l, op, strlen(op)) != 0 ||
+	    strstr(l, " node=node role=spitime run=-") == NULL ||
+	    !field_u64(l, "bytes", &bytes) || !field_u64(l, "count", &count) ||
+	    !field_u64(l, "median_ns", &med) || !field_u64(l, "p99_ns", &p99) ||
+	    !field_u64(l, "min_ns", &min) || !field_u64(l, "max_ns", &max))
+	    return REASON("line %u: %s", i, l);
+	if (count != COUNT || min > med || med > p99 || p99 > max)
+	    return REASON("count or order: %s", l);
+	if (strcmp(hooked[i].name, want_ops[i].name) != 0 ||
+	    hooked[i].samples != COUNT || hooked[i].varied ||
+	    hooked[i].bytes != bytes)
+	    return REASON("%s: the hook saw %s, %" PRIu32 " samples of %"
+			  PRIu32 " octets%s; the line says %" PRIu64,
+			  want_ops[i].name, hooked[i].name,
+			  hooked[i].samples, hooked[i].bytes,
+			  hooked[i].varied ? ", varying" : "", bytes);
+    }
+    return NULL;
+}
+
+/* The line's octets of @p op. */
+static uint64_t
+line_bytes(const char *op)
+{
+    char pat[48];
+    uint64_t b = 0;
+
+    snprintf(pat, sizeof(pat), "SPIOP op=%s ", op);
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], pat, strlen(pat)) == 0 &&
+	    field_u64(lines[i], "bytes", &b))
+	    return b;
+    return 0;
+}
+
+/* The receiver started for one frame from the stub, then stopped: the
+ * chip's receive registers hold that frame's, its preamble count one
+ * that leaves a power estimate (a plan of zeros leaves none). */
+static const char *
+receive_one(void)
+{
+    const struct dw1000_emulation_rx_plan plan = {
+	.diag = { .rxpacc = 120, .rxpacc_nosat = 110, .fp_index = 740,
+		  .fp_ampl1 = 9000, .fp_ampl2 = 8000, .fp_ampl3 = 7000,
+		  .std_noise = 40, .cir_pwr = 1500 },
+    };
+
+    dw1000_emulation_rx_next(emulation, &plan);
+    pthread_mutex_lock(&stub.lock);
+    stub.deliver = true;
+    pthread_mutex_unlock(&stub.lock);
+    dw1000_txrx_off(&dw);
+    if (dw1000_rx_start(&dw, DW1000_RX_IMMEDIATE) < 0)
+	return "the receiver does not start";
+    for (int i = 0; i < 200 && !dw1000_rx_is_status_done(&dw); i++)
+	dw1000_sleep(1000);
+    if (!(dw1000_rx_is_status_done(&dw) & DW1000_FLG_SYS_STATUS_RXFCG))
+	return "no frame from the stub";
+    dw1000_txrx_off(&dw);
+    return NULL;
+}
+
+static const char *
+step_count_refused(void)
+{
+    struct dw1000_probe_spitime_params p = params;
+
+    for (int k = 0; k < 2; k++) {
+	p.count = k == 0 ? 0 : DW1000_PROBE_SPITIME_COUNT_MAX + 1;
+	nlines = 0;
+	const struct dw1000_probe_spitime_result r =
+	    dw1000_probe_spitime_run(&dw, &p, "node", collect);
+	if (!r.failed || nlines != 0)
+	    return REASON("count %" PRIu32 " taken, %u lines", p.count,
+			  nlines);
+    }
+    return NULL;
+}
+
+/* No frame since the reset: the power estimate stops at its count. */
+static const char *
+step_no_frame(void)
+{
+    const char *why;
+
+    run();
+    if ((why = check_run()) != NULL)
+	return why;
+    if (line_bytes("power") != 9 || line_bytes("rxframe") != 99)
+	return REASON("power %" PRIu64 ", rxframe %" PRIu64 ", want 9, 99",
+		      line_bytes("power"), line_bytes("rxframe"));
+    return NULL;
+}
+
+/* After a frame, single buffered: the table, and the immediate sends
+ * the only frames on the air. */
+static const char *
+step_table(void)
+{
+    const char *why;
+    unsigned sent;
+
+    if ((why = receive_one()) != NULL)
+	return why;
+    pthread_mutex_lock(&stub.lock);
+    stub.sent = 0;
+    pthread_mutex_unlock(&stub.lock);
+    run();
+    if ((why = check_run()) != NULL)
+	return why;
+    for (unsigned i = 0; i < NOPS; i++)
+	if (line_bytes(want_ops[i].name) != want_ops[i].bytes)
+	    return REASON("%s: %" PRIu64 " octets, want %" PRIu32,
+			  want_ops[i].name, line_bytes(want_ops[i].name),
+			  want_ops[i].bytes);
+    pthread_mutex_lock(&stub.lock);
+    sent = stub.sent;
+    pthread_mutex_unlock(&stub.lock);
+    if (sent != 2 * COUNT)
+	return REASON("%u frames on the air, want %d (txstart, txframe)",
+		      sent, 2 * COUNT);
+    return NULL;
+}
+
+static const char *
+step_dblbuff(void)
+{
+    const char *why;
+
+    if ((why = receive_one()) != NULL)
+	return why;
+    run();
+    return check_run();
+}
+
+
+/*----------------------------------------------------------------------*/
+/* Bring-up                                                             */
+/*----------------------------------------------------------------------*/
+
+static void
+line_cb(int line, void *args)
+{
+    (void)args;
+    if (line == DW1000_IOLINE_IRQ)
+	dw1000_wake();
+}
+
+static bool
+stub_start(const char *path, pthread_t *thread)
+{
+    struct sockaddr_un addr;
+
+    memset(&stub, 0, sizeof(stub));
+    pthread_mutex_init(&stub.lock, NULL);
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path))
+	return false;
+    memcpy(addr.sun_path, path, strlen(path));
+    if ((stub.fd = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0 ||
+	bind(stub.fd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
+	return false;
+    return pthread_create(thread, NULL, stub_medium, &stub) == 0;
+}
+
+int
+main(void)
+{
+    char dir[128];
+    char sockpath[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    pthread_t stub_thread;
+    rsvc_t   *rsvc;
+    struct stat st;
+
+    static struct dw1000_ioline ioline_irq   = { .line = DW1000_IOLINE_IRQ };
+    static struct dw1000_ioline ioline_reset = { .line = DW1000_IOLINE_RESET };
+    static dw1000_spi_driver_t  spi;
+    static dw1000_config_t config = {
+	.spi              = &spi,
+	.irq              = &ioline_irq,
+	.reset            = &ioline_reset,
+	.lde_loading      = 1,
+	.dblbuff          = 0,
+	.rxauto           = 0,
+	.tx_antenna_delay = ANTD,
+	.rx_antenna_delay = ANTD,
+	.cb.tx_done       = dw1000_probe_cb_tx_done,
+	.cb.rx_ok         = dw1000_probe_cb_rx_ok,
+	.cb.rx_error      = dw1000_probe_cb_rx_error,
+	.cb.rx_timeout    = dw1000_probe_cb_rx_timeout,
+    };
+    struct dw1000_radio radio = {
+	.channel  = 5,
+	.prf      = DW1000_PRF_64MHZ,
+	.rx_pac   = DW1000_PAC8,
+	.tx_plen  = DW1000_PLEN_128,
+	.tx_pcode = 10,
+	.rx_pcode = 10,
+	.bitrate  = DW1000_BITRATE_6800KBPS,
+	.tx_power = DW1000_TX_POWER_AUTO,
+    };
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    signal(SIGALRM, on_alarm);
+    alarm(60);
+
+    if (!make_socket_dir("spitime", dir, sizeof(dir), sockpath,
+			 sizeof(sockpath)) ||
+	!stub_start(sockpath, &stub_thread) ||
+	(rsvc = rsvc_open(sockpath, (char *)"spitime", NULL)) == NULL) {
+	fprintf(stderr, "spitime: cannot start the medium: %s\n",
+		strerror(errno));
+	return 1;
+    }
+    emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
+    ioline_irq.emulation   = emulation;
+    ioline_reset.emulation = emulation;
+    spi.emulation          = emulation;
+
+    dw1000_init(&dw, &config);
+    dw1000_hardreset(&dw);
+    if (dw1000_initialise(&dw) != 0 || dw1000_configure(&dw, &radio) != 0) {
+	fprintf(stderr, "spitime: the chip does not come up\n");
+	return 1;
+    }
+
+    step("count 0 and above the most refused, nothing emitted",
+	 step_count_refused());
+    step("single buffered, no frame yet: every operation, its octets on"
+	 " the bus", step_no_frame());
+    step("single buffered, after a frame: the table", step_table());
+
+    config.dblbuff = 1;
+    dw1000_hardreset(&dw);
+    if (dw1000_initialise(&dw) != 0 || dw1000_configure(&dw, &radio) != 0) {
+	fprintf(stderr, "spitime: the chip does not come up double"
+		" buffered\n");
+	return 1;
+    }
+    step("double buffered, after a frame: its octets on the bus",
+	 step_dblbuff());
+
+    dw1000_txrx_off(&dw);
+    dw1000_emulation_stop(emulation);
+    rsvc_close(rsvc);
+    pthread_join(stub_thread, NULL);
+    dw1000_emulation_destroy(emulation);
+    close(stub.fd);
+    unlink(sockpath);
+    step("cleanup", (rmdir(dir) == 0 && stat(dir, &st) < 0 && errno == ENOENT)
+		    ? NULL : REASON("%s is still there", dir));
+
+    return failures == 0 ? 0 : 1;
+}
+
+// Local Variables:
+// mode: c
+// c-basic-offset: 4
+// End:

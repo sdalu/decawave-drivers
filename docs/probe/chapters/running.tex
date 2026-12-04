@@ -30,6 +30,7 @@ probe [options] --settle rx
 probe [options] temperature [<seconds>]
 probe [options] rxoffstep send <cycles>
 probe [options] rxoffstep receive <seconds>
+probe [options] spitime <count>
 probe [options] info | config | power
 
   The options go before the role or after its arguments, the order
@@ -46,7 +47,7 @@ probe [options] info | config | power
     \midrule
     \texttt{own\_addr} & this node's address; hex accepted (\texttt{0xc939}) \\
     \texttt{peer\_addr} & the responder's address; \texttt{twr\_init} only, and not \texttt{own\_addr}; \texttt{twr\_resp} answers whoever polls it and takes none \\
-    \texttt{count} & exchanges (\texttt{twr\_*}) or frames (\texttt{tx}) to run \\
+    \texttt{count} & exchanges (\texttt{twr\_*}) or frames (\texttt{tx}) to run; for \texttt{spitime}, the samples per operation, 1 to 1000 (\cref{sec:running-spitime}) \\
     \texttt{seconds} & how long to listen (\texttt{rx}, \texttt{rxoffstep receive}) or sample (\texttt{temperature}); a \texttt{temperature} run with none takes one reading \\
     \texttt{cycles} & the cycles \texttt{rxoffstep send} sends (\cref{sec:running-rxoffstep}) \\
     \bottomrule
@@ -393,6 +394,31 @@ The long lead must be above \qty{1}{\ms}, the margin by which X is taken back sh
 Both leads and every \texttt{--dsweep} value must be above the frame's preamble airtime, which the sender checks once the radio is up: a lead within it is refused before anything is sent (\texttt{a lead is not above the preamble airtime}).
 
 The Zephyr board does not run the role yet (\cref{tab:platforms}).
+
+\section{The spitime role}\label{sec:running-spitime}
+
+The \texttt{spitime} role times each low-level driver operation on the node it runs on.
+It takes one node and no partner; the run's radio options apply.
+It takes no option of its own, and refuses those of the other roles.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=sh]
+probe --node=rpi-b spitime 1000 > spitime.log
+\end{lstlisting}
+\end{minipage}\par
+
+Each operation is sampled \texttt{count} times, one driver call per sample.
+The clock is the port's cycle clock, or \texttt{dw1000\_now()} without one.
+What the chip needs between two samples is outside the time: a send's completion, a \texttt{TRXOFF}.
+The lines are in \cref{sec:output-spitime}.
+
+The operations, in run order:
+
+{\raggedright\texttt{finfo}, \texttt{rxread12}, \texttt{rxread36}, \texttt{rxread127}, \texttt{txwrite12}, \texttt{txwrite36}, \texttt{txwrite127}, \texttt{rxstamp}, \texttt{status}, \texttt{fctrl}, \texttt{txstart}, \texttt{dxstart}, \texttt{dxstamp}, \texttt{rxstart}, \texttt{rxstart\_nosync}, \texttt{drift}, \texttt{power}, \texttt{tempvbat}, \texttt{rxframe}, \texttt{txframe}.\par}
+
+The driver call of each, and the octets it puts on the bus, are in \texttt{probe/DESIGN.md}, \enquote{The spitime role}.
+
+The Zephyr board does not run the role yet.
 
 \section{The rawest transmit: \texttt{PROBE\_TXTEST}}\label{sec:running-txtest}
 

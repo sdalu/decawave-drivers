@@ -20,7 +20,8 @@
  *    exit status and the first words of its stderr;
  *  - --payload's range, 55 to 127 octets, both ends taken by either
  *    twr role and one past each refused;
- *  - an option given to a role it does not apply to, refused;
+ *  - an option given to a role it does not apply to, refused (spitime
+ *    takes none of the roles' own);
  *  - the radio options reaching the probe's own parser, and its refusals;
  *  - --help and --version, and "--" ending the options;
  *  - an unknown option and an unknown verb, with their exit codes and
@@ -401,6 +402,33 @@ case_rxoffstep(void)
           starts(p.err, "invalid --dsweep value '2,41'"));
     parse(ARGV("--dsweep=2", "rxoffstep", "receive", "60"), false);
     WANT_USAGE("probe: an option given does not apply to 'rxoffstep receive'");
+    return NULL;
+}
+
+static const char *
+case_spitime(void)
+{
+    parse(ARGV("spitime", "1"), false);
+    WANT_GO_ON();
+    CHECK(o.role == DW1000_PROBE_ROLE_SPITIME && o.count == 1);
+    parse(ARGV("--no-dblbuff", "spitime", "1000"), false);
+    WANT_GO_ON();
+    CHECK(o.count == 1000 && !o.dblbuff);
+
+    parse(ARGV("spitime"), false);
+    WANT_USAGE("usage: probe ");
+    parse(ARGV("spitime", "1", "2"), false);
+    WANT_USAGE("usage: probe ");
+    parse(ARGV("spitime", "0"), false);
+    WANT_USAGE("probe: invalid count '0' (1..1000)");
+    parse(ARGV("spitime", "1001"), false);
+    WANT_USAGE("probe: invalid count '1001' (1..1000)");
+    parse(ARGV("--gap=5", "spitime", "10"), false);
+    WANT_USAGE("probe: an option given does not apply to 'spitime'");
+    parse(ARGV("--rxon", "spitime", "10"), false);
+    WANT_USAGE("probe: an option given does not apply to 'spitime'");
+    parse(ARGV("spitime", "10", "--lead=500"), false);
+    WANT_USAGE("probe: an option given does not apply to 'spitime'");
     return NULL;
 }
 
@@ -819,6 +847,7 @@ main(void)
     step("rx: seconds, or --settle",       case_rx());
     step("temperature: seconds or none",   case_temperature());
     step("rxoffstep: send cycles, receive seconds", case_rxoffstep());
+    step("spitime: count, 1 to 1000",       case_spitime());
     step("options: twr",                   case_options_twr());
     step("options: --payload, its range",  case_options_payload());
     step("options: tx",                    case_options_tx());
