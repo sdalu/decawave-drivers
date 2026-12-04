@@ -128,10 +128,12 @@ timing tracking's went from +0.63 to +0.18 (`DW1000.md`, "The two
 per-frame clock offsets"; one run per cell). So it may be the witness
 the timing tracking failed to be, but those were frames sent straight
 after a reception, not the off-state frames this entry is about.
-**Next** for it: the harness's delayed-send receiver
-reading `:carrier_integrator` on the off-state and on-state frames,
-with that receiver's `RXAUTR` clear, which the integrator needs
-(`DW1000.md`, "RXAUTR clears the carrier integrator").
+**Next** for it: a receiver of the probe's rxoffstep role reading
+`DRX_CAR_INT` on the off-state and on-state frames, with its `RXAUTR`
+clear, which the integrator needs (`DW1000.md`, "RXAUTR clears the
+carrier integrator"); the role's receiver does not read it yet. The
+Ruby harness that could is removed (its last state: ruby-dw1000
+a03bcae, `measurements/delayed-send/`).
 The same day's pair baseline (every pair of four
 modules, both ways, twice) adds a role dependence worth
 keeping beside this entry: the timestamps' clock ratio over POLL to
@@ -147,8 +149,8 @@ order of magnitude more than idle, and a crystal or its oscillator
 pulled by the module's supply or by the current through it would
 follow the radio's state with a fast time constant; node B, whose step
 is four times the others', reads 2.59 V on its SAR against 2.9 V on
-node D (the harness's temperature run of the
-delayed-send measurement). Or the receive and transmit
+node D (the temperature run of the Ruby delayed-send harness,
+ruby-dw1000 a03bcae). Or the receive and transmit
 signal chains themselves, coupling into the reference some other way.
 The digital clock selects, the synthesiser and the regulators are out
 (above), so a setting would have to be one no documented register
