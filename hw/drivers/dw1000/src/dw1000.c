@@ -1116,6 +1116,10 @@ void _dw1000_reg_read(dw1000_t *dw,
 #if DW1000_WITH_PROFILING_SPI
     _dw1000_spi_profile_stop(dw, t0);
 #endif
+#if DW1000_WITH_SPI_COUNT
+    dw->spi_octets   += (uint32_t)(hdrlen + length);
+    dw->spi_accesses += 1;
+#endif
 }
 
 
@@ -1136,6 +1140,10 @@ void _dw1000_reg_write(dw1000_t *dw,
     _dw1000_spi_send(dw->config->spi, hdr, hdrlen, data, length);
 #if DW1000_WITH_PROFILING_SPI
     _dw1000_spi_profile_stop(dw, t0);
+#endif
+#if DW1000_WITH_SPI_COUNT
+    dw->spi_octets   += (uint32_t)(hdrlen + length);
+    dw->spi_accesses += 1;
 #endif
 }
 

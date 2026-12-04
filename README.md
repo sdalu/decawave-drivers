@@ -182,6 +182,7 @@ the compiler command line. `make options` prints this table.
 | `PROFILING`                    | 0       | delayed-send host latency |
 | `PROFILING_TXSTRT`             | 0       | delayed-send latency to TXSTRT, with PROFILING |
 | `PROFILING_SPI`                | 0       | SPI time and accesses per frame, rx and tx |
+| `SPI_COUNT`                    | 0       | SPI octets and accesses, as two counters |
 
 One more takes a value rather than a flag:
 `DW1000_SFD_TIMEOUT_DEFAULT` (default `DW1000_SFD_TIMEOUT_MAX`).
@@ -226,8 +227,9 @@ Three things to know before changing it:
 > These are not internal to the driver. `DW1000_WITH_SFD_TIMEOUT`,
 > `DW1000_WITH_PROPRIETARY_SFD` and `DW1000_WITH_PROPRIETARY_LONG_FRAME`
 > add fields to `struct dw1000_radio`, `DW1000_WITH_DEBUG` adds one to
-> `dw1000_config_t`, `DW1000_WITH_PROFILING` and
-> `DW1000_WITH_PROFILING_SPI` add fields to `dw1000_t`,
+> `dw1000_config_t`, `DW1000_WITH_PROFILING`,
+> `DW1000_WITH_PROFILING_SPI` and `DW1000_WITH_SPI_COUNT` add fields to
+> `dw1000_t`,
 > and `DW1000_WITH_EXTENDED_SEND` adds entry points
 > to `<dw1000/dw1000_send.h>`, so the same set has to reach the driver
 > and every translation unit that includes `<dw1000/dw1000.h>`. Define

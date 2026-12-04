@@ -159,10 +159,10 @@ portcheck:
 
 check: check-options check-manifest check-radio-options check-emulation-live	## compile the option pairs (~50 s), check the manifest, the shared radio options and the emulation's live build
 
-# Every pair of option factors from the defaults, 337 compiles, after
+# Every pair of option factors from the defaults, 369 compiles, after
 # the nesting guard that keeps the factors independent. FULL=yes compiles
-# all 2^n combinations of the thirteen options instead, 6144 of them and
-# about 16 minutes. The script reports progress as it goes. CC, CFLAGS,
+# all 2^n combinations of the fourteen options instead, 12288 of them and
+# about 32 minutes. The script reports progress as it goes. CC, CFLAGS,
 # WERROR and FULL reach it through the environment.
 check-options:					## compile the core over the option factors (FULL=yes: every combination)
 	@CC='$(CC)' CFLAGS='$(ALL_CFLAGS)' FULL='$(FULL)' sh tests/check-options.sh
@@ -347,7 +347,8 @@ options:					## print the compile-time options and their defaults
 	    DW1000_WITH_DEBUG                        0 \
 	    DW1000_WITH_PROFILING                    0 \
 	    DW1000_WITH_PROFILING_TXSTRT             0 \
-	    DW1000_WITH_PROFILING_SPI                0
+	    DW1000_WITH_PROFILING_SPI                0 \
+	    DW1000_WITH_SPI_COUNT                    0
 	@echo ''
 	@echo 'One takes a value rather than a flag:'
 	@echo ''

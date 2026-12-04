@@ -214,6 +214,22 @@
 #endif
 
 /**
+ * @brief Build with the SPI octet count
+ *
+ * @details Every register access adds its octets, SPI header included,
+ *          and one access to two counters in @p dw1000_t, read with
+ *          @p dw1000_spi_count_get(): the octets a call puts on the bus,
+ *          as the difference of two readings around it. Both wrap
+ *          modulo 2^32.
+ *
+ *          Cost: two adds per access, and 8 bytes in @p dw1000_t. No
+ *          clock is read.
+ */
+#if !defined(DW1000_WITH_SPI_COUNT) || defined(__DOXYGEN__)
+#define DW1000_WITH_SPI_COUNT 0
+#endif
+
+/**
  * @brief Build with the event counters
  *
  * @details The diagnostic bank at register 0x2F (UM §7.2.48): PHY
@@ -1178,6 +1194,11 @@ struct dw1000 {
     uint8_t  spi_rx_frame;  // The pass in hand reported a good frame
     uint16_t spi_rx_psdu;   //  of this length, FCS included
 #endif
+#if DW1000_WITH_SPI_COUNT
+    uint32_t spi_octets;    // Octets on the bus, headers included,
+                            //  modulo 2^32 (DW1000_WITH_SPI_COUNT)
+    uint32_t spi_accesses;  // Register accesses, modulo 2^32
+#endif
 };
 
 /**
@@ -1554,6 +1575,30 @@ dw1000_spi_profile_reset(dw1000_t *dw)
  */
 int dw1000_spi_profile_format(char *buf, size_t len,
 			      const dw1000_spi_profile_t *prof);
+#endif
+
+#if DW1000_WITH_SPI_COUNT || defined(__DOXYGEN__)
+/**
+ * @brief The SPI octets and accesses so far (DW1000_WITH_SPI_COUNT)
+ *
+ * @details Both counted since dw1000_init(), modulo 2^32: what a call
+ *          put on the bus is the difference of a reading before it and
+ *          one after it, taken as unsigned.
+ *
+ * @note  On the thread that makes the calls counted, or under the lock
+ *        that serialises them.
+ *
+ * @param[in]  dw        driver context
+ * @param[out] octets    octets, SPI headers included, or NULL
+ * @param[out] accesses  register accesses, or NULL
+ */
+static inline void
+dw1000_spi_count_get(const dw1000_t *dw, uint32_t *octets,
+		     uint32_t *accesses)
+{
+    if (octets)   *octets   = dw->spi_octets;
+    if (accesses) *accesses = dw->spi_accesses;
+}
 #endif
 
 

@@ -110,6 +110,16 @@ config DW1000_PROFILING_SPI
 	  transfer inside a path, and about 2.2 KiB in dw1000_t. The
 	  clock is DW1000_CYCLE_CLOCK's.
 
+config DW1000_SPI_COUNT
+        bool "Count the SPI octets and accesses"
+	default n
+	help
+	  Every register access adds its octets, SPI header included,
+	  and one access to two counters, read with
+	  dw1000_spi_count_get(): the probe's spitime role reports the
+	  octets each driver call put on the bus from them. Two adds
+	  per access, 8 bytes in dw1000_t, no clock read.
+
 config DW1000_PROPRIETARY_PREAMBLE_LENGTH
         bool "Add support for proprietary preamble length"
 	default y

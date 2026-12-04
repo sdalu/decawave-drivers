@@ -592,6 +592,13 @@ above. The flag remains for a host doing its own sequencing.
 
 ## Measuring the SPI cost of a frame
 
+`DW1000_WITH_SPI_COUNT` (default 0) only counts: every register
+access adds its octets, SPI header included, and one access to two
+counters in `dw1000_t`, read with `dw1000_spi_count_get()`. A call's
+cost on the bus is the difference of two readings around it. No clock
+is read, so the times of the calls measured are not touched: two adds
+per access. The probe's `spitime` role reports its octets from it.
+
 `DW1000_WITH_PROFILING_SPI` (default 0) times every SPI transfer on the
 port's cycle clock and counts it, for two paths. Time and count are
 kept apart: each access has a fixed host cost the bus clock does not

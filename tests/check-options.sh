@@ -5,7 +5,7 @@
 #   -f      every combination of every option (also FULL=yes)
 #   -g      the nesting guard alone
 #
-# The README lists twelve compile-time options, and nothing in this tree
+# The README lists fourteen compile-time options, and nothing in this tree
 # selects any of them: whoever vendors the driver does, in their own build.
 # So an option that stops compiling stops compiling silently, and is found
 # by the one consumer who wanted it. DW1000_WITH_EXTENDED_SEND=0 spent an
@@ -68,6 +68,7 @@ EVENTS    DW1000_WITH_EVENT_COUNTERS=0
 ACC       DW1000_WITH_ACCUMULATOR=0
 TEMP      DW1000_WITH_TEMP_COMPENSATION=0
 DEBUG     DW1000_WITH_DEBUG=0
+SPIC      DW1000_WITH_SPI_COUNT=0
 '
 
 # Combinations that are not values: "A B" says A=1 needs B=1, which the
