@@ -88,6 +88,7 @@ _dw1000_delay_msec(uint16_t ms) {
  * every other option does.
  */
 #define DW1000_CYCLE_CLOCK 1
+#define DW1000_CYCLE_CLOCK_ELAPSED 1
 
 static inline uint32_t
 _dw1000_cycles_get(void) {

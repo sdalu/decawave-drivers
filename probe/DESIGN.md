@@ -1055,9 +1055,35 @@ nanoseconds on Unix and the emulation, the CPU clock on a board;
 without one, `dw1000_now()`, in microseconds. `chip` is `SYS_TIME`,
 read with `dw1000_get_system_time()` before and after the call: the
 40-bit difference, masked, at 63.8976 GHz, converted as
-`ticks * 10000 / 638976`, rounded, no floating point. Samples are
-held in a static buffer of 1000; median and P99 by sorting, nearest
-rank.
+`ticks * 10000 / 638976`, rounded, no floating point. The banner says
+what the host clock counts, `clock_kind=`: `elapsed`, or `cpu` for a
+Cortex-M DWT, which stops while the core sleeps in a DMA transfer, so
+a board's `cpu` figures are not comparable with a Pi's.
+
+**The samples.** Held in a static buffer, `DW1000_PROBE_SPITIME_COUNT_MAX`
+of them, 8 bytes each: 1000 by default, 100000 in the Pi build. A p99
+of 1000 samples is the 990th, which ten samples decide: too few for a
+scheduler's tail on Linux. Each sample is its path and its raw time in
+one 64-bit key, sorted in place by a heapsort, which groups the paths
+and orders each by time; median and P99 are nearest rank. Net is raw
+less the `empty` median, floored at 0, a monotone map, so the ranks
+of the raw times are the net ones': a line gives both, `raw_` for the
+raw, and `floored=` counts the samples the floor took to 0.
+
+**Paths, not one first sample.** The samples of one operation are
+grouped by their octets, accesses and model, and by their outcome
+(`ok`, or `unfinished`: a send whose completion never came, taken back
+by `TRXOFF`), and each path is a line, the most taken first (`path=0`).
+A sample that took another branch of the driver is then neither lost
+nor mixed in, and a send that never completed keeps its call's time on
+a line of its own. A refused call (`refused=`) has no time to keep.
+At most eight paths; more are refused.
+
+**What the banner records.** Beside the clock, the build's
+optimisation (`opt=`, the Pi build's `OPT`, `-O2` by default), the
+scheduling (`sched=`, `rt` or `other`) and the CPU frequency governor
+(`governor=`), so that a run's figures say under which conditions
+they were taken. Repeat whole runs for their spread.
 
 **Why a chip clock.** One clock, the same on every board, whatever
 cycle counter its port has or lacks. It runs while the core sleeps
@@ -1147,9 +1173,10 @@ are the driver's samples from its event pass and not read (`power` 21,
 `DW1000_WITH_PROFILING` reads `SYS_TIME` once more in `dxstamp`, and
 `DW1000_WITH_PROFILING_TXSTRT` once more in every delayed start (6
 each). The role computes `bytes` for the build and the configuration
-it runs with. A sample on another path than its operation's first (a
-send refused, a power estimate with no count) is dropped; 0 octets is
-a refusal for every operation but `empty`.
+it runs with. A refused call (a send busy or too late) is dropped and
+counted, `refused=`; a sample on another path (a power estimate with
+no count) is a line of its own. 0 octets is a refusal for every
+operation but `empty`.
 
 The driver has no public call that switches the receive buffers alone
 (`HRBPT` is written only inside the sync), so no operation times one.

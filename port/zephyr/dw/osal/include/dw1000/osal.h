@@ -172,6 +172,7 @@ _dw1000_delay_msec(uint16_t ms) {
 
 #define DW1000_CYCLE_COUNTER \
     DEVICE_DT_GET(DT_CHOSEN(decawave_dw1000_profile_counter))
+#define DW1000_CYCLE_CLOCK_ELAPSED 1
 
 /* _dw1000_spi_low_speed() has checked the counter is ready, started
  * and 32 bits wide, so the read has no failure left to report */
@@ -192,6 +193,9 @@ _dw1000_cycles_hz(void) {
 #else
 #include <zephyr/timing/timing.h>
 #endif
+
+/* On a Cortex-M the DWT cycle counter, stopped while the core sleeps */
+#define DW1000_CYCLE_CLOCK_ELAPSED 0
 
 static inline uint32_t
 _dw1000_cycles_get(void) {

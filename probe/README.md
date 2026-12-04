@@ -112,7 +112,7 @@ probe [options] info | config | power
   peer_addr   the responder's (twr_init only, and not own_addr);
               twr_resp answers whoever polls it and takes none
   count       exchanges (twr_*) or frames (tx) to run; spitime:
-              samples per operation, 1 to 1000
+              samples per operation, 1 to 100000
   seconds     how long to listen (rx) or sample (temperature); a
               temperature run with none takes one reading
 
@@ -925,42 +925,55 @@ preamble count of 0, 16 octets short; double buffered the count is the
 host side buffer's, which after one frame is the other one. Without
 them the run goes on and warns.
 
-The lines: `SETUP`, a `SPITIME` banner, then one `SPIOP` line per
-operation, in a fixed order:
+The lines: `SETUP`, a `SPITIME` banner, then per operation, in a fixed
+order, one `SPIOP` line per path its samples took, the most taken first:
 
 ```text
-SPITIME count=1000 clock=chip clock_hz=- frame=1 driver=1.7.1 app=probe-unix firmware=- node=rpi-b role=spitime run=-
-SPIOP op=empty bytes=0 accesses=0 src=bus model=0 mismatch=0 count=1000 median_ns=151 p99_ns=277 min_ns=149 max_ns=277 node=rpi-b role=spitime run=-
-SPIOP op=finfo bytes=5 accesses=1 src=bus model=5 mismatch=0 count=1000 median_ns=139 p99_ns=224 min_ns=136 max_ns=224 node=rpi-b role=spitime run=-
-SPIOP op=rxframe bytes=115 accesses=19 src=bus model=115 mismatch=0 count=1000 median_ns=2691 p99_ns=2997 min_ns=2665 max_ns=2997 node=rpi-b role=spitime run=-
+SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
+SPIOP op=empty path=0 paths=1 bytes=0 accesses=0 src=bus model=0 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=73 p99_ns=96 min_ns=70 max_ns=96 raw_median_ns=73 raw_p99_ns=96 node=node role=spitime run=-
+SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 src=bus model=5 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
+SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 src=bus model=115 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=4459 p99_ns=4518 min_ns=4082 max_ns=4518 raw_median_ns=4532 raw_p99_ns=4591 node=node role=spitime run=-
 ```
 
-(The times shown are the emulation's, from `make tests`, not a Pi's.)
+(From the emulation, `make tests`, 20 samples: not a Pi's times.)
 
 | Key        | What it is                                                  |
 |------------|-------------------------------------------------------------|
-| `count`    | banner: samples asked per operation; `SPIOP`: samples kept  |
+| `count`    | banner: samples asked per operation; `SPIOP`: samples on the line's path |
 | `clock`    | `host` or `chip`, as `--clock` chose                         |
 | `clock_hz` | the host clock's rate: the port's cycle clock, or 1000000 for `dw1000_now()`; `-` for the chip's (63.8976 GHz) |
+| `clock_kind` | `elapsed`: the clock runs while the core sleeps (the Pi's, the chip's, a Zephyr counter the devicetree chooses); `cpu`: it counts the CPU's own time only (a Cortex-M DWT, stopped in WFI) |
 | `frame`    | 1 when a frame was received before the operations, else 0   |
+| `opt`      | the build's optimisation (`build.sh`'s `OPT`); `-` when unknown |
+| `sched`    | `rt` under a real-time policy (`--rt`), `other` not, `-` unknown |
+| `governor` | the CPU frequency governor of the CPU the probe runs on; `-` when unknown |
 | `op`       | `empty` first: the two clock reads alone, 0 octets; with either clock, its median is taken off the others |
 | `op`       | then the operations, as `DESIGN.md` tabulates them          |
+| `path`, `paths` | the line's rank among the operation's paths, 0 the most taken, and how many there were |
 | `bytes`    | octets on the SPI bus per call, SPI headers included; `-` when no sample was kept |
 | `accesses` | register accesses per call, as the driver counted them; `-` without the count |
 | `src`      | `bus`: `bytes` and `accesses` are the driver's count (`DW1000_WITH_SPI_COUNT`, which the Pi probe builds with); `source`: `bytes` is computed from the driver's source |
 | `model`    | the octets computed from the source, the count's check; `-` without the count |
 | `mismatch` | samples whose count differs from `model`: any makes the run exit in error; `-` without the count |
-| `median_ns`, `p99_ns` | nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
-| `min_ns`, `max_ns` | the fastest and the slowest sample                  |
+| `outcome`  | `ok`, or `unfinished`: a send whose completion never came, taken back by `TRXOFF`; the call's time stands |
+| `refused`  | the operation's samples whose call was refused (a send busy or too late), not timed |
+| `floored`  | the line's samples faster than the `empty` median, whose net time reads 0 |
+| `median_ns`, `p99_ns` | net of the `empty` median, nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
+| `min_ns`, `max_ns` | the fastest and the slowest sample, net             |
+| `raw_median_ns`, `raw_p99_ns` | the same ranks, before the `empty` median is taken off |
 
-`driver`, `app` and `firmware` are the rxoffstep banner's. A sample
-is dropped when its call is refused (a send busy or too late), or when
-its octets differ from the operation's first sample kept: `count` is
-then below the banner's. The summary line is `spitime: N operations, K
-samples kept, D dropped`. With the count, a sample whose octets differ
-from the source model is kept, counted in `mismatch=`, and the run
-exits in error: the model, or the path the call took, is not what
-`DESIGN.md` says.
+`driver`, `app` and `firmware` are the rxoffstep banner's. A path is a
+set of samples with the same octets, accesses and model, and the same
+outcome: a call that took another branch of the driver, or a send that
+never completed, is a line of its own rather than a sample lost or
+mixed in. The summary line is `spitime: N operations, K samples kept, D
+dropped`. With the count, a sample whose octets differ from the source
+model is kept, counted in `mismatch=`, and the run exits in error: the
+model, or the path the call took, is not what `DESIGN.md` says.
+
+The Pi probe keeps up to 100000 samples per operation (`count`), a
+board's build 1000: at 1000 the p99 rests on the ten slowest samples,
+too few for a scheduler's tail. Repeat whole runs to see their spread.
 
 `bytes` depends on the build and the configuration: double buffering
 leaves out the reads the driver samples in its event pass, `rxauto`

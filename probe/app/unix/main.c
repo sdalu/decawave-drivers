@@ -32,6 +32,7 @@
 #endif
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,6 +64,11 @@
 #include <dw1000/probe/spitime.h>
 
 #include "config.h"
+
+/* The optimisation build.sh compiled with (OPT), for spitime's banner */
+#ifndef PROBE_BUILD_OPT
+#define PROBE_BUILD_OPT NULL
+#endif
 #include "options.h"
 
 /* --rt: the probe's threads on SCHED_FIFO, one level below bitters'
@@ -761,13 +767,36 @@ run_rxoffstep(const struct probe_options *o)
     return EXIT_OK;
 }
 
-static int
-run_spitime(const struct probe_options *o)
+/* The CPU frequency governor of the CPU the probe runs on, its first
+ * word, in @p buf; NULL when it cannot be read. */
+static const char *
+cpu_governor(char *buf, size_t len)
 {
+    char  path[96];
+    int   cpu = sched_getcpu();
+    FILE *f;
+
+    snprintf(path, sizeof(path),
+             "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor",
+             cpu < 0 ? 0 : cpu);
+    if ((f = fopen(path, "r")) == NULL)
+        return NULL;
+    const bool ok = fscanf(f, "%31s", buf) == 1 && len > 31;
+    fclose(f);
+    return ok ? buf : NULL;
+}
+
+static int
+run_spitime(const struct probe_options *o, bool realtime)
+{
+    char governor[32];
     const struct dw1000_probe_spitime_params p = {
         .count = (uint32_t)o->count,
         .clock = o->spitime_clock,
         .frame_wait_us = DW1000_PROBE_SPITIME_FRAME_WAIT_US,
+        .opt      = PROBE_BUILD_OPT,
+        .sched    = realtime ? "rt" : "other",
+        .governor = cpu_governor(governor, sizeof(governor)),
         .app   = "probe-unix",
     };
     struct dw1000_probe_spitime_result result =
@@ -825,7 +854,7 @@ run_role(const struct probe_options *o, bool realtime)
         rc = run_rxoffstep(o);
         break;
     case DW1000_PROBE_ROLE_SPITIME:
-        rc = run_spitime(o);
+        rc = run_spitime(o, realtime);
         break;
     default:
         break;

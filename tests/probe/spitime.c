@@ -220,6 +220,8 @@ struct stub {
     pthread_mutex_t lock;
     unsigned        sent;       /* frames on the air                  */
     unsigned        deliver;    /* frames left, one per receiver start */
+    unsigned        mute_every; /* every this many sends, no completion
+                                   (0: every send completes)          */
 };
 
 static struct stub stub;
@@ -232,8 +234,11 @@ stub_tx(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 
     pthread_mutex_lock(&s->lock);
     s->sent++;
+    const bool mute = s->mute_every != 0 && s->sent % s->mute_every == 0;
     pthread_mutex_unlock(&s->lock);
     stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
+    if (mute)
+	return;
 
     memset(&out, 0, sizeof(out));
     out.drvid             = in->drvid;
@@ -366,6 +371,7 @@ static struct dw1000_emulation *emulation;
 
 static struct dw1000_probe_spitime_params params = {
     .count = COUNT, .app = "test", .frame_wait_us = 300000,
+    .opt = "-O2", .governor = "test",
 };
 
 static struct dw1000_probe_spitime_result result;
@@ -426,8 +432,9 @@ check_run(void)
 	return REASON("%u lines, want %zu", nlines, NOPS + 1);
     const bool chip = params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
     snprintf(head, sizeof(head), "SPITIME count=%d clock=%s clock_hz=%s "
-	     "frame=%d driver=", COUNT, chip ? "chip" : "host",
-	     chip ? "-" : "1000000000", result.framed ? 1 : 0);
+	     "clock_kind=elapsed frame=%d opt=-O2 sched=- governor=test driver=",
+	     COUNT, chip ? "chip" : "host", chip ? "-" : "1000000000",
+	     result.framed ? 1 : 0);
     if (strncmp(lines[0], head, strlen(head)) != 0 ||
 	strstr(lines[0], " app=test firmware=- node=node role=spitime"
 	       " run=-") == NULL)
@@ -438,16 +445,22 @@ check_run(void)
     for (unsigned i = 0; i < NOPS; i++) {
 	const char *l = lines[i + 1];
 	char op[48];
-	uint64_t bytes, count, med, p99, min, max;
+	uint64_t bytes, count, med, p99, min, max, rmed, rp99;
 
-	snprintf(op, sizeof(op), "SPIOP op=%s ", want_ops[i].name);
+	snprintf(op, sizeof(op), "SPIOP op=%s path=0 paths=1 ",
+		 want_ops[i].name);
 	if (strncmp(l, op, strlen(op)) != 0 ||
 	    strstr(l, " node=node role=spitime run=-") == NULL ||
 	    !field_u64(l, "bytes", &bytes) || !field_u64(l, "count", &count) ||
 	    !field_u64(l, "median_ns", &med) || !field_u64(l, "p99_ns", &p99) ||
-	    !field_u64(l, "min_ns", &min) || !field_u64(l, "max_ns", &max))
+	    !field_u64(l, "min_ns", &min) || !field_u64(l, "max_ns", &max) ||
+	    !field_u64(l, "raw_median_ns", &rmed) ||
+	    !field_u64(l, "raw_p99_ns", &rp99) ||
+	    strstr(l, " outcome=ok ") == NULL ||
+	    strstr(l, " refused=0 ") == NULL)
 	    return REASON("line %u: %s", i, l);
-	if (count != COUNT || min > med || med > p99 || p99 > max)
+	if (count != COUNT || min > med || med > p99 || p99 > max ||
+	    rmed < med || rp99 < p99)
 	    return REASON("count or order: %s", l);
 	if (strcmp(hooked[i].name, want_ops[i].name) != 0 ||
 	    hooked[i].samples != COUNT || hooked[i].varied ||
@@ -640,6 +653,55 @@ step_chip(void)
     return NULL;
 }
 
+/* Every other send left without its completion: txstart and txframe each
+ * take two paths, the completed sends (outcome=ok) and the ones taken back
+ * (outcome=unfinished), one line each, the most taken first, their counts
+ * the run's. */
+static const char *
+step_unfinished(void)
+{
+    const char *why = NULL;
+    const char *ops[] = { "txstart", "txframe" };
+
+    if ((why = receive_frames(1)) != NULL)
+	return why;
+    pthread_mutex_lock(&stub.lock);
+    stub.mute_every = 2;
+    stub.sent       = 0;
+    pthread_mutex_unlock(&stub.lock);
+    run();
+    pthread_mutex_lock(&stub.lock);
+    stub.mute_every = 0;
+    pthread_mutex_unlock(&stub.lock);
+
+    for (unsigned k = 0; k < 2 && why == NULL; k++) {
+	char     pat[48];
+	uint64_t total = 0, last = UINT64_MAX;
+	unsigned seen = 0, ok = 0, unfinished = 0;
+
+	snprintf(pat, sizeof(pat), "SPIOP op=%s path=", ops[k]);
+	for (unsigned i = 0; i < nlines; i++) {
+	    uint64_t path, count;
+
+	    if (strncmp(lines[i], pat, strlen(pat)) != 0)
+		continue;
+	    if (!field_u64(lines[i], "path", &path) || path != seen ||
+		strstr(lines[i], " paths=2 ") == NULL ||
+		!field_u64(lines[i], "count", &count) || count > last)
+		return REASON("line: %s", lines[i]);
+	    ok         += strstr(lines[i], " outcome=ok ") != NULL;
+	    unfinished += strstr(lines[i], " outcome=unfinished ") != NULL;
+	    total      += count;
+	    last        = count;
+	    seen++;
+	}
+	if (seen != 2 || ok != 1 || unfinished != 1 || total != COUNT)
+	    why = REASON("%s: %u lines, %u ok, %u unfinished, %" PRIu64
+			 " samples", ops[k], seen, ok, unfinished, total);
+    }
+    return why;
+}
+
 static const char *
 step_dblbuff(void)
 {
@@ -757,6 +819,8 @@ main(void)
     step("single buffered, after a frame: the table", step_table());
     step("the chip's clock: the table, every sample net of the empty median",
 	 step_chip());
+    step("a send left without its completion: a path of its own",
+	 step_unfinished());
 
     config.dblbuff = 1;
     dw1000_hardreset(&dw);

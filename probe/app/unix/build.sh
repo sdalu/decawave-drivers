@@ -104,6 +104,9 @@ done
     set -- $CCEXTRA -std=c17 -D_GNU_SOURCE
     set -- "$@" -g $OPT -Wall -Wextra -pthread
     set -- "$@" "-DPROBE_BUILD_OPT=\"$OPT\""
+    # spitime keeps up to this many samples per operation, 8 bytes each:
+    # 800 KB, room for a p99 that rests on a thousand samples
+    set -- "$@" -DDW1000_PROBE_SPITIME_COUNT_MAX=100000u
 
     set -- "$@" -I "$appdir"
     set -- "$@" -I "$PROBE_INCLUDE"

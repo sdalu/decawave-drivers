@@ -47,7 +47,7 @@ probe [options] info | config | power
     \midrule
     \texttt{own\_addr} & this node's address; hex accepted (\texttt{0xc939}) \\
     \texttt{peer\_addr} & the responder's address; \texttt{twr\_init} only, and not \texttt{own\_addr}; \texttt{twr\_resp} answers whoever polls it and takes none \\
-    \texttt{count} & exchanges (\texttt{twr\_*}) or frames (\texttt{tx}) to run; for \texttt{spitime}, the samples per operation, 1 to 1000 (\cref{sec:running-spitime}) \\
+    \texttt{count} & exchanges (\texttt{twr\_*}) or frames (\texttt{tx}) to run; for \texttt{spitime}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
     \texttt{seconds} & how long to listen (\texttt{rx}, \texttt{rxoffstep receive}) or sample (\texttt{temperature}); a \texttt{temperature} run with none takes one reading \\
     \texttt{cycles} & the cycles \texttt{rxoffstep send} sends (\cref{sec:running-rxoffstep}) \\
     \bottomrule

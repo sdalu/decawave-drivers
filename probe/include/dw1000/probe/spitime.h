@@ -41,8 +41,11 @@
 #include <dw1000/dw1000.h>
 
 /** @brief The most samples per operation: the samples of one operation
- *         are held in a static buffer of this many. */
+ *         are held in a static buffer of this many, 8 bytes each. A
+ *         build may raise it (the Unix probe: 100000). */
+#if !defined(DW1000_PROBE_SPITIME_COUNT_MAX)
 #define DW1000_PROBE_SPITIME_COUNT_MAX 1000u
+#endif
 
 /** @brief The octets of the frame the frame operations read and send
  *         (rxframe, txframe, dxstamp), the CRC included for rxframe. */
@@ -78,6 +81,12 @@ struct dw1000_probe_spitime_params {
                                  operations, any sender's:
                                  the reads of power and rxframe take their
                                  whole path only after one; 0 waits none */
+    const char *opt;        /**< the build's optimisation, one word
+                                 (`-O2`); NULL prints `-`                  */
+    const char *sched;      /**< the scheduling, one word: `rt` for a
+                                 real-time policy, `other`; NULL prints `-` */
+    const char *governor;   /**< the CPU frequency governor, one word;
+                                 NULL prints `-`                           */
     const char *app;        /**< the application's build identity, one
                                  word (`probe-unix`); NULL prints `-`      */
     const char *firmware;   /**< the firmware's commit, one word, when the
@@ -92,24 +101,26 @@ struct dw1000_probe_spitime_result {
     bool     framed;        /**< a frame was received before the
                                  operations, two double buffered
                                  (`frame=1`)                                */
-    uint32_t ops;           /**< operations timed, one SPIOP line each     */
+    uint32_t ops;           /**< operations timed, one SPIOP line or more
+                                 each (one per path)                       */
     uint32_t kept;          /**< samples kept, all operations              */
     uint32_t mismatched;    /**< samples whose counted octets differ from
                                  the source model (DW1000_WITH_SPI_COUNT):
                                  kept, and the run is in error              */
     uint32_t dropped;       /**< samples dropped: the call refused (a send
-                                 busy or too late), or a path whose octets
-                                 differ from the operation's first sample  */
+                                 busy or too late), or a ninth path        */
 };
 
 /**
  * @brief Time every operation @p p->count times.
  *
  * Emits `SETUP`, then a `SPITIME` banner (`count=`, `clock=`,
- * `clock_hz=`, `-` for the chip's, `frame=`, the
- * driver's version, @p p->app and @p p->firmware), then one `SPIOP` line
- * per operation, in a fixed order. A dropped sample is not retried:
- * `count=` on its line is the samples kept.
+ * `clock_hz=`, `-` for the chip's, `clock_kind=`, `frame=`, @p p->opt,
+ * @p p->sched, @p p->governor, the driver's version, @p p->app and
+ * @p p->firmware), then per operation, in a fixed order, one `SPIOP`
+ * line per path its samples took, the most taken first (`path=0`). A
+ * refused sample is not retried: `count=` on a line is its path's
+ * samples, `refused=` the operation's refusals.
  */
 struct dw1000_probe_spitime_result
 dw1000_probe_spitime_run(dw1000_t *dw,

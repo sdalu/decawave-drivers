@@ -203,7 +203,7 @@ void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
 #define SPT_SAMPLE(op, raw, net) _dw1000_probe_spitime_sample(op, raw, net)
 #else
 #define SPT_HOOK(op, begin) do { } while (0)
-#define SPT_SAMPLE(op, raw, net) do { } while (0)
+#define SPT_SAMPLE(op, raw, net) do { (void)(raw); (void)(net); } while (0)
 #endif
 
 struct spt {
@@ -214,6 +214,7 @@ struct spt {
     uint32_t    octets;      /* its octets and accesses, as counted
                                 (DW1000_WITH_SPI_COUNT)                */
     uint32_t    accesses;
+    bool        unfinished;  /* the sample's send never completed        */
     uint32_t    empty_ns;    /* the empty line's median: taken off every
                                 other sample, either clock             */
     uint8_t     frame[127];  /* what the writes and the sends carry    */
@@ -272,7 +273,8 @@ struct spt {
 
 /* A send started: its completion waited for, so that the transmitter is
  * free for the next sample (no SPI read in _dw1000_tx_on_air()); taken
- * back by TRXOFF if none comes. */
+ * back by TRXOFF if none comes, and the sample marked unfinished: the
+ * call's time stands, on a path of its own (outcome=unfinished). */
 static void
 spt_tx_wait(struct spt *s, uint32_t before)
 {
@@ -280,8 +282,10 @@ spt_tx_wait(struct spt *s, uint32_t before)
 
     while (_dw1000_probe_tx_count() == before && dw1000_now() < deadline)
         _dw1000_probe_events_wait(s->dw, deadline);
-    if (_dw1000_probe_tx_count() == before)
+    if (_dw1000_probe_tx_count() == before) {
         dw1000_txrx_off(s->dw);
+        s->unfinished = true;
+    }
 }
 
 /* A short frame in the transmit buffer, its frame control set: what
@@ -567,19 +571,55 @@ static const struct spt_op spt_ops[] = {
 /* The samples and the lines                                            */
 /*======================================================================*/
 
-/* One operation's samples, in ns: static, as the header says. */
-static uint32_t spt_ns[DW1000_PROBE_SPITIME_COUNT_MAX];
+/* The paths one operation's samples took, told apart by their octets,
+ * accesses and model, and by whether a send's completion came: one line
+ * each, the most taken first. More than SPT_PATHS_MAX are refused. */
+#define SPT_PATHS_MAX 8u
+
+struct spt_path {
+    uint32_t bytes, accesses, model;
+    bool     unfinished;    /* a send whose completion never came      */
+    uint32_t n;             /* samples on the path                     */
+    uint32_t mismatched;    /* of them, counted octets != model        */
+    uint32_t floored;       /* of them, below the empty median: net 0  */
+};
+
+/* One operation's samples, static as the header says: the path's index
+ * in the high word, the raw time in ns in the low one, so that one sort
+ * groups the paths and orders each by time. */
+static uint64_t spt_key[DW1000_PROBE_SPITIME_COUNT_MAX];
+
+/* Heapsort, in place: no allocation, no libc qsort(), and n log n for
+ * the Unix build's larger buffers. */
+static void
+spt_sift(uint64_t *v, uint32_t root, uint32_t n)
+{
+    for (;;) {
+        uint32_t child = 2 * root + 1;
+
+        if (child >= n)
+            return;
+        if (child + 1 < n && v[child + 1] > v[child])
+            child++;
+        if (v[root] >= v[child])
+            return;
+        const uint64_t t = v[root];
+        v[root]  = v[child];
+        v[child] = t;
+        root     = child;
+    }
+}
 
 static void
-spt_sort(uint32_t *v, uint32_t n)
+spt_sort(uint64_t *v, uint32_t n)
 {
-    for (uint32_t i = 1; i < n; i++) {
-        const uint32_t x = v[i];
-        uint32_t       j = i;
-
-        for (; j > 0 && v[j - 1] > x; j--)
-            v[j] = v[j - 1];
-        v[j] = x;
+    for (uint32_t i = n / 2; i-- > 0; )
+        spt_sift(v, i, n);
+    for (uint32_t end = n; end-- > 1; ) {
+        const uint64_t t = v[0];
+        v[0]   = v[end];
+        v[end] = t;
+        spt_sift(v, 0, end);
     }
 }
 
@@ -594,6 +634,20 @@ spt_to_ns(uint64_t ticks, uint32_t hz, bool chip)
     return ns > UINT32_MAX ? UINT32_MAX : (uint32_t)ns;
 }
 
+/* What the host clock counts: elapsed time, or the CPU's own (a DWT
+ * stopped in WFI); the chip's and dw1000_now() are elapsed. */
+static const char *
+spt_clock_kind(bool chip)
+{
+    if (chip || !DW1000_CYCLE_CLOCK)
+        return "elapsed";
+#if defined(DW1000_CYCLE_CLOCK_ELAPSED)
+    return DW1000_CYCLE_CLOCK_ELAPSED ? "elapsed" : "cpu";
+#else
+    return "-";
+#endif
+}
+
 static void
 spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
            bool chip, bool framed, const struct dw1000_probe_origin *o,
@@ -605,110 +659,171 @@ spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
     snprintf(hz_s, sizeof(hz_s), "%" PRIu32, hz);
 
     snprintf(line, sizeof(line),
-             "SPITIME count=%" PRIu32 " clock=%s clock_hz=%s frame=%d"
-             " driver=%s"
+             "SPITIME count=%" PRIu32 " clock=%s clock_hz=%s clock_kind=%s"
+             " frame=%d opt=%s sched=%s governor=%s driver=%s"
              " app=%s firmware=%s node=%s role=%s run=-",
              p->count, chip ? "chip" : "host", chip ? "-" : hz_s,
-             framed ? 1 : 0,
+             spt_clock_kind(chip), framed ? 1 : 0, fmt_str(p->opt),
+             fmt_str(p->sched), fmt_str(p->governor),
              DW1000_VERSION_FULL, fmt_str(p->app),
              fmt_str(p->firmware), fmt_str(o->node),
              dw1000_probe_role_name(o->role));
     emit_line(line);
 }
 
-/* @p count samples of @p op, its line emitted. */
+/* The index of the path @p b, @p a, @p m, @p unfinished in @p paths,
+ * added if new; SPT_PATHS_MAX when the table is full. */
+static uint32_t
+spt_path_of(struct spt_path *paths, uint32_t *npaths, uint32_t b,
+            uint32_t a, uint32_t m, bool unfinished)
+{
+    for (uint32_t i = 0; i < *npaths; i++)
+        if (paths[i].bytes == b && paths[i].accesses == a &&
+            paths[i].model == m && paths[i].unfinished == unfinished)
+            return i;
+    if (*npaths == SPT_PATHS_MAX)
+        return SPT_PATHS_MAX;
+    paths[*npaths] = (struct spt_path){
+        .bytes = b, .accesses = a, .model = m, .unfinished = unfinished,
+    };
+    return (*npaths)++;
+}
+
+/* One SPIOP line: @p path of @p op, ranked @p rank of @p npaths, its raw
+ * times sorted in @p key, net of @p off. */
+static void
+spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
+         const struct spt_path *path, const uint64_t *key, uint32_t refused,
+         uint32_t off, const struct dw1000_probe_origin *o,
+         void (*emit_line)(const char *line))
+{
+    char line[DW1000_PROBE_RECORD_MAX];
+    char acc_s[12], model_s[12], mm_s[12];
+    const bool counted = DW1000_WITH_SPI_COUNT;
+    const uint32_t n = path->n;
+
+    /* Nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th. Net is raw
+     * less the empty median, floored at 0: monotone, so the ranks hold. */
+    const uint32_t med = (n + 1) / 2;
+    const uint32_t p99 = (uint32_t)(((uint64_t)n * 99 + 99) / 100);
+#define SPT_RAW(i)  ((uint32_t)key[(i)])
+#define SPT_NET(i)  (SPT_RAW(i) > off ? SPT_RAW(i) - off : 0u)
+
+    snprintf(acc_s, sizeof(acc_s), "%" PRIu32, path->accesses);
+    snprintf(model_s, sizeof(model_s), "%" PRIu32, path->model);
+    snprintf(mm_s, sizeof(mm_s), "%" PRIu32, path->mismatched);
+    snprintf(line, sizeof(line),
+             "SPIOP op=%s path=%" PRIu32 " paths=%" PRIu32
+             " bytes=%" PRIu32 " accesses=%s src=%s model=%s mismatch=%s"
+             " outcome=%s count=%" PRIu32 " refused=%" PRIu32
+             " floored=%" PRIu32
+             " median_ns=%" PRIu32 " p99_ns=%" PRIu32 " min_ns=%" PRIu32
+             " max_ns=%" PRIu32 " raw_median_ns=%" PRIu32
+             " raw_p99_ns=%" PRIu32 " node=%s role=%s run=-",
+             op->name, rank, npaths, path->bytes,
+             counted ? acc_s : "-", counted ? "bus" : "source",
+             counted ? model_s : "-", counted ? mm_s : "-",
+             path->unfinished ? "unfinished" : "ok", n, refused,
+             path->floored,
+             SPT_NET(med - 1), SPT_NET(p99 - 1), SPT_NET(0), SPT_NET(n - 1),
+             SPT_RAW(med - 1), SPT_RAW(p99 - 1),
+             fmt_str(o->node), dw1000_probe_role_name(o->role));
+#undef SPT_RAW
+#undef SPT_NET
+    emit_line(line);
+}
+
+/* @p count samples of @p op, one line per path it took. */
 static void
 spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
            uint32_t hz, const struct dw1000_probe_origin *o,
            void (*emit_line)(const char *line),
            struct dw1000_probe_spitime_result *r)
 {
-    char     line[DW1000_PROBE_RECORD_MAX];
-    char     acc_s[12], model_s[12], mm_s[12];
-    uint32_t bytes = 0, accesses = 0, model = 0, kept = 0, mismatched = 0;
+    struct spt_path paths[SPT_PATHS_MAX];
+    uint32_t        npaths = 0, kept = 0, refused = 0;
 
     s->op = op->name;
     if (op->setup != NULL)
         op->setup(s);
-    const bool empty = op->sample == op_empty;
+    const bool     empty = op->sample == op_empty;
+    const uint32_t off   = empty ? 0 : s->empty_ns;
 
     for (uint32_t i = 0; i < count; i++) {
+        s->unfinished = false;
         const uint32_t m = op->sample(s);
 
         /* 0 is a refusal, but for `empty`, which has none. */
         if (m == 0 && !empty) {
-            r->dropped++;
+            refused++;
             continue;
         }
 #if DW1000_WITH_SPI_COUNT
         /* The octets as counted; the model, from the source, is the
          * check: a sample where the two differ is counted, and kept. */
-        const uint32_t b = s->octets;
-        if (m != b)
-            mismatched++;
+        const uint32_t b = s->octets, a = s->accesses;
 #else
-        const uint32_t b = m;
+        const uint32_t b = m, a = 0;
 #endif
-        /* Kept only on the path of the first sample kept: one line, one
-         * octet count. */
-        if (kept != 0 && b != bytes) {
-            r->dropped++;
+        const uint32_t pi = spt_path_of(paths, &npaths, b, a, m,
+                                        s->unfinished);
+        if (pi == SPT_PATHS_MAX) {
+            refused++;
             continue;
         }
-        if (kept == 0) {
-            bytes    = b;
-            model    = m;
-            accesses = s->accesses;
-        }
 
-        /* Net of the clock's own cost, either clock. */
         const uint32_t raw = spt_to_ns(s->ticks, hz, s->chip);
-        const uint32_t off = empty ? 0 : s->empty_ns;
         const uint32_t net = raw > off ? raw - off : 0;
 
+        paths[pi].n++;
+        paths[pi].mismatched += DW1000_WITH_SPI_COUNT && b != m;
+        paths[pi].floored    += !empty && raw < off;
         SPT_SAMPLE(op->name, raw, net);
-        spt_ns[kept++] = net;
+        spt_key[kept++] = ((uint64_t)pi << 32) | raw;
     }
-    r->kept       += kept;
-    r->mismatched += mismatched;
+    r->dropped += refused;
+    r->kept    += kept;
     r->ops++;
-
-    /* Counted, the accesses and the model of the first sample kept;
-     * computed, neither. */
-    snprintf(acc_s, sizeof(acc_s), "%" PRIu32, accesses);
-    snprintf(model_s, sizeof(model_s), "%" PRIu32, model);
-    snprintf(mm_s, sizeof(mm_s), "%" PRIu32, mismatched);
-    const bool counted = DW1000_WITH_SPI_COUNT;
+    for (uint32_t i = 0; i < npaths; i++)
+        r->mismatched += paths[i].mismatched;
 
     if (kept == 0) {
+        char line[DW1000_PROBE_RECORD_MAX];
+
         snprintf(line, sizeof(line),
-                 "SPIOP op=%s bytes=- accesses=- src=%s model=- mismatch=-"
-                 " count=0 median_ns=- p99_ns=- min_ns=-"
-                 " max_ns=- node=%s role=%s run=-", op->name,
-                 counted ? "bus" : "source",
-                 fmt_str(o->node), dw1000_probe_role_name(o->role));
+                 "SPIOP op=%s path=- paths=0 bytes=- accesses=- src=%s"
+                 " model=- mismatch=- outcome=- count=0 refused=%" PRIu32
+                 " floored=- median_ns=- p99_ns=- min_ns=- max_ns=-"
+                 " raw_median_ns=- raw_p99_ns=- node=%s role=%s run=-",
+                 op->name, DW1000_WITH_SPI_COUNT ? "bus" : "source",
+                 refused, fmt_str(o->node), dw1000_probe_role_name(o->role));
         emit_line(line);
         return;
     }
 
-    /* Nearest rank, both: the ceil(n/2)-th and the ceil(0.99 n)-th. */
-    spt_sort(spt_ns, kept);
-    const uint32_t med = (kept + 1) / 2;
-    const uint32_t p99 = (uint32_t)(((uint64_t)kept * 99 + 99) / 100);
-    if (empty)
-        s->empty_ns = spt_ns[med - 1];
-    snprintf(line, sizeof(line),
-             "SPIOP op=%s bytes=%" PRIu32 " accesses=%s src=%s model=%s"
-             " mismatch=%s count=%" PRIu32
-             " median_ns=%" PRIu32 " p99_ns=%" PRIu32 " min_ns=%" PRIu32
-             " max_ns=%" PRIu32 " node=%s role=%s run=-",
-             op->name, bytes, counted ? acc_s : "-",
-             counted ? "bus" : "source", counted ? model_s : "-",
-             counted ? mm_s : "-",
-             kept, spt_ns[med - 1], spt_ns[p99 - 1],
-             spt_ns[0], spt_ns[kept - 1], fmt_str(o->node),
-             dw1000_probe_role_name(o->role));
-    emit_line(line);
+    /* Grouped by path, each by time; then the paths emitted from the most
+     * taken, ranked 0 up. */
+    spt_sort(spt_key, kept);
+    uint32_t start[SPT_PATHS_MAX];
+    for (uint32_t i = 0, at = 0; i < npaths; i++) {
+        start[i] = at;
+        at += paths[i].n;
+    }
+    bool done[SPT_PATHS_MAX] = { false };
+    for (uint32_t rank = 0; rank < npaths; rank++) {
+        uint32_t best = SPT_PATHS_MAX;
+
+        for (uint32_t i = 0; i < npaths; i++)
+            if (!done[i] && (best == SPT_PATHS_MAX ||
+                             paths[i].n > paths[best].n))
+                best = i;
+        done[best] = true;
+        if (empty && rank == 0)
+            s->empty_ns = (uint32_t)spt_key[start[best] +
+                                            (paths[best].n + 1) / 2 - 1];
+        spt_line(op, rank, npaths, &paths[best], &spt_key[start[best]],
+                 refused, off, o, emit_line);
+    }
 }
 
 struct dw1000_probe_spitime_result

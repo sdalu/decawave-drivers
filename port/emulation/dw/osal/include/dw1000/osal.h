@@ -104,6 +104,7 @@ _dw1000_delay_msec(uint16_t ms) {
  * nanoseconds, kept to its low 32 bits; a difference of two readings
  * holds for 4.29 s. */
 #define DW1000_CYCLE_CLOCK 1
+#define DW1000_CYCLE_CLOCK_ELAPSED 1
 
 static inline uint32_t
 _dw1000_cycles_get(void) {

@@ -311,7 +311,9 @@
  *   uint32_t _dw1000_cycles_hz(void)   its rate, in Hz
  *
  * both callable from wherever the driver runs, the chip's interrupt
- * handler included. */
+ * handler included; and DW1000_CYCLE_CLOCK_ELAPSED, 1 when the clock
+ * counts elapsed time (it runs while the core sleeps), 0 when it counts
+ * the CPU's own time only (a Cortex-M DWT, stopped in WFI). */
 #if !defined(DW1000_CYCLE_CLOCK)
 #define DW1000_CYCLE_CLOCK 0
 #endif
