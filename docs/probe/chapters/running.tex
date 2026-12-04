@@ -120,7 +120,7 @@ The options fall in three groups: those every role takes (\cref{tab:running-ever
     \texttt{--settle-windows=N} & \texttt{rx} & windows whose means must agree (default 4) \\
     \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=S} & \texttt{rx} & stop trying after (default 900) \\
-    \texttt{--leads} \dots & \texttt{advance} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-advance}) \\
+    \texttt{--leads} \dots & \texttt{advance} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-advance}) \\
     \bottomrule
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
@@ -379,11 +379,12 @@ The cycle's options are the sender's (\cref{tab:running-advance}).
     \texttt{--gap=MS} & after each frame's completion, before the next frame (default 10) \\
     \texttt{--rxon} & the receiver on between the sends (default: never on) \\
     \texttt{--idleoff} & the Y and W frames too \\
+    \texttt{--cancel} & the C send too, armed and taken back, never on the air \\
     \texttt{--sweep=MS,...} & a W frame after each idle time \\
     \texttt{--onsweep=MS,...} & a V frame after each on time \\
     \bottomrule
   \end{tabularx}
-  \caption{The options of \texttt{advance send}. The kinds I, D, X, Y, W and V are those of \cref{tab:advance-cycle}.}\label{tab:running-advance}
+  \caption{The options of \texttt{advance send}. The kinds I, D, X, Y, W, V and C are those of \cref{tab:advance-cycle}.}\label{tab:running-advance}
 \end{table}
 
 Every value is in milliseconds, with three decimals at most, from \qty{1}{\us} to \qty{40}{\ms}; a list holds eight values at most.

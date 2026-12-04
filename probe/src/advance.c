@@ -176,10 +176,11 @@ adv_banner(const struct dw1000_probe_advance_params *p, bool send,
         snprintf(line, sizeof(line),
                  "ADVANCE side=send cycles=%" PRIu32 " first_us=%" PRIu32
                  " fired_us=%" PRIu32 " gap_us=%" PRIu32 " rxon=%d"
-                 " idleoff=%d sweep_us=%s onsweep_us=%s driver=%s app=%s"
+                 " idleoff=%d cancel=%d sweep_us=%s onsweep_us=%s"
+                 " driver=%s app=%s"
                  " firmware=%s node=%s role=%s run=-",
                  p->cycles, p->first_us, p->fired_us, p->gap_us,
-                 p->rxon ? 1 : 0, p->idleoff ? 1 : 0,
+                 p->rxon ? 1 : 0, p->idleoff ? 1 : 0, p->cancel ? 1 : 0,
                  adv_list(sweep, sizeof(sweep), p->sweep_us, p->sweeps),
                  adv_list(onsweep, sizeof(onsweep), p->onsweep_us,
                           p->onsweeps),
@@ -218,6 +219,7 @@ struct attempt {
     uint32_t wait_us;   /* from the start to its instant, 0 at once  */
     int      rc;        /* dw1000_tx_start()'s                       */
     bool     armed;     /* a delayed start: dx is its instant        */
+    bool     cancelled; /* C: taken back on purpose, nothing to wait */
     uint64_t dx;
     bool     has_off;   /* the receiver turned off for this frame   */
     dw1000_time_t t_off; /* ... at this host time                   */
@@ -307,7 +309,12 @@ adv_finish(struct sender *s, const struct attempt *a, uint32_t done_before)
     const int64_t off_us = a->has_off
         ? (int64_t)(dw1000_now() - a->t_off) + a->wait_us : -1;
 
-    if (a->rc == 0) {
+    if (a->rc == 0 && a->cancelled) {
+        status = "cancelled";
+        s->r->cancelled++;
+        if (s->p->rxon)
+            (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    } else if (a->rc == 0) {
         const dw1000_time_t deadline =
             dw1000_now() + a->wait_us + DW1000_PROBE_ADVANCE_DONE_US;
 
@@ -429,6 +436,26 @@ adv_idle_delayed(struct sender *s)
     adv_finish(s, &a, before);
 }
 
+/* C: armed at the long lead and taken back by TRXOFF the short lead
+ * short of it, as X, and not re-armed: nothing goes on the air. Its off
+ * time ends at the TRXOFF; the pair around it says whether the counter
+ * advances with the receiver off alone, with no send. */
+static void
+adv_cancelled(struct sender *s)
+{
+    const struct dw1000_probe_advance_params *p = s->p;
+    struct attempt a = adv_attempt('C', p->first_us);
+
+    adv_rx_off(s, &a);
+    adv_load(s, a.kind, p->first_us);
+    a.rc        = adv_arm(s, p->first_us, &a.dx);
+    a.armed     = true;
+    a.cancelled = true;
+    adv_sleep(s, p->first_us - p->fired_us);
+    dw1000_txrx_off(s->dw);
+    adv_finish(s, &a, _dw1000_probe_tx_count());
+}
+
 /* W: idle for @p idle_us, then at once. */
 static void
 adv_idle_immediate(struct sender *s, uint32_t idle_us)
@@ -498,6 +525,10 @@ adv_cycle(struct sender *s)
         adv_idle_delayed(s);
         adv_immediate(s);
         adv_idle_immediate(s, p->first_us);
+        adv_immediate(s);
+    }
+    if (p->cancel) {
+        adv_cancelled(s);
         adv_immediate(s);
     }
     for (unsigned i = 0; i < p->sweeps; i++) {

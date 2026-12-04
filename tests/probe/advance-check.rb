@@ -34,7 +34,7 @@ require "tmpdir"
 require_relative "../../probe/tools/advance-analyse"
 
 TOLERANCE_NS = 0.05
-KINDS        = %w[D I V W X Y].freeze
+KINDS        = %w[C D I V W X Y].freeze
 GAIN_NS      = 40.0
 JUMP_EVERY   = 6
 DRIFT_PPM    = -5.0

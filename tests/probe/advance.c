@@ -11,7 +11,9 @@
  *  - THE CYCLE. A sender run of a few cycles, every kind of frame in
  *    them, puts on the air exactly the frames of the cycle, in its order,
  *    each numbered, in its cycle and at its place; the X send taken back
- *    by TRXOFF never reaches the air. Its ADVTX lines say the same, and
+ *    by TRXOFF never reaches the air, nor does the C send, taken back
+ *    and never re-armed. Its ADVTX lines say the same, C's with no
+ *    stamp, status cancelled, its instant and its off time, and
  *    a delayed frame's TX_STAMP is its programmed instant on the 512-tick
  *    grid plus the antenna delay.
  *
@@ -75,8 +77,32 @@
 #define RX_PPM       5
 
 /* The cycle the run sends, every kind in it. */
-static const char cycle_kinds[] = "IDIXIDIYIWIWIWIVII";
+static const char cycle_kinds[] = "IDIXIDIYIWICIWIWIVII";
 #define CYCLES 3
+
+/* The frames of one cycle that go on the air: all but C. */
+static unsigned
+per_air(void)
+{
+    unsigned n = 0;
+
+    for (const char *k = cycle_kinds; *k != '\0'; k++)
+	n += *k != 'C';
+    return n;
+}
+
+/* The place in the run's lines of the @p i-th frame on the air. */
+static unsigned
+air_line(unsigned i)
+{
+    const unsigned per = sizeof(cycle_kinds) - 1;
+    unsigned k = i % per_air(), at = 0;
+
+    for (;; at++)
+	if (cycle_kinds[at] != 'C' && k-- == 0)
+	    break;
+    return (i / per_air()) * per + at;
+}
 
 
 /*----------------------------------------------------------------------*/
@@ -289,6 +315,7 @@ params(uint32_t cycles, bool rxon, bool everything)
     p.app    = "test";
     if (everything) {
 	p.idleoff       = true;
+	p.cancel        = true;
 	p.sweeps        = 2;
 	p.sweep_us[0]   = 300;
 	p.sweep_us[1]   = 1000;
@@ -309,17 +336,19 @@ stub_reset(struct stub *s)
     pthread_mutex_unlock(&s->lock);
 }
 
-/* What one frame on the air carries, against what its place says. */
+/* What the @p a-th frame on the air carries, against what its place
+ * says. */
 static const char *
-frame_check(const struct onair *f, unsigned i)
+frame_check(const struct onair *f, unsigned a)
 {
     const unsigned per = sizeof(cycle_kinds) - 1;
+    const unsigned i   = air_line(a);
     const uint8_t *d = f->data;
     uint32_t seq, cycle;
 
     if (f->len != DW1000_PROBE_ADVANCE_FRAME_LEN + DW1000_CRC_LENGTH ||
 	memcmp(d, "adv", 3) != 0)
-	return REASON("frame %u: not the role's (%zu octets)", i, f->len);
+	return REASON("frame %u: not the role's (%zu octets)", a, f->len);
     seq   = (uint32_t)d[4] | (uint32_t)d[5] << 8 | (uint32_t)d[6] << 16 |
 	    (uint32_t)d[7] << 24;
     cycle = (uint32_t)d[8] | (uint32_t)d[9] << 8 | (uint32_t)d[10] << 16 |
@@ -333,7 +362,8 @@ frame_check(const struct onair *f, unsigned i)
 }
 
 /* An ADVTX line of an rxon run against its place, an off time in it, and
- * a delayed frame's stamp against its instant. */
+ * a delayed frame's stamp against its instant; C's with no stamp, its
+ * instant and its off time. */
 static const char *
 line_check(const char *l, unsigned i)
 {
@@ -344,8 +374,15 @@ line_check(const char *l, unsigned i)
 	!field_u64(l, "seq", &seq) || seq != i + 1 ||
 	!field_u64(l, "cycle", &cycle) || cycle != i / per ||
 	!field_u64(l, "index", &index) || index != i % per ||
-	strstr(l, " status=ok ") == NULL || !field_u64(l, "tx", &tx) ||
 	!field_u64(l, "off_us", &off))
+	return REASON("line %u: %s", i, l);
+    if (cycle_kinds[i % per] == 'C') {
+	if (strstr(l, " status=cancelled ") == NULL ||
+	    strstr(l, " tx=- ") == NULL || !field_u64(l, "dx", &dx))
+	    return REASON("line %u: C not cancelled: %s", i, l);
+	return NULL;
+    }
+    if (strstr(l, " status=ok ") == NULL || !field_u64(l, "tx", &tx))
 	return REASON("line %u: %s", i, l);
     if (strchr("DXY", cycle_kinds[i % per]) != NULL &&
 	(!field_u64(l, "dx", &dx) ||
@@ -361,6 +398,7 @@ static const char *
 step_cycle(void)
 {
     const unsigned want = CYCLES * (sizeof(cycle_kinds) - 1);
+    const unsigned air  = CYCLES * per_air();
     const struct dw1000_probe_advance_params p = params(CYCLES, true, true);
     const char *tx[FRAMES_MAX];
     const char *why;
@@ -372,12 +410,13 @@ step_cycle(void)
 
     if (r.failed)
 	return REASON("refused, %d", (int)r.refusal);
-    if (r.frames != want || r.sent != want)
-	return REASON("%" PRIu32 " frames, %" PRIu32 " sent, want %u",
-		      r.frames, r.sent, want);
-    if (stub.nframes != want)
-	return REASON("%u frames on the air, want %u", stub.nframes, want);
-    for (unsigned i = 0; i < want; i++)
+    if (r.frames != want || r.sent != air || r.cancelled != want - air)
+	return REASON("%" PRIu32 " frames, %" PRIu32 " sent, %" PRIu32
+		      " cancelled, want %u, %u, %u", r.frames, r.sent,
+		      r.cancelled, want, air, want - air);
+    if (stub.nframes != air)
+	return REASON("%u frames on the air, want %u", stub.nframes, air);
+    for (unsigned i = 0; i < air; i++)
 	if ((why = frame_check(&stub.frames[i], i)) != NULL)
 	    return why;
     if (tagged("ADVTX", tx, FRAMES_MAX) != want)
@@ -386,7 +425,7 @@ step_cycle(void)
     for (unsigned i = 0; i < want; i++)
 	if ((why = line_check(tx[i], i)) != NULL)
 	    return why;
-    if (stub.rx_configs < want)
+    if (stub.rx_configs < air)
 	return REASON("rxon: %u receiver starts for %u frames",
 		      stub.rx_configs, want);
     return NULL;
@@ -404,11 +443,14 @@ step_never_on(void)
     nlines = 0;
     const struct dw1000_probe_advance_send_result r =
 	dw1000_probe_advance_send_run(&dw, &p, "sender", collect);
-    if (r.failed || r.sent != tagged("ADVTX", tx, FRAMES_MAX) || r.sent == 0)
-	return REASON("%" PRIu32 " sent", r.sent);
+    const unsigned n = tagged("ADVTX", tx, FRAMES_MAX);
+    if (r.failed || r.sent + r.cancelled != n || r.sent == 0 ||
+	r.cancelled != 1)
+	return REASON("%" PRIu32 " sent, %" PRIu32 " cancelled, %u lines",
+		      r.sent, r.cancelled, n);
     if (stub.rx_configs != 0)
 	return REASON("%u receiver starts, want none", stub.rx_configs);
-    for (unsigned i = 0; i < r.sent; i++)
+    for (unsigned i = 0; i < n; i++)
 	if (strstr(tx[i], " off_us=- ") == NULL)
 	    return REASON("an off time with the receiver never on: %s", tx[i]);
     return NULL;
@@ -419,15 +461,16 @@ step_never_on(void)
 static bool
 stamp_arrivals(const char **tx, unsigned n)
 {
-    uint64_t t0 = 0;
+    uint64_t t0 = 0, last = 0;
 
     /* The receiver's clock from the first frame on, its rate's. */
     for (unsigned i = 0; i < n; i++) {
 	uint64_t ts, seq;
 
 	if (!field_u64(tx[i], "tx", &ts) || !field_u64(tx[i], "seq", &seq) ||
-	    seq != i + 1)
+	    seq <= last)
 	    return false;
+	last = seq;
 	if (i == 0)
 	    t0 = ts;
 	const uint64_t d = (ts - t0) & CLOCK_MASK;
@@ -455,13 +498,17 @@ step_receive(const char *dir)
     (void)dw1000_probe_advance_send_run(&dw, &p, "sender", collect);
     if (dir != NULL && !write_lines(dir, "tx.log"))
 	return REASON("cannot write %s/tx.log", dir);
-    n = tagged("ADVTX", tx, FRAMES_MAX);
-    if (n != stub.nframes || n == 0)
-	return REASON("%u lines for %u frames", n, stub.nframes);
-    for (unsigned i = 0; i < n; i++) {
-	snprintf(txlines[i], sizeof(txlines[0]), "%s", tx[i]);
+    /* The lines of the frames on the air: C's stays in tx.log only. */
+    const unsigned all = tagged("ADVTX", tx, FRAMES_MAX);
+    n = 0;
+    for (unsigned i = 0; i < all; i++)
+	if (strstr(tx[i], " status=cancelled ") == NULL)
+	    snprintf(txlines[n++], sizeof(txlines[0]), "%s", tx[i]);
+    if (n != stub.nframes || n == 0 || n == all)
+	return REASON("%u lines on the air of %u for %u frames", n, all,
+		      stub.nframes);
+    for (unsigned i = 0; i < n; i++)
 	tx[i] = txlines[i];
-    }
     if (!stamp_arrivals(tx, n))
 	return "an ADVTX line without its stamp or out of order";
 
@@ -480,9 +527,10 @@ step_receive(const char *dir)
     if (tagged("ADVRX", rx, FRAMES_MAX) != n)
 	return "an ADVRX line short";
     for (unsigned i = 0; i < n; i++) {
-	uint64_t seq, ts;
+	uint64_t seq, want, ts;
 
-	if (!field_u64(rx[i], "seq", &seq) || seq != i + 1 ||
+	if (!field_u64(rx[i], "seq", &seq) ||
+	    !field_u64(tx[i], "seq", &want) || seq != want ||
 	    field_kind(rx[i]) != field_kind(tx[i]) ||
 	    !field_u64(rx[i], "rx", &ts) || ts != stub.frames[i].rx)
 	    return REASON("line %u: %s", i, rx[i]);

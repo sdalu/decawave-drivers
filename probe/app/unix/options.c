@@ -133,6 +133,8 @@ usage(FILE *out, const char *prog)
         "  --rxon            advance send: the receiver on between the sends\n"
         "                    (default: never on)\n"
         "  --idleoff         advance send: the Y and W frames too\n"
+        "  --cancel          advance send: the C send too, armed and\n"
+        "                    taken back, never on the air\n"
         "  --sweep=MS,...    advance send: a W frame after each idle time\n"
         "  --onsweep=MS,...  advance send: a V frame after each on time\n"
         "                    (advance values: ms, three decimals at most,\n"
@@ -363,6 +365,9 @@ parse_option(struct probe_options *o, const char *a)
     } else if (strcmp(a, "--idleoff") == 0) {
         o->advance.idleoff = true;
         o->advance_set     = true;
+    } else if (strcmp(a, "--cancel") == 0) {
+        o->advance.cancel = true;
+        o->advance_set    = true;
     } else if (strncmp(a, "--sweep=", 8) == 0) {
         size_t n = dw1000_probe_advance_parse_ms(a + 8, o->advance.sweep_us,
                                                  DW1000_PROBE_ADVANCE_SWEEP_MAX);

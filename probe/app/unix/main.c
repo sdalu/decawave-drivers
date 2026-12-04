@@ -713,8 +713,9 @@ run_advance(const struct probe_options *o)
             return EXIT_ERROR;
         }
         INFO("advance: %" PRIu32 " frames, %" PRIu32 " sent, %" PRIu32
-             " late, %" PRIu32 " refused, %" PRIu32 " lost", result.frames,
-             result.sent, result.late, result.refused, result.lost);
+             " late, %" PRIu32 " refused, %" PRIu32 " lost, %" PRIu32
+             " cancelled", result.frames, result.sent, result.late,
+             result.refused, result.lost, result.cancelled);
     } else {
         struct dw1000_probe_advance_receive_result result =
             dw1000_probe_advance_receive_run(&dw0, (uint32_t)o->seconds,

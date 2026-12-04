@@ -98,7 +98,10 @@
  * @p idleoff, @p first_us less @p fired_us of idle then a delayed send
  * at @p fired_us (Y), and @p first_us of idle then an immediate send
  * (W). So X, Y, W and the long D all spend @p first_us with the
- * receiver off before the frame. Per @p sweep_us value t, t of idle then an
+ * receiver off before the frame. With @p cancel, a send armed at
+ * @p first_us and taken back by TRXOFF @p fired_us short of its instant,
+ * as X, but not re-armed: nothing goes on the air (C). Per @p sweep_us
+ * value t, t of idle then an
  * immediate send (W). Per @p onsweep_us value t, @p first_us of idle,
  * the receiver on for t, then off and an immediate send (V). The cycle
  * ends on an immediate frame, which with the next cycle's first is a
@@ -114,6 +117,7 @@ struct dw1000_probe_advance_params {
     uint32_t gap_us;        /**< after each frame's completion             */
     bool     rxon;          /**< the receiver on between the sends         */
     bool     idleoff;       /**< the Y and W frames                        */
+    bool     cancel;        /**< the C send, taken back                    */
     uint8_t  sweeps;        /**< values in @p sweep_us                     */
     uint8_t  onsweeps;      /**< values in @p onsweep_us                   */
     uint32_t sweep_us[DW1000_PROBE_ADVANCE_SWEEP_MAX];
@@ -187,6 +191,7 @@ struct dw1000_probe_advance_send_result {
     uint32_t refused;       /**< refused otherwise by dw1000_tx_start()    */
     uint32_t lost;          /**< started, no completion within the lead and
                                  DW1000_PROBE_ADVANCE_DONE_US              */
+    uint32_t cancelled;     /**< C: armed and taken back, never on the air */
 };
 
 /**

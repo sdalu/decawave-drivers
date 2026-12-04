@@ -14,7 +14,9 @@
 # Method, per frame number (seq):
 #
 # 1. Pairs. Two immediate frames (I) a and b, both received, with either
-#    nothing between them or exactly one frame of another kind, s.
+#    nothing between them or exactly one frame of another kind, s. A C
+#    frame, taken back and never sent (status=cancelled, tx=-), is such
+#    an s: its pair is read as any other, from a and b alone.
 # 2. Drift. From each pair with nothing between:
 #      rho = (rx_b - rx_a) / (tx_b - tx_a) - 1.
 #    Each pair gets the median rho of those within WINDOW seconds of it
@@ -104,7 +106,14 @@ module AdvanceAnalyse
             raise Damaged unless f["kind"]&.match?(/\A[A-Z]\z/) &&
                                  [f["seq"], f["lead_us"]].all? { count(it) } &&
                                  (ts == "-" || count(ts))
-            return if ts == "-" || (f["status"] || "ok") != "ok"
+            status = f["status"] || "ok"
+            # C: no stamp, an event all the same
+            if status == "cancelled" && f["kind"] == "C"
+                return [f["seq"].to_i,
+                        Frame.new("C", f["lead_us"].to_i, nil,
+                                  count(f["off_us"]))]
+            end
+            return if ts == "-" || status != "ok"
 
             [f["seq"].to_i,
              Frame.new(f["kind"], f["lead_us"].to_i, ts.to_i,
@@ -161,7 +170,7 @@ module AdvanceAnalyse
         end
 
         # Frames sent and never heard
-        def unreceived = (tx.keys - rx.keys).sort
+        def unreceived = (tx.keys.select { tx[it].ts } - rx.keys).sort
 
         def base = pairs.select { it[2].nil? }
 
@@ -203,7 +212,7 @@ module AdvanceAnalyse
         def at
             @at ||= begin
                 acc = 0.0
-                seqs = tx.keys.sort
+                seqs = tx.keys.select { tx[it].ts }.sort
                 first = { seqs.first => 0.0 }
                 seqs.each_cons(2).with_object(first) do |(p, s), h|
                     acc += span(p, s)
@@ -277,7 +286,9 @@ module AdvanceAnalyse
 
     def self.header(run)
         drift = format("%+.3f", run.drift * 1e6)
-        "frames: sent #{run.tx.size}, received #{run.rx.size}, " \
+        cancelled = run.tx.count { |_, f| f.ts.nil? }
+        "frames: sent #{run.tx.size - cancelled}, cancelled #{cancelled}, " \
+            "received #{run.rx.size}, " \
             "unreceived #{list(run.unreceived)}, " \
             "unpaired #{list(run.unpaired)}, " \
             "damaged tx #{list(run.damaged[:tx])} " \

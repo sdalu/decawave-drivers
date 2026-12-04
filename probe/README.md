@@ -166,6 +166,8 @@ probe [options] info | config | power
   --gap=MS          advance send: after each frame (default 10)
   --rxon            advance send: the receiver on between the sends
   --idleoff         advance send: the Y and W frames too
+  --cancel          advance send: the C send too, armed and taken
+                    back, never on the air
   --sweep=MS,...    advance send: a W frame after each idle time
   --onsweep=MS,...  advance send: a V frame after each on time
                     (ms, three decimals at most, up to 40, eight a list)
@@ -714,22 +716,22 @@ The sender's lines: `SETUP`, an `ADVANCE` banner, then per cycle a
 `TEMP` line and one `ADVTX` line per frame, in send order:
 
 ```text
-ADVANCE side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
+ADVANCE side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
 ADVTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
 ADVTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
 ```
 
 | Key       | What it is                                                    |
 |-----------|---------------------------------------------------------------|
-| `kind`    | `I` `D` `X` `Y` `W` `V`, as `DESIGN.md` tabulates them         |
+| `kind`    | `I` `D` `X` `Y` `W` `V` `C`, as `DESIGN.md` tabulates them     |
 | `seq`     | the frame's number in the run, from 1; the analyser pairs on it |
 | `cycle`, `index` | the cycle, from 0, and the frame's place in it, from 0 |
-| `lead_us` | D, X, Y: the lead of the send that fired; W: the idle time; V: the on time; I: 0 |
+| `lead_us` | D, X, Y: the lead of the send that fired; C: the lead it was armed at; W: the idle time; V: the on time; I: 0 |
 | `tx`      | `TX_STAMP`, 40-bit ticks; `-` when the frame did not go       |
-| `dx`      | the programmed `DX_TIME` of a delayed frame, else `-`         |
+| `dx`      | the programmed `DX_TIME` of a delayed frame or of C, else `-` |
 | `off_us`  | how long the receiver was off before the frame, below; `-` when it was never on |
 | `on_us`   | V: the on time the host measured, else `-`                    |
-| `status`  | `ok`; `late`, `busy`, `refused` (the start refused); `lost` (no completion) |
+| `status`  | `ok`; `cancelled` (C, never on the air); `late`, `busy`, `refused` (the start refused); `lost` (no completion) |
 
 The banner says which code made the run: `driver` is the driver's
 version with its commit (`DW1000_VERSION_FULL`), `app` the
@@ -751,14 +753,15 @@ Its output, on the emulation's logs (`make tests`), where every
 condition is 0:
 
 ```text
-frames: sent 54, received 54, unreceived -, unpaired -, damaged tx - rx -
+frames: sent 57, cancelled 3, received 57, unreceived -, unpaired -, damaged tx - rx -
 receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
 kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
-D      2.000     3   0     +0.01    0.00      0.00   +0.006   2.014       +0.006
-D     17.000     3   0     +0.02    0.00      0.00   +0.001  17.018       +0.001
-I      0.000     5   0     +0.00    0.01      0.00        -       -            -
-V      0.500     3   0     +0.02    0.01      0.00   +0.032   0.132       +0.120
-X      2.000     3   0     +0.02    0.00      0.00   +0.008  17.110       +0.001
+C     17.000     3   0     +0.00    0.01      0.01   +0.000  15.076       +0.000
+D      2.000     3   0     -0.00    0.00      0.00   -0.002   2.016       -0.002
+D     17.000     3   0     +0.00    0.01      0.01   +0.000  17.016       +0.000
+I      0.000     5   0     -0.00    0.01      0.00        -       -            -
+V      0.500     3   0     +0.01    0.02      0.02   +0.019   0.327       +0.030
+X      2.000     3   0     +0.00    0.00      0.00   +0.000  17.059       +0.000
 ```
 
 One line per condition, kind and lead: the pairs, the outliers (`out`),
@@ -773,8 +776,8 @@ not parse (a key that lost its `=`, a stamp that lost a digit), which a
 console that drops characters produces.
 X is listed at the lead it fired with, so its `rate_ppm` is over 2 ms
 though its receiver was off about 17 ms; its `rate_off_ppm` is over the
-17 ms. A short off time magnifies the stamps' noise: V's 132 us above
-turns 0.02 ns into 0.12 ppm.
+17 ms. A short off time magnifies the stamps' noise: V's 327 us above
+turns 0.01 ns into 0.03 ppm.
 
 Every figure is a median, and the drift each pair takes is the median
 of the control pairs within 0.5 s of it. A few pairs per run are far
@@ -804,6 +807,7 @@ Per kind, with `--rxon`:
 | D    | the lead                                             |
 | X    | the long lead less the short, then the short (17 ms) |
 | Y    | the same, idle in place of the armed send             |
+| C    | the long lead less the short, to the `TRXOFF` (15 ms) |
 | W    | the idle time                                        |
 | V    | from the `TRXOFF` that ends its on time: tens of us   |
 

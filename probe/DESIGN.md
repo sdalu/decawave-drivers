@@ -911,13 +911,17 @@ the chip does before a frame from how long its receiver was off:
 | Y    | 15 ms idle, then armed at 2 ms (`--idleoff`)       | delayed    |
 | W    | 17 ms idle (`--idleoff`), or t (`--sweep`)         | at once    |
 | V    | 17 ms idle, the receiver on t, then off (`--onsweep`) | at once |
+| C    | armed at 17 ms, `TRXOFF` at 15 ms (`--cancel`)      | none       |
 
 X, Y, W and the long D share one receiver-off time, the long lead
 (17 ms): X and Y differ in what was armed, W and D in whether the frame
 waited for `DX_TIME`, X and D in whether the send was taken back. Equal
 advances say the state of the receiver is what counts, not the send. X
 is taken back the short lead ahead of its first instant, so the short
-lead is at least 1 ms and below the long one. W over a sweep of idle
+lead is at least 1 ms and below the long one. C is X never re-armed:
+nothing goes on the air, and its pair says whether the counter advances
+with the receiver off and no send at all (its off time, 15 ms, ends at
+the `TRXOFF`). W over a sweep of idle
 times says how fast the step comes; V, how fast it goes. Every value is
 an option (`--leads`, `--sweep`, `--onsweep`, `--gap`); the table has
 the defaults. With `--rxon` the receiver is started after each
