@@ -217,3 +217,52 @@ again, and the frame time). Half 2 changes the order and the number of
 accesses the emulation's `tests/spi-trace.sh` records, so each merge is
 checked against the model, and needs the list of a real pass first: the
 SPI profile counts accesses, it does not name them.
+
+
+## Forced clocks and RF blocks in the advance role
+
+**Status**: designed, not built; deferred. Which layer holds the
+register writes is the open decision.
+
+### Problem
+
+The receiver-off step is a property of each chip (0.003 to 2.6 ppm over
+nine senders). Whether it comes from the receive clock tree, the system
+clock's source, or the analogue blocks a frame powers up is not known.
+The Ruby delayed-send harness can hold each of them on for a whole run,
+the idle included; the probe cannot, so it cannot reproduce those runs.
+
+### Design
+
+An advance sender option, `--force=sys,rx,pll,ldo`, written once before
+the first frame and left for the run:
+
+| Name  | Register, field                         | Value  |
+|-------|-----------------------------------------|--------|
+| `sys` | `PMSC_CTRL0` (0x36:0), `SYSCLKS` [1:0]  | 2, 125 MHz PLL |
+| `rx`  | `PMSC_CTRL0` (0x36:0), `RXCLKS` [3:2]   | 2, 125 MHz PLL |
+| `pll` | `RF_CONF` (0x28:0), `PLLFEN` [15:13]    | 0x7    |
+| `ldo` | `RF_CONF` (0x28:0), `LDOFEN` [20:16]    | 0x1F   |
+
+`TXFEN` is left alone: forced on outside a frame, the transmitter could
+radiate into the measurement. The reserved bits stay 0. The banner
+carries the forced set, and the register values read back before and
+after.
+
+The layer, either:
+
+1. a test-only driver call, `dw1000_test_force(dw, flags)`, under a
+   compile-time option: the driver holds the register layouts, as it
+   holds every other;
+2. the probe writing the registers through the driver's internal
+   `_dw1000_reg_read8()` and `_dw1000_reg_write8()`: less code, but
+   register layouts in an application.
+
+### Cost
+
+One option in each of the two shells (the Unix probe and the board's,
+which is zephyr-redskin's), a banner field, and a test against the
+emulation that the registers hold the forced values for the whole run.
+The driver's TX-1 workaround read-modify-writes `PMSC_CTRL0` for
+`TXCLKS` alone, so a forced `SYSCLKS`/`RXCLKS` survives it, which that
+test checks.
