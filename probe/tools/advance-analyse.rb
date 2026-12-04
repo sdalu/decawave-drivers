@@ -4,10 +4,12 @@
 # The advance role's analysis: how far the sender's counter moved across
 # each event of its cycle, seen by the receiver's clock.
 #
-#   advance-analyse.rb TX.LOG RX.LOG
+#   advance-analyse.rb TX.LOG RX.LOG [RX.LOG ...]
 #
 # TX.LOG holds the sender's ADVTX lines, RX.LOG the receiver's ADVRX
-# lines (other lines are skipped). A sender log of the form
+# lines (other lines are skipped). Given several receivers' logs of one
+# run, each is analysed against the sender's on its own, under its path,
+# and then together (see 5). A sender log of the form
 # `TX <kind> <seq> <lead_ms> <tx_stamp> ...` and a receiver log of the
 # form `RX <kind> <seq> <lead_ms> <rx_stamp> ...` are read too.
 #
@@ -37,6 +39,13 @@
 #    before the frame, the off_us its ADVTX lines carry) and the median
 #    advance over it (rate_off_ppm); `-` when any event of the condition
 #    has no off time.
+#
+# 5. Receivers together. With more than one RX.LOG, per condition and
+#    per further receiver: the difference, pair by pair, between its
+#    advance and the first receiver's, over the pairs both made, with
+#    the same count, outliers, median, interval and spread. The advance
+#    is the sender's counter's, so the difference is 0 within the
+#    stamps' noise; one that is not is on a receiver's side.
 #
 # No mean: a few pairs per run are far off (a stamp taken on a wrong
 # edge, a gap the sender's receiver spent off), and they move a mean by
@@ -186,6 +195,16 @@ module AdvanceAnalyse
             end
         end
 
+        # Each pair's advance in ticks, by its condition: pair => ticks
+        def advances
+            raise Error, "no pair of immediate frames with nothing between" \
+                if base.empty?
+
+            pairs.group_by { condition(it[2]) }.transform_values do |v|
+                v.to_h { [it, advance(it[0], it[1])] }
+            end
+        end
+
         private
 
         def immediates = tx.keys.sort.select { tx[it].kind == "I" && rx[it] }
@@ -284,6 +303,48 @@ module AdvanceAnalyse
         run.groups.each { out.puts line(it) }
     end
 
+    # One condition's differences, receiver k against the first
+    Diff = Data.define(:receiver, :kind, :lead_us, :count, :outliers,
+                       :median_ns, :ci95_ns, :spread_ns)
+
+    # Per further receiver and condition: its advance less the first
+    # receiver's, over the pairs both made
+    def self.together(runs)
+        first = runs.first.advances
+        runs.drop(1).each_with_index.flat_map do |run, i|
+            run.advances.filter_map do |(kind, lead), adv|
+                both = adv.keys & (first[[kind, lead]] || {}).keys
+                next if both.empty?
+
+                st = stats(both.map { (adv[it] - first[[kind, lead]][it]) * NS })
+                Diff.new(i + 2, kind, lead, both.size, st[:outliers],
+                         st[:median], st[:ci95], st[:spread])
+            end.sort_by { [it.kind, it.lead_us] }
+        end
+    end
+
+    DIFF = "%<rx>3d %<kind>-4s %<lead>7.3f %<count>5d %<out>3d " \
+           "%<median>+9.2f %<ci>7.2f %<spread>9.2f"
+
+    # Several receivers: each on its own, then together
+    def self.report_all(runs, paths, out = $stdout)
+        return report(runs.first, out) if runs.size == 1
+
+        runs.zip(paths).each_with_index do |(run, path), i|
+            out.puts "== receiver #{i + 1}: #{path}"
+            report(run, out)
+        end
+        out.puts "== together: each receiver's advance less receiver 1's, " \
+                 "pair by pair"
+        out.puts " rx kind lead_ms pairs out median_ns ci95_ns spread_ns"
+        together(runs).each do |d|
+            out.puts format(DIFF, rx: d.receiver, kind: d.kind,
+                                  lead: d.lead_us / 1000.0, count: d.count,
+                                  out: d.outliers, median: d.median_ns,
+                                  ci: d.ci95_ns, spread: d.spread_ns)
+        end
+    end
+
     def self.header(run)
         drift = format("%+.3f", run.drift * 1e6)
         cancelled = run.tx.count { |_, f| f.ts.nil? }
@@ -315,10 +376,12 @@ module AdvanceAnalyse
 end
 
 if $PROGRAM_NAME == __FILE__
-    abort "usage: #{File.basename($PROGRAM_NAME)} TX.LOG RX.LOG" \
-        unless ARGV.size == 2
+    abort "usage: #{File.basename($PROGRAM_NAME)} TX.LOG RX.LOG [RX.LOG ...]" \
+        unless ARGV.size >= 2
     begin
-        AdvanceAnalyse.report(AdvanceAnalyse::Run.load(*ARGV))
+        tx, *rxs = ARGV
+        AdvanceAnalyse.report_all(rxs.map { AdvanceAnalyse::Run.load(tx, it) },
+                                  rxs)
     rescue AdvanceAnalyse::Error, SystemCallError => e
         abort "#{File.basename($PROGRAM_NAME)}: #{e.message}"
     end

@@ -23,6 +23,15 @@
 # out at GAIN_NS and the control at 0, within TOLERANCE_NS, and the
 # jumped control pairs must be counted as outliers.
 #
+# Then the receivers together, two built from the run's: the first on
+# the run's clock, stamping the I after each 17 ms D LATE_TICKS late;
+# the second on a clock RX2_PPM faster and offset, carried through the
+# 40-bit wrap, stamping the I after each 17 ms W late. The advance is
+# the sender's, so the second differs from the first by 0 within
+# TOLERANCE_NS but on the pairs either late I closes or opens: D 17
+# +LATE_TICKS and Y -LATE_TICKS (the first's), W 17 -LATE_TICKS and C
+# +LATE_TICKS (the second's).
+#
 # Last, a log with one line damaged as a console damages them (a key
 # that lost its `=`, a stamp that lost a digit to a letter): those lines
 # are skipped and their numbers reported, and every other line is read.
@@ -38,6 +47,8 @@ KINDS        = %w[C D I V W X Y].freeze
 GAIN_NS      = 40.0
 JUMP_EVERY   = 6
 DRIFT_PPM    = -5.0
+RX2_PPM      = 3.0
+LATE_TICKS   = 100
 
 def check(what, failure)
     puts failure ? "FAIL: #{what} (#{failure})" : "ok: #{what}"
@@ -94,7 +105,40 @@ damaged_frames, damaged_lines = Dir.mktmpdir do |d|
     AdvanceAnalyse::Log.read(path, "ADVTX", "TX")
 end
 
+# A receiver of the run's frames: its stamps unwrapped, on a clock ppm
+# faster and offset, the I after each 17 ms frame of kind late_after late
+def receiver(run, ppm, offset, late_after)
+    seqs = run.rx.keys.sort
+    t = 0.0
+    prev = nil
+    rx2 = seqs.to_h do |seq|
+        f = run.rx[seq]
+        t += AdvanceAnalyse.diff(prev, f.ts) if prev
+        prev = f.ts
+        before = run.tx[seq - 1]
+        late = before&.kind == late_after && before.lead_us == 17_000 ?
+                   LATE_TICKS : 0
+        ts = ((t * (1 + (ppm * 1e-6))).round + offset + late) &
+             AdvanceAnalyse::MASK
+        [seq, AdvanceAnalyse::Frame.new(f.kind, f.lead_us, ts, f.off_us)]
+    end
+    AdvanceAnalyse::Run.new(run.tx, rx2)
+end
+
 groups = run.groups
+together = AdvanceAnalyse.together([receiver(run, 0.0, 0, "D"),
+                                     receiver(run, RX2_PPM, 123_456_789, "W")])
+late_ns = LATE_TICKS * AdvanceAnalyse::NS
+far_together = together.reject do |d|
+    long = d.lead_us == 17_000
+    want = if d.kind == "D" && long then late_ns
+           elsif d.kind == "Y" then -late_ns
+           elsif d.kind == "W" && long then -late_ns
+           elsif d.kind == "C" then late_ns
+           else 0.0
+           end
+    (d.median_ns - want).abs <= TOLERANCE_NS
+end
 far = groups.reject { it.median_ns.abs <= TOLERANCE_NS }
 built = jumped_run
 jumps = built.base.size / JUMP_EVERY
@@ -124,6 +168,10 @@ failed = [
     check("analyser: control pairs that jumped move no advance",
           jump_far.empty? ? nil : jumped.values.map { AdvanceAnalyse.line(it) }
                                         .join("; ")),
+    check("analyser: receivers together, a stamp late on each",
+          together.size == groups.size && far_together.empty? ? nil :
+              "#{together.size} of #{groups.size} conditions; " \
+              "#{far_together.map { "#{it.kind} #{it.median_ns}" }.join(", ")}"),
     check("analyser: damaged lines skipped and reported",
           damaged_frames.keys == [1, 3, 5] && damaged_lines == [2, 4] ? nil :
               "frames #{damaged_frames.keys.inspect}, " \

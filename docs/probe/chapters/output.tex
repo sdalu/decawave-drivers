@@ -535,4 +535,7 @@ A few pairs per run are far off: a stamp taken on a wrong edge, or a control gap
 A mean carries them: two runs a minute apart whose medians agree to \qty{0.2}{\ns} gave means \qty{20}{\ns} apart, and control pairs that jumped, averaged into the drift, took a quarter off every advance.
 A condition with many outliers, or an interval wider than its spread, is a run to look at before its median is quoted.
 
+Several receivers can listen to one sender, \texttt{advance receive} on each; their logs follow the sender's: \texttt{advance-analyse.rb tx.log rx1.log rx2.log}.
+Each is analysed on its own, under its path, then together: per further receiver and condition, its advance less the first's, pair by pair over the pairs both made, with the same columns (\texttt{rx} the receiver's place).
+The advance is the sender's, so the difference is 0 within the stamps' noise; one that is not is on a receiver's side.
 A run with the receiver never on has no off time: it is read by its advance and \texttt{rate\_ppm}.

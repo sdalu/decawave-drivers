@@ -792,6 +792,14 @@ values of rank n/2 ± 0.98 √n. A condition with many outliers, or an
 interval wider than its spread, is a run to look at before its median
 is quoted.
 
+Several receivers can listen to one sender (`advance receive` on each);
+their logs follow the sender's, `advance-analyse.rb tx.log rx1.log
+rx2.log`. Each is analysed on its own, under its path, then together:
+per further receiver and condition, its advance less the first's, pair
+by pair over the pairs both made, with the same columns (`rx` the
+receiver's place). The advance is the sender's, so the difference is 0
+within the stamps' noise; one that is not is on a receiver's side.
+
 The off time is measured by the sender on its own host clock, from the
 `TRXOFF` that turned the receiver off for the frame to the start
 returning, plus, for a delayed frame, its lead, the wait from the start
