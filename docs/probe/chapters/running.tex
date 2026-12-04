@@ -120,7 +120,7 @@ The options fall in three groups: those every role takes (\cref{tab:running-ever
     \texttt{--settle-windows=N} & \texttt{rx} & windows whose means must agree (default 4) \\
     \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=S} & \texttt{rx} & stop trying after (default 900) \\
-    \texttt{--leads} \dots & \texttt{advance} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-advance}) \\
+    \texttt{--leads} \dots & \texttt{advance} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-advance}) \\
     \bottomrule
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
@@ -376,10 +376,11 @@ The cycle's options are the sender's (\cref{tab:running-advance}).
     Option & Meaning \\
     \midrule
     \texttt{--leads=MS,MS} & the long and the short lead (default \texttt{17,2}) \\
-    \texttt{--gap=MS} & after each frame's completion, before the next frame (default 10) \\
+    \texttt{--gap=MS} & after each frame's completion, before the next frame, whole \unit{\ms}, 1 to 40 (default 10) \\
     \texttt{--rxon} & the receiver on between the sends (default: never on) \\
     \texttt{--idleoff} & the Y and W frames too \\
     \texttt{--cancel} & the C send too, armed and taken back, never on the air \\
+    \texttt{--dsweep=MS,...} & a D frame at each lead \\
     \texttt{--sweep=MS,...} & a W frame after each idle time \\
     \texttt{--onsweep=MS,...} & a V frame after each on time \\
     \bottomrule
@@ -387,9 +388,9 @@ The cycle's options are the sender's (\cref{tab:running-advance}).
   \caption{The options of \texttt{advance send}. The kinds I, D, X, Y, W, V and C are those of \cref{tab:advance-cycle}.}\label{tab:running-advance}
 \end{table}
 
-Every value is in milliseconds, with three decimals at most, from \qty{1}{\us} to \qty{40}{\ms}; a list holds eight values at most.
+The leads and the lists are in milliseconds, with three decimals at most, from \qty{1}{\us} to \qty{40}{\ms}; a list holds eight values at most.
 The long lead must be above \qty{1}{\ms}, the margin by which X is taken back short of its instant.
-Both leads must be above the frame's preamble airtime, which the sender checks once the radio is up: a lead within it is refused before anything is sent (\texttt{a lead is not above the preamble airtime}).
+Both leads and every \texttt{--dsweep} value must be above the frame's preamble airtime, which the sender checks once the radio is up: a lead within it is refused before anything is sent (\texttt{a lead is not above the preamble airtime}).
 
 The Zephyr board does not run the role yet (\cref{tab:platforms}).
 

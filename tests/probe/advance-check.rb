@@ -39,6 +39,7 @@
 # Prints one line per check, "ok: ..." or "FAIL: ...", and exits 1 on any
 # failure, as the C tests do.
 
+require "stringio"
 require "tmpdir"
 require_relative "../../probe/tools/advance-analyse"
 
@@ -176,6 +177,47 @@ failed = [
           damaged_frames.keys == [1, 3, 5] && damaged_lines == [2, 4] ? nil :
               "frames #{damaged_frames.keys.inspect}, " \
               "damaged #{damaged_lines.inspect}"),
+    check("analyser: the interval as many ranks from either end",
+          [[(1..100).to_a, 9.5], [(1..20).to_a, 4.5], [[7.0], 0.0],
+           [(1..5).to_a, 2.0]].filter_map do |v, want|
+              got = AdvanceAnalyse.stats(v)[:ci95]
+              "n #{v.size}: #{got}, want #{want}" unless got == want
+          end.then { it.empty? ? nil : it.join("; ") }),
+    check("analyser: an outlier at the floor is one",
+          [[[0.0, 0.0, 1.0], 1], [[0.0, 0.0, 0.99], 0],
+           [[0.0, 0.1, 0.2, 0.3, 9.0], 1]].filter_map do |v, want|
+              got = AdvanceAnalyse.stats(v)[:outliers]
+              "#{v.inspect}: #{got}, want #{want}" unless got == want
+          end.then { it.empty? ? nil : it.join("; ") }),
+    check("analyser: no control pair is its own error, not a crash",
+          begin
+              AdvanceAnalyse.report(AdvanceAnalyse::Run.new(run.tx, {}),
+                                    StringIO.new)
+              "no error raised"
+          rescue AdvanceAnalyse::Error
+              nil
+          rescue StandardError => e
+              "#{e.class}: #{e.message}"
+          end),
+    check("analyser: a gap past half the wrap is refused, not misread",
+          begin
+              gap = (9.0 * AdvanceAnalyse::HZ).round
+              mid = run.tx.keys.sort[run.tx.size / 2]
+              tx2 = run.tx.to_h do |seq, f|
+                  next [seq, f] unless f.ts && seq >= mid
+
+                  [seq, f.with(ts: (f.ts + gap) & AdvanceAnalyse::MASK)]
+              end
+              AdvanceAnalyse::Run.new(tx2, run.rx).groups
+              "no error raised"
+          rescue AdvanceAnalyse::Error => e
+              e.message.include?("8.6 s") ? nil : e.message
+          end),
+    check("analyser: a positional lead keeps its fraction",
+          [["0.25", 250], ["17", 17_000], ["0.001", 1]].filter_map do |ms, want|
+              _, f = AdvanceAnalyse::Log.positional(["W", "3", ms, "12345"])
+              "#{ms} ms read as #{f.lead_us} us" unless f.lead_us == want
+          end.then { it.empty? ? nil : it.join("; ") }),
     check("analyser: control pairs that jumped are outliers",
           jumped["I"]&.outliers == jumps ? nil :
               "#{jumped["I"]&.outliers} outliers, want #{jumps}")

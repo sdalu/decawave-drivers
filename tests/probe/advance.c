@@ -77,7 +77,13 @@
 #define RX_PPM       5
 
 /* The cycle the run sends, every kind in it. */
-static const char cycle_kinds[] = "IDIXIDIYIWICIWIWIVII";
+static const char cycle_kinds[] = "IDIXIDIYIWICIDIDIWIWIVII";
+
+/* The lead of each D of a cycle, by its place: the short, the long,
+ * then the swept ones (params()). */
+static const struct { unsigned index; uint32_t lead_us; } d_leads[] = {
+    { 1, 2000 }, { 5, 17000 }, { 13, 7000 }, { 15, 12000 },
+};
 #define CYCLES 3
 
 /* The frames of one cycle that go on the air: all but C. */
@@ -316,6 +322,9 @@ params(uint32_t cycles, bool rxon, bool everything)
     if (everything) {
 	p.idleoff       = true;
 	p.cancel        = true;
+	p.dsweeps       = 2;
+	p.dsweep_us[0]  = 7000;
+	p.dsweep_us[1]  = 12000;
 	p.sweeps        = 2;
 	p.sweep_us[0]   = 300;
 	p.sweep_us[1]   = 1000;
@@ -368,7 +377,7 @@ static const char *
 line_check(const char *l, unsigned i)
 {
     const unsigned per = sizeof(cycle_kinds) - 1;
-    uint64_t seq, cycle, index, tx, dx, off;
+    uint64_t seq, cycle, index, tx, dx, off, lead;
 
     if (field_kind(l) != cycle_kinds[i % per] ||
 	!field_u64(l, "seq", &seq) || seq != i + 1 ||
@@ -389,6 +398,12 @@ line_check(const char *l, unsigned i)
 	 tx != (((dx & ~(uint64_t)0x1FF) + ANTD) & CLOCK_MASK)))
 	return REASON("line %u: TX_STAMP is not dx on the grid plus the "
 		      "antenna delay: %s", i, l);
+    for (size_t k = 0; k < sizeof(d_leads) / sizeof(d_leads[0]); k++)
+	if (d_leads[k].index == i % per &&
+	    (cycle_kinds[i % per] != 'D' || !field_u64(l, "lead_us", &lead) ||
+	     lead != d_leads[k].lead_us))
+	    return REASON("line %u: not D at %" PRIu32 " us: %s", i,
+			  d_leads[k].lead_us, l);
     return NULL;
 }
 
@@ -410,7 +425,8 @@ step_cycle(void)
 
     if (r.failed)
 	return REASON("refused, %d", (int)r.refusal);
-    if (r.frames != want || r.sent != air || r.cancelled != want - air)
+    if (r.frames != want || r.sent != air || r.cancelled != want - air ||
+	r.aired != 0)
 	return REASON("%" PRIu32 " frames, %" PRIu32 " sent, %" PRIu32
 		      " cancelled, want %u, %u, %u", r.frames, r.sent,
 		      r.cancelled, want, air, want - air);
@@ -538,6 +554,51 @@ step_receive(const char *dir)
     return NULL;
 }
 
+/* The frames a cycle sends, as the validation counts them, against the
+ * cycle the run sends; and the cycles refused where its frame numbers
+ * would wrap. */
+static const char *
+step_cycle_frames(void)
+{
+    struct dw1000_probe_advance_params p = params(1, true, true);
+    const uint32_t per = dw1000_probe_advance_cycle_frames(&p);
+
+    if (per != sizeof(cycle_kinds) - 1)
+	return REASON("%" PRIu32 " frames a cycle, the cycle sends %zu",
+		      per, sizeof(cycle_kinds) - 1);
+    p.cycles = UINT32_MAX / per;
+    if (!dw1000_probe_advance_params_valid(&p, NULL))
+	return REASON("%" PRIu32 " cycles refused", p.cycles);
+    p.cycles++;
+    if (dw1000_probe_advance_params_valid(&p, NULL))
+	return REASON("%" PRIu32 " cycles of %" PRIu32 " frames taken",
+		      p.cycles, per);
+    return NULL;
+}
+
+/* A swept D within the preamble airtime (about 138 us at the bench's
+ * preamble 128, 6.8 Mb/s) is refused before anything is emitted, as
+ * the two leads are: the chip would refuse it as late every cycle. */
+static const char *
+step_dsweep_airtime(void)
+{
+    struct dw1000_probe_advance_params p = params(1, true, false);
+
+    p.dsweeps      = 2;
+    p.dsweep_us[0] = 7000;
+    p.dsweep_us[1] = 100;
+    nlines = 0;
+    const struct dw1000_probe_advance_send_result r =
+	dw1000_probe_advance_send_run(&dw, &p, "sender", collect);
+
+    if (!r.failed || r.refusal != DW1000_PROBE_ADVANCE_REFUSED_LEAD)
+	return REASON("a 100 us swept D was not refused (%d)",
+		      (int)r.refusal);
+    if (nlines != 0)
+	return REASON("%u lines emitted by a refused run", nlines);
+    return NULL;
+}
+
 /* The parser the shells share. */
 static const char *
 step_parse_ms(void)
@@ -658,6 +719,10 @@ main(int argc, char *argv[])
     step("the parser of the leads and sweeps", step_parse_ms());
     step("sender: every cycle's frames, in order", step_cycle());
     step("sender: the receiver never on", step_never_on());
+    step("sender: the frames of a cycle, and the cycles that wrap",
+	 step_cycle_frames());
+    step("sender: a swept D within the airtime refused",
+	 step_dsweep_airtime());
     step("receiver: one ADVRX line per frame, its stamp",
 	 step_receive(out));
 

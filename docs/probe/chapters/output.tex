@@ -307,7 +307,7 @@ Each role ends with a summary line of its own.
   \item \texttt{rx}: \texttt{rx: N receiver overruns} when both buffers were held and frames were lost.
         The chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
         So this line counts only on a node set otherwise.
-  \item \texttt{advance send}, the counts of \cref{tab:output-advtx}'s \texttt{status}: \texttt{advance: N frames, S sent,} \texttt{L late, R refused, X lost,} \texttt{C cancelled}.
+  \item \texttt{advance send}, the counts of \cref{tab:output-advtx}'s \texttt{status}: \texttt{advance: N frames, S sent,} \texttt{L late, R refused, X lost,} \texttt{C cancelled, A aired}.
   \item \texttt{advance receive}: \texttt{advance: N frames received over S s,} \texttt{F foreign, J rejected, O lost to the ring}: the frames of the role's, the other frames heard, the receptions the chip rejected, and the frames the capture ring lost before they were read.
 \end{itemize}
 
@@ -410,7 +410,7 @@ Both ends must be given \texttt{--cir} for the two pauses to agree.
 The sender's lines are \texttt{SETUP}, an \texttt{ADVANCE} banner, then per cycle a \texttt{TEMP} line and one \texttt{ADVTX} line per frame, in send order:
 
 \begin{lstlisting}[style=out]
-ADVANCE side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
+ADVANCE side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
 ADVTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
 ADVTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
 \end{lstlisting}
@@ -437,7 +437,7 @@ The banner repeats the cycle's values in microseconds (\texttt{first\_us} the lo
     \texttt{dx} & the programmed \texttt{DX\_TIME} of a delayed frame or of C, else \texttt{-} \\
     \texttt{off\_us} & how long the receiver was off before the frame (\cref{tab:output-off}); \texttt{-} when it was never on \\
     \texttt{on\_us} & V: the on time the host measured, else \texttt{-} \\
-    \texttt{status} & \texttt{ok}; \texttt{cancelled} (C, never on the air); \texttt{late}, \texttt{busy}, \texttt{refused} (the start refused); \texttt{lost} (no completion) \\
+    \texttt{status} & \texttt{ok}; \texttt{cancelled} (C, never on the air); \texttt{aired} (X or C out at its first instant, before the \texttt{TRXOFF} that was to take it back; left out of the analysis); \texttt{late}, \texttt{busy}, \texttt{refused} (the start refused); \texttt{lost} (no completion) \\
     \bottomrule
   \end{tabularx}
   \caption{The keys of an \texttt{ADVTX} line.}\label{tab:output-advtx}
@@ -456,6 +456,7 @@ Other frames are counted, not logged.
 \paragraph{The off time.}
 The sender measures \texttt{off\_us} on its own host clock.
 It runs from the \texttt{TRXOFF} that turned the receiver off for the frame to the start returning, plus, for a delayed frame, its lead: the wait from the start to \texttt{DX\_TIME}.
+A delayed frame the chip refused (\texttt{late}, \texttt{busy}, \texttt{refused}) never waited: its off time ends at the refusal.
 \texttt{DX\_TIME} is the instant of the RMARKER, which the preamble and the SFD precede on the air: a delayed frame's off time includes their airtime, about \qty{0.14}{\ms} at preamble 128, PRF 64 and 6.8\,Mb/s, and an immediate frame's, which ends at the start, does not.
 \Cref{tab:output-off} gives its size per kind, with \texttt{--rxon}.
 
@@ -489,15 +490,21 @@ It also reads logs in a positional form, \texttt{TX} or \texttt{RX}, then the ki
 Its output, on the emulation's logs (\texttt{make tests}), where every condition is 0:
 
 \begin{lstlisting}[style=out]
-frames: sent 57, cancelled 3, received 57, unreceived -, unpaired -, damaged tx - rx -
+frames: sent 69, cancelled 3, received 69, unreceived -, unpaired -, damaged tx - rx -
 receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
 kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
-C     17.000     3   0     +0.00    0.01      0.01   +0.000  15.076       +0.000
-D      2.000     3   0     -0.00    0.00      0.00   -0.002   2.016       -0.002
-D     17.000     3   0     +0.00    0.01      0.01   +0.000  17.016       +0.000
-I      0.000     5   0     -0.00    0.01      0.00        -       -            -
-V      0.500     3   0     +0.01    0.02      0.02   +0.019   0.327       +0.030
-X      2.000     3   0     +0.00    0.00      0.00   +0.000  17.059       +0.000
+C     17.000     3   0     -0.01    0.02      0.02   -0.000  15.044       -0.001
+D      2.000     3   0     +0.00    0.01      0.01   +0.000   2.015       +0.000
+D      7.000     3   0     +0.01    0.01      0.01   +0.001   7.013       +0.001
+D     12.000     3   0     +0.01    0.01      0.01   +0.001  12.015       +0.001
+D     17.000     3   0     +0.00    0.01      0.01   +0.000  17.017       +0.000
+I      0.000     5   0     +0.00    0.01      0.01        -       -            -
+V      0.500     3   0     +0.01    0.02      0.01   +0.019   0.113       +0.087
+W      0.300     3   0     -0.00    0.01      0.02   -0.003   0.458       -0.002
+W      1.000     3   0     +0.01    0.00      0.00   +0.009   1.148       +0.007
+W     17.000     3   0     +0.00    0.01      0.01   +0.000  17.257       +0.000
+X      2.000     3   0     -0.00    0.00      0.00   -0.000  17.066       -0.000
+Y      2.000     3   0     +0.00    0.01      0.01   +0.000  17.087       +0.000
 \end{lstlisting}
 
 The first line counts the frames of each log.
@@ -516,7 +523,7 @@ Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the
     \texttt{pairs} & the pairs of immediate frames around an event of the condition \\
     \texttt{out} & the outliers: pairs more than 5 spreads, and at least \qty{1}{\ns}, from the median; counted, not removed \\
     \texttt{median\_ns} & the advance's median, in \unit{\ns} \\
-    \texttt{ci95\_ns} & the half width of the median's 95\,\% confidence interval, in \unit{\ns}: the values of rank $n/2 \pm 0.98\sqrt{n}$ \\
+    \texttt{ci95\_ns} & the half width of the median's 95\,\% confidence interval, in \unit{\ns}: the values of rank $r = \lfloor n/2 - 0.98\sqrt{n} \rfloor + 1$ and $n + 1 - r$ \\
     \texttt{spread\_ns} & its spread: 1.4826 times the median absolute deviation, in \unit{\ns} \\
     \texttt{rate\_ppm} & the median advance over the lead, in \unit{ppm}; \texttt{-} for a lead of 0 \\
     \texttt{off\_ms} & the events' mean off time (\texttt{off\_us}), in \unit{\ms} \\
@@ -528,7 +535,7 @@ Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the
 
 X is listed at the lead it fired with.
 So its \texttt{rate\_ppm} is over \qty{2}{\ms}, though its receiver was off about \qty{17}{\ms}; its \texttt{rate\_off\_ppm} is over the \qty{17}{\ms}.
-A short off time magnifies the stamps' noise: V's \qty{327}{\us} above turns \qty{0.01}{\ns} into \qty{0.03}{ppm}.
+A short off time magnifies the stamps' noise: V's \qty{113}{\us} above turns \qty{0.01}{\ns} into \qty{0.09}{ppm}.
 
 Every figure is a median, and so is the drift each pair takes (\cref{sec:advance-method}).
 A few pairs per run are far off: a stamp taken on a wrong edge, or a control gap the sender's receiver spent off because a frame it heard stopped it, which gains the whole effect.

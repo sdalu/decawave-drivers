@@ -129,16 +129,18 @@ usage(FILE *out, const char *prog)
         "                    each --settle-* implies --settle\n"
         "  --leads=MS,MS     advance send: the long and the short lead\n"
         "                    (default 17,2)\n"
-        "  --gap=MS          advance send: after each frame (default 10)\n"
+        "  --gap=MS          advance send: after each frame, whole ms,\n"
+        "                    1 to 40 (default 10)\n"
         "  --rxon            advance send: the receiver on between the sends\n"
         "                    (default: never on)\n"
         "  --idleoff         advance send: the Y and W frames too\n"
         "  --cancel          advance send: the C send too, armed and\n"
         "                    taken back, never on the air\n"
+        "  --dsweep=MS,...   advance send: a D frame at each lead\n"
         "  --sweep=MS,...    advance send: a W frame after each idle time\n"
         "  --onsweep=MS,...  advance send: a V frame after each on time\n"
-        "                    (advance values: ms, three decimals at most,\n"
-        "                    up to 40, eight per list)\n"
+        "                    (the leads and the lists: ms, three decimals\n"
+        "                    at most, up to 40, eight per list)\n"
         "\n"
         "  --help            this, and exit\n"
         "  --version         the probe's driver and bitters, and exit\n",
@@ -221,6 +223,7 @@ static struct {
     { "--settle-threshold", false },
     { "--settle-give-up",   false },
     { "--leads",            false },
+    { "--dsweep",           false },
     { "--sweep",            false },
     { "--onsweep",          false },
     { "--power",            false },
@@ -368,6 +371,13 @@ parse_option(struct probe_options *o, const char *a)
     } else if (strcmp(a, "--cancel") == 0) {
         o->advance.cancel = true;
         o->advance_set    = true;
+    } else if (strncmp(a, "--dsweep=", 9) == 0) {
+        size_t n = dw1000_probe_advance_parse_ms(a + 9, o->advance.dsweep_us,
+                                                 DW1000_PROBE_ADVANCE_SWEEP_MAX);
+        if (n == 0)
+            DIE("invalid --dsweep value '%s' (ms,...)", a + 9);
+        o->advance.dsweeps = (uint8_t)n;
+        o->advance_set     = true;
     } else if (strncmp(a, "--sweep=", 8) == 0) {
         size_t n = dw1000_probe_advance_parse_ms(a + 8, o->advance.sweep_us,
                                                  DW1000_PROBE_ADVANCE_SWEEP_MAX);

@@ -883,8 +883,8 @@ pair around one event s:    advance = (tx_b - tx_a) - (rx_b - rx_a) / (1 + rho)
 
 `rho` is the drift of the two clocks, a few ppm, which follows the dies'
 temperatures through a run; each pair takes the median `rho` of the
-pairs with nothing between within 0.5 s of it on the sender's clock, not
-a run-wide value. The median, not the mean: a control pair whose sender
+pairs with nothing between within 0.5 s of it on the sender's clock (the
+run's when none is that close, a cycle over 1 s), not a run-wide value. The median, not the mean: a control pair whose sender
 gained over its gap (its receiver stopped by a frame it heard) is off by
 the whole effect, and a mean carries it into every pair of the window,
 times the pair's length. The pairs with nothing between are the control
@@ -908,6 +908,7 @@ the chip does before a frame from how long its receiver was off:
 | D    | `DX_TIME` = `SYS_TIME` + 2 ms                      | delayed    |
 | X    | armed at 17 ms, `TRXOFF` at 15 ms, re-armed at 2 ms | delayed    |
 | D    | `DX_TIME` = `SYS_TIME` + 17 ms                     | delayed    |
+| D    | `DX_TIME` = `SYS_TIME` + t (`--dsweep`)            | delayed    |
 | Y    | 15 ms idle, then armed at 2 ms (`--idleoff`)       | delayed    |
 | W    | 17 ms idle (`--idleoff`), or t (`--sweep`)         | at once    |
 | V    | 17 ms idle, the receiver on t, then off (`--onsweep`) | at once |
@@ -921,10 +922,16 @@ is taken back the short lead ahead of its first instant, so the short
 lead is at least 1 ms and below the long one. C is X never re-armed:
 nothing goes on the air, and its pair says whether the counter advances
 with the receiver off and no send at all (its off time, 15 ms, ends at
-the `TRXOFF`). W over a sweep of idle
+the `TRXOFF`). X and C are taken back 15 ms after the host time read
+just before the arm, so no host delay after it eats the 2 ms margin; one
+that went out at its instant all the same is logged `aired` and left out
+of the analysis. D over a sweep of leads puts every lead in one run, so
+the advance against the off time is one line whose slope is the rate
+and whose intercept is the part per event: separate runs each move all
+their points by an amount of their own. W over a sweep of idle
 times says how fast the step comes; V, how fast it goes. Every value is
-an option (`--leads`, `--sweep`, `--onsweep`, `--gap`); the table has
-the defaults. With `--rxon` the receiver is started after each
+an option (`--leads`, `--dsweep`, `--sweep`, `--onsweep`, `--gap`); the
+table has the defaults. With `--rxon` the receiver is started after each
 completion and stopped before the next frame is written; without it, it
 is never on but in V. One X, with `--rxon`:
 

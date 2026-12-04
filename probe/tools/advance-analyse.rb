@@ -22,7 +22,9 @@
 # 2. Drift. From each pair with nothing between:
 #      rho = (rx_b - rx_a) / (tx_b - tx_a) - 1.
 #    Each pair gets the median rho of those within WINDOW seconds of it
-#    on the sender's clock (time unwrapped over the 40-bit counter),
+#    on the sender's clock (time unwrapped over the 40-bit counter), or
+#    the run's median rho when none is that close (a cycle longer than
+#    twice WINDOW),
 #    since the drift follows the dies' temperatures through a run. The
 #    median, not the mean: a control pair whose sender gained over its
 #    gap (its receiver stopped by a frame it heard) is off by the whole
@@ -52,8 +54,9 @@
 # nanoseconds between two runs whose medians agree to a tenth. They are
 # counted instead: an outlier lies more than OUTLIER spreads, and at
 # least OUTLIER_FLOOR_NS, from the median. The interval is distribution
-# free, from order statistics: the values of rank n/2 -+ 0.98 sqrt(n)
-# (Conover, Practical Nonparametric Statistics, 3.2).
+# free, from order statistics: the values of rank r = floor(n/2 - 0.98
+# sqrt(n)) + 1 and n + 1 - r, as many ranks from either end (Conover,
+# Practical Nonparametric Statistics, 3.2); the whole range for n <= 7.
 
 module AdvanceAnalyse
     MASK   = (1 << 40) - 1
@@ -137,7 +140,9 @@ module AdvanceAnalyse
             kind, seq, lead, ts = words
             return if ts.nil? || ts == "nil"
 
-            [seq.to_i, Frame.new(kind, lead.to_i * 1000, ts.to_i, nil)]
+            ms = Float(lead, exception: false) or raise Damaged
+
+            [seq.to_i, Frame.new(kind, (ms * 1000).round, ts.to_i, nil)]
         end
     end
 
@@ -183,7 +188,12 @@ module AdvanceAnalyse
 
         def base = pairs.select { it[2].nil? }
 
-        def drift = AdvanceAnalyse.median(base_drifts.sort)
+        def drift
+            raise Error, "no pair of immediate frames with nothing between" \
+                if base.empty?
+
+            AdvanceAnalyse.median(base_drifts.sort)
+        end
 
         def groups
             raise Error, "no pair of immediate frames with nothing between" \
@@ -234,7 +244,14 @@ module AdvanceAnalyse
                 seqs = tx.keys.select { tx[it].ts }.sort
                 first = { seqs.first => 0.0 }
                 seqs.each_cons(2).with_object(first) do |(p, s), h|
-                    acc += span(p, s)
+                    d = span(p, s)
+                    # Past half the 40-bit wrap (8.6 s) a gap reads
+                    # backwards: the stamps after it cannot be placed
+                    raise Error, "frames #{p} and #{s}: more than 8.6 s " \
+                                 "apart, the stamps cannot be unwrapped" \
+                        unless d.positive?
+
+                    acc += d
                     h[s] = acc / HZ
                 end
             end
@@ -289,11 +306,15 @@ module AdvanceAnalyse
         med = median(v)
         spread = median(v.map { (it - med).abs }.sort) * 1.4826
         half = 0.98 * Math.sqrt(n)
-        lo = v[((n / 2.0) - half).floor.clamp(0, n - 1)]
-        hi = v[((n / 2.0) + half).ceil.clamp(0, n - 1)]
-        limit = [OUTLIER * spread, OUTLIER_FLOOR_NS].max
+        low = ((n / 2.0) - half).floor.clamp(0, n - 1)
+        lo = v[low]
+        hi = v[n - 1 - low]
+        limit = OUTLIER * spread
         { median: med, ci95: (hi - lo) / 2.0, spread: spread,
-          outliers: v.count { (it - med).abs > limit } }
+          outliers: v.count do
+              d = (it - med).abs
+              d > limit && d >= OUTLIER_FLOOR_NS
+          end }
     end
 
     def self.report(run, out = $stdout)

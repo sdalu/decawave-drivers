@@ -28,7 +28,7 @@ For two immediate frames $a$ and $b$, both heard:
 \begin{itemize}
   \item $\rho$ is the drift of the two clocks, a few \unit{ppm}.
         It follows the dies' temperatures through a run.
-        So each pair takes the median $\rho$ of the pairs with nothing between within \qty{0.5}{\s} of it on the sender's clock, not a run-wide value.
+        So each pair takes the median $\rho$ of the pairs with nothing between within \qty{0.5}{\s} of it on the sender's clock, not a run-wide value; the run's median when none is that close (a cycle over \qty{1}{\s}).
         The median, not the mean: a control pair whose sender gained over its gap is off by the whole effect, and a mean would carry it into every pair of the window.
   \item The pairs with nothing between are the control, and come out at 0.
   \item The first rate is the advance over the lead the event's frame carries, in \unit{ppm} (\texttt{rate\_ppm}).
@@ -54,6 +54,7 @@ The events separate what the chip does before a frame from how long its receiver
     D & \texttt{DX\_TIME} = \texttt{SYS\_TIME} + \qty{2}{\ms} & delayed \\
     X & armed at \qty{17}{\ms}, \texttt{TRXOFF} at \qty{15}{\ms}, re-armed at \qty{2}{\ms} & delayed \\
     D & \texttt{DX\_TIME} = \texttt{SYS\_TIME} + \qty{17}{\ms} & delayed \\
+    D & \texttt{DX\_TIME} = \texttt{SYS\_TIME} + $t$ (\texttt{--dsweep}) & delayed \\
     Y & \qty{15}{\ms} idle, then armed at \qty{2}{\ms} (\texttt{--idleoff}) & delayed \\
     W & \qty{17}{\ms} idle (\texttt{--idleoff}), or $t$ (\texttt{--sweep}) & at once \\
     V & \qty{17}{\ms} idle, the receiver on $t$, then off (\texttt{--onsweep}) & at once \\
@@ -64,7 +65,7 @@ The events separate what the chip does before a frame from how long its receiver
 \end{table}
 
 \begin{lstlisting}[style=out]
-I  D  I  X  I  D  I  [Y  I  W  I]  [C  I]  [W  I]...  [V  I]...  I
+I  D  I  X  I  D  I  [Y  I  W  I]  [C  I]  [D  I]...  [W  I]...  [V  I]...  I
 \end{lstlisting}
 
 \begin{itemize}
@@ -73,8 +74,10 @@ I  D  I  X  I  D  I  [Y  I  W  I]  [C  I]  [W  I]...  [V  I]...  I
         Equal advances say the state of the receiver is what counts, not the send.
   \item C is X never re-armed: nothing goes on the air, and its pair says whether the counter advances with the receiver off and no send at all; its off time, \qty{15}{\ms}, ends at the \texttt{TRXOFF}.
   \item X is taken back the short lead ahead of its first instant, so the short lead is at least \qty{1}{\ms} and below the long one.
+        X and C are taken back \qty{15}{\ms} after the host time read just before the arm, so no host delay after it eats the margin; one that went out at its instant all the same is logged \texttt{aired} and left out of the analysis.
+  \item D over a sweep of leads puts every lead in one run, so the advance against the off time is one line: its slope the rate, its intercept the part per event. Separate runs each move all their points by an amount of their own.
   \item W over a sweep of idle times says how fast the step comes; V, how fast it goes.
-  \item Every value is an option (\texttt{--leads}, \texttt{--sweep}, \texttt{--onsweep}, \texttt{--gap}); the table has the defaults.
+  \item Every value is an option (\texttt{--leads}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep}, \texttt{--gap}); the table has the defaults.
   \item With \texttt{--rxon} the receiver is started after each completion and stopped before the next frame is written.
         Without it, it is never on but in V.
 \end{itemize}

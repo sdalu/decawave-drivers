@@ -353,13 +353,18 @@ case_advance(void)
     CHECK(o.role == DW1000_PROBE_ROLE_ADVANCE && o.advance_send);
     CHECK(o.advance.cycles == 3 && o.advance.first_us == 17000 &&
           o.advance.fired_us == 2000 && o.advance.gap_us == 10000 &&
-          !o.advance.rxon && !o.advance.idleoff);
-    CHECK(o.advance.sweeps == 0 && o.advance.onsweeps == 0);
+          !o.advance.rxon && !o.advance.idleoff && !o.advance.cancel);
+    CHECK(o.advance.sweeps == 0 && o.advance.onsweeps == 0 &&
+          o.advance.dsweeps == 0);
 
     parse(ARGV("--leads=8,1.5", "--gap=5", "--rxon", "--idleoff",
-               "--sweep=0.1,0.2", "--onsweep=0.5", "advance", "send", "2"),
+               "--sweep=0.1,0.2", "--onsweep=0.5", "--cancel",
+               "--dsweep=2,7,12,17", "advance", "send", "2"),
           false);
     WANT_GO_ON();
+    CHECK(o.advance.cancel && o.advance.dsweeps == 4 &&
+          o.advance.dsweep_us[0] == 2000 && o.advance.dsweep_us[1] == 7000 &&
+          o.advance.dsweep_us[2] == 12000 && o.advance.dsweep_us[3] == 17000);
     CHECK(o.advance.first_us == 8000 && o.advance.fired_us == 1500 &&
           o.advance.gap_us == 5000 && o.advance.rxon && o.advance.idleoff);
     CHECK(o.advance.sweeps == 2 && o.advance.sweep_us[0] == 100 &&
@@ -391,6 +396,11 @@ case_advance(void)
     parse(ARGV("--sweep=41", "advance", "send", "1"), true);
     CHECK(p.status == EXIT_ERROR &&
           starts(p.err, "invalid --sweep value '41'"));
+    parse(ARGV("--dsweep=2,41", "advance", "send", "1"), true);
+    CHECK(p.status == EXIT_ERROR &&
+          starts(p.err, "invalid --dsweep value '2,41'"));
+    parse(ARGV("--dsweep=2", "advance", "receive", "60"), false);
+    WANT_USAGE("probe: an option given does not apply to 'advance receive'");
     return NULL;
 }
 
@@ -595,6 +605,7 @@ case_options_twice(void)
         { "--settle-threshold=1", "--settle-threshold=2" },
         { "--settle-give-up=1", "--settle-give-up=2" },
         { "--leads=16,2",       "--leads=8,2"        },
+        { "--dsweep=1",         "--dsweep=2"         },
         { "--sweep=1",          "--sweep=2"          },
         { "--onsweep=1",        "--onsweep=2"        },
         { "--power=10",        "--power=11"         },

@@ -46,12 +46,21 @@
 #define ADV_TICK_US    50000u
 
 /* The kinds a frame of the role's carries. */
-static const char adv_kinds[] = "IDXYWV";
+static const char adv_kinds[] = "IDXYWVC";
 
 static bool
 adv_in_range(uint32_t us)
 {
     return us >= 1 && us <= DW1000_PROBE_ADVANCE_LEAD_MAX_US;
+}
+
+uint32_t
+dw1000_probe_advance_cycle_frames(const struct dw1000_probe_advance_params *p)
+{
+    /* I D I X I D I, the closing I, then each optional event and the I
+     * after it: as adv_cycle() sends them. */
+    return 8u + (p->idleoff ? 4u : 0u) + (p->cancel ? 2u : 0u) +
+           2u * ((uint32_t)p->dsweeps + p->sweeps + p->onsweeps);
 }
 
 bool
@@ -63,21 +72,28 @@ dw1000_probe_advance_params_valid(const struct dw1000_probe_advance_params *p,
     if (p->cycles == 0)
         w = "at least one cycle";
     else if (!adv_in_range(p->first_us) || !adv_in_range(p->fired_us))
-        w = "each lead from 1 us to the most";
+        w = "each lead from 1 us to 40 ms";
     else if (p->fired_us < DW1000_PROBE_ADVANCE_CANCEL_US ||
              p->fired_us >= p->first_us)
         w = "the short lead from 1 ms (X's margin) and below the long one";
     else if (!adv_in_range(p->gap_us))
-        w = "a gap from 1 us to the most";
+        w = "a gap from 1 us to 40 ms";
     else if (p->sweeps > DW1000_PROBE_ADVANCE_SWEEP_MAX ||
-             p->onsweeps > DW1000_PROBE_ADVANCE_SWEEP_MAX)
+             p->onsweeps > DW1000_PROBE_ADVANCE_SWEEP_MAX ||
+             p->dsweeps > DW1000_PROBE_ADVANCE_SWEEP_MAX)
         w = "too many sweep values";
     for (unsigned i = 0; w == NULL && i < p->sweeps; i++)
         if (!adv_in_range(p->sweep_us[i]))
-            w = "each sweep value from 1 us to the most";
+            w = "each sweep value from 1 us to 40 ms";
     for (unsigned i = 0; w == NULL && i < p->onsweeps; i++)
         if (!adv_in_range(p->onsweep_us[i]))
-            w = "each on time from 1 us to the most";
+            w = "each on time from 1 us to 40 ms";
+    for (unsigned i = 0; w == NULL && i < p->dsweeps; i++)
+        if (!adv_in_range(p->dsweep_us[i]))
+            w = "each D lead from 1 us to 40 ms";
+    if (w == NULL &&
+        p->cycles > UINT32_MAX / dw1000_probe_advance_cycle_frames(p))
+        w = "too many cycles: the frame numbers would wrap";
 
     if (why != NULL)
         *why = w;
@@ -170,17 +186,18 @@ adv_banner(const struct dw1000_probe_advance_params *p, bool send,
            void (*emit_line)(const char *line))
 {
     char line[DW1000_PROBE_RECORD_MAX];
-    char sweep[96], onsweep[96];
+    char sweep[96], onsweep[96], dsweep[96];
 
     if (send)
         snprintf(line, sizeof(line),
                  "ADVANCE side=send cycles=%" PRIu32 " first_us=%" PRIu32
                  " fired_us=%" PRIu32 " gap_us=%" PRIu32 " rxon=%d"
-                 " idleoff=%d cancel=%d sweep_us=%s onsweep_us=%s"
+                 " idleoff=%d cancel=%d dsweep_us=%s sweep_us=%s onsweep_us=%s"
                  " driver=%s app=%s"
                  " firmware=%s node=%s role=%s run=-",
                  p->cycles, p->first_us, p->fired_us, p->gap_us,
                  p->rxon ? 1 : 0, p->idleoff ? 1 : 0, p->cancel ? 1 : 0,
+                 adv_list(dsweep, sizeof(dsweep), p->dsweep_us, p->dsweeps),
                  adv_list(sweep, sizeof(sweep), p->sweep_us, p->sweeps),
                  adv_list(onsweep, sizeof(onsweep), p->onsweep_us,
                           p->onsweeps),
@@ -220,9 +237,14 @@ struct attempt {
     int      rc;        /* dw1000_tx_start()'s                       */
     bool     armed;     /* a delayed start: dx is its instant        */
     bool     cancelled; /* C: taken back on purpose, nothing to wait */
+    bool     aired;     /* X, C: out at the first instant, before its
+                           TRXOFF: not re-armed                      */
     uint64_t dx;
     bool     has_off;   /* the receiver turned off for this frame   */
     dw1000_time_t t_off; /* ... at this host time                   */
+    bool     has_end;   /* the off time ends at t_end, not at the
+                           start returning                           */
+    dw1000_time_t t_end;
     int64_t  on_us;     /* V: the on time the host measured; -1
                            otherwise                                 */
 };
@@ -305,15 +327,22 @@ adv_finish(struct sender *s, const struct attempt *a, uint32_t done_before)
     char        b_tx[24], b_dx[24], b_off[24], b_on[24];
 
     /* The receiver's off time before the frame: from its TRXOFF to the
-     * start returning, and a delayed frame's wait to its instant. */
+     * start returning (C, an aired X: to the TRXOFF that took it back),
+     * and the wait to its instant of a delayed frame the chip took. */
+    const dw1000_time_t end = a->has_end ? a->t_end : dw1000_now();
+    const uint32_t wait = (a->rc == 0 && !a->aired) ? a->wait_us : 0;
     const int64_t off_us = a->has_off
-        ? (int64_t)(dw1000_now() - a->t_off) + a->wait_us : -1;
+        ? (int64_t)(end - a->t_off) + wait : -1;
 
-    if (a->rc == 0 && a->cancelled) {
+    if (a->aired) {
+        /* Out at its first instant: its TX_STAMP is that send's. */
+        ts     = dw1000_tx_get_rmarker_time(dw);
+        has_ts = true;
+        status = "aired";
+        s->r->aired++;
+    } else if (a->rc == 0 && a->cancelled) {
         status = "cancelled";
         s->r->cancelled++;
-        if (s->p->rxon)
-            (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
     } else if (a->rc == 0) {
         const dw1000_time_t deadline =
             dw1000_now() + a->wait_us + DW1000_PROBE_ADVANCE_DONE_US;
@@ -326,8 +355,6 @@ adv_finish(struct sender *s, const struct attempt *a, uint32_t done_before)
             has_ts = true;
             status = "ok";
             s->r->sent++;
-            if (s->p->rxon)
-                (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
         } else {
             status = "lost";
             s->r->lost++;
@@ -341,6 +368,10 @@ adv_finish(struct sender *s, const struct attempt *a, uint32_t done_before)
         s->r->refused++;
     }
     s->r->frames++;
+    /* Whatever became of the frame: the next one's TRXOFF then starts
+     * its off time from a receiver that was on. */
+    if (s->p->rxon)
+        (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 
     snprintf(line, sizeof(line),
              "ADVTX kind=%c seq=%" PRIu32 " cycle=%" PRIu32 " index=%u"
@@ -394,6 +425,36 @@ adv_delayed(struct sender *s, uint32_t lead_us)
     adv_finish(s, &a, before);
 }
 
+/* The send armed at the long lead, taken back the short lead short of
+ * its instant, counted from the host time before SYS_TIME was read, so
+ * no host delay after the arm eats the margin. The transceiver is idled
+ * keeping its events and a pass taken before they are dropped: a send
+ * that went out at the instant all the same is counted, and says so.
+ * True when it went out. */
+static bool
+adv_take_back(struct sender *s, struct attempt *a, uint64_t *dx)
+{
+    const struct dw1000_probe_advance_params *p = s->p;
+    const uint32_t      before = _dw1000_probe_tx_count();
+    const dw1000_time_t t_arm  = dw1000_now();
+
+    a->rc = adv_arm(s, p->first_us, dx);
+    if (a->rc != 0) {
+        /* Refused: nothing to take back, the off time ends here. */
+        a->has_end = true;
+        a->t_end   = dw1000_now();
+        return false;
+    }
+    _dw1000_probe_events_sleep(s->dw, t_arm + (p->first_us - p->fired_us));
+    dw1000_txrx_idle(s->dw);
+    a->has_end = true;
+    a->t_end   = dw1000_now();
+    _dw1000_probe_events_pass(s->dw);
+    dw1000_txrx_off(s->dw);
+    a->aired = _dw1000_probe_tx_count() != before;
+    return a->aired;
+}
+
 /* X: armed at the long lead, taken back by TRXOFF the short lead short
  * of it whatever rxon says, re-armed at the short lead: off for the long
  * lead in all. */
@@ -406,11 +467,16 @@ adv_rearmed(struct sender *s)
 
     adv_rx_off(s, &a);
     adv_load(s, a.kind, p->fired_us);
-    a.rc = adv_arm(s, p->first_us, &first_dx);
-    adv_sleep(s, p->first_us - p->fired_us);
-    dw1000_txrx_off(s->dw);
+    const bool aired = adv_take_back(s, &a, &first_dx);
     const uint32_t before = _dw1000_probe_tx_count();
-    if (a.rc == 0) {
+    if (aired) {
+        /* Out at the long lead: its line says so. */
+        a.lead_us = p->first_us;
+        a.dx      = first_dx;
+        a.armed   = true;
+    } else if (a.rc == 0) {
+        /* Re-armed: the off time runs on to the second start. */
+        a.has_end = false;
         a.wait_us = p->fired_us;
         a.armed   = true;
         a.rc      = adv_arm(s, p->fired_us, &a.dx);
@@ -448,11 +514,9 @@ adv_cancelled(struct sender *s)
 
     adv_rx_off(s, &a);
     adv_load(s, a.kind, p->first_us);
-    a.rc        = adv_arm(s, p->first_us, &a.dx);
+    (void)adv_take_back(s, &a, &a.dx);
     a.armed     = true;
     a.cancelled = true;
-    adv_sleep(s, p->first_us - p->fired_us);
-    dw1000_txrx_off(s->dw);
     adv_finish(s, &a, _dw1000_probe_tx_count());
 }
 
@@ -531,6 +595,10 @@ adv_cycle(struct sender *s)
         adv_cancelled(s);
         adv_immediate(s);
     }
+    for (unsigned i = 0; i < p->dsweeps; i++) {
+        adv_delayed(s, p->dsweep_us[i]);
+        adv_immediate(s);
+    }
     for (unsigned i = 0; i < p->sweeps; i++) {
         adv_idle_immediate(s, p->sweep_us[i]);
         adv_immediate(s);
@@ -567,6 +635,11 @@ dw1000_probe_advance_send_run(dw1000_t *dw,
     else if (DW1000_USEC_TO_CLOCK((uint64_t)p->fired_us) <= air ||
              DW1000_USEC_TO_CLOCK((uint64_t)p->first_us) <= air)
         result.refusal = DW1000_PROBE_ADVANCE_REFUSED_LEAD;
+    for (unsigned i = 0;
+         result.refusal == DW1000_PROBE_ADVANCE_REFUSED_NONE && i < p->dsweeps;
+         i++)
+        if (DW1000_USEC_TO_CLOCK((uint64_t)p->dsweep_us[i]) <= air)
+            result.refusal = DW1000_PROBE_ADVANCE_REFUSED_LEAD;
     if (result.refusal != DW1000_PROBE_ADVANCE_REFUSED_NONE) {
         result.failed = true;
         return result;

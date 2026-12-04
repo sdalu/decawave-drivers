@@ -163,14 +163,17 @@ probe [options] info | config | power
   --settle-give-up=S      stop trying after (default 900)
                     each --settle-* implies --settle
   --leads=MS,MS     advance send: the long and the short lead (17,2)
-  --gap=MS          advance send: after each frame (default 10)
+  --gap=MS          advance send: after each frame, whole ms, 1 to 40
+                    (default 10)
   --rxon            advance send: the receiver on between the sends
   --idleoff         advance send: the Y and W frames too
   --cancel          advance send: the C send too, armed and taken
                     back, never on the air
+  --dsweep=MS,...   advance send: a D frame at each lead
   --sweep=MS,...    advance send: a W frame after each idle time
   --onsweep=MS,...  advance send: a V frame after each on time
-                    (ms, three decimals at most, up to 40, eight a list)
+                    (the leads and the lists: ms, three decimals at
+                    most, up to 40, eight a list)
 ```
 
 The options come before the role; `--help` prints them and `--version`
@@ -716,7 +719,7 @@ The sender's lines: `SETUP`, an `ADVANCE` banner, then per cycle a
 `TEMP` line and one `ADVTX` line per frame, in send order:
 
 ```text
-ADVANCE side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
+ADVANCE side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
 ADVTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
 ADVTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
 ```
@@ -731,7 +734,7 @@ ADVTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 
 | `dx`      | the programmed `DX_TIME` of a delayed frame or of C, else `-` |
 | `off_us`  | how long the receiver was off before the frame, below; `-` when it was never on |
 | `on_us`   | V: the on time the host measured, else `-`                    |
-| `status`  | `ok`; `cancelled` (C, never on the air); `late`, `busy`, `refused` (the start refused); `lost` (no completion) |
+| `status`  | `ok`; `cancelled` (C, never on the air); `aired` (X or C out at its first instant, before the `TRXOFF` that was to take it back; left out of the analysis); `late`, `busy`, `refused` (the start refused); `lost` (no completion) |
 
 The banner says which code made the run: `driver` is the driver's
 version with its commit (`DW1000_VERSION_FULL`), `app` the
@@ -753,15 +756,21 @@ Its output, on the emulation's logs (`make tests`), where every
 condition is 0:
 
 ```text
-frames: sent 57, cancelled 3, received 57, unreceived -, unpaired -, damaged tx - rx -
+frames: sent 69, cancelled 3, received 69, unreceived -, unpaired -, damaged tx - rx -
 receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
 kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
-C     17.000     3   0     +0.00    0.01      0.01   +0.000  15.076       +0.000
-D      2.000     3   0     -0.00    0.00      0.00   -0.002   2.016       -0.002
-D     17.000     3   0     +0.00    0.01      0.01   +0.000  17.016       +0.000
-I      0.000     5   0     -0.00    0.01      0.00        -       -            -
-V      0.500     3   0     +0.01    0.02      0.02   +0.019   0.327       +0.030
-X      2.000     3   0     +0.00    0.00      0.00   +0.000  17.059       +0.000
+C     17.000     3   0     -0.01    0.02      0.02   -0.000  15.044       -0.001
+D      2.000     3   0     +0.00    0.01      0.01   +0.000   2.015       +0.000
+D      7.000     3   0     +0.01    0.01      0.01   +0.001   7.013       +0.001
+D     12.000     3   0     +0.01    0.01      0.01   +0.001  12.015       +0.001
+D     17.000     3   0     +0.00    0.01      0.01   +0.000  17.017       +0.000
+I      0.000     5   0     +0.00    0.01      0.01        -       -            -
+V      0.500     3   0     +0.01    0.02      0.01   +0.019   0.113       +0.087
+W      0.300     3   0     -0.00    0.01      0.02   -0.003   0.458       -0.002
+W      1.000     3   0     +0.01    0.00      0.00   +0.009   1.148       +0.007
+W     17.000     3   0     +0.00    0.01      0.01   +0.000  17.257       +0.000
+X      2.000     3   0     -0.00    0.00      0.00   -0.000  17.066       -0.000
+Y      2.000     3   0     +0.00    0.01      0.01   +0.000  17.087       +0.000
 ```
 
 One line per condition, kind and lead: the pairs, the outliers (`out`),
@@ -776,11 +785,12 @@ not parse (a key that lost its `=`, a stamp that lost a digit), which a
 console that drops characters produces.
 X is listed at the lead it fired with, so its `rate_ppm` is over 2 ms
 though its receiver was off about 17 ms; its `rate_off_ppm` is over the
-17 ms. A short off time magnifies the stamps' noise: V's 327 us above
-turns 0.01 ns into 0.03 ppm.
+17 ms. A short off time magnifies the stamps' noise: V's 113 us above
+turns 0.01 ns into 0.09 ppm.
 
 Every figure is a median, and the drift each pair takes is the median
-of the control pairs within 0.5 s of it. A few pairs per run are far
+of the control pairs within 0.5 s of it (the run's, when none is that
+close: a cycle over 1 s). A few pairs per run are far
 off: a stamp taken on a wrong edge, or a control gap the sender's
 receiver spent off because a frame it heard stopped it, which gains the
 whole effect. A mean carries them: two runs a minute apart whose medians
@@ -788,7 +798,8 @@ agree to 0.2 ns gave means 20 ns apart, and control pairs that jumped,
 averaged into the drift, took a quarter off every advance. An outlier
 lies more than 5 spreads, and at least 1 ns, from the median; it is
 counted, not removed. The interval is distribution free, from the
-values of rank n/2 ± 0.98 √n. A condition with many outliers, or an
+values of rank r = ⌊n/2 − 0.98 √n⌋ + 1 and n + 1 − r, as many ranks
+from either end. A condition with many outliers, or an
 interval wider than its spread, is a run to look at before its median
 is quoted.
 
@@ -803,7 +814,8 @@ within the stamps' noise; one that is not is on a receiver's side.
 The off time is measured by the sender on its own host clock, from the
 `TRXOFF` that turned the receiver off for the frame to the start
 returning, plus, for a delayed frame, its lead, the wait from the start
-to `DX_TIME`. `DX_TIME` is the instant of the RMARKER, which the
+to `DX_TIME`; a delayed frame the chip refused (`late`, `busy`,
+`refused`) never waited, and its off time ends at the refusal. `DX_TIME` is the instant of the RMARKER, which the
 preamble and the SFD precede on the air: a delayed frame's off time
 includes their airtime, about 0.14 ms at preamble 128, PRF 64 and
 6.8 Mb/s, and an immediate frame's, which ends at the start, does not.

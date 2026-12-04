@@ -100,9 +100,9 @@
  * (W). So X, Y, W and the long D all spend @p first_us with the
  * receiver off before the frame. With @p cancel, a send armed at
  * @p first_us and taken back by TRXOFF @p fired_us short of its instant,
- * as X, but not re-armed: nothing goes on the air (C). Per @p sweep_us
- * value t, t of idle then an
- * immediate send (W). Per @p onsweep_us value t, @p first_us of idle,
+ * as X, but not re-armed: nothing goes on the air (C). Per @p dsweep_us
+ * value t, a delayed frame at t (D), so one run holds D at every lead.
+ * Per @p sweep_us value t, t of idle then an immediate send (W). Per @p onsweep_us value t, @p first_us of idle,
  * the receiver on for t, then off and an immediate send (V). The cycle
  * ends on an immediate frame, which with the next cycle's first is a
  * pair with nothing between.
@@ -120,10 +120,13 @@ struct dw1000_probe_advance_params {
     bool     cancel;        /**< the C send, taken back                    */
     uint8_t  sweeps;        /**< values in @p sweep_us                     */
     uint8_t  onsweeps;      /**< values in @p onsweep_us                   */
+    uint8_t  dsweeps;       /**< values in @p dsweep_us                    */
     uint32_t sweep_us[DW1000_PROBE_ADVANCE_SWEEP_MAX];
                             /**< idle before a W, one W each               */
     uint32_t onsweep_us[DW1000_PROBE_ADVANCE_SWEEP_MAX];
                             /**< the receiver on before a V, one V each    */
+    uint32_t dsweep_us[DW1000_PROBE_ADVANCE_SWEEP_MAX];
+                            /**< the lead of a D, one D each               */
     const char *app;        /**< the application's build identity, one
                                  word (`probe-unix`); NULL prints `-`      */
     const char *firmware;   /**< the firmware's commit, one word, when the
@@ -131,7 +134,7 @@ struct dw1000_probe_advance_params {
 };
 
 /** @brief The defaults: 17 and 2 ms, 10 ms after each frame, the
- *         receiver never on, no Y, W or V. */
+ *         receiver never on, no Y, C, swept D, W or V. */
 #define DW1000_PROBE_ADVANCE_PARAMS_DEFAULT {                   \
         .cycles   = 0,                                          \
         .first_us = DW1000_PROBE_ADVANCE_FIRST_US,              \
@@ -140,13 +143,21 @@ struct dw1000_probe_advance_params {
     }
 
 /**
+ * @brief The frames one cycle of @p p sends, C included: one ADVTX line
+ *        each.
+ */
+uint32_t dw1000_probe_advance_cycle_frames(
+    const struct dw1000_probe_advance_params *p);
+
+/**
  * @brief Whether a sender can run @p p.
  *
  * At least one cycle; both leads, every sweep and on time from 1 us to
  * DW1000_PROBE_ADVANCE_LEAD_MAX_US; the short lead at least
  * DW1000_PROBE_ADVANCE_CANCEL_US and below the long lead; a gap from
  * 1 us to DW1000_PROBE_ADVANCE_LEAD_MAX_US; at most
- * DW1000_PROBE_ADVANCE_SWEEP_MAX values per sweep. The leads against
+ * DW1000_PROBE_ADVANCE_SWEEP_MAX values per sweep; no more cycles than
+ * keep the run's frame numbers within 32 bits. The leads against
  * the preamble airtime are the run's to check, once the radio is known.
  *
  * @param[out] why  the reason when false, NULL to ignore
@@ -192,6 +203,8 @@ struct dw1000_probe_advance_send_result {
     uint32_t lost;          /**< started, no completion within the lead and
                                  DW1000_PROBE_ADVANCE_DONE_US              */
     uint32_t cancelled;     /**< C: armed and taken back, never on the air */
+    uint32_t aired;         /**< X or C: on the air at its first instant,
+                                 before the TRXOFF that was to take it back */
 };
 
 /**
