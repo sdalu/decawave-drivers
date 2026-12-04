@@ -14,8 +14,11 @@
  *          operation, on the node it runs on.
  *
  * One node, no partner. Per operation, @p count samples of one driver
- * call each, timed on the port's cycle clock (DW1000_CYCLE_CLOCK) or,
- * without one, on dw1000_now(). What the chip needs between two samples
+ * call each, timed on the host (the port's cycle clock,
+ * DW1000_CYCLE_CLOCK, or without one dw1000_now()) or on the chip's own
+ * SYS_TIME, net of the empty pair's median (dw1000_probe_spitime_clock).
+ * The first operation, `empty`, times nothing: the clock's own cost.
+ * What the chip needs between two samples
  * (a send's completion, a TRXOFF) is done outside the time. Per
  * operation one `SPIOP` line: the octets the call puts on the SPI bus,
  * header included, and the count, median, 99th percentile, minimum and
@@ -45,11 +48,26 @@
 #define DW1000_PROBE_SPITIME_FRAME_LEN 36u
 
 /**
+ * @brief Which clock a run times with.
+ *
+ * HOST is the port's cycle clock, or dw1000_now(); nothing is
+ * subtracted. CHIP is SYS_TIME read before and after the call, the
+ * 40-bit difference at 63.8976 GHz, its step the register's (the low 9
+ * bits read 0: 512 ticks, about 8 ns); each sample but `empty`'s is net
+ * of the `empty` line's median, floored at 0.
+ */
+enum dw1000_probe_spitime_clock {
+    DW1000_PROBE_SPITIME_CLOCK_HOST = 0, /**< the host's: `clock=host`   */
+    DW1000_PROBE_SPITIME_CLOCK_CHIP,     /**< SYS_TIME: `clock=chip`     */
+};
+
+/**
  * @brief What a run does, and what the banner says.
  */
 struct dw1000_probe_spitime_params {
     uint32_t    count;      /**< samples per operation, 1 to
                                  DW1000_PROBE_SPITIME_COUNT_MAX            */
+    enum dw1000_probe_spitime_clock clock; /**< the clock, host by default */
     const char *app;        /**< the application's build identity, one
                                  word (`probe-unix`); NULL prints `-`      */
     const char *firmware;   /**< the firmware's commit, one word, when the
@@ -58,7 +76,8 @@ struct dw1000_probe_spitime_params {
 
 /** @brief What one run produced. */
 struct dw1000_probe_spitime_result {
-    bool     failed;        /**< @p count out of range: refused before the
+    bool     failed;        /**< @p count out of range, or a @p clock that
+                                 is neither: refused before the
                                  SETUP line, nothing emitted               */
     uint32_t ops;           /**< operations timed, one SPIOP line each     */
     uint32_t kept;          /**< samples kept, all operations              */
@@ -70,7 +89,8 @@ struct dw1000_probe_spitime_result {
 /**
  * @brief Time every operation @p p->count times.
  *
- * Emits `SETUP`, then a `SPITIME` banner (`count=`, `clock_hz=`, the
+ * Emits `SETUP`, then a `SPITIME` banner (`count=`, `clock=`,
+ * `clock_hz=`, `-` for the chip's, the
  * driver's version, @p p->app and @p p->firmware), then one `SPIOP` line
  * per operation, in a fixed order. A dropped sample is not retried:
  * `count=` on its line is the samples kept.

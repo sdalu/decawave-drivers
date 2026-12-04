@@ -24,8 +24,14 @@
  *    received since the reset: the octets the driver's samples replace
  *    are not on the bus, and the hook still agrees with every line.
  *
+ *  - THE CLOCKS. The empty line comes first, 0 octets. With the chip's
+ *    clock the banner says `clock=chip clock_hz=-`, the octets are the
+ *    same, and every sample, seen raw and net through the role's sample
+ *    hook, is its raw time less the empty line's median, floored at 0;
+ *    with the host's, every sample is its raw time.
+ *
  *  - THE COUNT. 0 and DW1000_PROBE_SPITIME_COUNT_MAX + 1 are refused,
- *    nothing emitted.
+ *    and so is a clock that is neither, nothing emitted.
  *
  * The medium is a thread in this process, the stub of the other probe
  * tests' kind: it answers every send at once and delivers one frame on
@@ -79,6 +85,7 @@ static const struct {
     const char *name;
     uint32_t    bytes;
 } want_ops[] = {
+    { "empty",            0 },
     { "finfo",            5 },
     { "rxread12",        13 },
     { "rxread36",        37 },
@@ -118,6 +125,8 @@ void __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
 void __wrap__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
 			     size_t hdrlen, uint8_t *data, size_t datalen);
 void _dw1000_probe_spitime_hook(const char *op, bool begin);
+void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
+				  uint32_t net_ns);
 
 static bool     in_sample;
 static uint32_t on_bus;
@@ -173,6 +182,21 @@ _dw1000_probe_spitime_hook(const char *op, bool begin)
     if (hooked[i].samples != 0 && hooked[i].bytes != on_bus)
 	hooked[i].varied = true;
     hooked[i].samples++;
+}
+
+/* Every sample kept, before and after the empty median is taken off. */
+struct sample {
+    const char *op;
+    uint32_t    raw, net;
+};
+static struct sample samples[OPS_MAX * COUNT];
+static unsigned      nsamples;
+
+void
+_dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns, uint32_t net_ns)
+{
+    if (nsamples < sizeof(samples) / sizeof(samples[0]))
+	samples[nsamples++] = (struct sample){ op, raw_ns, net_ns };
 }
 
 
@@ -328,7 +352,7 @@ field_u64(const char *line, const char *key, uint64_t *v)
 static dw1000_t dw;
 static struct dw1000_emulation *emulation;
 
-static const struct dw1000_probe_spitime_params params = {
+static struct dw1000_probe_spitime_params params = {
     .count = COUNT, .app = "test",
 };
 
@@ -338,12 +362,15 @@ static struct dw1000_probe_spitime_result result;
 static void
 run(void)
 {
-    nlines  = 0;
-    nhooked = 0;
-    result  = dw1000_probe_spitime_run(&dw, &params, "node", collect);
+    nlines   = 0;
+    nhooked  = 0;
+    nsamples = 0;
+    result   = dw1000_probe_spitime_run(&dw, &params, "node", collect);
     for (unsigned i = 0; i < nlines; i++)
 	printf("%s\n", lines[i]);
 }
+
+static const char *check_net(void);
 
 /* The lines of the last run against the hook: every operation, in
  * order, every sample kept and on the bus as its line says. */
@@ -359,8 +386,10 @@ check_run(void)
 		      result.kept, result.dropped);
     if (nlines != NOPS + 1)
 	return REASON("%u lines, want %zu", nlines, NOPS + 1);
-    snprintf(head, sizeof(head), "SPITIME count=%d clock_hz=1000000000 "
-	     "driver=", COUNT);
+    const bool chip = params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
+    snprintf(head, sizeof(head), "SPITIME count=%d clock=%s clock_hz=%s "
+	     "driver=", COUNT, chip ? "chip" : "host",
+	     chip ? "-" : "1000000000");
     if (strncmp(lines[0], head, strlen(head)) != 0 ||
 	strstr(lines[0], " app=test firmware=- node=node role=spitime"
 	       " run=-") == NULL)
@@ -390,6 +419,45 @@ check_run(void)
 			  want_ops[i].name, hooked[i].name,
 			  hooked[i].samples, hooked[i].bytes,
 			  hooked[i].varied ? ", varying" : "", bytes);
+    }
+    return check_net();
+}
+
+/* The value of @p key on the line of @p op; 0 when absent. */
+static uint64_t
+line_field(const char *op, const char *key)
+{
+    char pat[48];
+    uint64_t v = 0;
+
+    snprintf(pat, sizeof(pat), "SPIOP op=%s ", op);
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], pat, strlen(pat)) == 0 &&
+	    field_u64(lines[i], key, &v))
+	    return v;
+    return 0;
+}
+
+/* Every sample kept against its raw time: with the chip's clock, net of
+ * the empty line's median, floored at 0, but for `empty`'s own; with the
+ * host's, as measured. */
+static const char *
+check_net(void)
+{
+    const bool     chip  = params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
+    const uint64_t empty = line_field("empty", "median_ns");
+
+    if (nsamples != NOPS * COUNT)
+	return REASON("%u samples seen, want %zu", nsamples, NOPS * COUNT);
+    for (unsigned i = 0; i < nsamples; i++) {
+	const struct sample *x = &samples[i];
+	const uint64_t off = (chip && strcmp(x->op, "empty") != 0) ? empty : 0;
+	const uint64_t want = x->raw > off ? x->raw - off : 0;
+
+	if (x->net != want)
+	    return REASON("%s: raw %" PRIu32 " ns, net %" PRIu32 ", want %"
+			  PRIu64 " (empty median %" PRIu64 ")", x->op, x->raw,
+			  x->net, want, empty);
     }
     return NULL;
 }
@@ -441,14 +509,16 @@ step_count_refused(void)
 {
     struct dw1000_probe_spitime_params p = params;
 
-    for (int k = 0; k < 2; k++) {
-	p.count = k == 0 ? 0 : DW1000_PROBE_SPITIME_COUNT_MAX + 1;
+    for (int k = 0; k < 3; k++) {
+	p.count = k == 0 ? 0 : k == 1 ? DW1000_PROBE_SPITIME_COUNT_MAX + 1 : 1;
+	p.clock = k == 2 ? (enum dw1000_probe_spitime_clock)7
+			 : DW1000_PROBE_SPITIME_CLOCK_HOST;
 	nlines = 0;
 	const struct dw1000_probe_spitime_result r =
 	    dw1000_probe_spitime_run(&dw, &p, "node", collect);
 	if (!r.failed || nlines != 0)
-	    return REASON("count %" PRIu32 " taken, %u lines", p.count,
-			  nlines);
+	    return REASON("count %" PRIu32 " clock %d taken, %u lines",
+			  p.count, (int)p.clock, nlines);
     }
     return NULL;
 }
@@ -495,6 +565,29 @@ step_table(void)
     if (sent != 2 * COUNT)
 	return REASON("%u frames on the air, want %d (txstart, txframe)",
 		      sent, 2 * COUNT);
+    return NULL;
+}
+
+/* The chip's clock, single buffered after a frame: the same lines and
+ * octets, the banner saying so, every sample net of the empty median. */
+static const char *
+step_chip(void)
+{
+    const char *why;
+
+    if ((why = receive_one()) != NULL)
+	return why;
+    params.clock = DW1000_PROBE_SPITIME_CLOCK_CHIP;
+    run();
+    why = check_run();
+    params.clock = DW1000_PROBE_SPITIME_CLOCK_HOST;
+    if (why != NULL)
+	return why;
+    for (unsigned i = 0; i < NOPS; i++)
+	if (line_bytes(want_ops[i].name) != want_ops[i].bytes)
+	    return REASON("%s: %" PRIu64 " octets, want %" PRIu32,
+			  want_ops[i].name, line_bytes(want_ops[i].name),
+			  want_ops[i].bytes);
     return NULL;
 }
 
@@ -601,11 +694,13 @@ main(void)
 	return 1;
     }
 
-    step("count 0 and above the most refused, nothing emitted",
+    step("count 0, above the most, an unknown clock refused, nothing emitted",
 	 step_count_refused());
     step("single buffered, no frame yet: every operation, its octets on"
 	 " the bus", step_no_frame());
     step("single buffered, after a frame: the table", step_table());
+    step("the chip's clock: the table, every sample net of the empty median",
+	 step_chip());
 
     config.dblbuff = 1;
     dw1000_hardreset(&dw);

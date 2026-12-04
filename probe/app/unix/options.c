@@ -146,6 +146,8 @@ usage(FILE *out, const char *prog)
         "  --onsweep=MS,...  rxoffstep send: a V frame after each on time\n"
         "                    (the leads and the lists: ms, three decimals\n"
         "                    at most, up to 40, eight per list)\n"
+        "  --clock=host|chip spitime: the host's clock (default), or the\n"
+        "                    chip's SYS_TIME, net of the empty pair's median\n"
         "\n"
         "  --help            this, and exit\n"
         "  --version         the probe's driver and bitters, and exit\n",
@@ -231,6 +233,7 @@ static struct {
     { "--dsweep",           false },
     { "--sweep",            false },
     { "--onsweep",          false },
+    { "--clock",            false },
     { "--power",            false },
     { "--node",             false },
     { "--channel",          false },
@@ -398,6 +401,14 @@ parse_option(struct probe_options *o, const char *a)
             DIE("invalid --onsweep value '%s' (ms,...)", a + 10);
         o->rxoffstep.onsweeps = (uint8_t)n;
         o->rxoffstep_set      = true;
+    } else if (strcmp(a, "--clock=host") == 0) {
+        o->spitime_clock     = DW1000_PROBE_SPITIME_CLOCK_HOST;
+        o->spitime_clock_set = true;
+    } else if (strcmp(a, "--clock=chip") == 0) {
+        o->spitime_clock     = DW1000_PROBE_SPITIME_CLOCK_CHIP;
+        o->spitime_clock_set = true;
+    } else if (strncmp(a, "--clock=", 8) == 0) {
+        DIE("invalid --clock value '%s' (host or chip)", a + 8);
     } else if (strncmp(a, "--power=", 8) == 0) {
         if (!dw1000_probe_parse_power(a + 8, &o->power))
             DIE("invalid --power value '%s'", a + 8);
@@ -471,6 +482,8 @@ parse_verb(struct probe_options *o, const char *verb)
                          (action == ACTION_ROLE &&
                           role == DW1000_PROBE_ROLE_TX))) ||
         (o->rxoffstep_set && !is_rxoffstep) ||
+        (o->spitime_clock_set && !(action == ACTION_ROLE &&
+                                   role == DW1000_PROBE_ROLE_SPITIME)) ||
         (o->jitter_us &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
         (o->jitter_us && o->delayed.lead_us) ||

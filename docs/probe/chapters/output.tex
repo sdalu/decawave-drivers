@@ -552,16 +552,17 @@ A run with the receiver never on has no off time: it is read by its advance and 
 \section{The operation lines: \texttt{SPITIME} and \texttt{SPIOP}}\label{sec:output-spitime}
 
 The \texttt{spitime} role (\cref{sec:running-spitime}) writes \texttt{SETUP}, a \texttt{SPITIME} banner, then one \texttt{SPIOP} line per operation, in run order.
-Here two of them, from the emulation:
+Here three of them, from the emulation, with the chip clock:
 
 \begin{lstlisting}[style=out]
-SPITIME count=20 clock_hz=1000000000 driver=1.7.1 app=test firmware=- node=node role=spitime run=-
-SPIOP op=finfo bytes=5 count=20 median_ns=97 p99_ns=119 min_ns=96 max_ns=119 node=node role=spitime run=-
-SPIOP op=rxframe bytes=115 count=20 median_ns=4566 p99_ns=5108 min_ns=4553 max_ns=5108 node=node role=spitime run=-
+SPITIME count=20 clock=chip clock_hz=- driver=1.7.1 app=test firmware=- node=node role=spitime run=-
+SPIOP op=empty bytes=0 count=20 median_ns=151 p99_ns=277 min_ns=149 max_ns=277 node=node role=spitime run=-
+SPIOP op=finfo bytes=5 count=20 median_ns=139 p99_ns=224 min_ns=136 max_ns=224 node=node role=spitime run=-
 \end{lstlisting}
 
-The banner gives the samples asked per operation (\texttt{count}) and the clock's rate (\texttt{clock\_hz}).
-That rate is the port's cycle clock, or 1000000 for \texttt{dw1000\_now()}.
+The banner gives the samples asked per operation (\texttt{count}), the clock (\texttt{clock}, \texttt{host} or \texttt{chip}) and its rate (\texttt{clock\_hz}).
+The host clock's rate is the port's cycle clock's, or 1000000 for \texttt{dw1000\_now()}.
+The chip clock's is \texttt{-}: \qty{63.8976}{\GHz} does not fit the field, and \texttt{clock} names it.
 \texttt{driver}, \texttt{app} and \texttt{firmware} are the \texttt{RXOFFSTEP} banner's (\cref{sec:output-rxoffstep}).
 
 \begin{table}[htbp]
@@ -571,7 +572,7 @@ That rate is the port's cycle clock, or 1000000 for \texttt{dw1000\_now()}.
     \toprule
     Key & What it is \\
     \midrule
-    \texttt{op} & the operation \\
+    \texttt{op} & the operation; \texttt{empty} first, the two clock reads alone \\
     \texttt{bytes} & the octets on the SPI bus per call, SPI headers included; \texttt{-} when no sample was kept \\
     \texttt{count} & the samples kept \\
     \texttt{median\_ns} & the median, nearest rank: the $\lceil n/2 \rceil$-th sample, in \unit{\ns} \\
@@ -581,6 +582,9 @@ That rate is the port's cycle clock, or 1000000 for \texttt{dw1000\_now()}.
   \end{tabularx}
   \caption{The keys of a \texttt{SPIOP} line.}\label{tab:output-spiop}
 \end{table}
+
+With the chip clock, every sample but \texttt{empty}'s is net of the \texttt{empty} line's median, floored at 0.
+The \texttt{empty} line is printed with either clock; with the host clock nothing is subtracted.
 
 A sample is dropped when its call is refused, a send busy or too late.
 It is dropped too when its octets differ from those of the operation's first sample kept.

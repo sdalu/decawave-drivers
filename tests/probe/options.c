@@ -429,6 +429,28 @@ case_spitime(void)
     WANT_USAGE("probe: an option given does not apply to 'spitime'");
     parse(ARGV("spitime", "10", "--lead=500"), false);
     WANT_USAGE("probe: an option given does not apply to 'spitime'");
+
+    /* --clock: spitime's alone, host by default */
+    parse(ARGV("spitime", "10"), false);
+    WANT_GO_ON();
+    CHECK(o.spitime_clock == DW1000_PROBE_SPITIME_CLOCK_HOST &&
+          !o.spitime_clock_set);
+    parse(ARGV("--clock=chip", "spitime", "10"), false);
+    WANT_GO_ON();
+    CHECK(o.spitime_clock == DW1000_PROBE_SPITIME_CLOCK_CHIP);
+    parse(ARGV("spitime", "10", "--clock=host"), false);
+    WANT_GO_ON();
+    CHECK(o.spitime_clock == DW1000_PROBE_SPITIME_CLOCK_HOST &&
+          o.spitime_clock_set);
+    parse(ARGV("--clock=fast", "spitime", "10"), true);
+    CHECK(p.status == EXIT_ERROR &&
+          starts(p.err, "invalid --clock value 'fast'"));
+    parse(ARGV("--clock=host", "--clock=chip", "spitime", "10"), true);
+    CHECK(p.status == EXIT_ERROR && starts(p.err, "--clock given twice"));
+    parse(ARGV("--clock=chip", "tx", "3"), false);
+    WANT_USAGE("probe: an option given does not apply to 'tx'");
+    parse(ARGV("temperature", "--clock=chip"), false);
+    WANT_USAGE("probe: an option given does not apply to 'temperature'");
     return NULL;
 }
 
@@ -847,7 +869,7 @@ main(void)
     step("rx: seconds, or --settle",       case_rx());
     step("temperature: seconds or none",   case_temperature());
     step("rxoffstep: send cycles, receive seconds", case_rxoffstep());
-    step("spitime: count, 1 to 1000",       case_spitime());
+    step("spitime: count, 1 to 1000; --clock", case_spitime());
     step("options: twr",                   case_options_twr());
     step("options: --payload, its range",  case_options_payload());
     step("options: tx",                    case_options_tx());

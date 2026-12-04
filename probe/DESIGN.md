@@ -388,9 +388,9 @@ Each item is something the bench needed and could not get from a board.
    host can say how far the sender's counter moved across each event,
    seen by another chip's clock. See [The rxoffstep role](#the-rxoffstep-role).
 
-8. **The host time of each driver operation.** The `spitime` role:
-   per low-level operation, the time one driver call takes on this
-   host and the octets it puts on the bus. See
+8. **The time of each driver operation.** The `spitime` role: per
+   low-level operation, the time one driver call takes, on the host's
+   clock or the chip's, and the octets it puts on the bus. See
    [The spitime role](#the-spitime-role).
 
 9. **The same core on Zephyr and on Linux.** Not a reimplementation:
@@ -980,12 +980,30 @@ outside the time: a send's completion waited for, a delayed send taken
 back by `TRXOFF`, the receiver turned off after a start. So a sample is
 the call alone, as a stack makes it, and not the state it leaves.
 
-**The clock.** The port's cycle clock (`DW1000_CYCLE_CLOCK`,
-`_dw1000_cycles_get()`, `_dw1000_cycles_hz()`), the one the driver's
-SPI profile uses: nanoseconds on Unix and the emulation, the CPU clock
-on a board. Without one, `dw1000_now()`, in microseconds. Samples are
+**The clock.** Two, chosen by `--clock`. `host`, the default, is the
+port's cycle clock (`DW1000_CYCLE_CLOCK`, `_dw1000_cycles_get()`,
+`_dw1000_cycles_hz()`), the one the driver's SPI profile uses:
+nanoseconds on Unix and the emulation, the CPU clock on a board;
+without one, `dw1000_now()`, in microseconds. `chip` is `SYS_TIME`,
+read with `dw1000_get_system_time()` before and after the call: the
+40-bit difference, masked, at 63.8976 GHz, converted as
+`ticks * 10000 / 638976`, rounded, no floating point. Samples are
 held in a static buffer of 1000; median and P99 by sorting, nearest
 rank.
+
+**Why a chip clock.** One clock, the same on every board, whatever
+cycle counter its port has or lacks. It runs while the core sleeps
+in a DMA transfer, where a CPU cycle counter such as the DWT stops.
+Its cost is two SPI reads of 6 octets around the call, a fixed offset
+that the first operation, `empty` (the two reads back to back,
+nothing between), measures: with the chip clock every other sample is
+net of the `empty` line's median, floored at 0, and `empty` itself is
+printed raw. With the host clock nothing is subtracted (a read costs
+tens of ns), and `empty` is printed all the same, as that cost. Its
+step is the register's: the chip reads the low 9 bits of `SYS_TIME`
+as 0 (port/emulation/README.md), so 512 ticks, about 8.01 ns, where
+the emulation reads them. The two reads sit outside the test hook's
+window, so `bytes` is the call's own in both modes.
 
 **Why one call per sample.** A sequence timed whole hides which call
 costs what, and the operations are what a stack composes. The two
@@ -999,6 +1017,7 @@ option, a frame received since the reset:
 
 | `op`             | the call                                         | bytes |
 |------------------|--------------------------------------------------|------:|
+| `empty`          | none: the two clock reads alone                  |     0 |
 | `finfo`          | `dw1000_rx_get_frame_info()`: `RX_FINFO`         |     5 |
 | `rxread12`, `36`, `127` | `dw1000_rx_read_frame_data()`, n octets   | 1 + n |
 | `txwrite12`, `36`, `127` | `dw1000_tx_write_frame_data()`, n octets | 1 + n |
@@ -1050,7 +1069,8 @@ are the driver's samples from its event pass and not read (`power` 21,
 `DW1000_WITH_PROFILING_TXSTRT` once more in every delayed start (6
 each). The role computes `bytes` for the build and the configuration
 it runs with. A sample on another path than its operation's first (a
-send refused, a power estimate with no count) is dropped.
+send refused, a power estimate with no count) is dropped; 0 octets is
+a refusal for every operation but `empty`.
 
 The driver has no public call that switches the receive buffers alone
 (`HRBPT` is written only inside the sync), so no operation times one.
@@ -1059,9 +1079,11 @@ The driver has no public call that switches the receive buffers alone
 `DW1000_PROBE_SPITIME_TEST_HOOK` and the port's `_dw1000_spi_send()` and
 `_dw1000_spi_recv()` wrapped by the linker, the suite counts every
 octet each timed call puts on the bus and compares it with the line,
-sample by sample, single and double buffered, before and after a frame
-(`tests/probe/spitime.c`). That pins `bytes`; the times are the host's
-and the emulation's, not a chip's.
+sample by sample, single and double buffered, before and after a frame,
+with either clock (`tests/probe/spitime.c`). A second hook hands the
+suite each sample raw and net, which it checks against the `empty`
+median. That pins `bytes` and the subtraction; the times are the
+host's and the emulation's, not a chip's.
 
 ## Facts worth not rediscovering
 

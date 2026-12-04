@@ -743,6 +743,7 @@ run_spitime(const struct probe_options *o)
 {
     const struct dw1000_probe_spitime_params p = {
         .count = (uint32_t)o->count,
+        .clock = o->spitime_clock,
         .app   = "probe-unix",
     };
     struct dw1000_probe_spitime_result result =

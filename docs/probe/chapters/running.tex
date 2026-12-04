@@ -122,6 +122,7 @@ The options fall in three groups: those every role takes (\cref{tab:running-ever
     \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=S} & \texttt{rx} & stop trying after (default 900) \\
     \texttt{--leads} \dots & \texttt{rxoffstep} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-rxoffstep}) \\
+    \texttt{--clock=host|chip} & \texttt{spitime} & the host's clock (default), or the chip's \texttt{SYS\_TIME}, net of the empty pair's median (\cref{sec:running-spitime}) \\
     \bottomrule
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
@@ -399,22 +400,28 @@ The Zephyr board does not run the role yet (\cref{tab:platforms}).
 
 The \texttt{spitime} role times each low-level driver operation on the node it runs on.
 It takes one node and no partner; the run's radio options apply.
-It takes no option of its own, and refuses those of the other roles.
+Its one option is \texttt{--clock=host|chip}, refused by the other roles; it refuses theirs.
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
 probe --node=rpi-b spitime 1000 > spitime.log
+probe --node=rpi-b --clock=chip spitime 1000 > spitime-chip.log
 \end{lstlisting}
 \end{minipage}\par
 
 Each operation is sampled \texttt{count} times, one driver call per sample.
-The clock is the port's cycle clock, or \texttt{dw1000\_now()} without one.
+With \texttt{--clock=host}, the default, the clock is the port's cycle clock, or \texttt{dw1000\_now()} without one.
+With \texttt{--clock=chip} it is the chip's \texttt{SYS\_TIME}, read before and after the call.
+The chip clock's two reads cost a fixed offset.
+The first operation, \texttt{empty}, measures it: the two reads with nothing between.
+With the chip clock, every other sample is net of the \texttt{empty} line's median, floored at 0.
+The chip clock is the same on every board, and it runs while the core sleeps in a DMA transfer.
 What the chip needs between two samples is outside the time: a send's completion, a \texttt{TRXOFF}.
 The lines are in \cref{sec:output-spitime}.
 
 The operations, in run order:
 
-{\raggedright\texttt{finfo}, \texttt{rxread12}, \texttt{rxread36}, \texttt{rxread127}, \texttt{txwrite12}, \texttt{txwrite36}, \texttt{txwrite127}, \texttt{rxstamp}, \texttt{status}, \texttt{fctrl}, \texttt{txstart}, \texttt{dxstart}, \texttt{dxstamp}, \texttt{rxstart}, \texttt{rxstart\_nosync}, \texttt{drift}, \texttt{power}, \texttt{tempvbat}, \texttt{rxframe}, \texttt{txframe}.\par}
+{\raggedright\texttt{empty}, \texttt{finfo}, \texttt{rxread12}, \texttt{rxread36}, \texttt{rxread127}, \texttt{txwrite12}, \texttt{txwrite36}, \texttt{txwrite127}, \texttt{rxstamp}, \texttt{status}, \texttt{fctrl}, \texttt{txstart}, \texttt{dxstart}, \texttt{dxstamp}, \texttt{rxstart}, \texttt{rxstart\_nosync}, \texttt{drift}, \texttt{power}, \texttt{tempvbat}, \texttt{rxframe}, \texttt{txframe}.\par}
 
 The driver call of each, and the octets it puts on the bus, are in \texttt{probe/DESIGN.md}, \enquote{The spitime role}.
 

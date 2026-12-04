@@ -10,6 +10,10 @@
  * sampled. See <dw1000/probe/spitime.h> for the contract and
  * probe/DESIGN.md, "The spitime role", for the operations.
  *
+ * The clock is the host's or the chip's SYS_TIME (spitime.h); the first
+ * operation, `empty`, times the clock alone, and with the chip's its
+ * median is taken off every other sample.
+ *
  * Each operation is a function that does what the chip needs before a
  * sample, times the one driver call, does what the chip needs after it,
  * and returns the octets that call put on the SPI bus for the path it
@@ -185,30 +189,51 @@ spt_hz(void)
 }
 
 #if DW1000_PROBE_SPITIME_TEST_HOOK
-/* The suite's: called around each timed call, outside the time. */
+/* The suite's: called around each timed call, outside the time (with
+ * the chip's clock, inside its two reads, so that they are not counted);
+ * and with each sample kept, before and after the empty median is taken
+ * off. */
 void _dw1000_probe_spitime_hook(const char *op, bool begin);
+void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
+                                  uint32_t net_ns);
 #define SPT_HOOK(op, begin) _dw1000_probe_spitime_hook(op, begin)
+#define SPT_SAMPLE(op, raw, net) _dw1000_probe_spitime_sample(op, raw, net)
 #else
 #define SPT_HOOK(op, begin) do { } while (0)
+#define SPT_SAMPLE(op, raw, net) do { } while (0)
 #endif
 
 struct spt {
     dw1000_t   *dw;
+    bool        chip;        /* timed on SYS_TIME                      */
     const char *op;          /* the operation being sampled            */
-    uint32_t    ticks;       /* the last sample, on the clock          */
+    uint64_t    ticks;       /* the last sample, on the clock          */
+    uint32_t    empty_ns;    /* the empty line's median: with the chip's
+                                clock, taken off every other sample    */
     uint8_t     frame[127];  /* what the writes and the sends carry    */
     uint8_t     rx[127];     /* where the reads land                   */
 };
 
-/* The call, timed: the clock read before and after, nothing else. */
+/* The call, timed: the clock read before and after, nothing else. The
+ * chip's two SYS_TIME reads are outside the hook's window, so that the
+ * octets counted are the call's own. */
 #define SPT_TIME(s, ...)                                                \
     do {                                                                \
-        SPT_HOOK((s)->op, true);                                        \
-        const uint32_t t0_ = spt_clock();                               \
-        __VA_ARGS__;                                                    \
-        const uint32_t t1_ = spt_clock();                               \
-        SPT_HOOK((s)->op, false);                                       \
-        (s)->ticks = t1_ - t0_;                                         \
+        if ((s)->chip) {                                                \
+            const uint64_t c0_ = dw1000_get_system_time((s)->dw);       \
+            SPT_HOOK((s)->op, true);                                    \
+            __VA_ARGS__;                                                \
+            SPT_HOOK((s)->op, false);                                   \
+            const uint64_t c1_ = dw1000_get_system_time((s)->dw);       \
+            (s)->ticks = (c1_ - c0_) & SPT_CLOCK_MASK;                  \
+        } else {                                                        \
+            SPT_HOOK((s)->op, true);                                    \
+            const uint32_t t0_ = spt_clock();                           \
+            __VA_ARGS__;                                                \
+            const uint32_t t1_ = spt_clock();                           \
+            SPT_HOOK((s)->op, false);                                   \
+            (s)->ticks = (uint32_t)(t1_ - t0_);                         \
+        }                                                               \
     } while (0)
 
 
@@ -244,6 +269,14 @@ spt_load_short(struct spt *s)
 /*======================================================================*/
 /* The operations                                                       */
 /*======================================================================*/
+
+/* Nothing between the two clock reads: what the clock itself costs. */
+static uint32_t
+op_empty(struct spt *s)
+{
+    SPT_TIME(s, (void)0);
+    return 0;
+}
 
 static uint32_t
 op_finfo(struct spt *s)
@@ -466,10 +499,13 @@ op_txframe(struct spt *s)
 struct spt_op {
     const char *name;
     void      (*setup)(struct spt *s);   /* once, before the samples */
-    uint32_t  (*sample)(struct spt *s);
+    uint32_t  (*sample)(struct spt *s);  /* the octets, 0 if refused */
 };
 
+/* `empty` first: its median is what the chip's clock takes off the
+ * others. */
 static const struct spt_op spt_ops[] = {
+    { "empty",          NULL,           op_empty          },
     { "finfo",          NULL,           op_finfo          },
     { "rxread12",       NULL,           op_rxread12       },
     { "rxread36",       NULL,           op_rxread36       },
@@ -515,25 +551,32 @@ spt_sort(uint32_t *v, uint32_t n)
     }
 }
 
+/* @p ticks of the host clock at @p hz, or with @p chip of SYS_TIME at
+ * 63.8976 GHz (ticks * 10000 / 638976, rounded), in ns. */
 static uint32_t
-spt_to_ns(uint32_t ticks, uint32_t hz)
+spt_to_ns(uint64_t ticks, uint32_t hz, bool chip)
 {
-    const uint64_t ns = hz ? (uint64_t)ticks * 1000000000u / hz : 0;
+    const uint64_t ns = chip ? (ticks * 10000u + 638976u / 2) / 638976u
+                      : hz   ? ticks * 1000000000u / hz : 0;
 
     return ns > UINT32_MAX ? UINT32_MAX : (uint32_t)ns;
 }
 
 static void
 spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
-           const struct dw1000_probe_origin *o,
+           bool chip, const struct dw1000_probe_origin *o,
            void (*emit_line)(const char *line))
 {
     char line[DW1000_PROBE_RECORD_MAX];
+    char hz_s[12];
+
+    snprintf(hz_s, sizeof(hz_s), "%" PRIu32, hz);
 
     snprintf(line, sizeof(line),
-             "SPITIME count=%" PRIu32 " clock_hz=%" PRIu32 " driver=%s"
+             "SPITIME count=%" PRIu32 " clock=%s clock_hz=%s driver=%s"
              " app=%s firmware=%s node=%s role=%s run=-",
-             p->count, hz, DW1000_VERSION_FULL, fmt_str(p->app),
+             p->count, chip ? "chip" : "host", chip ? "-" : hz_s,
+             DW1000_VERSION_FULL, fmt_str(p->app),
              fmt_str(p->firmware), fmt_str(o->node),
              dw1000_probe_role_name(o->role));
     emit_line(line);
@@ -552,17 +595,26 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
     s->op = op->name;
     if (op->setup != NULL)
         op->setup(s);
+    const bool empty = op->sample == op_empty;
+
     for (uint32_t i = 0; i < count; i++) {
         const uint32_t b = op->sample(s);
 
         /* Kept only on the path of the first sample kept: one line, one
-         * octet count. */
-        if (b == 0 || (kept != 0 && b != bytes)) {
+         * octet count. 0 is a refusal, but for `empty`, which has none. */
+        if ((b == 0 && !empty) || (kept != 0 && b != bytes)) {
             r->dropped++;
             continue;
         }
         bytes = b;
-        spt_ns[kept++] = spt_to_ns(s->ticks, hz);
+
+        /* With the chip's clock, net of the clock's own cost. */
+        const uint32_t raw = spt_to_ns(s->ticks, hz, s->chip);
+        const uint32_t off = (s->chip && !empty) ? s->empty_ns : 0;
+        const uint32_t net = raw > off ? raw - off : 0;
+
+        SPT_SAMPLE(op->name, raw, net);
+        spt_ns[kept++] = net;
     }
     r->kept += kept;
     r->ops++;
@@ -580,6 +632,8 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
     spt_sort(spt_ns, kept);
     const uint32_t med = (kept + 1) / 2;
     const uint32_t p99 = (uint32_t)(((uint64_t)kept * 99 + 99) / 100);
+    if (empty)
+        s->empty_ns = spt_ns[med - 1];
     snprintf(line, sizeof(line),
              "SPIOP op=%s bytes=%" PRIu32 " count=%" PRIu32
              " median_ns=%" PRIu32 " p99_ns=%" PRIu32 " min_ns=%" PRIu32
@@ -603,18 +657,21 @@ dw1000_probe_spitime_run(dw1000_t *dw,
     static struct spt s;
 
     /* Refused before the SETUP line: a refused run emits nothing. */
-    if (p->count < 1 || p->count > DW1000_PROBE_SPITIME_COUNT_MAX) {
+    if (p->count < 1 || p->count > DW1000_PROBE_SPITIME_COUNT_MAX ||
+        (p->clock != DW1000_PROBE_SPITIME_CLOCK_HOST &&
+         p->clock != DW1000_PROBE_SPITIME_CLOCK_CHIP)) {
         result.failed = true;
         return result;
     }
 
-    const uint32_t hz = spt_hz();
+    const uint32_t hz   = spt_hz();
+    const bool     chip = p->clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
 
     /* The frames on the air are the immediate ones: the delayed sends
      * are taken back before their instant. */
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_SPITIME, node_name,
                             DW1000_PROBE_SEND_IMMEDIATE, false, 0);
-    spt_banner(p, hz, &origin, emit_line);
+    spt_banner(p, hz, chip, &origin, emit_line);
     _dw1000_probe_events_start(dw);
 
     /* From IDLE, the receiver with no chip-side timeout. */
@@ -622,7 +679,8 @@ dw1000_probe_spitime_run(dw1000_t *dw,
     dw1000_rx_set_timeout(dw, 0);
 
     memset(&s, 0, sizeof(s));
-    s.dw = dw;
+    s.dw   = dw;
+    s.chip = chip;
     for (size_t i = 0; i < sizeof(s.frame); i++)
         s.frame[i] = (uint8_t)i;
 

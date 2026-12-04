@@ -25,6 +25,7 @@
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/settle.h>
 #include <dw1000/probe/solo.h>
+#include <dw1000/probe/spitime.h>
 
 #define EXIT_OK		0
 #define EXIT_USAGE	1
@@ -97,6 +98,11 @@ struct probe_options {
     struct dw1000_probe_rxoffstep_params rxoffstep;
     bool     rxoffstep_set;
     bool     rxoffstep_send;
+
+    /* spitime: its clock; clock_set when --clock was given, which the
+     * other roles refuse. */
+    enum dw1000_probe_spitime_clock spitime_clock;
+    bool     spitime_clock_set;
 
     /* The verb and its positional arguments. */
     const char          *verb;

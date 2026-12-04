@@ -33,7 +33,8 @@
 #   spitime   the spitime role against port/emulation: every
 #             operation's line, and the octets each timed call puts on
 #             the bus, counted through the port's two transfers wrapped
-#             by the linker, against the line and the table
+#             by the linker, against the line and the table; with
+#             the chip's clock too, each sample net of the empty median
 #   options   the Unix probe's argv (probe/app/unix/options.c, free of
 #             bitters): parse_args() on argv arrays, the options it
 #             stores and the codes and messages it refuses with

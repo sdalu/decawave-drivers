@@ -178,6 +178,8 @@ probe [options] info | config | power
   --onsweep=MS,...  rxoffstep send: a V frame after each on time
                     (the leads and the lists: ms, three decimals at
                     most, up to 40, eight a list)
+  --clock=host|chip spitime: the host's clock (default), or the
+                    chip's SYS_TIME, net of the empty pair's median
 ```
 
 The options come before the role; `--help` prints them and `--version`
@@ -847,21 +849,28 @@ harness's logs carry no off time, and give `-` too.
 
 ## The spitime role
 
-The host time of each low-level driver operation, on the node it runs
-on. One node, no partner; the run's radio options apply. What is timed
+The time of each low-level driver operation, on the node it runs on.
+One node, no partner; the run's radio options apply. What is timed
 and why is in [`DESIGN.md`](DESIGN.md#the-spitime-role).
 
 ```sh
 probe --node=rpi-b spitime 1000 > spitime.log
+probe --node=rpi-b --clock=chip spitime 1000 > spitime-chip.log
 ```
+
+The clock is the host's by default: the port's cycle clock, or
+`dw1000_now()`. `--clock=chip` times on the chip's `SYS_TIME`, read
+before and after the call, and takes the `empty` line's median off
+every other sample, floored at 0.
 
 The lines: `SETUP`, a `SPITIME` banner, then one `SPIOP` line per
 operation, in a fixed order:
 
 ```text
-SPITIME count=1000 clock_hz=1000000000 driver=1.7.1 app=probe-unix firmware=- node=rpi-b role=spitime run=-
-SPIOP op=finfo bytes=5 count=1000 median_ns=97 p99_ns=119 min_ns=96 max_ns=119 node=rpi-b role=spitime run=-
-SPIOP op=rxframe bytes=115 count=1000 median_ns=4566 p99_ns=5108 min_ns=4553 max_ns=5108 node=rpi-b role=spitime run=-
+SPITIME count=1000 clock=chip clock_hz=- driver=1.7.1 app=probe-unix firmware=- node=rpi-b role=spitime run=-
+SPIOP op=empty bytes=0 count=1000 median_ns=151 p99_ns=277 min_ns=149 max_ns=277 node=rpi-b role=spitime run=-
+SPIOP op=finfo bytes=5 count=1000 median_ns=139 p99_ns=224 min_ns=136 max_ns=224 node=rpi-b role=spitime run=-
+SPIOP op=rxframe bytes=115 count=1000 median_ns=2691 p99_ns=2997 min_ns=2665 max_ns=2997 node=rpi-b role=spitime run=-
 ```
 
 (The times shown are the emulation's, from `make tests`, not a Pi's.)
@@ -869,8 +878,10 @@ SPIOP op=rxframe bytes=115 count=1000 median_ns=4566 p99_ns=5108 min_ns=4553 max
 | Key        | What it is                                                  |
 |------------|-------------------------------------------------------------|
 | `count`    | banner: samples asked per operation; `SPIOP`: samples kept  |
-| `clock_hz` | the clock's rate: the port's cycle clock, or 1000000 for `dw1000_now()` |
-| `op`       | the operation, as `DESIGN.md` tabulates them                |
+| `clock`    | `host` or `chip`, as `--clock` chose                         |
+| `clock_hz` | the host clock's rate: the port's cycle clock, or 1000000 for `dw1000_now()`; `-` for the chip's (63.8976 GHz) |
+| `op`       | `empty` first: the two clock reads alone, 0 octets; with the chip's clock, its median is taken off the others |
+| `op`       | then the operations, as `DESIGN.md` tabulates them          |
 | `bytes`    | octets on the SPI bus per call, SPI headers included; `-` when no sample was kept |
 | `median_ns`, `p99_ns` | nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
 | `min_ns`, `max_ns` | the fastest and the slowest sample                  |
@@ -961,8 +972,11 @@ gaps alone and says afterwards if lines were lost.
   kept, median, P99 and maximum in order; that every sample of an
   operation puts on the bus the octets its line says, single and
   double buffered, before and after a frame; that single buffered,
-  after a frame, the octets are the table of `DESIGN.md`; that a count
-  of 0 or above 1000 is refused, nothing emitted.
+  after a frame, the octets are the table of `DESIGN.md`; that with
+  `--clock=chip` the octets are the same and every sample, seen raw
+  and net through a second hook, is net of the `empty` median, floored
+  at 0; that a count of 0 or above 1000, or an unknown clock, is
+  refused, nothing emitted.
 - **options**: the Unix shell's command surface (`parse_args()`, in
   `app/unix/options.c`): every verb and its arguments, every option's
   accepted and refused values, a value given twice, and each refusal's
