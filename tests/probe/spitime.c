@@ -271,6 +271,10 @@ struct stub {
     unsigned        sent;       /* frames on the air                  */
     unsigned        deliver;    /* frames left, one per receiver start */
     unsigned        skip;       /* receiver starts to pass over first  */
+    unsigned        bad_every;  /* every this many frames, a bad CRC
+                                   (0: every frame good)              */
+    unsigned        delivered;  /* frames delivered                    */
+    bool            future;     /* stamp a frame's RMARKER 9 ms ahead  */
     unsigned        mute_every; /* every this many sends, no completion
                                    (0: every send completes)          */
 };
@@ -334,13 +338,22 @@ stub_rx_config(struct stub *s, const struct sockaddr_un *peer,
     out.type         = DW1000_RSVC_RX;
     /* The RMARKER a millisecond back: the role's end-of-frame latency
      * then reads about that, less the frame's air after it. */
-    out.rx.timestamp = (DW1000_CLOCK_ROUNDUP(dw1000_emulation_clock()) -
-			DW1000_USEC_TO_CLOCK(1000)) &
+    pthread_mutex_lock(&s->lock);
+    const bool future = s->future;
+    pthread_mutex_unlock(&s->lock);
+    out.rx.timestamp = (DW1000_CLOCK_ROUNDUP(dw1000_emulation_clock()) +
+			(future ? DW1000_USEC_TO_CLOCK(9000)
+				: -DW1000_USEC_TO_CLOCK(1000))) &
 		       ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
     for (size_t i = 0; i < DW1000_PROBE_SPITIME_FRAME_LEN - 2; i++)
 	out.rx.frame[i] = (uint8_t)(0xA0 + i);
-    const uint16_t crc = crc16_ccitt(out.rx.frame,
-				     DW1000_PROBE_SPITIME_FRAME_LEN - 2);
+    uint16_t crc = crc16_ccitt(out.rx.frame,
+			       DW1000_PROBE_SPITIME_FRAME_LEN - 2);
+    pthread_mutex_lock(&s->lock);
+    s->delivered++;
+    if (s->bad_every != 0 && s->delivered % s->bad_every == 0)
+	crc ^= 0xffff;
+    pthread_mutex_unlock(&s->lock);
     out.rx.frame[DW1000_PROBE_SPITIME_FRAME_LEN - 2] = (uint8_t)crc;
     out.rx.frame[DW1000_PROBE_SPITIME_FRAME_LEN - 1] = (uint8_t)(crc >> 8);
     stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0, RSVC_HDR_FLG_INTERRUPT,
@@ -930,7 +943,10 @@ step_unfinished(void)
     stub.mute_every = 2;
     stub.sent       = 0;
     pthread_mutex_unlock(&stub.lock);
+    /* A muted send's pass waits for nothing: 20 ms, not the 1 s default */
+    params.event_wait_us = 20000;
     run();
+    params.event_wait_us = 0;
     pthread_mutex_lock(&stub.lock);
     stub.mute_every = 0;
     pthread_mutex_unlock(&stub.lock);
@@ -980,6 +996,104 @@ step_diagnostic(void)
 	why = banner_frame(true);
     params.counters = false;
     return why;
+}
+
+/* Every other frame with a bad CRC: the passes that took an error rather
+ * than a frame are a path of their own, outcome=other, and keep the
+ * pass's time on the run's clock: an eof2cb_rx line of them reads what a
+ * reception pass of the same kind does, not a 64th of it. */
+static const char *
+step_badcrc(void)
+{
+    const char *why = NULL;
+    char pass_o[48], eof_o[48];
+    uint64_t pass_raw = 0, eof_raw = 0;
+
+    receive_frames(FRAMES);
+    pthread_mutex_lock(&stub.lock);
+    stub.bad_every = 2;
+    stub.delivered = 0;
+    pthread_mutex_unlock(&stub.lock);
+    run();
+    pthread_mutex_lock(&stub.lock);
+    stub.bad_every = 0;
+    pthread_mutex_unlock(&stub.lock);
+
+    snprintf(pass_o, sizeof(pass_o), "SPIOP op=rxpass_min path=");
+    snprintf(eof_o, sizeof(eof_o), "SPIOP op=eof2cb_rx path=");
+    for (unsigned i = 0; i < nlines; i++) {
+	const bool other = strstr(lines[i], " outcome=other ") != NULL;
+
+	if (other && strncmp(lines[i], pass_o, strlen(pass_o)) == 0)
+	    (void)field_u64(lines[i], "raw_median_ns", &pass_raw);
+	if (other && strncmp(lines[i], eof_o, strlen(eof_o)) == 0)
+	    (void)field_u64(lines[i], "raw_median_ns", &eof_raw);
+    }
+    if (pass_raw == 0 || eof_raw == 0)
+	why = REASON("no outcome=other line: rxpass_min %" PRIu64
+		     ", eof2cb_rx %" PRIu64, pass_raw, eof_raw);
+    else if (eof_raw * 8 < pass_raw)
+	why = REASON("eof2cb_rx outcome=other reads %" PRIu64 " ns, an"
+		     " error pass %" PRIu64 " ns", eof_raw, pass_raw);
+    return why;
+}
+
+/* Frames stamped ahead of the chip's clock: an end-of-frame latency that
+ * does not hold is outcome other and keeps its pass's time, never 0. */
+static const char *
+step_future(void)
+{
+    const char *pat = "SPIOP op=eof2cb_rx path=";
+    uint64_t med = 0;
+
+    receive_frames(FRAMES);
+    pthread_mutex_lock(&stub.lock);
+    stub.future = true;
+    pthread_mutex_unlock(&stub.lock);
+    run();
+    pthread_mutex_lock(&stub.lock);
+    stub.future = false;
+    pthread_mutex_unlock(&stub.lock);
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], pat, strlen(pat)) == 0 &&
+	    strstr(lines[i], " outcome=other ") != NULL)
+	    (void)field_u64(lines[i], "raw_median_ns", &med);
+    return med != 0 ? NULL
+		    : REASON("eof2cb_rx: no outcome=other line, or one at 0 ns");
+}
+
+/* No sender: each reception pass gives up after three waits for nothing,
+ * its samples all refused, and the run ends at once. */
+static const char *
+step_nosender(void)
+{
+    const char *rx_ops[] = {
+	"rxpass", "rxdriver", "rxcb", "rxpass_min", "rxdriver_min",
+	"rxcb_min", "eof2cb_rx", "turnaround",
+    };
+    const unsigned nrx = sizeof(rx_ops) / sizeof(rx_ops[0]);
+
+    receive_frames(0);
+    params.event_wait_us = 20000;
+    run();
+    params.event_wait_us = 0;
+    if (result.gave_up != nrx)
+	return REASON("%" PRIu32 " operations given up, want %u",
+		      result.gave_up, nrx);
+    for (unsigned k = 0; k < nrx; k++) {
+	char pat[48];
+
+	snprintf(pat, sizeof(pat), "SPIOP op=%s path=- paths=0 ", rx_ops[k]);
+	bool seen = false;
+	for (unsigned i = 0; i < nlines; i++)
+	    if (strncmp(lines[i], pat, strlen(pat)) == 0) {
+		seen = strstr(lines[i], " count=0 refused=20 ") != NULL;
+		break;
+	    }
+	if (!seen)
+	    return REASON("%s: no all-refused line", rx_ops[k]);
+    }
+    return NULL;
 }
 
 static const char *
@@ -1102,6 +1216,12 @@ main(void)
 	 step_chip());
     step("a send left without its completion: a path of its own",
 	 step_unfinished());
+    step("frames with a bad CRC: outcome other, the pass's time",
+	 step_badcrc());
+    step("no sender: the passes give up, the run ends",
+	 step_nosender());
+    step("frames stamped ahead: the latency is other, the pass's time",
+	 step_future());
     step("a diagnostic run: counters=0 on this host, the bus time"
 	 " with the SPI span", step_diagnostic());
 

@@ -135,6 +135,9 @@ struct dw1000_probe_spitime_result {
     uint32_t mismatched;    /**< samples whose counted octets differ from
                                  the source model (DW1000_WITH_SPI_COUNT):
                                  kept, and the run is in error              */
+    uint32_t gave_up;       /**< pass operations given up after three
+                                 waits in a row with no event (no sender):
+                                 their remaining samples refused           */
     uint32_t dropped;       /**< samples dropped: the call refused (a send
                                  busy or too late), or a ninth path        */
 };
@@ -146,7 +149,9 @@ struct dw1000_probe_spitime_result {
  * `clock_hz=`, `-` for the chip's, `clock_kind=`, `frame=`, @p p->opt,
  * @p p->sched, @p p->governor, `counters=`, the driver's version,
  * @p p->app and @p p->firmware), then per operation, in a fixed order
- * (the event pass's last, on the host clock only), one `SPIOP`
+ * (the event pass's last, on the host clock only, but for the two
+ * end-of-frame latencies, which take the chip's whatever the run's
+ * clock), one `SPIOP`
  * line per path its samples took, the most taken first (`path=0`). A
  * refused sample is not retried: `count=` on a line is its path's
  * samples, `refused=` the operation's refusals.

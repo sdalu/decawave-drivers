@@ -1186,7 +1186,16 @@ event, as a stack's interrupt thread calls it. The latch is waited for
 and the interrupts masked around the call untimed, as the probe's own
 pass does; `irqmask` times that mask and unmask, which belong to the
 probe, not the driver. A wake with nothing pending (an edge an unmask
-left) is waited past. `txdone` sends at once, untimed, then times the
+left) is waited past. A delayed send (`dxstart`, `dxstamp`, the
+turnaround's reply) is set 10 ms out and taken back at once; a host
+stall can hold the take-back past the instant, and the frame then goes
+on the air: a take-back within 1 ms of the instant or after it marks
+the sample `aired`. Three waits in a row that end with no event give
+the operation up, the rest of its samples refused (`gave_up` in the
+result): with no sender, eight operations at 1 s a wait would
+otherwise take days. A latency sample says its ticks are the chip's;
+one that took another event than its own keeps the pass's time on
+the run's clock. `txdone` sends at once, untimed, then times the
 pass that reports the completion. The reception passes need a sender:
 the receiver is kept up, re-armed by `rx_ok` single buffered as a stack
 does and by the driver double buffered, and `rx_ok`, through a hook in

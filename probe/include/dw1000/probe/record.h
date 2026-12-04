@@ -623,7 +623,7 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  *        origin's `node` and `run` are each at most 64 bytes.
  *
  * Every numeric field at its widest plus slack: the widest line is a
- * TWR one, 1003 bytes with its NUL left out, under the role, status and
+ * TWR one, 1004 bytes with its NUL left out, under the role, status and
  * reply names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and
@@ -725,7 +725,7 @@ size_t dw1000_probe_twrr_format(char *buf, size_t len,
  * @brief Enough for any TWRR line, PROVIDED the origin's `node` and
  *        `run` are each at most 64 bytes: every value at 65535, `xseq`
  *        at 4294967295, `reply_us` too, the longest role name, and
- *        slack: 396 bytes with its NUL left out.
+ *        slack: 397 bytes with its NUL left out.
  */
 #define DW1000_PROBE_TWRR_MAX 416
 

@@ -973,7 +973,7 @@ SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 src=bus model=115 mismatch
 | `src`      | `bus`: `bytes` and `accesses` are the driver's count (`DW1000_WITH_SPI_COUNT`, which the Pi probe builds with); `source`: `bytes` is computed from the driver's source |
 | `model`    | the octets computed from the source, the count's check; `-` without the count |
 | `mismatch` | samples whose count differs from `model`: any makes the run exit in error; `-` without the count |
-| `outcome`  | `ok`; `unfinished`: a send whose completion never came, taken back by `TRXOFF`, the call's time kept; `other`: an event pass that reported something else than its event |
+| `outcome`  | `ok`; `unfinished`: a send whose completion never came, taken back by `TRXOFF`, the call's time kept; `other`: an event pass that reported something else than its event; `aired`: a delayed send taken back so near its instant, or after it, that it may have gone on the air (a host stall) |
 | `refused`  | the operation's samples whose call was refused (a send busy or too late), not timed |
 | `floored`  | the line's samples faster than the `empty` median, whose net time reads 0 |
 | `median_ns`, `p99_ns` | net of the `empty` median, nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
@@ -1006,8 +1006,11 @@ frame's end on the air to its callback on the chip's clock, and
 the driver's count only (`model=-`;
 `-` without it). A reception pass waits up to 1 s for each frame:
 `count` frames each, six times, so at a 10 ms gap 1000 samples take
-a minute. A pass that reported something else than its event is
-`outcome=other`.
+a minute. Three waits in a row with no event (no sender) give the
+operation up, the rest of its samples refused, and the run warns: a
+run without a sender ends in seconds. A pass that reported something
+else than its event is `outcome=other`, its time the pass's own on the
+run's clock.
 
 The Pi probe keeps up to 100000 samples per operation (`count`), a
 board's build 1000: at 1000 the p99 rests on the ten slowest samples,

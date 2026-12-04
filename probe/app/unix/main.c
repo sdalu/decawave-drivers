@@ -813,6 +813,11 @@ run_spitime(const struct probe_options *o, bool realtime)
              "no-frame path", DW1000_PROBE_SPITIME_FRAME_WAIT_US / 1000000u);
     INFO("spitime: %" PRIu32 " operations, %" PRIu32 " samples kept, %"
          PRIu32 " dropped", result.ops, result.kept, result.dropped);
+    if (result.gave_up != 0)
+        WARN("spitime: %" PRIu32 " event-pass operations given up, no event "
+             "in three waits in a row (refused= on their lines): the "
+             "reception passes need a sender for the whole run",
+             result.gave_up);
     if (result.mismatched != 0) {
         WARN("spitime: %" PRIu32 " samples put other octets on the bus "
              "than the source model says (mismatch= on their lines)",

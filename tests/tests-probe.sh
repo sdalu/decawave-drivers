@@ -171,20 +171,37 @@ fi
 
 # The spitime test: the role against port/emulation, built with its hook
 # and the port's two SPI transfers wrapped by the linker, so that the
-# test counts every octet a timed call puts on the bus. Three times: as
+# test counts every octet a timed call puts on the bus. Three times, and
+# a fourth sanitized: as
 # the suite builds the driver, octets from the source model; as the Pi
 # probe builds it (build.sh), DW1000_WITH_PROFILING and the driver's own
 # count, DW1000_WITH_SPI_COUNT, which the test checks against the bus;
 # and with the SPI profile too, DW1000_WITH_PROFILING_SPI, whose span
 # gives a diagnostic run its bus time. Each keeps the diagnostic run's
-# metrics, DW1000_PROBE_SPITIME_EXTRAS, as the Pi probe does.
+# metrics, DW1000_PROBE_SPITIME_EXTRAS, as the Pi probe does. A fourth
+# build, the third under AddressSanitizer and UndefinedBehaviorSanitizer,
+# runs where the compiler links them, and is skipped, said so, where not.
 counted="-DDW1000_WITH_SPI_COUNT=1 -DDW1000_WITH_PROFILING=1"
+# A delayed send's lead of 60 ms, not 10: a loaded host stalls past 10 ms
+# between a send's arm and its take-back, and the frame then goes on the
+# air (outcome=aired), which the table step does not expect.
+lead="-DDW1000_PROBE_SPITIME_LEAD_US=60000u"
+sanitize="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+if ! echo 'int main(void) { return 0; }' |
+	$cc $sanitize -x c -o "$tmp/sancheck" - > /dev/null 2>&1; then
+    sanitize=
+fi
 for spt in plain "counted $counted" \
-	   "profiled $counted -DDW1000_WITH_PROFILING_SPI=1"; do
+	   "profiled $counted -DDW1000_WITH_PROFILING_SPI=1" \
+	   "sanitized $counted -DDW1000_WITH_PROFILING_SPI=1 $sanitize"; do
     set -- $spt
     sptname=$1; shift
+    if [ "$sptname" = sanitized ] && [ -z "$sanitize" ]; then
+	echo "probe: spitime test (sanitized) skipped: $cc links no sanitizer"
+	continue
+    fi
     echo "probe: building the spitime test ($sptname), port/emulation, spitime.c, $cc"
-    if ! $cc $cflags $sfdopt $inc "$@" -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
+    if ! $cc $cflags $sfdopt $inc $lead "$@" -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
 	    -DDW1000_PROBE_SPITIME_TEST_HOOK=1 -DDW1000_PROBE_SPITIME_EXTRAS=1 \
 	    -Wl,--wrap=_dw1000_spi_send -Wl,--wrap=_dw1000_spi_recv \
 	    -o "$tmp/spitime" "$top/tests/probe/spitime.c" $src $libs \

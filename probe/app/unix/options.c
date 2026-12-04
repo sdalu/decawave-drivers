@@ -70,7 +70,7 @@ usage(FILE *out, const char *prog)
         "              on: the sender's cycle of frames (ROSTEPTX lines), the\n"
         "              receiver's stamps of them (ROSTEPRX lines)\n"
         "  spitime <count>\n"
-        "              time each driver operation count times, 1 to 100000\n"
+        "              time each driver operation count times, 1 to %u\n"
         "              (SPIOP lines, one per path: octets on the bus,\n"
         "              median, P99, min, max, net and raw)\n"
         "\n"
@@ -162,7 +162,7 @@ usage(FILE *out, const char *prog)
         "\n"
         "  --help            this, and exit\n"
         "  --version         the probe's driver and bitters, and exit\n",
-        prog);
+        prog, (unsigned)DW1000_PROBE_SPITIME_COUNT_MAX);
 }
 
 /* A whole number in [min, max]. */

@@ -188,9 +188,23 @@ dw1000_counters_open(void)
 void
 dw1000_counters_read(uint64_t *instructions, uint64_t *cycles)
 {
+    /* The counter is 32 bits on a Cortex-M (the DWT): widened here, a
+     * wrap since the last read carried, so that the difference of two
+     * readings, as spitime takes it, holds across a wrap. */
+    static uint32_t last;
+    static uint64_t high;
+
     *instructions = UINT64_MAX;
-    *cycles       = os_counters_on ? (uint64_t)timing_counter_get()
-                                   : UINT64_MAX;
+    if (!os_counters_on) {
+        *cycles = UINT64_MAX;
+        return;
+    }
+    const uint32_t now = (uint32_t)timing_counter_get();
+
+    if (now < last)
+        high += (uint64_t)1 << 32;
+    last    = now;
+    *cycles = high | now;
 }
 
 void

@@ -587,7 +587,7 @@ The chip clock's is \texttt{-}: \qty{63.8976}{\GHz} does not fit the field, and 
     \texttt{src} & \texttt{bus}: \texttt{bytes} and \texttt{accesses} are the driver's count; \texttt{source}: \texttt{bytes} is computed from the driver's source \\
     \texttt{model} & the octets computed from the source, the count's check; \texttt{-} without the count \\
     \texttt{mismatch} & the samples whose count differs from \texttt{model}; \texttt{-} without the count \\
-    \texttt{outcome} & \texttt{ok}; \texttt{unfinished}, a send whose completion never came; \texttt{other}, a pass that reported something else than its event \\
+    \texttt{outcome} & \texttt{ok}; \texttt{unfinished}, a send whose completion never came; \texttt{other}, a pass that reported something else than its event; \texttt{aired}, a delayed send taken back so near its instant that it may have gone on the air \\
     \texttt{count} & the samples on the line's path \\
     \texttt{refused} & the operation's samples whose call was refused, not timed \\
     \texttt{floored} & the samples faster than the \texttt{empty} median, net 0 \\

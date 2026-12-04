@@ -171,7 +171,14 @@ b_tx_idle(const dw1000_t *dw)
 /* The lead of the delayed operations: above the longest preamble's
  * airtime (4096 symbols, about 4.2 ms), and long enough that the TRXOFF
  * after the sample takes the send back before its instant. */
-#define SPT_LEAD_US   10000u
+#if !defined(DW1000_PROBE_SPITIME_LEAD_US)
+#define DW1000_PROBE_SPITIME_LEAD_US 10000u
+#endif
+#define SPT_LEAD_US   DW1000_PROBE_SPITIME_LEAD_US
+
+/* A delayed send taken back this close to its instant, or later, may
+ * have gone on the air: a host stall between the arm and the TRXOFF. */
+#define SPT_AIR_MARGIN_US 1000u
 
 /* How long a send's completion is waited for after a sample. */
 #define SPT_DONE_US  100000u
@@ -223,8 +230,10 @@ void _dw1000_probe_spitime_span(const char *op, uint32_t transfers,
 /* What became of a sample: the call returned as it should (ok); a send
  * whose completion never came, taken back by TRXOFF (unfinished); a
  * pass that took something else than the event it waited for (other). */
-enum { SPT_OK, SPT_UNFINISHED, SPT_OTHER };
-static const char *const spt_outcome_name[] = { "ok", "unfinished", "other" };
+enum { SPT_OK, SPT_UNFINISHED, SPT_OTHER, SPT_AIRED };
+static const char *const spt_outcome_name[] = {
+    "ok", "unfinished", "other", "aired",
+};
 
 /* The model of an operation whose octets the source model does not
  * follow (the event pass): its octets are the count's alone, `-`
@@ -262,6 +271,9 @@ struct spt {
                                 (DW1000_WITH_SPI_COUNT)                */
     uint32_t    accesses;
     uint8_t     outcome;     /* SPT_OK, or what else became of it       */
+    bool        ticks_chip;  /* the sample's ticks are the chip's, the
+                                run's clock whichever: a latency       */
+    bool        no_event;    /* the sample waited and no event came     */
     uint32_t    mask;        /* the interrupts the chip holds enabled   */
     uint32_t    event_us;    /* a pass operation's wait for its event   */
     uint32_t    empty_ns;    /* the empty line's median: taken off every
@@ -584,11 +596,24 @@ op_txstart(struct spt *s)
     return B_SYS_CTRL;
 }
 
+/* A delayed send armed at @p armed (dw1000_now()), its instant
+ * SPT_LEAD_US out, taken back by TRXOFF: when the take-back comes within
+ * SPT_AIR_MARGIN_US of the instant or after it, the frame may have gone
+ * on the air, and the sample is outcome aired. */
+static void
+spt_takeback(struct spt *s, dw1000_time_t armed)
+{
+    if (dw1000_now() - armed + SPT_AIR_MARGIN_US >= SPT_LEAD_US)
+        s->outcome = SPT_AIRED;
+    dw1000_txrx_off(s->dw);
+}
+
 /* DX_TIME written and the delayed start, then taken back by TRXOFF. The
  * SYS_TIME read that dates it is outside the time. */
 static uint32_t
 op_dxstart(struct spt *s)
 {
+    const dw1000_time_t armed = dw1000_now();
     const uint64_t dx = (dw1000_get_system_time(s->dw) +
                          DW1000_USEC_TO_CLOCK((uint64_t)SPT_LEAD_US)) &
                         SPT_CLOCK_MASK;
@@ -596,7 +621,7 @@ op_dxstart(struct spt *s)
 
     SPT_TIME(s, { dw1000_txrx_set_time(s->dw, dx);
                   rc = dw1000_tx_start(s->dw, DW1000_TX_DELAYED_START); });
-    dw1000_txrx_off(s->dw);
+    spt_takeback(s, armed);
     return rc == 0 ? B_TIME + B_TX_DELAYED + B_TX_ARM : 0;
 }
 
@@ -612,6 +637,7 @@ spt_dxstamp(struct spt *s, size_t ts_offset)
     uint8_t frame[DW1000_PROBE_SPITIME_FRAME_LEN];
     int rc;
 
+    const dw1000_time_t armed = dw1000_now();
     memcpy(frame, s->frame, sizeof(frame));
     SPT_TIME(s, rc = dw1000_tx_extended_send(s->dw, frame, sizeof(frame),
                      DW1000_TX_DELAYED_EMBED_TIMESTAMP              |
@@ -620,7 +646,7 @@ spt_dxstamp(struct spt *s, size_t ts_offset)
                      DW1000_TX_DELAYED_DELAY                        |
                      DW1000_TX_DELAYED_RETRY_DELAY,
                      ts_offset, lead, (uint32_t)0));
-    dw1000_txrx_off(s->dw);
+    spt_takeback(s, armed);
     if (rc != 0)
         return 0;
     return b_tx_idle(s->dw) + ACC(0, sizeof(frame)) + B_WORD +
@@ -793,8 +819,10 @@ spt_pass(struct spt *s)
     /* A wake with nothing pending (an edge the last unmask left) is no
      * event: the status read that tells, untimed, and wait on. */
     do {
-        if (!_dw1000_probe_latch_wait(deadline))
+        if (!_dw1000_probe_latch_wait(deadline)) {
+            s->no_event = true;
             return false;
+        }
     } while (!dw1000_pending_interrupt(s->dw));
     spt_cb.seen = false;
     dw1000_interrupt(s->dw, s->mask, false);
@@ -908,6 +936,7 @@ static struct {
     uint64_t stamp;          /* tx_done: TX_STAMP                       */
     bool     seen;
     uint32_t t0, t1;         /* turnaround: host clock                  */
+    dw1000_time_t armed;     /* turnaround: dw1000_now() at the reply   */
     int      rc;             /* turnaround: the reply's return code     */
 } spt_lat;
 
@@ -934,6 +963,7 @@ spt_lat_rx_hook(bool begin)
     uint8_t frame[DW1000_PROBE_SPITIME_FRAME_LEN];
 
     memset(frame, 0x5a, sizeof(frame));
+    spt_lat.armed = dw1000_now();
 #if DW1000_WITH_EXTENDED_SEND
     spt_lat.rc = dw1000_tx_extended_send(spt_dw, frame, sizeof(frame),
                      DW1000_TX_DELAYED_EMBED_TIMESTAMP              |
@@ -962,19 +992,21 @@ spt_lat_tx_hook(bool begin)
     spt_lat.seen  = true;
 }
 
-/* A latency, @p end less @p start, in chip ticks: negative (past half the
- * 40-bit period) when the stamps do not hold, the sample then outcome
- * other and 0. */
-static uint64_t
-spt_lat_ticks(struct spt *s, uint64_t end, uint64_t start)
+/* The sample's time, a latency, @p end less @p start, in chip ticks.
+ * Negative (past half the 40-bit period) when the stamps do not hold:
+ * the sample is then outcome other and keeps the pass's time, on the
+ * run's clock, as every other-outcome sample does. */
+static void
+spt_lat_set(struct spt *s, uint64_t end, uint64_t start)
 {
     const uint64_t d = (end - start) & SPT_CLOCK_MASK;
 
     if (d > SPT_CLOCK_MASK / 2) {
         s->outcome = SPT_OTHER;
-        return 0;
+        return;
     }
-    return d;
+    s->ticks      = d;
+    s->ticks_chip = true;
 }
 
 /* The air after the RMARKER: the PHY header and the data, @p length
@@ -1017,8 +1049,7 @@ op_eof2cb_rx(struct spt *s)
     }
     _dw1000_probe_rx_frame_at(_dw1000_probe_rx_count() - 1, &f);
     const uint64_t rmarker = f.rx_time + s->dw->config->rx_antenna_delay;
-    s->ticks = spt_lat_ticks(s, spt_lat.sys,
-                             rmarker + spt_air_after(s->dw, f.length));
+    spt_lat_set(s, spt_lat.sys, rmarker + spt_air_after(s->dw, f.length));
     return SPT_LIVE;
 }
 
@@ -1058,10 +1089,10 @@ op_eof2cb_tx(struct spt *s)
         return SPT_LIVE;
     }
     const uint64_t rmarker = spt_lat.stamp - s->dw->config->tx_antenna_delay;
-    s->ticks = spt_lat_ticks(s, spt_lat.sys,
-                             rmarker + spt_air_after(s->dw,
-                                 DW1000_PROBE_SPITIME_FRAME_LEN +
-                                 DW1000_CRC_LENGTH));
+    spt_lat_set(s, spt_lat.sys,
+                rmarker + spt_air_after(s->dw,
+                                        DW1000_PROBE_SPITIME_FRAME_LEN +
+                                        DW1000_CRC_LENGTH));
     return SPT_LIVE;
 }
 
@@ -1079,8 +1110,8 @@ spt_turn_up(struct spt *s)
 
 /* rx_ok's start to its reply accepted, on the host clock: the read-out
  * and the extended send, as a responder makes them. The reply, set
- * SPT_LEAD_US out, is taken back by TRXOFF. Refused when the chip found
- * the reply late. */
+ * SPT_LEAD_US out, is taken back by TRXOFF, outcome aired when that came
+ * too near its instant. Refused when the chip found the reply late. */
 static uint32_t
 op_turnaround(struct spt *s)
 {
@@ -1089,7 +1120,10 @@ op_turnaround(struct spt *s)
     spt_lat.seen = false;
     if (!spt_pass(s))
         return 0;
-    dw1000_txrx_off(s->dw);
+    if (spt_lat.seen && spt_lat.rc == 0)
+        spt_takeback(s, spt_lat.armed);
+    else
+        dw1000_txrx_off(s->dw);
     _dw1000_probe_events_pass(s->dw);
     (void)dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE);
     if (_dw1000_probe_rx_count() == before || !spt_lat.seen) {
@@ -1118,8 +1152,6 @@ struct spt_op {
                                 the chip's                            */
     bool        raw_only;    /* a difference of two timed spans, each
                                 with the clock's cost: not net of it  */
-    bool        chip_ticks;  /* the sample is in chip ticks, whatever
-                                the run's clock                       */
     uint8_t     view;        /* the span its metrics cover: SPT_V_*  */
 };
 
@@ -1171,11 +1203,11 @@ static const struct spt_op spt_ops[] = {
        .host_only = true, .view = SPT_V_CB },
     { .name = "eof2cb_rx",
        .setup = spt_eof_rx_up, .sample = op_eof2cb_rx, .teardown = spt_lat_down,
-       .raw_only = true, .chip_ticks = true,
+       .raw_only = true,
        .view = SPT_V_TO_CB },
     { .name = "eof2cb_tx",
        .setup = spt_eof_tx_up, .sample = op_eof2cb_tx,
-       .teardown = spt_eof_tx_down, .raw_only = true, .chip_ticks = true,
+       .teardown = spt_eof_tx_down, .raw_only = true,
        .view = SPT_V_TO_CB },
     { .name = "turnaround",
        .setup = spt_turn_up, .sample = op_turnaround, .teardown = spt_lat_down,
@@ -1191,6 +1223,9 @@ static const struct spt_op spt_ops[] = {
  * accesses and model, and by whether a send's completion came: one line
  * each, the most taken first. More than SPT_PATHS_MAX are refused. */
 #define SPT_PATHS_MAX 8u
+
+/* Waits in a row with no event after which a pass operation gives up. */
+#define SPT_IDLE_MAX 3u
 
 struct spt_path {
     uint32_t bytes, accesses, model;
@@ -1491,15 +1526,30 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
     s->view = op->view;
 #endif
 
+    uint32_t idle = 0;      /* samples in a row that waited for nothing */
+
     for (uint32_t i = 0; i < count; i++) {
-        s->outcome = SPT_OK;
+        s->outcome    = SPT_OK;
+        s->ticks_chip = false;
+        s->no_event   = false;
         const uint32_t m = op->sample(s);
 
-        /* 0 is a refusal, but for `empty`, which has none. */
+        /* 0 is a refusal, but for `empty`, which has none. Three waits in
+         * a row with no event (no sender on the air) give the operation
+         * up, the rest of its samples refused: a run with no sender then
+         * ends in seconds, not days. */
         if (m == 0 && !empty) {
             refused++;
+            if (!s->no_event)
+                idle = 0;
+            else if (++idle == SPT_IDLE_MAX) {
+                refused += count - 1 - i;
+                r->gave_up++;
+                break;
+            }
             continue;
         }
+        idle = 0;
 #if DW1000_WITH_SPI_COUNT
         /* The octets as counted; the model, from the source, is the
          * check: a sample where the two differ is counted, and kept. */
@@ -1510,12 +1560,15 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
         const uint32_t pi = spt_path_of(paths, &npaths, b, a, m,
                                         s->outcome);
         if (pi == SPT_PATHS_MAX) {
+            /* A ninth path: refused, its mismatch still counted */
+            r->mismatched += DW1000_WITH_SPI_COUNT && m != SPT_LIVE &&
+                             b != m;
             refused++;
             continue;
         }
 
         const uint32_t raw = spt_to_ns(s->ticks, hz,
-                                       s->chip || op->chip_ticks);
+                                       s->chip || s->ticks_chip);
         const uint32_t net = raw > off ? raw - off : 0;
 
         paths[pi].n++;
