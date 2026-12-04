@@ -75,11 +75,30 @@ config DW1000_PROFILING_TXSTRT
 
 DT_CHOSEN_DW1000_PROFILE_COUNTER := decawave,dw1000-profile-counter
 
-config DW1000_PROFILING_SPI
-        bool "Keep the SPI cost of a received and of a sent frame"
+config DW1000_CYCLE_CLOCK
+        bool "A cycle clock to time SPI work with"
 	default n
 	select COUNTER if $(dt_chosen_enabled,$(DT_CHOSEN_DW1000_PROFILE_COUNTER))
 	select TIMING_FUNCTIONS if !$(dt_chosen_enabled,$(DT_CHOSEN_DW1000_PROFILE_COUNTER))
+	help
+	  _dw1000_cycles_get() and _dw1000_cycles_hz() (DW1000_CYCLE_CLOCK),
+	  started before the first transfer and read by nothing inside
+	  one: the probe's spitime role times each driver call with it,
+	  and DW1000_PROFILING_SPI, which selects it, each transfer.
+
+	  The clock is the counter the devicetree chooses as
+	  decawave,dw1000-profile-counter, which must be 32 bits wide
+	  and keep running while the core sleeps: on an nRF52840 a
+	  TIMER at prescaler 0, 16 MHz, elapsed time. Without that
+	  choice, the timing API: on a Cortex-M the DWT cycle counter,
+	  which stops while the core sleeps in WFI, so a transfer the
+	  thread sleeps through (a DMA one) counts only the CPU's own
+	  time around it.
+
+config DW1000_PROFILING_SPI
+        bool "Keep the SPI cost of a received and of a sent frame"
+	default n
+	select DW1000_CYCLE_CLOCK
 	help
 	  Times every SPI transfer and counts it,
 	  for two paths: the event pass that reports a good frame (the
@@ -88,16 +107,8 @@ config DW1000_PROFILING_SPI
 	  per frame, the access count and PSDU ranges, and their sums;
 	  read with dw1000_spi_profile_get(), printed with
 	  dw1000_spi_profile_format(). Two counter reads per
-	  transfer inside a path, and about 2.2 KiB in dw1000_t.
-
-	  The clock is the counter the devicetree chooses as
-	  decawave,dw1000-profile-counter, which must be 32 bits wide
-	  and keep running while the core sleeps: on an nRF52840 a
-	  TIMER at prescaler 0, 16 MHz. The times are then elapsed
-	  time. Without that choice, the timing API: on a Cortex-M the
-	  DWT cycle counter, which stops while the core sleeps in WFI,
-	  so a transfer the thread sleeps through counts only the
-	  CPU's own time around it.
+	  transfer inside a path, and about 2.2 KiB in dw1000_t. The
+	  clock is DW1000_CYCLE_CLOCK's.
 
 config DW1000_PROPRIETARY_PREAMBLE_LENGTH
         bool "Add support for proprietary preamble length"

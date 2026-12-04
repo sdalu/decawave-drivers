@@ -136,7 +136,8 @@ _dw1000_delay_msec(uint16_t ms) {
 /* A host clock, dw1000_now() in src/osal.c (<dw1000/dw1000_time.h>). */
 #define DW1000_HOST_CLOCK 1
 
-/* The cycle clock of DW1000_WITH_PROFILING_SPI, a 32-bit counter, so
+/* The cycle clock (CONFIG_DW1000_CYCLE_CLOCK, which
+ * CONFIG_DW1000_PROFILING_SPI selects), a 32-bit counter, so
  * that a difference of two readings kept to 32 bits wraps correctly.
  * Started by _dw1000_spi_low_speed() (src/osal.c), which
  * dw1000_initialise() calls before any transfer.
@@ -153,7 +154,7 @@ _dw1000_delay_msec(uint16_t ms) {
  *
  * The kernel's cycle counter would do for neither, at 32768 Hz on an
  * nRF52 with the RTC system timer. */
-#if DW1000_WITH_PROFILING_SPI
+#if defined(CONFIG_DW1000_CYCLE_CLOCK)
 #define DW1000_CYCLE_CLOCK 1
 
 #if DT_HAS_CHOSEN(decawave_dw1000_profile_counter)

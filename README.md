@@ -194,6 +194,13 @@ two transfers, which is slow, so an access of at most this many octets
 on the nRF52840, 32 on the other Nordic nRF SoCs and 0 (off) everywhere
 else.
 
+Another gives the Zephyr port a cycle clock without the SPI profile:
+`CONFIG_DW1000_CYCLE_CLOCK` (`CONFIG_DW1000_PROFILING_SPI` selects it).
+It is the counter the devicetree chooses as
+`decawave,dw1000-profile-counter`, elapsed time (a 16 MHz TIMER on the
+nRF52840), else the CPU's DWT counter, which stops while the core
+sleeps. The probe's `spitime` role times with it.
+
 How much it gains depends on the controller (median of 200 accesses):
 
 | Controller          | Gain per access | Useful up to                |
