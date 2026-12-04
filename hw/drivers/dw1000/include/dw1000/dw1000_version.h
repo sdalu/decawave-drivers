@@ -32,9 +32,9 @@
 /** Major version of the release */
 #define DW1000_VERSION_MAJOR 1
 /** Minor version of the release */
-#define DW1000_VERSION_MINOR 7
+#define DW1000_VERSION_MINOR 8
 /** Patch version of the release */
-#define DW1000_VERSION_PATCH 1
+#define DW1000_VERSION_PATCH 0
 
 /* Composed rather than spelled out, so the numbers above stay the only
  * copy. The two levels are the usual stringify dance: the inner one is

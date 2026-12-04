@@ -709,6 +709,35 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.8.0
+
+- The probe gains the `spitime` role: `probe spitime COUNT` times each
+  low-level driver operation, one driver call per sample, on the node it
+  runs on. `--clock=host` (the default: the port's cycle clock, or
+  `dw1000_now()`) or `--clock=chip` (the chip's `SYS_TIME`). It prints a
+  `SPITIME` banner and one `SPIOP` line per operation: the octets the
+  call puts on the bus and the count, median, P99, minimum and maximum
+  in ns, every sample net of the `empty` line's median. It first listens
+  up to 2 s for one frame (`frame=` in the banner). API:
+  `dw1000/probe/spitime.h`, `dw1000_probe_spitime_run()`,
+  `DW1000_PROBE_ROLE_SPITIME`. A board shell adds the role to offer it.
+- Zephyr: `CONFIG_DW1000_CYCLE_CLOCK` gives the port's cycle clock
+  without the SPI profile; `CONFIG_DW1000_PROFILING_SPI` selects it.
+- `twr_resp` times its RESPONSE three ways: at once (the default),
+  `--reply-lead=US` (a delayed send at the POLL's RX timestamp plus US)
+  or `--reply-wait=US` (the host waits US from the rx_ok, then sends).
+  REPORT gains the mode and US after every existing field: its payload
+  is 46 octets, and `DW1000_PROBE_TWR_PAYLOAD_MIN` and `--payload`'s
+  floor move from 55 to 60. The TWR, TWRR and READY lines gain `reply=`
+  and `reply_us=`. `DW1000_PROBE_RECORD_MAX` is 1018,
+  `DW1000_PROBE_TWRR_MAX` 416.
+- A 1.8.0 initiator drops a 1.7.x responder's REPORT as short: upgrade
+  both ends of a ranging pair together. A 1.7.x initiator still reads a
+  1.8.0 responder's REPORT.
+- `rxoffstep-analyse.rb` skips a line that only starts with a frame's
+  fields (the Unix probe's `TX power:` line) instead of counting it
+  damaged.
+
 ### 1.7.1
 
 - The probe's advance role is renamed `rxoffstep`: `probe rxoffstep
