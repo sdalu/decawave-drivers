@@ -35,8 +35,8 @@ typedef enum {
     DW1000_PROBE_ROLE_TX,              /**< transmit only: heats the far end      */
     DW1000_PROBE_ROLE_RX,              /**< receive only: heats this end          */
     DW1000_PROBE_ROLE_TEMPERATURE,     /**< radio stopped, sample the die         */
-    DW1000_PROBE_ROLE_ADVANCE,         /**< the counter's advance, receiver off
-                                            against on (advance.h)            */
+    DW1000_PROBE_ROLE_RXOFFSTEP,         /**< the counter's advance, receiver off
+                                            against on (rxoffstep.h)            */
     DW1000_PROBE_ROLE__COUNT
 } dw1000_probe_role_t;
 
@@ -47,7 +47,7 @@ typedef enum {
  * reference instrument's own role names so that a record from either
  * names its role the same way:
  *
- *     "twr_init"  "twr_resp"  "tx"  "rx"  "temperature"  "advance"
+ *     "twr_init"  "twr_resp"  "tx"  "rx"  "temperature"  "rxoffstep"
  *
  * They are written out here because this is where a `resp`-versus-
  * `twr_resp` drift would otherwise happen unseen, inside an

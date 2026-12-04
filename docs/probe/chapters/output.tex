@@ -267,7 +267,7 @@ After the radio, the line says what the run read with:
   \item \texttt{dblbuff} and \texttt{rxauto}, from the driver's configuration;
   \item \texttt{send} (\texttt{immediate} or \texttt{delayed}, or \texttt{-} for a role that sends nothing) and \texttt{cir} (0 or 1), from the role, which knows them and the chip does not.
 \end{itemize}
-The two-way exchanges send immediately, \texttt{tx} with \texttt{--lead} and \texttt{advance send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{advance receive} send nothing.
+The two-way exchanges send immediately, \texttt{tx} with \texttt{--lead} and \texttt{rxoffstep send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{rxoffstep receive} send nothing.
 \texttt{cir} is 1 for a two-way run given \texttt{--cir}, 0 everywhere else.
 A two-way run given \texttt{--payload} adds \texttt{payload=} after \texttt{cir=}, the padded length in octets (\cref{sec:running-payload}).
 A run without it has no \texttt{payload=} key, and its line is the one it always was.
@@ -307,8 +307,8 @@ Each role ends with a summary line of its own.
   \item \texttt{rx}: \texttt{rx: N receiver overruns} when both buffers were held and frames were lost.
         The chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
         So this line counts only on a node set otherwise.
-  \item \texttt{advance send}, the counts of \cref{tab:output-advtx}'s \texttt{status}: \texttt{advance: N frames, S sent,} \texttt{L late, R refused, X lost,} \texttt{C cancelled, A aired}.
-  \item \texttt{advance receive}: \texttt{advance: N frames received over S s,} \texttt{F foreign, J rejected, O lost to the ring}: the frames of the role's, the other frames heard, the receptions the chip rejected, and the frames the capture ring lost before they were read.
+  \item \texttt{rxoffstep send}, the counts of \cref{tab:output-rosteptx}'s \texttt{status}: \texttt{rxoffstep: N frames, S sent,} \texttt{L late, R refused, X lost,} \texttt{C cancelled, A aired}.
+  \item \texttt{rxoffstep receive}, the frames of the role's, the other frames heard, the receptions the chip rejected, and the frames the capture ring lost before they were read: \texttt{rxoffstep: N frames received over S s,} \texttt{F foreign, J rejected,} \texttt{O lost to the ring}.
 \end{itemize}
 
 \section{The status}\label{sec:output-status}
@@ -405,14 +405,14 @@ A gap too short shows as \texttt{no-response} records.
 A single-sided CIR run pauses \qty{4}{\ms} before REPORT instead of \qty{2}{\ms}, at both ends, so the initiator's CIR read is done before the REPORT comes.
 Both ends must be given \texttt{--cir} for the two pauses to agree.
 
-\section{The advance lines: \texttt{ADVTX} and \texttt{ADVRX}}\label{sec:output-advance}
+\section{The advance lines: \texttt{ROSTEPTX} and \texttt{ROSTEPRX}}\label{sec:output-rxoffstep}
 
-The sender's lines are \texttt{SETUP}, an \texttt{ADVANCE} banner, then per cycle a \texttt{TEMP} line and one \texttt{ADVTX} line per frame, in send order:
+The sender's lines are \texttt{SETUP}, a \texttt{RXOFFSTEP} banner, then per cycle a \texttt{TEMP} line and one \texttt{ROSTEPTX} line per frame, in send order:
 
 \begin{lstlisting}[style=out]
-ADVANCE side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
-ADVTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
-ADVTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
+RXOFFSTEP side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
+ROSTEPTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
+ROSTEPTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
 \end{lstlisting}
 
 The banner repeats the cycle's values in microseconds (\texttt{first\_us} the long lead, \texttt{fired\_us} the short one) and says which code made the run:
@@ -429,7 +429,7 @@ The banner repeats the cycle's values in microseconds (\texttt{first\_us} the lo
     \toprule
     Key & What it is \\
     \midrule
-    \texttt{kind} & \texttt{I} \texttt{D} \texttt{X} \texttt{Y} \texttt{W} \texttt{V} \texttt{C}, as \cref{tab:advance-cycle} has them \\
+    \texttt{kind} & \texttt{I} \texttt{D} \texttt{X} \texttt{Y} \texttt{W} \texttt{V} \texttt{C}, as \cref{tab:rxoffstep-cycle} has them \\
     \texttt{seq} & the frame's number in the run, from 1; the analyser pairs on it \\
     \texttt{cycle}, \texttt{index} & the cycle, from 0, and the frame's place in it, from 0 \\
     \texttt{lead\_us} & D, X, Y: the lead of the send that fired; C: the lead it was armed at; W: the idle time; V: the on time; I: 0 \\
@@ -440,13 +440,13 @@ The banner repeats the cycle's values in microseconds (\texttt{first\_us} the lo
     \texttt{status} & \texttt{ok}; \texttt{cancelled} (C, never on the air); \texttt{aired} (X or C out at its first instant, before the \texttt{TRXOFF} that was to take it back; left out of the analysis); \texttt{late}, \texttt{busy}, \texttt{refused} (the start refused); \texttt{lost} (no completion) \\
     \bottomrule
   \end{tabularx}
-  \caption{The keys of an \texttt{ADVTX} line.}\label{tab:output-advtx}
+  \caption{The keys of an \texttt{ROSTEPTX} line.}\label{tab:output-rosteptx}
 \end{table}
 
-The receiver's banner is \texttt{ADVANCE side=receive seconds=...} with the same three identities, then one \texttt{ADVRX} line per frame of the role's it heard:
+The receiver's banner is \texttt{RXOFFSTEP side=receive seconds=...} with the same three identities, then one \texttt{ROSTEPRX} line per frame of the role's it heard:
 
 \begin{lstlisting}[style=out]
-ADVRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=advance run=-
+ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=advance run=-
 \end{lstlisting}
 
 \texttt{kind}, \texttt{seq}, \texttt{cycle}, \texttt{index} and \texttt{lead\_us} are the frame's, as the sender sent them.
@@ -481,11 +481,11 @@ A delayed frame the chip refused (\texttt{late}, \texttt{busy}, \texttt{refused}
 
 With the receiver never on there is no \texttt{TRXOFF} to count from, and \texttt{off\_us} is \texttt{-}.
 V is the exception: its receiver is on before it in every run, so it always has one.
-\Cref{sec:advance-off} says why.
+\Cref{sec:rxoffstep-off} says why.
 
-\section{The analysis: \texttt{advance-analyse.rb}}\label{sec:output-analyse}
+\section{The analysis: \texttt{rxoffstep-analyse.rb}}\label{sec:output-analyse}
 
-\texttt{probe/tools/advance-analyse.rb} reads the two logs, the sender's first, and skips every line but \texttt{ADVTX} and \texttt{ADVRX}.
+\texttt{probe/tools/rxoffstep-analyse.rb} reads the two logs, the sender's first, and skips every line but \texttt{ROSTEPTX} and \texttt{ROSTEPRX}.
 It also reads logs in a positional form, \texttt{TX} or \texttt{RX}, then the kind, the frame number, the lead in \unit{\ms} and the stamp; these carry no off time.
 Its output, on the emulation's logs (\texttt{make tests}), where every condition is 0:
 
@@ -509,7 +509,7 @@ Y      2.000     3   0     +0.00    0.01      0.01   +0.000  17.087       +0.000
 
 The first line counts the frames of each log.
 \texttt{unreceived} lists the frame numbers the receiver missed; \texttt{unpaired}, the events left outside a pair; \texttt{damaged}, the numbers of the lines of each log skipped because they do not parse (a key that lost its \texttt{=}, a stamp that lost a digit), which a console that drops characters produces.
-The second is the drift of the two clocks over the whole run, from the pairs with nothing between (\cref{sec:advance-method}).
+The second is the drift of the two clocks over the whole run, from the pairs with nothing between (\cref{sec:rxoffstep-method}).
 Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the control, the pairs with nothing between.
 
 \begin{table}[htbp]
@@ -537,12 +537,12 @@ X is listed at the lead it fired with.
 So its \texttt{rate\_ppm} is over \qty{2}{\ms}, though its receiver was off about \qty{17}{\ms}; its \texttt{rate\_off\_ppm} is over the \qty{17}{\ms}.
 A short off time magnifies the stamps' noise: V's \qty{113}{\us} above turns \qty{0.01}{\ns} into \qty{0.09}{ppm}.
 
-Every figure is a median, and so is the drift each pair takes (\cref{sec:advance-method}).
+Every figure is a median, and so is the drift each pair takes (\cref{sec:rxoffstep-method}).
 A few pairs per run are far off: a stamp taken on a wrong edge, or a control gap the sender's receiver spent off because a frame it heard stopped it, which gains the whole effect.
 A mean carries them: two runs a minute apart whose medians agree to \qty{0.2}{\ns} gave means \qty{20}{\ns} apart, and control pairs that jumped, averaged into the drift, took a quarter off every advance.
 A condition with many outliers, or an interval wider than its spread, is a run to look at before its median is quoted.
 
-Several receivers can listen to one sender, \texttt{advance receive} on each; their logs follow the sender's: \texttt{advance-analyse.rb tx.log rx1.log rx2.log}.
+Several receivers can listen to one sender, \texttt{rxoffstep receive} on each; their logs follow the sender's: \texttt{rxoffstep-analyse.rb tx.log rx1.log rx2.log}.
 Each is analysed on its own, under its path, then together: per further receiver and condition, its advance less the first's, pair by pair over the pairs both made, with the same columns (\texttt{rx} the receiver's place).
 The advance is the sender's, so the difference is 0 within the stamps' noise; one that is not is on a receiver's side.
 A run with the receiver never on has no off time: it is read by its advance and \texttt{rate\_ppm}.

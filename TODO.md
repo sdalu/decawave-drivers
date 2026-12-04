@@ -219,7 +219,7 @@ checked against the model, and needs the list of a real pass first: the
 SPI profile counts accesses, it does not name them.
 
 
-## Forced clocks and RF blocks in the advance role
+## Forced clocks and RF blocks in the rxoffstep role
 
 **Status**: designed, not built; deferred. Which layer holds the
 register writes is the open decision.
@@ -234,7 +234,7 @@ the idle included; the probe cannot, so it cannot reproduce those runs.
 
 ### Design
 
-An advance sender option, `--force=sys,rx,pll,ldo`, written once before
+An rxoffstep sender option, `--force=sys,rx,pll,ldo`, written once before
 the first frame and left for the run:
 
 | Name  | Register, field                         | Value  |

@@ -6,9 +6,9 @@
  */
 
 /**
- * The advance role: a sender's cycle of immediate and delayed frames,
- * and a receiver that timestamps them. See <dw1000/probe/advance.h> for
- * the contract and probe/DESIGN.md, "The advance role", for the cycle.
+ * The rxoffstep role: a sender's cycle of immediate and delayed frames,
+ * and a receiver that timestamps them. See <dw1000/probe/rxoffstep.h> for
+ * the contract and probe/DESIGN.md, "The rxoffstep role", for the cycle.
  *
  * The sender drives the transmitter by hand and waits for each frame's
  * completion before the next, so that no frame is written while another
@@ -25,7 +25,7 @@
 
 #include <dw1000/dw1000.h>
 #include <dw1000/dw1000_version.h>
-#include <dw1000/probe/advance.h>
+#include <dw1000/probe/rxoffstep.h>
 #include <dw1000/probe/osal.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/record.h>
@@ -39,60 +39,60 @@
 /* Parameters                                                           */
 /*======================================================================*/
 
-#define ADV_CLOCK_MASK ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
+#define ROS_CLOCK_MASK ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
 
 /* How long the receiver's loop waits on the latch with nothing coming:
  * a pass on the timeout covers an interrupt edge that was missed. */
-#define ADV_TICK_US    50000u
+#define ROS_TICK_US    50000u
 
 /* The kinds a frame of the role's carries. */
-static const char adv_kinds[] = "IDXYWVC";
+static const char ros_kinds[] = "IDXYWVC";
 
 static bool
-adv_in_range(uint32_t us)
+ros_in_range(uint32_t us)
 {
-    return us >= 1 && us <= DW1000_PROBE_ADVANCE_LEAD_MAX_US;
+    return us >= 1 && us <= DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US;
 }
 
 uint32_t
-dw1000_probe_advance_cycle_frames(const struct dw1000_probe_advance_params *p)
+dw1000_probe_rxoffstep_cycle_frames(const struct dw1000_probe_rxoffstep_params *p)
 {
     /* I D I X I D I, the closing I, then each optional event and the I
-     * after it: as adv_cycle() sends them. */
+     * after it: as ros_cycle() sends them. */
     return 8u + (p->idleoff ? 4u : 0u) + (p->cancel ? 2u : 0u) +
            2u * ((uint32_t)p->dsweeps + p->sweeps + p->onsweeps);
 }
 
 bool
-dw1000_probe_advance_params_valid(const struct dw1000_probe_advance_params *p,
+dw1000_probe_rxoffstep_params_valid(const struct dw1000_probe_rxoffstep_params *p,
                                   const char **why)
 {
     const char *w = NULL;
 
     if (p->cycles == 0)
         w = "at least one cycle";
-    else if (!adv_in_range(p->first_us) || !adv_in_range(p->fired_us))
+    else if (!ros_in_range(p->first_us) || !ros_in_range(p->fired_us))
         w = "each lead from 1 us to 40 ms";
-    else if (p->fired_us < DW1000_PROBE_ADVANCE_CANCEL_US ||
+    else if (p->fired_us < DW1000_PROBE_RXOFFSTEP_CANCEL_US ||
              p->fired_us >= p->first_us)
         w = "the short lead from 1 ms (X's margin) and below the long one";
-    else if (!adv_in_range(p->gap_us))
+    else if (!ros_in_range(p->gap_us))
         w = "a gap from 1 us to 40 ms";
-    else if (p->sweeps > DW1000_PROBE_ADVANCE_SWEEP_MAX ||
-             p->onsweeps > DW1000_PROBE_ADVANCE_SWEEP_MAX ||
-             p->dsweeps > DW1000_PROBE_ADVANCE_SWEEP_MAX)
+    else if (p->sweeps > DW1000_PROBE_RXOFFSTEP_SWEEP_MAX ||
+             p->onsweeps > DW1000_PROBE_RXOFFSTEP_SWEEP_MAX ||
+             p->dsweeps > DW1000_PROBE_RXOFFSTEP_SWEEP_MAX)
         w = "too many sweep values";
     for (unsigned i = 0; w == NULL && i < p->sweeps; i++)
-        if (!adv_in_range(p->sweep_us[i]))
+        if (!ros_in_range(p->sweep_us[i]))
             w = "each sweep value from 1 us to 40 ms";
     for (unsigned i = 0; w == NULL && i < p->onsweeps; i++)
-        if (!adv_in_range(p->onsweep_us[i]))
+        if (!ros_in_range(p->onsweep_us[i]))
             w = "each on time from 1 us to 40 ms";
     for (unsigned i = 0; w == NULL && i < p->dsweeps; i++)
-        if (!adv_in_range(p->dsweep_us[i]))
+        if (!ros_in_range(p->dsweep_us[i]))
             w = "each D lead from 1 us to 40 ms";
     if (w == NULL &&
-        p->cycles > UINT32_MAX / dw1000_probe_advance_cycle_frames(p))
+        p->cycles > UINT32_MAX / dw1000_probe_rxoffstep_cycle_frames(p))
         w = "too many cycles: the frame numbers would wrap";
 
     if (why != NULL)
@@ -101,7 +101,7 @@ dw1000_probe_advance_params_valid(const struct dw1000_probe_advance_params *p,
 }
 
 size_t
-dw1000_probe_advance_parse_ms(const char *s, uint32_t *out, size_t max)
+dw1000_probe_rxoffstep_parse_ms(const char *s, uint32_t *out, size_t max)
 {
     size_t n = 0;
 
@@ -116,7 +116,7 @@ dw1000_probe_advance_parse_ms(const char *s, uint32_t *out, size_t max)
             ms = ms * 10 + (uint64_t)(*s - '0');
             /* Past the most already: the bound below refuses it, and
              * the product stays far inside 64 bits. */
-            if (ms > DW1000_PROBE_ADVANCE_LEAD_MAX_US)
+            if (ms > DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US)
                 return 0;
         }
         if (*s == '.') {
@@ -134,7 +134,7 @@ dw1000_probe_advance_parse_ms(const char *s, uint32_t *out, size_t max)
             frac *= 10;
 
         const uint64_t us = ms * 1000 + frac;
-        if (us < 1 || us > DW1000_PROBE_ADVANCE_LEAD_MAX_US || n == max)
+        if (us < 1 || us > DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US || n == max)
             return 0;
         out[n++] = (uint32_t)us;
 
@@ -167,7 +167,7 @@ get_u32le(const uint8_t *p)
 
 /* A list of microseconds as the banner prints it: `100,250`, or `-`. */
 static const char *
-adv_list(char *buf, size_t len, const uint32_t *v, unsigned n)
+ros_list(char *buf, size_t len, const uint32_t *v, unsigned n)
 {
     size_t used = 0;
 
@@ -181,7 +181,7 @@ adv_list(char *buf, size_t len, const uint32_t *v, unsigned n)
 /* The driver's version, the application's identity and the firmware's
  * commit: which code produced the run, on every platform. */
 static void
-adv_banner(const struct dw1000_probe_advance_params *p, bool send,
+ros_banner(const struct dw1000_probe_rxoffstep_params *p, bool send,
            uint32_t seconds, const struct dw1000_probe_origin *o,
            void (*emit_line)(const char *line))
 {
@@ -190,22 +190,22 @@ adv_banner(const struct dw1000_probe_advance_params *p, bool send,
 
     if (send)
         snprintf(line, sizeof(line),
-                 "ADVANCE side=send cycles=%" PRIu32 " first_us=%" PRIu32
+                 "RXOFFSTEP side=send cycles=%" PRIu32 " first_us=%" PRIu32
                  " fired_us=%" PRIu32 " gap_us=%" PRIu32 " rxon=%d"
                  " idleoff=%d cancel=%d dsweep_us=%s sweep_us=%s onsweep_us=%s"
                  " driver=%s app=%s"
                  " firmware=%s node=%s role=%s run=-",
                  p->cycles, p->first_us, p->fired_us, p->gap_us,
                  p->rxon ? 1 : 0, p->idleoff ? 1 : 0, p->cancel ? 1 : 0,
-                 adv_list(dsweep, sizeof(dsweep), p->dsweep_us, p->dsweeps),
-                 adv_list(sweep, sizeof(sweep), p->sweep_us, p->sweeps),
-                 adv_list(onsweep, sizeof(onsweep), p->onsweep_us,
+                 ros_list(dsweep, sizeof(dsweep), p->dsweep_us, p->dsweeps),
+                 ros_list(sweep, sizeof(sweep), p->sweep_us, p->sweeps),
+                 ros_list(onsweep, sizeof(onsweep), p->onsweep_us,
                           p->onsweeps),
                  DW1000_VERSION_FULL, fmt_str(p->app), fmt_str(p->firmware),
                  fmt_str(o->node), dw1000_probe_role_name(o->role));
     else
         snprintf(line, sizeof(line),
-                 "ADVANCE side=receive seconds=%" PRIu32 " driver=%s app=%s"
+                 "RXOFFSTEP side=receive seconds=%" PRIu32 " driver=%s app=%s"
                  " firmware=%s node=%s role=%s run=-",
                  seconds, DW1000_VERSION_FULL, fmt_str(p->app),
                  fmt_str(p->firmware), fmt_str(o->node),
@@ -220,10 +220,10 @@ adv_banner(const struct dw1000_probe_advance_params *p, bool send,
 
 struct sender {
     dw1000_t                                 *dw;
-    const struct dw1000_probe_advance_params *p;
+    const struct dw1000_probe_rxoffstep_params *p;
     struct dw1000_probe_origin                origin;
     void                                    (*emit_line)(const char *line);
-    struct dw1000_probe_advance_send_result  *r;
+    struct dw1000_probe_rxoffstep_send_result  *r;
     uint32_t                                  seq;    /* the last frame's */
     uint32_t                                  cycle;
     uint8_t                                   index;  /* the next frame's */
@@ -250,7 +250,7 @@ struct attempt {
 };
 
 static void
-adv_sleep(struct sender *s, uint32_t us)
+ros_sleep(struct sender *s, uint32_t us)
 {
     _dw1000_probe_events_sleep(s->dw, dw1000_now() + us);
 }
@@ -258,7 +258,7 @@ adv_sleep(struct sender *s, uint32_t us)
 /* rxon: the receiver off before the next frame is written, and the
  * host time of it noted for the frame's off time. */
 static void
-adv_rx_off(struct sender *s, struct attempt *a)
+ros_rx_off(struct sender *s, struct attempt *a)
 {
     if (!s->p->rxon)
         return;
@@ -269,9 +269,9 @@ adv_rx_off(struct sender *s, struct attempt *a)
 
 /* The next frame, numbered and written with its frame control. */
 static void
-adv_load(struct sender *s, char kind, uint32_t lead_us)
+ros_load(struct sender *s, char kind, uint32_t lead_us)
 {
-    uint8_t f[DW1000_PROBE_ADVANCE_FRAME_LEN];
+    uint8_t f[DW1000_PROBE_RXOFFSTEP_FRAME_LEN];
 
     s->seq++;
     f[0] = 'a'; f[1] = 'd'; f[2] = 'v';
@@ -288,16 +288,16 @@ adv_load(struct sender *s, char kind, uint32_t lead_us)
 /* A delayed start @p lead_us after a SYS_TIME read: the rc of the start,
  * @p dx the instant programmed. */
 static int
-adv_arm(struct sender *s, uint32_t lead_us, uint64_t *dx)
+ros_arm(struct sender *s, uint32_t lead_us, uint64_t *dx)
 {
     *dx = (dw1000_get_system_time(s->dw) +
-           DW1000_USEC_TO_CLOCK((uint64_t)lead_us)) & ADV_CLOCK_MASK;
+           DW1000_USEC_TO_CLOCK((uint64_t)lead_us)) & ROS_CLOCK_MASK;
     dw1000_txrx_set_time(s->dw, *dx);
     return dw1000_tx_start(s->dw, DW1000_TX_DELAYED_START);
 }
 
 static const char *
-adv_u64(char *buf, size_t len, bool has, uint64_t v)
+ros_u64(char *buf, size_t len, bool has, uint64_t v)
 {
     if (!has)
         return "-";
@@ -306,18 +306,18 @@ adv_u64(char *buf, size_t len, bool has, uint64_t v)
 }
 
 static const char *
-adv_i64(char *buf, size_t len, int64_t v)
+ros_i64(char *buf, size_t len, int64_t v)
 {
-    return adv_u64(buf, len, v >= 0, (uint64_t)v);
+    return ros_u64(buf, len, v >= 0, (uint64_t)v);
 }
 
 /* After a start: its completion waited for, its TX_STAMP read, the
  * receiver back on under rxon, its line emitted, then the gap. A start
- * with no completion within its lead and DW1000_PROBE_ADVANCE_DONE_US is
+ * with no completion within its lead and DW1000_PROBE_RXOFFSTEP_DONE_US is
  * taken back by TRXOFF, so that the next frame is not refused as busy
  * behind it. @p done_before is the completion count before the start. */
 static void
-adv_finish(struct sender *s, const struct attempt *a, uint32_t done_before)
+ros_finish(struct sender *s, const struct attempt *a, uint32_t done_before)
 {
     dw1000_t   *dw = s->dw;
     const char *status;
@@ -345,7 +345,7 @@ adv_finish(struct sender *s, const struct attempt *a, uint32_t done_before)
         s->r->cancelled++;
     } else if (a->rc == 0) {
         const dw1000_time_t deadline =
-            dw1000_now() + a->wait_us + DW1000_PROBE_ADVANCE_DONE_US;
+            dw1000_now() + a->wait_us + DW1000_PROBE_RXOFFSTEP_DONE_US;
 
         while (_dw1000_probe_tx_count() == done_before &&
                dw1000_now() < deadline)
@@ -374,24 +374,24 @@ adv_finish(struct sender *s, const struct attempt *a, uint32_t done_before)
         (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 
     snprintf(line, sizeof(line),
-             "ADVTX kind=%c seq=%" PRIu32 " cycle=%" PRIu32 " index=%u"
+             "ROSTEPTX kind=%c seq=%" PRIu32 " cycle=%" PRIu32 " index=%u"
              " lead_us=%" PRIu32 " tx=%s dx=%s off_us=%s on_us=%s status=%s"
              " node=%s role=%s run=-",
              a->kind, s->seq, s->cycle, (unsigned)s->index, a->lead_us,
-             adv_u64(b_tx, sizeof(b_tx), has_ts, ts),
-             adv_u64(b_dx, sizeof(b_dx), a->armed, a->dx),
-             adv_i64(b_off, sizeof(b_off), off_us),
-             adv_i64(b_on, sizeof(b_on), a->on_us),
+             ros_u64(b_tx, sizeof(b_tx), has_ts, ts),
+             ros_u64(b_dx, sizeof(b_dx), a->armed, a->dx),
+             ros_i64(b_off, sizeof(b_off), off_us),
+             ros_i64(b_on, sizeof(b_on), a->on_us),
              status, fmt_str(s->origin.node),
              dw1000_probe_role_name(s->origin.role));
     s->emit_line(line);
     s->index++;
 
-    adv_sleep(s, s->p->gap_us);
+    ros_sleep(s, s->p->gap_us);
 }
 
 static struct attempt
-adv_attempt(char kind, uint32_t lead_us)
+ros_attempt(char kind, uint32_t lead_us)
 {
     return (struct attempt){ .kind = kind, .lead_us = lead_us,
                              .on_us = -1 };
@@ -399,30 +399,30 @@ adv_attempt(char kind, uint32_t lead_us)
 
 /* I: at once. */
 static void
-adv_immediate(struct sender *s)
+ros_immediate(struct sender *s)
 {
-    struct attempt a = adv_attempt('I', 0);
+    struct attempt a = ros_attempt('I', 0);
 
-    adv_rx_off(s, &a);
-    adv_load(s, a.kind, 0);
+    ros_rx_off(s, &a);
+    ros_load(s, a.kind, 0);
     const uint32_t before = _dw1000_probe_tx_count();
     a.rc = dw1000_tx_start(s->dw, DW1000_TX_IMMEDIATE);
-    adv_finish(s, &a, before);
+    ros_finish(s, &a, before);
 }
 
 /* D: a delayed send @p lead_us ahead. */
 static void
-adv_delayed(struct sender *s, uint32_t lead_us)
+ros_delayed(struct sender *s, uint32_t lead_us)
 {
-    struct attempt a = adv_attempt('D', lead_us);
+    struct attempt a = ros_attempt('D', lead_us);
 
-    adv_rx_off(s, &a);
-    adv_load(s, a.kind, lead_us);
+    ros_rx_off(s, &a);
+    ros_load(s, a.kind, lead_us);
     const uint32_t before = _dw1000_probe_tx_count();
     a.wait_us = lead_us;
     a.armed   = true;
-    a.rc      = adv_arm(s, lead_us, &a.dx);
-    adv_finish(s, &a, before);
+    a.rc      = ros_arm(s, lead_us, &a.dx);
+    ros_finish(s, &a, before);
 }
 
 /* The send armed at the long lead, taken back the short lead short of
@@ -432,13 +432,13 @@ adv_delayed(struct sender *s, uint32_t lead_us)
  * that went out at the instant all the same is counted, and says so.
  * True when it went out. */
 static bool
-adv_take_back(struct sender *s, struct attempt *a, uint64_t *dx)
+ros_take_back(struct sender *s, struct attempt *a, uint64_t *dx)
 {
-    const struct dw1000_probe_advance_params *p = s->p;
+    const struct dw1000_probe_rxoffstep_params *p = s->p;
     const uint32_t      before = _dw1000_probe_tx_count();
     const dw1000_time_t t_arm  = dw1000_now();
 
-    a->rc = adv_arm(s, p->first_us, dx);
+    a->rc = ros_arm(s, p->first_us, dx);
     if (a->rc != 0) {
         /* Refused: nothing to take back, the off time ends here. */
         a->has_end = true;
@@ -459,15 +459,15 @@ adv_take_back(struct sender *s, struct attempt *a, uint64_t *dx)
  * of it whatever rxon says, re-armed at the short lead: off for the long
  * lead in all. */
 static void
-adv_rearmed(struct sender *s)
+ros_rearmed(struct sender *s)
 {
-    const struct dw1000_probe_advance_params *p = s->p;
-    struct attempt a = adv_attempt('X', p->fired_us);
+    const struct dw1000_probe_rxoffstep_params *p = s->p;
+    struct attempt a = ros_attempt('X', p->fired_us);
     uint64_t first_dx;
 
-    adv_rx_off(s, &a);
-    adv_load(s, a.kind, p->fired_us);
-    const bool aired = adv_take_back(s, &a, &first_dx);
+    ros_rx_off(s, &a);
+    ros_load(s, a.kind, p->fired_us);
+    const bool aired = ros_take_back(s, &a, &first_dx);
     const uint32_t before = _dw1000_probe_tx_count();
     if (aired) {
         /* Out at the long lead: its line says so. */
@@ -479,27 +479,27 @@ adv_rearmed(struct sender *s)
         a.has_end = false;
         a.wait_us = p->fired_us;
         a.armed   = true;
-        a.rc      = adv_arm(s, p->fired_us, &a.dx);
+        a.rc      = ros_arm(s, p->fired_us, &a.dx);
     }
-    adv_finish(s, &a, before);
+    ros_finish(s, &a, before);
 }
 
 /* Y: idle for the long lead less the short one, then a delayed send at
  * the short lead: off for the long lead in all, as X. */
 static void
-adv_idle_delayed(struct sender *s)
+ros_idle_delayed(struct sender *s)
 {
-    const struct dw1000_probe_advance_params *p = s->p;
-    struct attempt a = adv_attempt('Y', p->fired_us);
+    const struct dw1000_probe_rxoffstep_params *p = s->p;
+    struct attempt a = ros_attempt('Y', p->fired_us);
 
-    adv_rx_off(s, &a);
-    adv_load(s, a.kind, p->fired_us);
-    adv_sleep(s, p->first_us - p->fired_us);
+    ros_rx_off(s, &a);
+    ros_load(s, a.kind, p->fired_us);
+    ros_sleep(s, p->first_us - p->fired_us);
     const uint32_t before = _dw1000_probe_tx_count();
     a.wait_us = p->fired_us;
     a.armed   = true;
-    a.rc      = adv_arm(s, p->fired_us, &a.dx);
-    adv_finish(s, &a, before);
+    a.rc      = ros_arm(s, p->fired_us, &a.dx);
+    ros_finish(s, &a, before);
 }
 
 /* C: armed at the long lead and taken back by TRXOFF the short lead
@@ -507,59 +507,59 @@ adv_idle_delayed(struct sender *s)
  * time ends at the TRXOFF; the pair around it says whether the counter
  * advances with the receiver off alone, with no send. */
 static void
-adv_cancelled(struct sender *s)
+ros_cancelled(struct sender *s)
 {
-    const struct dw1000_probe_advance_params *p = s->p;
-    struct attempt a = adv_attempt('C', p->first_us);
+    const struct dw1000_probe_rxoffstep_params *p = s->p;
+    struct attempt a = ros_attempt('C', p->first_us);
 
-    adv_rx_off(s, &a);
-    adv_load(s, a.kind, p->first_us);
-    (void)adv_take_back(s, &a, &a.dx);
+    ros_rx_off(s, &a);
+    ros_load(s, a.kind, p->first_us);
+    (void)ros_take_back(s, &a, &a.dx);
     a.armed     = true;
     a.cancelled = true;
-    adv_finish(s, &a, _dw1000_probe_tx_count());
+    ros_finish(s, &a, _dw1000_probe_tx_count());
 }
 
 /* W: idle for @p idle_us, then at once. */
 static void
-adv_idle_immediate(struct sender *s, uint32_t idle_us)
+ros_idle_immediate(struct sender *s, uint32_t idle_us)
 {
-    struct attempt a = adv_attempt('W', idle_us);
+    struct attempt a = ros_attempt('W', idle_us);
 
-    adv_rx_off(s, &a);
-    adv_load(s, a.kind, idle_us);
-    adv_sleep(s, idle_us);
+    ros_rx_off(s, &a);
+    ros_load(s, a.kind, idle_us);
+    ros_sleep(s, idle_us);
     const uint32_t before = _dw1000_probe_tx_count();
     a.rc = dw1000_tx_start(s->dw, DW1000_TX_IMMEDIATE);
-    adv_finish(s, &a, before);
+    ros_finish(s, &a, before);
 }
 
 /* V: idle for the long lead, the receiver on for @p on_us whatever rxon
  * says, then off and at once. */
 static void
-adv_on_immediate(struct sender *s, uint32_t on_us)
+ros_on_immediate(struct sender *s, uint32_t on_us)
 {
-    struct attempt a = adv_attempt('V', on_us);
+    struct attempt a = ros_attempt('V', on_us);
 
-    adv_rx_off(s, &a);
-    adv_load(s, a.kind, on_us);
-    adv_sleep(s, s->p->first_us);
+    ros_rx_off(s, &a);
+    ros_load(s, a.kind, on_us);
+    ros_sleep(s, s->p->first_us);
     (void)dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE);
     const dw1000_time_t t_on = dw1000_now();
-    adv_sleep(s, on_us);
+    ros_sleep(s, on_us);
     dw1000_txrx_off(s->dw);
     a.has_off = true;
     a.t_off   = dw1000_now();
     a.on_us   = (int64_t)(a.t_off - t_on);
     const uint32_t before = _dw1000_probe_tx_count();
     a.rc = dw1000_tx_start(s->dw, DW1000_TX_IMMEDIATE);
-    adv_finish(s, &a, before);
+    ros_finish(s, &a, before);
 }
 
 /* The die once per cycle, before its first frame: a read refused (a
  * send still pending) is no line. */
 static void
-adv_temp(struct sender *s, dw1000_time_t start)
+ros_temp(struct sender *s, dw1000_time_t start)
 {
     char     line[DW1000_PROBE_RECORD_MAX];
     int16_t  temp;
@@ -574,54 +574,54 @@ adv_temp(struct sender *s, dw1000_time_t start)
 }
 
 static void
-adv_cycle(struct sender *s)
+ros_cycle(struct sender *s)
 {
-    const struct dw1000_probe_advance_params *p = s->p;
+    const struct dw1000_probe_rxoffstep_params *p = s->p;
 
-    adv_immediate(s);
-    adv_delayed(s, p->fired_us);
-    adv_immediate(s);
-    adv_rearmed(s);
-    adv_immediate(s);
-    adv_delayed(s, p->first_us);
-    adv_immediate(s);
+    ros_immediate(s);
+    ros_delayed(s, p->fired_us);
+    ros_immediate(s);
+    ros_rearmed(s);
+    ros_immediate(s);
+    ros_delayed(s, p->first_us);
+    ros_immediate(s);
     if (p->idleoff) {
-        adv_idle_delayed(s);
-        adv_immediate(s);
-        adv_idle_immediate(s, p->first_us);
-        adv_immediate(s);
+        ros_idle_delayed(s);
+        ros_immediate(s);
+        ros_idle_immediate(s, p->first_us);
+        ros_immediate(s);
     }
     if (p->cancel) {
-        adv_cancelled(s);
-        adv_immediate(s);
+        ros_cancelled(s);
+        ros_immediate(s);
     }
     for (unsigned i = 0; i < p->dsweeps; i++) {
-        adv_delayed(s, p->dsweep_us[i]);
-        adv_immediate(s);
+        ros_delayed(s, p->dsweep_us[i]);
+        ros_immediate(s);
     }
     for (unsigned i = 0; i < p->sweeps; i++) {
-        adv_idle_immediate(s, p->sweep_us[i]);
-        adv_immediate(s);
+        ros_idle_immediate(s, p->sweep_us[i]);
+        ros_immediate(s);
     }
     for (unsigned i = 0; i < p->onsweeps; i++) {
-        adv_on_immediate(s, p->onsweep_us[i]);
-        adv_immediate(s);
+        ros_on_immediate(s, p->onsweep_us[i]);
+        ros_immediate(s);
     }
     /* With the next cycle's first, a pair with nothing between. */
-    adv_immediate(s);
+    ros_immediate(s);
 }
 
-struct dw1000_probe_advance_send_result
-dw1000_probe_advance_send_run(dw1000_t *dw,
-                              const struct dw1000_probe_advance_params *p,
+struct dw1000_probe_rxoffstep_send_result
+dw1000_probe_rxoffstep_send_run(dw1000_t *dw,
+                              const struct dw1000_probe_rxoffstep_params *p,
                               const char *node_name,
                               void (*emit_line)(const char *line))
 {
-    struct dw1000_probe_advance_send_result result = { 0 };
+    struct dw1000_probe_rxoffstep_send_result result = { 0 };
     struct sender s = {
         .dw        = dw,
         .p         = p,
-        .origin    = { .node = node_name, .role = DW1000_PROBE_ROLE_ADVANCE,
+        .origin    = { .node = node_name, .role = DW1000_PROBE_ROLE_RXOFFSTEP,
                        .run = NULL },
         .emit_line = emit_line,
         .r         = &result,
@@ -630,24 +630,24 @@ dw1000_probe_advance_send_run(dw1000_t *dw,
     /* Refused before the SETUP line: a refused run emits nothing. A lead
      * within the preamble airtime is one the chip refuses every time. */
     const uint64_t air = dw1000_tx_get_preamble_airtime(dw);
-    if (!dw1000_probe_advance_params_valid(p, NULL))
-        result.refusal = DW1000_PROBE_ADVANCE_REFUSED_PARAMS;
+    if (!dw1000_probe_rxoffstep_params_valid(p, NULL))
+        result.refusal = DW1000_PROBE_RXOFFSTEP_REFUSED_PARAMS;
     else if (DW1000_USEC_TO_CLOCK((uint64_t)p->fired_us) <= air ||
              DW1000_USEC_TO_CLOCK((uint64_t)p->first_us) <= air)
-        result.refusal = DW1000_PROBE_ADVANCE_REFUSED_LEAD;
+        result.refusal = DW1000_PROBE_RXOFFSTEP_REFUSED_LEAD;
     for (unsigned i = 0;
-         result.refusal == DW1000_PROBE_ADVANCE_REFUSED_NONE && i < p->dsweeps;
+         result.refusal == DW1000_PROBE_RXOFFSTEP_REFUSED_NONE && i < p->dsweeps;
          i++)
         if (DW1000_USEC_TO_CLOCK((uint64_t)p->dsweep_us[i]) <= air)
-            result.refusal = DW1000_PROBE_ADVANCE_REFUSED_LEAD;
-    if (result.refusal != DW1000_PROBE_ADVANCE_REFUSED_NONE) {
+            result.refusal = DW1000_PROBE_RXOFFSTEP_REFUSED_LEAD;
+    if (result.refusal != DW1000_PROBE_RXOFFSTEP_REFUSED_NONE) {
         result.failed = true;
         return result;
     }
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_ADVANCE, node_name,
+    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_RXOFFSTEP, node_name,
                             DW1000_PROBE_SEND_DELAYED, false, 0);
-    adv_banner(p, true, 0, &s.origin, emit_line);
+    ros_banner(p, true, 0, &s.origin, emit_line);
     _dw1000_probe_events_start(dw);
 
     /* From IDLE; a receiver started by rxon or by V listens with no
@@ -658,8 +658,8 @@ dw1000_probe_advance_send_run(dw1000_t *dw,
     const dw1000_time_t start = dw1000_now();
     for (s.cycle = 0; s.cycle < p->cycles; s.cycle++) {
         s.index = 0;
-        adv_temp(&s, start);
-        adv_cycle(&s);
+        ros_temp(&s, start);
+        ros_cycle(&s);
     }
 
     dw1000_txrx_off(dw);
@@ -674,27 +674,27 @@ dw1000_probe_advance_send_run(dw1000_t *dw,
 struct receiver {
     struct dw1000_probe_origin                   origin;
     void                                       (*emit_line)(const char *line);
-    struct dw1000_probe_advance_receive_result  *r;
+    struct dw1000_probe_rxoffstep_receive_result  *r;
     uint32_t                                     seen;  /* frames examined */
 };
 
 /* A frame of the role's: its line emitted, true; anything else false. */
 static bool
-adv_frame_line(const struct receiver *v, const struct rx_capture *c)
+ros_frame_line(const struct receiver *v, const struct rx_capture *c)
 {
     const uint8_t *f = c->data;
     char line[DW1000_PROBE_RECORD_MAX];
 
-    if (c->length < DW1000_PROBE_ADVANCE_FRAME_LEN + DW1000_CRC_LENGTH ||
+    if (c->length < DW1000_PROBE_RXOFFSTEP_FRAME_LEN + DW1000_CRC_LENGTH ||
         memcmp(f, "adv", 3) != 0 || f[3] == '\0' ||
-        strchr(adv_kinds, f[3]) == NULL)
+        strchr(ros_kinds, f[3]) == NULL)
         return false;
 
     snprintf(line, sizeof(line),
-             "ADVRX kind=%c seq=%" PRIu32 " cycle=%" PRIu32 " index=%u"
+             "ROSTEPRX kind=%c seq=%" PRIu32 " cycle=%" PRIu32 " index=%u"
              " lead_us=%" PRIu32 " rx=%" PRIu64 " node=%s role=%s run=-",
              (char)f[3], get_u32le(&f[4]), get_u32le(&f[8]), (unsigned)f[12],
-             get_u32le(&f[13]), (uint64_t)(c->rx_time & ADV_CLOCK_MASK),
+             get_u32le(&f[13]), (uint64_t)(c->rx_time & ROS_CLOCK_MASK),
              fmt_str(v->origin.node), dw1000_probe_role_name(v->origin.role));
     v->emit_line(line);
     return true;
@@ -703,7 +703,7 @@ adv_frame_line(const struct receiver *v, const struct rx_capture *c)
 /* Every frame captured since the last look: one line each of the
  * role's, the others counted. True when any came. */
 static bool
-adv_take(struct receiver *v)
+ros_take(struct receiver *v)
 {
     const uint32_t upto = _dw1000_probe_rx_count();
     const uint32_t lost = _dw1000_probe_rx_overrun(v->seen);
@@ -714,7 +714,7 @@ adv_take(struct receiver *v)
         struct rx_capture c;
 
         _dw1000_probe_rx_frame_at(v->seen, &c);
-        if (adv_frame_line(v, &c))
+        if (ros_frame_line(v, &c))
             v->r->received++;
         else
             v->r->foreign++;
@@ -722,24 +722,24 @@ adv_take(struct receiver *v)
     return came;
 }
 
-struct dw1000_probe_advance_receive_result
-dw1000_probe_advance_receive_run(dw1000_t *dw, uint32_t seconds,
-                                 const struct dw1000_probe_advance_params *p,
+struct dw1000_probe_rxoffstep_receive_result
+dw1000_probe_rxoffstep_receive_run(dw1000_t *dw, uint32_t seconds,
+                                 const struct dw1000_probe_rxoffstep_params *p,
                                  const char *node_name,
                                  void (*emit_line)(const char *line))
 {
-    struct dw1000_probe_advance_receive_result result = { 0 };
+    struct dw1000_probe_rxoffstep_receive_result result = { 0 };
     struct receiver v = {
-        .origin    = { .node = node_name, .role = DW1000_PROBE_ROLE_ADVANCE,
+        .origin    = { .node = node_name, .role = DW1000_PROBE_ROLE_RXOFFSTEP,
                        .run = NULL },
         .emit_line = emit_line,
         .r         = &result,
     };
     const bool rearm = !dw->config->dblbuff;
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_ADVANCE, node_name,
+    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_RXOFFSTEP, node_name,
                             DW1000_PROBE_SEND_NONE, false, 0);
-    adv_banner(p, false, seconds, &v.origin, emit_line);
+    ros_banner(p, false, seconds, &v.origin, emit_line);
     _dw1000_probe_events_start(dw);
 
     const uint32_t err_before = _dw1000_probe_rx_error_count();
@@ -756,20 +756,20 @@ dw1000_probe_advance_receive_run(dw1000_t *dw, uint32_t seconds,
     for (;;) {
         /* Single buffered, the receiver is re-armed after the pass that
          * took a frame, as the rx role does. */
-        if (adv_take(&v) && rearm)
+        if (ros_take(&v) && rearm)
             (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 
         const dw1000_time_t now = dw1000_now();
         if (now >= end)
             break;
-        _dw1000_probe_events_wait(dw, end - now > ADV_TICK_US
-                                      ? now + ADV_TICK_US : end);
+        _dw1000_probe_events_wait(dw, end - now > ROS_TICK_US
+                                      ? now + ROS_TICK_US : end);
     }
 
     /* A frame delivered after the receiver stops is not this run's. */
     _dw1000_probe_events_poll(dw);
     dw1000_txrx_off(dw);
-    (void)adv_take(&v);
+    (void)ros_take(&v);
 
     result.rejected   = _dw1000_probe_rx_error_count() - err_before;
     result.elapsed_ds = (uint32_t)((dw1000_now() - from) / 100000u);

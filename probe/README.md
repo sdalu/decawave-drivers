@@ -28,7 +28,7 @@ probe/
                          exchange.h   twr_init, twr_resp and their
                                       parameters
                          solo.h       tx, rx, temperature, the read-backs
-                         advance.h    the advance role, its sender and
+                         rxoffstep.h    the rxoffstep role, its sender and
                                       its receiver
                          callbacks.h  the four radio callbacks, with the
                                       receiver re-arm
@@ -50,8 +50,8 @@ probe/
                                       read-backs
                          stress.c     the tx role's preemption stress
                          stress.h     its entry points (private)
-                         advance.c    the advance role
-  tools/advance-analyse.rb  the advance role's analysis, on the host
+                         rxoffstep.c    the rxoffstep role
+  tools/rxoffstep-analyse.rb  the rxoffstep role's analysis, on the host
   port/{posix,zephyr}/osal/src/osal.c
   app/unix/              the Raspberry Pi application, and build.sh
 ```
@@ -94,12 +94,12 @@ probe [options] tx <count>
 probe [options] rx <seconds>
 probe [options] --settle rx
 probe [options] temperature [<seconds>]
-probe [options] advance send <cycles>
-probe [options] advance receive <seconds>
+probe [options] rxoffstep send <cycles>
+probe [options] rxoffstep receive <seconds>
 probe [options] info | config | power
 
   The options go before the role or after its arguments, the order
-  a board's shell takes (probe advance send 150 --rxon); a -- before
+  a board's shell takes (probe rxoffstep send 150 --rxon); a -- before
   the role ends them.
 
   own_addr    this node's address, hex accepted (0xc939)
@@ -162,16 +162,16 @@ probe [options] info | config | power
   --settle-threshold=DEG  the spread of those means below (default 0.2)
   --settle-give-up=S      stop trying after (default 900)
                     each --settle-* implies --settle
-  --leads=MS,MS     advance send: the long and the short lead (17,2)
-  --gap=MS          advance send: after each frame, whole ms, 1 to 40
+  --leads=MS,MS     rxoffstep send: the long and the short lead (17,2)
+  --gap=MS          rxoffstep send: after each frame, whole ms, 1 to 40
                     (default 10)
-  --rxon            advance send: the receiver on between the sends
-  --idleoff         advance send: the Y and W frames too
-  --cancel          advance send: the C send too, armed and taken
+  --rxon            rxoffstep send: the receiver on between the sends
+  --idleoff         rxoffstep send: the Y and W frames too
+  --cancel          rxoffstep send: the C send too, armed and taken
                     back, never on the air
-  --dsweep=MS,...   advance send: a D frame at each lead
-  --sweep=MS,...    advance send: a W frame after each idle time
-  --onsweep=MS,...  advance send: a V frame after each on time
+  --dsweep=MS,...   rxoffstep send: a D frame at each lead
+  --sweep=MS,...    rxoffstep send: a W frame after each idle time
+  --onsweep=MS,...  rxoffstep send: a V frame after each on time
                     (the leads and the lists: ms, three decimals at
                     most, up to 40, eight a list)
 ```
@@ -307,7 +307,7 @@ The percentiles are 4.1 us buckets' upper edges; the max is exact. A
 `--gap` not above the lead and the frame's airtime is a frame still
 waiting when the next is due, and the next is refused, not started.
 The Pi application is built with `DW1000_WITH_PROFILING` for this;
-`advance` is the only other role that makes a delayed send.
+`rxoffstep` is the only other role that makes a delayed send.
 
 The last line, which every `tx` run prints, dates each frame as it
 comes to its send with the bus held. G is the gap less the lead and the
@@ -541,8 +541,8 @@ After the radio, the line says what the run read with: `dblbuff` and
 `rxauto` from the driver's configuration, `send` (`immediate` or
 `delayed`, or `-` for a role that sends nothing) and `cir` (0 or 1)
 from the role, which knows them and the chip does not. The two-way
-exchanges send immediately, `tx` with `--lead` and `advance send` send
-delayed, `rx`, `temperature` and `advance receive` send nothing, and `cir` is 1 for a two-way run given
+exchanges send immediately, `tx` with `--lead` and `rxoffstep send` send
+delayed, `rx`, `temperature` and `rxoffstep receive` send nothing, and `cir` is 1 for a two-way run given
 `--cir`, 0 everywhere else. A two-way run given `--payload` adds
 `payload=` after `cir=`, the padded length in octets; a run without
 it has no `payload=` key, and its line is the one it always was.
@@ -700,28 +700,28 @@ refused before the chip is touched. Without the option every frame
 goes at its own length, as the table says, and the `SETUP` line has
 no `payload=`; with it, `payload=` follows `cir=`.
 
-## The advance role
+## The rxoffstep role
 
 How far a sender's counter moves, seen by another chip's clock, while
 its receiver is off against on; the cycle and the method are in
-[`DESIGN.md`](DESIGN.md#the-advance-role). Two nodes: start the
+[`DESIGN.md`](DESIGN.md#the-rxoffstep-role). Two nodes: start the
 receiver first, for longer than the sender's cycles take (about 0.12 s
 a cycle at the defaults, 0.2 s with `--idleoff` and a few sweeps), then the
 sender. Each writes its log; the analysis runs on the host.
 
 ```sh
-probe --node=rpi-d advance receive 60 > rx.log
-probe --node=rpi-b --rxon --idleoff advance send 150 > tx.log
-probe/tools/advance-analyse.rb tx.log rx.log
+probe --node=rpi-d rxoffstep receive 60 > rx.log
+probe --node=rpi-b --rxon --idleoff rxoffstep send 150 > tx.log
+probe/tools/rxoffstep-analyse.rb tx.log rx.log
 ```
 
-The sender's lines: `SETUP`, an `ADVANCE` banner, then per cycle a
-`TEMP` line and one `ADVTX` line per frame, in send order:
+The sender's lines: `SETUP`, a `RXOFFSTEP` banner, then per cycle a
+`TEMP` line and one `ROSTEPTX` line per frame, in send order:
 
 ```text
-ADVANCE side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
-ADVTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
-ADVTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
+RXOFFSTEP side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=advance run=-
+ROSTEPTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=advance run=-
+ROSTEPTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=advance run=-
 ```
 
 | Key       | What it is                                                    |
@@ -740,15 +740,15 @@ The banner says which code made the run: `driver` is the driver's
 version with its commit (`DW1000_VERSION_FULL`), `app` the
 application's build (`probe-unix` here), `firmware` a firmware's commit
 where the application has one, `-` otherwise. The receiver's banner is
-`ADVANCE side=receive seconds=…` with the same three, then one `ADVRX`
+`RXOFFSTEP side=receive seconds=…` with the same three, then one `ROSTEPRX`
 line per frame of the role's it heard:
 
 ```text
-ADVRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=advance run=-
+ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=advance run=-
 ```
 
 `rx` is `RX_STAMP`, 40-bit ticks. Other frames are counted, not logged;
-both ends end with a summary line (`advance: N frames, …`).
+both ends end with a summary line (`rxoffstep: N frames, …`).
 
 The analyser reads the two logs (any other line is skipped), and also
 the `TX`/`RX` logs of the older Pi harness (lead in ms, stamp fourth).
@@ -803,8 +803,8 @@ from either end. A condition with many outliers, or an
 interval wider than its spread, is a run to look at before its median
 is quoted.
 
-Several receivers can listen to one sender (`advance receive` on each);
-their logs follow the sender's, `advance-analyse.rb tx.log rx1.log
+Several receivers can listen to one sender (`rxoffstep receive` on each);
+their logs follow the sender's, `rxoffstep-analyse.rb tx.log rx1.log
 rx2.log`. Each is analysed on its own, under its path, then together:
 per further receiver and condition, its advance less the first's, pair
 by pair over the pairs both made, with the same columns (`rx` the
@@ -850,7 +850,7 @@ are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |
-| roles | `twr_init` `twr_resp` `tx` `rx` `temperature` `advance` | the same, plus `temp` as an old name for `temperature` |
+| roles | `twr_init` `twr_resp` `tx` `rx` `temperature` `rxoffstep` | the same, plus `temp` as an old name for `temperature` |
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
@@ -897,14 +897,14 @@ gaps alone and says afterwards if lines were lost.
   refuses the mode. It overrides the POLL budgets,
   because a gate cannot prove a wait terminates by waiting out a
   sixty-second one.
-- **advance**: the advance role against `port/emulation`, one model
+- **rxoffstep**: the rxoffstep role against `port/emulation`, one model
   playing the sender, then the receiver: that three cycles put on the
   air every frame of the cycle in its order, numbered, the X send taken
   back never reaching the air, with a delayed frame's `TX_STAMP` its
   `dx` on the 512-tick grid plus the antenna delay; that without
   `--rxon` the receiver is never started; that the receiver logs every
   frame with the stamp the medium gave it; then, where a Ruby is
-  installed, `tools/advance-analyse.rb` on the two logs: every frame
+  installed, `tools/rxoffstep-analyse.rb` on the two logs: every frame
   heard and paired, every kind a condition, every advance 0 within
   0.05 ns, the emulation's clock having no receiver-state effect.
 - **options**: the Unix shell's command surface (`parse_args()`, in

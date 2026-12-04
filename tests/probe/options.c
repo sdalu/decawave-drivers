@@ -346,61 +346,61 @@ case_temperature(void)
 
 
 static const char *
-case_advance(void)
+case_rxoffstep(void)
 {
-    parse(ARGV("advance", "send", "3"), false);
+    parse(ARGV("rxoffstep", "send", "3"), false);
     WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_ADVANCE && o.advance_send);
-    CHECK(o.advance.cycles == 3 && o.advance.first_us == 17000 &&
-          o.advance.fired_us == 2000 && o.advance.gap_us == 10000 &&
-          !o.advance.rxon && !o.advance.idleoff && !o.advance.cancel);
-    CHECK(o.advance.sweeps == 0 && o.advance.onsweeps == 0 &&
-          o.advance.dsweeps == 0);
+    CHECK(o.role == DW1000_PROBE_ROLE_RXOFFSTEP && o.rxoffstep_send);
+    CHECK(o.rxoffstep.cycles == 3 && o.rxoffstep.first_us == 17000 &&
+          o.rxoffstep.fired_us == 2000 && o.rxoffstep.gap_us == 10000 &&
+          !o.rxoffstep.rxon && !o.rxoffstep.idleoff && !o.rxoffstep.cancel);
+    CHECK(o.rxoffstep.sweeps == 0 && o.rxoffstep.onsweeps == 0 &&
+          o.rxoffstep.dsweeps == 0);
 
     parse(ARGV("--leads=8,1.5", "--gap=5", "--rxon", "--idleoff",
                "--sweep=0.1,0.2", "--onsweep=0.5", "--cancel",
-               "--dsweep=2,7,12,17", "advance", "send", "2"),
+               "--dsweep=2,7,12,17", "rxoffstep", "send", "2"),
           false);
     WANT_GO_ON();
-    CHECK(o.advance.cancel && o.advance.dsweeps == 4 &&
-          o.advance.dsweep_us[0] == 2000 && o.advance.dsweep_us[1] == 7000 &&
-          o.advance.dsweep_us[2] == 12000 && o.advance.dsweep_us[3] == 17000);
-    CHECK(o.advance.first_us == 8000 && o.advance.fired_us == 1500 &&
-          o.advance.gap_us == 5000 && o.advance.rxon && o.advance.idleoff);
-    CHECK(o.advance.sweeps == 2 && o.advance.sweep_us[0] == 100 &&
-          o.advance.sweep_us[1] == 200 && o.advance.onsweeps == 1 &&
-          o.advance.onsweep_us[0] == 500);
+    CHECK(o.rxoffstep.cancel && o.rxoffstep.dsweeps == 4 &&
+          o.rxoffstep.dsweep_us[0] == 2000 && o.rxoffstep.dsweep_us[1] == 7000 &&
+          o.rxoffstep.dsweep_us[2] == 12000 && o.rxoffstep.dsweep_us[3] == 17000);
+    CHECK(o.rxoffstep.first_us == 8000 && o.rxoffstep.fired_us == 1500 &&
+          o.rxoffstep.gap_us == 5000 && o.rxoffstep.rxon && o.rxoffstep.idleoff);
+    CHECK(o.rxoffstep.sweeps == 2 && o.rxoffstep.sweep_us[0] == 100 &&
+          o.rxoffstep.sweep_us[1] == 200 && o.rxoffstep.onsweeps == 1 &&
+          o.rxoffstep.onsweep_us[0] == 500);
 
-    parse(ARGV("advance", "receive", "60"), false);
+    parse(ARGV("rxoffstep", "receive", "60"), false);
     WANT_GO_ON();
-    CHECK(!o.advance_send && o.seconds == 60);
+    CHECK(!o.rxoffstep_send && o.seconds == 60);
 
-    parse(ARGV("advance", "send"), false);
+    parse(ARGV("rxoffstep", "send"), false);
     WANT_USAGE("usage: probe ");
-    parse(ARGV("advance", "both", "3"), false);
-    WANT_USAGE("probe: advance: 'both' is neither send nor receive");
-    parse(ARGV("advance", "send", "0"), false);
+    parse(ARGV("rxoffstep", "both", "3"), false);
+    WANT_USAGE("probe: rxoffstep: 'both' is neither send nor receive");
+    parse(ARGV("rxoffstep", "send", "0"), false);
     WANT_USAGE("probe: invalid cycles '0'");
-    parse(ARGV("--rxon", "advance", "receive", "60"), false);
-    WANT_USAGE("probe: an option given does not apply to 'advance receive'");
-    parse(ARGV("--leads=1,2", "advance", "send", "3"), false);
-    WANT_USAGE("probe: these advance values cannot run");
+    parse(ARGV("--rxon", "rxoffstep", "receive", "60"), false);
+    WANT_USAGE("probe: an option given does not apply to 'rxoffstep receive'");
+    parse(ARGV("--leads=1,2", "rxoffstep", "send", "3"), false);
+    WANT_USAGE("probe: these rxoffstep values cannot run");
     /* The short lead is X's margin ahead of its first instant: from
      * 1 ms, and below the long lead, which X and Y span in all */
-    parse(ARGV("--leads=8,0.5", "advance", "send", "3"), false);
-    WANT_USAGE("probe: these advance values cannot run");
-    parse(ARGV("--leads=2,2", "advance", "send", "3"), false);
-    WANT_USAGE("probe: these advance values cannot run");
+    parse(ARGV("--leads=8,0.5", "rxoffstep", "send", "3"), false);
+    WANT_USAGE("probe: these rxoffstep values cannot run");
+    parse(ARGV("--leads=2,2", "rxoffstep", "send", "3"), false);
+    WANT_USAGE("probe: these rxoffstep values cannot run");
     parse(ARGV("--rxon", "tx", "3"), false);
     WANT_USAGE("probe: an option given does not apply to 'tx'");
-    parse(ARGV("--sweep=41", "advance", "send", "1"), true);
+    parse(ARGV("--sweep=41", "rxoffstep", "send", "1"), true);
     CHECK(p.status == EXIT_ERROR &&
           starts(p.err, "invalid --sweep value '41'"));
-    parse(ARGV("--dsweep=2,41", "advance", "send", "1"), true);
+    parse(ARGV("--dsweep=2,41", "rxoffstep", "send", "1"), true);
     CHECK(p.status == EXIT_ERROR &&
           starts(p.err, "invalid --dsweep value '2,41'"));
-    parse(ARGV("--dsweep=2", "advance", "receive", "60"), false);
-    WANT_USAGE("probe: an option given does not apply to 'advance receive'");
+    parse(ARGV("--dsweep=2", "rxoffstep", "receive", "60"), false);
+    WANT_USAGE("probe: an option given does not apply to 'rxoffstep receive'");
     return NULL;
 }
 
@@ -755,22 +755,22 @@ case_double_dash(void)
 static const char *
 case_options_after(void)
 {
-    parse(ARGV("advance", "send", "2", "--leads=8,1.5", "--gap=5",
+    parse(ARGV("rxoffstep", "send", "2", "--leads=8,1.5", "--gap=5",
                "--rxon", "--idleoff", "--sweep=0.1,0.2", "--onsweep=0.5"),
           false);
     WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_ADVANCE && o.advance_send);
-    CHECK(o.advance.cycles == 2 && o.advance.first_us == 8000 &&
-          o.advance.fired_us == 1500 && o.advance.gap_us == 5000 &&
-          o.advance.rxon && o.advance.idleoff);
-    CHECK(o.advance.sweeps == 2 && o.advance.sweep_us[1] == 200 &&
-          o.advance.onsweeps == 1 && o.advance.onsweep_us[0] == 500);
+    CHECK(o.role == DW1000_PROBE_ROLE_RXOFFSTEP && o.rxoffstep_send);
+    CHECK(o.rxoffstep.cycles == 2 && o.rxoffstep.first_us == 8000 &&
+          o.rxoffstep.fired_us == 1500 && o.rxoffstep.gap_us == 5000 &&
+          o.rxoffstep.rxon && o.rxoffstep.idleoff);
+    CHECK(o.rxoffstep.sweeps == 2 && o.rxoffstep.sweep_us[1] == 200 &&
+          o.rxoffstep.onsweeps == 1 && o.rxoffstep.onsweep_us[0] == 500);
 
     /* Split between the two places, the radio's among them */
-    parse(ARGV("--rxon", "advance", "send", "3", "--idleoff",
+    parse(ARGV("--rxon", "rxoffstep", "send", "3", "--idleoff",
                "--node=B2", "--sfd=decawave"), false);
     WANT_GO_ON();
-    CHECK(o.advance.cycles == 3 && o.advance.rxon && o.advance.idleoff);
+    CHECK(o.rxoffstep.cycles == 3 && o.rxoffstep.rxon && o.rxoffstep.idleoff);
     CHECK(strcmp(o.node_name, "B2") == 0);
 
     /* The positional arguments stay where they were */
@@ -780,16 +780,16 @@ case_options_after(void)
     CHECK(o.count == 5 && o.twr.count == 5);
 
     /* The same refusals as before the role */
-    parse(ARGV("advance", "receive", "60", "--rxon"), false);
-    WANT_USAGE("probe: an option given does not apply to 'advance receive'");
-    parse(ARGV("--gap=5", "advance", "send", "2", "--gap=6"), true);
+    parse(ARGV("rxoffstep", "receive", "60", "--rxon"), false);
+    WANT_USAGE("probe: an option given does not apply to 'rxoffstep receive'");
+    parse(ARGV("--gap=5", "rxoffstep", "send", "2", "--gap=6"), true);
     if (p.status != EXIT_ERROR ||
         !starts(p.err, "--gap given twice: one value decides\n"))
         return REASON("--gap before and after: exit %d, stderr '%.*s'",
                       p.status, LINE(p.err));
 
     /* After a "--", nothing is an option */
-    parse(ARGV("--", "advance", "send", "3", "--rxon"), false);
+    parse(ARGV("--", "rxoffstep", "send", "3", "--rxon"), false);
     WANT_USAGE("usage: probe ");
     return NULL;
 }
@@ -818,7 +818,7 @@ main(void)
     step("tx: count",                      case_tx());
     step("rx: seconds, or --settle",       case_rx());
     step("temperature: seconds or none",   case_temperature());
-    step("advance: send cycles, receive seconds", case_advance());
+    step("rxoffstep: send cycles, receive seconds", case_rxoffstep());
     step("options: twr",                   case_options_twr());
     step("options: --payload, its range",  case_options_payload());
     step("options: tx",                    case_options_tx());

@@ -13,7 +13,7 @@ The re-arm and every count a role reports are the probe's.
     \toprule
      & Raspberry Pi (\texttt{app/unix}) & Zephyr board (\texttt{probe} shell noun) \\
     \midrule
-    roles & \texttt{twr\_init} \texttt{twr\_resp} \texttt{tx} \texttt{rx} \texttt{temperature} \texttt{advance} & the same, plus \texttt{temp} as an old name for \texttt{temperature} \\
+    roles & \texttt{twr\_init} \texttt{twr\_resp} \texttt{tx} \texttt{rx} \texttt{temperature} \texttt{rxoffstep} & the same, plus \texttt{temp} as an old name for \texttt{temperature} \\
     read-backs & \texttt{info} \texttt{config} \texttt{power} & the same, plus \texttt{radio}; \texttt{power <dB>} and \texttt{radio <options>} also set \\
     radio & the options of \cref{tab:running-radio} & the same options, on a role or on \texttt{probe radio}; antenna delays default to 16433 \\
     settings & node, addresses, radio, power, buffering hold for the process & \texttt{probe node}, \texttt{probe addr}, \texttt{probe radio}, \texttt{probe power}, \texttt{probe dblbuff} \\
@@ -53,14 +53,14 @@ The roles against \texttt{port/emulation}:
 \end{itemize}
 It overrides the POLL budgets, because a gate cannot prove a wait terminates by waiting out a sixty-second one.
 
-\paragraph{advance.}
-The advance role against \texttt{port/emulation}, one model playing the sender, then the receiver:
+\paragraph{rxoffstep.}
+The rxoffstep role against \texttt{port/emulation}, one model playing the sender, then the receiver:
 \begin{itemize}
   \item that three cycles put on the air every frame of the cycle in its order, numbered, the X send taken back never reaching the air;
   \item that a delayed frame's \texttt{TX\_STAMP} is its \texttt{dx} on the 512-tick grid plus the antenna delay;
   \item that without \texttt{--rxon} the receiver is never started;
   \item that the receiver logs every frame with the stamp the medium gave it;
-  \item then, where a Ruby is installed, \texttt{tools/advance-analyse.rb} on the two logs: every frame heard and paired, every kind a condition, every advance 0 within \qty{0.05}{\ns}, the emulation's clock having no receiver-state effect (\cref{sec:advance-emulation}).
+  \item then, where a Ruby is installed, \texttt{tools/rxoffstep-analyse.rb} on the two logs: every frame heard and paired, every kind a condition, every advance 0 within \qty{0.05}{\ns}, the emulation's clock having no receiver-state effect (\cref{sec:rxoffstep-emulation}).
 \end{itemize}
 
 \paragraph{options.}

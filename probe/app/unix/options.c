@@ -63,11 +63,11 @@ usage(FILE *out, const char *prog)
         "  temperature [<seconds>]\n"
         "              radio stopped, sample the die; no seconds: one\n"
         "              reading\n"
-        "  advance send <cycles>\n"
-        "  advance receive <seconds>\n"
+        "  rxoffstep send <cycles>\n"
+        "  rxoffstep receive <seconds>\n"
         "              the counter's advance with the receiver off against\n"
-        "              on: the sender's cycle of frames (ADVTX lines), the\n"
-        "              receiver's stamps of them (ADVRX lines)\n"
+        "              on: the sender's cycle of frames (ROSTEPTX lines), the\n"
+        "              receiver's stamps of them (ROSTEPRX lines)\n"
         "\n"
         "read-backs (bring the radio up, print, exit):\n"
         "  info        chip and lot id, OTP references, radio, power\n"
@@ -127,18 +127,18 @@ usage(FILE *out, const char *prog)
         "  --settle-threshold=DEG rx: their means' spread below (0.2)\n"
         "  --settle-give-up=S     rx: give up after (default 900)\n"
         "                    each --settle-* implies --settle\n"
-        "  --leads=MS,MS     advance send: the long and the short lead\n"
+        "  --leads=MS,MS     rxoffstep send: the long and the short lead\n"
         "                    (default 17,2)\n"
-        "  --gap=MS          advance send: after each frame, whole ms,\n"
+        "  --gap=MS          rxoffstep send: after each frame, whole ms,\n"
         "                    1 to 40 (default 10)\n"
-        "  --rxon            advance send: the receiver on between the sends\n"
+        "  --rxon            rxoffstep send: the receiver on between the sends\n"
         "                    (default: never on)\n"
-        "  --idleoff         advance send: the Y and W frames too\n"
-        "  --cancel          advance send: the C send too, armed and\n"
+        "  --idleoff         rxoffstep send: the Y and W frames too\n"
+        "  --cancel          rxoffstep send: the C send too, armed and\n"
         "                    taken back, never on the air\n"
-        "  --dsweep=MS,...   advance send: a D frame at each lead\n"
-        "  --sweep=MS,...    advance send: a W frame after each idle time\n"
-        "  --onsweep=MS,...  advance send: a V frame after each on time\n"
+        "  --dsweep=MS,...   rxoffstep send: a D frame at each lead\n"
+        "  --sweep=MS,...    rxoffstep send: a W frame after each idle time\n"
+        "  --onsweep=MS,...  rxoffstep send: a V frame after each on time\n"
         "                    (the leads and the lists: ms, three decimals\n"
         "                    at most, up to 40, eight per list)\n"
         "\n"
@@ -191,11 +191,11 @@ probe_options_default(struct probe_options *o, const char *prog)
         .role          = DW1000_PROBE_ROLE__COUNT,
         .count         = 0,
         .seconds       = 0,
-        .advance       = DW1000_PROBE_ADVANCE_PARAMS_DEFAULT,
-        .advance_set   = false,
-        .advance_send  = false,
+        .rxoffstep     = DW1000_PROBE_RXOFFSTEP_PARAMS_DEFAULT,
+        .rxoffstep_set   = false,
+        .rxoffstep_send  = false,
     };
-    o->advance.app = "probe-unix";
+    o->rxoffstep.app = "probe-unix";
 
     dw1000_probe_radio_default(
         &o->radio,
@@ -357,42 +357,42 @@ parse_option(struct probe_options *o, const char *a)
     } else if (strncmp(a, "--leads=", 8) == 0) {
         uint32_t leads[2];
 
-        if (dw1000_probe_advance_parse_ms(a + 8, leads, 2) != 2)
+        if (dw1000_probe_rxoffstep_parse_ms(a + 8, leads, 2) != 2)
             DIE("invalid --leads value '%s' (FIRST,FIRED, ms)", a + 8);
-        o->advance.first_us = leads[0];
-        o->advance.fired_us = leads[1];
-        o->advance_set      = true;
+        o->rxoffstep.first_us = leads[0];
+        o->rxoffstep.fired_us = leads[1];
+        o->rxoffstep_set      = true;
     } else if (strcmp(a, "--rxon") == 0) {
-        o->advance.rxon = true;
-        o->advance_set  = true;
+        o->rxoffstep.rxon = true;
+        o->rxoffstep_set  = true;
     } else if (strcmp(a, "--idleoff") == 0) {
-        o->advance.idleoff = true;
-        o->advance_set     = true;
+        o->rxoffstep.idleoff = true;
+        o->rxoffstep_set     = true;
     } else if (strcmp(a, "--cancel") == 0) {
-        o->advance.cancel = true;
-        o->advance_set    = true;
+        o->rxoffstep.cancel = true;
+        o->rxoffstep_set    = true;
     } else if (strncmp(a, "--dsweep=", 9) == 0) {
-        size_t n = dw1000_probe_advance_parse_ms(a + 9, o->advance.dsweep_us,
-                                                 DW1000_PROBE_ADVANCE_SWEEP_MAX);
+        size_t n = dw1000_probe_rxoffstep_parse_ms(a + 9, o->rxoffstep.dsweep_us,
+                                                 DW1000_PROBE_RXOFFSTEP_SWEEP_MAX);
         if (n == 0)
             DIE("invalid --dsweep value '%s' (ms,...)", a + 9);
-        o->advance.dsweeps = (uint8_t)n;
-        o->advance_set     = true;
+        o->rxoffstep.dsweeps = (uint8_t)n;
+        o->rxoffstep_set     = true;
     } else if (strncmp(a, "--sweep=", 8) == 0) {
-        size_t n = dw1000_probe_advance_parse_ms(a + 8, o->advance.sweep_us,
-                                                 DW1000_PROBE_ADVANCE_SWEEP_MAX);
+        size_t n = dw1000_probe_rxoffstep_parse_ms(a + 8, o->rxoffstep.sweep_us,
+                                                 DW1000_PROBE_RXOFFSTEP_SWEEP_MAX);
         if (n == 0)
             DIE("invalid --sweep value '%s' (ms,...)", a + 8);
-        o->advance.sweeps = (uint8_t)n;
-        o->advance_set    = true;
+        o->rxoffstep.sweeps = (uint8_t)n;
+        o->rxoffstep_set    = true;
     } else if (strncmp(a, "--onsweep=", 10) == 0) {
-        size_t n = dw1000_probe_advance_parse_ms(a + 10,
-                                                 o->advance.onsweep_us,
-                                                 DW1000_PROBE_ADVANCE_SWEEP_MAX);
+        size_t n = dw1000_probe_rxoffstep_parse_ms(a + 10,
+                                                 o->rxoffstep.onsweep_us,
+                                                 DW1000_PROBE_RXOFFSTEP_SWEEP_MAX);
         if (n == 0)
             DIE("invalid --onsweep value '%s' (ms,...)", a + 10);
-        o->advance.onsweeps = (uint8_t)n;
-        o->advance_set      = true;
+        o->rxoffstep.onsweeps = (uint8_t)n;
+        o->rxoffstep_set      = true;
     } else if (strncmp(a, "--power=", 8) == 0) {
         if (!dw1000_probe_parse_power(a + 8, &o->power))
             DIE("invalid --power value '%s'", a + 8);
@@ -454,18 +454,18 @@ parse_verb(struct probe_options *o, const char *verb)
      * one that settled. */
     const bool is_twr_init = action == ACTION_ROLE &&
                              role == DW1000_PROBE_ROLE_TWR_INIT;
-    const bool is_advance  = action == ACTION_ROLE &&
-                             role == DW1000_PROBE_ROLE_ADVANCE;
+    const bool is_rxoffstep  = action == ACTION_ROLE &&
+                             role == DW1000_PROBE_ROLE_RXOFFSTEP;
 
     if ((o->twr.ss && !o->is_twr) ||
         (o->twr.cir && !o->is_twr) ||
         (o->twr.payload != 0 && !o->is_twr) ||
         (o->warmup_set && !(action == ACTION_ROLE &&
                             role == DW1000_PROBE_ROLE_TWR_INIT)) ||
-        (o->gap_set && !(is_twr_init || is_advance ||
+        (o->gap_set && !(is_twr_init || is_rxoffstep ||
                          (action == ACTION_ROLE &&
                           role == DW1000_PROBE_ROLE_TX))) ||
-        (o->advance_set && !is_advance) ||
+        (o->rxoffstep_set && !is_rxoffstep) ||
         (o->jitter_us &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
         (o->jitter_us && o->delayed.lead_us) ||
@@ -486,44 +486,44 @@ parse_verb(struct probe_options *o, const char *verb)
     return PROBE_PARSE_GO_ON;
 }
 
-/* advance's two arguments: the side, then cycles (send) or seconds
+/* rxoffstep's two arguments: the side, then cycles (send) or seconds
  * (receive). The cycle's options belong to the sender, and the receiving
  * side refuses them. */
 static int
-parse_advance(struct probe_options *o, char **args)
+parse_rxoffstep(struct probe_options *o, char **args)
 {
     const char *prog = o->prog;
     const char *why;
     unsigned long v;
 
     if (strcmp(args[0], "send") == 0) {
-        o->advance_send = true;
+        o->rxoffstep_send = true;
     } else if (strcmp(args[0], "receive") != 0) {
-        fprintf(stderr, "%s: advance: '%s' is neither send nor receive\n",
+        fprintf(stderr, "%s: rxoffstep: '%s' is neither send nor receive\n",
                 prog, args[0]);
         return EXIT_USAGE;
-    } else if (o->advance_set || o->gap_set) {
-        fprintf(stderr, "%s: an option given does not apply to 'advance"
+    } else if (o->rxoffstep_set || o->gap_set) {
+        fprintf(stderr, "%s: an option given does not apply to 'rxoffstep"
                 " receive'\n", prog);
         return EXIT_USAGE;
     }
 
-    if (!parse_ulong(args[1], 1, o->advance_send ? UINT32_MAX
+    if (!parse_ulong(args[1], 1, o->rxoffstep_send ? UINT32_MAX
                                                  : UINT32_MAX / 1000, &v)) {
         fprintf(stderr, "%s: invalid %s '%s'\n", prog,
-                o->advance_send ? "cycles" : "seconds", args[1]);
+                o->rxoffstep_send ? "cycles" : "seconds", args[1]);
         return EXIT_USAGE;
     }
-    if (!o->advance_send) {
+    if (!o->rxoffstep_send) {
         o->seconds = v;
         return PROBE_PARSE_GO_ON;
     }
 
-    o->advance.cycles = (uint32_t)v;
+    o->rxoffstep.cycles = (uint32_t)v;
     if (o->gap_set)
-        o->advance.gap_us = o->gap_us;
-    if (!dw1000_probe_advance_params_valid(&o->advance, &why)) {
-        fprintf(stderr, "%s: these advance values cannot run: %s\n",
+        o->rxoffstep.gap_us = o->gap_us;
+    if (!dw1000_probe_rxoffstep_params_valid(&o->rxoffstep, &why)) {
+        fprintf(stderr, "%s: these rxoffstep values cannot run: %s\n",
                 prog, why);
         return EXIT_USAGE;
     }
@@ -546,7 +546,7 @@ parse_positional(struct probe_options *o, char **args, int nargs)
         case DW1000_PROBE_ROLE_RX:        want = o->settle ? 0 : 1;  break;
         case DW1000_PROBE_ROLE_TEMPERATURE:
                                           want = nargs > 0 ? 1 : 0;  break;
-        case DW1000_PROBE_ROLE_ADVANCE:   want = 2;                  break;
+        case DW1000_PROBE_ROLE_RXOFFSTEP:   want = 2;                  break;
         default:                                                     break;
         }
     }
@@ -566,8 +566,8 @@ parse_positional(struct probe_options *o, char **args, int nargs)
         }
         args += init ? 2 : 1;
     }
-    if (o->action == ACTION_ROLE && o->role == DW1000_PROBE_ROLE_ADVANCE)
-        return parse_advance(o, args);
+    if (o->action == ACTION_ROLE && o->role == DW1000_PROBE_ROLE_RXOFFSTEP)
+        return parse_rxoffstep(o, args);
     if (o->is_twr ||
         (o->action == ACTION_ROLE && o->role == DW1000_PROBE_ROLE_TX)) {
         if (!parse_ulong(args[0], 1, LONG_MAX, &v)) {
@@ -615,7 +615,7 @@ parse_positional(struct probe_options *o, char **args, int nargs)
 }
 
 /* Options given after the role's arguments, the order a board's shell
- * takes (`probe advance send 150 --rxon`), moved in front of the verb,
+ * takes (`probe rxoffstep send 150 --rxon`), moved in front of the verb,
  * in their order, so that the loop of parse_args() reads them as if they
  * led and every check of an option holds wherever it was given. After
  * the verb a word is an option when it starts with "--" and is more

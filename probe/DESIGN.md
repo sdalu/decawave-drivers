@@ -383,10 +383,10 @@ Each item is something the bench needed and could not get from a board.
    pays for it.
 
 7. **The counter's advance with the receiver off against on.** The
-   `advance` role: a sender's fixed cycle of immediate and delayed
+   `rxoffstep` role: a sender's fixed cycle of immediate and delayed
    frames, and a receiver that timestamps them, so that a script on the
    host can say how far the sender's counter moved across each event,
-   seen by another chip's clock. See [The advance role](#the-advance-role).
+   seen by another chip's clock. See [The rxoffstep role](#the-rxoffstep-role).
 
 8. **The same core on Zephyr and on Linux.** Not a reimplementation:
    the same `probe/` sources, over `OSAL=zephyr` and `OSAL=unix`. This
@@ -861,7 +861,7 @@ driver's radio tuning, reached only from `dw1000_configure()`, reading
 the driver's own copy of the configuration, which it holds by value.
 Poking the application's struct reaches neither the copy nor the chip.
 
-## The advance role
+## The rxoffstep role
 
 A DW1000's counter runs at one rate with its receiver on and another
 with it off (`DW1000.md`, "The clock runs at one rate with the receiver
@@ -891,7 +891,7 @@ times the pair's length. The pairs with nothing between are the control
 and come out at 0. The rate is the median advance over the lead the
 frame carries, in ppm, as the first measurement had it; a second rate is
 over the time the sender's receiver was off before the frame, which the
-sender measures on its host clock under `--rxon` (README, "The advance
+sender measures on its host clock under `--rxon` (README, "The rxoffstep
 role"). The second is the one the finding is about: X and Y carry a
 2 ms lead, W none and the long D 17 ms, and all four follow the same
 17 ms off. Time is the 40-bit counter unwrapped by accumulation (it
@@ -954,13 +954,13 @@ interrupt asks for.
 
 **The receiver** is the role's own, not `rx`: `rx` counts frames and
 logs none. It reads each frame from the capture ring with its
-`RX_STAMP`, 40 bits, and writes one `ADVRX` line per frame of the
+`RX_STAMP`, 40 bits, and writes one `ROSTEPRX` line per frame of the
 role's.
 
 **What the emulation proves.** Its clock has no receiver-state effect,
 so with a medium stamping each arrival from the sender's `TX_STAMP` on
 a receiver clock 5 ppm fast, the analyser must find every condition at
-0 (`tests/probe/advance.c`, then `tests/probe/advance-check.rb`). That
+0 (`tests/probe/rxoffstep.c`, then `tests/probe/rxoffstep-check.rb`). That
 pins the cycle, the frame numbering, the pairing, the drift and the
 40-bit unwrap; it says nothing of a chip.
 

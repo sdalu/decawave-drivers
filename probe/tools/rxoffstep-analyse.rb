@@ -1,13 +1,14 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# The advance role's analysis: how far the sender's counter moved across
+# The rxoffstep role's analysis: how far the sender's counter moved across
 # each event of its cycle, seen by the receiver's clock.
 #
-#   advance-analyse.rb TX.LOG RX.LOG [RX.LOG ...]
+#   rxoffstep-analyse.rb TX.LOG RX.LOG [RX.LOG ...]
 #
-# TX.LOG holds the sender's ADVTX lines, RX.LOG the receiver's ADVRX
-# lines (other lines are skipped). Given several receivers' logs of one
+# TX.LOG holds the sender's ROSTEPTX lines, RX.LOG the receiver's ROSTEPRX
+# lines (other lines are skipped; the ADVTX and ADVRX lines of older logs
+# are read as these). Given several receivers' logs of one
 # run, each is analysed against the sender's on its own, under its path,
 # and then together (see 5). A sender log of the form
 # `TX <kind> <seq> <lead_ms> <tx_stamp> ...` and a receiver log of the
@@ -38,7 +39,7 @@
 #    (half width) and its spread (1.4826 times the median absolute
 #    deviation), then the median over the lead, in ppm (rate_ppm). Then
 #    the mean off time of the events (off_ms: the sender's receiver off
-#    before the frame, the off_us its ADVTX lines carry) and the median
+#    before the frame, the off_us its ROSTEPTX lines carry) and the median
 #    advance over it (rate_off_ppm); `-` when any event of the condition
 #    has no off time.
 #
@@ -58,7 +59,7 @@
 # sqrt(n)) + 1 and n + 1 - r, as many ranks from either end (Conover,
 # Practical Nonparametric Statistics, 3.2); the whole range for n <= 7.
 
-module AdvanceAnalyse
+module RxoffstepAnalyse
     MASK   = (1 << 40) - 1
     HZ     = 6.38976e10
     NS     = 1e9 / HZ
@@ -66,6 +67,8 @@ module AdvanceAnalyse
     OUTLIER = 5
     OUTLIER_FLOOR_NS = 1.0
     EVENTS = %w[D W C X Y V].freeze
+    TX_TAGS = %w[ROSTEPTX ADVTX].freeze
+    RX_TAGS = %w[ROSTEPRX ADVRX].freeze
 
     class Error < StandardError; end
 
@@ -87,11 +90,11 @@ module AdvanceAnalyse
         # drops characters (`index=3` arriving as `index`) gives these
         class Damaged < StandardError; end
 
-        def self.read(path, tag, legacy)
+        def self.read(path, tags, legacy)
             damaged = []
             frames = File.foreach(path).with_index(1)
                          .with_object({}) do |(line, no), h|
-                seq, frame = parse(line, tag, legacy)
+                seq, frame = parse(line, tags, legacy)
                 h[seq] = frame if frame
             rescue Damaged
                 damaged << no
@@ -99,16 +102,16 @@ module AdvanceAnalyse
             [frames, damaged]
         end
 
-        def self.parse(line, tag, legacy)
+        def self.parse(line, tags, legacy)
             words = line.split
-            at = words.index(tag)
+            at = words.index { tags.include?(it) }
             return keyed(words[(at + 1)..]) if at
             return unless words.first == legacy
 
             positional(words[1..])
         end
 
-        # ADVTX / ADVRX: key=value; damaged when a word is no pair, or
+        # ROSTEPTX / ROSTEPRX: key=value; damaged when a word is no pair, or
         # the kind, the frame number, the lead or the stamp is not one
         def self.keyed(words)
             raise Damaged unless words.all? { it.include?("=") }
@@ -156,8 +159,8 @@ module AdvanceAnalyse
         attr_reader :tx, :rx, :damaged
 
         def self.load(tx_path, rx_path)
-            tx, tx_damaged = Log.read(tx_path, "ADVTX", "TX")
-            rx, rx_damaged = Log.read(rx_path, "ADVRX", "RX")
+            tx, tx_damaged = Log.read(tx_path, TX_TAGS, "TX")
+            rx, rx_damaged = Log.read(rx_path, RX_TAGS, "RX")
             new(tx, rx, damaged: { tx: tx_damaged, rx: rx_damaged })
         end
 
@@ -192,7 +195,7 @@ module AdvanceAnalyse
             raise Error, "no pair of immediate frames with nothing between" \
                 if base.empty?
 
-            AdvanceAnalyse.median(base_drifts.sort)
+            RxoffstepAnalyse.median(base_drifts.sort)
         end
 
         def groups
@@ -225,9 +228,9 @@ module AdvanceAnalyse
             seq ? [tx[seq].kind, tx[seq].lead_us] : ["I", 0]
         end
 
-        def span(a, b) = AdvanceAnalyse.diff(tx[a].ts, tx[b].ts)
+        def span(a, b) = RxoffstepAnalyse.diff(tx[a].ts, tx[b].ts)
 
-        def heard(a, b) = AdvanceAnalyse.diff(rx[a].ts, rx[b].ts)
+        def heard(a, b) = RxoffstepAnalyse.diff(rx[a].ts, rx[b].ts)
 
         def advance(a, b) = span(a, b) - (heard(a, b) / (1 + drift_at(a)))
 
@@ -266,7 +269,7 @@ module AdvanceAnalyse
             near = base_at.each_index.select { (base_at[it] - t).abs <= WINDOW }
             return drift if near.empty?
 
-            AdvanceAnalyse.median(near.map { base_drifts[it] }.sort)
+            RxoffstepAnalyse.median(near.map { base_drifts[it] }.sort)
         end
 
         # The mean off time of the events of a condition's pairs, nil for
@@ -277,12 +280,12 @@ module AdvanceAnalyse
         end
 
         def group(kind, lead_us, ticks, off)
-            st = AdvanceAnalyse.stats(ticks.map { it * NS })
+            st = RxoffstepAnalyse.stats(ticks.map { it * NS })
             median = st[:median] / NS
             Group.new(kind, lead_us, ticks.size, st[:outliers], st[:median],
                       st[:ci95], st[:spread],
-                      AdvanceAnalyse.ppm(median, lead_us), off,
-                      off && AdvanceAnalyse.ppm(median, off))
+                      RxoffstepAnalyse.ppm(median, lead_us), off,
+                      off && RxoffstepAnalyse.ppm(median, off))
         end
     end
 
@@ -401,9 +404,9 @@ if $PROGRAM_NAME == __FILE__
         unless ARGV.size >= 2
     begin
         tx, *rxs = ARGV
-        AdvanceAnalyse.report_all(rxs.map { AdvanceAnalyse::Run.load(tx, it) },
+        RxoffstepAnalyse.report_all(rxs.map { RxoffstepAnalyse::Run.load(tx, it) },
                                   rxs)
-    rescue AdvanceAnalyse::Error, SystemCallError => e
+    rescue RxoffstepAnalyse::Error, SystemCallError => e
         abort "#{File.basename($PROGRAM_NAME)}: #{e.message}"
     end
 end

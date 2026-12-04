@@ -28,12 +28,12 @@ probe [options] tx <count>
 probe [options] rx <seconds>
 probe [options] --settle rx
 probe [options] temperature [<seconds>]
-probe [options] advance send <cycles>
-probe [options] advance receive <seconds>
+probe [options] rxoffstep send <cycles>
+probe [options] rxoffstep receive <seconds>
 probe [options] info | config | power
 
   The options go before the role or after its arguments, the order
-  a board's shell takes (probe advance send 150 --rxon); a -- before
+  a board's shell takes (probe rxoffstep send 150 --rxon); a -- before
   the role ends them.
 \end{lstlisting}
 
@@ -47,8 +47,8 @@ probe [options] info | config | power
     \texttt{own\_addr} & this node's address; hex accepted (\texttt{0xc939}) \\
     \texttt{peer\_addr} & the responder's address; \texttt{twr\_init} only, and not \texttt{own\_addr}; \texttt{twr\_resp} answers whoever polls it and takes none \\
     \texttt{count} & exchanges (\texttt{twr\_*}) or frames (\texttt{tx}) to run \\
-    \texttt{seconds} & how long to listen (\texttt{rx}, \texttt{advance receive}) or sample (\texttt{temperature}); a \texttt{temperature} run with none takes one reading \\
-    \texttt{cycles} & the cycles \texttt{advance send} sends (\cref{sec:running-advance}) \\
+    \texttt{seconds} & how long to listen (\texttt{rx}, \texttt{rxoffstep receive}) or sample (\texttt{temperature}); a \texttt{temperature} run with none takes one reading \\
+    \texttt{cycles} & the cycles \texttt{rxoffstep send} sends (\cref{sec:running-rxoffstep}) \\
     \bottomrule
   \end{tabularx}
   \caption{The positional arguments.}\label{tab:running-args}
@@ -120,7 +120,7 @@ The options fall in three groups: those every role takes (\cref{tab:running-ever
     \texttt{--settle-windows=N} & \texttt{rx} & windows whose means must agree (default 4) \\
     \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=S} & \texttt{rx} & stop trying after (default 900) \\
-    \texttt{--leads} \dots & \texttt{advance} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-advance}) \\
+    \texttt{--leads} \dots & \texttt{rxoffstep} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-rxoffstep}) \\
     \bottomrule
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
@@ -347,11 +347,11 @@ Under \texttt{--jitter} the next frame may come early in its own slot, so a fram
 G is a fixed threshold: the gap less the lead and the frame's whole airtime.
 Under \texttt{--jitter}, a plain \texttt{tx}, slot $i$ itself moves by the frame's draw.
 
-\section{The advance role}\label{sec:running-advance}
+\section{The rxoffstep role}\label{sec:running-rxoffstep}
 
-The \texttt{advance} role measures how far a sender's counter moves, seen by another chip's clock, while its receiver is off against on.
-The cycle and the method are in \cref{ch:advance}.
-It takes two nodes: \texttt{advance send} on one, \texttt{advance receive} on the other.
+The \texttt{rxoffstep} role measures how far a sender's counter moves, seen by another chip's clock, while its receiver is off against on.
+The cycle and the method are in \cref{ch:rxoffstep}.
+It takes two nodes: \texttt{rxoffstep send} on one, \texttt{rxoffstep receive} on the other.
 Each writes its log; the analysis runs on the host (\cref{sec:output-analyse}).
 
 Start the receiver first.
@@ -359,14 +359,14 @@ Give it longer than the sender's cycles take: about \qty{0.12}{\s} a cycle at th
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
-probe --node=rpi-d advance receive 60 > rx.log
-probe --node=rpi-b --rxon --idleoff advance send 150 > tx.log
-probe/tools/advance-analyse.rb tx.log rx.log
+probe --node=rpi-d rxoffstep receive 60 > rx.log
+probe --node=rpi-b --rxon --idleoff rxoffstep send 150 > tx.log
+probe/tools/rxoffstep-analyse.rb tx.log rx.log
 \end{lstlisting}
 \end{minipage}\par
 
-The cycle's options are the sender's (\cref{tab:running-advance}).
-\texttt{advance receive} refuses every one of them, \texttt{--gap} included.
+The cycle's options are the sender's (\cref{tab:running-rxoffstep}).
+\texttt{rxoffstep receive} refuses every one of them, \texttt{--gap} included.
 
 \begin{table}[htbp]
   \centering
@@ -385,7 +385,7 @@ The cycle's options are the sender's (\cref{tab:running-advance}).
     \texttt{--onsweep=MS,...} & a V frame after each on time \\
     \bottomrule
   \end{tabularx}
-  \caption{The options of \texttt{advance send}. The kinds I, D, X, Y, W, V and C are those of \cref{tab:advance-cycle}.}\label{tab:running-advance}
+  \caption{The options of \texttt{rxoffstep send}. The kinds I, D, X, Y, W, V and C are those of \cref{tab:rxoffstep-cycle}.}\label{tab:running-rxoffstep}
 \end{table}
 
 The leads and the lists are in milliseconds, with three decimals at most, from \qty{1}{\us} to \qty{40}{\ms}; a list holds eight values at most.

@@ -38,7 +38,7 @@ static const struct role_entry role_table[] = {
     { "tx",          DW1000_PROBE_ROLE_TX          },
     { "rx",          DW1000_PROBE_ROLE_RX          },
     { "temperature", DW1000_PROBE_ROLE_TEMPERATURE },
-    { "advance",     DW1000_PROBE_ROLE_ADVANCE     },
+    { "rxoffstep",     DW1000_PROBE_ROLE_RXOFFSTEP     },
 };
 
 #define ROLE_TABLE_COUNT (sizeof(role_table) / sizeof(role_table[0]))

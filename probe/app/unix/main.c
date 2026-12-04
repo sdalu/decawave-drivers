@@ -9,7 +9,7 @@
  * DW1000 probe: Linux/Raspberry Pi application.
  *
  * Where a board's shell offers the roles as `probe` commands, this
- * offers the same (twr_init, twr_resp, tx, rx, temperature, advance) and the
+ * offers the same (twr_init, twr_resp, tx, rx, temperature, rxoffstep) and the
  * same three read-backs (info, config, power) as one argv-driven run:
  * bring the radio up, run the selected role once, report a summary,
  * exit. Both drive the roles in probe/src, so what is left here is
@@ -50,7 +50,7 @@
 #include <dw1000/dw1000_send.h>
 #include <dw1000/dw1000_state.h>
 #include <dw1000/dw1000_version.h>
-#include <dw1000/probe/advance.h>
+#include <dw1000/probe/rxoffstep.h>
 #include <dw1000/probe/callbacks.h>
 #include <dw1000/probe/osal.h>
 #include <dw1000/probe/record.h>
@@ -698,36 +698,36 @@ run_temperature(const struct probe_options *o)
 }
 
 static int
-run_advance(const struct probe_options *o)
+run_rxoffstep(const struct probe_options *o)
 {
-    if (o->advance_send) {
-        struct dw1000_probe_advance_send_result result =
-            dw1000_probe_advance_send_run(&dw0, &o->advance, o->node_name,
+    if (o->rxoffstep_send) {
+        struct dw1000_probe_rxoffstep_send_result result =
+            dw1000_probe_rxoffstep_send_run(&dw0, &o->rxoffstep, o->node_name,
                                           line_buf_append);
         line_buf_dump();
         if (result.failed) {
-            WARN("advance: %s",
-                 result.refusal == DW1000_PROBE_ADVANCE_REFUSED_LEAD
+            WARN("rxoffstep: %s",
+                 result.refusal == DW1000_PROBE_RXOFFSTEP_REFUSED_LEAD
                  ? "a lead is not above the preamble airtime"
                  : "the cycle's values cannot run");
             return EXIT_ERROR;
         }
-        INFO("advance: %" PRIu32 " frames, %" PRIu32 " sent, %" PRIu32
+        INFO("rxoffstep: %" PRIu32 " frames, %" PRIu32 " sent, %" PRIu32
              " late, %" PRIu32 " refused, %" PRIu32 " lost, %" PRIu32
              " cancelled, %" PRIu32 " aired", result.frames, result.sent,
              result.late, result.refused, result.lost, result.cancelled,
              result.aired);
     } else {
-        struct dw1000_probe_advance_receive_result result =
-            dw1000_probe_advance_receive_run(&dw0, (uint32_t)o->seconds,
-                                             &o->advance, o->node_name,
+        struct dw1000_probe_rxoffstep_receive_result result =
+            dw1000_probe_rxoffstep_receive_run(&dw0, (uint32_t)o->seconds,
+                                             &o->rxoffstep, o->node_name,
                                              line_buf_append);
         line_buf_dump();
         if (result.failed) {
-            WARN("advance: failed to start the receiver");
+            WARN("rxoffstep: failed to start the receiver");
             return EXIT_ERROR;
         }
-        INFO("advance: %" PRIu32 " frames received over %" PRIu32 ".%"
+        INFO("rxoffstep: %" PRIu32 " frames received over %" PRIu32 ".%"
              PRIu32 " s, %" PRIu32 " foreign, %" PRIu32 " rejected, %"
              PRIu32 " lost to the ring", result.received,
              result.elapsed_ds / 10, result.elapsed_ds % 10, result.foreign,
@@ -765,8 +765,8 @@ run_role(const struct probe_options *o, bool realtime)
     case DW1000_PROBE_ROLE_TEMPERATURE:
         rc = run_temperature(o);
         break;
-    case DW1000_PROBE_ROLE_ADVANCE:
-        rc = run_advance(o);
+    case DW1000_PROBE_ROLE_RXOFFSTEP:
+        rc = run_rxoffstep(o);
         break;
     default:
         break;

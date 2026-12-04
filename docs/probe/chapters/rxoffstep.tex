@@ -1,7 +1,7 @@
-\chapter{The advance role}\label{ch:advance}
-% Sources: probe/DESIGN.md and probe/README.md, "The advance role";
+\chapter{The rxoffstep role}\label{ch:rxoffstep}
+% Sources: probe/DESIGN.md and probe/README.md, "The rxoffstep role";
 % DW1000.md, "The clock runs at one rate with the receiver on and another
-% with it off"; probe/src/advance.c, probe/tools/advance-analyse.rb.
+% with it off"; probe/src/rxoffstep.c, probe/tools/rxoffstep-analyse.rb.
 
 A DW1000's counter runs at one rate with its receiver on and another with it off.
 A frame sent after the sender's receiver has been off carries a counter that has advanced on the frames sent just after the receiver was on: \qtyrange{0.43}{2.6}{ppm} of the off time on the three chips measured, \qtyrange{2.0}{2.6}{ppm} on the strongest.
@@ -13,7 +13,7 @@ The chip cannot see this in its own stamps: a delayed frame's \texttt{TX\_STAMP}
 Only a second chip, timestamping the frames over the air, can.
 The role is that measurement, in the probe's core, so that every host runs the same cycle and its logs go through one script.
 
-\section{The method}\label{sec:advance-method}
+\section{The method}\label{sec:rxoffstep-method}
 
 Frames carry their number.
 The sender logs each one's \texttt{TX\_STAMP}, the receiver each one's \texttt{RX\_STAMP}.
@@ -32,16 +32,16 @@ For two immediate frames $a$ and $b$, both heard:
         The median, not the mean: a control pair whose sender gained over its gap is off by the whole effect, and a mean would carry it into every pair of the window.
   \item The pairs with nothing between are the control, and come out at 0.
   \item The first rate is the advance over the lead the event's frame carries, in \unit{ppm} (\texttt{rate\_ppm}).
-  \item The second is the advance over the time the sender's receiver was off before the frame (\texttt{rate\_off\_ppm}), which the sender measures on its host clock under \texttt{--rxon} (\cref{sec:advance-off}).
+  \item The second is the advance over the time the sender's receiver was off before the frame (\texttt{rate\_off\_ppm}), which the sender measures on its host clock under \texttt{--rxon} (\cref{sec:rxoffstep-off}).
         This is the rate the effect is about: X and Y carry a \qty{2}{\ms} lead, W none and the long D \qty{17}{\ms}, and all four follow the same \qty{17}{\ms} off.
   \item Time is the 40-bit counter unwrapped by accumulation; it wraps every \qty{17.2}{\s}.
 \end{itemize}
 
-\section{The cycle}\label{sec:advance-cycle}
+\section{The cycle}\label{sec:rxoffstep-cycle}
 
 Every event sits between two immediate frames, \qty{10}{\ms} each side.
 A cycle closes on an immediate frame, which with the next cycle's first is a pair with nothing between.
-The events separate what the chip does before a frame from how long its receiver was off (\cref{tab:advance-cycle}).
+The events separate what the chip does before a frame from how long its receiver was off (\cref{tab:rxoffstep-cycle}).
 
 \begin{table}[htbp]
   \centering
@@ -61,7 +61,7 @@ The events separate what the chip does before a frame from how long its receiver
     C & armed at \qty{17}{\ms}, \texttt{TRXOFF} at \qty{15}{\ms} (\texttt{--cancel}) & none \\
     \bottomrule
   \end{tabularx}
-  \caption{The frame kinds of a cycle at the default leads. Every event (D to C) follows an I and is followed by one; C never goes on the air.}\label{tab:advance-cycle}
+  \caption{The frame kinds of a cycle at the default leads. Every event (D to C) follows an I and is followed by one; C never goes on the air.}\label{tab:rxoffstep-cycle}
 \end{table}
 
 \begin{lstlisting}[style=out]
@@ -82,15 +82,15 @@ I  D  I  X  I  D  I  [Y  I  W  I]  [C  I]  [D  I]...  [W  I]...  [V  I]...  I
         Without it, it is never on but in V.
 \end{itemize}
 
-\Cref{fig:advance-cycle} shows one X, with \texttt{--rxon}, to scale.
+\Cref{fig:rxoffstep-cycle} shows one X, with \texttt{--rxon}, to scale.
 
 \begin{figure}[htbp]
   \centering
-  \figinput{advance-cycle}
-  \caption{One X of the cycle, with \texttt{--rxon} at the default leads, to scale. X is armed at \qty{17}{\ms}, taken back by \texttt{TRXOFF} \qty{2}{\ms} short of that instant and re-armed at \qty{2}{\ms}; the sender's receiver is off \qty{17}{\ms} before it, as before the long D, Y and W. The immediate frames a and b around it are the pair whose advance is measured.}\label{fig:advance-cycle}
+  \figinput{rxoffstep-cycle}
+  \caption{One X of the cycle, with \texttt{--rxon} at the default leads, to scale. X is armed at \qty{17}{\ms}, taken back by \texttt{TRXOFF} \qty{2}{\ms} short of that instant and re-armed at \qty{2}{\ms}; the sender's receiver is off \qty{17}{\ms} before it, as before the long D, Y and W. The immediate frames a and b around it are the pair whose advance is measured.}\label{fig:rxoffstep-cycle}
 \end{figure}
 
-\section{The receiver-off time}\label{sec:advance-off}
+\section{The receiver-off time}\label{sec:rxoffstep-off}
 
 The sender measures the off time on its own host clock, from the \texttt{TRXOFF} that turned the receiver off for the frame to the start returning, plus, for a delayed frame, the wait from the start to \texttt{DX\_TIME}.
 \texttt{DX\_TIME} is the instant of the RMARKER, which the preamble and the SFD precede on the air: a delayed frame's off time includes their airtime, about \qty{0.14}{\ms} at preamble 128, PRF 64 and 6.8\,Mb/s, and an immediate frame's, which ends at the start, does not.
@@ -101,22 +101,22 @@ No value would mean anything.
 So the sender prints \texttt{-}, the analyser prints \texttt{-} for \texttt{off\_ms} and \texttt{rate\_off\_ppm}, and such a run is read by its advance and \texttt{rate\_ppm}.
 V is the exception: its receiver is on before it in every run, so it always has an off time.
 
-\section{Why by hand}\label{sec:advance-hand}
+\section{Why by hand}\label{sec:rxoffstep-hand}
 
 The sender writes the frame, its frame control and \texttt{DX\_TIME}, and starts it with \texttt{dw1000\_tx\_start()}, never through \texttt{dw1000\_tx\_send()}.
 X needs a send taken back by \texttt{TRXOFF}, which the driver's send cannot do.
 Every kind goes the same way, so that X differs from D by the cancel alone.
 The sender waits for each completion before writing the next frame (Errata TX-2), on the capture's latch like every role, with no SPI traffic in a lead but the pass an interrupt asks for.
 
-\section{The receiver}\label{sec:advance-receiver}
+\section{The receiver}\label{sec:rxoffstep-receiver}
 
 The receiver is the role's own, not \texttt{rx}: \texttt{rx} counts frames and logs none.
-It reads each frame from the capture ring with its \texttt{RX\_STAMP}, 40 bits, and writes one \texttt{ADVRX} line per frame of the role's.
+It reads each frame from the capture ring with its \texttt{RX\_STAMP}, 40 bits, and writes one \texttt{ROSTEPRX} line per frame of the role's.
 Single buffered, it re-arms the receiver after each frame from the role's loop, as \texttt{rx} does.
 
-\section{What the emulation proves}\label{sec:advance-emulation}
+\section{What the emulation proves}\label{sec:rxoffstep-emulation}
 
 The emulation's clock has no receiver-state effect.
-A medium stamps each arrival from the sender's \texttt{TX\_STAMP} on a receiver clock \qty{5}{ppm} fast, and the analyser must find every condition at 0 (\texttt{tests/probe/advance.c}, then \texttt{tests/probe/advance-check.rb}).
+A medium stamps each arrival from the sender's \texttt{TX\_STAMP} on a receiver clock \qty{5}{ppm} fast, and the analyser must find every condition at 0 (\texttt{tests/probe/rxoffstep.c}, then \texttt{tests/probe/rxoffstep-check.rb}).
 That pins the cycle, the frame numbering, the pairing, the drift and the 40-bit unwrap.
 It says nothing of a chip.

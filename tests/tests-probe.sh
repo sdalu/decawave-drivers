@@ -25,8 +25,8 @@
 #             line says what the receiver heard and why none of it was
 #             used; and the roles a node runs alone (tx, rx, rx under the
 #             settle rule, temperature)
-#   advance   the advance role's sender and receiver against
-#             port/emulation, then probe/tools/advance-analyse.rb on the
+#   rxoffstep the rxoffstep role's sender and receiver against
+#             port/emulation, then probe/tools/rxoffstep-analyse.rb on the
 #             two logs they wrote: every frame paired, and an advance of
 #             0 for every condition, the emulation's clock having no
 #             receiver-state effect
@@ -135,31 +135,31 @@ for t in format options exchange exchange_profiling exchange_cir \
     fi
 done
 
-# The advance test: the role's sender and receiver against port/emulation,
+# The rxoffstep test: the role's sender and receiver against port/emulation,
 # which write their two logs into a directory of their own; then the
-# analyser on those logs (tests/probe/advance-check.rb), where a Ruby is
+# analyser on those logs (tests/probe/rxoffstep-check.rb), where a Ruby is
 # installed. Without one the gate says the analyser was not run rather
 # than skip it quietly.
-echo "probe: building the advance test, port/emulation, advance.c, $cc"
-mkdir "$tmp/advance.out"
+echo "probe: building the rxoffstep test, port/emulation, rxoffstep.c, $cc"
+mkdir "$tmp/rxoffstep.out"
 if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
-	-o "$tmp/advance" "$top/tests/probe/advance.c" $src $libs \
+	-o "$tmp/rxoffstep" "$top/tests/probe/rxoffstep.c" $src $libs \
 	> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"
-    echo "probe: the advance test does not build"
+    echo "probe: the rxoffstep test does not build"
     status=1
-elif ! "$tmp/advance" "$tmp/advance.out" > "$tmp/run.log" 2>&1; then
+elif ! "$tmp/rxoffstep" "$tmp/rxoffstep.out" > "$tmp/run.log" 2>&1; then
     sed 's/^/  /' "$tmp/run.log"
-    echo "probe: advance test FAILED"
+    echo "probe: rxoffstep test FAILED"
     status=1
 elif ! command -v ruby > /dev/null 2>&1; then
-    echo "probe: advance test passed; its analyser was not run: no ruby"
-elif ruby "$top/tests/probe/advance-check.rb" "$tmp/advance.out" \
+    echo "probe: rxoffstep test passed; its analyser was not run: no ruby"
+elif ruby "$top/tests/probe/rxoffstep-check.rb" "$tmp/rxoffstep.out" \
 	> "$tmp/run.log" 2>&1; then
-    echo "probe: advance test passed, and its analyser"
+    echo "probe: rxoffstep test passed, and its analyser"
 else
     sed 's/^/  /' "$tmp/run.log"
-    echo "probe: advance test's analyser FAILED"
+    echo "probe: rxoffstep test's analyser FAILED"
     status=1
 fi
 
