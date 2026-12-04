@@ -307,7 +307,7 @@ Each role ends with a summary line of its own.
   \item \texttt{rx}: \texttt{rx: N receiver overruns} when both buffers were held and frames were lost.
         The chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
         So this line counts only on a node set otherwise.
-  \item \texttt{advance send}: \texttt{advance: N frames, S sent,} \texttt{L late, R refused, X lost, C cancelled} (\cref{tab:output-advtx}'s \texttt{status}).
+  \item \texttt{advance send}, the counts of \cref{tab:output-advtx}'s \texttt{status}: \texttt{advance: N frames, S sent,} \texttt{L late, R refused, X lost,} \texttt{C cancelled}.
   \item \texttt{advance receive}: \texttt{advance: N frames received over S s,} \texttt{F foreign, J rejected, O lost to the ring}: the frames of the role's, the other frames heard, the receptions the chip rejected, and the frames the capture ring lost before they were read.
 \end{itemize}
 
