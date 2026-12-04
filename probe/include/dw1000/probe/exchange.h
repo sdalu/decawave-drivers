@@ -10,7 +10,7 @@
 
 /**
  * @file    exchange.h
- * @brief   The two-node ranging exchange: twr_init / twr_resp.
+ * @brief   The two-node ranging exchange: twr init / twr resp.
  *
  * Chip mechanism, not host or bench: the wire frame, the four-frame
  * state machine and the two roles live here, driven through
@@ -48,7 +48,7 @@
 /*===========================================================================*/
 
 /**
- * @brief What one twr_init run produced.
+ * @brief What one twr init run produced.
  *
  * The roles print nothing to an operator; these counts are what an
  * application reports, in whatever form it reports anything.
@@ -63,7 +63,7 @@ struct dw1000_probe_twr_init_result {
 };
 
 /**
- * @brief What one twr_resp run produced.
+ * @brief What one twr resp run produced.
  */
 struct dw1000_probe_twr_resp_result {
     uint32_t polled;        /**< POLLs answered with a RESPONSE attempt,
@@ -88,7 +88,7 @@ struct dw1000_probe_twr_resp_result {
 /*===========================================================================*/
 
 /**
- * @brief What a twr_init or twr_resp run is asked to do.
+ * @brief What a twr init or twr resp run is asked to do.
  *
  * The timings are the harness's and the radio's, not the exchange's: a
  * bench with a different head start wants a different first budget, and
@@ -96,16 +96,16 @@ struct dw1000_probe_twr_resp_result {
  * only way a gate can prove a wait ends without waiting out the wait.
  */
 struct dw1000_probe_twr_params {
-    long     count;       /**< twr_init: counted exchanges; twr_resp: the
+    long     count;       /**< twr init: counted exchanges; twr resp: the
                                most POLLs to answer, warm-up included     */
     bool     ss;          /**< single-sided exchange (three frames); the
                                other end must agree                       */
-    long     warmup;      /**< twr_init: exchanges run first and never
-                               counted; ignored by twr_resp               */
+    long     warmup;      /**< twr init: exchanges run first and never
+                               counted; ignored by twr resp               */
     uint16_t own_addr;    /**< this node's address                        */
-    uint16_t peer_addr;   /**< twr_init: the responder's address, which
+    uint16_t peer_addr;   /**< twr init: the responder's address, which
                                must differ from own_addr; ignored by
-                               twr_resp, which answers whoever polls it   */
+                               twr resp, which answers whoever polls it   */
 
     uint32_t frame_timeout_us;
                           /**< default per-frame wait: ample at bench
@@ -220,7 +220,7 @@ struct dw1000_probe_twr_params {
                                it to have one length, give both the same
                                value                                      */
     dw1000_probe_reply_t reply;
-                          /**< twr_resp: how RESPONSE is timed against
+                          /**< twr resp: how RESPONSE is timed against
                                the POLL it answers (the initiator ignores
                                it, and learns the responder's from
                                REPORT). DW1000_PROBE_REPLY_IMMEDIATE sends
@@ -238,7 +238,7 @@ struct dw1000_probe_twr_params {
                                is dw1000_probe_twr_reply_range()'s      */
 };
 
-/** @brief What a twr_resp host takes from the rx_ok that took a POLL to
+/** @brief What a twr resp host takes from the rx_ok that took a POLL to
  *         the start of its RESPONSE, the die read and the send
  *         included: a bound, not a measurement. A Raspberry Pi answers
  *         a POLL in 0.92 ms, the nRF52 boards in 1.49 ms (frame_send()
@@ -298,7 +298,7 @@ bool dw1000_probe_twr_params_valid(
     const struct dw1000_probe_twr_params *params);
 
 /**
- * @brief The reply times twr_resp can honour on this radio, and whether
+ * @brief The reply times twr resp can honour on this radio, and whether
  *        @p params's is one.
  *
  *     floor   = airtime + DW1000_PROBE_TWR_REPLY_SETUP_US

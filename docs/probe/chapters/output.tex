@@ -42,8 +42,8 @@ TWR seq=0 t_sp=... t_rp=... t_sr=... t_rr=... t_sf=... t_rf=...
     init_ttck_ppm=-1.712 init_rxtofs=57 init_rxttcki=33292288
     init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=... ... resp_cir_pwr=... init_rxpacc=... ... init_cir_pwr=...
-    xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr_init run=-
-STATS role=twr_init ... ok=30 of=30 rx_frames=70 drop_unwatched=0 ... rx_rejected=0 ...
+    xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr end=init run=-
+STATS role=twr end=init ... ok=30 of=30 rx_frames=70 drop_unwatched=0 ... rx_rejected=0 ...
       init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c run=-
 \end{lstlisting}
 
@@ -84,6 +84,7 @@ The \texttt{rej\_} keys (\cref{tab:output-rej}) split \texttt{rx\_rejected} by t
 
 \paragraph{Provenance.}
 Every line ends with its provenance: \texttt{node=} (the \texttt{--node} name) and, where there is one, \texttt{role=}, then \texttt{run=}.
+The two ends of the ranging exchange print \texttt{role=twr} and, right after it, \texttt{end=init} or \texttt{end=resp}; no other role prints \texttt{end=}.
 The \texttt{run=} value is \texttt{-} in every line, because no API carries a run id yet.
 
 \section{The responder's view: \texttt{TWRR}}\label{sec:output-twrr}
@@ -93,7 +94,7 @@ So a loss can be given a direction, which the initiator's record alone cannot do
 
 \begin{lstlisting}[style=out]
 TWRR xseq=2 heard=pf sent=rt final_rxpacc=... ... final_cir_pwr=...
-     reply=lead reply_us=8000 node=rpi-d role=twr_resp run=-
+     reply=lead reply_us=8000 node=rpi-d role=twr end=resp run=-
 \end{lstlisting}
 
 \begin{itemize}
@@ -263,7 +264,7 @@ Every role's first line is \texttt{SETUP}: the radio the run had, read back off 
 Runs at different settings so stay apart in a capture:
 
 \begin{lstlisting}[style=out]
-SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 node=rpi-d role=twr_resp run=-
+SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 node=rpi-d role=twr end=resp run=-
 \end{lstlisting}
 
 After the radio, the line says what the run read with:
@@ -365,7 +366,7 @@ The CIR is collected for analysis and never sent over the air.
 Each node logs what it received, and the two logs are joined afterwards on \texttt{xseq}, like the \texttt{TWRR} lines:
 
 \begin{lstlisting}[style=out]
-CIR xseq=7 frame=response fp_index=... rxpacc=... len=4064 data=... node=rpi-c role=twr_init run=-
+CIR xseq=7 frame=response fp_index=... rxpacc=... len=4064 data=... node=rpi-c role=twr end=init run=-
 \end{lstlisting}
 
 \begin{table}[htbp]

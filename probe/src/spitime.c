@@ -865,13 +865,13 @@ spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
     snprintf(line, sizeof(line),
              "SPITIME count=%" PRIu32 " clock=%s clock_hz=%s clock_kind=%s"
              " frame=%d opt=%s sched=%s governor=%s driver=%s"
-             " app=%s firmware=%s node=%s role=%s run=-",
+             " app=%s firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
              p->count, chip ? "chip" : "host", chip ? "-" : hz_s,
              spt_clock_kind(chip), framed ? 1 : 0, fmt_str(p->opt),
              fmt_str(p->sched), fmt_str(p->governor),
              DW1000_VERSION_FULL, fmt_str(p->app),
              fmt_str(p->firmware), fmt_str(o->node),
-             dw1000_probe_role_name(o->role));
+             DW1000_PROBE_ROLE_ARGS(o->role));
     emit_line(line);
 }
 
@@ -927,7 +927,8 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
              " floored=%" PRIu32
              " median_ns=%" PRIu32 " p99_ns=%" PRIu32 " min_ns=%" PRIu32
              " max_ns=%" PRIu32 " raw_median_ns=%" PRIu32
-             " raw_p99_ns=%" PRIu32 " node=%s role=%s run=-",
+             " raw_p99_ns=%" PRIu32 " node=%s"
+             " role=" DW1000_PROBE_ROLE_FMT " run=-",
              op->name, rank, npaths, counted || !live ? bytes_s : "-",
              counted ? acc_s : "-", counted ? "bus" : "source",
              counted && !live ? model_s : "-", counted ? mm_s : "-",
@@ -935,7 +936,7 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
              path->floored,
              SPT_NET(med - 1), SPT_NET(p99 - 1), SPT_NET(0), SPT_NET(n - 1),
              SPT_RAW(med - 1), SPT_RAW(p99 - 1),
-             fmt_str(o->node), dw1000_probe_role_name(o->role));
+             fmt_str(o->node), DW1000_PROBE_ROLE_ARGS(o->role));
 #undef SPT_RAW
 #undef SPT_NET
     emit_line(line);
@@ -1009,9 +1010,10 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
                  "SPIOP op=%s path=- paths=0 bytes=- accesses=- src=%s"
                  " model=- mismatch=- outcome=- count=0 refused=%" PRIu32
                  " floored=- median_ns=- p99_ns=- min_ns=- max_ns=-"
-                 " raw_median_ns=- raw_p99_ns=- node=%s role=%s run=-",
+                 " raw_median_ns=- raw_p99_ns=- node=%s"
+                 " role=" DW1000_PROBE_ROLE_FMT " run=-",
                  op->name, DW1000_WITH_SPI_COUNT ? "bus" : "source",
-                 refused, fmt_str(o->node), dw1000_probe_role_name(o->role));
+                 refused, fmt_str(o->node), DW1000_PROBE_ROLE_ARGS(o->role));
         emit_line(line);
         return;
     }

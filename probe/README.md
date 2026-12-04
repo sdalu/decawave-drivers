@@ -25,7 +25,7 @@ probe/
                          settle.h     the settle rule and its parameters
                          radio.h      the radio options, their checks and
                                       the SETUP line
-                         exchange.h   twr_init, twr_resp and their
+                         exchange.h   twr init, twr resp and their
                                       parameters
                          solo.h       tx, rx, temperature, the read-backs
                          rxoffstep.h    the rxoffstep role, its sender and
@@ -93,8 +93,8 @@ Linux, since
 bitters reaches the GPIO and SPI character devices directly.
 
 ```text
-probe [options] twr_init <own_addr> <peer_addr> <count>
-probe [options] twr_resp <own_addr> <count>
+probe [options] twr init <own_addr> <peer_addr> <count>
+probe [options] twr resp <own_addr> <count>
 probe [options] tx <count>
 probe [options] rx <seconds>
 probe [options] --settle rx
@@ -109,9 +109,9 @@ probe [options] info | config | power
   the role ends them.
 
   own_addr    this node's address, hex accepted (0xc939)
-  peer_addr   the responder's (twr_init only, and not own_addr);
-              twr_resp answers whoever polls it and takes none
-  count       exchanges (twr_*) or frames (tx) to run; spitime:
+  peer_addr   the responder's (twr init only, and not own_addr);
+              twr resp answers whoever polls it and takes none
+  count       exchanges (twr) or frames (tx) to run; spitime:
               samples per operation, 1 to 100000
   seconds     how long to listen (rx) or sample (temperature); a
               temperature run with none takes one reading
@@ -139,22 +139,22 @@ probe [options] info | config | power
   --tx-antenna-delay=TICKS, --rx-antenna-delay=TICKS
 
   one role (refused by the others):
-  --ss              twr_*: single-sided exchange, three frames
-  --warmup=N        twr_init: uncounted exchanges first (default 5)
-  --cir             twr_*: log the CIR of every frame of an exchange this
+  --ss              twr: single-sided exchange, three frames
+  --warmup=N        twr init: uncounted exchanges first (default 5)
+  --cir             twr: log the CIR of every frame of an exchange this
                     node receives, a CIR line each (below)
-  --payload=BYTES   twr_*: pad every frame this node sends to BYTES
+  --payload=BYTES   twr: pad every frame this node sends to BYTES
                     octets on the air, CRC included, 60..127 (default:
                     no padding); each end pads what it sends (below)
-  --reply-lead=US   twr_resp: RESPONSE a delayed send, its RMARKER US us
+  --reply-lead=US   twr resp: RESPONSE a delayed send, its RMARKER US us
                     after the POLL's RX timestamp (below)
-  --reply-wait=US   twr_resp: RESPONSE sent at once, once the host has
+  --reply-wait=US   twr resp: RESPONSE sent at once, once the host has
                     waited US us from the rx_ok that took the POLL
                     (default for both: at once); one of the two, US from
                     one frame's airtime plus 2000 us to the frame
                     timeout (20000 us) less both
   --gap=MS          tx: between frames, on an absolute schedule
-                    (default 10); twr_init: between exchanges, from the
+                    (default 10); twr init: between exchanges, from the
                     end of one to the next (default 20), refused when
                     the responder's 2 s wait for the next POLL cannot
                     cover it
@@ -215,10 +215,10 @@ at least the initiator's count plus the warm-up.
 
 ```sh
 # on the responder
-probe --node=rpi-d twr_resp 0xd000 1000
+probe --node=rpi-d twr resp 0xd000 1000
 
 # on the initiator: it records
-probe --node=rpi-c twr_init 0xc000 0xd000 30
+probe --node=rpi-c twr init 0xc000 0xd000 30
 ```
 
 The responder answers a POLL at once by default (`immediate`). Two
@@ -426,8 +426,8 @@ TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     init_ttck_ppm=-1.712 init_rxtofs=57 init_rxttcki=33292288
     init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
-    xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr_init run=-
-STATS role=twr_init … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
+    xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr end=init run=-
+STATS role=twr end=init … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
       init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c run=-
 ```
 
@@ -462,15 +462,17 @@ in the order a frame meets the checks, and sum to it:
 | `rej_cut`      | none       | good, but its timestamp run was cut short  |
 
 Every line ends with its provenance, `node=` (the `--node` name) and,
-where there is one, `role=`, then `run=`. The `run=` value is `-` in
-every line, because no API carries a run id yet.
+where there is one, `role=`, then `run=`. The two ends of the ranging
+exchange print `role=twr` and, right after it, `end=init` or `end=resp`;
+no other role prints `end=`. The `run=` value is `-` in every line,
+because no API carries a run id yet.
 
 The `TWRR` line says what the responder made of an exchange, so that a
 loss can be given a direction, which the initiator's record alone
 cannot do:
 
 ```text
-TWRR xseq=2 heard=pf sent=rt final_rxpacc=… … final_cir_pwr=… reply=lead reply_us=8000 node=rpi-d role=twr_resp run=-
+TWRR xseq=2 heard=pf sent=rt final_rxpacc=… … final_cir_pwr=… reply=lead reply_us=8000 node=rpi-d role=twr end=resp run=-
 ```
 
 `heard` is `p` for the POLL alone and `pf` when the FINAL came too
@@ -588,7 +590,7 @@ it comes from the driver's applied configuration), so that runs at
 different settings stay apart in a capture:
 
 ```text
-SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 node=rpi-d role=twr_resp run=-
+SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 node=rpi-d role=twr end=resp run=-
 ```
 
 After the radio, the line says what the run read with: `dblbuff` and
@@ -680,7 +682,7 @@ node logs what it received, and the two logs are joined afterwards on
 `xseq`, like the `TWRR` lines:
 
 ```text
-CIR xseq=7 frame=response fp_index=… rxpacc=… len=4064 data=… node=rpi-c role=twr_init run=-
+CIR xseq=7 frame=response fp_index=… rxpacc=… len=4064 data=… node=rpi-c role=twr end=init run=-
 ```
 
 `frame` is `poll`, `response`, `final` or `report`; `fp_index` and
@@ -1008,7 +1010,7 @@ are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |
-| roles | `twr_init` `twr_resp` `tx` `rx` `temperature` `rxoffstep` `spitime` | the same but `spitime`, plus `temp` as an old name for `temperature` |
+| roles | `twr init` `twr resp` `tx` `rx` `temperature` `rxoffstep` `spitime` | the same but `spitime`, plus `temp` as an old name for `temperature` |
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |

@@ -11,7 +11,7 @@
  *
  * The responder's two promises about a link that is not working:
  *
- *  - IT ENDS. A twr_resp run whose POLL never arrives returns, with its
+ *  - IT ENDS. A twr resp run whose POLL never arrives returns, with its
  *    STATS line. Silence is the one report an instrument must never
  *    produce, because it is indistinguishable from a crash.
  *
@@ -1163,7 +1163,7 @@ step_silence(struct stub *s)
     /* The responder records nothing: its one line is STATS. */
     if (nlines != 1 || strncmp(lines[0], "STATS ", 6) != 0)
 	return REASON("%u lines, wanted a STATS line alone", nlines);
-    if (strstr(lines[0], " role=twr_resp ") == NULL)
+    if (strstr(lines[0], " role=twr end=resp ") == NULL)
 	return REASON("not the responder's: %s", lines[0]);
     if (field(lines[0], "rx_frames") != 0)
 	return REASON("rx_frames=%ld with nothing sent: %s",
@@ -1552,7 +1552,7 @@ twrr_shape(const char *line, uint32_t xseq, const char *heard,
     snprintf(want, sizeof(want), "sent=%s", sent);
     if (!has(line, want))
 	return REASON("wanted %s: %s", want, line);
-    if (strstr(line, " node=T1 role=twr_resp run=-") == NULL)
+    if (strstr(line, " node=T1 role=twr end=resp run=-") == NULL)
 	return REASON("origin: %s", line);
     return NULL;
 }
@@ -1672,7 +1672,7 @@ step_init_resolves(struct stub *s)
 	if (strncmp(l, "TWR ", 4) != 0 || field(l, "seq") != (long)i)
 	    return REASON("record %u: %s", i, l);
 	if (!has(l, "status=ok") || !has(l, "exchange=ds") ||
-	    !has(l, "role=twr_init"))
+	    !has(l, "role=twr end=init"))
 	    return REASON("record %u did not resolve: %s", i, l);
 	snprintf(want, sizeof(want), "t_rp=%" PRIu64, (uint64_t)PEER_T_RP);
 	if (!has(l, want))
@@ -1752,7 +1752,7 @@ step_init_resolves(struct stub *s)
 	}
     }
     if (field(lines[3], "of") != 3 || field(lines[3], "ok") != 3 ||
-	!has(lines[3], "role=twr_init"))
+	!has(lines[3], "role=twr end=init"))
 	return REASON("STATS: %s", lines[3]);
     return NULL;
 }
@@ -4492,7 +4492,7 @@ init_cir_run(struct stub *s, bool dblbuff)
 	const unsigned x = k / 2;
 
 	if ((why = cir_line_check(k, x, k % 2 ? "report" : "response",
-				  &init_diag, "twr_init")) != NULL)
+				  &init_diag, "twr end=init")) != NULL)
 	    return why;
 	if (cir_ntx[k] != 2 * (x + 1))
 	    return REASON("CIR line %u written after %u sends, want %u:"
@@ -4576,9 +4576,9 @@ step_resp_cir(struct stub *s)
     if (cir_nlines != 2)
 	return REASON("%u CIR lines, want 2", cir_nlines);
     if ((why = cir_line_check(0, xseq, "poll", &init_diag,
-			      "twr_resp")) != NULL ||
+			      "twr end=resp")) != NULL ||
 	(why = cir_line_check(1, xseq, "final", &final_diag,
-			      "twr_resp")) != NULL)
+			      "twr end=resp")) != NULL)
 	return why;
     for (k = 0; k < 2; k++)
 	if (cir_ntx[k] != 2)
@@ -4613,13 +4613,13 @@ step_resp_cir_lost(struct stub *s)
     if (cir_nlines != 3)
 	return REASON("%u CIR lines, want 3", cir_nlines);
     if ((why = cir_line_check(0, xseq, "poll", &init_diag,
-			      "twr_resp")) != NULL ||
+			      "twr end=resp")) != NULL ||
 	(why = cir_line_check(1, other, "final", &init_diag,
-			      "twr_resp")) != NULL)
+			      "twr end=resp")) != NULL)
 	return why;
     snprintf(want, sizeof(want),
 	     "CIR xseq=%lu frame=final fp_index=%u rxpacc=%u len=0 data=-"
-	     " node=T1 role=twr_resp run=-", (unsigned long)xseq,
+	     " node=T1 role=twr end=resp run=-", (unsigned long)xseq,
 	     (unsigned)init_diag.fp_index, (unsigned)init_diag.rxpacc);
     if (strcmp(cir_lines[2], want) != 0)
 	return REASON("the lost CIR: %s", cir_lines[2]);

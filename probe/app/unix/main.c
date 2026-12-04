@@ -9,7 +9,7 @@
  * DW1000 probe: Linux/Raspberry Pi application.
  *
  * Where a board's shell offers the roles as `probe` commands, this
- * offers the same (twr_init, twr_resp, tx, rx, temperature, rxoffstep), the
+ * offers the same (twr init, twr resp, tx, rx, temperature, rxoffstep), the
  * spitime role, and the
  * same three read-backs (info, config, power) as one argv-driven run:
  * bring the radio up, run the selected role once, report a summary,
@@ -514,29 +514,29 @@ run_twr(const struct probe_options *o)
             dw1000_probe_twr_resp_run(&dw0, &o->twr, o->node_name,
                                       line_buf_append);
         if (result.failed)
-            DIE("twr_resp: the parameters were refused");
+            DIE("twr resp: the parameters were refused");
         line_buf_dump();
-        INFO("twr_resp: %" PRIu32 " POLLs answered, %" PRIu32
+        INFO("twr resp: %" PRIu32 " POLLs answered, %" PRIu32
             " REPORTs sent", result.polled, result.answered);
         /* A RESPONSE whose delayed start was already past never left:
          * the initiator records no-response, as for any lost one. */
         if (result.reply_late > 0)
-            INFO("twr_resp: %" PRIu32 " RESPONSE(s) refused as too late",
+            INFO("twr resp: %" PRIu32 " RESPONSE(s) refused as too late",
                  result.reply_late);
         /* Only worth a line when it happened: an unconfirmed REPORT send
          * is the difference between "the peer did not hear us" and "we
          * never got it out", and the peer cannot tell them apart. */
         if (result.report_failed > 0)
-            INFO("twr_resp: %" PRIu32 " REPORT send(s) unconfirmed",
+            INFO("twr resp: %" PRIu32 " REPORT send(s) unconfirmed",
                  result.report_failed);
     } else {
         struct dw1000_probe_twr_init_result result =
             dw1000_probe_twr_init_run(&dw0, &o->twr, o->node_name,
                                       line_buf_append);
         if (result.failed)
-            DIE("twr_init: the warm-up was refused");
+            DIE("twr init: the warm-up was refused");
         line_buf_dump();
-        INFO("twr_init: %" PRIu32 "/%" PRIu32
+        INFO("twr init: %" PRIu32 "/%" PRIu32
              " ok (warmup=%ld, not counted)",
             result.ok, result.attempted, o->twr.warmup);
     }

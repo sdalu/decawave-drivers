@@ -586,7 +586,7 @@ bool dw1000_probe_pack_power(double dbm, uint16_t *out);
  *
  * The role is carried as the enum, not as a string, so that it can only
  * ever be spelled by dw1000_probe_role_name(); an application filling in a
- * string by hand is precisely how `resp` and `twr_resp` come to coexist.
+ * string by hand is precisely how `resp` and `twr end=resp` come to coexist.
  *
  * A NULL or empty @p node or @p run is printed `-`, like any other absent
  * value. Both should be short: see DW1000_PROBE_RECORD_MAX.
@@ -981,7 +981,7 @@ size_t dw1000_probe_ready_format(char *buf, size_t len,
                           const struct dw1000_probe_origin *origin);
 
 /**
- * @brief Write twr_resp's `READY ...` line: the READY line above with
+ * @brief Write twr resp's `READY ...` line: the READY line above with
  *        `reply=` and `reply_us=` after the origin, how this responder
  *        times its RESPONSE (`reply_us=-` for `immediate`). Same contract.
  */

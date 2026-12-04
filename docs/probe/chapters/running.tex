@@ -22,8 +22,8 @@ It needs Linux, since bitters reaches the GPIO and SPI character devices directl
 \section{Synopsis}\label{sec:running-synopsis}
 
 \begin{lstlisting}[style=out]
-probe [options] twr_init <own_addr> <peer_addr> <count>
-probe [options] twr_resp <own_addr> <count>
+probe [options] twr init <own_addr> <peer_addr> <count>
+probe [options] twr resp <own_addr> <count>
 probe [options] tx <count>
 probe [options] rx <seconds>
 probe [options] --settle rx
@@ -46,8 +46,8 @@ probe [options] info | config | power
     Argument & Meaning \\
     \midrule
     \texttt{own\_addr} & this node's address; hex accepted (\texttt{0xc939}) \\
-    \texttt{peer\_addr} & the responder's address; \texttt{twr\_init} only, and not \texttt{own\_addr}; \texttt{twr\_resp} answers whoever polls it and takes none \\
-    \texttt{count} & exchanges (\texttt{twr\_*}) or frames (\texttt{tx}) to run; for \texttt{spitime}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
+    \texttt{peer\_addr} & the responder's address; \texttt{twr init} only, and not \texttt{own\_addr}; \texttt{twr resp} answers whoever polls it and takes none \\
+    \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}) to run; for \texttt{spitime}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
     \texttt{seconds} & how long to listen (\texttt{rx}, \texttt{rxoffstep receive}) or sample (\texttt{temperature}); a \texttt{temperature} run with none takes one reading \\
     \texttt{cycles} & the cycles \texttt{rxoffstep send} sends (\cref{sec:running-rxoffstep}) \\
     \bottomrule
@@ -106,14 +106,14 @@ The options fall in three groups: those every role takes (\cref{tab:running-ever
     \toprule
     Option & Role & Meaning \\
     \midrule
-    \texttt{--ss} & \texttt{twr\_*} & single-sided exchange, three frames \\
-    \texttt{--warmup=N} & \texttt{twr\_init} & uncounted exchanges first (default 5) \\
-    \texttt{--cir} & \texttt{twr\_*} & log the CIR of every frame of an exchange this node receives, a \texttt{CIR} line each (\cref{sec:output-cir}) \\
-    \texttt{--payload=BYTES} & \texttt{twr\_*} & pad every frame this node sends to BYTES octets on the air, CRC included, 60 to 127 (default: no padding); each end pads what it sends (\cref{sec:running-payload}) \\
-    \texttt{--reply-lead=US} & \texttt{twr\_resp} & RESPONSE a delayed send, its RMARKER US \unit{\us} after the POLL's RX timestamp (\cref{sec:running-reply}) \\
-    \texttt{--reply-wait=US} & \texttt{twr\_resp} & RESPONSE sent at once, once the host has waited US \unit{\us} from the rx\_ok that took the POLL (\cref{sec:running-reply}) \\
+    \texttt{--ss} & \texttt{twr} & single-sided exchange, three frames \\
+    \texttt{--warmup=N} & \texttt{twr init} & uncounted exchanges first (default 5) \\
+    \texttt{--cir} & \texttt{twr} & log the CIR of every frame of an exchange this node receives, a \texttt{CIR} line each (\cref{sec:output-cir}) \\
+    \texttt{--payload=BYTES} & \texttt{twr} & pad every frame this node sends to BYTES octets on the air, CRC included, 60 to 127 (default: no padding); each end pads what it sends (\cref{sec:running-payload}) \\
+    \texttt{--reply-lead=US} & \texttt{twr resp} & RESPONSE a delayed send, its RMARKER US \unit{\us} after the POLL's RX timestamp (\cref{sec:running-reply}) \\
+    \texttt{--reply-wait=US} & \texttt{twr resp} & RESPONSE sent at once, once the host has waited US \unit{\us} from the rx\_ok that took the POLL (\cref{sec:running-reply}) \\
     \texttt{--gap=MS} & \texttt{tx} & between frames, on an absolute schedule (default 10) \\
-     & \texttt{twr\_init} & between exchanges, from the end of one to the next (default 20); refused when the responder's \qty{2}{\s} wait for the next POLL (the exchange's first frame, \cref{sec:running-twr}) cannot cover it \\
+     & \texttt{twr init} & between exchanges, from the end of one to the next (default 20); refused when the responder's \qty{2}{\s} wait for the next POLL (the exchange's first frame, \cref{sec:running-twr}) cannot cover it \\
     \texttt{--jitter=US} & \texttt{tx} & each frame a random 0 to US$-$1\,\unit{\us} late in its slot; not with \texttt{--lead} (\cref{sec:running-deaf}) \\
     \texttt{--lead=US} & \texttt{tx} & each frame a delayed send this far after the read that dates it, its timestamp embedded, a late one retried at 1.5 times the lead; above the preamble airtime, at most 40000 \\
     \texttt{--io[=keep|rearm]} & \texttt{tx --lead} & listen between the sends, so that a peer's frames load this node: \texttt{keep} (the default) through the driver's keep-on, \texttt{rearm} from the callbacks, as the stacks do \\
@@ -163,10 +163,10 @@ So give it at least the initiator's count plus the warm-up.
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
 # on the responder
-probe --node=rpi-d twr_resp 0xd000 1000
+probe --node=rpi-d twr resp 0xd000 1000
 
 # on the initiator: it records
-probe --node=rpi-c twr_init 0xc000 0xd000 30
+probe --node=rpi-c twr init 0xc000 0xd000 30
 \end{lstlisting}
 \end{minipage}\par
 
@@ -174,12 +174,12 @@ probe --node=rpi-c twr_init 0xc000 0xd000 30
 
 The responder answers a POLL at once by default.
 \texttt{--reply-lead=US} and \texttt{--reply-wait=US} give it a reply time instead, the same in both, so that two runs differ in how RESPONSE is timed and in nothing else (\cref{sec:exchange-reply}).
-They exclude each other, and only \texttt{twr\_resp} takes them; the initiator learns the mode from REPORT.
+They exclude each other, and only \texttt{twr resp} takes them; the initiator learns the mode from REPORT.
 
 \begin{lstlisting}[style=sh]
 # the same reply time, two ways
-probe --node=rpi-d --reply-lead=5000 twr_resp 0xd000 1000
-probe --node=rpi-d --reply-wait=5000 twr_resp 0xd000 1000
+probe --node=rpi-d --reply-lead=5000 twr resp 0xd000 1000
+probe --node=rpi-d --reply-wait=5000 twr resp 0xd000 1000
 \end{lstlisting}
 
 US is refused below \qty{2000}{\us} or above the frame timeout less \qty{2000}{\us} (\qty{18000}{\us}) before the chip is touched, and below one frame's airtime plus \qty{2000}{\us}, or above the frame timeout less both, once the radio is up.

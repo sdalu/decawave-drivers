@@ -7,7 +7,7 @@
 
 /**
  * @file    role.c
- * @brief   The canonical role names, and their inverse.
+ * @brief   The canonical role names and ends, and their inverse.
  *
  * @addtogroup PROBE
  * @{
@@ -22,24 +22,32 @@
 /* The table                                                                 */
 /*===========================================================================*/
 
-/* The one place the seven spellings are written down; dw1000_probe_role_name()
- * and dw1000_probe_role_lookup() are both driven off it, so the two cannot
- * drift apart from one another the way they could if each held its own
- * switch.
+/* The one place the spellings are written down; dw1000_probe_role_name(),
+ * dw1000_probe_role_end() and dw1000_probe_role_lookup() are all driven
+ * off it, so they cannot drift apart from one another the way they could
+ * if each held its own switch. `end` is NULL for a role with no end.
  */
 struct role_entry {
     const char  *name;
+    const char  *end;
     dw1000_probe_role_t role;
 };
 
 static const struct role_entry role_table[] = {
-    { "twr_init",    DW1000_PROBE_ROLE_TWR_INIT    },
-    { "twr_resp",    DW1000_PROBE_ROLE_TWR_RESP    },
-    { "tx",          DW1000_PROBE_ROLE_TX          },
-    { "rx",          DW1000_PROBE_ROLE_RX          },
-    { "temperature", DW1000_PROBE_ROLE_TEMPERATURE },
-    { "rxoffstep",     DW1000_PROBE_ROLE_RXOFFSTEP     },
-    { "spitime",     DW1000_PROBE_ROLE_SPITIME     },
+    { .name = "twr",         .end = "init",
+      .role = DW1000_PROBE_ROLE_TWR_INIT    },
+    { .name = "twr",         .end = "resp",
+      .role = DW1000_PROBE_ROLE_TWR_RESP    },
+    { .name = "tx",          .end = NULL,
+      .role = DW1000_PROBE_ROLE_TX          },
+    { .name = "rx",          .end = NULL,
+      .role = DW1000_PROBE_ROLE_RX          },
+    { .name = "temperature", .end = NULL,
+      .role = DW1000_PROBE_ROLE_TEMPERATURE },
+    { .name = "rxoffstep",   .end = NULL,
+      .role = DW1000_PROBE_ROLE_RXOFFSTEP   },
+    { .name = "spitime",     .end = NULL,
+      .role = DW1000_PROBE_ROLE_SPITIME     },
 };
 
 #define ROLE_TABLE_COUNT (sizeof(role_table) / sizeof(role_table[0]))
@@ -60,8 +68,21 @@ dw1000_probe_role_name(dw1000_probe_role_t role)
     return "invalid";
 }
 
+const char *
+dw1000_probe_role_end(dw1000_probe_role_t role)
+{
+    size_t i;
+
+    for (i = 0; i < ROLE_TABLE_COUNT; i++) {
+	if (role_table[i].role == role)
+	    return role_table[i].end;
+    }
+    return NULL;
+}
+
 bool
-dw1000_probe_role_lookup(const char *name, dw1000_probe_role_t *role)
+dw1000_probe_role_lookup(const char *name, const char *end,
+			 dw1000_probe_role_t *role)
 {
     size_t i;
 
@@ -69,10 +90,16 @@ dw1000_probe_role_lookup(const char *name, dw1000_probe_role_t *role)
 	return false;
 
     for (i = 0; i < ROLE_TABLE_COUNT; i++) {
-	if (strcmp(role_table[i].name, name) == 0) {
-	    *role = role_table[i].role;
-	    return true;
-	}
+	const struct role_entry *e = &role_table[i];
+
+	if (strcmp(e->name, name) != 0)
+	    continue;
+	if ((e->end == NULL) != (end == NULL))
+	    continue;
+	if (e->end != NULL && strcmp(e->end, end) != 0)
+	    continue;
+	*role = e->role;
+	return true;
     }
     return false;
 }

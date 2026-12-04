@@ -398,9 +398,10 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
         return total;
 
     used = total < len ? total : (len > 0 ? len - 1 : 0);
-    int m = snprintf(buf + used, len - used, " node=%s role=%s run=%s",
+    int m = snprintf(buf + used, len - used,
+                     " node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
                      fmt_str(origin->node),
-                     dw1000_probe_role_name(origin->role),
+                     DW1000_PROBE_ROLE_ARGS(origin->role),
                      fmt_str(origin->run));
     return total + (m < 0 ? 0 : (size_t)m);
 }

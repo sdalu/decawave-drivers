@@ -83,7 +83,7 @@ case_complete_record(void)
 	" init_fp_ampl1=11001 init_fp_ampl2=11002 init_fp_ampl3=11003"
 	" init_std_noise=59 init_cir_pwr=22001"
 	" xseq=4100 reply=lead reply_us=8000"
-	" status=ok node=D4 role=twr_resp run=r1";
+	" status=ok node=D4 role=twr end=resp run=r1";
     struct dw1000_probe_record r = {
 	.seq = 7, .status = DW1000_PROBE_STATUS_OK, .present = DW1000_PROBE_F_ALL,
 	.t_sp = 1000000, .t_rp = 2000000, .t_sr = 3000000,
@@ -310,7 +310,7 @@ case_each_field_alone(void)
 	" init_fp_ampl1=- init_fp_ampl2=- init_fp_ampl3=-"
 	" init_std_noise=- init_cir_pwr=-"
 	" xseq=4100 reply=- reply_us=-"
-	" status=no-final node=D4 role=twr_init run=r1";
+	" status=no-final node=D4 role=twr end=init run=r1";
     const struct dw1000_probe_record base = {
 	.seq = 7, .status = DW1000_PROBE_STATUS_NO_FINAL,
 	.t_sp = 1000001, .t_rp = 2000002, .t_sr = 3000003,
@@ -590,17 +590,29 @@ static const char *
 case_role_names(void)
 {
     static const char *want[] = {
-	"twr_init", "twr_resp", "tx", "rx", "temperature", "rxoffstep",
+	"twr", "twr", "tx", "rx", "temperature", "rxoffstep",
 	"spitime",
     };
+    static const char *const want_end[] = {
+	"init", "resp", NULL, NULL, NULL, NULL, NULL,
+    };
     size_t i;
-    const char *got;
+    const char *got, *end;
 
     for (i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
 	got = dw1000_probe_role_name((dw1000_probe_role_t)i);
 	if (strcmp(got, want[i]) != 0)
 	    return REASON("role %zu: got '%s', want '%s'", i, got, want[i]);
+	end = dw1000_probe_role_end((dw1000_probe_role_t)i);
+	if ((end == NULL) != (want_end[i] == NULL) ||
+	    (end != NULL && strcmp(end, want_end[i]) != 0))
+	    return REASON("role %zu: end '%s', want '%s'", i,
+			  end ? end : "(null)",
+			  want_end[i] ? want_end[i] : "(null)");
     }
+    if (dw1000_probe_role_end(DW1000_PROBE_ROLE__COUNT) != NULL ||
+	dw1000_probe_role_end((dw1000_probe_role_t)999) != NULL)
+	return "an out-of-range role should have no end";
     if (strcmp(dw1000_probe_role_name(DW1000_PROBE_ROLE__COUNT), "invalid") != 0)
 	return "role __COUNT should be 'invalid'";
     if (strcmp(dw1000_probe_role_name((dw1000_probe_role_t)999), "invalid") != 0)
@@ -621,15 +633,33 @@ case_role_lookup(void)
 
     for (i = 0; i < DW1000_PROBE_ROLE__COUNT; i++) {
 	const char *name = dw1000_probe_role_name((dw1000_probe_role_t)i);
-	if (!dw1000_probe_role_lookup(name, &r))
-	    return REASON("lookup('%s') failed", name);
+	const char *end  = dw1000_probe_role_end((dw1000_probe_role_t)i);
+	if (!dw1000_probe_role_lookup(name, end, &r))
+	    return REASON("lookup('%s', '%s') failed", name,
+			  end ? end : "(null)");
 	if (r != (dw1000_probe_role_t)i)
-	    return REASON("lookup('%s') gave %d, want %zu",
-			  name, (int)r, i);
+	    return REASON("lookup('%s', '%s') gave %d, want %zu",
+			  name, end ? end : "(null)", (int)r, i);
     }
-    if (dw1000_probe_role_lookup("resp", &r))
+    if (dw1000_probe_role_lookup("resp", NULL, &r))
 	return "lookup('resp') should have failed";
-    if (dw1000_probe_role_lookup("", &r))
+    if (dw1000_probe_role_lookup("twr", NULL, &r))
+	return "lookup('twr') alone should have failed";
+    if (!dw1000_probe_role_lookup("twr", "init", &r) ||
+	r != DW1000_PROBE_ROLE_TWR_INIT)
+	return "lookup('twr', 'init') should give TWR_INIT";
+    if (!dw1000_probe_role_lookup("twr", "resp", &r) ||
+	r != DW1000_PROBE_ROLE_TWR_RESP)
+	return "lookup('twr', 'resp') should give TWR_RESP";
+    if (dw1000_probe_role_lookup("twr", "bogus", &r))
+	return "lookup('twr', 'bogus') should have failed";
+    if (dw1000_probe_role_lookup("twr_init", NULL, &r) ||
+	dw1000_probe_role_lookup("twr_init", "init", &r) ||
+	dw1000_probe_role_lookup("twr_resp", NULL, &r))
+	return "the one-word twr names should have failed";
+    if (dw1000_probe_role_lookup("tx", "init", &r))
+	return "lookup('tx', 'init'): a role with no end takes none";
+    if (dw1000_probe_role_lookup("", NULL, &r))
 	return "lookup('') should have failed";
     return NULL;
 }
@@ -753,7 +783,7 @@ case_stats_ready_temp(void)
 
     dw1000_probe_stats_format(buf, sizeof(buf), &st, &o);
     if (strcmp(buf,
-	    "STATS role=twr_resp tx_power_db=7.5 tx_power_req_db=auto"
+	    "STATS role=twr end=resp tx_power_db=7.5 tx_power_req_db=auto"
 	    " driver=1.1.0 ok=38 of=40"
 	    " rx_frames=97 drop_unwatched=2 drop_overrun=1 drop_foreign=11"
 	    " drop_short=0 drop_type=3 drop_dst=4 drop_src=6 drop_seq=5"
@@ -802,16 +832,16 @@ case_stats_ready_temp(void)
     }
 
     dw1000_probe_ready_format(buf, sizeof(buf), &o);
-    if (strcmp(buf, "READY role=twr_resp node=D4 run=r1") != 0)
+    if (strcmp(buf, "READY role=twr end=resp node=D4 run=r1") != 0)
 	return REASON("READY: got '%s'", buf);
     dw1000_probe_ready_reply_format(buf, sizeof(buf), &o,
 				    DW1000_PROBE_REPLY_LEAD, 8000);
-    if (strcmp(buf, "READY role=twr_resp node=D4 run=r1"
+    if (strcmp(buf, "READY role=twr end=resp node=D4 run=r1"
 		    " reply=lead reply_us=8000") != 0)
 	return REASON("READY, lead: got '%s'", buf);
     dw1000_probe_ready_reply_format(buf, sizeof(buf), &o,
 				    DW1000_PROBE_REPLY_IMMEDIATE, 8000);
-    if (strcmp(buf, "READY role=twr_resp node=D4 run=r1"
+    if (strcmp(buf, "READY role=twr end=resp node=D4 run=r1"
 		    " reply=immediate reply_us=-") != 0)
 	return REASON("READY, immediate: got '%s'", buf);
 
@@ -1266,14 +1296,14 @@ case_twrr_complete(void)
 	" final_fp_ampl1=12001 final_fp_ampl2=12002 final_fp_ampl3=12003"
 	" final_std_noise=61 final_cir_pwr=23001"
 	" reply=lead reply_us=8000"
-	" node=D4 role=twr_resp run=r1";
+	" node=D4 role=twr end=resp run=r1";
     static const char poll_only[] =
 	"TWRR xseq=4100 heard=p sent=none"
 	" final_rxpacc=- final_rxpacc_nosat=- final_fp_index=-"
 	" final_fp_ampl1=- final_fp_ampl2=- final_fp_ampl3=-"
 	" final_std_noise=- final_cir_pwr=-"
 	" reply=immediate reply_us=-"
-	" node=D4 role=twr_resp run=r1";
+	" node=D4 role=twr end=resp run=r1";
     static const char response[] = " heard=p sent=r final_rxpacc=- ";
     struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
@@ -1434,7 +1464,7 @@ case_cir_line(void)
     for (i = 1; i < sizeof(cir_buf) / 3; i++, at += 4)
 	memcpy(&cir_want[at], "TWFu", 4);
     at += (size_t)snprintf(&cir_want[at], sizeof(cir_want) - at,
-			   "TWE= node=D4 role=twr_init run=r1");
+			   "TWE= node=D4 role=twr end=init run=r1");
 
     n = dw1000_probe_cir_format(cir_line, sizeof(cir_line), &c, &o);
     if (strcmp(cir_line, cir_want) != 0) {
@@ -1473,7 +1503,7 @@ case_cir_base64_vectors(void)
 
 	snprintf(want, sizeof(want),
 		 "CIR xseq=1 frame=poll fp_index=0 rxpacc=0 len=%zu data=%s"
-		 " node=T1 role=twr_resp run=-", strlen(in[k]), out[k]);
+		 " node=T1 role=twr end=resp run=-", strlen(in[k]), out[k]);
 	dw1000_probe_cir_format(line, sizeof(line), &c, &o);
 	if (strcmp(line, want) != 0)
 	    return REASON("\"%s\": %s", in[k], line);
@@ -1494,12 +1524,12 @@ case_cir_lost(void)
 
     dw1000_probe_cir_format(line, sizeof(line), &c, &o);
     if (strcmp(line, "CIR xseq=7 frame=final fp_index=46100 rxpacc=881"
-		     " len=0 data=- node=T1 role=twr_resp run=r") != 0)
+		     " len=0 data=- node=T1 role=twr end=resp run=r") != 0)
 	return REASON("lost, known: %s", line);
     c.known = false;
     dw1000_probe_cir_format(line, sizeof(line), &c, &o);
     if (strcmp(line, "CIR xseq=- frame=- fp_index=- rxpacc=-"
-		     " len=0 data=- node=T1 role=twr_resp run=r") != 0)
+		     " len=0 data=- node=T1 role=twr end=resp run=r") != 0)
 	return REASON("lost, unknown: %s", line);
     return NULL;
 }

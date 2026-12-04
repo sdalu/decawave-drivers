@@ -161,13 +161,13 @@ dw1000_probe_settle_format(char *buf, size_t len,
 
     return (size_t)snprintf(buf, len,
 	"SETTLE window=%lu elapsed=%u.%u mean=%d spread=%s threshold=%u"
-	" state=%s node=%s role=%s run=%s",
+	" state=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
 	(unsigned long)s->closed,
 	(unsigned)(elapsed_ds / 10), (unsigned)(elapsed_ds % 10),
 	(int)s->mean, spread, (unsigned)s->params.threshold_cdeg,
 	dw1000_probe_settle_state_name(s->state),
 	fmt_str(origin->node),
-	dw1000_probe_role_name(origin->role),
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->run));
 }
 

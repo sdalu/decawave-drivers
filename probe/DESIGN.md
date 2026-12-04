@@ -748,8 +748,8 @@ Two deliberate departures from the reference:
   status was refused because `bad-distance` already keeps `ss_mm` in its
   cases.
 - **Provenance.** The record says where it came from: `node`, `role`
-  and `run`; `run` prints `-` in every line, because no API carries a
-  run id yet. Transmit power is not on the TWR line; it rides the
+  (with `end` after it for the two TWR ends) and `run`; `run` prints
+  `-` in every line, because no API carries a run id yet. Transmit power is not on the TWR line; it rides the
   `STATS` summary, as in the reference, so that one parser still serves
   both.
 

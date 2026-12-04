@@ -7,7 +7,7 @@
 
 /**
  * The two-node ranging exchange: the wire frame (build/parse), the
- * bounded waits, and the `twr_resp` / `twr_init` role bodies. The
+ * bounded waits, and the `twr resp` / `twr init` role bodies. The
  * capture every role reads, the ones in solo.c included, is capture.c's
  * (through capture.h).
  *
@@ -898,7 +898,7 @@ cir_end(const struct dw1000_probe_origin *origin)
 
 
 /*======================================================================*/
-/* twr_resp                                                             */
+/* twr resp                                                             */
 /*======================================================================*/
 
 /* What became of one POLL the responder heard. */
@@ -1222,7 +1222,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
 
 
 /*======================================================================*/
-/* twr_init                                                             */
+/* twr init                                                             */
 /*======================================================================*/
 
 /* Fill @p rec from the RESPONSE capture: its reception time, both power

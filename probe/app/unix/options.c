@@ -47,15 +47,15 @@ usage(FILE *out, const char *prog)
         "usage: %s [options] <role> <arguments> [options]\n"
         "\n"
         "roles:\n"
-        "  twr_init <own_addr> <peer_addr> <count>\n"
-        "  twr_resp <own_addr> <count>\n"
+        "  twr init <own_addr> <peer_addr> <count>\n"
+        "  twr resp <own_addr> <count>\n"
         "              the two-node exchange; addresses in hex accepted\n"
         "              (0xc939); the initiator records (TWR lines); for\n"
-        "              twr_resp, count is the most POLLs to answer, the\n"
+        "              twr resp, count is the most POLLs to answer, the\n"
         "              initiator's warm-up included, and it stops when\n"
-        "              the initiator stops; twr_resp\n"
+        "              the initiator stops; twr resp\n"
         "              answers whoever polls it, so it takes no\n"
-        "              peer address; twr_init refuses own == peer\n"
+        "              peer address; twr init refuses own == peer\n"
         "  tx <count>  transmit count frames, --gap apart; with --lead,\n"
         "              each a delayed send carrying its timestamp\n"
         "  rx <seconds>\n"
@@ -101,7 +101,7 @@ usage(FILE *out, const char *prog)
         "                    wants root\n"
         "options, one role:\n"
         "  --ss              twr_*: single-sided exchange, three frames\n"
-        "  --warmup=N        twr_init: uncounted exchanges first (default 5)\n"
+        "  --warmup=N        twr init: uncounted exchanges first (default 5)\n"
         "  --cir             twr_*: log the CIR of every frame of an exchange\n"
         "                    this node receives, a CIR line each, written\n"
         "                    between exchanges; slows the replies, so a\n"
@@ -110,16 +110,16 @@ usage(FILE *out, const char *prog)
         "                    octets on the air, CRC included, 60..127\n"
         "                    (default: no padding); each end pads what it\n"
         "                    sends, so give both ends the same value\n"
-        "  --reply-lead=US   twr_resp: RESPONSE a delayed send, its RMARKER\n"
+        "  --reply-lead=US   twr resp: RESPONSE a delayed send, its RMARKER\n"
         "                    US us after the POLL's RX timestamp\n"
-        "  --reply-wait=US   twr_resp: RESPONSE sent at once, once the host\n"
+        "  --reply-wait=US   twr resp: RESPONSE sent at once, once the host\n"
         "                    has waited US us from taking the POLL\n"
         "                    (default for both: at once, no wait); one of\n"
         "                    the two, US from one frame's airtime plus\n"
         "                    the host's setup (2000 us) to the frame\n"
         "                    timeout less both; the initiator learns it\n"
         "                    from REPORT\n"
-        "  --gap=MS          tx: between frames (default 10); twr_init:\n"
+        "  --gap=MS          tx: between frames (default 10); twr init:\n"
         "                    between exchanges (default 20), which must\n"
         "                    cover the CIR lines' write at both ends\n"
         "  --jitter=US       tx, no --lead: each frame a random 0..US-1 us\n"
@@ -464,18 +464,32 @@ parse_option(struct probe_options *o, const char *a)
 
 /* The verb, and the options it is given checked against it. */
 static int
-parse_verb(struct probe_options *o, const char *verb)
+parse_verb(struct probe_options *o, const char *verb, const char *end)
 {
     const char *prog = o->prog;
 
-    /* The verb: a canonical role name, read through the one table that
-     * spells them (<dw1000/probe/role.h>), or a read-back. */
+    /* The verb: a canonical role name (with its end word for twr), read
+     * through the one table that spells them (<dw1000/probe/role.h>), or
+     * a read-back. */
     o->verb = verb;
     if      (strcmp(verb, "info")   == 0) o->action = ACTION_INFO;
     else if (strcmp(verb, "config") == 0) o->action = ACTION_CONFIG;
     else if (strcmp(verb, "power")  == 0) o->action = ACTION_POWER;
-    else if (!dw1000_probe_role_lookup(verb, &o->role)) {
-        fprintf(stderr, "%s: unknown role '%s'\n", prog, verb);
+    else if (strcmp(verb, "twr_init") == 0 ||
+             strcmp(verb, "twr_resp") == 0) {
+        fprintf(stderr, "%s: unknown role '%s' (now: twr %s)\n", prog,
+                verb, verb + 4);
+        return EXIT_USAGE;
+    } else if (strcmp(verb, "twr") == 0 && end == NULL) {
+        fprintf(stderr, "%s: twr needs init or resp\n", prog);
+        usage(stderr, prog);
+        return EXIT_USAGE;
+    } else if (!dw1000_probe_role_lookup(verb, end, &o->role)) {
+        if (strcmp(verb, "twr") == 0)
+            fprintf(stderr, "%s: twr: '%s' is neither init nor resp\n",
+                    prog, end);
+        else
+            fprintf(stderr, "%s: unknown role '%s'\n", prog, verb);
         usage(stderr, prog);
         return EXIT_USAGE;
     }
@@ -516,8 +530,8 @@ parse_verb(struct probe_options *o, const char *verb)
         ((o->delayed.io || o->delayed.cpu_busy_us) && !o->delayed.lead_us) ||
         (o->settle && !(action == ACTION_ROLE &&
                         role == DW1000_PROBE_ROLE_RX))) {
-        fprintf(stderr, "%s: an option given does not apply to '%s'\n",
-                prog, verb);
+        fprintf(stderr, "%s: an option given does not apply to '%s%s%s'\n",
+                prog, verb, end != NULL ? " " : "", end != NULL ? end : "");
         return EXIT_USAGE;
     }
     if (o->settle && !dw1000_probe_settle_params_valid(&o->settle_params)) {
@@ -638,7 +652,7 @@ parse_positional(struct probe_options *o, char **args, int nargs)
         }
     }
 
-    /* --gap is the tx role's own field and, for twr_init, the time
+    /* --gap is the tx role's own field and, for twr init, the time
      * between two exchanges. */
     if (o->is_twr && o->gap_set)
         o->twr.gap_us = o->gap_us;
@@ -760,10 +774,19 @@ parse_args(int argc, char *argv[], struct probe_options *o)
         return EXIT_USAGE;
     }
 
-    if ((rc = parse_verb(o, argv[1])) != PROBE_PARSE_GO_ON)
-        return rc;
-    if ((rc = parse_positional(o, argv + 2, argc - 2)) != PROBE_PARSE_GO_ON)
-        return rc;
+    /* twr is the one verb with an end word after it (init or resp);
+     * every other verb is followed by its positional arguments. */
+    {
+        const bool twr  = strcmp(argv[1], "twr") == 0;
+        const char *end = twr && argc > 2 ? argv[2] : NULL;
+        const int  used = end != NULL ? 3 : 2;
+
+        if ((rc = parse_verb(o, argv[1], end)) != PROBE_PARSE_GO_ON)
+            return rc;
+        if ((rc = parse_positional(o, argv + used, argc - used))
+            != PROBE_PARSE_GO_ON)
+            return rc;
+    }
 
     if (o->node_name[0] == '\0') {
         if (gethostname(o->node_name, sizeof(o->node_name) - 1) != 0)

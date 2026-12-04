@@ -605,6 +605,17 @@ line_put(struct line *l, const char *key, const char *value)
 	l->pos += (size_t)n;
 }
 
+/* `role=`, then `end=` for a role that has one. */
+static void
+put_role(struct line *l, dw1000_probe_role_t role)
+{
+    const char *end = dw1000_probe_role_end(role);
+
+    line_put(l, "role", dw1000_probe_role_name(role));
+    if (end != NULL)
+	line_put(l, "end", end);
+}
+
 size_t
 dw1000_probe_record_format(char *buf, size_t len,
 		    const struct dw1000_probe_record *record,
@@ -620,7 +631,7 @@ dw1000_probe_record_format(char *buf, size_t len,
 	line_put(&l, twr_fields[i].key,
 		 field_value(&twr_fields[i], record, v, sizeof(v)));
     line_put(&l, "node", fmt_str(origin->node));
-    line_put(&l, "role", dw1000_probe_role_name(origin->role));
+    put_role(&l, origin->role);
     line_put(&l, "run",  fmt_str(origin->run));
     return l.pos;
 }
@@ -673,7 +684,7 @@ dw1000_probe_twrr_format(char *buf, size_t len,
 	" final_fp_ampl1=%s final_fp_ampl2=%s final_fp_ampl3=%s"
 	" final_std_noise=%s final_cir_pwr=%s"
 	" reply=%s reply_us=%s"
-	" node=%s role=%s run=%s",
+	" node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
 	(unsigned long)twrr->xseq,
 	dw1000_probe_twrr_heard_name(twrr->heard),
 	dw1000_probe_twrr_sent_name(twrr->sent),
@@ -688,7 +699,7 @@ dw1000_probe_twrr_format(char *buf, size_t len,
 	dw1000_probe_reply_name(twrr->reply),
 	fmt_reply_us(us, sizeof(us), twrr->reply, twrr->reply_us),
 	fmt_str(origin->node),
-	dw1000_probe_role_name(origin->role),
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->run));
 }
 
@@ -718,14 +729,15 @@ dw1000_probe_stats_format(char *buf, size_t len,
        takes the line by key: record.h states the key set as the
        contract. */
     return (size_t)snprintf(buf, len,
-	"STATS role=%s tx_power_db=%s tx_power_req_db=%s driver=%s"
+	"STATS role=" DW1000_PROBE_ROLE_FMT
+	" tx_power_db=%s tx_power_req_db=%s driver=%s"
 	" ok=%lu of=%lu"
 	" rx_frames=%lu drop_unwatched=%lu drop_overrun=%lu drop_foreign=%lu"
 	" drop_short=%lu drop_type=%lu drop_dst=%lu drop_src=%lu drop_seq=%lu"
 	" rx_rejected=%lu rej_sfdto=%lu rej_phe=%lu rej_rfsl=%lu rej_fce=%lu"
 	" rej_lde=%lu rej_filtered=%lu rej_cut=%lu"
 	" init_poll_ivl_ppm=%s init_poll_pairs=%lu node=%s run=%s",
-	dw1000_probe_role_name(origin->role),
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_tx_power_applied(b_applied, sizeof(b_applied), stats->tx_power_db_x10),
 	fmt_tx_power_req(b_req, sizeof(b_req), stats->tx_power_req_db_x10),
 	fmt_str(stats->driver_version),
@@ -848,7 +860,7 @@ dw1000_probe_cir_format(char *buf, size_t len,
 	line_put(&l, "data", "-");
     }
     line_put(&l, "node", fmt_str(origin->node));
-    line_put(&l, "role", dw1000_probe_role_name(origin->role));
+    put_role(&l, origin->role);
     line_put(&l, "run",  fmt_str(origin->run));
     return l.pos;
 }
@@ -858,8 +870,8 @@ dw1000_probe_ready_format(char *buf, size_t len,
 		   const struct dw1000_probe_origin *origin)
 {
     return (size_t)snprintf(buf, len,
-	"READY role=%s node=%s run=%s",
-	dw1000_probe_role_name(origin->role),
+	"READY role=" DW1000_PROBE_ROLE_FMT " node=%s run=%s",
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->node),
 	fmt_str(origin->run));
 }
@@ -872,8 +884,8 @@ dw1000_probe_ready_reply_format(char *buf, size_t len,
     char us[DW1000_PROBE_U32_BUFSZ];
 
     return (size_t)snprintf(buf, len,
-	"READY role=%s node=%s run=%s reply=%s reply_us=%s",
-	dw1000_probe_role_name(origin->role),
+	"READY role=" DW1000_PROBE_ROLE_FMT " node=%s run=%s reply=%s reply_us=%s",
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->node),
 	fmt_str(origin->run),
 	dw1000_probe_reply_name(reply),
