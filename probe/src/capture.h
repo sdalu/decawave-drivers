@@ -67,6 +67,13 @@ uint32_t _dw1000_probe_rx_ovrr_count(void);    /* receiver overruns
  * ends, on every path. */
 void _dw1000_probe_rearm_set(bool on);
 
+/* spitime's, for its pass operations, and NULL or false otherwise:
+ * @p hook is called as rx_ok begins (true) and as it ends (false),
+ * around the read-out; with @p minimal, rx_ok reads the frame and its
+ * RMARKER time only, what a ranging stack needs of it. */
+void _dw1000_probe_rx_ok_hook_set(void (*hook)(bool begin));
+void _dw1000_probe_capture_minimal_set(bool minimal);
+
 /* How many of the frames delivered after sequence number @p upto the
  * ring has already overwritten, for a reader that has examined
  * everything before @p upto. */

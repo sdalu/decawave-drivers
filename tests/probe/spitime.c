@@ -81,37 +81,57 @@
 
 /* The operations, in the role's order, and their octets single
  * buffered after a frame received (probe/DESIGN.md). */
+/* An operation the role counts live only (the event pass, irqmask): its
+ * octets are the driver's count, '-' without it. */
+#define LIVE UINT32_MAX
+
 static const struct {
     const char *name;
-    uint32_t    bytes;
+    uint32_t    bytes;      /* LIVE: none from the source               */
+    bool        pass;       /* on the host clock only, with frames      */
+    bool        view;       /* a part of the pass: not the hook's octets */
+    bool        raw;        /* a difference of two spans: net is raw    */
 } want_ops[] = {
-    { "empty",            0 },
-    { "finfo",            5 },
-    { "rxread12",        13 },
-    { "rxread36",        37 },
-    { "rxread127",      128 },
-    { "txwrite12",       13 },
-    { "txwrite36",       37 },
-    { "txwrite127",     128 },
-    { "rxstamp",          6 },
-    { "status",           5 },
-    { "fctrl",            5 },
-    { "txstart",          2 },
-    { "dxstart",         33 },
+    { .name = "empty", .bytes = 0 },
+    { .name = "finfo", .bytes = 5 },
+    { .name = "rxread12", .bytes = 13 },
+    { .name = "rxread36", .bytes = 37 },
+    { .name = "rxread127", .bytes = 128 },
+    { .name = "txwrite12", .bytes = 13 },
+    { .name = "txwrite36", .bytes = 37 },
+    { .name = "txwrite127", .bytes = 128 },
+    { .name = "rxstamp", .bytes = 6 },
+    { .name = "status", .bytes = 5 },
+    { .name = "fctrl", .bytes = 5 },
+    { .name = "txstart", .bytes = 2 },
+    { .name = "dxstart", .bytes = 33 },
 #if DW1000_WITH_EXTENDED_SEND
     /* DW1000_WITH_PROFILING reads SYS_TIME once more for the latency */
-    { "dxstamp",         75 + (DW1000_WITH_PROFILING ? 6 : 0) },
-    { "dxstamp10",       76 + (DW1000_WITH_PROFILING ? 6 : 0) },
+    { .name = "dxstamp", .bytes = 75 + (DW1000_WITH_PROFILING ? 6 : 0) },
+    { .name = "dxstamp10", .bytes = 76 + (DW1000_WITH_PROFILING ? 6 : 0) },
 #endif
-    { "rxstart",          8 },
-    { "rxstart_nosync",   3 },
-    { "drift",           10 },
-    { "power",           25 },
-    { "tempvbat",        22 },
-    { "rxframe",        115 },
-    { "txframe",         44 },
+    { .name = "rxstart", .bytes = 8 },
+    { .name = "rxstart_nosync", .bytes = 3 },
+    { .name = "drift", .bytes = 10 },
+    { .name = "power", .bytes = 25 },
+    { .name = "tempvbat", .bytes = 22 },
+    { .name = "rxframe", .bytes = 115 },
+    { .name = "txframe", .bytes = 44 },
+    { .name = "irqmask", .bytes = LIVE },
+    { .name = "txdone", .bytes = LIVE, .pass = true },
+    { .name = "rxpass", .bytes = LIVE, .pass = true },
+    { .name = "rxdriver", .bytes = LIVE,
+      .pass = true, .view = true, .raw = true },
+    { .name = "rxcb", .bytes = LIVE, .pass = true, .view = true },
+    { .name = "rxpass_min", .bytes = LIVE, .pass = true },
+    { .name = "rxdriver_min", .bytes = LIVE,
+      .pass = true, .view = true, .raw = true },
+    { .name = "rxcb_min", .bytes = LIVE, .pass = true, .view = true },
 };
 #define NOPS (sizeof(want_ops) / sizeof(want_ops[0]))
+
+/* Frames enough for a whole run: one per receiver start. */
+#define FRAMES 100000u
 
 
 /*----------------------------------------------------------------------*/
@@ -220,6 +240,7 @@ struct stub {
     pthread_mutex_t lock;
     unsigned        sent;       /* frames on the air                  */
     unsigned        deliver;    /* frames left, one per receiver start */
+    unsigned        skip;       /* receiver starts to pass over first  */
     unsigned        mute_every; /* every this many sends, no completion
                                    (0: every send completes)          */
 };
@@ -263,9 +284,14 @@ stub_rx_config(struct stub *s, const struct sockaddr_un *peer,
     stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
     pthread_mutex_lock(&s->lock);
-    deliver = s->deliver > 0;
-    if (deliver)
-	s->deliver--;
+    if (s->skip > 0) {
+	s->skip--;
+	deliver = false;
+    } else {
+	deliver = s->deliver > 0;
+	if (deliver)
+	    s->deliver--;
+    }
     pthread_mutex_unlock(&s->lock);
     if (!deliver)
 	return;
@@ -390,46 +416,74 @@ run(void)
 
 static const char *check_net(void);
 
+/* Whether the last run has a line for want_ops[@p i]: the pass
+ * operations take the host clock only. */
+static bool
+op_ran(unsigned i)
+{
+    return !(want_ops[i].pass &&
+	     params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP);
+}
+
+/* How many operations the last run timed. */
+static unsigned
+ops_ran(void)
+{
+    unsigned n = 0;
+
+    for (unsigned i = 0; i < NOPS; i++)
+	n += op_ran(i);
+    return n;
+}
+
 /* The counted octets and accesses on line @p l: with
- * DW1000_WITH_SPI_COUNT, src=bus, the accesses the bus saw, the model
- * equal to the octets and no mismatch; without, src=source and no count. */
+ * DW1000_WITH_SPI_COUNT, src=bus and no mismatch, and but for a part of
+ * the pass (@p view) the accesses the bus saw; the model equal to the
+ * octets, or '-' for an operation the model does not follow (@p live).
+ * Without the count, src=source, nothing counted, and a live
+ * operation's octets '-'. */
 static const char *
-check_counted(const char *l, const struct hooked *h)
+check_counted(const char *l, const struct hooked *h, bool live, bool view)
 {
 #if DW1000_WITH_SPI_COUNT
     uint64_t acc, model, mm, bytes;
 
     if (strstr(l, " src=bus ") == NULL || !field_u64(l, "accesses", &acc) ||
-	!field_u64(l, "model", &model) || !field_u64(l, "mismatch", &mm) ||
-	!field_u64(l, "bytes", &bytes))
+	!field_u64(l, "mismatch", &mm) || !field_u64(l, "bytes", &bytes) ||
+	(live ? strstr(l, " model=- ") == NULL
+	      : !field_u64(l, "model", &model)))
 	return REASON("counted fields: %s", l);
-    if (acc != h->accesses || model != bytes || mm != 0)
-	return REASON("%s: %" PRIu64 " accesses (bus %" PRIu32 "), model %"
-		      PRIu64 " for %" PRIu64 " octets, %" PRIu64 " mismatched",
-		      h->name, acc, h->accesses, model, bytes, mm);
+    if ((!view && acc != h->accesses) || (!live && model != bytes) ||
+	mm != 0)
+	return REASON("%s: %" PRIu64 " accesses (bus %" PRIu32 "), %"
+		      PRIu64 " octets, %" PRIu64 " mismatched: %s",
+		      h->name, acc, h->accesses, bytes, mm, l);
 #else
     (void)h;
-    if (strstr(l, " accesses=- src=source model=- mismatch=- ") == NULL)
+    (void)view;
+    if (strstr(l, " accesses=- src=source model=- mismatch=- ") == NULL ||
+	(live && strstr(l, " bytes=- ") == NULL))
 	return REASON("computed fields: %s", l);
 #endif
     return NULL;
 }
 
-/* The lines of the last run against the hook: every operation, in
- * order, every sample kept and on the bus as its line says. */
+/* The lines of the last run against the hook: every operation that ran,
+ * in order, every sample kept and on the bus as its line says. */
 static const char *
 check_run(void)
 {
     char head[DW1000_PROBE_RECORD_MAX];
     const char *why;
+    const unsigned nops = ops_ran();
 
-    if (result.failed || result.ops != NOPS ||
-	result.kept != NOPS * COUNT || result.dropped != 0)
+    if (result.failed || result.ops != nops ||
+	result.kept != nops * COUNT || result.dropped != 0)
 	return REASON("failed %d, %" PRIu32 " ops, %" PRIu32 " kept, %"
 		      PRIu32 " dropped", (int)result.failed, result.ops,
 		      result.kept, result.dropped);
-    if (nlines != NOPS + 1)
-	return REASON("%u lines, want %zu", nlines, NOPS + 1);
+    if (nlines != nops + 1)
+	return REASON("%u lines, want %u", nlines, nops + 1);
     const bool chip = params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
     snprintf(head, sizeof(head), "SPITIME count=%d clock=%s clock_hz=%s "
 	     "clock_kind=elapsed frame=%d opt=-O2 sched=- governor=test driver=",
@@ -439,38 +493,47 @@ check_run(void)
 	strstr(lines[0], " app=test firmware=- node=node role=spitime"
 	       " run=-") == NULL)
 	return REASON("banner: %s", lines[0]);
-    if (nhooked != NOPS)
-	return REASON("the hook saw %u operations, want %zu", nhooked, NOPS);
+    if (nhooked != nops)
+	return REASON("the hook saw %u operations, want %u", nhooked, nops);
 
-    for (unsigned i = 0; i < NOPS; i++) {
-	const char *l = lines[i + 1];
+    for (unsigned i = 0, k = 0; i < NOPS; i++) {
+	if (!op_ran(i))
+	    continue;
+
+	const char *l = lines[k + 1];
+	const struct hooked *h = &hooked[k++];
+	const bool live = want_ops[i].bytes == LIVE;
 	char op[48];
-	uint64_t bytes, count, med, p99, min, max, rmed, rp99;
+	uint64_t bytes = 0, count, med, p99, min, max, rmed, rp99;
 
 	snprintf(op, sizeof(op), "SPIOP op=%s path=0 paths=1 ",
 		 want_ops[i].name);
 	if (strncmp(l, op, strlen(op)) != 0 ||
 	    strstr(l, " node=node role=spitime run=-") == NULL ||
-	    !field_u64(l, "bytes", &bytes) || !field_u64(l, "count", &count) ||
+	    (!field_u64(l, "bytes", &bytes) &&
+	     (DW1000_WITH_SPI_COUNT || !live)) ||
+	    !field_u64(l, "count", &count) ||
 	    !field_u64(l, "median_ns", &med) || !field_u64(l, "p99_ns", &p99) ||
 	    !field_u64(l, "min_ns", &min) || !field_u64(l, "max_ns", &max) ||
 	    !field_u64(l, "raw_median_ns", &rmed) ||
 	    !field_u64(l, "raw_p99_ns", &rp99) ||
 	    strstr(l, " outcome=ok ") == NULL ||
 	    strstr(l, " refused=0 ") == NULL)
-	    return REASON("line %u: %s", i, l);
+	    return REASON("line %u: %s", k, l);
 	if (count != COUNT || min > med || med > p99 || p99 > max ||
 	    rmed < med || rp99 < p99)
 	    return REASON("count or order: %s", l);
-	if (strcmp(hooked[i].name, want_ops[i].name) != 0 ||
-	    hooked[i].samples != COUNT || hooked[i].varied ||
-	    hooked[i].bytes != bytes)
+	/* The hook sees the whole call, a pass's view a part of it; and a
+	 * live operation's octets only with the count. */
+	if (strcmp(h->name, want_ops[i].name) != 0 ||
+	    h->samples != COUNT || h->varied ||
+	    (!want_ops[i].view && (DW1000_WITH_SPI_COUNT || !live) &&
+	     h->bytes != bytes))
 	    return REASON("%s: the hook saw %s, %" PRIu32 " samples of %"
 			  PRIu32 " octets%s; the line says %" PRIu64,
-			  want_ops[i].name, hooked[i].name,
-			  hooked[i].samples, hooked[i].bytes,
-			  hooked[i].varied ? ", varying" : "", bytes);
-	if ((why = check_counted(l, &hooked[i])) != NULL)
+			  want_ops[i].name, h->name, h->samples, h->bytes,
+			  h->varied ? ", varying" : "", bytes);
+	if ((why = check_counted(l, h, live, want_ops[i].view)) != NULL)
 	    return why;
     }
     if (result.mismatched != 0)
@@ -493,18 +556,30 @@ line_field(const char *op, const char *key)
     return 0;
 }
 
+/* Whether @p op is a difference of two spans, net the same as raw. */
+static bool
+op_raw(const char *op)
+{
+    for (unsigned i = 0; i < NOPS; i++)
+	if (strcmp(want_ops[i].name, op) == 0)
+	    return want_ops[i].raw;
+    return false;
+}
+
 /* Every sample kept against its raw time: net of the empty line's
- * median, floored at 0, but for `empty`'s own, with either clock. */
+ * median, floored at 0, but for `empty`'s own and a difference of two
+ * spans, with either clock. */
 static const char *
 check_net(void)
 {
     const uint64_t empty = line_field("empty", "median_ns");
 
-    if (nsamples != NOPS * COUNT)
-	return REASON("%u samples seen, want %zu", nsamples, NOPS * COUNT);
+    if (nsamples != ops_ran() * COUNT)
+	return REASON("%u samples seen, want %u", nsamples, ops_ran() * COUNT);
     for (unsigned i = 0; i < nsamples; i++) {
 	const struct sample *x = &samples[i];
-	const uint64_t off = strcmp(x->op, "empty") != 0 ? empty : 0;
+	const uint64_t off = strcmp(x->op, "empty") != 0 && !op_raw(x->op)
+			     ? empty : 0;
 	const uint64_t want = x->raw > off ? x->raw - off : 0;
 
 	if (x->net != want)
@@ -530,10 +605,11 @@ line_bytes(const char *op)
     return 0;
 }
 
-/* @p n frames from the stub, one per receiver start from the run's
+/* @p n frames from the stub, one per receiver start, from the run's
  * first, the one the role makes before its operations, on: each with a
  * preamble count that leaves a power estimate (a plan of zeros leaves
- * none). The role, not the test, receives them. */
+ * none). The role, not the test, receives them: one before the
+ * operations, and one per reception pass. */
 static const char *
 receive_frames(unsigned n)
 {
@@ -543,10 +619,10 @@ receive_frames(unsigned n)
 		  .std_noise = 40, .cir_pwr = 1500 },
     };
 
-    for (unsigned i = 0; i < n; i++)
-	dw1000_emulation_rx_next(emulation, &plan);
+    dw1000_emulation_rx_default(emulation, &plan);
     pthread_mutex_lock(&stub.lock);
     stub.deliver = n;
+    stub.skip    = 0;
     pthread_mutex_unlock(&stub.lock);
     return NULL;
 }
@@ -584,11 +660,49 @@ step_count_refused(void)
 }
 
 /* No frame since the reset: the power estimate stops at its count. */
+/* The reception pass, counted: rx_ok's part and the driver's add up
+ * to the whole, with either read-out, and the minimal read-out is the
+ * frame, its RMARKER time and @p rearm, the re-arm rx_ok makes single
+ * buffered. */
+#define B_RX_START 8u
+static const char *
+check_views(uint32_t rearm)
+{
+#if DW1000_WITH_SPI_COUNT
+    const char *sfx[] = { "", "_min" };
+
+    for (unsigned k = 0; k < 2; k++) {
+	char pass[24], drv[24], cb[24];
+
+	snprintf(pass, sizeof(pass), "rxpass%s", sfx[k]);
+	snprintf(drv, sizeof(drv), "rxdriver%s", sfx[k]);
+	snprintf(cb, sizeof(cb), "rxcb%s", sfx[k]);
+	if (line_bytes(drv) + line_bytes(cb) != line_bytes(pass))
+	    return REASON("%s %" PRIu64 " + %s %" PRIu64 " != %s %" PRIu64,
+			  drv, line_bytes(drv), cb, line_bytes(cb), pass,
+			  line_bytes(pass));
+    }
+    if (line_bytes("rxcb_min") != 37 + 6 + rearm)
+	return REASON("rxcb_min %" PRIu64 ", want %" PRIu32,
+		      line_bytes("rxcb_min"), 37 + 6 + rearm);
+#else
+    (void)rearm;
+#endif
+    return NULL;
+}
+
 static const char *
 step_no_frame(void)
 {
     const char *why;
 
+    /* No frame before power and rxframe: the stub passes over the
+     * frame wait's start and rxstart's and rxstart_nosync's, then
+     * feeds the reception passes. */
+    receive_frames(FRAMES);
+    pthread_mutex_lock(&stub.lock);
+    stub.skip = 1 + 2 * COUNT;
+    pthread_mutex_unlock(&stub.lock);
     run();
     if ((why = check_run()) != NULL || (why = banner_frame(false)) != NULL)
 	return why;
@@ -606,7 +720,7 @@ step_table(void)
     const char *why;
     unsigned sent;
 
-    if ((why = receive_frames(1)) != NULL)
+    if ((why = receive_frames(FRAMES)) != NULL)
 	return why;
     pthread_mutex_lock(&stub.lock);
     stub.sent = 0;
@@ -615,16 +729,19 @@ step_table(void)
     if ((why = check_run()) != NULL || (why = banner_frame(true)) != NULL)
 	return why;
     for (unsigned i = 0; i < NOPS; i++)
-	if (line_bytes(want_ops[i].name) != want_ops[i].bytes)
+	if (want_ops[i].bytes != LIVE &&
+	    line_bytes(want_ops[i].name) != want_ops[i].bytes)
 	    return REASON("%s: %" PRIu64 " octets, want %" PRIu32,
 			  want_ops[i].name, line_bytes(want_ops[i].name),
 			  want_ops[i].bytes);
     pthread_mutex_lock(&stub.lock);
     sent = stub.sent;
     pthread_mutex_unlock(&stub.lock);
-    if (sent != 2 * COUNT)
-	return REASON("%u frames on the air, want %d (txstart, txframe)",
-		      sent, 2 * COUNT);
+    if (sent != 3 * COUNT)
+	return REASON("%u frames on the air, want %d (txstart, txframe, "
+		      "txdone)", sent, 3 * COUNT);
+    if ((why = check_views(B_RX_START)) != NULL)
+	return why;
     return NULL;
 }
 
@@ -635,7 +752,7 @@ step_chip(void)
 {
     const char *why;
 
-    if ((why = receive_frames(1)) != NULL)
+    if ((why = receive_frames(FRAMES)) != NULL)
 	return why;
     params.clock = DW1000_PROBE_SPITIME_CLOCK_CHIP;
     run();
@@ -646,7 +763,8 @@ step_chip(void)
     if (why != NULL)
 	return why;
     for (unsigned i = 0; i < NOPS; i++)
-	if (line_bytes(want_ops[i].name) != want_ops[i].bytes)
+	if (want_ops[i].bytes != LIVE &&
+	    line_bytes(want_ops[i].name) != want_ops[i].bytes)
 	    return REASON("%s: %" PRIu64 " octets, want %" PRIu32,
 			  want_ops[i].name, line_bytes(want_ops[i].name),
 			  want_ops[i].bytes);
@@ -663,7 +781,7 @@ step_unfinished(void)
     const char *why = NULL;
     const char *ops[] = { "txstart", "txframe" };
 
-    if ((why = receive_frames(1)) != NULL)
+    if ((why = receive_frames(FRAMES)) != NULL)
 	return why;
     pthread_mutex_lock(&stub.lock);
     stub.mute_every = 2;
@@ -707,7 +825,7 @@ step_dblbuff(void)
 {
     const char *why;
 
-    if ((why = receive_frames(2)) != NULL)
+    if ((why = receive_frames(FRAMES)) != NULL)
 	return why;
     run();
     if ((why = check_run()) != NULL || (why = banner_frame(true)) != NULL)
@@ -717,7 +835,8 @@ step_dblbuff(void)
     if (line_bytes("power") != 21 || line_bytes("rxframe") != 102)
 	return REASON("power %" PRIu64 ", rxframe %" PRIu64 ", want 21, 102",
 		      line_bytes("power"), line_bytes("rxframe"));
-    return NULL;
+    /* Double buffered, the driver has the receiver up: rx_ok does not */
+    return check_views(0);
 }
 
 

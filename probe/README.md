@@ -917,8 +917,9 @@ The clock is the host's by default: the port's cycle clock, or
 before and after the call. With either clock the `empty` line's median,
 the clock's own cost, is taken off every other sample, floored at 0.
 
-Before its operations the role listens up to 2 s for one frame, two
-double buffered, any sender's (`probe tx` on another node), and the
+Run a sender on another node for the whole run, `probe tx` at a short
+gap: the role takes its frames twice. Before its operations it listens
+up to 2 s for one frame, two double buffered, any sender's, and the
 banner says whether they came (`frame=`). The chip resets with the
 probe, and until a frame the power estimate and `rxframe` stop at a
 preamble count of 0, 16 octets short; double buffered the count is the
@@ -955,7 +956,7 @@ SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 src=bus model=115 mismatch
 | `src`      | `bus`: `bytes` and `accesses` are the driver's count (`DW1000_WITH_SPI_COUNT`, which the Pi probe builds with); `source`: `bytes` is computed from the driver's source |
 | `model`    | the octets computed from the source, the count's check; `-` without the count |
 | `mismatch` | samples whose count differs from `model`: any makes the run exit in error; `-` without the count |
-| `outcome`  | `ok`, or `unfinished`: a send whose completion never came, taken back by `TRXOFF`; the call's time stands |
+| `outcome`  | `ok`; `unfinished`: a send whose completion never came, taken back by `TRXOFF`, the call's time kept; `other`: an event pass that reported something else than its event |
 | `refused`  | the operation's samples whose call was refused (a send busy or too late), not timed |
 | `floored`  | the line's samples faster than the `empty` median, whose net time reads 0 |
 | `median_ns`, `p99_ns` | net of the `empty` median, nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
@@ -970,6 +971,20 @@ mixed in. The summary line is `spitime: N operations, K samples kept, D
 dropped`. With the count, a sample whose octets differ from the source
 model is kept, counted in `mismatch=`, and the run exits in error: the
 model, or the path the call took, is not what `DESIGN.md` says.
+
+The last operations time the driver's event pass,
+`dw1000_process_events()`, on the host clock (left out with
+`--clock=chip`): `irqmask`, the probe's own interrupt mask and unmask
+around it; `txdone`, the pass that reports a send's completion;
+`rxpass`, the pass that reports a frame, and its two parts, `rxcb`
+(`rx_ok`: the read-out, and single buffered the re-arm) and
+`rxdriver` (the rest, the driver's); and the same three with the
+minimal read-out a ranging stack makes, the frame and its RMARKER
+time (`_min`). Their octets are the driver's count only (`model=-`;
+`-` without it). A reception pass waits up to 1 s for each frame:
+`count` frames each, six times, so at a 10 ms gap 1000 samples take
+a minute. A pass that reported something else than its event is
+`outcome=other`.
 
 The Pi probe keeps up to 100000 samples per operation (`count`), a
 board's build 1000: at 1000 the p99 rests on the ten slowest samples,

@@ -171,6 +171,9 @@ b_tx_idle(const dw1000_t *dw)
 
 #define SPT_CLOCK_MASK ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
 
+/* The chip the hook of rx_ok counts on: the run's. */
+static dw1000_t *spt_dw;
+
 static inline uint32_t
 spt_clock(void)
 {
@@ -206,6 +209,17 @@ void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
 #define SPT_SAMPLE(op, raw, net) do { (void)(raw); (void)(net); } while (0)
 #endif
 
+/* What became of a sample: the call returned as it should (ok); a send
+ * whose completion never came, taken back by TRXOFF (unfinished); a
+ * pass that took something else than the event it waited for (other). */
+enum { SPT_OK, SPT_UNFINISHED, SPT_OTHER };
+static const char *const spt_outcome_name[] = { "ok", "unfinished", "other" };
+
+/* The model of an operation whose octets the source model does not
+ * follow (the event pass): its octets are the count's alone, `-`
+ * without DW1000_WITH_SPI_COUNT. */
+#define SPT_LIVE UINT32_MAX
+
 struct spt {
     dw1000_t   *dw;
     bool        chip;        /* timed on SYS_TIME                      */
@@ -214,7 +228,9 @@ struct spt {
     uint32_t    octets;      /* its octets and accesses, as counted
                                 (DW1000_WITH_SPI_COUNT)                */
     uint32_t    accesses;
-    bool        unfinished;  /* the sample's send never completed        */
+    uint8_t     outcome;     /* SPT_OK, or what else became of it       */
+    uint32_t    mask;        /* the interrupts the chip holds enabled   */
+    uint32_t    event_us;    /* a pass operation's wait for its event   */
     uint32_t    empty_ns;    /* the empty line's median: taken off every
                                 other sample, either clock             */
     uint8_t     frame[127];  /* what the writes and the sends carry    */
@@ -284,7 +300,7 @@ spt_tx_wait(struct spt *s, uint32_t before)
         _dw1000_probe_events_wait(s->dw, deadline);
     if (_dw1000_probe_tx_count() == before) {
         dw1000_txrx_off(s->dw);
-        s->unfinished = true;
+        s->outcome = SPT_UNFINISHED;
     }
 }
 
@@ -432,8 +448,17 @@ spt_dxstamp(struct spt *s, size_t ts_offset)
            (DW1000_WITH_PROFILING ? B_TIME : 0);
 }
 
-static uint32_t op_dxstamp(struct spt *s)   { return spt_dxstamp(s, TS_OFFSET); }
-static uint32_t op_dxstamp10(struct spt *s) { return spt_dxstamp(s, TS_OFFSET_IN); }
+static uint32_t
+op_dxstamp(struct spt *s)
+{
+    return spt_dxstamp(s, TS_OFFSET);
+}
+
+static uint32_t
+op_dxstamp10(struct spt *s)
+{
+    return spt_dxstamp(s, TS_OFFSET_IN);
+}
 #endif
 
 static uint32_t
@@ -532,38 +557,217 @@ op_txframe(struct spt *s)
            B_WORD + B_SYS_CTRL;
 }
 
+/*----------------------------------------------------------------------*/
+/* The event pass                                                       */
+/*----------------------------------------------------------------------*/
+
+/* The probe's pass masks the chip's interrupts around the driver's call
+ * (capture.c, _dw1000_probe_events_pass()): what that costs, the two
+ * dw1000_interrupt() calls, each a read-modify-write of SYS_MASK. */
+static uint32_t
+op_irqmask(struct spt *s)
+{
+    SPT_TIME(s, { dw1000_interrupt(s->dw, s->mask, false);
+                  dw1000_interrupt(s->dw, s->mask, true); });
+    return SPT_LIVE;
+}
+
+/* rx_ok's span inside the pass, on the host clock, and its octets: set
+ * by the hook capture.c calls around the read-out (and, single
+ * buffered, the re-arm after it). */
+static struct {
+    uint32_t t0, t1;
+    uint32_t o0, o1, a0, a1;
+    bool     seen;
+} spt_cb;
+
+static void
+spt_rx_ok_hook(bool begin)
+{
+    if (begin) {
+#if DW1000_WITH_SPI_COUNT
+        dw1000_spi_count_get(spt_dw, &spt_cb.o0, &spt_cb.a0);
+#endif
+        spt_cb.t0 = spt_clock();
+        return;
+    }
+    spt_cb.t1 = spt_clock();
+#if DW1000_WITH_SPI_COUNT
+    dw1000_spi_count_get(spt_dw, &spt_cb.o1, &spt_cb.a1);
+#endif
+    spt_cb.seen = true;
+}
+
+/* One pass of the driver, dw1000_process_events(), timed alone: the
+ * latch waited for first and the interrupts masked around it, both
+ * untimed, as the probe's own pass does. False when no event came in
+ * the run's event wait. */
+static bool
+spt_pass(struct spt *s)
+{
+    const dw1000_time_t deadline = dw1000_now() + s->event_us;
+
+    /* A wake with nothing pending (an edge the last unmask left) is no
+     * event: the status read that tells, untimed, and wait on. */
+    do {
+        if (!_dw1000_probe_latch_wait(deadline))
+            return false;
+    } while (!dw1000_pending_interrupt(s->dw));
+    spt_cb.seen = false;
+    dw1000_interrupt(s->dw, s->mask, false);
+    SPT_TIME(s, (void)dw1000_process_events(s->dw));
+    dw1000_interrupt(s->dw, s->mask, true);
+    return true;
+}
+
+/* A send's completion: dw1000_tx_send() at once, untimed, then the pass
+ * that reports it. Refused if no event came, the send taken back: no
+ * pass was timed; other if the pass did not report the send. */
+static uint32_t
+op_txdone(struct spt *s)
+{
+    const uint32_t before = _dw1000_probe_tx_count();
+
+    if (dw1000_tx_send(s->dw, s->frame, DW1000_PROBE_SPITIME_FRAME_LEN,
+                       DW1000_TX_IMMEDIATE) != 0)
+        return 0;
+    if (!spt_pass(s)) {
+        dw1000_txrx_off(s->dw);
+        _dw1000_probe_events_pass(s->dw);
+        return 0;
+    }
+    if (_dw1000_probe_tx_count() == before)
+        s->outcome = SPT_OTHER;
+    return SPT_LIVE;
+}
+
+/* The receiver up, any sender's frames arriving, rx_ok re-arming it as a
+ * stack does (single buffered; double buffered the driver does), with
+ * the probe's read-out or the minimal one. */
+static void
+spt_rx_up(struct spt *s, bool minimal)
+{
+    _dw1000_probe_capture_minimal_set(minimal);
+    _dw1000_probe_rx_ok_hook_set(spt_rx_ok_hook);
+    _dw1000_probe_rearm_set(true);
+    (void)dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE);
+}
+static void spt_rx_up_full(struct spt *s) { spt_rx_up(s, false); }
+static void spt_rx_up_min(struct spt *s)  { spt_rx_up(s, true);  }
+
+static void
+spt_rx_down(struct spt *s)
+{
+    dw1000_txrx_off(s->dw);
+    _dw1000_probe_events_pass(s->dw);
+    _dw1000_probe_rearm_set(false);
+    _dw1000_probe_rx_ok_hook_set(NULL);
+    _dw1000_probe_capture_minimal_set(false);
+}
+
+/* Which span of a reception pass a sample keeps. */
+enum { SPT_RX_PASS, SPT_RX_DRIVER, SPT_RX_CALLBACK };
+
+/* A frame's pass, one of three views of it: the whole pass, rx_ok
+ * (the read-out, and single buffered the re-arm), or the driver's part,
+ * the whole less rx_ok. Refused when no event came; other when the
+ * pass reported no frame. */
+static uint32_t
+spt_rx(struct spt *s, int view)
+{
+    const uint32_t before = _dw1000_probe_rx_count();
+
+    if (!spt_pass(s))
+        return 0;
+    if (_dw1000_probe_rx_count() == before || !spt_cb.seen) {
+        s->outcome = SPT_OTHER;
+        return SPT_LIVE;
+    }
+    const uint32_t cb_ticks = spt_cb.t1 - spt_cb.t0;
+#if DW1000_WITH_SPI_COUNT
+    const uint32_t cb_oct = spt_cb.o1 - spt_cb.o0;
+    const uint32_t cb_acc = spt_cb.a1 - spt_cb.a0;
+#else
+    const uint32_t cb_oct = 0, cb_acc = 0;
+#endif
+    switch (view) {
+    case SPT_RX_CALLBACK:
+        s->ticks    = cb_ticks;
+        s->octets   = cb_oct;
+        s->accesses = cb_acc;
+        break;
+    case SPT_RX_DRIVER:
+        s->ticks    = s->ticks > cb_ticks ? s->ticks - cb_ticks : 0;
+        s->octets  -= cb_oct;
+        s->accesses -= cb_acc;
+        break;
+    default:
+        break;
+    }
+    return SPT_LIVE;
+}
+
+static uint32_t op_rxpass(struct spt *s)   { return spt_rx(s, SPT_RX_PASS); }
+static uint32_t op_rxdriver(struct spt *s) { return spt_rx(s, SPT_RX_DRIVER); }
+static uint32_t op_rxcb(struct spt *s) { return spt_rx(s, SPT_RX_CALLBACK); }
+
 struct spt_op {
     const char *name;
     void      (*setup)(struct spt *s);   /* once, before the samples */
     uint32_t  (*sample)(struct spt *s);  /* the octets, 0 if refused */
+    void      (*teardown)(struct spt *s);/* once, after them         */
+    bool        host_only;   /* timed on the host clock: left out with
+                                the chip's                            */
+    bool        raw_only;    /* a difference of two timed spans, each
+                                with the clock's cost: not net of it  */
 };
 
 /* `empty` first: its median is what either clock takes off the others. */
 static const struct spt_op spt_ops[] = {
-    { "empty",          NULL,           op_empty          },
-    { "finfo",          NULL,           op_finfo          },
-    { "rxread12",       NULL,           op_rxread12       },
-    { "rxread36",       NULL,           op_rxread36       },
-    { "rxread127",      NULL,           op_rxread127      },
-    { "txwrite12",      NULL,           op_txwrite12      },
-    { "txwrite36",      NULL,           op_txwrite36      },
-    { "txwrite127",     NULL,           op_txwrite127     },
-    { "rxstamp",        NULL,           op_rxstamp        },
-    { "status",         NULL,           op_status         },
-    { "fctrl",          NULL,           op_fctrl          },
-    { "txstart",        spt_load_short, op_txstart        },
-    { "dxstart",        spt_load_short, op_dxstart        },
+    { .name = "empty", .sample = op_empty },
+    { .name = "finfo", .sample = op_finfo },
+    { .name = "rxread12", .sample = op_rxread12 },
+    { .name = "rxread36", .sample = op_rxread36 },
+    { .name = "rxread127", .sample = op_rxread127 },
+    { .name = "txwrite12", .sample = op_txwrite12 },
+    { .name = "txwrite36", .sample = op_txwrite36 },
+    { .name = "txwrite127", .sample = op_txwrite127 },
+    { .name = "rxstamp", .sample = op_rxstamp },
+    { .name = "status", .sample = op_status },
+    { .name = "fctrl", .sample = op_fctrl },
+    { .name = "txstart", .setup = spt_load_short, .sample = op_txstart },
+    { .name = "dxstart", .setup = spt_load_short, .sample = op_dxstart },
 #if DW1000_WITH_EXTENDED_SEND
-    { "dxstamp",        NULL,           op_dxstamp        },
-    { "dxstamp10",      NULL,           op_dxstamp10      },
+    { .name = "dxstamp", .sample = op_dxstamp },
+    { .name = "dxstamp10", .sample = op_dxstamp10 },
 #endif
-    { "rxstart",        NULL,           op_rxstart        },
-    { "rxstart_nosync", NULL,           op_rxstart_nosync },
-    { "drift",          NULL,           op_drift          },
-    { "power",          NULL,           op_power          },
-    { "tempvbat",       NULL,           op_tempvbat       },
-    { "rxframe",        NULL,           op_rxframe        },
-    { "txframe",        NULL,           op_txframe        },
+    { .name = "rxstart", .sample = op_rxstart },
+    { .name = "rxstart_nosync", .sample = op_rxstart_nosync },
+    { .name = "drift", .sample = op_drift },
+    { .name = "power", .sample = op_power },
+    { .name = "tempvbat", .sample = op_tempvbat },
+    { .name = "rxframe", .sample = op_rxframe },
+    { .name = "txframe", .sample = op_txframe },
+    { .name = "irqmask", .sample = op_irqmask },
+    { .name = "txdone", .sample = op_txdone, .host_only = true },
+    { .name = "rxpass",
+       .setup = spt_rx_up_full, .sample = op_rxpass, .teardown = spt_rx_down,
+       .host_only = true },
+    { .name = "rxdriver",
+       .setup = spt_rx_up_full, .sample = op_rxdriver, .teardown = spt_rx_down,
+       .host_only = true, .raw_only = true },
+    { .name = "rxcb",
+       .setup = spt_rx_up_full, .sample = op_rxcb, .teardown = spt_rx_down,
+       .host_only = true },
+    { .name = "rxpass_min",
+       .setup = spt_rx_up_min, .sample = op_rxpass, .teardown = spt_rx_down,
+       .host_only = true },
+    { .name = "rxdriver_min",
+       .setup = spt_rx_up_min, .sample = op_rxdriver, .teardown = spt_rx_down,
+       .host_only = true, .raw_only = true },
+    { .name = "rxcb_min",
+       .setup = spt_rx_up_min, .sample = op_rxcb, .teardown = spt_rx_down,
+       .host_only = true },
 };
 
 
@@ -578,7 +782,7 @@ static const struct spt_op spt_ops[] = {
 
 struct spt_path {
     uint32_t bytes, accesses, model;
-    bool     unfinished;    /* a send whose completion never came      */
+    uint8_t  outcome;       /* SPT_OK, SPT_UNFINISHED, SPT_OTHER       */
     uint32_t n;             /* samples on the path                     */
     uint32_t mismatched;    /* of them, counted octets != model        */
     uint32_t floored;       /* of them, below the empty median: net 0  */
@@ -671,20 +875,20 @@ spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
     emit_line(line);
 }
 
-/* The index of the path @p b, @p a, @p m, @p unfinished in @p paths,
+/* The index of the path @p b, @p a, @p m, @p outcome in @p paths,
  * added if new; SPT_PATHS_MAX when the table is full. */
 static uint32_t
 spt_path_of(struct spt_path *paths, uint32_t *npaths, uint32_t b,
-            uint32_t a, uint32_t m, bool unfinished)
+            uint32_t a, uint32_t m, uint8_t outcome)
 {
     for (uint32_t i = 0; i < *npaths; i++)
         if (paths[i].bytes == b && paths[i].accesses == a &&
-            paths[i].model == m && paths[i].unfinished == unfinished)
+            paths[i].model == m && paths[i].outcome == outcome)
             return i;
     if (*npaths == SPT_PATHS_MAX)
         return SPT_PATHS_MAX;
     paths[*npaths] = (struct spt_path){
-        .bytes = b, .accesses = a, .model = m, .unfinished = unfinished,
+        .bytes = b, .accesses = a, .model = m, .outcome = outcome,
     };
     return (*npaths)++;
 }
@@ -698,7 +902,7 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
          void (*emit_line)(const char *line))
 {
     char line[DW1000_PROBE_RECORD_MAX];
-    char acc_s[12], model_s[12], mm_s[12];
+    char acc_s[12], model_s[12], mm_s[12], bytes_s[12];
     const bool counted = DW1000_WITH_SPI_COUNT;
     const uint32_t n = path->n;
 
@@ -711,19 +915,23 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
 
     snprintf(acc_s, sizeof(acc_s), "%" PRIu32, path->accesses);
     snprintf(model_s, sizeof(model_s), "%" PRIu32, path->model);
+    snprintf(bytes_s, sizeof(bytes_s), "%" PRIu32, path->bytes);
+    /* An operation the model does not follow: its octets are the
+     * count's, none without it. */
+    const bool live = path->model == SPT_LIVE;
     snprintf(mm_s, sizeof(mm_s), "%" PRIu32, path->mismatched);
     snprintf(line, sizeof(line),
              "SPIOP op=%s path=%" PRIu32 " paths=%" PRIu32
-             " bytes=%" PRIu32 " accesses=%s src=%s model=%s mismatch=%s"
+             " bytes=%s accesses=%s src=%s model=%s mismatch=%s"
              " outcome=%s count=%" PRIu32 " refused=%" PRIu32
              " floored=%" PRIu32
              " median_ns=%" PRIu32 " p99_ns=%" PRIu32 " min_ns=%" PRIu32
              " max_ns=%" PRIu32 " raw_median_ns=%" PRIu32
              " raw_p99_ns=%" PRIu32 " node=%s role=%s run=-",
-             op->name, rank, npaths, path->bytes,
+             op->name, rank, npaths, counted || !live ? bytes_s : "-",
              counted ? acc_s : "-", counted ? "bus" : "source",
-             counted ? model_s : "-", counted ? mm_s : "-",
-             path->unfinished ? "unfinished" : "ok", n, refused,
+             counted && !live ? model_s : "-", counted ? mm_s : "-",
+             spt_outcome_name[path->outcome], n, refused,
              path->floored,
              SPT_NET(med - 1), SPT_NET(p99 - 1), SPT_NET(0), SPT_NET(n - 1),
              SPT_RAW(med - 1), SPT_RAW(p99 - 1),
@@ -740,17 +948,21 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
            void (*emit_line)(const char *line),
            struct dw1000_probe_spitime_result *r)
 {
-    struct spt_path paths[SPT_PATHS_MAX];
-    uint32_t        npaths = 0, kept = 0, refused = 0;
+struct spt_path paths[SPT_PATHS_MAX];
+uint32_t        npaths = 0, kept = 0, refused = 0;
 
-    s->op = op->name;
-    if (op->setup != NULL)
-        op->setup(s);
-    const bool     empty = op->sample == op_empty;
-    const uint32_t off   = empty ? 0 : s->empty_ns;
+/* The pass operations take the host clock: with the chip's they are
+ * left out, no line. */
+if (op->host_only && s->chip)
+    return;
+s->op = op->name;
+if (op->setup != NULL)
+    op->setup(s);
+const bool     empty = op->sample == op_empty;
+const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
 
     for (uint32_t i = 0; i < count; i++) {
-        s->unfinished = false;
+        s->outcome = SPT_OK;
         const uint32_t m = op->sample(s);
 
         /* 0 is a refusal, but for `empty`, which has none. */
@@ -766,7 +978,7 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
         const uint32_t b = m, a = 0;
 #endif
         const uint32_t pi = spt_path_of(paths, &npaths, b, a, m,
-                                        s->unfinished);
+                                        s->outcome);
         if (pi == SPT_PATHS_MAX) {
             refused++;
             continue;
@@ -776,11 +988,14 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
         const uint32_t net = raw > off ? raw - off : 0;
 
         paths[pi].n++;
-        paths[pi].mismatched += DW1000_WITH_SPI_COUNT && b != m;
-        paths[pi].floored    += !empty && raw < off;
+        paths[pi].mismatched += DW1000_WITH_SPI_COUNT && m != SPT_LIVE &&
+                                b != m;
+        paths[pi].floored    += off != 0 && raw < off;
         SPT_SAMPLE(op->name, raw, net);
         spt_key[kept++] = ((uint64_t)pi << 32) | raw;
     }
+    if (op->teardown != NULL)
+        op->teardown(s);
     r->dropped += refused;
     r->kept    += kept;
     r->ops++;
@@ -882,6 +1097,10 @@ dw1000_probe_spitime_run(dw1000_t *dw,
     memset(&s, 0, sizeof(s));
     s.dw   = dw;
     s.chip = chip;
+    s.mask = dw1000_interrupt_get_mask(dw);
+    s.event_us = p->event_wait_us != 0 ? p->event_wait_us
+                                       : DW1000_PROBE_SPITIME_EVENT_WAIT_US;
+    spt_dw = dw;
     for (size_t i = 0; i < sizeof(s.frame); i++)
         s.frame[i] = (uint8_t)i;
 

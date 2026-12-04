@@ -55,6 +55,11 @@
  *         the shells' default for @p frame_wait_us. */
 #define DW1000_PROBE_SPITIME_FRAME_WAIT_US 2000000u
 
+/** @brief How long a pass operation waits for its event, a frame or a
+ *         completion, in us, unless @p event_wait_us says otherwise: a
+ *         sender at a 10 ms gap sends 100 frames meanwhile. */
+#define DW1000_PROBE_SPITIME_EVENT_WAIT_US 1000000u
+
 /**
  * @brief Which clock a run times with.
  *
@@ -81,6 +86,9 @@ struct dw1000_probe_spitime_params {
                                  operations, any sender's:
                                  the reads of power and rxframe take their
                                  whole path only after one; 0 waits none */
+    uint32_t    event_wait_us; /**< how long a pass operation waits for
+                                 its event, a frame or a completion; 0
+                                 for DW1000_PROBE_SPITIME_EVENT_WAIT_US */
     const char *opt;        /**< the build's optimisation, one word
                                  (`-O2`); NULL prints `-`                  */
     const char *sched;      /**< the scheduling, one word: `rt` for a
@@ -117,7 +125,8 @@ struct dw1000_probe_spitime_result {
  * Emits `SETUP`, then a `SPITIME` banner (`count=`, `clock=`,
  * `clock_hz=`, `-` for the chip's, `clock_kind=`, `frame=`, @p p->opt,
  * @p p->sched, @p p->governor, the driver's version, @p p->app and
- * @p p->firmware), then per operation, in a fixed order, one `SPIOP`
+ * @p p->firmware), then per operation, in a fixed order (the event
+ * pass's last, on the host clock only), one `SPIOP`
  * line per path its samples took, the most taken first (`path=0`). A
  * refused sample is not retried: `count=` on a line is its path's
  * samples, `refused=` the operation's refusals.

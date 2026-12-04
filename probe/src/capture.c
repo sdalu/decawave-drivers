@@ -152,6 +152,21 @@ capture_rx_frame(dw1000_t *dw, size_t length)
     rx_frame_seq++;
 }
 
+/* The minimal read-out: the frame and its RMARKER time, what a ranging
+ * stack takes of a frame; the rest of the slot left as it was. */
+static void
+capture_rx_minimal(dw1000_t *dw, size_t length)
+{
+    struct rx_capture *slot = &rx_ring[rx_frame_seq % RX_RING];
+    size_t copy_len = length < sizeof(slot->data) ? length : sizeof(slot->data);
+
+    slot->host_at = dw1000_now();
+    dw1000_rx_read_frame_data(dw, slot->data, copy_len, 0);
+    slot->length  = length;
+    slot->rx_time = dw1000_rx_get_rmarker_time(dw);
+    rx_frame_seq++;
+}
+
 #if DW1000_WITH_ACCUMULATOR
 /*======================================================================*/
 /* CIR mode: the accumulator, read in rx_ok                             */
@@ -285,6 +300,23 @@ _dw1000_probe_cir_clear(void)
  * the tx role for its run alone; every other run leaves it false. */
 static bool rearm_after_send;
 
+/* spitime's pass operations: a hook around rx_ok, and the minimal
+ * read-out (capture.h). */
+static void (*rx_ok_hook)(bool begin);
+static bool capture_minimal;
+
+void
+_dw1000_probe_rx_ok_hook_set(void (*hook)(bool begin))
+{
+    rx_ok_hook = hook;
+}
+
+void
+_dw1000_probe_capture_minimal_set(bool minimal)
+{
+    capture_minimal = minimal;
+}
+
 void
 _dw1000_probe_rearm_set(bool on)
 {
@@ -308,7 +340,12 @@ dw1000_probe_cb_rx_ok(dw1000_t *dw, uint32_t status, size_t length,
     (void)status;
     (void)ranging;
 
-    capture_rx_frame(dw, length);
+    if (rx_ok_hook != NULL)
+        rx_ok_hook(true);
+    if (capture_minimal)
+        capture_rx_minimal(dw, length);
+    else
+        capture_rx_frame(dw, length);
 #if DW1000_WITH_ACCUMULATOR
     cir_capture(dw, &rx_ring[(rx_frame_seq - 1) % RX_RING]);
 #endif
@@ -316,6 +353,8 @@ dw1000_probe_cb_rx_ok(dw1000_t *dw, uint32_t status, size_t length,
     /* Double buffered, the driver has the receiver up again already. */
     if (rearm_after_send && !dw->config->dblbuff)
         dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    if (rx_ok_hook != NULL)
+        rx_ok_hook(false);
 }
 
 void

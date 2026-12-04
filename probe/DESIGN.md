@@ -1138,6 +1138,31 @@ option, a frame received since the reset:
 | `tempvbat`       | `dw1000_read_temp_vbat()`, its 4 us wait included |   22 |
 | `rxframe`        | `capture_rx_frame()`'s calls on 36 octets        |   115 |
 | `txframe`        | `dw1000_tx_send()`, 36 octets, as `tx` sends     |    44 |
+| `irqmask`        | `dw1000_interrupt()` off and on: the probe's pass's mask | count |
+| `txdone`         | `dw1000_process_events()` reporting a send's completion | count |
+| `rxpass`, `_min` | `dw1000_process_events()` reporting a frame, read out whole or minimally | count |
+| `rxcb`, `_min`   | its `rx_ok`: the read-out, and single buffered the re-arm | count |
+| `rxdriver`, `_min` | the pass less `rx_ok`: the driver's part      | count |
+
+**The event pass.** The last operations time
+`dw1000_process_events()` itself, the driver's whole handling of an
+event, as a stack's interrupt thread calls it. The latch is waited for
+and the interrupts masked around the call untimed, as the probe's own
+pass does; `irqmask` times that mask and unmask, which belong to the
+probe, not the driver. A wake with nothing pending (an edge an unmask
+left) is waited past. `txdone` sends at once, untimed, then times the
+pass that reports the completion. The reception passes need a sender:
+the receiver is kept up, re-armed by `rx_ok` single buffered as a stack
+does and by the driver double buffered, and `rx_ok`, through a hook in
+the probe's capture, marks its own span on the host clock and its
+octets; `rxcb` is that span, `rxdriver` the pass less it, a difference
+of two spans that each carry the clock's cost, so it is not net of the
+`empty` median. `rxcb_min` is the frame, its RMARKER time and the
+re-arm: 37 + 6 + 8 single buffered, 43 double. The pass's branches are
+too many for the source model, so these octets are the driver's count
+only. They take the host clock: with `--clock=chip` the chip's two
+`SYS_TIME` reads would sit inside the pass and its callback, so they are
+left out.
 
 Where the octets come from, where they are not one access:
 
