@@ -139,8 +139,11 @@ module RxoffstepAnalyse
         def self.count(word) = word&.match?(/\A\d+\z/) ? word.to_i : nil
 
         # TX / RX: kind seq lead_ms stamp ...
+        # A line that only starts with the word (the Unix probe's "TX
+        # power: ..." banner) is not one: skipped, not damaged
         def self.positional(words)
             kind, seq, lead, ts = words
+            return unless kind&.match?(/\A[A-Z]\z/) && count(seq)
             return if ts.nil? || ts == "nil"
 
             ms = Float(lead, exception: false) or raise Damaged

@@ -215,6 +215,13 @@ failed = [
           rescue RxoffstepAnalyse::Error => e
               e.message.include?("8.6 s") ? nil : e.message
           end),
+    check("analyser: a line that only starts with TX is no frame",
+          [%w[power: 7.5 dB (applied,], %w[W x 1 2]].filter_map do |w|
+              r = RxoffstepAnalyse::Log.positional(w)
+              "#{w.join(" ")}: #{r.inspect}" unless r.nil?
+          rescue RxoffstepAnalyse::Log::Damaged
+              "#{w.join(" ")}: damaged"
+          end.then { it.empty? ? nil : it.join("; ") }),
     check("analyser: a positional lead keeps its fraction",
           [["0.25", 250], ["17", 17_000], ["0.001", 1]].filter_map do |ms, want|
               _, f = RxoffstepAnalyse::Log.positional(["W", "3", ms, "12345"])
