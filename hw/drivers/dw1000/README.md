@@ -709,6 +709,28 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.7.1
+
+- The probe's advance role is renamed `rxoffstep`: `probe rxoffstep
+  send|receive`, its banner `RXOFFSTEP`, its lines `ROSTEPTX` and
+  `ROSTEPRX`, `probe/tools/rxoffstep-analyse.rb`, and in the API
+  `dw1000/probe/rxoffstep.h`, `dw1000_probe_rxoffstep_*`,
+  `DW1000_PROBE_RXOFFSTEP_*` and `DW1000_PROBE_ROLE_RXOFFSTEP`. A board
+  shell calling the role's API changes with it. The analyser still reads
+  the `ADVTX` and `ADVRX` lines of older logs.
+- The sender takes `--cancel` (a C send, armed and taken back, never on
+  the air) and `--dsweep=MS,...` (a D frame at each lead, every lead in
+  one run). Its parameters gain `cancel`, `dsweeps` and `dsweep_us`, its
+  result `cancelled` and `aired`; a shell's summary line prints them.
+- An X or C send that went out at its instant before being taken back is
+  logged `status=aired` and left out of the analysis. A cycle count
+  whose frame numbers would wrap 32 bits, and a swept lead within the
+  preamble airtime, are refused.
+- The analyser takes several receivers' logs of one run
+  (`TX.LOG RX.LOG [RX.LOG ...]`), and its first line reads `sent N,
+  cancelled M`. Its 95 % interval is now symmetric in ranks, a hair
+  narrower than before.
+
 ### 1.7.0
 
 - On the nRF52840 the Zephyr port sends a register access of up to 64
