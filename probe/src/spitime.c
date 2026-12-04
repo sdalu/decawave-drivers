@@ -711,6 +711,217 @@ static uint32_t op_rxpass(struct spt *s)   { return spt_rx(s, SPT_RX_PASS); }
 static uint32_t op_rxdriver(struct spt *s) { return spt_rx(s, SPT_RX_DRIVER); }
 static uint32_t op_rxcb(struct spt *s) { return spt_rx(s, SPT_RX_CALLBACK); }
 
+/*----------------------------------------------------------------------*/
+/* Latencies on the chip's clock, and the reply's turnaround             */
+/*----------------------------------------------------------------------*/
+
+/* What the callbacks' hooks note for the latency operations: SYS_TIME as
+ * the callback begins (one read, 6 octets, inside the pass), and for a
+ * send its TX_STAMP; for the turnaround, the host clock as rx_ok begins
+ * and as the reply is accepted, and the reply's return code. */
+static struct {
+    int      mode;           /* SPT_LAT_*                              */
+    uint64_t sys;            /* SYS_TIME as the callback began         */
+    uint64_t stamp;          /* tx_done: TX_STAMP                       */
+    bool     seen;
+    uint32_t t0, t1;         /* turnaround: host clock                  */
+    int      rc;             /* turnaround: the reply's return code     */
+} spt_lat;
+
+enum { SPT_LAT_NONE, SPT_LAT_EOF, SPT_LAT_TURN };
+
+static void
+spt_lat_rx_hook(bool begin)
+{
+    if (spt_lat.mode == SPT_LAT_EOF) {
+        if (begin) {
+            spt_lat.sys  = dw1000_get_system_time(spt_dw);
+            spt_lat.seen = true;
+        }
+        return;
+    }
+    if (begin) {
+        spt_lat.t0 = spt_clock();
+        return;
+    }
+    /* The reply a responder makes from rx_ok: the extended send, its
+     * timestamp inside the frame, dated from its own SYS_TIME read. */
+    uint8_t frame[DW1000_PROBE_SPITIME_FRAME_LEN];
+
+    memset(frame, 0x5a, sizeof(frame));
+#if DW1000_WITH_EXTENDED_SEND
+    spt_lat.rc = dw1000_tx_extended_send(spt_dw, frame, sizeof(frame),
+                     DW1000_TX_DELAYED_EMBED_TIMESTAMP              |
+                     DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT        |
+                     DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
+                     DW1000_TX_DELAYED_DELAY,
+                     (size_t)TS_OFFSET_IN,
+                     (uint32_t)DW1000_USEC_TO_CLOCK((uint64_t)SPT_LEAD_US),
+                     (uint32_t)0);
+#else
+    spt_lat.rc = -1;
+#endif
+    spt_lat.t1   = spt_clock();
+    spt_lat.seen = true;
+}
+
+static void
+spt_lat_tx_hook(bool begin)
+{
+    if (!begin)
+        return;
+    spt_lat.sys   = dw1000_get_system_time(spt_dw);
+    spt_lat.stamp = dw1000_tx_get_rmarker_time(spt_dw);
+    spt_lat.seen  = true;
+}
+
+/* A latency, @p end less @p start, in chip ticks: negative (past half the
+ * 40-bit period) when the stamps do not hold, the sample then outcome
+ * other and 0. */
+static uint64_t
+spt_lat_ticks(struct spt *s, uint64_t end, uint64_t start)
+{
+    const uint64_t d = (end - start) & SPT_CLOCK_MASK;
+
+    if (d > SPT_CLOCK_MASK / 2) {
+        s->outcome = SPT_OTHER;
+        return 0;
+    }
+    return d;
+}
+
+/* The air after the RMARKER: the PHY header and the data, @p length
+ * octets with the CRC, at the radio's rate. */
+static uint64_t
+spt_air_after(dw1000_t *dw, size_t length)
+{
+    return dw1000_tx_get_frame_airtime(dw, length) -
+           dw1000_tx_get_preamble_airtime(dw);
+}
+
+/* rx_ok's hook in end-of-frame mode, the minimal read-out, re-armed as a
+ * stack does. */
+static void
+spt_eof_rx_up(struct spt *s)
+{
+    spt_lat.mode = SPT_LAT_EOF;
+    _dw1000_probe_capture_minimal_set(true);
+    _dw1000_probe_rx_ok_hook_set(spt_lat_rx_hook);
+    _dw1000_probe_rearm_set(true);
+    (void)dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE);
+}
+
+/* End of a received frame to rx_ok: SYS_TIME as rx_ok begins, less the
+ * frame's RMARKER (RX_STAMP with the receive antenna delay put back)
+ * and the air after it, in chip ticks; the interrupt, the host's wake
+ * and the pass's first reads. */
+static uint32_t
+op_eof2cb_rx(struct spt *s)
+{
+    const uint32_t before = _dw1000_probe_rx_count();
+    struct rx_capture f;
+
+    spt_lat.seen = false;
+    if (!spt_pass(s))
+        return 0;
+    if (_dw1000_probe_rx_count() == before || !spt_lat.seen) {
+        s->outcome = SPT_OTHER;
+        return SPT_LIVE;
+    }
+    _dw1000_probe_rx_frame_at(_dw1000_probe_rx_count() - 1, &f);
+    const uint64_t rmarker = f.rx_time + s->dw->config->rx_antenna_delay;
+    s->ticks = spt_lat_ticks(s, spt_lat.sys,
+                             rmarker + spt_air_after(s->dw, f.length));
+    return SPT_LIVE;
+}
+
+static void
+spt_eof_tx_up(struct spt *s)
+{
+    (void)s;
+    _dw1000_probe_tx_done_hook_set(spt_lat_tx_hook);
+}
+
+static void
+spt_eof_tx_down(struct spt *s)
+{
+    (void)s;
+    _dw1000_probe_tx_done_hook_set(NULL);
+}
+
+/* End of a sent frame to tx_done: SYS_TIME as tx_done begins, less the
+ * frame's RMARKER (TX_STAMP less the transmit antenna delay) and the air
+ * after it. The send, the wait and the pass are the txdone operation's. */
+static uint32_t
+op_eof2cb_tx(struct spt *s)
+{
+    const uint32_t before = _dw1000_probe_tx_count();
+
+    spt_lat.seen = false;
+    if (dw1000_tx_send(s->dw, s->frame, DW1000_PROBE_SPITIME_FRAME_LEN,
+                       DW1000_TX_IMMEDIATE) != 0)
+        return 0;
+    if (!spt_pass(s)) {
+        dw1000_txrx_off(s->dw);
+        _dw1000_probe_events_pass(s->dw);
+        return 0;
+    }
+    if (_dw1000_probe_tx_count() == before || !spt_lat.seen) {
+        s->outcome = SPT_OTHER;
+        return SPT_LIVE;
+    }
+    const uint64_t rmarker = spt_lat.stamp - s->dw->config->tx_antenna_delay;
+    s->ticks = spt_lat_ticks(s, spt_lat.sys,
+                             rmarker + spt_air_after(s->dw,
+                                 DW1000_PROBE_SPITIME_FRAME_LEN +
+                                 DW1000_CRC_LENGTH));
+    return SPT_LIVE;
+}
+
+/* The receiver up for the turnaround: the minimal read-out, then rx_ok
+ * makes the reply; not re-armed by rx_ok, since the reply holds the
+ * transmitter: the sample takes the reply back and re-arms. */
+static void
+spt_turn_up(struct spt *s)
+{
+    spt_lat.mode = SPT_LAT_TURN;
+    _dw1000_probe_capture_minimal_set(true);
+    _dw1000_probe_rx_ok_hook_set(spt_lat_rx_hook);
+    (void)dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE);
+}
+
+/* rx_ok's start to its reply accepted, on the host clock: the read-out
+ * and the extended send, as a responder makes them. The reply, set
+ * SPT_LEAD_US out, is taken back by TRXOFF. Refused when the chip found
+ * the reply late. */
+static uint32_t
+op_turnaround(struct spt *s)
+{
+    const uint32_t before = _dw1000_probe_rx_count();
+
+    spt_lat.seen = false;
+    if (!spt_pass(s))
+        return 0;
+    dw1000_txrx_off(s->dw);
+    _dw1000_probe_events_pass(s->dw);
+    (void)dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE);
+    if (_dw1000_probe_rx_count() == before || !spt_lat.seen) {
+        s->outcome = SPT_OTHER;
+        return SPT_LIVE;
+    }
+    if (spt_lat.rc != 0)
+        return 0;
+    s->ticks = spt_lat.t1 - spt_lat.t0;
+    return SPT_LIVE;
+}
+
+static void
+spt_lat_down(struct spt *s)
+{
+    spt_rx_down(s);
+    spt_lat.mode = SPT_LAT_NONE;
+}
+
 struct spt_op {
     const char *name;
     void      (*setup)(struct spt *s);   /* once, before the samples */
@@ -720,6 +931,8 @@ struct spt_op {
                                 the chip's                            */
     bool        raw_only;    /* a difference of two timed spans, each
                                 with the clock's cost: not net of it  */
+    bool        chip_ticks;  /* the sample is in chip ticks, whatever
+                                the run's clock                       */
 };
 
 /* `empty` first: its median is what either clock takes off the others. */
@@ -768,6 +981,15 @@ static const struct spt_op spt_ops[] = {
     { .name = "rxcb_min",
        .setup = spt_rx_up_min, .sample = op_rxcb, .teardown = spt_rx_down,
        .host_only = true },
+    { .name = "eof2cb_rx",
+       .setup = spt_eof_rx_up, .sample = op_eof2cb_rx, .teardown = spt_lat_down,
+       .raw_only = true, .chip_ticks = true },
+    { .name = "eof2cb_tx",
+       .setup = spt_eof_tx_up, .sample = op_eof2cb_tx,
+       .teardown = spt_eof_tx_down, .raw_only = true, .chip_ticks = true },
+    { .name = "turnaround",
+       .setup = spt_turn_up, .sample = op_turnaround, .teardown = spt_lat_down,
+       .host_only = true, .raw_only = true },
 };
 
 
@@ -985,7 +1207,8 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
             continue;
         }
 
-        const uint32_t raw = spt_to_ns(s->ticks, hz, s->chip);
+        const uint32_t raw = spt_to_ns(s->ticks, hz,
+                                       s->chip || op->chip_ticks);
         const uint32_t net = raw > off ? raw - off : 0;
 
         paths[pi].n++;

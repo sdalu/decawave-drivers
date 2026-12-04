@@ -442,6 +442,7 @@ The last operations time the driver's event pass, \texttt{dw1000\_process\_event
 \texttt{irqmask} is the probe's interrupt mask and unmask around the pass, \texttt{txdone} the pass that reports a send's completion.
 \texttt{rxpass} is the pass that reports a frame; \texttt{rxcb} is its \texttt{rx\_ok} part, the read-out and, single buffered, the re-arm, and \texttt{rxdriver} the rest.
 The \texttt{\_min} three take the minimal read-out of a ranging stack: the frame and its RMARKER time.
+\texttt{eof2cb\_rx} and \texttt{eof2cb\_tx} are a frame's end on the air to its callback, on the chip's clock, and \texttt{turnaround} \texttt{rx\_ok}'s start to its reply accepted.
 Their octets are the driver's count only.
 A reception pass waits up to \qty{1}{\s} for its frame: at a \qty{10}{\ms} gap, 1000 samples of the six take a minute.
 The chip resets with the probe, and until a frame the power estimate and \texttt{rxframe} stop at a preamble count of 0, 16 octets short.

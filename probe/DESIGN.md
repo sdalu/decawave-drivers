@@ -1143,6 +1143,9 @@ option, a frame received since the reset:
 | `rxpass`, `_min` | `dw1000_process_events()` reporting a frame, read out whole or minimally | count |
 | `rxcb`, `_min`   | its `rx_ok`: the read-out, and single buffered the re-arm | count |
 | `rxdriver`, `_min` | the pass less `rx_ok`: the driver's part      | count |
+| `eof2cb_rx`      | a received frame's end to `rx_ok`, on the chip's clock | count |
+| `eof2cb_tx`      | a sent frame's end to `tx_done`, on the chip's clock | count |
+| `turnaround`     | `rx_ok`'s start to its reply accepted: `dw1000_tx_extended_send()` | count |
 
 **The event pass.** The last operations time
 `dw1000_process_events()` itself, the driver's whole handling of an
@@ -1163,6 +1166,25 @@ too many for the source model, so these octets are the driver's count
 only. They take the host clock: with `--clock=chip` the chip's two
 `SYS_TIME` reads would sit inside the pass and its callback, so they are
 left out.
+
+**The latencies.** `eof2cb_rx` and `eof2cb_tx` are the time from the
+end of a frame on the air to its callback, on the chip's clock, so the
+same measure on every board: `SYS_TIME`, read as the callback begins
+(one read inside the pass), less the frame's RMARKER and the air after
+it, the PHY header and the data (`dw1000_tx_get_frame_airtime()` less
+`dw1000_tx_get_preamble_airtime()`). The RMARKER is `RX_STAMP` with the
+receive antenna delay put back, or `TX_STAMP` less the transmit one,
+the configured delays (`dw1000_config_t`). They hold the interrupt, the
+host's wake, the pass's first reads, and the chip's own decoding after
+the last bit, which no host can shorten: their minimum is that floor.
+A difference past half the 40-bit period is stamps that do not hold:
+`outcome=other`. `turnaround` is what a responder adds after `rx_ok`
+begins: the minimal read-out and the reply, an extended send with its
+timestamp inside the frame, dated from its own `SYS_TIME` read and set
+10 ms out, then taken back; on the host clock, refused when the chip
+found the reply late. A reply lead must cover `eof2cb_rx`,
+`turnaround` and the preamble's airtime. The latency samples are
+differences, not net of the `empty` median.
 
 Where the octets come from, where they are not one access:
 

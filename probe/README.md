@@ -982,7 +982,10 @@ around it; `txdone`, the pass that reports a send's completion;
 (`rx_ok`: the read-out, and single buffered the re-arm) and
 `rxdriver` (the rest, the driver's); and the same three with the
 minimal read-out a ranging stack makes, the frame and its RMARKER
-time (`_min`). Their octets are the driver's count only (`model=-`;
+time (`_min`). Then the latencies: `eof2cb_rx` and `eof2cb_tx`, a
+frame's end on the air to its callback on the chip's clock, and
+`turnaround`, `rx_ok`'s start to its reply accepted. Their octets are
+the driver's count only (`model=-`;
 `-` without it). A reception pass waits up to 1 s for each frame:
 `count` frames each, six times, so at a 10 ms gap 1000 samples take
 a minute. A pass that reported something else than its event is

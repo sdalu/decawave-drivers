@@ -303,12 +303,19 @@ static bool rearm_after_send;
 /* spitime's pass operations: a hook around rx_ok, and the minimal
  * read-out (capture.h). */
 static void (*rx_ok_hook)(bool begin);
+static void (*tx_done_hook)(bool begin);
 static bool capture_minimal;
 
 void
 _dw1000_probe_rx_ok_hook_set(void (*hook)(bool begin))
 {
     rx_ok_hook = hook;
+}
+
+void
+_dw1000_probe_tx_done_hook_set(void (*hook)(bool begin))
+{
+    tx_done_hook = hook;
 }
 
 void
@@ -326,11 +333,15 @@ _dw1000_probe_rearm_set(bool on)
 void
 dw1000_probe_cb_tx_done(dw1000_t *dw, uint32_t status)
 {
+    if (tx_done_hook != NULL)
+        tx_done_hook(true);
     tx_done_seq++;
 
     /* A completion that came with a frame is re-armed by rx_ok. */
     if (rearm_after_send && !(status & DW1000_FLG_SYS_STATUS_RXFCG))
         dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    if (tx_done_hook != NULL)
+        tx_done_hook(false);
 }
 
 void

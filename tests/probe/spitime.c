@@ -77,7 +77,7 @@
 #define ANTD       16436
 #define COUNT      20
 #define LINES_MAX  64
-#define OPS_MAX    32
+#define OPS_MAX    48
 
 /* The operations, in the role's order, and their octets single
  * buffered after a frame received (probe/DESIGN.md). */
@@ -127,6 +127,9 @@ static const struct {
     { .name = "rxdriver_min", .bytes = LIVE,
       .pass = true, .view = true, .raw = true },
     { .name = "rxcb_min", .bytes = LIVE, .pass = true, .view = true },
+    { .name = "eof2cb_rx", .bytes = LIVE, .raw = true },
+    { .name = "eof2cb_tx", .bytes = LIVE, .raw = true },
+    { .name = "turnaround", .bytes = LIVE, .pass = true, .raw = true },
 };
 #define NOPS (sizeof(want_ops) / sizeof(want_ops[0]))
 
@@ -264,7 +267,9 @@ stub_tx(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
     memset(&out, 0, sizeof(out));
     out.drvid             = in->drvid;
     out.type              = DW1000_RSVC_TX_DONE;
+    /* The send's RMARKER a millisecond back, as for a frame received */
     out.tx_done.timestamp = (DW1000_CLOCK_ROUNDUP(dw1000_emulation_clock())
+			     - DW1000_USEC_TO_CLOCK(1000)
 			     + in->tx.antenna_delay) &
 			    ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
     out.tx_done.seq       = in->tx.seq;
@@ -300,7 +305,11 @@ stub_rx_config(struct stub *s, const struct sockaddr_un *peer,
     dw1000_sleep(1000);
     memset(&out, 0, sizeof(out));
     out.type         = DW1000_RSVC_RX;
-    out.rx.timestamp = 1000000;
+    /* The RMARKER a millisecond back: the role's end-of-frame latency
+     * then reads about that, less the frame's air after it. */
+    out.rx.timestamp = (DW1000_CLOCK_ROUNDUP(dw1000_emulation_clock()) -
+			DW1000_USEC_TO_CLOCK(1000)) &
+		       ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
     for (size_t i = 0; i < DW1000_PROBE_SPITIME_FRAME_LEN - 2; i++)
 	out.rx.frame[i] = (uint8_t)(0xA0 + i);
     const uint16_t crc = crc16_ccitt(out.rx.frame,
@@ -415,6 +424,8 @@ run(void)
 }
 
 static const char *check_net(void);
+static const char *check_eof(void);
+static uint64_t line_field(const char *op, const char *key);
 
 /* Whether the last run has a line for want_ops[@p i]: the pass
  * operations take the host clock only. */
@@ -536,9 +547,36 @@ check_run(void)
 	if ((why = check_counted(l, h, live, want_ops[i].view)) != NULL)
 	    return why;
     }
+    if ((why = check_eof()) != NULL)
+	return why;
     if (result.mismatched != 0)
 	return REASON("%" PRIu32 " samples mismatched", result.mismatched);
     return check_net();
+}
+
+/* The stub stamps a frame's RMARKER, received or sent, 1 ms back: the
+ * end-of-frame latencies read at least that less the air after the
+ * RMARKER (the 36-octet frame's PHY header and data), never less, and
+ * well under a second. */
+static const char *
+check_eof(void)
+{
+    const char *ops[] = { "eof2cb_rx", "eof2cb_tx" };
+    const uint64_t air = dw1000_tx_get_frame_airtime(&dw,
+			     DW1000_PROBE_SPITIME_FRAME_LEN) -
+			 dw1000_tx_get_preamble_airtime(&dw);
+    const uint64_t floor_ns = 1000000 - air * 10000 / 638976;
+
+    for (unsigned k = 0; k < 2; k++) {
+	const uint64_t min = line_field(ops[k], "min_ns");
+	const uint64_t med = line_field(ops[k], "median_ns");
+
+	if (min + 1 < floor_ns || med > 100000000)
+	    return REASON("%s: min %" PRIu64 " ns, median %" PRIu64
+			  " ns, want at least %" PRIu64, ops[k], min, med,
+			  floor_ns);
+    }
+    return NULL;
 }
 
 /* The value of @p key on the line of @p op; 0 when absent. */
@@ -737,9 +775,9 @@ step_table(void)
     pthread_mutex_lock(&stub.lock);
     sent = stub.sent;
     pthread_mutex_unlock(&stub.lock);
-    if (sent != 3 * COUNT)
+    if (sent != 4 * COUNT)
 	return REASON("%u frames on the air, want %d (txstart, txframe, "
-		      "txdone)", sent, 3 * COUNT);
+		      "txdone, eof2cb_tx)", sent, 4 * COUNT);
     if ((why = check_views(B_RX_START)) != NULL)
 	return why;
     return NULL;
