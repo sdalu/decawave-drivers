@@ -42,14 +42,16 @@ TWR seq=0 t_sp=... t_rp=... t_sr=... t_rr=... t_sf=... t_rf=...
     init_ttck_ppm=-1.712 init_rxtofs=57 init_rxttcki=33292288
     init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=... ... resp_cir_pwr=... init_rxpacc=... ... init_cir_pwr=...
-    xseq=2 status=ok node=rpi-c role=twr_init run=-
+    xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr_init run=-
 STATS role=twr_init ... ok=30 of=30 rx_frames=70 drop_unwatched=0 ... rx_rejected=0 ...
       init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c run=-
 \end{lstlisting}
 
 The numbers in this example are illustrative.
+\texttt{reply=} is how the responder timed its RESPONSE, \texttt{immediate}, \texttt{lead} or \texttt{wait} (\cref{sec:exchange-reply}), and \texttt{reply\_us=} its reply time, \texttt{-} for \texttt{immediate}.
+Both come in REPORT, and print \texttt{-} when it did not arrive.
 
-The responder prints \texttt{READY} before it listens, one \texttt{TWRR} line per POLL it heard, and its own \texttt{STATS} line at the end.
+The responder prints \texttt{READY} before it listens, ending in its own \texttt{reply=} and \texttt{reply\_us=}, one \texttt{TWRR} line per POLL it heard, and its own \texttt{STATS} line at the end.
 On the responder's \texttt{STATS} line, \texttt{of=} is the POLLs it answered (the warm-up included) and \texttt{ok=} the REPORTs it sent.
 The initiator's \texttt{ok=} is the count of its records with \texttt{status=ok}.
 
@@ -90,13 +92,15 @@ The \texttt{TWRR} line says what the responder made of an exchange.
 So a loss can be given a direction, which the initiator's record alone cannot do:
 
 \begin{lstlisting}[style=out]
-TWRR xseq=2 heard=pf sent=rt final_rxpacc=... ... final_cir_pwr=... node=rpi-d role=twr_resp run=-
+TWRR xseq=2 heard=pf sent=rt final_rxpacc=... ... final_cir_pwr=...
+     reply=lead reply_us=8000 node=rpi-d role=twr_resp run=-
 \end{lstlisting}
 
 \begin{itemize}
   \item \texttt{heard} is \texttt{p} for the POLL alone and \texttt{pf} when the FINAL came too (single-sided, \texttt{p} always).
   \item \texttt{sent} is \texttt{none} for nothing, \texttt{r} for the RESPONSE, and \texttt{rt} for the RESPONSE and the REPORT.
   \item The eight \texttt{final\_} values are the FINAL's receive diagnostics, as the \texttt{resp\_} and \texttt{init\_} ones of the \texttt{TWR} line (\cref{tab:output-diag}), and \texttt{-} when no FINAL was heard.
+  \item \texttt{reply} and \texttt{reply\_us} are this responder's reply timing, as on the \texttt{TWR} line; a \texttt{lead} start refused as too late is \texttt{sent=none}.
 \end{itemize}
 
 Each node logs what it heard under the exchange number.

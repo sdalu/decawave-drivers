@@ -36,7 +36,7 @@ _Static_assert(DW1000_PROBE_F_RESP_DIAG   == UINT64_C(0x007f80000),
 	       "DW1000_PROBE_F_RESP_DIAG");
 _Static_assert(DW1000_PROBE_F_INIT_DIAG   == UINT64_C(0x7f8000000),
 	       "DW1000_PROBE_F_INIT_DIAG");
-_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0x3fffffffff),
+_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0x7fffffffff),
 	       "DW1000_PROBE_F_ALL");
 
 /*===========================================================================*/
@@ -70,6 +70,18 @@ dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange)
     case DW1000_PROBE_EXCHANGE_SS:      return "ss";
     case DW1000_PROBE_EXCHANGE_DS:      return "ds";
     case DW1000_PROBE_EXCHANGE__COUNT:  break;
+    }
+    return "invalid";
+}
+
+const char *
+dw1000_probe_reply_name(dw1000_probe_reply_t reply)
+{
+    switch (reply) {
+    case DW1000_PROBE_REPLY_IMMEDIATE:  return "immediate";
+    case DW1000_PROBE_REPLY_LEAD:       return "lead";
+    case DW1000_PROBE_REPLY_WAIT:       return "wait";
+    case DW1000_PROBE_REPLY__COUNT:     break;
     }
     return "invalid";
 }
@@ -368,6 +380,17 @@ fmt_tx_power_req(char *buf, size_t len, int16_t v)
     return buf;
 }
 
+/* A reply time, `reply_us=`: `-` for `immediate`, which has none. */
+static const char *
+fmt_reply_us(char *buf, size_t len, dw1000_probe_reply_t reply,
+	     uint32_t reply_us)
+{
+    if (reply == DW1000_PROBE_REPLY_IMMEDIATE)
+	return "-";
+    snprintf(buf, len, "%" PRIu32, reply_us);
+    return buf;
+}
+
 /*===========================================================================*/
 /* The lines                                                                 */
 /*===========================================================================*/
@@ -383,6 +406,9 @@ typedef enum {
     FIELD_THOUSANDTHS,  /* int32_t, three decimals                    */
     FIELD_EXCHANGE,     /* dw1000_probe_exchange_t, by its name       */
     FIELD_STATUS,       /* dw1000_probe_status_t, by its name         */
+    FIELD_REPLY,        /* dw1000_probe_reply_t, by its name          */
+    FIELD_REPLY_US,     /* uint32_t, decimal; `-` when the record's
+			   reply is immediate                         */
 } field_kind_t;
 
 /* One printed field of the TWR line: `key=` and its value, or `key=-`
@@ -482,6 +508,10 @@ static const struct field twr_fields[] = {
 	  DW1000_PROBE_F_INIT_CIR_PWR, init_cir_pwr),
     FIELD("xseq",              FIELD_U32,
 	  0, xseq),
+    FIELD("reply",             FIELD_REPLY,
+	  DW1000_PROBE_F_REPLY, reply),
+    FIELD("reply_us",          FIELD_REPLY_US,
+	  DW1000_PROBE_F_REPLY, reply_us),
     FIELD("status",            FIELD_STATUS,
 	  0, status),
 };
@@ -503,6 +533,7 @@ field_value(const struct field *f, const struct dw1000_probe_record *record,
     int32_t                 i32;
     dw1000_probe_exchange_t exchange;
     dw1000_probe_status_t   status;
+    dw1000_probe_reply_t    reply;
 
     if (f->bit != 0 && (record->present & f->bit) == 0)
 	return "-";
@@ -542,6 +573,12 @@ field_value(const struct field *f, const struct dw1000_probe_record *record,
     case FIELD_STATUS:
 	memcpy(&status, m, sizeof(status));
 	return dw1000_probe_status_name(status);
+    case FIELD_REPLY:
+	memcpy(&reply, m, sizeof(reply));
+	return dw1000_probe_reply_name(reply);
+    case FIELD_REPLY_US:
+	memcpy(&u32, m, sizeof(u32));
+	return fmt_reply_us(buf, len, record->reply, u32);
     }
     return "invalid";
 }
@@ -592,6 +629,7 @@ dw1000_probe_record_format(char *buf, size_t len,
  * size: eight of them at DW1000_PROBE_FIELD_BUFSZ would be a stack cost
  * a small host feels. */
 #define DW1000_PROBE_U16_BUFSZ 8        /* "65535" and its NUL, with slack */
+#define DW1000_PROBE_U32_BUFSZ 16       /* "4294967295" and its NUL, slack */
 
 const char *
 dw1000_probe_twrr_heard_name(dw1000_probe_twrr_heard_t heard)
@@ -627,12 +665,14 @@ dw1000_probe_twrr_format(char *buf, size_t len,
 {
     const uint64_t p = twrr->present;
     char b[8][DW1000_PROBE_U16_BUFSZ];
+    char us[DW1000_PROBE_U32_BUFSZ];
 
     return (size_t)snprintf(buf, len,
 	"TWRR xseq=%lu heard=%s sent=%s"
 	" final_rxpacc=%s final_rxpacc_nosat=%s final_fp_index=%s"
 	" final_fp_ampl1=%s final_fp_ampl2=%s final_fp_ampl3=%s"
 	" final_std_noise=%s final_cir_pwr=%s"
+	" reply=%s reply_us=%s"
 	" node=%s role=%s run=%s",
 	(unsigned long)twrr->xseq,
 	dw1000_probe_twrr_heard_name(twrr->heard),
@@ -645,6 +685,8 @@ dw1000_probe_twrr_format(char *buf, size_t len,
 	FMT_FINAL(b[5], DW1000_PROBE_TWRR_F_FP_AMPL3,     final_fp_ampl3),
 	FMT_FINAL(b[6], DW1000_PROBE_TWRR_F_STD_NOISE,    final_std_noise),
 	FMT_FINAL(b[7], DW1000_PROBE_TWRR_F_CIR_PWR,      final_cir_pwr),
+	dw1000_probe_reply_name(twrr->reply),
+	fmt_reply_us(us, sizeof(us), twrr->reply, twrr->reply_us),
 	fmt_str(origin->node),
 	dw1000_probe_role_name(origin->role),
 	fmt_str(origin->run));
@@ -820,6 +862,22 @@ dw1000_probe_ready_format(char *buf, size_t len,
 	dw1000_probe_role_name(origin->role),
 	fmt_str(origin->node),
 	fmt_str(origin->run));
+}
+
+size_t
+dw1000_probe_ready_reply_format(char *buf, size_t len,
+		   const struct dw1000_probe_origin *origin,
+		   dw1000_probe_reply_t reply, uint32_t reply_us)
+{
+    char us[DW1000_PROBE_U32_BUFSZ];
+
+    return (size_t)snprintf(buf, len,
+	"READY role=%s node=%s run=%s reply=%s reply_us=%s",
+	dw1000_probe_role_name(origin->role),
+	fmt_str(origin->node),
+	fmt_str(origin->run),
+	dw1000_probe_reply_name(reply),
+	fmt_reply_us(us, sizeof(us), reply, reply_us));
 }
 
 size_t

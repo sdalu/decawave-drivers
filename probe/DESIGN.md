@@ -466,10 +466,63 @@ everything else:
   line could not state it. As it is, each node's `SETUP` line says the
   length of every frame it sent, and the two ends are given the same
   value as they are given the same radio.
-- **The shortest length is REPORT's, 55 octets.** Below it REPORT
+- **The shortest length is REPORT's, 60 octets.** Below it REPORT
   would go unpadded and the exchange would mix two lengths; the
   parameters are refused instead. The longest is 127, a standard
   frame.
+
+### The responder's reply timing
+
+`--reply-lead` and `--reply-wait` (`dw1000_probe_twr_params`'s `reply`
+and `reply_us`) give the responder one reply time, POLL's reception to
+RESPONSE, reached two ways:
+
+| Mode        | Who times RESPONSE | How                                           |
+| :---------- | :----------------- | :-------------------------------------------- |
+| `immediate` | nobody             | sent as soon as the host gets to it           |
+| `lead`      | the chip           | delayed send, DX_TIME = `t_rp` + `reply_us`   |
+| `wait`      | the host           | wait `reply_us` from the rx_ok that took POLL, then send at once |
+
+**Why.** At one reply time the two modes differ in the mechanism only:
+a DX_TIME against a host wait. A delayed send is armed from IDLE, so
+the responder's receiver is off for the whole lead; the receiver-off
+step (`DW1000.md`, "The clock runs at one rate with the receiver on
+and another with it off") then lengthens `reply1` by ε times that time
+and shortens both double-sided estimates. Comparing `lead` with `wait`
+at one `reply_us` asks that question inside a ranging exchange, with
+the rest of the exchange unchanged. What the receiver does during a
+`wait` follows the buffering, from the code rather than measured:
+double buffered the driver keeps it up after POLL (the comment atop
+`frame_wait()`), so it listens until `frame_send()` turns it off for
+RESPONSE; single buffered it is off from POLL on, as in `lead`.
+
+Four choices:
+
+- **`wait` is timed on the host clock**, from the rx_ok's `dw1000_now()`
+  (`rx_capture`'s `host_at`), not from `t_rp` through `SYS_TIME`: the
+  conversion would add an SPI read inside the reply being measured. Its
+  reply time is therefore `reply_us` plus the POLL's tail after its
+  RMARKER, the interrupt latency and the send, never less.
+- **RESPONSE embeds nothing.** No frame of the exchange carries its own
+  transmit time (`t_sr` rides in REPORT), so `lead` is a plain delayed
+  start, `dw1000_txrx_set_time()` then `DW1000_TX_DELAYED_START`. A start
+  the chip refuses as too late (`DW1000_TX_ERR_TOO_LATE`) is a lost
+  RESPONSE, counted apart (`reply_late`).
+- **The range is refused, not stretched.** The floor is one frame's
+  airtime (POLL's tail and RESPONSE's preamble) plus the host's setup,
+  `DW1000_PROBE_TWR_REPLY_SETUP_US` (2 ms; a Pi answers in 0.92 ms, a
+  board in 1.49 ms). The ceiling is the frame timeout less both: the
+  initiator learns the mode only from REPORT, after RESPONSE, so it
+  cannot widen its RESPONSE wait; the responder's own `frame_timeout_us`
+  stands for the initiator's, which the shell does not change.
+  `dw1000_probe_twr_params_valid()` checks the part with no airtime,
+  `dw1000_probe_twr_reply_range()` the rest once the radio is up.
+- **REPORT carries the mode, last.** One octet of mode and four of
+  `reply_us` after the receive diagnostics: every field before keeps
+  its offset. REPORT is 60 octets with them, and so is the shortest
+  padded length. The initiator, which takes no option, prints
+  what REPORT said; the responder prints its own on `READY` and on
+  every `TWRR` line. FINAL, the initiator's, is not affected.
 
 ### The single-sided exchange, and why three estimates
 

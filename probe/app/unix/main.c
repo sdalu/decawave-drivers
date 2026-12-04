@@ -378,6 +378,22 @@ bring_up(struct probe_options *o)
             o->delayed.lead_us,
             DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(&dw0)));
 
+    /* A reply time is bounded by the frame's airtime too: below by
+     * POLL's tail and RESPONSE's preamble, above by the RESPONSE the
+     * initiator's frame timeout has to cover. */
+    if (o->is_twr && o->role == DW1000_PROBE_ROLE_TWR_RESP) {
+        uint32_t lo, hi;
+
+        if (!dw1000_probe_twr_reply_range(&dw0, &o->twr, &lo, &hi))
+            DIE("--reply-%s=%" PRIu32 " is outside %" PRIu32 "..%" PRIu32
+                " us: at least one frame's airtime plus the host's setup"
+                " (%u us), at most the frame timeout (%" PRIu32 " us)"
+                " less both", o->twr.reply == DW1000_PROBE_REPLY_LEAD
+                         ? "lead" : "wait",
+                o->twr.reply_us, lo, hi, DW1000_PROBE_TWR_REPLY_SETUP_US,
+                o->twr.frame_timeout_us);
+    }
+
     /* And a jitter past the gap less the frame's airtime would overlap
      * two frames, the second refused. */
     if (o->jitter_us > dw1000_probe_tx_jitter_max_us(&dw0, o->gap_us))
@@ -491,9 +507,16 @@ run_twr(const struct probe_options *o)
         struct dw1000_probe_twr_resp_result result =
             dw1000_probe_twr_resp_run(&dw0, &o->twr, o->node_name,
                                       line_buf_append);
+        if (result.failed)
+            DIE("twr_resp: the parameters were refused");
         line_buf_dump();
         INFO("twr_resp: %" PRIu32 " POLLs answered, %" PRIu32
             " REPORTs sent", result.polled, result.answered);
+        /* A RESPONSE whose delayed start was already past never left:
+         * the initiator records no-response, as for any lost one. */
+        if (result.reply_late > 0)
+            INFO("twr_resp: %" PRIu32 " RESPONSE(s) refused as too late",
+                 result.reply_late);
         /* Only worth a line when it happened: an unconfirmed REPORT send
          * is the difference between "the peer did not hear us" and "we
          * never got it out", and the peer cannot tell them apart. */

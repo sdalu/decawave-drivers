@@ -132,6 +132,7 @@ capture_rx_frame(dw1000_t *dw, size_t length)
     struct rx_capture *slot = &rx_ring[rx_frame_seq % RX_RING];
     size_t copy_len = length < sizeof(slot->data) ? length : sizeof(slot->data);
 
+    slot->host_at = dw1000_now();
     dw1000_rx_read_frame_data(dw, slot->data, copy_len, 0);
     slot->length  = length;
     slot->rx_time = dw1000_rx_get_rmarker_time(dw);

@@ -18,7 +18,10 @@
  *  - every option's accepted forms with the value stored, and each
  *    refused form: a bad value DIEs, checked in a forked child by its
  *    exit status and the first words of its stderr;
- *  - --payload's range, 55 to 127 octets, both ends taken by either
+ *  - --reply-lead and --reply-wait: twr_resp's alone, one of the two,
+ *    a reply time outside the host's setup to the frame timeout less it
+ *    refused;
+ *  - --payload's range, 60 to 127 octets, both ends taken by either
  *    twr role and one past each refused;
  *  - an option given to a role it does not apply to, refused (spitime
  *    takes none of the roles' own);
@@ -191,6 +194,7 @@ case_defaults(void)
     CHECK(strcmp(o.prog, "probe") == 0);
     CHECK(o.twr.warmup == 5 && !o.warmup_set && !o.twr.ss && !o.twr.cir);
     CHECK(o.twr.payload == 0);
+    CHECK(o.twr.reply == DW1000_PROBE_REPLY_IMMEDIATE && o.twr.reply_us == 0);
     CHECK(o.gap_us == DW1000_PROBE_TX_GAP_US && !o.gap_set);
     CHECK(o.jitter_us == 0);
     CHECK(o.delayed.lead_us == 0 && o.delayed.io == DW1000_PROBE_IO_NONE);
@@ -476,7 +480,54 @@ case_options_twr(void)
     return NULL;
 }
 
-/* --payload: REPORT's 55 octets to a standard frame's 127, both ends of
+/* --reply-lead and --reply-wait: the mode and the value stored; the two
+ * together DIE; a bad value DIEs naming the option; a reply time outside
+ * the host's setup to the frame timeout less it refused with the range.
+ * The airtime's part of the range is the radio's, checked once it is
+ * up (dw1000_probe_twr_reply_range()). */
+static const char *
+case_options_reply(void)
+{
+    static const char *const bad[] = {
+        "--reply-lead=0", "--reply-lead=", "--reply-lead=-1",
+        "--reply-wait=1e3", "--reply-wait=4294967296",
+    };
+
+    parse(ARGV("--reply-lead=3000", "twr_resp", "1", "3"), false);
+    WANT_GO_ON();
+    CHECK(o.twr.reply == DW1000_PROBE_REPLY_LEAD && o.twr.reply_us == 3000);
+    parse(ARGV("twr_resp", "1", "3", "--reply-wait=18000"), false);
+    WANT_GO_ON();
+    CHECK(o.twr.reply == DW1000_PROBE_REPLY_WAIT && o.twr.reply_us == 18000);
+    parse(ARGV("--reply-lead=2000", "twr_resp", "1", "3"), false);
+    WANT_GO_ON();
+
+    parse(ARGV("--reply-lead=3000", "--reply-wait=3000", "twr_resp", "1",
+               "3"), true);
+    if (p.status != EXIT_ERROR ||
+        !starts(p.err, "--reply-lead and --reply-wait exclude each other\n"))
+        return REASON("both: exit %d, stderr '%.*s'", p.status, LINE(p.err));
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char want[64];
+
+        snprintf(want, sizeof(want), "invalid %.12s value '%s'\n", bad[i],
+                 bad[i] + 13);
+        parse(ARGV((char *)bad[i], "twr_resp", "1", "3"), true);
+        if (p.status != EXIT_ERROR || !starts(p.err, want))
+            return REASON("%s: exit %d, stderr '%.*s'", bad[i], p.status,
+                          LINE(p.err));
+    }
+
+    parse(ARGV("--reply-lead=1999", "twr_resp", "1", "3"), false);
+    WANT_USAGE("probe: these twr values cannot run: a reply time of 1999 us"
+               " is outside 2000..18000 us");
+    parse(ARGV("--reply-wait=18001", "twr_resp", "1", "3"), false);
+    WANT_USAGE("probe: these twr values cannot run: a reply time of 18001"
+               " us is outside 2000..18000 us");
+    return NULL;
+}
+
+/* --payload: REPORT's 60 octets to a standard frame's 127, both ends of
  * the range taken, by either twr role; one past either end DIEs naming
  * the range, before the role is read. */
 static const char *
@@ -486,12 +537,12 @@ case_options_payload(void)
         const char *arg;
         uint8_t     want;
     } good[] = {
-        { "--payload=55",  55  },
+        { "--payload=60",  60  },
         { "--payload=100", 100 },
         { "--payload=127", 127 },
     };
     static const char *const bad[] = {
-        "--payload=54", "--payload=128", "--payload=0", "--payload=",
+        "--payload=59", "--payload=128", "--payload=0", "--payload=",
         "--payload=-1", "--payload=1e2", "--payload=256",
     };
 
@@ -507,7 +558,7 @@ case_options_payload(void)
         char want[96];
 
         snprintf(want, sizeof(want),
-                 "invalid --payload value '%s' (55..127 octets, CRC "
+                 "invalid --payload value '%s' (60..127 octets, CRC "
                  "included)\n", bad[i] + 10);
         parse(ARGV((char *)bad[i], "twr_init", "1", "2", "3"), true);
         if (p.status != EXIT_ERROR || !starts(p.err, want))
@@ -641,7 +692,9 @@ case_options_twice(void)
 {
     static const char *const twice[][2] = {
         { "--warmup=1",         "--warmup=2"         },
-        { "--payload=55",       "--payload=56"       },
+        { "--payload=60",       "--payload=61"       },
+        { "--reply-lead=3000",  "--reply-lead=4000"  },
+        { "--reply-wait=3000",  "--reply-wait=3000"  },
         { "--gap=1",            "--gap=2"            },
         { "--jitter=1",         "--jitter=2"         },
 #if DW1000_WITH_EXTENDED_SEND
@@ -711,6 +764,9 @@ case_options_misplaced(void)
         { "--payload=100",    "tx",       "1",  NULL },
         { "--payload=100",    "rx",       "5",  NULL },
         { "--warmup=3",       "twr_resp", "1",  "3"  },
+        { "--reply-lead=3000", "twr_init", "1", "2"  },
+        { "--reply-wait=3000", "tx",       "1",  NULL },
+        { "--reply-lead=3000", "rx",       "5",  NULL },
         { "--gap=10",         "rx",       "5",  NULL },
         { "--jitter=10",      "rx",       "5",  NULL },
         { "--lead=100",       "rx",       "5",  NULL },
@@ -871,6 +927,7 @@ main(void)
     step("rxoffstep: send cycles, receive seconds", case_rxoffstep());
     step("spitime: count, 1 to 1000; --clock", case_spitime());
     step("options: twr",                   case_options_twr());
+    step("options: --reply-lead, --reply-wait", case_options_reply());
     step("options: --payload, its range",  case_options_payload());
     step("options: tx",                    case_options_tx());
     step("options: rx --settle-*",         case_options_rx());

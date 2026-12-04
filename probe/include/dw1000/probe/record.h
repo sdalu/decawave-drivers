@@ -120,6 +120,34 @@ typedef enum {
 const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
 
 /*===========================================================================*/
+/* How the responder timed its RESPONSE                                      */
+/*===========================================================================*/
+
+/**
+ * @brief How the responder timed its RESPONSE to a POLL.
+ *
+ * `immediate` sends RESPONSE as soon as the host gets to it. `lead` and
+ * `wait` both aim at one reply time, the run's `reply_us` after POLL's
+ * reception: `lead` programs it on the chip, a delayed send whose
+ * DX_TIME is POLL's RX timestamp plus `reply_us`; `wait` has the host
+ * wait `reply_us` from the rx_ok that took POLL, then send at once. The
+ * initiator learns the mode and the value from REPORT.
+ */
+typedef enum {
+    DW1000_PROBE_REPLY_IMMEDIATE = 0,  /**< at once: `immediate`          */
+    DW1000_PROBE_REPLY_LEAD,           /**< a delayed send: `lead`        */
+    DW1000_PROBE_REPLY_WAIT,           /**< a host wait, then at once:
+                                            `wait`                        */
+    DW1000_PROBE_REPLY__COUNT
+} dw1000_probe_reply_t;
+
+/**
+ * @brief "immediate", "lead" or "wait", as printed in `reply=`. Never
+ *        NULL; out of range gives "invalid".
+ */
+const char *dw1000_probe_reply_name(dw1000_probe_reply_t reply);
+
+/*===========================================================================*/
 /* Presence                                                                  */
 /*===========================================================================*/
 
@@ -198,6 +226,7 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
 #define DW1000_PROBE_F_INIT_IVL          (UINT64_C(1) << 35)
 #define DW1000_PROBE_F_INIT_RXTOFS       (UINT64_C(1) << 36)
 #define DW1000_PROBE_F_INIT_RXTTCKI      (UINT64_C(1) << 37)
+#define DW1000_PROBE_F_REPLY             (UINT64_C(1) << 38)
 
 /** @brief The four instants a single-sided exchange yields: t_sp, t_rp,
  *         t_sr, t_rr. */
@@ -234,7 +263,8 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
      DW1000_PROBE_F_INIT_TTCK | DW1000_PROBE_F_INIT_CARINT |             \
      DW1000_PROBE_F_INIT_IVL |                                           \
      DW1000_PROBE_F_INIT_RXTOFS | DW1000_PROBE_F_INIT_RXTTCKI |          \
-     DW1000_PROBE_F_RESP_DIAG | DW1000_PROBE_F_INIT_DIAG)
+     DW1000_PROBE_F_RESP_DIAG | DW1000_PROBE_F_INIT_DIAG |               \
+     DW1000_PROBE_F_REPLY)
 
 /*===========================================================================*/
 /* The record                                                                */
@@ -328,6 +358,11 @@ const char *dw1000_probe_exchange_name(dw1000_probe_exchange_t exchange);
  * responder emits for the same exchange. Always present, like @p seq;
  * appended after the diagnostics.
  *
+ * @p reply and @p reply_us are how the responder timed its RESPONSE
+ * (dw1000_probe_reply_t), as REPORT brought them, both under
+ * DW1000_PROBE_F_REPLY; printed `reply=` and `reply_us=` after `xseq`,
+ * `reply_us=-` for `immediate`, which has no value.
+ *
  * Two places where the wire is narrower than the field, both of them the
  * reference instrument's doing and neither worth copying:
  *
@@ -392,6 +427,10 @@ struct dw1000_probe_record {
     uint16_t init_cir_pwr;
 
     uint32_t xseq;              /**< exchange number on the wire         */
+
+    dw1000_probe_reply_t reply; /**< the responder's RESPONSE timing     */
+    uint32_t reply_us;          /**< ... its reply time, us; 0 for
+                                     immediate                           */
 };
 
 /**
@@ -584,13 +623,13 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  *        origin's `node` and `run` are each at most 64 bytes.
  *
  * Every numeric field at its widest plus slack: the widest line is a
- * TWR one, 972 bytes with its NUL left out, under the role and status
- * names at their longest. The origin strings are
+ * TWR one, 1003 bytes with its NUL left out, under the role, status and
+ * reply names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and
  * truncation is visible in the return value.
  */
-#define DW1000_PROBE_RECORD_MAX 986
+#define DW1000_PROBE_RECORD_MAX 1018
 
 /*===========================================================================*/
 /* The responder's per-exchange line                                         */
@@ -663,6 +702,10 @@ struct dw1000_probe_twrr {
     uint16_t final_fp_ampl3;
     uint16_t final_std_noise;
     uint16_t final_cir_pwr;
+
+    dw1000_probe_reply_t reply; /**< how this responder timed RESPONSE */
+    uint32_t reply_us;          /**< ... its reply time, us; 0 for
+                                     immediate                          */
 };
 
 /**
@@ -670,7 +713,8 @@ struct dw1000_probe_twrr {
  *        heard.
  *
  * Keys, in order: `xseq=` `heard=` `sent=` the eight `final_` values,
- * then `node=` `role=` `run=`. Same contract as
+ * `reply=` `reply_us=` (`-` for `immediate`), then `node=` `role=`
+ * `run=`. Same contract as
  * dw1000_probe_record_format(), and the same reason for it living here.
  */
 size_t dw1000_probe_twrr_format(char *buf, size_t len,
@@ -680,9 +724,10 @@ size_t dw1000_probe_twrr_format(char *buf, size_t len,
 /**
  * @brief Enough for any TWRR line, PROVIDED the origin's `node` and
  *        `run` are each at most 64 bytes: every value at 65535, `xseq`
- *        at 4294967295, the longest role name, and slack.
+ *        at 4294967295, `reply_us` too, the longest role name, and
+ *        slack: 396 bytes with its NUL left out.
  */
-#define DW1000_PROBE_TWRR_MAX 384
+#define DW1000_PROBE_TWRR_MAX 416
 
 /*===========================================================================*/
 /* The channel impulse response of a frame                                   */
@@ -934,6 +979,15 @@ size_t dw1000_probe_stats_format(char *buf, size_t len,
  */
 size_t dw1000_probe_ready_format(char *buf, size_t len,
                           const struct dw1000_probe_origin *origin);
+
+/**
+ * @brief Write twr_resp's `READY ...` line: the READY line above with
+ *        `reply=` and `reply_us=` after the origin, how this responder
+ *        times its RESPONSE (`reply_us=-` for `immediate`). Same contract.
+ */
+size_t dw1000_probe_ready_reply_format(char *buf, size_t len,
+                          const struct dw1000_probe_origin *origin,
+                          dw1000_probe_reply_t reply, uint32_t reply_us);
 
 /**
  * @brief Write the `TEMP <elapsed> <temp> <vbat>` line.

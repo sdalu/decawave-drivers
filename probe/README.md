@@ -141,8 +141,15 @@ probe [options] info | config | power
   --cir             twr_*: log the CIR of every frame of an exchange this
                     node receives, a CIR line each (below)
   --payload=BYTES   twr_*: pad every frame this node sends to BYTES
-                    octets on the air, CRC included, 55..127 (default:
+                    octets on the air, CRC included, 60..127 (default:
                     no padding); each end pads what it sends (below)
+  --reply-lead=US   twr_resp: RESPONSE a delayed send, its RMARKER US us
+                    after the POLL's RX timestamp (below)
+  --reply-wait=US   twr_resp: RESPONSE sent at once, once the host has
+                    waited US us from the rx_ok that took the POLL
+                    (default for both: at once); one of the two, US from
+                    one frame's airtime plus 2000 us to the frame
+                    timeout (20000 us) less both
   --gap=MS          tx: between frames, on an absolute schedule
                     (default 10); twr_init: between exchanges, from the
                     end of one to the next (default 20), refused when
@@ -210,6 +217,37 @@ probe --node=rpi-d twr_resp 0xd000 1000
 # on the initiator: it records
 probe --node=rpi-c twr_init 0xc000 0xd000 30
 ```
+
+The responder answers a POLL at once by default (`immediate`). Two
+options give it a reply time instead, the same in both, so that two
+runs differ in how RESPONSE is timed and in nothing else:
+
+| Mode        | Option            | RESPONSE leaves                                   |
+| :---------- | :---------------- | :------------------------------------------------ |
+| `immediate` | none              | as soon as the host gets to it                    |
+| `lead`      | `--reply-lead=US` | at DX_TIME = POLL's RX timestamp + US (a delayed send) |
+| `wait`      | `--reply-wait=US` | at once, after the host waits US from the rx_ok that took the POLL |
+
+```text
+t_rp                   rx_ok (host)
+│◄── POLL tail, IRQ ──►│
+│◄─────────────── US ───────────────►│ lead: RESPONSE RMARKER
+                       │◄─────────────── US ───────────────►│ wait: its send starts
+```
+
+`lead` is exact on the chip: `t_sr` is `t_rp` plus US on the 512-tick
+grid, plus the antenna delay. `wait` is timed on the host, from the
+rx_ok's host time (no SPI read is added), so its reply time is at
+least US, more by the POLL's tail after its RMARKER, the interrupt
+latency and the send. US is refused below one frame's airtime plus the
+host's setup (2000 us, `DW1000_PROBE_TWR_REPLY_SETUP_US`) and above the
+frame timeout less both, so that RESPONSE still lands inside the wait
+the initiator gives it; the airtime part is checked once the radio is
+up. A `lead` start the chip finds already past is refused as too late:
+no RESPONSE, the initiator's record `no-response`, the TWRR line
+`sent=none`, and the count printed at the end. The initiator takes no
+option: REPORT carries the mode and US, and its `TWR` line prints them.
+FINAL, the initiator's, is not affected.
 
 Settling a node needs no peer, since its receiver being on is what heats
 it; a transmitter heats the far end instead:
@@ -385,12 +423,17 @@ TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     init_ttck_ppm=-1.712 init_rxtofs=57 init_rxttcki=33292288
     init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
-    xseq=2 status=ok node=rpi-c role=twr_init run=-
+    xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr_init run=-
 STATS role=twr_init … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
       init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c run=-
 ```
 
-The responder prints `READY` before it listens, one `TWRR` line per
+`reply=` is how the responder timed its RESPONSE, `immediate`, `lead`
+or `wait`, and `reply_us=` its reply time, `-` for `immediate`; both
+come in REPORT, and are `-` when it did not arrive.
+
+The responder prints `READY` before it listens, ending in its own
+`reply=` and `reply_us=`, one `TWRR` line per
 POLL it heard, and its own `STATS` line at the end, `of=` being the
 POLLs it answered (the warm-up included) and `ok=` the REPORTs it
 sent. The initiator's `ok=` is the count of its records with
@@ -424,14 +467,16 @@ loss can be given a direction, which the initiator's record alone
 cannot do:
 
 ```text
-TWRR xseq=2 heard=pf sent=rt final_rxpacc=… … final_cir_pwr=… node=rpi-d role=twr_resp run=-
+TWRR xseq=2 heard=pf sent=rt final_rxpacc=… … final_cir_pwr=… reply=lead reply_us=8000 node=rpi-d role=twr_resp run=-
 ```
 
 `heard` is `p` for the POLL alone and `pf` when the FINAL came too
 (single-sided, `p` always); `sent` is `none` for nothing, `r` for the
 RESPONSE and `rt` for the RESPONSE and the REPORT. The eight `final_`
 values are the FINAL's receive diagnostics, as the `resp_` and `init_`
-ones of the `TWR` line, and `-` when no FINAL was heard. Each node logs
+ones of the `TWR` line, and `-` when no FINAL was heard. `reply=` and
+`reply_us=` are this responder's reply timing, as on the `TWR` line.
+Each node logs
 what it heard under the exchange number, and the two logs are joined
 afterwards on `xseq`, which needs both of them:
 
@@ -690,7 +735,7 @@ like any other and never reads the pad.
 | POLL     | initiator | 14       | the initiator's `--payload` |
 | RESPONSE | responder | 14       | the responder's `--payload` |
 | FINAL    | initiator | 14       | the initiator's `--payload` (double-sided only) |
-| REPORT   | responder | 55       | the responder's `--payload` |
+| REPORT   | responder | 60       | the responder's `--payload` |
 
 Each end pads what it sends, by its own option: the responder does not
 copy the POLL's length. The exchange completes whatever each end is
@@ -699,8 +744,8 @@ ends the same one, or the frames of an exchange differ in length. The
 RESPONSE, on which the initiator reads `init_ttck_ppm` and
 `init_carint_ppm`, is the responder's to pad.
 
-The range is 55 to 127. 55 is REPORT unpadded (a 12-octet header, a
-41-octet payload, the CRC), the longest frame either exchange sends,
+The range is 60 to 127. 60 is REPORT unpadded (a 12-octet header, a
+46-octet payload, the CRC), the longest frame either exchange sends,
 so every frame is padded; 127 is a standard frame, the most a chip
 takes without the proprietary long-frame mode. A value outside is
 refused before the chip is touched. Without the option every frame
@@ -951,7 +996,13 @@ gaps alone and says afterwards if lines were lost.
   frames do not come; that `--payload` puts each end's frames on the
   medium at the padded length, and their own length without it, the
   far end taking them and the initiator's records unchanged but for
-  the stub's clock; that `tx` is
+  the stub's clock; that the responder's three reply modes complete,
+  single and double sided, its `TWRR` line and REPORT carrying the
+  mode, a `lead` RESPONSE's `t_sr` being `t_rp` plus the lead on the
+  512-tick grid plus the antenna delay and a `wait` one at least the
+  reply time after it, a `lead` already past counted late, a reply
+  time out of range refused, and the initiator printing the mode
+  REPORT brought; that `tx` is
   told of every frame it sent, and with a lead sends each one delayed,
   zeroes the driver's too-late counters first and counts a frame whose
   retry was refused too, counts a send refused as busy apart, refuses

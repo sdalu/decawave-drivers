@@ -34,6 +34,10 @@
  * capture ring (RX_RING entries) before a wait could look at it.
  *
  * THE FRAMES, and which way each goes. Only REPORT carries a payload.
+ * RESPONSE is timed as the responder's dw1000_probe_twr_params::reply
+ * says: at once, as a delayed send at POLL's RX timestamp plus the reply
+ * time, or at once after a host wait of the reply time; REPORT carries
+ * which, so that the initiator's record says it.
  *
  *     POLL      initiator -> responder    t_sp / t_rp
  *     RESPONSE  responder -> initiator    t_sr / t_rr
@@ -130,7 +134,11 @@
  * other field 2 (temperature as the int16 reinterpreted unsigned,
  * voltage, receive power, first-path power, the presence word, then the
  * POLL's eight receive diagnostics, dw1000_rx_get_diagnostics(), raw,
- * in the order the record prints them, under one presence bit). The
+ * in the order the record prints them, under one presence bit), then
+ * how the responder timed its RESPONSE, one octet (the
+ * dw1000_probe_reply_t), and its reply time in microseconds, 4. The
+ * reply fields come last so that every field before them keeps its
+ * offset. The
  * presence word says which of the optional fields carry a value: t_rf
  * is absent from a single-sided exchange, and either power when the
  * chip had no estimate for the POLL (see dw1000_probe_pack_power()). A
@@ -145,7 +153,9 @@
 #define REPORT_OFF_FP       21
 #define REPORT_OFF_PRESENT  23
 #define REPORT_OFF_DIAG     25  /* the first of the eight, 2 bytes each */
-#define REPORT_LEN          41
+#define REPORT_OFF_REPLY    41
+#define REPORT_OFF_REPLY_US 42
+#define REPORT_LEN          46
 
 #define REPORT_HAS_T_RF   (1u << 0)
 #define REPORT_HAS_RX     (1u << 1)
@@ -203,10 +213,23 @@ put_u16le(uint8_t *p, uint16_t v)
     p[1] = (uint8_t)((v >> 8) & 0xff);
 }
 
+static void
+put_u32le(uint8_t *p, uint32_t v)
+{
+    put_u16le(&p[0], (uint16_t)v);
+    put_u16le(&p[2], (uint16_t)(v >> 16));
+}
+
 static uint16_t
 get_u16le(const uint8_t *p)
 {
     return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+static uint32_t
+get_u32le(const uint8_t *p)
+{
+    return (uint32_t)get_u16le(&p[0]) | ((uint32_t)get_u16le(&p[2]) << 16);
 }
 
 /* The header: the "dwp" mark, the type, the exchange number's low byte,
@@ -405,6 +428,14 @@ rx_arm(dw1000_t *dw, uint32_t timeout_us)
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
+/* What became of a send. */
+enum send_rc {
+    SEND_OK = 0,
+    SEND_FAILED,        /* not started, or its completion not reported  */
+    SEND_LATE,          /* a delayed start the chip found already past
+                           (DW1000_TX_ERR_TOO_LATE)                     */
+};
+
 /* Send one frame and, on success, return its RMARKER transmit time.
  * Turns the receiver off first (a caller may have left it armed from a
  * previous wait) so the transmitter is never racing an active receiver.
@@ -413,20 +444,27 @@ rx_arm(dw1000_t *dw, uint32_t timeout_us)
  * DW1000_PROBE_TWR_PAYLOAD_MIN, and valid parameters keep the length at
  * or above it.
  *
- * @return false if the transmit itself could not be started, or its
- *         completion was not reported within the settle window; the
+ * With @p dx not NULL, a delayed send: its RMARKER at *@p dx on the
+ * chip's 512-tick grid (dw1000_txrx_set_time()), @p dx_wait_us at most
+ * ahead, which the wait for its completion adds to its settle window.
+ * Nothing is embedded in the frame: no frame of the exchange carries
+ * its own transmit time.
+ *
+ * @return SEND_FAILED if the transmit itself could not be started, or
+ *         its completion was not reported within the settle window; the
  *         caller's NO_RESPONSE-shaped statuses all come from here.
+ *         SEND_LATE for a delayed start the chip refused as too late.
  */
-static bool
-frame_send(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
-           const uint8_t *buf, size_t len, uint64_t *tx_time,
-           bool expect_reply)
+static enum send_rc
+frame_send_at(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
+              const uint8_t *buf, size_t len, uint64_t *tx_time,
+              bool expect_reply, const uint64_t *dx, uint32_t dx_wait_us)
 {
     uint8_t  txbuf[DW1000_PROBE_TWR_PAYLOAD_MAX - DW1000_CRC_LENGTH];
     size_t   txlen = params->payload != 0
                    ? (size_t)params->payload - DW1000_CRC_LENGTH : len;
     uint32_t tx_done_before;
-    bool     started;
+    int      rc;
     dw1000_time_t deadline;
 
     memcpy(txbuf, buf, len);
@@ -454,28 +492,44 @@ frame_send(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
      * why board-to-board worked and board-to-Pi did not. The driver, the
      * port, the wiring and the RF were each suspected before the harness
      * measuring them was. */
-    int mode = DW1000_TX_IMMEDIATE | (expect_reply ? DW1000_TX_RESPONSE_EXPECTED : 0);
+    int mode = (dx != NULL ? DW1000_TX_DELAYED_START : DW1000_TX_IMMEDIATE) |
+               (expect_reply ? DW1000_TX_RESPONSE_EXPECTED : 0);
     if (expect_reply) {
         /* Valid parameters bound it to the chip's 16-bit field. */
         dw1000_rx_set_timeout(dw, (uint16_t)params->frame_timeout_us);
     }
-    started = (dw1000_tx_fctrl(dw, txlen + 2, 0, mode) == 0) &&
-              (dw1000_tx_start(dw, mode) == 0);
-
-    if (!started)
-        return false;
+    if (dw1000_tx_fctrl(dw, txlen + 2, 0, mode) != 0)
+        return SEND_FAILED;
+    if (dx != NULL)
+        dw1000_txrx_set_time(dw, *dx);
+    rc = dw1000_tx_start(dw, mode);
+    if (rc == DW1000_TX_ERR_TOO_LATE && dx != NULL)
+        return SEND_LATE;
+    if (rc != 0)
+        return SEND_FAILED;
 
     /* The completion's interrupt ends the wait; its pass runs the
      * tx_done callback, here, on this thread. */
-    deadline = dw1000_now() + PROBE_EXCHANGE_TX_SETTLE_TIMEOUT_US;
+    deadline = dw1000_now() + PROBE_EXCHANGE_TX_SETTLE_TIMEOUT_US +
+               (dx != NULL ? dx_wait_us : 0);
     while (_dw1000_probe_tx_count() == tx_done_before) {
         if (dw1000_now() >= deadline)
-            return false;
+            return SEND_FAILED;
         _dw1000_probe_events_wait(dw, deadline);
     }
 
     *tx_time = dw1000_tx_get_rmarker_time(dw);
-    return true;
+    return SEND_OK;
+}
+
+/* frame_send_at(), at once. */
+static bool
+frame_send(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
+           const uint8_t *buf, size_t len, uint64_t *tx_time,
+           bool expect_reply)
+{
+    return frame_send_at(dw, params, buf, len, tx_time, expect_reply,
+                         NULL, 0) == SEND_OK;
 }
 
 /* Wait for one frame of type @p want_type, matching @p expected_seq (or
@@ -646,6 +700,8 @@ struct report_fields {
     uint16_t rx;
     uint16_t fp;
     uint32_t present;    /* the REPORT_HAS_* bits                          */
+    dw1000_probe_reply_t reply;  /* how RESPONSE was timed               */
+    uint32_t reply_us;           /* ... its reply time; 0 for immediate  */
 };
 
 /* Build a whole REPORT frame (header and REPORT_LEN payload bytes) into
@@ -674,6 +730,8 @@ report_encode(uint8_t *buf, uint32_t xseq, uint16_t dst, uint16_t src,
     put_u16le(&w[REPORT_OFF_DIAG + 5 * 2], poll->diag.fp_ampl3);
     put_u16le(&w[REPORT_OFF_DIAG + 6 * 2], poll->diag.std_noise);
     put_u16le(&w[REPORT_OFF_DIAG + 7 * 2], poll->diag.cir_pwr);
+    w[REPORT_OFF_REPLY] = (uint8_t)f->reply;
+    put_u32le(&w[REPORT_OFF_REPLY_US], f->reply_us);
 }
 
 /* Read the payload of a REPORT capture into @p rec and set the
@@ -721,6 +779,12 @@ report_decode(struct dw1000_probe_record *rec,
         rec->resp_std_noise    = get_u16le(&d[6 * 2]);
         rec->resp_cir_pwr      = get_u16le(&d[7 * 2]);
         rec->present          |= DW1000_PROBE_F_RESP_DIAG;
+    }
+    /* A mode this end does not know is no mode: absent, not invalid. */
+    if (w[REPORT_OFF_REPLY] < DW1000_PROBE_REPLY__COUNT) {
+        rec->reply    = (dw1000_probe_reply_t)w[REPORT_OFF_REPLY];
+        rec->reply_us = get_u32le(&w[REPORT_OFF_REPLY_US]);
+        rec->present |= DW1000_PROBE_F_REPLY;
     }
 }
 
@@ -840,6 +904,8 @@ cir_end(const struct dw1000_probe_origin *origin)
 /* What became of one POLL the responder heard. */
 enum resp_outcome {
     RESP_DROPPED,        /* no RESPONSE left, or no FINAL came: no REPORT  */
+    RESP_LATE,           /* ... the RESPONSE a `lead` start the chip
+                            refused as too late: dropped, and counted     */
     RESP_ANSWERED,       /* the REPORT left                                */
     RESP_REPORT_FAILED,  /* the REPORT could not be sent                   */
 };
@@ -880,6 +946,37 @@ report_poll_fields(const struct rx_capture *poll, uint16_t *rx,
     return present;
 }
 
+/* Send RESPONSE as the run's reply mode says: at once; as a delayed send
+ * whose DX_TIME is POLL's RX timestamp plus the reply time (`lead`); or
+ * at once after the host has waited the reply time from the rx_ok that
+ * took POLL (`wait`), by its host time, which takes no SPI read: the
+ * chip's SYS_TIME would, inside the reply being measured. */
+static enum send_rc
+response_send(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
+              const struct rx_capture *poll, const uint8_t *buf, size_t len,
+              uint64_t *t_sr)
+{
+    const bool expect_reply = !p->ss;
+
+    switch (p->reply) {
+    case DW1000_PROBE_REPLY_LEAD: {
+        const uint64_t dx = (poll->rx_time +
+                             DW1000_USEC_TO_CLOCK((uint64_t)p->reply_us)) &
+                            ((UINT64_C(1) << DW1000_TIME_CLOCK_BITS) - 1);
+
+        return frame_send_at(dw, p, buf, len, t_sr, expect_reply, &dx,
+                             p->reply_us);
+    }
+    case DW1000_PROBE_REPLY_WAIT:
+        _dw1000_probe_events_sleep(dw, poll->host_at + p->reply_us);
+        break;
+    case DW1000_PROBE_REPLY_IMMEDIATE:
+    case DW1000_PROBE_REPLY__COUNT:
+        break;
+    }
+    return frame_send_at(dw, p, buf, len, t_sr, expect_reply, NULL, 0);
+}
+
 /* Answer one POLL: the RESPONSE, then (four-frame) the FINAL, then the
  * REPORT. @p twrr arrives holding what the POLL alone says and leaves
  * holding what was heard and sent, for the line the caller emits once
@@ -909,8 +1006,11 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
                        poll_src, own_addr);
 
     uint64_t t_sr;
-    if (!frame_send(dw, p, resp_buf, sizeof(resp_buf), &t_sr, !ss))
-        return RESP_DROPPED;
+    switch (response_send(dw, p, poll, resp_buf, sizeof(resp_buf), &t_sr)) {
+    case SEND_OK:     break;
+    case SEND_LATE:   return RESP_LATE;
+    case SEND_FAILED: return RESP_DROPPED;
+    }
     twrr->sent = DW1000_PROBE_TWRR_SENT_RESPONSE;
 
     uint32_t present = have_die ? REPORT_HAS_DIE : 0;
@@ -938,6 +1038,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     const struct report_fields fields = {
         .t_sr = t_sr, .t_rf = t_rf, .temp = temp, .vbat = vbat,
         .rx = rx, .fp = fp, .present = present,
+        .reply = p->reply, .reply_us = p->reply_us,
     };
     report_encode(report_buf, xseq, poll_src, own_addr, poll, &fields);
 
@@ -968,6 +1069,49 @@ attempt_max_us(const struct dw1000_probe_twr_params *params)
            report_delay_of(params);
 }
 
+/* The reply time against its range with no airtime, the part that needs
+ * no radio: 0 for `immediate`, otherwise the host's setup on both sides
+ * of it, inside the frame timeout. */
+static bool
+reply_valid(const struct dw1000_probe_twr_params *params)
+{
+    switch (params->reply) {
+    case DW1000_PROBE_REPLY_IMMEDIATE:
+        return params->reply_us == 0;
+    case DW1000_PROBE_REPLY_LEAD:
+    case DW1000_PROBE_REPLY_WAIT:
+        return params->reply_us >= DW1000_PROBE_TWR_REPLY_SETUP_US &&
+               (uint64_t)params->reply_us + DW1000_PROBE_TWR_REPLY_SETUP_US
+                   <= params->frame_timeout_us;
+    case DW1000_PROBE_REPLY__COUNT:
+        break;
+    }
+    return false;
+}
+
+bool
+dw1000_probe_twr_reply_range(dw1000_t *dw,
+                             const struct dw1000_probe_twr_params *params,
+                             uint32_t *floor_us, uint32_t *ceiling_us)
+{
+    const size_t   len   = params->payload != 0
+                         ? params->payload
+                         : FRAME_HDR_LEN + DW1000_CRC_LENGTH;
+    const uint64_t ticks = dw1000_tx_get_frame_airtime(dw, len);
+    const uint64_t air   = (ticks * 1000000u + DW1000_TIME_CLOCK_HZ - 1) /
+                           DW1000_TIME_CLOCK_HZ;
+    const uint64_t lo    = air + DW1000_PROBE_TWR_REPLY_SETUP_US;
+    const uint64_t hi    = params->frame_timeout_us > lo
+                         ? params->frame_timeout_us - lo : 0;
+
+    if (floor_us != NULL)
+        *floor_us = lo > UINT32_MAX ? UINT32_MAX : (uint32_t)lo;
+    if (ceiling_us != NULL)
+        *ceiling_us = (uint32_t)hi;
+    return params->reply == DW1000_PROBE_REPLY_IMMEDIATE ||
+           (params->reply_us >= lo && params->reply_us <= hi);
+}
+
 bool
 dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
 {
@@ -984,7 +1128,8 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
            (!params->cir || DW1000_WITH_ACCUMULATOR) &&
            (params->payload == 0 ||
             (params->payload >= DW1000_PROBE_TWR_PAYLOAD_MIN &&
-             params->payload <= DW1000_PROBE_TWR_PAYLOAD_MAX));
+             params->payload <= DW1000_PROBE_TWR_PAYLOAD_MAX)) &&
+           reply_valid(params);
 }
 
 
@@ -999,12 +1144,13 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
         .role = DW1000_PROBE_ROLE_TWR_RESP,
         .run  = NULL,
     };
-    struct dw1000_probe_twr_resp_result result = { 0, 0, 0, false };
+    struct dw1000_probe_twr_resp_result result = { .failed = false };
     char line[DW1000_PROBE_RECORD_MAX];
     char twrr_line[DW1000_PROBE_TWRR_MAX];
     long i;
 
-    if (!dw1000_probe_twr_params_valid(params)) {
+    if (!dw1000_probe_twr_params_valid(params) ||
+        !dw1000_probe_twr_reply_range(dw, params, NULL, NULL)) {
         result.failed = true;
         return result;
     }
@@ -1018,7 +1164,8 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_RESP, node_name,
                             DW1000_PROBE_SEND_IMMEDIATE, params->cir,
                             params->payload);
-    dw1000_probe_ready_format(line, sizeof(line), &origin);
+    dw1000_probe_ready_reply_format(line, sizeof(line), &origin,
+                                    params->reply, params->reply_us);
     dw1000_emit(line);
 
     for (i = 0; i < params->count; i++) {
@@ -1047,11 +1194,14 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
             .xseq  = frame_xseq(poll.data),
             .heard = DW1000_PROBE_TWRR_HEARD_POLL,
             .sent  = DW1000_PROBE_TWRR_SENT_NONE,
+            .reply    = params->reply,
+            .reply_us = params->reply_us,
         };
 
         switch (resp_serve(dw, params, &poll, &twrr)) {
         case RESP_ANSWERED:      result.answered++;      break;
         case RESP_REPORT_FAILED: result.report_failed++; break;
+        case RESP_LATE:          result.reply_late++;    break;
         case RESP_DROPPED:       break;
         }
 

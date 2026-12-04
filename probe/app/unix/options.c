@@ -107,9 +107,18 @@ usage(FILE *out, const char *prog)
         "                    between exchanges; slows the replies, so a\n"
         "                    run with it is not comparable with one without\n"
         "  --payload=BYTES   twr_*: pad every frame this node sends to BYTES\n"
-        "                    octets on the air, CRC included, 55..127\n"
+        "                    octets on the air, CRC included, 60..127\n"
         "                    (default: no padding); each end pads what it\n"
         "                    sends, so give both ends the same value\n"
+        "  --reply-lead=US   twr_resp: RESPONSE a delayed send, its RMARKER\n"
+        "                    US us after the POLL's RX timestamp\n"
+        "  --reply-wait=US   twr_resp: RESPONSE sent at once, once the host\n"
+        "                    has waited US us from taking the POLL\n"
+        "                    (default for both: at once, no wait); one of\n"
+        "                    the two, US from one frame's airtime plus\n"
+        "                    the host's setup (2000 us) to the frame\n"
+        "                    timeout less both; the initiator learns it\n"
+        "                    from REPORT\n"
         "  --gap=MS          tx: between frames (default 10); twr_init:\n"
         "                    between exchanges (default 20), which must\n"
         "                    cover the CIR lines' write at both ends\n"
@@ -220,6 +229,8 @@ static struct {
 } value_options[] = {
     { "--warmup",           false },
     { "--payload",          false },
+    { "--reply-lead",       false },
+    { "--reply-wait",       false },
     { "--gap",              false },
     { "--jitter",           false },
     { "--lead",             false },
@@ -302,6 +313,17 @@ parse_option(struct probe_options *o, const char *a)
                 a + 10, DW1000_PROBE_TWR_PAYLOAD_MIN,
                 DW1000_PROBE_TWR_PAYLOAD_MAX);
         o->twr.payload = (uint8_t)v;
+    } else if (strncmp(a, "--reply-lead=", 13) == 0 ||
+               strncmp(a, "--reply-wait=", 13) == 0) {
+        const bool lead = a[8] == 'l';
+
+        if (!parse_ulong(a + 13, 1, UINT32_MAX, &v))
+            DIE("invalid %.12s value '%s'", a, a + 13);
+        if (o->twr.reply != DW1000_PROBE_REPLY_IMMEDIATE)
+            DIE("--reply-lead and --reply-wait exclude each other");
+        o->twr.reply    = lead ? DW1000_PROBE_REPLY_LEAD
+                               : DW1000_PROBE_REPLY_WAIT;
+        o->twr.reply_us = (uint32_t)v;
     } else if (strncmp(a, "--gap=", 6) == 0) {
         if (!parse_ulong(a + 6, 0, UINT32_MAX / 1000, &v))
             DIE("invalid --gap value '%s'", a + 6);
@@ -476,6 +498,8 @@ parse_verb(struct probe_options *o, const char *verb)
     if ((o->twr.ss && !o->is_twr) ||
         (o->twr.cir && !o->is_twr) ||
         (o->twr.payload != 0 && !o->is_twr) ||
+        (o->twr.reply != DW1000_PROBE_REPLY_IMMEDIATE &&
+         !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TWR_RESP)) ||
         (o->warmup_set && !(action == ACTION_ROLE &&
                             role == DW1000_PROBE_ROLE_TWR_INIT)) ||
         (o->gap_set && !(is_twr_init || is_rxoffstep ||
@@ -622,11 +646,27 @@ parse_positional(struct probe_options *o, char **args, int nargs)
         (!dw1000_probe_twr_params_valid(&o->twr) ||
          (o->role == DW1000_PROBE_ROLE_TWR_INIT &&
           o->twr.own_addr == o->twr.peer_addr))) {
-        /* The gap is the cause when the shortest one would run. */
+        /* The gap is the cause when the shortest one would run, the
+         * reply time when the same values at once would. */
         struct dw1000_probe_twr_params shortest = o->twr;
+        struct dw1000_probe_twr_params at_once  = o->twr;
 
-        shortest.gap_us = 1;
-        if (o->twr.gap_us != 0 &&
+        shortest.gap_us   = 1;
+        at_once.reply     = DW1000_PROBE_REPLY_IMMEDIATE;
+        at_once.reply_us  = 0;
+        if (o->twr.reply != DW1000_PROBE_REPLY_IMMEDIATE &&
+            dw1000_probe_twr_params_valid(&at_once))
+            fprintf(stderr, "%s: these twr values cannot run: a reply "
+                    "time of %lu us is outside %u..%lu us, the host's "
+                    "setup to the frame timeout less it\n", prog,
+                    (unsigned long)o->twr.reply_us,
+                    DW1000_PROBE_TWR_REPLY_SETUP_US,
+                    (unsigned long)(o->twr.frame_timeout_us >
+                                    DW1000_PROBE_TWR_REPLY_SETUP_US
+                                    ? o->twr.frame_timeout_us -
+                                      DW1000_PROBE_TWR_REPLY_SETUP_US
+                                    : 0));
+        else if (o->twr.gap_us != 0 &&
             !dw1000_probe_twr_params_valid(&o->twr) &&
             dw1000_probe_twr_params_valid(&shortest))
             fprintf(stderr, "%s: these twr values cannot run: a gap of "

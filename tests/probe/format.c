@@ -82,7 +82,7 @@ case_complete_record(void)
 	" init_rxpacc=993 init_rxpacc_nosat=994 init_fp_index=47900"
 	" init_fp_ampl1=11001 init_fp_ampl2=11002 init_fp_ampl3=11003"
 	" init_std_noise=59 init_cir_pwr=22001"
-	" xseq=4100"
+	" xseq=4100 reply=lead reply_us=8000"
 	" status=ok node=D4 role=twr_resp run=r1";
     struct dw1000_probe_record r = {
 	.seq = 7, .status = DW1000_PROBE_STATUS_OK, .present = DW1000_PROBE_F_ALL,
@@ -105,6 +105,7 @@ case_complete_record(void)
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
 	.xseq = 4100,
+	.reply = DW1000_PROBE_REPLY_LEAD, .reply_us = 8000,
     };
     struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
@@ -117,6 +118,21 @@ case_complete_record(void)
 	return REASON("length %zu, want %zu", n, strlen(expected));
     if (strcmp(buf, expected) != 0)
 	return REASON("got '%s'", buf);
+
+    /* The other two modes: `wait` with its value, `immediate` with none,
+     * whatever the member holds. */
+    r.reply = DW1000_PROBE_REPLY_WAIT;
+    dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+    if (strstr(buf, " xseq=4100 reply=wait reply_us=8000 status=ok ") == NULL)
+	return REASON("wait: got '%s'", buf);
+    r.reply = DW1000_PROBE_REPLY_IMMEDIATE;
+    dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+    if (strstr(buf, " xseq=4100 reply=immediate reply_us=- status=ok ") ==
+	NULL)
+	return REASON("immediate: got '%s'", buf);
+    if (strcmp(dw1000_probe_reply_name(DW1000_PROBE_REPLY__COUNT),
+	       "invalid") != 0)
+	return "reply __COUNT should be 'invalid'";
     return NULL;
 }
 
@@ -179,11 +195,14 @@ case_cleared_bits(void)
 	.init_fp_index = 47900, .init_fp_ampl1 = 11001,
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
+	.reply = DW1000_PROBE_REPLY_LEAD, .reply_us = 8000,
     };
     struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_RESP, .run = "r1",
     };
-    /* One row per bit of DW1000_PROBE_F_ALL; the names are the field names
+    /* One row per bit of DW1000_PROBE_F_ALL but DW1000_PROBE_F_REPLY,
+     * which clears two fields and is asked after the loop; the names are
+     * the field names
      * on the line. A name that ends another ("sym_mm" in "asym_mm") is
      * found by its leading space. */
     static const struct { uint64_t bit; const char *name; } t[] = {
@@ -245,6 +264,20 @@ case_cleared_bits(void)
 	    return REASON("clearing 0x%" PRIx64 ": got '%s', want '%s'",
 			  t[i].bit, buf, want);
     }
+    {
+	struct dw1000_probe_record r = base;
+	char half[DW1000_PROBE_RECORD_MAX];
+
+	seen |= DW1000_PROBE_F_REPLY;
+	if (!line_with_dash(half, sizeof(half), full, "reply") ||
+	    !line_with_dash(want, sizeof(want), half, "reply_us"))
+	    return REASON("reply fields not in '%s'", full);
+	r.present = DW1000_PROBE_F_ALL & ~DW1000_PROBE_F_REPLY;
+	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+	if (strcmp(buf, want) != 0)
+	    return REASON("clearing the reply: got '%s', want '%s'",
+			  buf, want);
+    }
     if (seen != DW1000_PROBE_F_ALL)
 	return REASON("table covers 0x%" PRIx64 ", DW1000_PROBE_F_ALL is"
 		      " 0x%" PRIx64, seen, (uint64_t)DW1000_PROBE_F_ALL);
@@ -276,7 +309,7 @@ case_each_field_alone(void)
 	" init_rxpacc=- init_rxpacc_nosat=- init_fp_index=-"
 	" init_fp_ampl1=- init_fp_ampl2=- init_fp_ampl3=-"
 	" init_std_noise=- init_cir_pwr=-"
-	" xseq=4100"
+	" xseq=4100 reply=- reply_us=-"
 	" status=no-final node=D4 role=twr_init run=r1";
     const struct dw1000_probe_record base = {
 	.seq = 7, .status = DW1000_PROBE_STATUS_NO_FINAL,
@@ -299,6 +332,7 @@ case_each_field_alone(void)
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
 	.xseq = 4100,
+	.reply = DW1000_PROBE_REPLY_WAIT, .reply_us = 7001,
     };
     const struct dw1000_probe_origin o = {
 	.node = "D4", .role = DW1000_PROBE_ROLE_TWR_INIT, .run = "r1",
@@ -363,6 +397,18 @@ case_each_field_alone(void)
 	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
 	if (strcmp(buf, want) != 0)
 	    return REASON("%s alone: got '%s'", t[i].name, buf);
+    }
+    {
+	char half[DW1000_PROBE_RECORD_MAX];
+
+	seen |= DW1000_PROBE_F_REPLY;
+	if (!line_with_value(half, sizeof(half), none, "reply", "wait") ||
+	    !line_with_value(want, sizeof(want), half, "reply_us", "7001"))
+	    return REASON("reply fields not in the line");
+	r.present = DW1000_PROBE_F_REPLY;
+	dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+	if (strcmp(buf, want) != 0)
+	    return REASON("the reply alone: got '%s'", buf);
     }
     if (seen != DW1000_PROBE_F_ALL)
 	return REASON("table covers 0x%" PRIx64 ", DW1000_PROBE_F_ALL is"
@@ -758,6 +804,16 @@ case_stats_ready_temp(void)
     dw1000_probe_ready_format(buf, sizeof(buf), &o);
     if (strcmp(buf, "READY role=twr_resp node=D4 run=r1") != 0)
 	return REASON("READY: got '%s'", buf);
+    dw1000_probe_ready_reply_format(buf, sizeof(buf), &o,
+				    DW1000_PROBE_REPLY_LEAD, 8000);
+    if (strcmp(buf, "READY role=twr_resp node=D4 run=r1"
+		    " reply=lead reply_us=8000") != 0)
+	return REASON("READY, lead: got '%s'", buf);
+    dw1000_probe_ready_reply_format(buf, sizeof(buf), &o,
+				    DW1000_PROBE_REPLY_IMMEDIATE, 8000);
+    if (strcmp(buf, "READY role=twr_resp node=D4 run=r1"
+		    " reply=immediate reply_us=-") != 0)
+	return REASON("READY, immediate: got '%s'", buf);
 
     dw1000_probe_temp_format(buf, sizeof(buf), 125, 2537, 3300, &o);
     if (strcmp(buf, "TEMP 12.5 2537 3300 node=D4 run=r1") != 0)
@@ -1137,7 +1193,7 @@ case_record_widest(void)
     struct dw1000_probe_origin o;
     struct dw1000_probe_record r;
     size_t want = 0;
-    int role, status;
+    int role, status, reply;
 
     memset(wide, 'x', sizeof(wide) - 1);
     wide[sizeof(wide) - 1] = '\0';
@@ -1163,17 +1219,20 @@ case_record_widest(void)
     r.init_rxpacc = r.init_rxpacc_nosat = r.init_fp_index = UINT16_MAX;
     r.init_fp_ampl1 = r.init_fp_ampl2 = r.init_fp_ampl3 = UINT16_MAX;
     r.init_std_noise = r.init_cir_pwr = UINT16_MAX;
+    r.reply_us       = UINT32_MAX;
 
     for (role = 0; role < DW1000_PROBE_ROLE__COUNT; role++)
-	for (status = 0; status < DW1000_PROBE_STATUS__COUNT; status++) {
-	    size_t n;
+	for (status = 0; status < DW1000_PROBE_STATUS__COUNT; status++)
+	    for (reply = 0; reply < DW1000_PROBE_REPLY__COUNT; reply++) {
+		size_t n;
 
-	    o.role   = (dw1000_probe_role_t)role;
-	    r.status = (dw1000_probe_status_t)status;
-	    n = dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
-	    if (n > want)
-		want = n;
-	}
+		o.role   = (dw1000_probe_role_t)role;
+		r.status = (dw1000_probe_status_t)status;
+		r.reply  = (dw1000_probe_reply_t)reply;
+		n = dw1000_probe_record_format(buf, sizeof(buf), &r, &o);
+		if (n > want)
+		    want = n;
+	    }
     if (want >= DW1000_PROBE_RECORD_MAX)
 	return REASON("the widest TWR line wants %zu bytes,"
 		      " DW1000_PROBE_RECORD_MAX is %d",
@@ -1195,6 +1254,7 @@ static const struct dw1000_probe_twrr twrr_base = {
     .final_fp_index = 48000, .final_fp_ampl1 = 12001,
     .final_fp_ampl2 = 12002, .final_fp_ampl3 = 12003,
     .final_std_noise = 61, .final_cir_pwr = 23001,
+    .reply = DW1000_PROBE_REPLY_LEAD, .reply_us = 8000,
 };
 
 static const char *
@@ -1205,12 +1265,14 @@ case_twrr_complete(void)
 	" final_rxpacc=1021 final_rxpacc_nosat=1022 final_fp_index=48000"
 	" final_fp_ampl1=12001 final_fp_ampl2=12002 final_fp_ampl3=12003"
 	" final_std_noise=61 final_cir_pwr=23001"
+	" reply=lead reply_us=8000"
 	" node=D4 role=twr_resp run=r1";
     static const char poll_only[] =
 	"TWRR xseq=4100 heard=p sent=none"
 	" final_rxpacc=- final_rxpacc_nosat=- final_fp_index=-"
 	" final_fp_ampl1=- final_fp_ampl2=- final_fp_ampl3=-"
 	" final_std_noise=- final_cir_pwr=-"
+	" reply=immediate reply_us=-"
 	" node=D4 role=twr_resp run=r1";
     static const char response[] = " heard=p sent=r final_rxpacc=- ";
     struct dw1000_probe_origin o = {
@@ -1226,10 +1288,12 @@ case_twrr_complete(void)
     if (strcmp(buf, expected) != 0)
 	return REASON("got '%s'", buf);
 
-    /* The POLL alone, nothing sent, the FINAL's values all absent. */
+    /* The POLL alone, nothing sent, the FINAL's values all absent; a
+     * responder replying at once, whose reply time has no value. */
     t.heard   = DW1000_PROBE_TWRR_HEARD_POLL;
     t.sent    = DW1000_PROBE_TWRR_SENT_NONE;
     t.present = 0;
+    t.reply   = DW1000_PROBE_REPLY_IMMEDIATE;
     dw1000_probe_twrr_format(buf, sizeof(buf), &t, &o);
     if (strcmp(buf, poll_only) != 0)
 	return REASON("got '%s'", buf);
@@ -1300,7 +1364,7 @@ case_twrr_widest(void)
     struct dw1000_probe_origin o;
     struct dw1000_probe_twrr r;
     size_t want = 0;
-    int role, heard, sent;
+    int role, heard, sent, reply;
 
     memset(wide, 'x', sizeof(wide) - 1);
     wide[sizeof(wide) - 1] = '\0';
@@ -1313,19 +1377,22 @@ case_twrr_widest(void)
     r.final_rxpacc = r.final_rxpacc_nosat = r.final_fp_index = UINT16_MAX;
     r.final_fp_ampl1 = r.final_fp_ampl2 = r.final_fp_ampl3 = UINT16_MAX;
     r.final_std_noise = r.final_cir_pwr = UINT16_MAX;
+    r.reply_us        = UINT32_MAX;
 
     for (role = 0; role < DW1000_PROBE_ROLE__COUNT; role++)
 	for (heard = 0; heard < DW1000_PROBE_TWRR_HEARD__COUNT; heard++)
-	    for (sent = 0; sent < DW1000_PROBE_TWRR_SENT__COUNT; sent++) {
-		size_t n;
+	    for (sent = 0; sent < DW1000_PROBE_TWRR_SENT__COUNT; sent++)
+		for (reply = 0; reply < DW1000_PROBE_REPLY__COUNT; reply++) {
+		    size_t n;
 
-		o.role  = (dw1000_probe_role_t)role;
-		r.heard = (dw1000_probe_twrr_heard_t)heard;
-		r.sent  = (dw1000_probe_twrr_sent_t)sent;
-		n = dw1000_probe_twrr_format(buf, sizeof(buf), &r, &o);
-		if (n > want)
-		    want = n;
-	    }
+		    o.role  = (dw1000_probe_role_t)role;
+		    r.heard = (dw1000_probe_twrr_heard_t)heard;
+		    r.sent  = (dw1000_probe_twrr_sent_t)sent;
+		    r.reply = (dw1000_probe_reply_t)reply;
+		    n = dw1000_probe_twrr_format(buf, sizeof(buf), &r, &o);
+		    if (n > want)
+			want = n;
+		}
     if (want >= DW1000_PROBE_TWRR_MAX)
 	return REASON("the widest TWRR line wants %zu bytes,"
 		      " DW1000_PROBE_TWRR_MAX is %d",

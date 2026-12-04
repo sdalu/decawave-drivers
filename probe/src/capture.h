@@ -29,7 +29,7 @@
 #include <dw1000/probe/record.h>
 
 /* Room for the widest frame this instrument sends, REPORT (a 12-byte
- * header, a 41-byte payload and the 2-byte CRC the chip appends: 55
+ * header, a 46-byte payload and the 2-byte CRC the chip appends: 60
  * octets on the air), with space for that payload to grow; under the
  * 127 octets of a standard frame. A capture slot is this size, so a
  * REPORT that outgrew it would be cut short: the build refuses it
@@ -48,6 +48,9 @@ struct rx_capture {
     uint32_t ttck_interval;      /* ... and RXTTCKI, 0 when there is none     */
     double   carrier_drift;      /* dw1000_rx_get_carrier_drift()             */
     dw1000_rxdiag_t diag;        /* dw1000_rx_get_diagnostics(), raw          */
+    dw1000_time_t host_at;       /* dw1000_now() as rx_ok took the frame,
+                                  * before its first read: a host clock,
+                                  * no SPI                                   */
 };
 
 uint32_t _dw1000_probe_rx_count(void);         /* frames delivered      */

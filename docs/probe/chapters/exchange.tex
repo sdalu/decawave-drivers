@@ -166,6 +166,63 @@ It is worth having for two reasons:
     cancel.
 \end{itemize}
 
+\section{The responder's reply timing}\label{sec:exchange-reply}
+
+By default the responder sends RESPONSE as soon as its host gets to it.
+Two options give it one reply time instead, $\mathrm{reply\_us}$ after
+POLL's reception, reached two ways (\cref{tab:exchange-reply}).
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}lll>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Mode & Option & Timed by & RESPONSE leaves \\
+    \midrule
+    \texttt{immediate} & none & nobody & as soon as the host gets to it \\
+    \texttt{lead} & \texttt{--reply-lead=US} & the chip & a delayed send, DX\_TIME $= t_{rp} + \mathrm{reply\_us}$ \\
+    \texttt{wait} & \texttt{--reply-wait=US} & the host & at once, after a wait of $\mathrm{reply\_us}$ from the rx\_ok that took POLL \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The responder's three reply modes. FINAL, the initiator's, is
+    not affected; single- and double-sided alike.}
+  \label{tab:exchange-reply}
+\end{table}
+
+\begin{description}
+  \item[Why.] At one reply time the two modes differ in the mechanism
+    only: a DX\_TIME against a host wait. A delayed send is armed from
+    IDLE, so the responder's receiver is off for the whole lead, and the
+    receiver-off step of the clock (\texttt{DW1000.md}, ``The clock runs
+    at one rate with the receiver on and another with it off'')
+    lengthens $\mathrm{reply}_1$ and shortens both double-sided
+    estimates. Comparing \texttt{lead} with \texttt{wait} at one reply
+    time asks that question inside a ranging exchange. During a
+    \texttt{wait} the receiver follows the buffering (from the code, not
+    measured): double buffered it is still up after POLL until the send
+    turns it off; single buffered it is off from POLL on, as in
+    \texttt{lead}.
+  \item[\texttt{lead} is exact on the chip.] $t_{sr}$ is $t_{rp}$ plus
+    $\mathrm{reply\_us}$ on the 512-tick grid, plus the antenna delay.
+    RESPONSE embeds nothing: its transmit instant rides in REPORT, as
+    always. A start the chip finds already past is refused as too late:
+    no RESPONSE, and the run counts it.
+  \item[\texttt{wait} is timed on the host clock] from the rx\_ok that
+    took POLL. Converting $t_{rp}$ through \texttt{SYS\_TIME} would add an
+    SPI read inside the reply being measured. So its reply time is at
+    least $\mathrm{reply\_us}$, more by POLL's tail after its RMARKER,
+    the interrupt latency and the send.
+  \item[The range is refused, not stretched.] $\mathrm{reply\_us}$ is at
+    least one frame's airtime (POLL's tail, RESPONSE's preamble) plus the
+    host's setup, \qty{2}{\ms}, and at most the frame timeout
+    (\qty{20}{\ms}) less both. The initiator learns the mode only from
+    REPORT, after RESPONSE, so it cannot wait longer for RESPONSE.
+  \item[REPORT carries the mode.] One octet of mode and four of
+    $\mathrm{reply\_us}$, after every other field, which keeps its
+    offset. The initiator takes no option and prints what REPORT said
+    (\cref{sec:output-twr}).
+\end{description}
+
 \section{The three estimators}\label{sec:exchange-estimators}
 
 Over the intervals of \cref{eq:exchange-1,eq:exchange-2}:

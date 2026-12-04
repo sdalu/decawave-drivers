@@ -41,6 +41,7 @@
 #include <stdint.h>
 
 #include <dw1000/dw1000.h>
+#include <dw1000/probe/record.h>
 
 /*===========================================================================*/
 /* Results                                                                   */
@@ -73,6 +74,11 @@ struct dw1000_probe_twr_resp_result {
                                  hear it" and "it never left" are told
                                  apart, the initiator's record saying
                                  `no-report` either way                  */
+    uint32_t reply_late;    /**< `lead` replies the chip refused as too
+                                 late (DW1000_TX_ERR_TOO_LATE): each is
+                                 an exchange with no RESPONSE, its TWRR
+                                 line `sent=none`, the initiator's
+                                 record `no-response`                    */
     bool     failed;        /**< the parameters were refused (invalid):
                                  nothing was sent or emitted          */
 };
@@ -213,13 +219,39 @@ struct dw1000_probe_twr_params {
                                the two ends are given; for every frame of
                                it to have one length, give both the same
                                value                                      */
+    dw1000_probe_reply_t reply;
+                          /**< twr_resp: how RESPONSE is timed against
+                               the POLL it answers (the initiator ignores
+                               it, and learns the responder's from
+                               REPORT). DW1000_PROBE_REPLY_IMMEDIATE sends
+                               it at once; DW1000_PROBE_REPLY_LEAD as a
+                               delayed send, DX_TIME the POLL's RX
+                               timestamp plus @p reply_us;
+                               DW1000_PROBE_REPLY_WAIT at once, once the
+                               host has waited @p reply_us from the rx_ok
+                               that took the POLL (its host time: no SPI
+                               is added to the path). Single- and
+                               double-sided alike; FINAL is the
+                               initiator's and is not affected          */
+    uint32_t reply_us;    /**< the reply time of `lead` and `wait`, in
+                               microseconds; 0 for `immediate`. Its range
+                               is dw1000_probe_twr_reply_range()'s      */
 };
 
+/** @brief What a twr_resp host takes from the rx_ok that took a POLL to
+ *         the start of its RESPONSE, the die read and the send
+ *         included: a bound, not a measurement. A Raspberry Pi answers
+ *         a POLL in 0.92 ms, the nRF52 boards in 1.49 ms (frame_send()
+ *         in exchange.c); two milliseconds covers both. A reply time is
+ *         at least one frame's airtime plus this, and at most the frame
+ *         timeout less both (dw1000_probe_twr_reply_range()). */
+#define DW1000_PROBE_TWR_REPLY_SETUP_US 2000U
+
 /** @brief The shortest padded PSDU: REPORT, the longest frame either
- *         exchange sends, a 12-octet header, a 41-octet payload and the
+ *         exchange sends, a 12-octet header, a 46-octet payload and the
  *         2-octet CRC. A shorter length would pad nothing and leave
  *         REPORT the one frame of a different length. */
-#define DW1000_PROBE_TWR_PAYLOAD_MIN 55
+#define DW1000_PROBE_TWR_PAYLOAD_MIN 60
 /** @brief The longest padded PSDU: a standard frame's 127 octets, the
  *         most a chip without the proprietary long-frame mode takes. */
 #define DW1000_PROBE_TWR_PAYLOAD_MAX 127
@@ -237,7 +269,9 @@ struct dw1000_probe_twr_params {
       .report_delay_us       = 2000U,                                   \
       .report_delay_cir_us   = 4000U,                                   \
       .cir                   = false,                                   \
-      .payload               = 0 }
+      .payload               = 0,                                       \
+      .reply                 = DW1000_PROBE_REPLY_IMMEDIATE,            \
+      .reply_us              = 0 }
 
 /**
  * @brief Whether @p params describe a run that can be made.
@@ -252,12 +286,44 @@ struct dw1000_probe_twr_params {
  * FINAL, two frame timeouts, RESPONSE and REPORT, and the pause before
  * REPORT that the run uses); CIR mode in a build without the
  * driver's accumulator read; and a @p payload other than 0 outside
- * DW1000_PROBE_TWR_PAYLOAD_MIN to DW1000_PROBE_TWR_PAYLOAD_MAX. The addresses are not compared: only the
- * initiator has a peer, and dw1000_probe_twr_init_run() refuses equal
- * ones.
+ * DW1000_PROBE_TWR_PAYLOAD_MIN to DW1000_PROBE_TWR_PAYLOAD_MAX; a
+ * @p reply out of range; and a @p reply_us other than 0 for `immediate`,
+ * or, for `lead` and `wait`, below DW1000_PROBE_TWR_REPLY_SETUP_US or
+ * above @p frame_timeout_us less it (the bounds with no airtime, which
+ * dw1000_probe_twr_reply_range() adds once the radio is known). The
+ * addresses are not compared: only the initiator has a peer, and
+ * dw1000_probe_twr_init_run() refuses equal ones.
  */
 bool dw1000_probe_twr_params_valid(
     const struct dw1000_probe_twr_params *params);
+
+/**
+ * @brief The reply times twr_resp can honour on this radio, and whether
+ *        @p params's is one.
+ *
+ *     floor   = airtime + DW1000_PROBE_TWR_REPLY_SETUP_US
+ *     ceiling = frame_timeout_us - airtime - DW1000_PROBE_TWR_REPLY_SETUP_US
+ *
+ * airtime is one whole frame's (dw1000_tx_get_frame_airtime(), rounded
+ * up to the microsecond) at this end's length: @p payload, or a bare
+ * header and its CRC. The floor is what passes between POLL's RX
+ * timestamp and RESPONSE's: POLL's tail after its RMARKER, the host's
+ * setup, and RESPONSE's preamble before its own, which together are one
+ * frame's airtime when both ends pad alike. The ceiling keeps RESPONSE,
+ * the host's overshoot of a `wait` included, inside the frame timeout
+ * the initiator waits for it with: it learns the reply time only from
+ * REPORT, too late to wait longer, so the bound is the responder's own
+ * @p frame_timeout_us, the two ends' being the same unless told
+ * otherwise. Valid once the radio is configured.
+ *
+ * @param[out] floor_us    may be NULL
+ * @param[out] ceiling_us  may be NULL; below @p floor_us when no reply
+ *                         time fits
+ * @return true for `immediate`, or a @p reply_us within the two
+ */
+bool dw1000_probe_twr_reply_range(dw1000_t *dw,
+                                  const struct dw1000_probe_twr_params *params,
+                                  uint32_t *floor_us, uint32_t *ceiling_us);
 
 /*===========================================================================*/
 /* Roles                                                                     */
@@ -296,9 +362,11 @@ bool dw1000_probe_twr_params_valid(
 /**
  * @brief Responder role: answer up to @p count exchanges.
  *
- * Emits `SETUP` and `READY` directly, then answers each POLL with a
- * RESPONSE and, once FINAL is in (or at once, single-sided), a REPORT
- * after a fixed pause; and hands @p emit_line one `TWRR` line per POLL
+ * Emits `SETUP` and `READY` directly, READY carrying the reply mode
+ * (dw1000_probe_ready_reply_format()), then answers each POLL with a
+ * RESPONSE, timed as @p reply says, and, once FINAL is in (or at once,
+ * single-sided), a REPORT after a fixed pause; and hands @p emit_line
+ * one `TWRR` line per POLL
  * it heard, once that exchange is over, then its closing `STATS` line,
  * `of=` being the POLLs it answered and `ok=` the REPORTs that left:
  * the responder records no status, so its `ok=` is not a count of
@@ -319,8 +387,10 @@ bool dw1000_probe_twr_params_valid(
  *                   the most POLLs to answer, warm-up included, @p ss
  *                   must agree with the initiator, @p warmup
  *                   is not used, and the responder answers whoever
- *                   polls it, whatever @p peer_addr holds. Invalid: dw1000_probe_twr_resp_result::
- *                   failed, nothing emitted
+ *                   polls it, whatever @p peer_addr holds. Invalid, or
+ *                   a reply time outside dw1000_probe_twr_reply_range():
+ *                   dw1000_probe_twr_resp_result::failed, nothing
+ *                   emitted
  * @param node_name  the origin `node=` every emitted line carries
  * @param emit_line  called with each `TWRR` line and the closing `STATS`
  *                   line (never NULL)

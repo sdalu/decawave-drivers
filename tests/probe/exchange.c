@@ -55,6 +55,17 @@
  * when the node's RESPONSE goes out, the hook the stand-in responder
  * uses for its own replies.
  *
+ * And the responder's reply timing (dw1000_probe_twr_params::reply),
+ * against a stub that stamps on the model's own clock: in each of the
+ * three modes, single and double sided, the exchange completes, the
+ * TWRR line and REPORT carry the mode and the reply time; a `lead`
+ * RESPONSE's TX timestamp is the POLL's RX timestamp plus the lead on
+ * the 512-tick grid plus the antenna delay, and a `wait` one is at least
+ * the reply time after it; a `lead` start already past is refused, and
+ * counted; and a reply time outside the range is refused, before
+ * anything is emitted. The initiator prints the mode REPORT brought, in
+ * each of the three.
+ *
  * And padding (dw1000_probe_twr_params::payload), each end on its own:
  * the initiator's POLL and FINAL, the responder's RESPONSE and REPORT,
  * every one at the padded length on the medium and at its own length
@@ -271,6 +282,23 @@ struct stub {
     bool          final_after;
     uint32_t      final_xseq;
 
+    /* The reply mode and time the stand-in's REPORT carries. */
+    uint8_t       report_reply;
+    uint32_t      report_reply_us;
+
+    /* While set, the stamps are the model's clock rather than the stub's
+     * own: a queued frame's RX stamp is dw1000_emulation_clock() as it is
+     * delivered, less rx_back_us; an immediate send's TX stamp is that
+     * clock as the request arrives, on the grid, plus the antenna delay
+     * (a delayed one's the model sets itself). What a reply time is
+     * measured on. */
+    bool          real_clock;
+    uint32_t      rx_back_us;
+
+    /* The last REPORT the node sent, as on the medium, CRC included. */
+    uint8_t       report_frame[FRAME_MAX];
+    size_t        report_len;
+
     /* The source address the stand-in puts in that FINAL, and in the
      * RESPONSE it answers a POLL with: 0 is its own, PEER_ADDR. */
     uint16_t      final_src;
@@ -447,7 +475,8 @@ frame_xseq(const uint8_t *f)
  * at 0, t_sr at 5, t_rf at 10 (5 bytes each), then 2 bytes each:
  * temperature at 15, voltage 17, receive power 19, first-path power 21,
  * presence 23 (bit 0 t_rf, bit 1 rx, bit 2 fp, bit 3 die, bit 4
- * diagnostics), then the eight receive diagnostics from 25. 41 bytes.
+ * diagnostics), then the eight receive diagnostics from 25, the reply
+ * mode at 41 (1 byte) and the reply time at 42 (4 bytes). 46 bytes.
  * The first-path power is left absent, to see it printed `-`. */
 /* The length, without the FCS, the stand-in sends a frame of @p len
  * octets at: padded to peer_pad when that is set. Its frame buffers are
@@ -495,7 +524,12 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
 	      (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u) | 16u);
     for (i = 0; i < 8; i++)
 	put_u16le(&f[n + 25 + i * 2], peer_diag[i]);
-    stub_deliver(s, peer, peerlen, f, peer_len(s, 12 + 41));
+    pthread_mutex_lock(&s->lock);
+    f[n + 41] = s->report_reply;
+    put_u16le(&f[n + 42], (uint16_t)s->report_reply_us);
+    put_u16le(&f[n + 44], (uint16_t)(s->report_reply_us >> 16));
+    pthread_mutex_unlock(&s->lock);
+    stub_deliver(s, peer, peerlen, f, peer_len(s, 12 + 46));
 }
 
 /* A host that does not drain its receive buffers: armed by a step, the
@@ -591,8 +625,15 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	fin_src  = s->final_src;
 	fin_diag = fin ? s->final_diag : NULL;
 	fin_cir  = model_cir;
-	stamp = (DW1000_CLOCK_ROUNDUP(stub_stamp(s)) + in.tx.antenna_delay)
-		& STUB_CLOCK_MASK;
+	stamp = (DW1000_CLOCK_ROUNDUP(s->real_clock ? clk : stub_stamp(s)) +
+		 in.tx.antenna_delay) & STUB_CLOCK_MASK;
+	if (memcmp(in.tx.frame, "dwp", 3) == 0 && in.tx.frame[3] == 'T') {
+	    size_t len = paylen - (DW1000_DRIVER_PKTMAXLEN_TX -
+				   DW1000_FRAME_MAXSIZE);
+
+	    s->report_len = len < FRAME_MAX ? len : FRAME_MAX;
+	    memcpy(s->report_frame, in.tx.frame, s->report_len);
+	}
 	if (memcmp(in.tx.frame, "dwp", 3) == 0 && in.tx.frame[3] == 'P')
 	    s->poll_stamp = stamp;
 	if (memcmp(in.tx.frame, "dwp", 3) == 0 && in.tx.frame[3] == 'F')
@@ -730,12 +771,17 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    break;
 	}
 
+	bool     real;
+	uint32_t back_us;
+
 	pthread_mutex_lock(&s->lock);
 	deliver = s->sent < s->queued;
 	if (deliver) {
 	    q     = s->queue[s->sent++];
 	    stamp = stub_stamp(s);
 	}
+	real    = s->real_clock;
+	back_us = s->rx_back_us;
 	pthread_mutex_unlock(&s->lock);
 
 	if (!deliver)
@@ -745,6 +791,9 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	 * the reader thread, which is allowed to sleep: what it may not
 	 * do is call the driver. */
 	dw1000_sleep(STUB_DELIVER_GAP_US);
+	if (real)
+	    stamp = (dw1000_emulation_clock() -
+		     DW1000_USEC_TO_CLOCK((uint64_t)back_us)) & STUB_CLOCK_MASK;
 
 	memset(&out, 0, sizeof(out));
 	out.drvid        = 0;
@@ -1427,6 +1476,8 @@ peer_set(struct stub *s, int peer, bool ss)
     s->report_pending = false;
     s->gap_foreign    = false;
     s->peer_pad       = 0;
+    s->report_reply    = DW1000_PROBE_REPLY_IMMEDIATE;
+    s->report_reply_us = 0;
     pthread_mutex_unlock(&s->lock);
 }
 
@@ -1751,7 +1802,7 @@ step_init_interval(struct stub *s)
     return NULL;
 }
 
-/* The padded length the steps below run at: between the shortest, 55,
+/* The padded length the steps below run at: between the shortest, 60,
  * and a standard frame's 127, and no frame's own length. */
 #define PAYLOAD_TEST 100
 
@@ -1907,14 +1958,14 @@ step_init_payload(struct stub *s)
 }
 
 /* --payload at the responder: its RESPONSE and REPORT are PAYLOAD_TEST
- * octets on the medium, where without it they are 14 and 55; a padded
+ * octets on the medium, where without it they are 14 and 60; a padded
  * POLL and a padded FINAL are taken, their pad ignored; and the
  * exchange completes, the REPORT sent. */
 static const char *
 step_resp_payload(struct stub *s)
 {
     static const struct { uint8_t payload; size_t resp, report; } t[] = {
-	{ 0,            12 + DW1000_CRC_LENGTH, 12 + 41 + DW1000_CRC_LENGTH },
+	{ 0,            12 + DW1000_CRC_LENGTH, 12 + 46 + DW1000_CRC_LENGTH },
 	{ PAYLOAD_TEST, PAYLOAD_TEST,           PAYLOAD_TEST                },
     };
 
@@ -2170,9 +2221,30 @@ step_twr_params_valid(struct stub *s)
     /* A gap the responder's wait for the next POLL cannot cover. */
     REFUSED("gap_us = poll_timeout_us", gap_us = ok.poll_timeout_us);
     /* A padded length shorter than REPORT, or past a standard frame. */
-    REFUSED("payload 54",               payload = DW1000_PROBE_TWR_PAYLOAD_MIN - 1);
+    REFUSED("payload 59",               payload = DW1000_PROBE_TWR_PAYLOAD_MIN - 1);
     REFUSED("payload 128",              payload = DW1000_PROBE_TWR_PAYLOAD_MAX + 1);
     REFUSED("payload 1",                payload = 1);
+    /* A reply mode out of range, a value for `immediate`, and a reply
+     * time below the host's setup or past the frame timeout less it. */
+    REFUSED("reply __COUNT",            reply = DW1000_PROBE_REPLY__COUNT);
+    REFUSED("immediate, 1 us",          reply_us = 1);
+    REFUSED("lead 0 us",                reply = DW1000_PROBE_REPLY_LEAD);
+    REFUSED("wait 0 us",                reply = DW1000_PROBE_REPLY_WAIT);
+    p = ok;
+    p.reply    = DW1000_PROBE_REPLY_LEAD;
+    p.reply_us = DW1000_PROBE_TWR_REPLY_SETUP_US - 1;
+    if (dw1000_probe_twr_params_valid(&p))
+	return REASON("lead %u us was accepted", (unsigned)p.reply_us);
+    p.reply_us = ok.frame_timeout_us - DW1000_PROBE_TWR_REPLY_SETUP_US + 1;
+    if (dw1000_probe_twr_params_valid(&p))
+	return REASON("lead %u us was accepted", (unsigned)p.reply_us);
+    p.reply    = DW1000_PROBE_REPLY_WAIT;
+    p.reply_us = DW1000_PROBE_TWR_REPLY_SETUP_US;
+    if (!dw1000_probe_twr_params_valid(&p))
+	return REASON("wait %u us was refused", (unsigned)p.reply_us);
+    p.reply_us = ok.frame_timeout_us - DW1000_PROBE_TWR_REPLY_SETUP_US;
+    if (!dw1000_probe_twr_params_valid(&p))
+	return REASON("wait %u us was refused", (unsigned)p.reply_us);
 #if !DW1000_WITH_ACCUMULATOR
     REFUSED("CIR mode without the accumulator", cir = true);
 #endif
@@ -2195,6 +2267,243 @@ step_twr_params_valid(struct stub *s)
     if (!dw1000_probe_twr_params_valid(&p))
 	return REASON("CIR mode was refused with the accumulator");
 #endif
+    return NULL;
+}
+
+/* The reply time as the responder's TWRR line and its REPORT give it:
+ * NULL when they say @p reply and @p reply_us, and REPORT's t_sr stands
+ * as it must to its t_rp: for `lead`, the lead on the 512-tick grid plus
+ * the antenna delay; for `wait`, at least the reply time. */
+static const char *
+reply_holds(struct stub *s, const char *line, dw1000_probe_reply_t reply,
+	    uint32_t reply_us)
+{
+    const uint64_t mask = STUB_CLOCK_MASK;
+    char     want[64];
+    uint8_t  f[FRAME_MAX];
+    size_t   len;
+    uint64_t t_rp = 0, t_sr = 0;
+    uint32_t us;
+    unsigned b;
+
+    if (reply == DW1000_PROBE_REPLY_IMMEDIATE)
+	snprintf(want, sizeof(want), " reply=immediate reply_us=- ");
+    else
+	snprintf(want, sizeof(want), " reply=%s reply_us=%" PRIu32 " ",
+		 dw1000_probe_reply_name(reply), reply_us);
+    if (strstr(line, want) == NULL)
+	return REASON("TWRR lacks '%s': %s", want, line);
+
+    pthread_mutex_lock(&s->lock);
+    len = s->report_len;
+    memcpy(f, s->report_frame, sizeof(f));
+    pthread_mutex_unlock(&s->lock);
+    if (len < 12 + 46)
+	return REASON("REPORT of %zu octets, wanted %d at least", len,
+		      12 + 46);
+    for (b = 0; b < 5; b++) {
+	t_rp |= (uint64_t)f[12 + b] << (8 * b);
+	t_sr |= (uint64_t)f[12 + 5 + b] << (8 * b);
+    }
+    us = (uint32_t)f[12 + 42] | ((uint32_t)f[12 + 43] << 8) |
+	 ((uint32_t)f[12 + 44] << 16) | ((uint32_t)f[12 + 45] << 24);
+    if (f[12 + 41] != (uint8_t)reply || us != reply_us)
+	return REASON("REPORT says reply %u, %" PRIu32 " us; wanted %u, %"
+		      PRIu32, (unsigned)f[12 + 41], us, (unsigned)reply,
+		      reply_us);
+
+    switch (reply) {
+    case DW1000_PROBE_REPLY_LEAD: {
+	const uint64_t dx = (t_rp + DW1000_USEC_TO_CLOCK((uint64_t)reply_us))
+			    & mask;
+	const uint64_t tx = ((dx & ~(uint64_t)0x1FF) +
+			     cfgp->tx_antenna_delay) & mask;
+
+	if (t_sr != tx)
+	    return REASON("lead: t_sr %" PRIu64 ", wanted %" PRIu64
+			  " (t_rp %" PRIu64 " plus the lead on the grid"
+			  " plus the antenna delay)", t_sr, tx, t_rp);
+	break;
+    }
+    case DW1000_PROBE_REPLY_WAIT:
+	if (((t_sr - t_rp) & mask) <
+	    DW1000_USEC_TO_CLOCK((uint64_t)reply_us))
+	    return REASON("wait: t_sr - t_rp is %" PRIu64 " ticks, below"
+			  " %" PRIu32 " us", (t_sr - t_rp) & mask, reply_us);
+	break;
+    case DW1000_PROBE_REPLY_IMMEDIATE:
+    case DW1000_PROBE_REPLY__COUNT:
+	break;
+    }
+    return NULL;
+}
+
+/* One responder run against one POLL, the stub stamping on the model's
+ * clock, @p back_us behind it for the POLL, with a FINAL when double
+ * sided; lines[] holds what it emitted. */
+static struct dw1000_probe_twr_resp_result
+resp_reply_run(struct stub *s, bool ss, dw1000_probe_reply_t reply,
+	       uint32_t reply_us, uint32_t back_us)
+{
+    struct dw1000_probe_twr_params p = *twr_params(1, ss, 0);
+    struct dw1000_probe_twr_resp_result r;
+
+    p.reply    = reply;
+    p.reply_us = reply_us;
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer        = PEER_OFF;
+    s->final_after = !ss;
+    s->final_xseq  = 21;
+    s->real_clock  = true;
+    s->rx_back_us  = back_us;
+    s->report_len  = 0;
+    pthread_mutex_unlock(&s->lock);
+    enqueue(s, "dwp", 'P', 21, OWN_ADDR, PEER_ADDR, 12);
+
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, &p, "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->final_after = false;
+    s->real_clock  = false;
+    s->rx_back_us  = 0;
+    pthread_mutex_unlock(&s->lock);
+    return r;
+}
+
+/* The three reply modes, single and double sided: each exchange
+ * completes, and its RESPONSE left when the mode says. */
+static const char *
+step_resp_reply(struct stub *s)
+{
+    static const struct { dw1000_probe_reply_t reply; uint32_t us; } t[] = {
+	{ DW1000_PROBE_REPLY_IMMEDIATE, 0    },
+	{ DW1000_PROBE_REPLY_LEAD,      8000 },
+	{ DW1000_PROBE_REPLY_WAIT,      8000 },
+    };
+
+    for (int ss = 0; ss <= 1; ss++)
+	for (size_t k = 0; k < sizeof(t) / sizeof(t[0]); k++) {
+	    struct dw1000_probe_twr_resp_result r;
+	    const char *why;
+
+	    r = resp_reply_run(s, ss, t[k].reply, t[k].us, 0);
+	    if (r.failed || r.polled != 1 || r.answered != 1 ||
+		r.reply_late != 0 || nlines != 2 ||
+		!has(lines[0], ss ? "heard=p" : "heard=pf") ||
+		!has(lines[0], "sent=rt"))
+		return REASON("%s %s: failed=%d polled=%u answered=%u"
+			      " late=%u: %s", ss ? "ss" : "ds",
+			      dw1000_probe_reply_name(t[k].reply),
+			      (int)r.failed, (unsigned)r.polled,
+			      (unsigned)r.answered, (unsigned)r.reply_late,
+			      lines[0]);
+	    if ((why = reply_holds(s, lines[0], t[k].reply, t[k].us)) != NULL)
+		return REASON("%s %s: %s", ss ? "ss" : "ds",
+			      dw1000_probe_reply_name(t[k].reply), why);
+	}
+    return NULL;
+}
+
+/* A `lead` whose start is already past, the POLL stamped 100 ms back:
+ * the chip refuses it as too late, no RESPONSE leaves, and the run
+ * counts it. */
+static const char *
+step_resp_reply_late(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result r;
+
+    r = resp_reply_run(s, true, DW1000_PROBE_REPLY_LEAD, 8000, 100000);
+    if (r.failed || r.polled != 1 || r.answered != 0 ||
+	r.reply_late != 1 || nlines != 2 || !has(lines[0], "sent=none") ||
+	!has(lines[0], "reply=lead"))
+	return REASON("failed=%d polled=%u answered=%u late=%u: %s",
+		      (int)r.failed, (unsigned)r.polled,
+		      (unsigned)r.answered, (unsigned)r.reply_late,
+		      lines[0]);
+    return NULL;
+}
+
+/* The range with the airtime, on this radio: its floor and ceiling
+ * taken, one past either refused, and a responder given one of those
+ * refused before it emits anything. */
+static const char *
+step_resp_reply_range(struct stub *s)
+{
+    struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
+    struct dw1000_probe_twr_resp_result r;
+    uint32_t lo, hi;
+
+    (void)s;
+    p.reply = DW1000_PROBE_REPLY_IMMEDIATE;
+    if (!dw1000_probe_twr_reply_range(&dw, &p, &lo, &hi))
+	return REASON("immediate refused");
+    if (lo <= DW1000_PROBE_TWR_REPLY_SETUP_US ||
+	hi != p.frame_timeout_us - lo)
+	return REASON("range %" PRIu32 "..%" PRIu32 ": no airtime in it",
+		      lo, hi);
+    for (int mode = DW1000_PROBE_REPLY_LEAD;
+	 mode <= DW1000_PROBE_REPLY_WAIT; mode++) {
+	const struct { uint32_t us; bool ok; } t[] = {
+	    { lo - 1, false }, { lo, true }, { hi, true }, { hi + 1, false },
+	};
+
+	p.reply = (dw1000_probe_reply_t)mode;
+	for (size_t k = 0; k < sizeof(t) / sizeof(t[0]); k++) {
+	    p.reply_us = t[k].us;
+	    if (dw1000_probe_twr_reply_range(&dw, &p, NULL, NULL) != t[k].ok)
+		return REASON("%s %" PRIu32 " us (range %" PRIu32 "..%"
+			      PRIu32 "): %s", dw1000_probe_reply_name(p.reply),
+			      p.reply_us, lo, hi,
+			      t[k].ok ? "refused" : "accepted");
+	}
+    }
+    p.reply    = DW1000_PROBE_REPLY_LEAD;
+    p.reply_us = lo - 1;
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, &p, "T1", collect);
+    if (!r.failed || r.polled != 0 || nlines != 0)
+	return REASON("a lead below the floor ran: failed=%d, %u lines",
+		      (int)r.failed, nlines);
+    return NULL;
+}
+
+/* The initiator prints the reply mode REPORT brought, each of the
+ * three. */
+static const char *
+step_init_reply(struct stub *s)
+{
+    static const struct {
+	dw1000_probe_reply_t reply; uint32_t us; const char *want;
+    } t[] = {
+	{ DW1000_PROBE_REPLY_IMMEDIATE, 0,
+	  " xseq=0 reply=immediate reply_us=- status=ok " },
+	{ DW1000_PROBE_REPLY_LEAD,      8000,
+	  " xseq=0 reply=lead reply_us=8000 status=ok "   },
+	{ DW1000_PROBE_REPLY_WAIT,      12345,
+	  " xseq=0 reply=wait reply_us=12345 status=ok "  },
+    };
+
+    for (size_t k = 0; k < sizeof(t) / sizeof(t[0]); k++) {
+	struct dw1000_probe_twr_init_result r;
+
+	peer_set(s, PEER_ANSWERS, false);
+	pthread_mutex_lock(&s->lock);
+	s->report_reply    = (uint8_t)t[k].reply;
+	s->report_reply_us = t[k].us;
+	pthread_mutex_unlock(&s->lock);
+	nlines = 0;
+	r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
+				      "T1", collect);
+	peer_set(s, PEER_OFF, false);
+	if (r.attempted != 1 || r.ok != 1 || nlines != 2 ||
+	    strstr(lines[0], t[k].want) == NULL)
+	    return REASON("%s: attempted=%u ok=%u: %s",
+			  dw1000_probe_reply_name(t[k].reply), r.attempted,
+			  r.ok, lines[0]);
+    }
     return NULL;
 }
 
@@ -4539,6 +4848,12 @@ main(void)
     step("responder: TWRR line, single-sided", step_resp_twrr_ss(&stub));
     step("responder: a FINAL from another source",
 	 step_resp_foreign_src(&stub));
+    step("responder: the three reply modes", step_resp_reply(&stub));
+    step("responder: a lead already past is counted late",
+	 step_resp_reply_late(&stub));
+    step("responder: the reply time's range", step_resp_reply_range(&stub));
+    step("initiator: the reply mode REPORT brought",
+	 step_init_reply(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
     step("initiator: interval offset", step_init_interval(&stub));
     step("initiator: --payload pads POLL and FINAL",
