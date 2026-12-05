@@ -898,7 +898,7 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
          void (*emit_line)(const char *line))
 {
     enum { V_RANK, V_BYTES, V_ACC, V_UNFINISHED, V_OTHER, V_AIRED,
-           V_FLOORED, V_MED, V_P99, V_MIN, V_MAX, V_RMED, V_RP99, V_N };
+           V_FLOORED, V_MED, V_P99, V_MIN, V_MAX, V_N };
     char line[DW1000_PROBE_RECORD_MAX];
     char v[V_N][12];
     const uint32_t n = path != NULL ? path->n : 0;
@@ -919,7 +919,7 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
             [V_AIRED] = path->outcomes[SPT_AIRED],
             [V_FLOORED] = path->floored,
             [V_MED] = med - 1, [V_P99] = p99 - 1, [V_MIN] = 0,
-            [V_MAX] = n - 1, [V_RMED] = med - 1, [V_RP99] = p99 - 1,
+            [V_MAX] = n - 1,
         };
 
         for (unsigned k = 0; k < V_N; k++) {
@@ -927,8 +927,7 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
 
             if (k >= V_MED) {
                 x = (uint32_t)key[x];
-                if (k < V_RMED)
-                    x = x > off ? x - off : 0u;
+                x = x > off ? x - off : 0u;
             }
             snprintf(v[k], sizeof(v[k]), "%" PRIu32, x);
         }
@@ -937,12 +936,12 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
              "SPIOP op=%s path=%s paths=%" PRIu32 " bytes=%s accesses=%s"
              " count=%" PRIu32 " refused=%" PRIu32 " unfinished=%s other=%s"
              " aired=%s floored=%s"
-             " median_ns=%s p99_ns=%s min_ns=%s max_ns=%s raw_median_ns=%s"
-             " raw_p99_ns=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
+             " median_ns=%s p99_ns=%s min_ns=%s max_ns=%s"
+             " node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
              op->name, v[V_RANK], npaths, v[V_BYTES], v[V_ACC],
              n, refused, v[V_UNFINISHED], v[V_OTHER], v[V_AIRED],
              v[V_FLOORED], v[V_MED], v[V_P99], v[V_MIN], v[V_MAX],
-             v[V_RMED], v[V_RP99], fmt_str(o->node),
+             fmt_str(o->node),
              DW1000_PROBE_ROLE_ARGS(o->role));
     emit_line(line);
 }

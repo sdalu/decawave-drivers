@@ -929,9 +929,9 @@ order, one `SPIOP` line per path its samples took, the most taken first:
 
 ```text
 SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
-SPIOP op=empty path=0 paths=1 bytes=0 accesses=0 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=73 p99_ns=96 min_ns=70 max_ns=96 raw_median_ns=73 raw_p99_ns=96 node=node role=spitime run=-
-SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
-SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=4459 p99_ns=4518 min_ns=4082 max_ns=4518 raw_median_ns=4532 raw_p99_ns=4591 node=node role=spitime run=-
+SPIOP op=empty path=0 paths=1 bytes=0 accesses=0 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=73 p99_ns=96 min_ns=70 max_ns=96 node=node role=spitime run=-
+SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 node=node role=spitime run=-
+SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=4459 p99_ns=4518 min_ns=4082 max_ns=4518 node=node role=spitime run=-
 ```
 
 (From the emulation, `make tests`, 20 samples: not a Pi's times.)
@@ -958,7 +958,6 @@ SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 count=20 refused=0 unfinis
 | `floored`  | the line's samples faster than the `empty` median, whose net time reads 0 |
 | `median_ns`, `p99_ns` | net of the `empty` median, nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
 | `min_ns`, `max_ns` | the fastest and the slowest sample, net             |
-| `raw_median_ns`, `raw_p99_ns` | the same ranks, before the `empty` median is taken off |
 
 `driver`, `app` and `firmware` are the rxoffstep banner's. A path is a
 set of samples with the same octets and accesses: a call that took

@@ -1068,8 +1068,8 @@ scheduler's tail on Linux. Each sample is its path and its raw time in
 one 64-bit key, sorted in place by a heapsort, which groups the paths
 and orders each by time; median and P99 are nearest rank. Net is raw
 less the `empty` median, floored at 0, a monotone map, so the ranks
-of the raw times are the net ones': a line gives both, `raw_` for the
-raw, and `floored=` counts the samples the floor took to 0.
+of the raw times are the net ones'; `floored=` counts the samples the
+floor took to 0.
 
 **Paths, not one first sample.** The samples of one operation are
 grouped by their octets and accesses, and each path is a line, the

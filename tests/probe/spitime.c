@@ -476,7 +476,7 @@ check_run(void)
 	const char *l = lines[i + 1];
 	const struct hooked *h = &hooked[i];
 	char op[48];
-	uint64_t bytes = 0, count, med, p99, min, max, rmed, rp99;
+	uint64_t bytes = 0, count, med, p99, min, max;
 
 	snprintf(op, sizeof(op), "SPIOP op=%s path=0 paths=1 ",
 		 want_ops[i].name);
@@ -486,13 +486,11 @@ check_run(void)
 	    !field_u64(l, "count", &count) ||
 	    !field_u64(l, "median_ns", &med) || !field_u64(l, "p99_ns", &p99) ||
 	    !field_u64(l, "min_ns", &min) || !field_u64(l, "max_ns", &max) ||
-	    !field_u64(l, "raw_median_ns", &rmed) ||
-	    !field_u64(l, "raw_p99_ns", &rp99) ||
+	    strstr(l, " raw_") != NULL ||
 	    strstr(l, " unfinished=0 other=0 aired=0 ") == NULL ||
 	    strstr(l, " refused=0 ") == NULL)
 	    return REASON("line %u: %s", i + 1, l);
-	if (count != COUNT || min > med || med > p99 || p99 > max ||
-	    rmed < med || rp99 < p99)
+	if (count != COUNT || min > med || med > p99 || p99 > max)
 	    return REASON("count or order: %s", l);
 	if (strcmp(h->name, want_ops[i].name) != 0 ||
 	    h->samples != COUNT || h->varied ||
@@ -778,9 +776,9 @@ step_badcrc(void)
 	const bool other = field_u64(lines[i], "other", &n) && n != 0;
 
 	if (other && strncmp(lines[i], pass_o, strlen(pass_o)) == 0)
-	    (void)field_u64(lines[i], "raw_median_ns", &pass_raw);
+	    (void)field_u64(lines[i], "median_ns", &pass_raw);
 	if (other && strncmp(lines[i], eof_o, strlen(eof_o)) == 0)
-	    (void)field_u64(lines[i], "raw_median_ns", &eof_raw);
+	    (void)field_u64(lines[i], "median_ns", &eof_raw);
     }
     if (pass_raw == 0 || eof_raw == 0)
 	why = REASON("no other= line: rxpass_min %" PRIu64
@@ -810,7 +808,7 @@ step_future(void)
     for (unsigned i = 0; i < nlines; i++)
 	if (strncmp(lines[i], pat, strlen(pat)) == 0 &&
 	    field_u64(lines[i], "other", &n) && n != 0)
-	    (void)field_u64(lines[i], "raw_median_ns", &med);
+	    (void)field_u64(lines[i], "median_ns", &med);
     return med != 0 ? NULL
 		    : REASON("eof2cb_rx: no other= line, or one at 0 ns");
 }
