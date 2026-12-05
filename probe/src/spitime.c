@@ -16,11 +16,12 @@
  *
  * Each operation is a function that does what the chip needs before a
  * sample, times the one driver call, does what the chip needs after it,
- * and returns the octets that call put on the SPI bus for the path it
- * took, 0 when the call was refused. The octets are counted from the
- * driver's source, register by register, below; with
- * DW1000_PROBE_SPITIME_TEST_HOOK the suite counts them on the bus and
- * compares, sample by sample (tests/probe/spitime.c).
+ * and says whether the sample is kept: false when the call was refused.
+ * The octets and the accesses of the call are the driver's own count
+ * around it (DW1000_WITH_SPI_COUNT), which the role needs: without it
+ * this file compiles to nothing. With DW1000_PROBE_SPITIME_TEST_HOOK the
+ * suite counts them on the bus too and compares, sample by sample
+ * (tests/probe/spitime.c).
  */
 
 #include <inttypes.h>
@@ -42,120 +43,7 @@
 #include "capture.h"
 #include "fmt.h"
 
-
-/*======================================================================*/
-/* The octets, from the driver's source                                 */
-/*======================================================================*/
-
-/* The SPI header of a register access at sub-index @p off: 1 octet, 2
- * below 128, 3 from 128 (_dw1000_spi_header(), dw1000.c). */
-#define HDR(off)   ((off) == 0 ? 1u : (off) < 128 ? 2u : 3u)
-
-/* One access of @p n octets at sub-index @p off. */
-#define ACC(off, n) (HDR(off) + (uint32_t)(n))
-
-/* SYS_STATUS, SYS_MASK, TX_FCTRL, RX_FINFO, RX_TTCKI: 4 octets at 0. */
-#define B_WORD        ACC(0, 4)
-/* SYS_TIME, DX_TIME, RX_STAMP: 5 octets at 0. */
-#define B_TIME        ACC(0, 5)
-/* SYS_CTRL, one octet at 0: TXSTRT, TRXOFF. */
-#define B_SYS_CTRL    ACC(0, 1)
-
-/* _dw1000_tx_start() with DW1000_TX_DELAYED_START, accepted: the TX clock
- * forced (PMSC_CTRL0 read and written), the TX events cleared, SYS_CTRL,
- * HPDWARN and TXPUTE read (SYS_STATUS, 2 octets at 3); with
- * DW1000_WITH_PROFILING_TXSTRT, SYS_TIME after the SYS_CTRL write. */
-#define B_TX_DELAYED  (2 * ACC(DW1000_OFF_PMSC_CTRL0, 1) + B_WORD +        \
-                       B_SYS_CTRL + ACC(3, 2) +                           \
-                       (DW1000_WITH_PROFILING_TXSTRT ? B_TIME : 0))
-
-/* _dw1000_tx_arm() with no dating from the caller (dw1000_tx_start()):
- * SYS_TIME and DX_TIME read. */
-#define B_TX_ARM      (2 * B_TIME)
-
-/* dw1000_txrx_idle(), which a send makes first with rxauto: SYS_MASK read,
- * cleared and restored, TRXOFF (_dw1000_txrx_off(), dw1000_txrx.c). */
-#define B_TX_IDLE     (3 * B_WORD + B_SYS_CTRL)
-
-/* dw1000_rx_start(): the buffer sync's SYS_STATUS read (made whatever the
- * buffering, _dw1000_rx_sync_dblbuff()), then RXENAB, 2 octets of
- * SYS_CTRL. DW1000_RX_NO_DBLBUFF_SYNC leaves out the read. */
-#define B_RX_ENAB     ACC(0, 2)
-#define B_RX_START    (B_WORD + B_RX_ENAB)
-
-/* dw1000_rx_get_time_tracking(): RX_TTCKI and RX_TTCKO, 4 octets each. */
-#define B_TTRACK      (2 * B_WORD)
-
-/* dw1000_read_temp_vbat(): RF_CONF at 0x11 and twice at 0x12, one octet
- * each; TC_SARC (2 octets) cleared and set; TC_SARL (2 octets) read;
- * TC_SARC cleared. */
-#define B_TEMPVBAT    (ACC(0x11, 1) + 2 * ACC(0x12, 1) +                  \
-                       3 * ACC(DW1000_OFF_TC_SARC, 2) +                   \
-                       ACC(DW1000_OFF_TC_SARL, 2))
-
-/* The extended send's timestamp, 40 bits: at the frame's start
- * (dxstamp), and at TS_OFFSET_IN, inside the frame as after a MAC
- * header, where its write takes a 2-octet SPI header (dxstamp10). */
-#define TS_OFFSET     0u
-#define TS_OFFSET_IN  10u
-#define TS_LEN        5u
-
-/* The preamble accumulation count (_dw1000_rx_get_pacc_count()): RX_FINFO,
- * and single buffered DRX_RXPACC_NOSAT, which double buffered is the
- * driver's sample. */
-static uint32_t
-b_pacc(const dw1000_t *dw)
-{
-    return B_WORD +
-           (dw->config->dblbuff ? 0 : ACC(DW1000_OFF_DRX_RXPACC_NOSAT, 2));
-}
-
-/* dw1000_rx_get_power_estimate(): the count, then, when it leaves an
- * estimate (@p full), FP_AMPL1, FP_AMPL2, FP_AMPL3 and CIR_PWR. */
-static uint32_t
-b_power(const dw1000_t *dw, bool full)
-{
-    return b_pacc(dw) +
-           (full ? ACC(DW1000_OFF_RX_TIME_FP_AMPL1, 2) +
-                   ACC(DW1000_OFF_RX_FQUAL_FP_AMPL2, 2) +
-                   ACC(DW1000_OFF_RX_FQUAL_FP_AMPL3, 2) +
-                   ACC(DW1000_OFF_RX_FQUAL_CIR_PWR, 2)
-                 : 0);
-}
-
-/* dw1000_rx_get_carrier_drift(): DRX_CAR_INT single buffered; double
- * buffered the driver's sample, and with rxauto no read at all. */
-static uint32_t
-b_carrier(const dw1000_t *dw)
-{
-    return dw->config->dblbuff ? 0
-                               : ACC(DW1000_OFF_DRX_CAR_INT,
-                                     DW1000_LEN_DRX_CAR_INT);
-}
-
-/* dw1000_rx_get_diagnostics(): RXPACC and RXPACC_NOSAT as the count reads
- * them, FP_INDEX, FP_AMPL1, STD_NOISE, FP_AMPL2, FP_AMPL3, CIR_PWR. */
-static uint32_t
-b_diag(const dw1000_t *dw)
-{
-    return b_pacc(dw) +
-           ACC(DW1000_OFF_RX_TIME_FP_INDEX, 2) +
-           ACC(DW1000_OFF_RX_TIME_FP_AMPL1, 2) +
-           ACC(DW1000_OFF_RX_FQUAL_STD_NOISE, 2) +
-           ACC(DW1000_OFF_RX_FQUAL_FP_AMPL2, 2) +
-           ACC(DW1000_OFF_RX_FQUAL_FP_AMPL3, 2) +
-           ACC(DW1000_OFF_RX_FQUAL_CIR_PWR, 2);
-}
-
-/* The send's idle check (_dw1000_tx_idle(), dw1000_send.c), the
- * transmitter free and the receiver off: nothing, or with rxauto the
- * idle. */
-static uint32_t
-b_tx_idle(const dw1000_t *dw)
-{
-    return dw->config->rxauto ? B_TX_IDLE : 0;
-}
-
+#if DW1000_WITH_SPI_COUNT
 
 /*======================================================================*/
 /* The clock                                                            */
@@ -224,18 +112,12 @@ static const char *const spt_outcome_name[] = {
     "ok", "unfinished", "other", "aired",
 };
 
-/* The model of an operation whose octets the source model does not
- * follow (the event pass): its octets are the count's alone, `-`
- * without DW1000_WITH_SPI_COUNT. */
-#define SPT_LIVE UINT32_MAX
-
 struct spt {
     dw1000_t   *dw;
     bool        chip;        /* timed on SYS_TIME                      */
     const char *op;          /* the operation being sampled            */
     uint64_t    ticks;       /* the last sample, on the clock          */
-    uint32_t    octets;      /* its octets and accesses, as counted
-                                (DW1000_WITH_SPI_COUNT)                */
+    uint32_t    octets;      /* its octets and accesses, as counted     */
     uint32_t    accesses;
     uint8_t     outcome;     /* SPT_OK, or what else became of it       */
     bool        ticks_chip;  /* the sample's ticks are the chip's, the
@@ -252,10 +134,9 @@ struct spt {
 /* The run's, for the callbacks' hooks. */
 static struct spt *spt_cur;
 
-/* The driver's SPI count around the call (DW1000_WITH_SPI_COUNT): two
- * loads, no SPI, so inside the chip's clock reads and outside the
- * host's, where they would add to the time. */
-#if DW1000_WITH_SPI_COUNT
+/* The driver's SPI count around the call: two loads, no SPI, so inside
+ * the chip's clock reads and outside the host's, where they would add to
+ * the time. */
 #define SPT_COUNT_BEGIN(s)                                              \
     uint32_t o0_, a0_;                                                  \
     dw1000_spi_count_get((s)->dw, &o0_, &a0_)
@@ -266,10 +147,6 @@ static struct spt *spt_cur;
         (s)->octets   = o1_ - o0_;                                      \
         (s)->accesses = a1_ - a0_;                                      \
     } while (0)
-#else
-#define SPT_COUNT_BEGIN(s) do { } while (0)
-#define SPT_COUNT_END(s)   do { } while (0)
-#endif
 
 /* The call, timed: the clock read before and after, nothing else. The
  * chip's two SYS_TIME reads are outside the hook's window and the
@@ -335,77 +212,77 @@ spt_load_short(struct spt *s)
 /*======================================================================*/
 
 /* Nothing between the two clock reads: what the clock itself costs. */
-static uint32_t
+static bool
 op_empty(struct spt *s)
 {
     SPT_TIME(s, (void)0);
-    return 0;
+    return true;
 }
 
-static uint32_t
+static bool
 op_finfo(struct spt *s)
 {
     size_t length;
     bool   ranging;
 
     SPT_TIME(s, dw1000_rx_get_frame_info(s->dw, &length, &ranging));
-    return B_WORD;
+    return true;
 }
 
-static uint32_t
+static bool
 spt_rxread(struct spt *s, size_t n)
 {
     SPT_TIME(s, dw1000_rx_read_frame_data(s->dw, s->rx, n, 0));
-    return ACC(0, n);
+    return true;
 }
 
-static uint32_t op_rxread12(struct spt *s)  { return spt_rxread(s, 12);  }
-static uint32_t op_rxread36(struct spt *s)  { return spt_rxread(s, 36);  }
-static uint32_t op_rxread127(struct spt *s) { return spt_rxread(s, 127); }
+static bool op_rxread12(struct spt *s)  { return spt_rxread(s, 12);  }
+static bool op_rxread36(struct spt *s)  { return spt_rxread(s, 36);  }
+static bool op_rxread127(struct spt *s) { return spt_rxread(s, 127); }
 
-static uint32_t
+static bool
 spt_txwrite(struct spt *s, size_t n)
 {
     SPT_TIME(s, dw1000_tx_write_frame_data(s->dw, s->frame, n, 0));
-    return ACC(0, n);
+    return true;
 }
 
-static uint32_t op_txwrite12(struct spt *s)  { return spt_txwrite(s, 12);  }
-static uint32_t op_txwrite36(struct spt *s)  { return spt_txwrite(s, 36);  }
-static uint32_t op_txwrite127(struct spt *s) { return spt_txwrite(s, 127); }
+static bool op_txwrite12(struct spt *s)  { return spt_txwrite(s, 12);  }
+static bool op_txwrite36(struct spt *s)  { return spt_txwrite(s, 36);  }
+static bool op_txwrite127(struct spt *s) { return spt_txwrite(s, 127); }
 
-static uint32_t
+static bool
 op_rxstamp(struct spt *s)
 {
     uint64_t t;
 
     SPT_TIME(s, t = dw1000_rx_get_rmarker_time(s->dw));
     (void)t;
-    return B_TIME;
+    return true;
 }
 
 /* SYS_STATUS, 4 octets: the read of dw1000_pending_interrupt(). */
-static uint32_t
+static bool
 op_status(struct spt *s)
 {
     bool pending;
 
     SPT_TIME(s, pending = dw1000_pending_interrupt(s->dw));
     (void)pending;
-    return B_WORD;
+    return true;
 }
 
-static uint32_t
+static bool
 op_fctrl(struct spt *s)
 {
     int rc;
 
     SPT_TIME(s, rc = dw1000_tx_fctrl(s->dw, 12 + DW1000_CRC_LENGTH, 0,
                                      DW1000_TX_IMMEDIATE));
-    return rc == 0 ? B_WORD : 0;
+    return rc == 0;
 }
 
-static uint32_t
+static bool
 op_txstart(struct spt *s)
 {
     const uint32_t before = _dw1000_probe_tx_count();
@@ -413,9 +290,9 @@ op_txstart(struct spt *s)
 
     SPT_TIME(s, rc = dw1000_tx_start(s->dw, DW1000_TX_IMMEDIATE));
     if (rc != 0)
-        return 0;
+        return false;
     spt_tx_wait(s, before);
-    return B_SYS_CTRL;
+    return true;
 }
 
 /* A delayed send armed at @p armed (dw1000_now()), its instant
@@ -432,7 +309,7 @@ spt_takeback(struct spt *s, dw1000_time_t armed)
 
 /* DX_TIME written and the delayed start, then taken back by TRXOFF. The
  * SYS_TIME read that dates it is outside the time. */
-static uint32_t
+static bool
 op_dxstart(struct spt *s)
 {
     const dw1000_time_t armed = dw1000_now();
@@ -444,14 +321,20 @@ op_dxstart(struct spt *s)
     SPT_TIME(s, { dw1000_txrx_set_time(s->dw, dx);
                   rc = dw1000_tx_start(s->dw, DW1000_TX_DELAYED_START); });
     spt_takeback(s, armed);
-    return rc == 0 ? B_TIME + B_TX_DELAYED + B_TX_ARM : 0;
+    return rc == 0;
 }
+
+/* The extended send's timestamp, 40 bits: at the frame's start
+ * (dxstamp), and at TS_OFFSET_IN, inside the frame as after a MAC
+ * header, where its write takes a 2-octet SPI header (dxstamp10). */
+#define TS_OFFSET     0u
+#define TS_OFFSET_IN  10u
 
 #if DW1000_WITH_EXTENDED_SEND
 /* The delayed tx role's send (solo.c): the frame, its frame control, the
  * dating SYS_TIME read, DX_TIME, the timestamp, the delayed start; then
  * taken back by TRXOFF. No retry: a late one is dropped. */
-static uint32_t
+static bool
 spt_dxstamp(struct spt *s, size_t ts_offset)
 {
     const uint32_t lead =
@@ -469,38 +352,33 @@ spt_dxstamp(struct spt *s, size_t ts_offset)
                      DW1000_TX_DELAYED_RETRY_DELAY,
                      ts_offset, lead, (uint32_t)0));
     spt_takeback(s, armed);
-    if (rc != 0)
-        return 0;
-    return b_tx_idle(s->dw) + ACC(0, sizeof(frame)) + B_WORD +
-           B_TIME + B_TIME + ACC(ts_offset, TS_LEN) + B_TX_DELAYED +
-           /* the latency sample's SYS_TIME read */
-           (DW1000_WITH_PROFILING ? B_TIME : 0);
+    return rc == 0;
 }
 
-static uint32_t
+static bool
 op_dxstamp(struct spt *s)
 {
     return spt_dxstamp(s, TS_OFFSET);
 }
 
-static uint32_t
+static bool
 op_dxstamp10(struct spt *s)
 {
     return spt_dxstamp(s, TS_OFFSET_IN);
 }
 #endif
 
-static uint32_t
+static bool
 op_rxstart(struct spt *s)
 {
     int rc;
 
     SPT_TIME(s, rc = dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE));
     dw1000_txrx_off(s->dw);
-    return rc >= 0 ? B_RX_START : 0;
+    return rc >= 0;
 }
 
-static uint32_t
+static bool
 op_rxstart_nosync(struct spt *s)
 {
     int rc;
@@ -508,29 +386,29 @@ op_rxstart_nosync(struct spt *s)
     SPT_TIME(s, rc = dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE |
                                             DW1000_RX_NO_DBLBUFF_SYNC));
     dw1000_txrx_off(s->dw);
-    return rc >= 0 ? B_RX_ENAB : 0;
+    return rc >= 0;
 }
 
-static uint32_t
+static bool
 op_drift(struct spt *s)
 {
     double d;
 
     SPT_TIME(s, d = dw1000_rx_get_clock_drift(s->dw));
     (void)d;
-    return B_TTRACK;
+    return true;
 }
 
-static uint32_t
+static bool
 op_power(struct spt *s)
 {
     double signal, firstpath;
 
     SPT_TIME(s, dw1000_rx_get_power_estimate(s->dw, &signal, &firstpath));
-    return b_power(s->dw, !(isinf(signal) && signal < 0));
+    return true;
 }
 
-static uint32_t
+static bool
 op_tempvbat(struct spt *s)
 {
     int16_t  temp;
@@ -538,12 +416,12 @@ op_tempvbat(struct spt *s)
     bool     ok;
 
     SPT_TIME(s, ok = dw1000_read_temp_vbat(s->dw, &temp, &vbat));
-    return ok ? B_TEMPVBAT : 0;
+    return ok;
 }
 
 /* The read-out of a frame in rx_ok, as capture_rx_frame() (capture.c)
  * makes it: the same calls, in the same order. */
-static uint32_t
+static bool
 op_rxframe(struct spt *s)
 {
     dw1000_t       *dw = s->dw;
@@ -564,13 +442,11 @@ op_rxframe(struct spt *s)
     });
     (void)rx_time;
     (void)carrier;
-    return ACC(0, DW1000_PROBE_SPITIME_FRAME_LEN) + B_TIME +
-           b_power(dw, !(isinf(signal) && signal < 0)) + B_TTRACK +
-           b_carrier(dw) + b_diag(dw);
+    return true;
 }
 
 /* The tx role's send (solo.c): dw1000_tx_send(), at once. */
-static uint32_t
+static bool
 op_txframe(struct spt *s)
 {
     const uint32_t before = _dw1000_probe_tx_count();
@@ -580,10 +456,9 @@ op_txframe(struct spt *s)
                                     DW1000_PROBE_SPITIME_FRAME_LEN,
                                     DW1000_TX_IMMEDIATE));
     if (rc != 0)
-        return 0;
+        return false;
     spt_tx_wait(s, before);
-    return b_tx_idle(s->dw) + ACC(0, DW1000_PROBE_SPITIME_FRAME_LEN) +
-           B_WORD + B_SYS_CTRL;
+    return true;
 }
 
 /*----------------------------------------------------------------------*/
@@ -593,12 +468,12 @@ op_txframe(struct spt *s)
 /* The probe's pass masks the chip's interrupts around the driver's call
  * (capture.c, _dw1000_probe_events_pass()): what that costs, the two
  * dw1000_interrupt() calls, each a read-modify-write of SYS_MASK. */
-static uint32_t
+static bool
 op_irqmask(struct spt *s)
 {
     SPT_TIME(s, { dw1000_interrupt(s->dw, s->mask, false);
                   dw1000_interrupt(s->dw, s->mask, true); });
-    return SPT_LIVE;
+    return true;
 }
 
 /* rx_ok's span inside the pass, on the host clock, and its octets: set
@@ -614,16 +489,12 @@ static void
 spt_rx_ok_hook(bool begin)
 {
     if (begin) {
-#if DW1000_WITH_SPI_COUNT
         dw1000_spi_count_get(spt_dw, &spt_cb.o0, &spt_cb.a0);
-#endif
         spt_cb.t0 = spt_clock();
         return;
     }
     spt_cb.t1 = spt_clock();
-#if DW1000_WITH_SPI_COUNT
     dw1000_spi_count_get(spt_dw, &spt_cb.o1, &spt_cb.a1);
-#endif
     spt_cb.seen = true;
 }
 
@@ -654,22 +525,22 @@ spt_pass(struct spt *s)
 /* A send's completion: dw1000_tx_send() at once, untimed, then the pass
  * that reports it. Refused if no event came, the send taken back: no
  * pass was timed; other if the pass did not report the send. */
-static uint32_t
+static bool
 op_txdone(struct spt *s)
 {
     const uint32_t before = _dw1000_probe_tx_count();
 
     if (dw1000_tx_send(s->dw, s->frame, DW1000_PROBE_SPITIME_FRAME_LEN,
                        DW1000_TX_IMMEDIATE) != 0)
-        return 0;
+        return false;
     if (!spt_pass(s)) {
         dw1000_txrx_off(s->dw);
         _dw1000_probe_events_pass(s->dw);
-        return 0;
+        return false;
     }
     if (_dw1000_probe_tx_count() == before)
         s->outcome = SPT_OTHER;
-    return SPT_LIVE;
+    return true;
 }
 
 /* The receiver up, any sender's frames arriving, rx_ok re-arming it as a
@@ -703,24 +574,20 @@ enum { SPT_RX_PASS, SPT_RX_DRIVER, SPT_RX_CALLBACK };
  * (the read-out, and single buffered the re-arm), or the driver's part,
  * the whole less rx_ok. Refused when no event came; other when the
  * pass reported no frame. */
-static uint32_t
+static bool
 spt_rx(struct spt *s, int view)
 {
     const uint32_t before = _dw1000_probe_rx_count();
 
     if (!spt_pass(s))
-        return 0;
+        return false;
     if (_dw1000_probe_rx_count() == before || !spt_cb.seen) {
         s->outcome = SPT_OTHER;
-        return SPT_LIVE;
+        return true;
     }
     const uint32_t cb_ticks = spt_cb.t1 - spt_cb.t0;
-#if DW1000_WITH_SPI_COUNT
     const uint32_t cb_oct = spt_cb.o1 - spt_cb.o0;
     const uint32_t cb_acc = spt_cb.a1 - spt_cb.a0;
-#else
-    const uint32_t cb_oct = 0, cb_acc = 0;
-#endif
     switch (view) {
     case SPT_RX_CALLBACK:
         s->ticks    = cb_ticks;
@@ -735,12 +602,12 @@ spt_rx(struct spt *s, int view)
     default:
         break;
     }
-    return SPT_LIVE;
+    return true;
 }
 
-static uint32_t op_rxpass(struct spt *s)   { return spt_rx(s, SPT_RX_PASS); }
-static uint32_t op_rxdriver(struct spt *s) { return spt_rx(s, SPT_RX_DRIVER); }
-static uint32_t op_rxcb(struct spt *s) { return spt_rx(s, SPT_RX_CALLBACK); }
+static bool op_rxpass(struct spt *s)   { return spt_rx(s, SPT_RX_PASS); }
+static bool op_rxdriver(struct spt *s) { return spt_rx(s, SPT_RX_DRIVER); }
+static bool op_rxcb(struct spt *s) { return spt_rx(s, SPT_RX_CALLBACK); }
 
 /*----------------------------------------------------------------------*/
 /* Latencies on the chip's clock, and the reply's turnaround             */
@@ -850,7 +717,7 @@ spt_eof_rx_up(struct spt *s)
  * frame's RMARKER (RX_STAMP with the receive antenna delay put back)
  * and the air after it, in chip ticks; the interrupt, the host's wake
  * and the pass's first reads. */
-static uint32_t
+static bool
 op_eof2cb_rx(struct spt *s)
 {
     const uint32_t before = _dw1000_probe_rx_count();
@@ -858,15 +725,15 @@ op_eof2cb_rx(struct spt *s)
 
     spt_lat.seen = false;
     if (!spt_pass(s))
-        return 0;
+        return false;
     if (_dw1000_probe_rx_count() == before || !spt_lat.seen) {
         s->outcome = SPT_OTHER;
-        return SPT_LIVE;
+        return true;
     }
     _dw1000_probe_rx_frame_at(_dw1000_probe_rx_count() - 1, &f);
     const uint64_t rmarker = f.rx_time + s->dw->config->rx_antenna_delay;
     spt_lat_set(s, spt_lat.sys, rmarker + spt_air_after(s->dw, f.length));
-    return SPT_LIVE;
+    return true;
 }
 
 static void
@@ -886,7 +753,7 @@ spt_eof_tx_down(struct spt *s)
 /* End of a sent frame to tx_done: SYS_TIME as tx_done begins, less the
  * frame's RMARKER (TX_STAMP less the transmit antenna delay) and the air
  * after it. The send, the wait and the pass are the txdone operation's. */
-static uint32_t
+static bool
 op_eof2cb_tx(struct spt *s)
 {
     const uint32_t before = _dw1000_probe_tx_count();
@@ -894,22 +761,22 @@ op_eof2cb_tx(struct spt *s)
     spt_lat.seen = false;
     if (dw1000_tx_send(s->dw, s->frame, DW1000_PROBE_SPITIME_FRAME_LEN,
                        DW1000_TX_IMMEDIATE) != 0)
-        return 0;
+        return false;
     if (!spt_pass(s)) {
         dw1000_txrx_off(s->dw);
         _dw1000_probe_events_pass(s->dw);
-        return 0;
+        return false;
     }
     if (_dw1000_probe_tx_count() == before || !spt_lat.seen) {
         s->outcome = SPT_OTHER;
-        return SPT_LIVE;
+        return true;
     }
     const uint64_t rmarker = spt_lat.stamp - s->dw->config->tx_antenna_delay;
     spt_lat_set(s, spt_lat.sys,
                 rmarker + spt_air_after(s->dw,
                                         DW1000_PROBE_SPITIME_FRAME_LEN +
                                         DW1000_CRC_LENGTH));
-    return SPT_LIVE;
+    return true;
 }
 
 /* The receiver up for the turnaround: the minimal read-out, then rx_ok
@@ -928,14 +795,14 @@ spt_turn_up(struct spt *s)
  * and the extended send, as a responder makes them. The reply, set
  * SPT_LEAD_US out, is taken back by TRXOFF, outcome aired when that came
  * too near its instant. Refused when the chip found the reply late. */
-static uint32_t
+static bool
 op_turnaround(struct spt *s)
 {
     const uint32_t before = _dw1000_probe_rx_count();
 
     spt_lat.seen = false;
     if (!spt_pass(s))
-        return 0;
+        return false;
     if (spt_lat.seen && spt_lat.rc == 0)
         spt_takeback(s, spt_lat.armed);
     else
@@ -944,12 +811,12 @@ op_turnaround(struct spt *s)
     (void)dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE);
     if (_dw1000_probe_rx_count() == before || !spt_lat.seen) {
         s->outcome = SPT_OTHER;
-        return SPT_LIVE;
+        return true;
     }
     if (spt_lat.rc != 0)
-        return 0;
+        return false;
     s->ticks = spt_lat.t1 - spt_lat.t0;
-    return SPT_LIVE;
+    return true;
 }
 
 static void
@@ -962,7 +829,7 @@ spt_lat_down(struct spt *s)
 struct spt_op {
     const char *name;
     void      (*setup)(struct spt *s);   /* once, before the samples */
-    uint32_t  (*sample)(struct spt *s);  /* the octets, 0 if refused */
+    bool      (*sample)(struct spt *s);  /* kept, or false: refused  */
     void      (*teardown)(struct spt *s);/* once, after them         */
     bool        host_only;   /* timed on the host clock: left out with
                                 the chip's                            */
@@ -1032,8 +899,8 @@ static const struct spt_op spt_ops[] = {
 /* The samples and the lines                                            */
 /*======================================================================*/
 
-/* The paths one operation's samples took, told apart by their octets,
- * accesses and model, and by whether a send's completion came: one line
+/* The paths one operation's samples took, told apart by their octets
+ * and accesses, and by whether a send's completion came: one line
  * each, the most taken first. More than SPT_PATHS_MAX are refused. */
 #define SPT_PATHS_MAX 8u
 
@@ -1041,10 +908,9 @@ static const struct spt_op spt_ops[] = {
 #define SPT_IDLE_MAX 3u
 
 struct spt_path {
-    uint32_t bytes, accesses, model;
+    uint32_t bytes, accesses;
     uint8_t  outcome;       /* SPT_OK, SPT_UNFINISHED, SPT_OTHER       */
     uint32_t n;             /* samples on the path                     */
-    uint32_t mismatched;    /* of them, counted octets != model        */
     uint32_t floored;       /* of them, below the empty median: net 0  */
 };
 
@@ -1136,20 +1002,20 @@ spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
     emit_line(line);
 }
 
-/* The index of the path @p b, @p a, @p m, @p outcome in @p paths,
+/* The index of the path @p b, @p a, @p outcome in @p paths,
  * added if new; SPT_PATHS_MAX when the table is full. */
 static uint32_t
 spt_path_of(struct spt_path *paths, uint32_t *npaths, uint32_t b,
-            uint32_t a, uint32_t m, uint8_t outcome)
+            uint32_t a, uint8_t outcome)
 {
     for (uint32_t i = 0; i < *npaths; i++)
         if (paths[i].bytes == b && paths[i].accesses == a &&
-            paths[i].model == m && paths[i].outcome == outcome)
+            paths[i].outcome == outcome)
             return i;
     if (*npaths == SPT_PATHS_MAX)
         return SPT_PATHS_MAX;
     paths[*npaths] = (struct spt_path){
-        .bytes = b, .accesses = a, .model = m, .outcome = outcome,
+        .bytes = b, .accesses = a, .outcome = outcome,
     };
     return (*npaths)++;
 }
@@ -1163,8 +1029,6 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
          void (*emit_line)(const char *line))
 {
     char line[DW1000_PROBE_RECORD_MAX];
-    char acc_s[12], model_s[12], mm_s[12], bytes_s[12];
-    const bool counted = DW1000_WITH_SPI_COUNT;
     const uint32_t n = path->n;
 
     /* Nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th. Net is raw
@@ -1174,25 +1038,16 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
 #define SPT_RAW(i)  ((uint32_t)key[(i)])
 #define SPT_NET(i)  (SPT_RAW(i) > off ? SPT_RAW(i) - off : 0u)
 
-    snprintf(acc_s, sizeof(acc_s), "%" PRIu32, path->accesses);
-    snprintf(model_s, sizeof(model_s), "%" PRIu32, path->model);
-    snprintf(bytes_s, sizeof(bytes_s), "%" PRIu32, path->bytes);
-    /* An operation the model does not follow: its octets are the
-     * count's, none without it. */
-    const bool live = path->model == SPT_LIVE;
-    snprintf(mm_s, sizeof(mm_s), "%" PRIu32, path->mismatched);
     snprintf(line, sizeof(line),
              "SPIOP op=%s path=%" PRIu32 " paths=%" PRIu32
-             " bytes=%s accesses=%s src=%s model=%s mismatch=%s"
+             " bytes=%" PRIu32 " accesses=%" PRIu32
              " outcome=%s count=%" PRIu32 " refused=%" PRIu32
              " floored=%" PRIu32
              " median_ns=%" PRIu32 " p99_ns=%" PRIu32 " min_ns=%" PRIu32
              " max_ns=%" PRIu32 " raw_median_ns=%" PRIu32
              " raw_p99_ns=%" PRIu32 " node=%s"
              " role=" DW1000_PROBE_ROLE_FMT " run=-",
-             op->name, rank, npaths, counted || !live ? bytes_s : "-",
-             counted ? acc_s : "-", counted ? "bus" : "source",
-             counted && !live ? model_s : "-", counted ? mm_s : "-",
+             op->name, rank, npaths, path->bytes, path->accesses,
              spt_outcome_name[path->outcome], n, refused,
              path->floored,
              SPT_NET(med - 1), SPT_NET(p99 - 1), SPT_NET(0), SPT_NET(n - 1),
@@ -1229,13 +1084,13 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
         s->outcome    = SPT_OK;
         s->ticks_chip = false;
         s->no_event   = false;
-        const uint32_t m = op->sample(s);
+        const bool kept_one = op->sample(s);
 
-        /* 0 is a refusal, but for `empty`, which has none. Three waits in
-         * a row with no event (no sender on the air) give the operation
-         * up, the rest of its samples refused: a run with no sender then
-         * ends in seconds, not days. */
-        if (m == 0 && !empty) {
+        /* A refused call has no time. Three waits in a row with no
+         * event (no sender on the air) give the operation up, the rest
+         * of its samples refused: a run with no sender then ends in
+         * seconds, not days. */
+        if (!kept_one) {
             refused++;
             if (!s->no_event)
                 idle = 0;
@@ -1247,19 +1102,10 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
             continue;
         }
         idle = 0;
-#if DW1000_WITH_SPI_COUNT
-        /* The octets as counted; the model, from the source, is the
-         * check: a sample where the two differ is counted, and kept. */
-        const uint32_t b = s->octets, a = s->accesses;
-#else
-        const uint32_t b = m, a = 0;
-#endif
-        const uint32_t pi = spt_path_of(paths, &npaths, b, a, m,
-                                        s->outcome);
+        const uint32_t pi = spt_path_of(paths, &npaths, s->octets,
+                                        s->accesses, s->outcome);
         if (pi == SPT_PATHS_MAX) {
-            /* A ninth path: refused, its mismatch still counted */
-            r->mismatched += DW1000_WITH_SPI_COUNT && m != SPT_LIVE &&
-                             b != m;
+            /* A ninth path: refused */
             refused++;
             continue;
         }
@@ -1269,8 +1115,6 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
         const uint32_t net = raw > off ? raw - off : 0;
 
         paths[pi].n++;
-        paths[pi].mismatched += DW1000_WITH_SPI_COUNT && m != SPT_LIVE &&
-                                b != m;
         paths[pi].floored    += off != 0 && raw < off;
         SPT_SAMPLE(op->name, raw, net);
         spt_key[kept++] = ((uint64_t)pi << 32) | raw;
@@ -1280,20 +1124,17 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
     r->dropped += refused;
     r->kept    += kept;
     r->ops++;
-    for (uint32_t i = 0; i < npaths; i++)
-        r->mismatched += paths[i].mismatched;
 
     if (kept == 0) {
         char line[DW1000_PROBE_RECORD_MAX];
 
         snprintf(line, sizeof(line),
-                 "SPIOP op=%s path=- paths=0 bytes=- accesses=- src=%s"
-                 " model=- mismatch=- outcome=- count=0 refused=%" PRIu32
+                 "SPIOP op=%s path=- paths=0 bytes=- accesses=-"
+                 " outcome=- count=0 refused=%" PRIu32
                  " floored=- median_ns=- p99_ns=- min_ns=- max_ns=-"
                  " raw_median_ns=- raw_p99_ns=- node=%s"
                  " role=" DW1000_PROBE_ROLE_FMT " run=-",
-                 op->name, DW1000_WITH_SPI_COUNT ? "bus" : "source",
-                 refused, fmt_str(o->node), DW1000_PROBE_ROLE_ARGS(o->role));
+                 op->name, refused, fmt_str(o->node), DW1000_PROBE_ROLE_ARGS(o->role));
         emit_line(line);
         return;
     }
@@ -1395,3 +1236,5 @@ dw1000_probe_spitime_run(dw1000_t *dw,
     dw1000_txrx_off(dw);
     return result;
 }
+
+#endif /* DW1000_WITH_SPI_COUNT */

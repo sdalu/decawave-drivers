@@ -1071,7 +1071,7 @@ of the raw times are the net ones': a line gives both, `raw_` for the
 raw, and `floored=` counts the samples the floor took to 0.
 
 **Paths, not one first sample.** The samples of one operation are
-grouped by their octets, accesses and model, and by their outcome
+grouped by their octets and accesses, and by their outcome
 (`ok`, or `unfinished`: a send whose completion never came, taken back
 by `TRXOFF`), and each path is a line, the most taken first (`path=0`).
 A sample that took another branch of the driver is then neither lost
@@ -1104,18 +1104,16 @@ costs what, and the operations are what a stack composes. The two
 whole sequences timed (`rxframe`, `txframe`) are the probe's own, call
 for call, so that their sum can be checked against their parts.
 
-**The octets.** Built with `DW1000_WITH_SPI_COUNT` (the Pi probe is),
-`bytes` and `accesses` are the driver's own count of what the call put
-on the bus, read around it (`dw1000_spi_count_get()`), and `src=bus`.
-The role still computes the octets from the driver's source, `model=`,
-and a sample where the two differ is counted in `mismatch=`: the Unix
-probe then exits in error, since either the model or the path the call
-took is not what the table says. Without the count, `bytes` is the
-model, `src=source`, and `accesses`, `model` and `mismatch` are `-`.
+**The octets.** `bytes` and `accesses` are the driver's own count of
+what the call put on the bus, read around it
+(`dw1000_spi_count_get()`). So the role needs `DW1000_WITH_SPI_COUNT`:
+without it `spitime.c` compiles to nothing, and an application that
+runs the role stops its build (the Unix probe does). The suite pins
+the count against the table below.
 
-**The operations**, in run order. `bytes` as computed from the driver's
-source: each access is its SPI header (1 octet at sub-index 0, 2 below
-128, 3 above) and its data. Single buffered, `rxauto` off, no profiling
+**The operations**, in run order. `bytes` as the driver's source
+explains it: each access is its SPI header (1 octet at sub-index 0, 2
+below 128, 3 above) and its data. Single buffered, `rxauto` off, no profiling
 option, a frame received since the reset:
 
 | `op`             | the call                                         | bytes |
@@ -1170,9 +1168,8 @@ the probe's capture, marks its own span on the host clock and its
 octets; `rxcb` is that span, `rxdriver` the pass less it, a difference
 of two spans that each carry the clock's cost, so it is not net of the
 `empty` median. `rxcb_min` is the frame, its RMARKER time and the
-re-arm: 37 + 6 + 8 single buffered, 43 double. The pass's branches are
-too many for the source model, so these octets are the driver's count
-only. They take the host clock: with `--clock=chip` the chip's two
+re-arm: 37 + 6 + 8 single buffered, 43 double. The table pins none of
+the pass's octets: its branches are too many. They take the host clock: with `--clock=chip` the chip's two
 `SYS_TIME` reads would sit inside the pass and its callback, so they are
 left out.
 
@@ -1228,11 +1225,10 @@ are the driver's samples from its event pass and not read (`power` 21,
 (17: `SYS_MASK` read, cleared and restored, `TRXOFF`);
 `DW1000_WITH_PROFILING` reads `SYS_TIME` once more in `dxstamp`, and
 `DW1000_WITH_PROFILING_TXSTRT` once more in every delayed start (6
-each). The role computes `bytes` for the build and the configuration
-it runs with. A refused call (a send busy or too late) is dropped and
+each). The count follows the build and the configuration the role
+runs with. A refused call (a send busy or too late) is dropped and
 counted, `refused=`; a sample on another path (a power estimate with
-no count) is a line of its own. 0 octets is a refusal for every
-operation but `empty`.
+no count) is a line of its own.
 
 The driver has no public call that switches the receive buffers alone
 (`HRBPT` is written only inside the sync), so no operation times one.

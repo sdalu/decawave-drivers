@@ -63,6 +63,12 @@
 #include <dw1000/probe/solo.h>
 #include <dw1000/probe/spitime.h>
 
+/* The spitime role reports the driver's own SPI octet count: without
+ * it the role is not built (spitime.h). */
+#if !DW1000_WITH_SPI_COUNT
+#error "probe-unix runs the spitime role, which needs DW1000_WITH_SPI_COUNT=1"
+#endif
+
 #include "config.h"
 
 /* The optimisation build.sh compiled with (OPT), for spitime's banner */
@@ -817,12 +823,6 @@ run_spitime(const struct probe_options *o, bool realtime)
              "in three waits in a row (refused= on their lines): the "
              "reception passes need a sender for the whole run",
              result.gave_up);
-    if (result.mismatched != 0) {
-        WARN("spitime: %" PRIu32 " samples put other octets on the bus "
-             "than the source model says (mismatch= on their lines)",
-             result.mismatched);
-        return EXIT_ERROR;
-    }
     return EXIT_OK;
 }
 

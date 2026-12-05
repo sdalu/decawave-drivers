@@ -170,14 +170,12 @@ fi
 
 # The spitime test: the role against port/emulation, built with its hook
 # and the port's two SPI transfers wrapped by the linker, so that the
-# test counts every octet a timed call puts on the bus. Twice, and a
-# third sanitized: as the suite builds the driver, octets from the source
-# model; as the Pi probe builds it (build.sh), DW1000_WITH_PROFILING and
-# the driver's own count, DW1000_WITH_SPI_COUNT, which the test checks
-# against the bus. The third is the second with the SPI profile too,
-# DW1000_WITH_PROFILING_SPI, under AddressSanitizer and
-# UndefinedBehaviorSanitizer; it runs where the compiler links them, and is
-# skipped, said so, where not.
+# test counts every octet a timed call puts on the bus, against the
+# driver's own count, DW1000_WITH_SPI_COUNT, which the role needs. Built
+# as the Pi probe is (build.sh), with DW1000_WITH_PROFILING too; then
+# again with the SPI profile, DW1000_WITH_PROFILING_SPI, under
+# AddressSanitizer and UndefinedBehaviorSanitizer, where the compiler
+# links them, and skipped, said so, where not.
 counted="-DDW1000_WITH_SPI_COUNT=1 -DDW1000_WITH_PROFILING=1"
 # A delayed send's lead of 60 ms, not 10: a loaded host stalls past 10 ms
 # between a send's arm and its take-back, and the frame then goes on the
@@ -188,7 +186,7 @@ if ! echo 'int main(void) { return 0; }' |
 	$cc $sanitize -x c -o "$tmp/sancheck" - > /dev/null 2>&1; then
     sanitize=
 fi
-for spt in plain "counted $counted" \
+for spt in "counted $counted" \
 	   "sanitized $counted -DDW1000_WITH_PROFILING_SPI=1 $sanitize"; do
     set -- $spt
     sptname=$1; shift

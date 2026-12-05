@@ -561,7 +561,7 @@ Here the banner and one line, from the emulation, 20 samples:
 
 \begin{lstlisting}[style=out]
 SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
-SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 src=bus model=5 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
+SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
 \end{lstlisting}
 
 The banner gives the samples asked per operation (\texttt{count}), the clock (\texttt{clock}, \texttt{host} or \texttt{chip}) and its rate (\texttt{clock\_hz}).
@@ -582,10 +582,7 @@ The chip clock's is \texttt{-}: \qty{63.8976}{\GHz} does not fit the field, and 
     \texttt{op} & the operation; \texttt{empty} first, the two clock reads alone \\
     \texttt{path}, \texttt{paths} & the line's rank among the operation's paths, 0 the most taken, and how many there were \\
     \texttt{bytes} & the octets on the SPI bus per call, SPI headers included; \texttt{-} when no sample was kept \\
-    \texttt{accesses} & the register accesses per call, as the driver counted them; \texttt{-} without the count \\
-    \texttt{src} & \texttt{bus}: \texttt{bytes} and \texttt{accesses} are the driver's count; \texttt{source}: \texttt{bytes} is computed from the driver's source \\
-    \texttt{model} & the octets computed from the source, the count's check; \texttt{-} without the count \\
-    \texttt{mismatch} & the samples whose count differs from \texttt{model}; \texttt{-} without the count \\
+    \texttt{accesses} & the register accesses per call, as the driver counted them; \texttt{-} when no sample was kept \\
     \texttt{outcome} & \texttt{ok}; \texttt{unfinished}, a send whose completion never came; \texttt{other}, a pass that reported something else than its event; \texttt{aired}, a delayed send taken back so near its instant that it may have gone on the air \\
     \texttt{count} & the samples on the line's path \\
     \texttt{refused} & the operation's samples whose call was refused, not timed \\
@@ -603,7 +600,7 @@ With either clock, every sample but \texttt{empty}'s is net of the \texttt{empty
 The \texttt{empty} line itself is raw.
 The raw ranks are given beside the net ones.
 
-A path is the samples with the same octets, accesses and model, and the same outcome.
+A path is the samples with the same octets and accesses, and the same outcome.
 A call that took another branch of the driver is a line of its own, and so is a send whose completion never came, taken back by \texttt{TRXOFF}: its call's time stands.
 A refused call, a send busy or too late, has no time and is counted in \texttt{refused}.
 
@@ -611,10 +608,8 @@ The Pi probe keeps up to 100000 samples per operation, a board's build 1000.
 At 1000 the 99th percentile rests on the ten slowest samples, too few for a scheduler's tail.
 Repeat whole runs for their spread.
 
-Built with \texttt{DW1000\_WITH\_SPI\_COUNT}, as the Pi probe is, \texttt{bytes} and \texttt{accesses} are the driver's own count of what the call put on the bus (\texttt{src=bus}).
-The octets computed from the source are its check (\texttt{model}).
-A sample where the two differ is kept and counted (\texttt{mismatch}), and the run exits in error.
-Without the count, \texttt{bytes} is the computed one (\texttt{src=source}).
+\texttt{bytes} and \texttt{accesses} are the driver's own count of what the call put on the bus.
+The role needs it: the Pi probe is built with \texttt{DW1000\_WITH\_SPI\_COUNT}, and without it the role is not built.
 
 \texttt{bytes} follows the build and the configuration.
 Double buffered, the driver reads less: two registers come from its event pass.

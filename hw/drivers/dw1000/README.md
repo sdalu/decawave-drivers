@@ -597,7 +597,8 @@ access adds its octets, SPI header included, and one access to two
 counters in `dw1000_t`, read with `dw1000_spi_count_get()`. A call's
 cost on the bus is the difference of two readings around it. No clock
 is read, so the times of the calls measured are not touched: two adds
-per access. The probe's `spitime` role reports its octets from it.
+per access. The probe's `spitime` role reports its octets from it,
+and needs it.
 
 `DW1000_WITH_PROFILING_SPI` (default 0) times every SPI transfer on the
 port's cycle clock, counts it and its octets (SPI header and data),

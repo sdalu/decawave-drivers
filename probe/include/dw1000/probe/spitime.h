@@ -26,6 +26,12 @@
  * maximum in nanoseconds. The operations and their octets are in
  * probe/DESIGN.md, "The spitime role".
  *
+ * The octets are the driver's own count, so the role needs
+ * DW1000_WITH_SPI_COUNT (CONFIG_DW1000_SPI_COUNT=y on Zephyr): without
+ * it spitime.c compiles to nothing and dw1000_probe_spitime_run() is
+ * not defined. An application that runs the role stops its build
+ * without the option, as the Unix probe does.
+ *
  * Chip mechanism, under the contract of <dw1000/probe/solo.h>: driven
  * through <dw1000/dw1000.h> and <dw1000/probe/osal.h>, fed by the
  * probe's radio callbacks, every line but `SETUP` handed to the
@@ -112,9 +118,6 @@ struct dw1000_probe_spitime_result {
     uint32_t ops;           /**< operations timed, one SPIOP line or more
                                  each (one per path)                       */
     uint32_t kept;          /**< samples kept, all operations              */
-    uint32_t mismatched;    /**< samples whose counted octets differ from
-                                 the source model (DW1000_WITH_SPI_COUNT):
-                                 kept, and the run is in error              */
     uint32_t gave_up;       /**< pass operations given up after three
                                  waits in a row with no event (no sender):
                                  their remaining samples refused           */

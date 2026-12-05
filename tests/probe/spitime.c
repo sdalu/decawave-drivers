@@ -73,6 +73,9 @@
 #if !DW1000_PROBE_SPITIME_TEST_HOOK
 #error "the spitime test counts the octets through the role's hook"
 #endif
+#if !DW1000_WITH_SPI_COUNT
+#error "the spitime role needs DW1000_WITH_SPI_COUNT=1"
+#endif
 
 #define ANTD       16436
 #define COUNT      20
@@ -80,14 +83,14 @@
 #define OPS_MAX    48
 
 /* The operations, in the role's order, and their octets single
- * buffered after a frame received (probe/DESIGN.md). */
-/* An operation the role counts live only (the event pass, irqmask): its
- * octets are the driver's count, '-' without it. */
+ * buffered after a frame received (probe/DESIGN.md): the pin on the
+ * driver's count. LIVE: an operation whose octets the table does not
+ * pin (the event pass, irqmask). */
 #define LIVE UINT32_MAX
 
 static const struct {
     const char *name;
-    uint32_t    bytes;      /* LIVE: none from the source               */
+    uint32_t    bytes;      /* LIVE: not pinned                         */
     bool        pass;       /* on the host clock only, with frames      */
     bool        view;       /* a part of the pass: not the hook's octets */
     bool        raw;        /* a difference of two spans: net is raw    */
@@ -460,35 +463,18 @@ ops_ran(void)
     return n;
 }
 
-/* The counted octets and accesses on line @p l: with
- * DW1000_WITH_SPI_COUNT, src=bus and no mismatch, and but for a part of
- * the pass (@p view) the accesses the bus saw; the model equal to the
- * octets, or '-' for an operation the model does not follow (@p live).
- * Without the count, src=source, nothing counted, and a live
- * operation's octets '-'. */
+/* The counted accesses on line @p l: but for a part of the pass
+ * (@p view), the accesses the bus saw. */
 static const char *
-check_counted(const char *l, const struct hooked *h, bool live, bool view)
+check_counted(const char *l, const struct hooked *h, bool view)
 {
-#if DW1000_WITH_SPI_COUNT
-    uint64_t acc, model, mm, bytes;
+    uint64_t acc;
 
-    if (strstr(l, " src=bus ") == NULL || !field_u64(l, "accesses", &acc) ||
-	!field_u64(l, "mismatch", &mm) || !field_u64(l, "bytes", &bytes) ||
-	(live ? strstr(l, " model=- ") == NULL
-	      : !field_u64(l, "model", &model)))
+    if (!field_u64(l, "accesses", &acc))
 	return REASON("counted fields: %s", l);
-    if ((!view && acc != h->accesses) || (!live && model != bytes) ||
-	mm != 0)
-	return REASON("%s: %" PRIu64 " accesses (bus %" PRIu32 "), %"
-		      PRIu64 " octets, %" PRIu64 " mismatched: %s",
-		      h->name, acc, h->accesses, bytes, mm, l);
-#else
-    (void)h;
-    (void)view;
-    if (strstr(l, " accesses=- src=source model=- mismatch=- ") == NULL ||
-	(live && strstr(l, " bytes=- ") == NULL))
-	return REASON("computed fields: %s", l);
-#endif
+    if (!view && acc != h->accesses)
+	return REASON("%s: %" PRIu64 " accesses (bus %" PRIu32 "): %s",
+		      h->name, acc, h->accesses, l);
     return NULL;
 }
 
@@ -527,7 +513,6 @@ check_run(void)
 
 	const char *l = lines[k + 1];
 	const struct hooked *h = &hooked[k++];
-	const bool live = want_ops[i].bytes == LIVE;
 	char op[48];
 	uint64_t bytes = 0, count, med, p99, min, max, rmed, rp99;
 
@@ -535,8 +520,7 @@ check_run(void)
 		 want_ops[i].name);
 	if (strncmp(l, op, strlen(op)) != 0 ||
 	    strstr(l, " node=node role=spitime run=-") == NULL ||
-	    (!field_u64(l, "bytes", &bytes) &&
-	     (DW1000_WITH_SPI_COUNT || !live)) ||
+	    !field_u64(l, "bytes", &bytes) ||
 	    !field_u64(l, "count", &count) ||
 	    !field_u64(l, "median_ns", &med) || !field_u64(l, "p99_ns", &p99) ||
 	    !field_u64(l, "min_ns", &min) || !field_u64(l, "max_ns", &max) ||
@@ -548,23 +532,19 @@ check_run(void)
 	if (count != COUNT || min > med || med > p99 || p99 > max ||
 	    rmed < med || rp99 < p99)
 	    return REASON("count or order: %s", l);
-	/* The hook sees the whole call, a pass's view a part of it; and a
-	 * live operation's octets only with the count. */
+	/* The hook sees the whole call, a pass's view a part of it. */
 	if (strcmp(h->name, want_ops[i].name) != 0 ||
 	    h->samples != COUNT || h->varied ||
-	    (!want_ops[i].view && (DW1000_WITH_SPI_COUNT || !live) &&
-	     h->bytes != bytes))
+	    (!want_ops[i].view && h->bytes != bytes))
 	    return REASON("%s: the hook saw %s, %" PRIu32 " samples of %"
 			  PRIu32 " octets%s; the line says %" PRIu64,
 			  want_ops[i].name, h->name, h->samples, h->bytes,
 			  h->varied ? ", varying" : "", bytes);
-	if ((why = check_counted(l, h, live, want_ops[i].view)) != NULL)
+	if ((why = check_counted(l, h, want_ops[i].view)) != NULL)
 	    return why;
     }
     if ((why = check_eof()) != NULL)
 	return why;
-    if (result.mismatched != 0)
-	return REASON("%" PRIu32 " samples mismatched", result.mismatched);
     return check_net();
 }
 
@@ -720,7 +700,6 @@ step_count_refused(void)
 static const char *
 check_views(uint32_t rearm)
 {
-#if DW1000_WITH_SPI_COUNT
     const char *sfx[] = { "", "_min" };
 
     for (unsigned k = 0; k < 2; k++) {
@@ -737,9 +716,6 @@ check_views(uint32_t rearm)
     if (line_bytes("rxcb_min") != 37 + 6 + rearm)
 	return REASON("rxcb_min %" PRIu64 ", want %" PRIu32,
 		      line_bytes("rxcb_min"), 37 + 6 + rearm);
-#else
-    (void)rearm;
-#endif
     return NULL;
 }
 
