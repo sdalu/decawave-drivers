@@ -190,8 +190,6 @@ probe [options] info | config | power
                     most, up to 40, eight a list)
   --clock=host|chip spitime: the host's clock (default), or the
                     chip's SYS_TIME; either net of the empty pair's median
-  --counters        spitime: a diagnostic run (not the headline):
-                    each call's instructions, cycles and bus time
 ```
 
 The options come before the role; `--help` prints them and `--version`
@@ -921,18 +919,6 @@ The clock is the host's by default: the port's cycle clock, or
 before and after the call. With either clock the `empty` line's median,
 the clock's own cost, is taken off every other sample, floored at 0.
 
-`--counters` makes a diagnostic run: per call, the host's instructions
-and cycles (Linux: the thread's, user and kernel, from
-`perf_event_open(2)`; `-` where the host refuses them) and, in a build
-with `DW1000_WITH_PROFILING_SPI`, the time inside SPI transfers. The
-counters are read around each call, outside the clock, but on Linux
-each read is a system call that perturbs the caches: the times of a
-diagnostic run are not the headline ones.
-
-```sh
-probe --node=rpi-b --counters spitime 1000 > spitime-diag.log
-```
-
 Run a sender on another node for the whole run, `probe tx` at a short
 gap: the role takes its frames twice. Before its operations it listens
 up to 2 s for one frame, two double buffered, any sender's, and the
@@ -946,10 +932,10 @@ The lines: `SETUP`, a `SPITIME` banner, then per operation, in a fixed
 order, one `SPIOP` line per path its samples took, the most taken first:
 
 ```text
-SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test counters=0 driver=1.8.0 app=test firmware=- node=node role=spitime run=-
-SPIOP op=empty path=0 paths=1 bytes=0 accesses=0 src=bus model=0 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=73 p99_ns=96 min_ns=70 max_ns=96 raw_median_ns=73 raw_p99_ns=96 instr_median=- instr_p99=- cycles_median=- cycles_p99=- bus_median_ns=- bus_p99_ns=- node=node role=spitime run=-
-SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 src=bus model=5 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 instr_median=- instr_p99=- cycles_median=- cycles_p99=- bus_median_ns=- bus_p99_ns=- node=node role=spitime run=-
-SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 src=bus model=115 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=4459 p99_ns=4518 min_ns=4082 max_ns=4518 raw_median_ns=4532 raw_p99_ns=4591 instr_median=- instr_p99=- cycles_median=- cycles_p99=- bus_median_ns=- bus_p99_ns=- node=node role=spitime run=-
+SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
+SPIOP op=empty path=0 paths=1 bytes=0 accesses=0 src=bus model=0 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=73 p99_ns=96 min_ns=70 max_ns=96 raw_median_ns=73 raw_p99_ns=96 node=node role=spitime run=-
+SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 src=bus model=5 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
+SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 src=bus model=115 mismatch=0 outcome=ok count=20 refused=0 floored=0 median_ns=4459 p99_ns=4518 min_ns=4082 max_ns=4518 raw_median_ns=4532 raw_p99_ns=4591 node=node role=spitime run=-
 ```
 
 (From the emulation, `make tests`, 20 samples: not a Pi's times.)
@@ -964,7 +950,6 @@ SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 src=bus model=115 mismatch
 | `opt`      | the build's optimisation (`build.sh`'s `OPT`); `-` when unknown |
 | `sched`    | `rt` under a real-time policy (`--rt`), `other` not, `-` unknown |
 | `governor` | the CPU frequency governor of the CPU the probe runs on; `-` when unknown |
-| `counters` | 1 when the run read the host's counters (`--counters`, and the host has them), else 0 |
 | `op`       | `empty` first: the two clock reads alone, 0 octets; with either clock, its median is taken off the others |
 | `op`       | then the operations, as `DESIGN.md` tabulates them          |
 | `path`, `paths` | the line's rank among the operation's paths, 0 the most taken, and how many there were |
@@ -979,9 +964,6 @@ SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 src=bus model=115 mismatch
 | `median_ns`, `p99_ns` | net of the `empty` median, nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
 | `min_ns`, `max_ns` | the fastest and the slowest sample, net             |
 | `raw_median_ns`, `raw_p99_ns` | the same ranks, before the `empty` median is taken off |
-| `instr_median`, `instr_p99` | instructions per call, net of the `empty` line's, median and P99; `-` but in a diagnostic run on a host that counts them |
-| `cycles_median`, `cycles_p99` | CPU cycles per call, the same way          |
-| `bus_median_ns`, `bus_p99_ns` | the time inside SPI transfers per call, the same way; `-` but in a diagnostic run of a build with `DW1000_WITH_PROFILING_SPI` |
 
 `driver`, `app` and `firmware` are the rxoffstep banner's. A path is a
 set of samples with the same octets, accesses and model, and the same
@@ -1107,11 +1089,7 @@ gaps alone and says afterwards if lines were lost.
   `--clock=chip` the octets are the same, and with either clock every
   sample, seen raw and net through a second hook, is net of the `empty`
   median, floored at 0; that a count of 0 or above 1000, or an unknown clock, is
-  refused, nothing emitted; that a diagnostic run on a host without
-  counters says `counters=0` and `-` for them, and, built with
-  `DW1000_WITH_PROFILING_SPI`, gives every line a bus time within its
-  time, with each call's transfers in the SPI span equal to its
-  accesses as counted.
+  refused, nothing emitted.
 - **options**: the Unix shell's command surface (`parse_args()`, in
   `app/unix/options.c`): every verb and its arguments, every option's
   accepted and refused values, a value given twice, and each refusal's

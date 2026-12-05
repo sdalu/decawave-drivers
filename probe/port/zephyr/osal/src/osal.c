@@ -9,11 +9,10 @@
  * @file    osal.c
  * @brief   The probe's host glue for Zephyr.
  *
- * A sleep from the kernel, the latch from a k_sem, a line on the
- * console, and the CPU cycles from the timing API when it is built in;
- * the clock is the driver port's dw1000_now(). Nothing here knows a
- * board: the interrupt line is the application's to attach, and it
- * calls dw1000_wake() from its handler.
+ * A sleep from the kernel, the latch from a k_sem and a line on the
+ * console; the clock is the driver port's dw1000_now(). Nothing here
+ * knows a board: the interrupt line is the application's to attach,
+ * and it calls dw1000_wake() from its handler.
  *
  * The latch is a k_sem with a limit of 1, which IS the semantics
  * <dw1000/probe/osal.h> asks for and not an approximation of it: a give
@@ -38,13 +37,6 @@
 #else
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
-#endif
-#if defined(CONFIG_TIMING_FUNCTIONS)
-#if (KERNEL_VERSION_NUMBER < 0x030100) || defined(CONFIG_LEGACY_INCLUDE_PATH)
-#include <timing/timing.h>
-#else
-#include <zephyr/timing/timing.h>
-#endif
 #endif
 
 #include <dw1000/probe/osal.h>
@@ -163,78 +155,6 @@ void
 dw1000_unpin(void)
 {
 }
-
-/*===========================================================================*/
-/* Hardware counters                                                         */
-/*===========================================================================*/
-
-/* CPU cycles alone, from the timing API (CONFIG_TIMING_FUNCTIONS): on a
- * Cortex-M the DWT, stopped in WFI. No instruction count. Without the
- * API, refused. */
-#if defined(CONFIG_TIMING_FUNCTIONS)
-static bool os_counters_on;
-
-bool
-dw1000_counters_open(void)
-{
-    if (!os_counters_on) {
-        timing_init();
-        timing_start();
-        os_counters_on = true;
-    }
-    return true;
-}
-
-void
-dw1000_counters_read(uint64_t *instructions, uint64_t *cycles)
-{
-    /* The counter is 32 bits on a Cortex-M (the DWT): widened here, a
-     * wrap since the last read carried, so that the difference of two
-     * readings, as spitime takes it, holds across a wrap. */
-    static uint32_t last;
-    static uint64_t high;
-
-    *instructions = UINT64_MAX;
-    if (!os_counters_on) {
-        *cycles = UINT64_MAX;
-        return;
-    }
-    const uint32_t now = (uint32_t)timing_counter_get();
-
-    if (now < last)
-        high += (uint64_t)1 << 32;
-    last    = now;
-    *cycles = high | now;
-}
-
-void
-dw1000_counters_close(void)
-{
-    /* timing_start() and timing_stop() are counted: the driver port's
-     * clock may run on the same API. */
-    if (os_counters_on)
-        timing_stop();
-    os_counters_on = false;
-}
-#else
-bool
-dw1000_counters_open(void)
-{
-    return false;
-}
-
-void
-dw1000_counters_read(uint64_t *instructions, uint64_t *cycles)
-{
-    *instructions = UINT64_MAX;
-    *cycles       = UINT64_MAX;
-}
-
-void
-dw1000_counters_close(void)
-{
-}
-#endif
 
 /*===========================================================================*/
 /* Output                                                                    */

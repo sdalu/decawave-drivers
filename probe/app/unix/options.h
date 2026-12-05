@@ -99,11 +99,10 @@ struct probe_options {
     bool     rxoffstep_set;
     bool     rxoffstep_send;
 
-    /* spitime: its clock; clock_set when --clock was given, and counters
-     * for --counters, a diagnostic run; the other roles refuse both. */
+    /* spitime: its clock; clock_set when --clock was given; the other
+     * roles refuse it. */
     enum dw1000_probe_spitime_clock spitime_clock;
     bool     spitime_clock_set;
-    bool     spitime_counters;
 
     /* The verb and its positional arguments. */
     const char          *verb;

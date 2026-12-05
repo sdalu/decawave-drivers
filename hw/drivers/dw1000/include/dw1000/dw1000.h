@@ -193,28 +193,21 @@
  *          outside every path is not counted. Every transfer counts
  *          once. Passes do not nest, nor do sends.
  *
- *          A caller may also open a span of its own
- *          (@p dw1000_spi_span_open(), @p dw1000_spi_span_close()):
- *          the cycles, the count and the octets of every transfer
- *          while it is open, whatever path the transfer counts in, or
- *          none. Passes and sends nest inside it and do not close it; a
- *          transfer inside both a path and the span counts in each.
- *
  *          The clock is the port's cycle clock (DW1000_CYCLE_CLOCK,
  *          @p _dw1000_cycles_get(), @p _dw1000_cycles_hz()); a port
  *          without one stops the build. Its resolution is the port's:
  *          Zephyr's timing API, on a Cortex-M the DWT cycle counter at
  *          the CPU clock (64 MHz on an nRF52840, 15.6 ns a step).
  *
- *          Cost: inside a path or the span, two cycle clock reads and
+ *          Cost: inside a path, two cycle clock reads and
  *          an add per transfer, about one read of which falls inside
  *          the time measured; outside them, a load and a branch. On the
  *          Unix and emulation ports' clock (clock_gettime() of
  *          CLOCK_MONOTONIC, FreeBSD 15.1, amd64, TSC), measured on the
  *          host: 130 ns per pair of reads, 60 ns of it inside the
  *          time. On an nRF52840: to be measured on the board. Also
- *          3424 bytes in @p dw1000_t on amd64: three 1112 byte paths,
- *          the frame in hand and the span.
+ *          3408 bytes in @p dw1000_t on amd64: three 1112 byte paths
+ *          and the frame in hand.
  */
 #if !defined(DW1000_WITH_PROFILING_SPI) || defined(__DOXYGEN__)
 #define DW1000_WITH_PROFILING_SPI 0
@@ -1214,11 +1207,8 @@ struct dw1000 {
     uint16_t spi_rx_psdu;   //  of this length, FCS included
     uint8_t  spi_tx_done;   // The pass in hand reported a send's
     uint16_t spi_tx_psdu;   //  completion, of the last send's length
-    uint8_t  spi_span;      // A caller's span is open
-                            //  (dw1000_spi_span_open())
-    uint8_t  spi_timed;     // A path or the span is open: the one test
-                            //  a transfer makes outside them
-    dw1000_spi_tally_t spi_span_tally; // The span's transfers
+    uint8_t  spi_timed;     // A path is open: the one test a transfer
+                            //  makes outside the paths
 #endif
 #if DW1000_WITH_SPI_COUNT
     uint32_t spi_octets;    // Octets on the bus, headers included,
@@ -1586,57 +1576,6 @@ dw1000_spi_profile_reset(dw1000_t *dw)
 	paths[i]->octets_min = UINT32_MAX;
 	paths[i]->psdu_min   = UINT32_MAX;
     }
-}
-
-/**
- * @brief Open a span: every transfer from now on is tallied for it
- *
- * @details The span's tally starts from zero. Every transfer until
- *          @p dw1000_spi_span_close() adds its time, one access and its
- *          octets to it, inside a path or not; the paths keep their
- *          own tallies.
- *          An event pass or a send may run inside the span. Opening it
- *          again restarts it.
- *
- * @note  On the thread that makes the transfers, or under the lock
- *        that serialises them.
- *
- * @param dw   driver context
- */
-static inline void
-dw1000_spi_span_open(dw1000_t *dw)
-{
-    dw->spi_span_tally = (dw1000_spi_tally_t){ 0 };
-    dw->spi_span       = 1;
-    dw->spi_timed      = 1;
-}
-
-/**
- * @brief Close the span: the time, the transfers and the octets inside it
- *
- * @details @p cycles is on the port's cycle clock
- *          (@p _dw1000_cycles_hz()), saturated at UINT32_MAX; @p octets
- *          is the SPI headers and data of the transfers, modulo 2^32.
- *          With no span opened since @p dw1000_init() all three read 0.
- *
- * @note  Under the same terms as @p dw1000_spi_span_open().
- *
- * @param[in]  dw      driver context
- * @param[out] cycles  the cycles spent inside SPI transfers, or NULL
- * @param[out] count   the transfers, or NULL
- * @param[out] octets  their octets, or NULL
- */
-static inline void
-dw1000_spi_span_close(dw1000_t *dw, uint32_t *cycles, uint32_t *count,
-		      uint32_t *octets)
-{
-    const uint64_t c = dw->spi_span_tally.cycles;
-
-    dw->spi_span  = 0;
-    dw->spi_timed = dw->spi_at != DW1000_SPI_AT_NONE;
-    if (cycles) *cycles = (c > UINT32_MAX) ? UINT32_MAX : (uint32_t)c;
-    if (count)  *count  = dw->spi_span_tally.count;
-    if (octets) *octets = dw->spi_span_tally.octets;
 }
 
 /**

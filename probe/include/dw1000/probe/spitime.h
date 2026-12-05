@@ -47,16 +47,6 @@
 #define DW1000_PROBE_SPITIME_COUNT_MAX 1000u
 #endif
 
-/** @brief 1 when a build keeps the diagnostic run's metrics
- *         (dw1000_probe_spitime_params::counters): three more static
- *         buffers of DW1000_PROBE_SPITIME_COUNT_MAX samples, 8 bytes
- *         each. The Unix probe and the suite set it; 0 by default, so
- *         that a board's build keeps its RAM, and @p counters is then
- *         ignored. */
-#if !defined(DW1000_PROBE_SPITIME_EXTRAS)
-#define DW1000_PROBE_SPITIME_EXTRAS 0
-#endif
-
 /** @brief The octets of the frame the frame operations read and send
  *         (rxframe, txframe, dxstamp), the CRC included for rxframe. */
 #define DW1000_PROBE_SPITIME_FRAME_LEN 36u
@@ -109,16 +99,6 @@ struct dw1000_probe_spitime_params {
                                  word (`probe-unix`); NULL prints `-`      */
     const char *firmware;   /**< the firmware's commit, one word, when the
                                  application has one; NULL prints `-`      */
-    bool        counters;   /**< a diagnostic run, never the headline one:
-                                 per call, the host's instructions and
-                                 cycles (dw1000_counters_open()), read
-                                 just outside the clock reads, and with
-                                 DW1000_WITH_PROFILING_SPI the time inside
-                                 SPI transfers, its span opened and closed
-                                 just inside them. The counters' reads
-                                 are system calls on Linux and perturb
-                                 the caches. Needs
-                                 DW1000_PROBE_SPITIME_EXTRAS               */
 };
 
 /** @brief What one run produced. */
@@ -147,7 +127,7 @@ struct dw1000_probe_spitime_result {
  *
  * Emits `SETUP`, then a `SPITIME` banner (`count=`, `clock=`,
  * `clock_hz=`, `-` for the chip's, `clock_kind=`, `frame=`, @p p->opt,
- * @p p->sched, @p p->governor, `counters=`, the driver's version,
+ * @p p->sched, @p p->governor, the driver's version,
  * @p p->app and @p p->firmware), then per operation, in a fixed order
  * (the event pass's last, on the host clock only, but for the two
  * end-of-frame latencies, which take the chip's whatever the run's

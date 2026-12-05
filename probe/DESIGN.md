@@ -1085,39 +1085,6 @@ scheduling (`sched=`, `rt` or `other`) and the CPU frequency governor
 (`governor=`), so that a run's figures say under which conditions
 they were taken. Repeat whole runs for their spread.
 
-**The diagnostic run.** `--counters` (`params.counters`) adds three
-metrics per sample, each kept, sorted and ranked as the time is, and
-net of the `empty` line's median of the same metric, floored at 0:
-
-| Metric   | What it counts                                   | Where        |
-|----------|--------------------------------------------------|--------------|
-| `instr`  | instructions retired by the calling thread, user and kernel | Linux: `perf_event_open(2)` |
-| `cycles` | CPU cycles of the calling thread, user and kernel | Linux: the same group; Zephyr: the timing API, a Cortex-M DWT, stopped in WFI |
-| `bus`    | the time inside SPI transfers, on the cycle clock, in ns | the driver's SPI span, `DW1000_WITH_PROFILING_SPI` |
-
-The counters are read just outside the clock's reads (inside the
-chip's two `SYS_TIME` reads), the span opened and closed just inside
-them:
-
-```text
-host clock:  hook, count, counters, t0, span open, CALL, span close, t1, counters, count, hook
-chip clock:  SYS_TIME, hook, count, counters, span open, CALL, span close, counters, count, hook, SYS_TIME
-```
-
-A metric covers what the sample's time covers: `rxcb` and `turnaround`
-the span between the callback hook's two marks, `rxdriver` the pass
-less it, `eof2cb_rx` and `eof2cb_tx` the pass up to the callback (the
-untimed status read and interrupt mask before the pass are not in
-it). The banner says `counters=1` when the host's counters ran; a
-host without them leaves `instr` and `cycles` at `-`, and a build
-without the SPI profile leaves `bus` at `-`. On Linux each counter
-read is a system call: it perturbs the caches and lands inside a pass
-that is cut at its callback, so a diagnostic run is never the headline
-one. The metrics' buffers, three more of
-`DW1000_PROBE_SPITIME_COUNT_MAX`, exist only with
-`DW1000_PROBE_SPITIME_EXTRAS` (the Pi build and the suite), so a
-board's build keeps its RAM.
-
 **Why a chip clock.** One clock, the same on every board, whatever
 cycle counter its port has or lacks. It runs while the core sleeps
 in a DMA transfer, where a CPU cycle counter such as the DWT stops.
@@ -1277,12 +1244,8 @@ octet each timed call puts on the bus and compares it with the line,
 sample by sample, single and double buffered, before and after a frame,
 with either clock (`tests/probe/spitime.c`). A second hook hands the
 suite each sample raw and net, which it checks against the `empty`
-median. A third, built with `DW1000_WITH_PROFILING_SPI`, hands it each
-timed call's transfers as the span saw them, which it checks against
-the count's accesses, and the bus time of every line against its time.
-That pins `bytes`, the subtraction and the span; the times are the
-host's and the emulation's, not a chip's. The suite's host has no
-counters, so `instr` and `cycles` are `-` there.
+median. That pins `bytes` and the subtraction; the times are the
+host's and the emulation's, not a chip's.
 
 ## Facts worth not rediscovering
 

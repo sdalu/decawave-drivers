@@ -14,8 +14,7 @@
  * every transfer and its octets itself and compares with what the
  * driver booked:
  *
- *   send       dw1000_tx_extended_send()           tx, all of it, and a
- *                                                  span around it
+ *   send       dw1000_tx_extended_send()           tx, all of it
  *   pass       the completion's pass               done
  *   send       dw1000_tx_send(), dw1000_tx_sendv() tx, all of it
  *   rx_start   outside every path                  nothing
@@ -259,15 +258,11 @@ step_send(struct fx *f)
     uint32_t             start = transfers;
     uint64_t             o0    = octets;
 
-    uint32_t             span_count, span_octets;
-
     (void)f;
     dw1000_spi_profile_reset(&dw);
-    dw1000_spi_span_open(&dw);
     if (dw1000_tx_extended_send(&dw, payload, PAYLOAD_LEN,
 				DW1000_TX_IMMEDIATE) != 0)
 	return "the send did not start";
-    dw1000_spi_span_close(&dw, NULL, &span_count, &span_octets);
     const uint32_t made = transfers - start;
     const uint64_t o    = octets - o0;
 
@@ -275,10 +270,6 @@ step_send(struct fx *f)
     if (made != TX_ACCESSES)
 	return REASON("the send made %" PRIu32 " transfers, pinned at %d",
 		      made, TX_ACCESSES);
-    if ((span_count != made) || (span_octets != o))
-	return REASON("the span around the send: %" PRIu32 " transfers,"
-		      " %" PRIu32 " octets, want %" PRIu32 ", %" PRIu64,
-		      span_count, span_octets, made, o);
     const char *why = path_is("tx", &p.tx, 1, made, 0, o, 0);
     if (why != NULL)
 	return why;

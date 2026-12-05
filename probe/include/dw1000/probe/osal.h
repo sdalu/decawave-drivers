@@ -193,47 +193,6 @@ bool dw1000_pin(void);
 void dw1000_unpin(void);
 
 /*===========================================================================*/
-/* Hardware counters                                                         */
-/*===========================================================================*/
-
-/**
- * @brief Start counting the calling thread's instructions and cycles.
- *
- * Optional: a host without the counters, or one that refuses them (no
- * PMU, no permission), says false and holds nothing. Linux counts the
- * thread's instructions and CPU cycles, user and kernel both
- * (perf_event_open(2)); Zephyr its CPU cycles alone, from the timing
- * API, which on a Cortex-M is the DWT, stopped in WFI. Every other host
- * says false.
- *
- * Reading them perturbs what they count (a system call on Linux), so a
- * caller reads them outside what it times.
- *
- * @return true when this host counts the caller's instructions or
- *         cycles, until dw1000_counters_close()
- */
-bool dw1000_counters_open(void);
-
-/**
- * @brief The counts so far, since an arbitrary origin.
- *
- * What a span cost is the difference of two readings around it. A count
- * the host lacks, or every count when dw1000_counters_open() said false,
- * reads UINT64_MAX.
- *
- * @param[out] instructions  instructions retired
- * @param[out] cycles        CPU cycles
- */
-void dw1000_counters_read(uint64_t *instructions, uint64_t *cycles);
-
-/**
- * @brief Stop counting, and free what dw1000_counters_open() held.
- *
- * Harmless when the open said false.
- */
-void dw1000_counters_close(void);
-
-/*===========================================================================*/
 /* Output                                                                    */
 /*===========================================================================*/
 

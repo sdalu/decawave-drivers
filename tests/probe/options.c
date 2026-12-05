@@ -474,16 +474,6 @@ case_spitime(void)
     WANT_USAGE("probe: an option given does not apply to 'tx'");
     parse(ARGV("temperature", "--clock=chip"), false);
     WANT_USAGE("probe: an option given does not apply to 'temperature'");
-
-    /* --counters: spitime's alone, off by default */
-    parse(ARGV("spitime", "10"), false);
-    WANT_GO_ON();
-    CHECK(!o.spitime_counters);
-    parse(ARGV("--counters", "spitime", "10"), false);
-    WANT_GO_ON();
-    CHECK(o.spitime_counters);
-    parse(ARGV("--counters", "tx", "3"), false);
-    WANT_USAGE("probe: an option given does not apply to 'tx'");
     return NULL;
 }
 
@@ -956,7 +946,7 @@ main(void)
     step("rx: seconds, or --settle",       case_rx());
     step("temperature: seconds or none",   case_temperature());
     step("rxoffstep: send cycles, receive seconds", case_rxoffstep());
-    step("spitime: count, 1 to 1000; --clock; --counters", case_spitime());
+    step("spitime: count, 1 to 1000; --clock", case_spitime());
     step("options: twr",                   case_options_twr());
     step("options: --reply-lead, --reply-wait", case_options_reply());
     step("options: --payload, its range",  case_options_payload());

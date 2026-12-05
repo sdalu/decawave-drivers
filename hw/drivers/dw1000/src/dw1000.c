@@ -1066,8 +1066,7 @@ uint16_t _dw1000_rx_get_pacc_count(dw1000_t *dw) {
 
 #if DW1000_WITH_PROFILING_SPI
 // The cycle clock at the start of a transfer, read only when the
-// transfer counts somewhere, a path or the caller's span
-// (DW1000_WITH_PROFILING_SPI).
+// transfer counts in a path (DW1000_WITH_PROFILING_SPI).
 static inline uint32_t
 _dw1000_spi_profile_start(const dw1000_t *dw)
 {
@@ -1076,9 +1075,8 @@ _dw1000_spi_profile_start(const dw1000_t *dw)
 
 // The transfer started at @p t0, of @p octets octets (SPI header and
 // data), is over: its time, one access and its octets to the tally of
-// the path it counts in, and to the span's when it is open. spi_at and
-// spi_span are the ones the start read: nothing a transfer runs opens or
-// closes a path or the span.
+// the path it counts in. spi_at is the one the start read: nothing a
+// transfer runs opens or closes a path.
 static inline void
 _dw1000_spi_profile_stop(dw1000_t *dw, uint32_t t0, size_t octets)
 {
@@ -1094,11 +1092,6 @@ _dw1000_spi_profile_stop(dw1000_t *dw, uint32_t t0, size_t octets)
 	t->cycles += dt;
 	t->count++;
 	t->octets += (uint32_t)octets;
-    }
-    if (dw->spi_span) {
-	dw->spi_span_tally.cycles += dt;
-	dw->spi_span_tally.count++;
-	dw->spi_span_tally.octets += (uint32_t)octets;
     }
 }
 #endif
@@ -2514,7 +2507,7 @@ _dw1000_spi_profile_close_pass(dw1000_t *dw, uint8_t outer)
     const dw1000_spi_tally_t *cb   = &dw->spi_tally[DW1000_SPI_AT_RX_OK - 1];
 
     dw->spi_at = outer;
-    dw->spi_timed = (outer != DW1000_SPI_AT_NONE) || dw->spi_span;
+    dw->spi_timed = (outer != DW1000_SPI_AT_NONE);
 
     // A frame and a completion in one pass: an rx sample, completion
     // included
@@ -2541,7 +2534,7 @@ _dw1000_spi_profile_close_send(dw1000_t *dw, uint8_t outer,
     static const dw1000_spi_tally_t none = { 0 };
 
     dw->spi_at = outer;
-    dw->spi_timed = (outer != DW1000_SPI_AT_NONE) || dw->spi_span;
+    dw->spi_timed = (outer != DW1000_SPI_AT_NONE);
 
     if (! sent) {
 	if (dw->spi_profile.refused_sends != UINT32_MAX)

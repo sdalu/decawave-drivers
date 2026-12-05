@@ -125,7 +125,6 @@ The options fall in three groups: those every role takes (\cref{tab:running-ever
     \texttt{--settle-give-up=S} & \texttt{rx} & stop trying after (default 900) \\
     \texttt{--leads} \dots & \texttt{rxoffstep} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-rxoffstep}) \\
     \texttt{--clock=host|chip} & \texttt{spitime} & the host's clock (default), or the chip's \texttt{SYS\_TIME}; either net of the empty pair's median (\cref{sec:running-spitime}) \\
-    \texttt{--counters} & \texttt{spitime} & a diagnostic run, never the headline one: each call's instructions, cycles and bus time (\cref{sec:running-spitime}) \\
     \bottomrule
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
@@ -418,7 +417,7 @@ The Zephyr board does not run the role yet (\cref{tab:platforms}).
 
 The \texttt{spitime} role times each low-level driver operation on the node it runs on.
 It takes one node and no partner; the run's radio options apply.
-Its options are \texttt{--clock=host|chip} and \texttt{--counters}, refused by the other roles; it refuses theirs.
+Its option is \texttt{--clock=host|chip}, refused by the other roles; it refuses theirs.
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
@@ -450,18 +449,6 @@ Three waits in a row with no event give the operation up, its other samples refu
 The chip resets with the probe, and until a frame the power estimate and \texttt{rxframe} stop at a preamble count of 0, 16 octets short.
 The banner's \texttt{frame} says whether one came; with none the run goes on and warns.
 The lines are in \cref{sec:output-spitime}.
-
-\texttt{--counters} makes a diagnostic run.
-Per call it adds the host's instructions and cycles: on Linux the thread's, user and kernel, from \texttt{perf\_event\_open(2)}; on Zephyr the CPU cycles of the timing API, a Cortex-M DWT stopped in WFI.
-A build with \texttt{DW1000\_WITH\_PROFILING\_SPI} adds the time inside SPI transfers, from the driver's SPI span.
-The counters are read around each call, outside the clock; on Linux each read is a system call that perturbs the caches, so the times of a diagnostic run are not the headline ones.
-A host without the counters runs it all the same: the banner says \texttt{counters=0}.
-
-\par\noindent\begin{minipage}{\linewidth}
-\begin{lstlisting}[style=sh]
-probe --node=rpi-b --counters spitime 1000 > spitime-diag.log
-\end{lstlisting}
-\end{minipage}\par
 
 The operations, in run order:
 

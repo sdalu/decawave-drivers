@@ -107,11 +107,6 @@ done
     # spitime keeps up to this many samples per operation, 8 bytes each:
     # 800 KB, room for a p99 that rests on a thousand samples
     set -- "$@" -DDW1000_PROBE_SPITIME_COUNT_MAX=100000u
-    # and the diagnostic run's metrics (--counters), three more buffers
-    # of as many: 2.4 MB
-    set -- "$@" -DDW1000_PROBE_SPITIME_EXTRAS=1
-    # spitime --counters: the thread's instructions and cycles, perf_event
-    set -- "$@" -DDW1000_PROBE_WITH_PERF=1
 
     set -- "$@" -I "$appdir"
     set -- "$@" -I "$PROBE_INCLUDE"

@@ -33,15 +33,6 @@
  *  - THE COUNT. 0 and DW1000_PROBE_SPITIME_COUNT_MAX + 1 are refused,
  *    and so is a clock that is neither, nothing emitted.
  *
- *  - THE DIAGNOSTIC RUN. Every line carries the six metric keys after
- *    raw_p99_ns, `-` but in a diagnostic run (params.counters). This
- *    host has no counters: the banner says counters=0, and instructions
- *    and cycles are `-`. Built with DW1000_WITH_PROFILING_SPI, the bus
- *    time is a number on every line, no more than the line's time (the
- *    median plus the empty median), 0 for `empty`; and every timed call's
- *    transfers, as the driver's span saw them, are its accesses as the
- *    count saw them.
- *
  * The medium is a thread in this process, the stub of the other probe
  * tests' kind: it answers every send at once and delivers the frames the
  * test asks for, one per receiver start. The whole run is under
@@ -161,8 +152,6 @@ void __wrap__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
 void _dw1000_probe_spitime_hook(const char *op, bool begin);
 void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
 				  uint32_t net_ns);
-void _dw1000_probe_spitime_span(const char *op, uint32_t transfers,
-				uint32_t accesses);
 
 static bool     in_sample;
 static uint32_t on_bus;
@@ -242,22 +231,6 @@ _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns, uint32_t net_ns)
 {
     if (nsamples < sizeof(samples) / sizeof(samples[0]))
 	samples[nsamples++] = (struct sample){ op, raw_ns, net_ns };
-}
-
-/* Every timed call of a diagnostic run, with the SPI span and the count:
- * how many, and the first whose span disagreed with its count. */
-static unsigned spans, spans_bad;
-static char     span_bad[128];
-
-void
-_dw1000_probe_spitime_span(const char *op, uint32_t transfers,
-			   uint32_t accesses)
-{
-    spans++;
-    if (transfers != accesses && spans_bad++ == 0)
-	snprintf(span_bad, sizeof(span_bad), "%s: %" PRIu32 " transfers in"
-		 " the span, %" PRIu32 " accesses counted", op, transfers,
-		 accesses);
 }
 
 
@@ -458,8 +431,6 @@ run(void)
     nlines    = 0;
     nhooked   = 0;
     nsamples  = 0;
-    spans     = 0;
-    spans_bad = 0;
     result    = dw1000_probe_spitime_run(&dw, &params, "node", collect);
     for (unsigned i = 0; i < nlines; i++)
 	printf("%s\n", lines[i]);
@@ -521,75 +492,6 @@ check_counted(const char *l, const struct hooked *h, bool live, bool view)
     return NULL;
 }
 
-/* Whether the last run's lines carry the bus time: a diagnostic run of a
- * build with the SPI span. */
-static bool
-bus_timed(void)
-{
-    return params.counters && DW1000_WITH_PROFILING_SPI;
-}
-
-/* The six metric keys of line @p l, in their place after raw_p99_ns and
- * before node: instructions and cycles `-` (no counters on this host),
- * the bus time `-` unless bus_timed(), and then a number no more than
- * the line's time, @p med plus the empty median, and 0 for @p empty. */
-static const char *
-check_extras(const char *l, bool empty, uint64_t med)
-{
-    static const char *const keys[] = {
-	"instr_median", "instr_p99", "cycles_median", "cycles_p99",
-	"bus_median_ns", "bus_p99_ns",
-    };
-    const char *at = strstr(l, " raw_p99_ns=");
-    uint64_t bus[2] = { 0, 0 };
-
-    for (unsigned k = 0; k < 6; k++) {
-	char pat[32];
-	const char *p;
-
-	snprintf(pat, sizeof(pat), " %s=", keys[k]);
-	if (at == NULL || (p = strstr(l, pat)) == NULL || p < at)
-	    return REASON("%s missing or out of place: %s", keys[k], l);
-	at = p;
-	if (k >= 4 && bus_timed()) {
-	    if (!field_u64(l, keys[k], &bus[k - 4]))
-		return REASON("%s not a number: %s", keys[k], l);
-	} else if (strncmp(p + strlen(pat), "- ", 2) != 0) {
-	    return REASON("%s not '-': %s", keys[k], l);
-	}
-    }
-    if (strstr(at, " node=") == NULL)
-	return REASON("metrics after node: %s", l);
-    if (!bus_timed())
-	return NULL;
-    const uint64_t empty_med = line_field("empty", "median_ns");
-    if (empty ? bus[0] != 0 || bus[1] != 0 : bus[0] > med + empty_med)
-	return REASON("bus %" PRIu64 "/%" PRIu64 " ns against a median of %"
-		      PRIu64 " + %" PRIu64 " ns: %s", bus[0], bus[1], med,
-		      empty_med, l);
-    return NULL;
-}
-
-/* Every timed call's transfers, as the driver's span saw them, its
- * accesses as the count did: with the span and the count, in a
- * diagnostic run, one check per call the hook saw. */
-static const char *
-check_spans(void)
-{
-#if DW1000_WITH_PROFILING_SPI && DW1000_WITH_SPI_COUNT
-    unsigned calls = 0;
-
-    for (unsigned i = 0; i < nhooked; i++)
-	calls += hooked[i].samples;
-    if (!params.counters)
-	return spans == 0 ? NULL : REASON("%u spans in a headline run", spans);
-    if (spans != calls || spans_bad != 0)
-	return REASON("%u spans for %u calls, %u apart%s%s", spans, calls,
-		      spans_bad, spans_bad ? ": " : "", span_bad);
-#endif
-    return NULL;
-}
-
 /* The lines of the last run against the hook: every operation that ran,
  * in order, every sample kept and on the bus as its line says. */
 static const char *
@@ -607,10 +509,9 @@ check_run(void)
     if (nlines != nops + 1)
 	return REASON("%u lines, want %u", nlines, nops + 1);
     const bool chip = params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
-    /* This host has no counters: counters=0, asked for or not. */
     snprintf(head, sizeof(head), "SPITIME count=%d clock=%s clock_hz=%s "
 	     "clock_kind=elapsed frame=%d opt=-O2 sched=- governor=test"
-	     " counters=0 driver=",
+	     " driver=",
 	     COUNT, chip ? "chip" : "host", chip ? "-" : "1000000000",
 	     result.framed ? 1 : 0);
     if (strncmp(lines[0], head, strlen(head)) != 0 ||
@@ -659,12 +560,7 @@ check_run(void)
 			  h->varied ? ", varying" : "", bytes);
 	if ((why = check_counted(l, h, live, want_ops[i].view)) != NULL)
 	    return why;
-	if ((why = check_extras(l, strcmp(want_ops[i].name, "empty") == 0,
-				med)) != NULL)
-	    return why;
     }
-    if ((why = check_spans()) != NULL)
-	return why;
     if ((why = check_eof()) != NULL)
 	return why;
     if (result.mismatched != 0)
@@ -979,25 +875,6 @@ step_unfinished(void)
     return why;
 }
 
-/* A diagnostic run, single buffered after a frame: the same lines, the
- * banner's counters=0, and the metrics check_extras() and check_spans()
- * want. */
-static const char *
-step_diagnostic(void)
-{
-    const char *why;
-
-    if ((why = receive_frames(FRAMES)) != NULL)
-	return why;
-    params.counters = true;
-    run();
-    why = check_run();
-    if (why == NULL)
-	why = banner_frame(true);
-    params.counters = false;
-    return why;
-}
-
 /* Every other frame with a bad CRC: the passes that took an error rather
  * than a frame are a path of their own, outcome=other, and keep the
  * pass's time on the run's clock: an eof2cb_rx line of them reads what a
@@ -1222,8 +1099,6 @@ main(void)
 	 step_nosender());
     step("frames stamped ahead: the latency is other, the pass's time",
 	 step_future());
-    step("a diagnostic run: counters=0 on this host, the bus time"
-	 " with the SPI span", step_diagnostic());
 
     config.dblbuff = 1;
     dw1000_hardreset(&dw);
