@@ -11,7 +11,10 @@
  *  - THE LINES. A run emits its SPITIME banner, then one SPIOP line per
  *    operation, in the role's order, each with every sample kept, its
  *    median no less than its minimum, its P99 no less than its median,
- *    its maximum no less than its P99.
+ *    its maximum no less than its P99. An operation whose samples put
+ *    different octets on the bus (frames with a bad CRC) has a line per
+ *    path, ranked 0 up from the most taken, each line's figures those
+ *    of its own samples.
  *
  *  - THE OCTETS. Built with DW1000_PROBE_SPITIME_TEST_HOOK and the
  *    port's _dw1000_spi_send() and _dw1000_spi_recv() wrapped (the
@@ -171,6 +174,8 @@ void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
 static bool     in_sample;
 static uint32_t on_bus;
 static uint32_t on_bus_acc;     /* accesses, as the transfers count them */
+static uint32_t last_bus;       /* on_bus and on_bus_acc at the last end */
+static uint32_t last_acc;
 
 /* Per operation: the samples the hook saw, the octets and accesses of the
  * first, and whether a later one differed. */
@@ -218,6 +223,8 @@ _dw1000_probe_spitime_hook(const char *op, bool begin)
 	return;
     }
     in_sample = false;
+    last_bus  = on_bus;
+    last_acc  = on_bus_acc;
     for (i = 0; i < nhooked; i++)
 	if (strcmp(hooked[i].name, op) == 0)
 	    break;
@@ -233,10 +240,12 @@ _dw1000_probe_spitime_hook(const char *op, bool begin)
     hooked[i].samples++;
 }
 
-/* Every sample kept, before and after the empty median is taken off. */
+/* Every sample kept, before and after the empty median is taken off,
+ * with the octets and accesses of its timed call as the bus saw them. */
 struct sample {
     const char *op;
     uint32_t    raw, net;
+    uint32_t    bytes, accesses;
 };
 static struct sample samples[OPS_MAX * COUNT];
 static unsigned      nsamples;
@@ -245,7 +254,8 @@ void
 _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns, uint32_t net_ns)
 {
     if (nsamples < sizeof(samples) / sizeof(samples[0]))
-	samples[nsamples++] = (struct sample){ op, raw_ns, net_ns };
+	samples[nsamples++] = (struct sample){ op, raw_ns, net_ns,
+					       last_bus, last_acc };
 }
 
 
@@ -620,6 +630,121 @@ line_bytes(const char *op)
     return 0;
 }
 
+/* The value of " key=" in @p line as a word, in @p w; false when absent. */
+static bool
+field_word(const char *line, const char *key, char *w, size_t size)
+{
+    char pat[32];
+    const char *p;
+    size_t n;
+
+    snprintf(pat, sizeof(pat), " %s=", key);
+    if ((p = strstr(line, pat)) == NULL)
+	return false;
+    p += strlen(pat);
+    n  = strcspn(p, " ");
+    if (n == 0 || n >= size)
+	return false;
+    memcpy(w, p, n);
+    w[n] = '\0';
+    return true;
+}
+
+/* An operation's lines, one per path: ranked 0 up in their order, the
+ * most taken first, their counts and refused= adding up to COUNT; and
+ * each line's count, median, P99, minimum and maximum those of the
+ * samples whose timed call put its bytes= and accesses= on the bus. */
+static const char *
+check_paths(void)
+{
+    char op[32] = "";
+    uint64_t next = 0, total = 0, prev = 0;
+
+    for (unsigned i = 0; i < nlines; i++) {
+	const char *l = lines[i];
+	char name[32];
+	uint64_t path, npaths, count, refused, bytes, acc;
+	uint64_t med, p99, min, max;
+	uint32_t net[COUNT];
+	unsigned n = 0;
+
+	if (strncmp(l, "SPIOP ", 6) != 0)
+	    continue;
+	if (!field_word(l, "op", name, sizeof(name)) ||
+	    !field_u64(l, "paths", &npaths) ||
+	    !field_u64(l, "count", &count) ||
+	    !field_u64(l, "refused", &refused))
+	    return REASON("line fields: %s", l);
+	if (!field_u64(l, "path", &path)) {
+	    /* No sample kept: the operation's only line */
+	    if (npaths != 0 || count != 0 || refused != COUNT)
+		return REASON("%s: no path, not all refused: %s", name, l);
+	    continue;
+	}
+	if (strcmp(name, op) != 0) {
+	    if (op[0] != '\0' && next != 0)
+		return REASON("%s: %" PRIu64 " lines of %" PRIu64, op,
+			      next, npaths);
+	    snprintf(op, sizeof(op), "%s", name);
+	    next = total = 0;
+	}
+	if (path != next)
+	    return REASON("%s: path=%" PRIu64 ", want %" PRIu64 ": %s",
+			  name, path, next, l);
+	if (path != 0 && count > prev)
+	    return REASON("%s: path %" PRIu64 " takes %" PRIu64
+			  ", more than the path before (%" PRIu64 ")",
+			  name, path, count, prev);
+	prev   = count;
+	total += count;
+	if (++next == npaths) {
+	    if (total + refused != COUNT)
+		return REASON("%s: %" PRIu64 " kept and %" PRIu64
+			      " refused, want %u", name, total, refused,
+			      (unsigned)COUNT);
+	    next = 0;
+	}
+
+	if (!field_u64(l, "bytes", &bytes) ||
+	    !field_u64(l, "accesses", &acc) ||
+	    !field_u64(l, "median_ns", &med) ||
+	    !field_u64(l, "p99_ns", &p99) ||
+	    !field_u64(l, "min_ns", &min) ||
+	    !field_u64(l, "max_ns", &max))
+	    return REASON("line figures: %s", l);
+	for (unsigned k = 0; k < nsamples; k++) {
+	    const struct sample *x = &samples[k];
+
+	    if (strcmp(x->op, name) != 0 || x->bytes != bytes ||
+		x->accesses != acc)
+		continue;
+	    if (n == COUNT)
+		return REASON("%s: more than %u samples", name,
+			      (unsigned)COUNT);
+	    /* Sorted as they come */
+	    unsigned j = n++;
+	    for (; j > 0 && net[j - 1] > x->net; j--)
+		net[j] = net[j - 1];
+	    net[j] = x->net;
+	}
+	if (n != count)
+	    return REASON("%s: count=%" PRIu64 ", %u samples of %" PRIu64
+			  " octets: %s", name, count, n, bytes, l);
+	/* Nearest rank, as the role's */
+	const unsigned m = (n + 1) / 2, q = (n * 99 + 99) / 100;
+	if (med != net[m - 1] || p99 != net[q - 1] || min != net[0] ||
+	    max != net[n - 1])
+	    return REASON("%s: median/p99/min/max %" PRIu64 "/%" PRIu64
+			  "/%" PRIu64 "/%" PRIu64 ", its samples' %" PRIu32
+			  "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 ": %s", name,
+			  med, p99, min, max, net[m - 1], net[q - 1], net[0],
+			  net[n - 1], l);
+    }
+    if (op[0] != '\0' && next != 0)
+	return REASON("%s: lines missing", op);
+    return NULL;
+}
+
 /* @p n frames from the stub, one per receiver start, from the run's
  * first, the one the role makes before its operations, on: each with a
  * preamble count that leaves a power estimate (a plan of zeros leaves
@@ -803,6 +928,13 @@ step_badcrc(void)
 	if (other && strncmp(lines[i], eof_o, strlen(eof_o)) == 0)
 	    (void)field_u64(lines[i], "median_ns", &eof_raw);
     }
+    unsigned multi = 0;
+    for (unsigned i = 0; i < nlines; i++)
+	multi += strstr(lines[i], " path=1 ") != NULL;
+    if ((why = check_paths()) != NULL)
+	return why;
+    if (multi == 0)
+	return "no operation took two paths";
     if (pass_raw == 0 || eof_raw == 0)
 	why = REASON("no other= line: rxpass_min %" PRIu64
 		     ", eof2cb_rx %" PRIu64, pass_raw, eof_raw);
