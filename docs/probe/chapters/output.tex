@@ -564,9 +564,8 @@ SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-
 SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
 \end{lstlisting}
 
-The banner gives the samples asked per operation (\texttt{count}), the clock (\texttt{clock}, \texttt{host} or \texttt{chip}) and its rate (\texttt{clock\_hz}).
+The banner gives the samples asked per operation (\texttt{count}), the clock (\texttt{clock}, \texttt{host}) and its rate (\texttt{clock\_hz}).
 The host clock's rate is the port's cycle clock's, or 1000000 for \texttt{dw1000\_now()}.
-The chip clock's is \texttt{-}: \qty{63.8976}{\GHz} does not fit the field, and \texttt{clock} names it.
 \texttt{clock\_kind} is \texttt{elapsed} when the clock runs while the core sleeps, \texttt{cpu} when it counts the CPU's own time only, as a Cortex-M DWT does, stopped in WFI: a board's \texttt{cpu} figures are not comparable with a Pi's.
 \texttt{frame} is 1 when a frame was received before the operations, else 0.
 \texttt{opt} is the build's optimisation, \texttt{sched} \texttt{rt} under a real-time policy and \texttt{other} not, \texttt{governor} the CPU frequency governor; \texttt{-} when unknown.
@@ -596,7 +595,7 @@ The chip clock's is \texttt{-}: \qty{63.8976}{\GHz} does not fit the field, and 
   \caption{The keys of a \texttt{SPIOP} line.}\label{tab:output-spiop}
 \end{table}
 
-With either clock, every sample but \texttt{empty}'s is net of the \texttt{empty} line's median, floored at 0.
+Every sample but \texttt{empty}'s is net of the \texttt{empty} line's median, floored at 0.
 The \texttt{empty} line itself is raw.
 The raw ranks are given beside the net ones.
 

@@ -10,9 +10,9 @@
  * sampled. See <dw1000/probe/spitime.h> for the contract and
  * probe/DESIGN.md, "The spitime role", for the operations.
  *
- * The clock is the host's or the chip's SYS_TIME (spitime.h); the first
- * operation, `empty`, times the clock alone, and with either clock its
- * median is taken off every other sample.
+ * The clock is the host's (spitime.h); the first operation, `empty`,
+ * times the clock alone, and its median is taken off every other
+ * sample.
  *
  * Each operation is a function that does what the chip needs before a
  * sample, times the one driver call, does what the chip needs after it,
@@ -90,9 +90,8 @@ spt_hz(void)
 }
 
 #if DW1000_PROBE_SPITIME_TEST_HOOK
-/* The suite's: called around each timed call, outside the time (with
- * the chip's clock, inside its two reads, so that they are not counted);
- * and with each sample kept, before and after the empty median is taken
+/* The suite's: called around each timed call, outside the time; and
+ * with each sample kept, before and after the empty median is taken
  * off. */
 void _dw1000_probe_spitime_hook(const char *op, bool begin);
 void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
@@ -114,19 +113,18 @@ static const char *const spt_outcome_name[] = {
 
 struct spt {
     dw1000_t   *dw;
-    bool        chip;        /* timed on SYS_TIME                      */
     const char *op;          /* the operation being sampled            */
     uint64_t    ticks;       /* the last sample, on the clock          */
     uint32_t    octets;      /* its octets and accesses, as counted     */
     uint32_t    accesses;
     uint8_t     outcome;     /* SPT_OK, or what else became of it       */
-    bool        ticks_chip;  /* the sample's ticks are the chip's, the
-                                run's clock whichever: a latency       */
+    bool        ticks_chip;  /* the sample's ticks are the chip's: a
+                                latency                                */
     bool        no_event;    /* the sample waited and no event came     */
     uint32_t    mask;        /* the interrupts the chip holds enabled   */
     uint32_t    event_us;    /* a pass operation's wait for its event   */
     uint32_t    empty_ns;    /* the empty line's median: taken off every
-                                other sample, either clock             */
+                                other sample                           */
     uint8_t     frame[127];  /* what the writes and the sends carry    */
     uint8_t     rx[127];     /* where the reads land                   */
 };
@@ -134,9 +132,8 @@ struct spt {
 /* The run's, for the callbacks' hooks. */
 static struct spt *spt_cur;
 
-/* The driver's SPI count around the call: two loads, no SPI, so inside
- * the chip's clock reads and outside the host's, where they would add to
- * the time. */
+/* The driver's SPI count around the call: two loads, no SPI, outside
+ * the clock's reads, where they would add to the time. */
 #define SPT_COUNT_BEGIN(s)                                              \
     uint32_t o0_, a0_;                                                  \
     dw1000_spi_count_get((s)->dw, &o0_, &a0_)
@@ -148,30 +145,17 @@ static struct spt *spt_cur;
         (s)->accesses = a1_ - a0_;                                      \
     } while (0)
 
-/* The call, timed: the clock read before and after, nothing else. The
- * chip's two SYS_TIME reads are outside the hook's window and the
- * count's, so that the octets counted are the call's own. */
+/* The call, timed: the clock read before and after, nothing else. */
 #define SPT_TIME(s, ...)                                                \
     do {                                                                \
-        if ((s)->chip) {                                                \
-            const uint64_t c0_ = dw1000_get_system_time((s)->dw);       \
-            SPT_HOOK((s)->op, true);                                    \
-            SPT_COUNT_BEGIN(s);                                         \
-            __VA_ARGS__;                                                \
-            SPT_COUNT_END(s);                                           \
-            SPT_HOOK((s)->op, false);                                   \
-            const uint64_t c1_ = dw1000_get_system_time((s)->dw);       \
-            (s)->ticks = (c1_ - c0_) & SPT_CLOCK_MASK;                  \
-        } else {                                                        \
-            SPT_HOOK((s)->op, true);                                    \
-            SPT_COUNT_BEGIN(s);                                         \
-            const uint32_t t0_ = spt_clock();                           \
-            __VA_ARGS__;                                                \
-            const uint32_t t1_ = spt_clock();                           \
-            SPT_COUNT_END(s);                                           \
-            SPT_HOOK((s)->op, false);                                   \
-            (s)->ticks = (uint32_t)(t1_ - t0_);                         \
-        }                                                               \
+        SPT_HOOK((s)->op, true);                                        \
+        SPT_COUNT_BEGIN(s);                                             \
+        const uint32_t t0_ = spt_clock();                               \
+        __VA_ARGS__;                                                    \
+        const uint32_t t1_ = spt_clock();                               \
+        SPT_COUNT_END(s);                                               \
+        SPT_HOOK((s)->op, false);                                       \
+        (s)->ticks = (uint32_t)(t1_ - t0_);                             \
     } while (0)
 
 
@@ -678,7 +662,7 @@ spt_lat_tx_hook(bool begin)
 /* The sample's time, a latency, @p end less @p start, in chip ticks.
  * Negative (past half the 40-bit period) when the stamps do not hold:
  * the sample is then outcome other and keeps the pass's time, on the
- * run's clock, as every other-outcome sample does. */
+ * host clock, as every other-outcome sample does. */
 static void
 spt_lat_set(struct spt *s, uint64_t end, uint64_t start)
 {
@@ -831,13 +815,11 @@ struct spt_op {
     void      (*setup)(struct spt *s);   /* once, before the samples */
     bool      (*sample)(struct spt *s);  /* kept, or false: refused  */
     void      (*teardown)(struct spt *s);/* once, after them         */
-    bool        host_only;   /* timed on the host clock: left out with
-                                the chip's                            */
     bool        raw_only;    /* a difference of two timed spans, each
                                 with the clock's cost: not net of it  */
 };
 
-/* `empty` first: its median is what either clock takes off the others. */
+/* `empty` first: its median is taken off the others. */
 static const struct spt_op spt_ops[] = {
     { .name = "empty", .sample = op_empty },
     { .name = "finfo", .sample = op_finfo },
@@ -864,25 +846,21 @@ static const struct spt_op spt_ops[] = {
     { .name = "rxframe", .sample = op_rxframe },
     { .name = "txframe", .sample = op_txframe },
     { .name = "irqmask", .sample = op_irqmask },
-    { .name = "txdone", .sample = op_txdone, .host_only = true },
+    { .name = "txdone", .sample = op_txdone },
     { .name = "rxpass",
-       .setup = spt_rx_up_full, .sample = op_rxpass, .teardown = spt_rx_down,
-       .host_only = true },
+       .setup = spt_rx_up_full, .sample = op_rxpass, .teardown = spt_rx_down },
     { .name = "rxdriver",
        .setup = spt_rx_up_full, .sample = op_rxdriver, .teardown = spt_rx_down,
-       .host_only = true, .raw_only = true },
+       .raw_only = true },
     { .name = "rxcb",
-       .setup = spt_rx_up_full, .sample = op_rxcb, .teardown = spt_rx_down,
-       .host_only = true },
+       .setup = spt_rx_up_full, .sample = op_rxcb, .teardown = spt_rx_down },
     { .name = "rxpass_min",
-       .setup = spt_rx_up_min, .sample = op_rxpass, .teardown = spt_rx_down,
-       .host_only = true },
+       .setup = spt_rx_up_min, .sample = op_rxpass, .teardown = spt_rx_down },
     { .name = "rxdriver_min",
        .setup = spt_rx_up_min, .sample = op_rxdriver, .teardown = spt_rx_down,
-       .host_only = true, .raw_only = true },
+       .raw_only = true },
     { .name = "rxcb_min",
-       .setup = spt_rx_up_min, .sample = op_rxcb, .teardown = spt_rx_down,
-       .host_only = true },
+       .setup = spt_rx_up_min, .sample = op_rxcb, .teardown = spt_rx_down },
     { .name = "eof2cb_rx",
        .setup = spt_eof_rx_up, .sample = op_eof2cb_rx, .teardown = spt_lat_down,
        .raw_only = true },
@@ -891,7 +869,7 @@ static const struct spt_op spt_ops[] = {
        .teardown = spt_eof_tx_down, .raw_only = true },
     { .name = "turnaround",
        .setup = spt_turn_up, .sample = op_turnaround, .teardown = spt_lat_down,
-       .host_only = true, .raw_only = true },
+       .raw_only = true },
 };
 
 
@@ -965,11 +943,11 @@ spt_to_ns(uint64_t ticks, uint32_t hz, bool chip)
 }
 
 /* What the host clock counts: elapsed time, or the CPU's own (a DWT
- * stopped in WFI); the chip's and dw1000_now() are elapsed. */
+ * stopped in WFI); dw1000_now() is elapsed. */
 static const char *
-spt_clock_kind(bool chip)
+spt_clock_kind(void)
 {
-    if (chip || !DW1000_CYCLE_CLOCK)
+    if (!DW1000_CYCLE_CLOCK)
         return "elapsed";
 #if defined(DW1000_CYCLE_CLOCK_ELAPSED)
     return DW1000_CYCLE_CLOCK_ELAPSED ? "elapsed" : "cpu";
@@ -980,21 +958,18 @@ spt_clock_kind(bool chip)
 
 static void
 spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
-           bool chip, bool framed,
+           bool framed,
            const struct dw1000_probe_origin *o,
            void (*emit_line)(const char *line))
 {
     char line[DW1000_PROBE_RECORD_MAX];
-    char hz_s[12];
-
-    snprintf(hz_s, sizeof(hz_s), "%" PRIu32, hz);
 
     snprintf(line, sizeof(line),
-             "SPITIME count=%" PRIu32 " clock=%s clock_hz=%s clock_kind=%s"
+             "SPITIME count=%" PRIu32 " clock=host clock_hz=%" PRIu32
+             " clock_kind=%s"
              " frame=%d opt=%s sched=%s governor=%s driver=%s"
              " app=%s firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
-             p->count, chip ? "chip" : "host", chip ? "-" : hz_s,
-             spt_clock_kind(chip), framed ? 1 : 0, fmt_str(p->opt),
+             p->count, hz, spt_clock_kind(), framed ? 1 : 0, fmt_str(p->opt),
              fmt_str(p->sched), fmt_str(p->governor),
              DW1000_VERSION_FULL, fmt_str(p->app),
              fmt_str(p->firmware), fmt_str(o->node),
@@ -1068,10 +1043,6 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
 struct spt_path paths[SPT_PATHS_MAX];
 uint32_t        npaths = 0, kept = 0, refused = 0;
 
-/* The pass operations take the host clock: with the chip's they are
- * left out, no line. */
-if (op->host_only && s->chip)
-    return;
 s->op = op->name;
 if (op->setup != NULL)
     op->setup(s);
@@ -1111,7 +1082,7 @@ const uint32_t off   = empty || op->raw_only ? 0 : s->empty_ns;
         }
 
         const uint32_t raw = spt_to_ns(s->ticks, hz,
-                                       s->chip || s->ticks_chip);
+                                       s->ticks_chip);
         const uint32_t net = raw > off ? raw - off : 0;
 
         paths[pi].n++;
@@ -1177,15 +1148,12 @@ dw1000_probe_spitime_run(dw1000_t *dw,
     static struct spt s;
 
     /* Refused before the SETUP line: a refused run emits nothing. */
-    if (p->count < 1 || p->count > DW1000_PROBE_SPITIME_COUNT_MAX ||
-        (p->clock != DW1000_PROBE_SPITIME_CLOCK_HOST &&
-         p->clock != DW1000_PROBE_SPITIME_CLOCK_CHIP)) {
+    if (p->count < 1 || p->count > DW1000_PROBE_SPITIME_COUNT_MAX) {
         result.failed = true;
         return result;
     }
 
-    const uint32_t hz   = spt_hz();
-    const bool     chip = p->clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
+    const uint32_t hz = spt_hz();
 
     /* The frames on the air are the immediate ones: the delayed sends
      * are taken back before their instant. */
@@ -1215,11 +1183,10 @@ dw1000_probe_spitime_run(dw1000_t *dw,
         result.framed = _dw1000_probe_rx_count() - before >= want;
         dw1000_txrx_off(dw);
     }
-    spt_banner(p, hz, chip, result.framed, &origin, emit_line);
+    spt_banner(p, hz, result.framed, &origin, emit_line);
 
     memset(&s, 0, sizeof(s));
     s.dw   = dw;
-    s.chip = chip;
     s.mask = dw1000_interrupt_get_mask(dw);
     s.event_us = p->event_wait_us != 0 ? p->event_wait_us
                                        : DW1000_PROBE_SPITIME_EVENT_WAIT_US;

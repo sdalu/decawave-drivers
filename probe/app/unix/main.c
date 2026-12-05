@@ -798,7 +798,6 @@ run_spitime(const struct probe_options *o, bool realtime)
     char governor[32];
     const struct dw1000_probe_spitime_params p = {
         .count = (uint32_t)o->count,
-        .clock = o->spitime_clock,
         .frame_wait_us = DW1000_PROBE_SPITIME_FRAME_WAIT_US,
         .opt      = PROBE_BUILD_OPT,
         .sched    = realtime ? "rt" : "other",

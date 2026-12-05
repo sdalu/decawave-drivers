@@ -24,14 +24,12 @@
  *    received since the reset: the octets the driver's samples replace
  *    are not on the bus, and the hook still agrees with every line.
  *
- *  - THE CLOCKS. The empty line comes first, 0 octets. With the chip's
- *    clock the banner says `clock=chip clock_hz=-`, the octets are the
- *    same, and every sample, seen raw and net through the role's sample
- *    hook, is its raw time less the empty line's median, floored at 0;
- *    with the host's the same.
+ *  - THE CLOCK. The empty line comes first, 0 octets. Every sample,
+ *    seen raw and net through the role's sample hook, is its raw time
+ *    less the empty line's median, floored at 0.
  *
  *  - THE COUNT. 0 and DW1000_PROBE_SPITIME_COUNT_MAX + 1 are refused,
- *    and so is a clock that is neither, nothing emitted.
+ *    nothing emitted.
  *
  * The medium is a thread in this process, the stub of the other probe
  * tests' kind: it answers every send at once and delivers the frames the
@@ -91,7 +89,6 @@
 static const struct {
     const char *name;
     uint32_t    bytes;      /* LIVE: not pinned                         */
-    bool        pass;       /* on the host clock only, with frames      */
     bool        view;       /* a part of the pass: not the hook's octets */
     bool        raw;        /* a difference of two spans: net is raw    */
 } want_ops[] = {
@@ -121,18 +118,18 @@ static const struct {
     { .name = "rxframe", .bytes = 115 },
     { .name = "txframe", .bytes = 44 },
     { .name = "irqmask", .bytes = LIVE },
-    { .name = "txdone", .bytes = LIVE, .pass = true },
-    { .name = "rxpass", .bytes = LIVE, .pass = true },
+    { .name = "txdone", .bytes = LIVE },
+    { .name = "rxpass", .bytes = LIVE },
     { .name = "rxdriver", .bytes = LIVE,
-      .pass = true, .view = true, .raw = true },
-    { .name = "rxcb", .bytes = LIVE, .pass = true, .view = true },
-    { .name = "rxpass_min", .bytes = LIVE, .pass = true },
+      .view = true, .raw = true },
+    { .name = "rxcb", .bytes = LIVE, .view = true },
+    { .name = "rxpass_min", .bytes = LIVE },
     { .name = "rxdriver_min", .bytes = LIVE,
-      .pass = true, .view = true, .raw = true },
-    { .name = "rxcb_min", .bytes = LIVE, .pass = true, .view = true },
+      .view = true, .raw = true },
+    { .name = "rxcb_min", .bytes = LIVE, .view = true },
     { .name = "eof2cb_rx", .bytes = LIVE, .raw = true },
     { .name = "eof2cb_tx", .bytes = LIVE, .raw = true },
-    { .name = "turnaround", .bytes = LIVE, .pass = true, .raw = true },
+    { .name = "turnaround", .bytes = LIVE, .raw = true },
 };
 #define NOPS (sizeof(want_ops) / sizeof(want_ops[0]))
 
@@ -443,26 +440,6 @@ static const char *check_net(void);
 static const char *check_eof(void);
 static uint64_t line_field(const char *op, const char *key);
 
-/* Whether the last run has a line for want_ops[@p i]: the pass
- * operations take the host clock only. */
-static bool
-op_ran(unsigned i)
-{
-    return !(want_ops[i].pass &&
-	     params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP);
-}
-
-/* How many operations the last run timed. */
-static unsigned
-ops_ran(void)
-{
-    unsigned n = 0;
-
-    for (unsigned i = 0; i < NOPS; i++)
-	n += op_ran(i);
-    return n;
-}
-
 /* The counted accesses on line @p l: but for a part of the pass
  * (@p view), the accesses the bus saw. */
 static const char *
@@ -485,7 +462,7 @@ check_run(void)
 {
     char head[DW1000_PROBE_RECORD_MAX];
     const char *why;
-    const unsigned nops = ops_ran();
+    const unsigned nops = NOPS;
 
     if (result.failed || result.ops != nops ||
 	result.kept != nops * COUNT || result.dropped != 0)
@@ -494,12 +471,9 @@ check_run(void)
 		      result.kept, result.dropped);
     if (nlines != nops + 1)
 	return REASON("%u lines, want %u", nlines, nops + 1);
-    const bool chip = params.clock == DW1000_PROBE_SPITIME_CLOCK_CHIP;
-    snprintf(head, sizeof(head), "SPITIME count=%d clock=%s clock_hz=%s "
-	     "clock_kind=elapsed frame=%d opt=-O2 sched=- governor=test"
-	     " driver=",
-	     COUNT, chip ? "chip" : "host", chip ? "-" : "1000000000",
-	     result.framed ? 1 : 0);
+    snprintf(head, sizeof(head), "SPITIME count=%d clock=host"
+	     " clock_hz=1000000000 clock_kind=elapsed frame=%d opt=-O2"
+	     " sched=- governor=test driver=", COUNT, result.framed ? 1 : 0);
     if (strncmp(lines[0], head, strlen(head)) != 0 ||
 	strstr(lines[0], " app=test firmware=- node=node role=spitime"
 	       " run=-") == NULL)
@@ -507,12 +481,9 @@ check_run(void)
     if (nhooked != nops)
 	return REASON("the hook saw %u operations, want %u", nhooked, nops);
 
-    for (unsigned i = 0, k = 0; i < NOPS; i++) {
-	if (!op_ran(i))
-	    continue;
-
-	const char *l = lines[k + 1];
-	const struct hooked *h = &hooked[k++];
+    for (unsigned i = 0; i < NOPS; i++) {
+	const char *l = lines[i + 1];
+	const struct hooked *h = &hooked[i];
 	char op[48];
 	uint64_t bytes = 0, count, med, p99, min, max, rmed, rp99;
 
@@ -528,7 +499,7 @@ check_run(void)
 	    !field_u64(l, "raw_p99_ns", &rp99) ||
 	    strstr(l, " outcome=ok ") == NULL ||
 	    strstr(l, " refused=0 ") == NULL)
-	    return REASON("line %u: %s", k, l);
+	    return REASON("line %u: %s", i + 1, l);
 	if (count != COUNT || min > med || med > p99 || p99 > max ||
 	    rmed < med || rp99 < p99)
 	    return REASON("count or order: %s", l);
@@ -600,14 +571,15 @@ op_raw(const char *op)
 
 /* Every sample kept against its raw time: net of the empty line's
  * median, floored at 0, but for `empty`'s own and a difference of two
- * spans, with either clock. */
+ * spans. */
 static const char *
 check_net(void)
 {
     const uint64_t empty = line_field("empty", "median_ns");
 
-    if (nsamples != ops_ran() * COUNT)
-	return REASON("%u samples seen, want %u", nsamples, ops_ran() * COUNT);
+    if (nsamples != NOPS * COUNT)
+	return REASON("%u samples seen, want %u", nsamples,
+		      (unsigned)(NOPS * COUNT));
     for (unsigned i = 0; i < nsamples; i++) {
 	const struct sample *x = &samples[i];
 	const uint64_t off = strcmp(x->op, "empty") != 0 && !op_raw(x->op)
@@ -677,16 +649,14 @@ step_count_refused(void)
 {
     struct dw1000_probe_spitime_params p = params;
 
-    for (int k = 0; k < 3; k++) {
-	p.count = k == 0 ? 0 : k == 1 ? DW1000_PROBE_SPITIME_COUNT_MAX + 1 : 1;
-	p.clock = k == 2 ? (enum dw1000_probe_spitime_clock)7
-			 : DW1000_PROBE_SPITIME_CLOCK_HOST;
+    for (int k = 0; k < 2; k++) {
+	p.count = k == 0 ? 0 : DW1000_PROBE_SPITIME_COUNT_MAX + 1;
 	nlines = 0;
 	const struct dw1000_probe_spitime_result r =
 	    dw1000_probe_spitime_run(&dw, &p, "node", collect);
 	if (!r.failed || nlines != 0)
-	    return REASON("count %" PRIu32 " clock %d taken, %u lines",
-			  p.count, (int)p.clock, nlines);
+	    return REASON("count %" PRIu32 " taken, %u lines", p.count,
+			  nlines);
     }
     return NULL;
 }
@@ -773,32 +743,6 @@ step_table(void)
     return NULL;
 }
 
-/* The chip's clock, single buffered after a frame: the same lines and
- * octets, the banner saying so, every sample net of the empty median. */
-static const char *
-step_chip(void)
-{
-    const char *why;
-
-    if ((why = receive_frames(FRAMES)) != NULL)
-	return why;
-    params.clock = DW1000_PROBE_SPITIME_CLOCK_CHIP;
-    run();
-    why = check_run();
-    if (why == NULL)
-	why = banner_frame(true);
-    params.clock = DW1000_PROBE_SPITIME_CLOCK_HOST;
-    if (why != NULL)
-	return why;
-    for (unsigned i = 0; i < NOPS; i++)
-	if (want_ops[i].bytes != LIVE &&
-	    line_bytes(want_ops[i].name) != want_ops[i].bytes)
-	    return REASON("%s: %" PRIu64 " octets, want %" PRIu32,
-			  want_ops[i].name, line_bytes(want_ops[i].name),
-			  want_ops[i].bytes);
-    return NULL;
-}
-
 /* Every other send left without its completion: txstart and txframe each
  * take two paths, the completed sends (outcome=ok) and the ones taken back
  * (outcome=unfinished), one line each, the most taken first, their counts
@@ -853,7 +797,7 @@ step_unfinished(void)
 
 /* Every other frame with a bad CRC: the passes that took an error rather
  * than a frame are a path of their own, outcome=other, and keep the
- * pass's time on the run's clock: an eof2cb_rx line of them reads what a
+ * pass's time on the host clock: an eof2cb_rx line of them reads what a
  * reception pass of the same kind does, not a 64th of it. */
 static const char *
 step_badcrc(void)
@@ -1060,13 +1004,11 @@ main(void)
 	return 1;
     }
 
-    step("count 0, above the most, an unknown clock refused, nothing emitted",
+    step("count 0, above the most refused, nothing emitted",
 	 step_count_refused());
     step("single buffered, no frame yet: every operation, its octets on"
 	 " the bus", step_no_frame());
     step("single buffered, after a frame: the table", step_table());
-    step("the chip's clock: the table, every sample net of the empty median",
-	 step_chip());
     step("a send left without its completion: a path of its own",
 	 step_unfinished());
     step("frames with a bad CRC: outcome other, the pass's time",

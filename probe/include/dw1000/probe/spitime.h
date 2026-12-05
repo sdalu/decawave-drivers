@@ -15,8 +15,8 @@
  *
  * One node, no partner. Per operation, @p count samples of one driver
  * call each, timed on the host (the port's cycle clock,
- * DW1000_CYCLE_CLOCK, or without one dw1000_now()) or on the chip's own
- * SYS_TIME (dw1000_probe_spitime_clock). The first operation, `empty`,
+ * DW1000_CYCLE_CLOCK, or without one dw1000_now()). The first
+ * operation, `empty`,
  * times nothing: the clock's own cost, whose median every other sample
  * is net of, floored at 0.
  * What the chip needs between two samples
@@ -67,26 +67,11 @@
 #define DW1000_PROBE_SPITIME_EVENT_WAIT_US 1000000u
 
 /**
- * @brief Which clock a run times with.
- *
- * HOST is the port's cycle clock, or dw1000_now(). CHIP is SYS_TIME
- * read before and after the call, the 40-bit difference at 63.8976 GHz,
- * its step the register's (the low 9 bits read 0: 512 ticks, about
- * 8 ns). With either, each sample but `empty`'s is net of the `empty`
- * line's median, floored at 0.
- */
-enum dw1000_probe_spitime_clock {
-    DW1000_PROBE_SPITIME_CLOCK_HOST = 0, /**< the host's: `clock=host`   */
-    DW1000_PROBE_SPITIME_CLOCK_CHIP,     /**< SYS_TIME: `clock=chip`     */
-};
-
-/**
  * @brief What a run does, and what the banner says.
  */
 struct dw1000_probe_spitime_params {
     uint32_t    count;      /**< samples per operation, 1 to
                                  DW1000_PROBE_SPITIME_COUNT_MAX            */
-    enum dw1000_probe_spitime_clock clock; /**< the clock, host by default */
     uint32_t    frame_wait_us; /**< how long the receiver waits for one
                                  frame, two double buffered, before the
                                  operations, any sender's:
@@ -109,9 +94,8 @@ struct dw1000_probe_spitime_params {
 
 /** @brief What one run produced. */
 struct dw1000_probe_spitime_result {
-    bool     failed;        /**< @p count out of range, or a @p clock that
-                                 is neither: refused before the
-                                 SETUP line, nothing emitted               */
+    bool     failed;        /**< @p count out of range: refused before
+                                 the SETUP line, nothing emitted           */
     bool     framed;        /**< a frame was received before the
                                  operations, two double buffered
                                  (`frame=1`)                                */
@@ -128,14 +112,12 @@ struct dw1000_probe_spitime_result {
 /**
  * @brief Time every operation @p p->count times.
  *
- * Emits `SETUP`, then a `SPITIME` banner (`count=`, `clock=`,
- * `clock_hz=`, `-` for the chip's, `clock_kind=`, `frame=`, @p p->opt,
- * @p p->sched, @p p->governor, the driver's version,
- * @p p->app and @p p->firmware), then per operation, in a fixed order
- * (the event pass's last, on the host clock only, but for the two
- * end-of-frame latencies, which take the chip's whatever the run's
- * clock), one `SPIOP`
- * line per path its samples took, the most taken first (`path=0`). A
+ * Emits `SETUP`, then a `SPITIME` banner (`count=`, `clock=host`,
+ * `clock_hz=`, `clock_kind=`, `frame=`, @p p->opt, @p p->sched,
+ * @p p->governor, the driver's version, @p p->app and @p p->firmware),
+ * then per operation, in a fixed order (the event pass's last, and the
+ * two end-of-frame latencies on the chip's clock), one `SPIOP` line
+ * per path its samples took, the most taken first (`path=0`). A
  * refused sample is not retried: `count=` on a line is its path's
  * samples, `refused=` the operation's refusals.
  */

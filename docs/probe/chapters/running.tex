@@ -124,7 +124,6 @@ The options fall in three groups: those every role takes (\cref{tab:running-ever
     \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=S} & \texttt{rx} & stop trying after (default 900) \\
     \texttt{--leads} \dots & \texttt{rxoffstep} & \texttt{send} only: \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-rxoffstep}) \\
-    \texttt{--clock=host|chip} & \texttt{spitime} & the host's clock (default), or the chip's \texttt{SYS\_TIME}; either net of the empty pair's median (\cref{sec:running-spitime}) \\
     \bottomrule
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
@@ -417,28 +416,25 @@ The Zephyr board does not run the role yet (\cref{tab:platforms}).
 
 The \texttt{spitime} role times each low-level driver operation on the node it runs on.
 It takes one node and no partner; the run's radio options apply.
-Its option is \texttt{--clock=host|chip}, refused by the other roles; it refuses theirs.
+It has no option of its own, and refuses the other roles' options.
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
 probe --node=rpi-b spitime 1000 > spitime.log
-probe --node=rpi-b --clock=chip spitime 1000 > spitime-chip.log
 \end{lstlisting}
 \end{minipage}\par
 
 Each operation is sampled \texttt{count} times, one driver call per sample.
 A sample is the exact public driver call, as a stack makes it: its code, every SPI transfer it makes (a read-back or a double buffer sync included) and the port's setup of each.
 It is not the bus time of the one register the operation is named for; \texttt{bytes} counts every octet the call put on the bus.
-With \texttt{--clock=host}, the default, the clock is the port's cycle clock, or \texttt{dw1000\_now()} without one.
-With \texttt{--clock=chip} it is the chip's \texttt{SYS\_TIME}, read before and after the call.
-Either clock's two reads cost a fixed offset: tens of ns for the host's, two SPI reads for the chip's.
+The clock is the host's: the port's cycle clock, or \texttt{dw1000\_now()} without one.
+Its two reads cost a fixed offset, tens of ns.
 The first operation, \texttt{empty}, measures it: the two reads with nothing between.
-With either clock, every other sample is net of the \texttt{empty} line's median, floored at 0.
-The chip clock is the same on every board, and it runs while the core sleeps in a DMA transfer.
+Every other sample is net of the \texttt{empty} line's median, floored at 0.
 What the chip needs between two samples is outside the time: a send's completion, a \texttt{TRXOFF}.
 Run \texttt{probe tx} on another node, at a short gap, for the whole run: the role takes its frames twice.
 Before its operations it listens up to \qty{2}{\s} for one frame, two double buffered, any sender's.
-The last operations time the driver's event pass, \texttt{dw1000\_process\_events()}, on the host clock; with \texttt{--clock=chip} they are left out.
+The last operations time the driver's event pass, \texttt{dw1000\_process\_events()}.
 \texttt{irqmask} is the probe's interrupt mask and unmask around the pass, \texttt{txdone} the pass that reports a send's completion.
 \texttt{rxpass} is the pass that reports a frame; \texttt{rxcb} is its \texttt{rx\_ok} part, the read-out and, single buffered, the re-arm, and \texttt{rxdriver} the rest.
 The \texttt{\_min} three take the minimal read-out of a ranging stack: the frame and its RMARKER time.

@@ -1048,14 +1048,15 @@ it waits for two: the count is `RX_FINFO` of the host side buffer,
 which the driver toggles to the other one after the first frame, so
 with one frame every later count reads 0.
 
-**The clock.** Two, chosen by `--clock`. `host`, the default, is the
-port's cycle clock (`DW1000_CYCLE_CLOCK`, `_dw1000_cycles_get()`,
-`_dw1000_cycles_hz()`), the one the driver's SPI profile uses:
-nanoseconds on Unix and the emulation, the CPU clock on a board;
-without one, `dw1000_now()`, in microseconds. `chip` is `SYS_TIME`,
-read with `dw1000_get_system_time()` before and after the call: the
-40-bit difference, masked, at 63.8976 GHz, converted as
-`ticks * 10000 / 638976`, rounded, no floating point. The banner says
+**The clock.** The host's: the port's cycle clock
+(`DW1000_CYCLE_CLOCK`, `_dw1000_cycles_get()`, `_dw1000_cycles_hz()`),
+the one the driver's SPI profile uses: nanoseconds on Unix and the
+emulation, the CPU clock on a board; without one, `dw1000_now()`, in
+microseconds. Its two reads around the call cost an offset, tens of
+ns, which the first operation, `empty` (the two reads back to back,
+nothing between), measures: every other sample is net of the `empty`
+line's median, floored at 0, and `empty` itself is printed raw. The
+latencies alone take the chip's `SYS_TIME` (below). The banner says
 what the host clock counts, `clock_kind=`: `elapsed`, or `cpu` for a
 Cortex-M DWT, which stops while the core sleeps in a DMA transfer, so
 a board's `cpu` figures are not comparable with a Pi's.
@@ -1084,20 +1085,6 @@ optimisation (`opt=`, the Pi build's `OPT`, `-O2` by default), the
 scheduling (`sched=`, `rt` or `other`) and the CPU frequency governor
 (`governor=`), so that a run's figures say under which conditions
 they were taken. Repeat whole runs for their spread.
-
-**Why a chip clock.** One clock, the same on every board, whatever
-cycle counter its port has or lacks. It runs while the core sleeps
-in a DMA transfer, where a CPU cycle counter such as the DWT stops.
-Its cost is two SPI reads of 6 octets around the call, a fixed offset
-that the first operation, `empty` (the two reads back to back,
-nothing between), measures. The host clock's two reads cost an offset
-too, tens of ns; so with either clock every other sample is net of the
-`empty` line's median, floored at 0, and `empty` itself is printed raw:
-the two modes then measure the same thing. Its
-step is the register's: the chip reads the low 9 bits of `SYS_TIME`
-as 0 (port/emulation/README.md), so 512 ticks, about 8.01 ns, where
-the emulation reads them. The two reads sit outside the test hook's
-window, so `bytes` is the call's own in both modes.
 
 **Why one call per sample.** A sequence timed whole hides which call
 costs what, and the operations are what a stack composes. The two
@@ -1169,9 +1156,7 @@ octets; `rxcb` is that span, `rxdriver` the pass less it, a difference
 of two spans that each carry the clock's cost, so it is not net of the
 `empty` median. `rxcb_min` is the frame, its RMARKER time and the
 re-arm: 37 + 6 + 8 single buffered, 43 double. The table pins none of
-the pass's octets: its branches are too many. They take the host clock: with `--clock=chip` the chip's two
-`SYS_TIME` reads would sit inside the pass and its callback, so they are
-left out.
+the pass's octets: its branches are too many.
 
 **The latencies.** `eof2cb_rx` and `eof2cb_tx` are the time from the
 end of a frame on the air to its callback, on the chip's clock, so the
@@ -1237,8 +1222,8 @@ The driver has no public call that switches the receive buffers alone
 `DW1000_PROBE_SPITIME_TEST_HOOK` and the port's `_dw1000_spi_send()` and
 `_dw1000_spi_recv()` wrapped by the linker, the suite counts every
 octet each timed call puts on the bus and compares it with the line,
-sample by sample, single and double buffered, before and after a frame,
-with either clock (`tests/probe/spitime.c`). A second hook hands the
+sample by sample, single and double buffered, before and after a frame
+(`tests/probe/spitime.c`). A second hook hands the
 suite each sample raw and net, which it checks against the `empty`
 median. That pins `bytes` and the subtraction; the times are the
 host's and the emulation's, not a chip's.
