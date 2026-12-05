@@ -83,13 +83,12 @@
 /* The operations, in the role's order, and their octets single
  * buffered after a frame received (probe/DESIGN.md): the pin on the
  * driver's count. LIVE: an operation whose octets the table does not
- * pin (the event pass, irqmask). */
+ * pin (the event pass). */
 #define LIVE UINT32_MAX
 
 static const struct {
     const char *name;
     uint32_t    bytes;      /* LIVE: not pinned                         */
-    bool        view;       /* a part of the pass: not the hook's octets */
     bool        raw;        /* a difference of two spans: net is raw    */
 } want_ops[] = {
     { .name = "empty", .bytes = 0 },
@@ -117,16 +116,9 @@ static const struct {
     { .name = "tempvbat", .bytes = 22 },
     { .name = "rxframe", .bytes = 115 },
     { .name = "txframe", .bytes = 44 },
-    { .name = "irqmask", .bytes = LIVE },
     { .name = "txdone", .bytes = LIVE },
     { .name = "rxpass", .bytes = LIVE },
-    { .name = "rxdriver", .bytes = LIVE,
-      .view = true, .raw = true },
-    { .name = "rxcb", .bytes = LIVE, .view = true },
     { .name = "rxpass_min", .bytes = LIVE },
-    { .name = "rxdriver_min", .bytes = LIVE,
-      .view = true, .raw = true },
-    { .name = "rxcb_min", .bytes = LIVE, .view = true },
     { .name = "eof2cb_rx", .bytes = LIVE, .raw = true },
     { .name = "eof2cb_tx", .bytes = LIVE, .raw = true },
     { .name = "turnaround", .bytes = LIVE, .raw = true },
@@ -440,16 +432,15 @@ static const char *check_net(void);
 static const char *check_eof(void);
 static uint64_t line_field(const char *op, const char *key);
 
-/* The counted accesses on line @p l: but for a part of the pass
- * (@p view), the accesses the bus saw. */
+/* The counted accesses on line @p l: the accesses the bus saw. */
 static const char *
-check_counted(const char *l, const struct hooked *h, bool view)
+check_counted(const char *l, const struct hooked *h)
 {
     uint64_t acc;
 
     if (!field_u64(l, "accesses", &acc))
 	return REASON("counted fields: %s", l);
-    if (!view && acc != h->accesses)
+    if (acc != h->accesses)
 	return REASON("%s: %" PRIu64 " accesses (bus %" PRIu32 "): %s",
 		      h->name, acc, h->accesses, l);
     return NULL;
@@ -503,15 +494,14 @@ check_run(void)
 	if (count != COUNT || min > med || med > p99 || p99 > max ||
 	    rmed < med || rp99 < p99)
 	    return REASON("count or order: %s", l);
-	/* The hook sees the whole call, a pass's view a part of it. */
 	if (strcmp(h->name, want_ops[i].name) != 0 ||
 	    h->samples != COUNT || h->varied ||
-	    (!want_ops[i].view && h->bytes != bytes))
+	    h->bytes != bytes)
 	    return REASON("%s: the hook saw %s, %" PRIu32 " samples of %"
 			  PRIu32 " octets%s; the line says %" PRIu64,
 			  want_ops[i].name, h->name, h->samples, h->bytes,
 			  h->varied ? ", varying" : "", bytes);
-	if ((why = check_counted(l, h, want_ops[i].view)) != NULL)
+	if ((why = check_counted(l, h)) != NULL)
 	    return why;
     }
     if ((why = check_eof()) != NULL)
@@ -662,33 +652,6 @@ step_count_refused(void)
 }
 
 /* No frame since the reset: the power estimate stops at its count. */
-/* The reception pass, counted: rx_ok's part and the driver's add up
- * to the whole, with either read-out, and the minimal read-out is the
- * frame, its RMARKER time and @p rearm, the re-arm rx_ok makes single
- * buffered. */
-#define B_RX_START 8u
-static const char *
-check_views(uint32_t rearm)
-{
-    const char *sfx[] = { "", "_min" };
-
-    for (unsigned k = 0; k < 2; k++) {
-	char pass[24], drv[24], cb[24];
-
-	snprintf(pass, sizeof(pass), "rxpass%s", sfx[k]);
-	snprintf(drv, sizeof(drv), "rxdriver%s", sfx[k]);
-	snprintf(cb, sizeof(cb), "rxcb%s", sfx[k]);
-	if (line_bytes(drv) + line_bytes(cb) != line_bytes(pass))
-	    return REASON("%s %" PRIu64 " + %s %" PRIu64 " != %s %" PRIu64,
-			  drv, line_bytes(drv), cb, line_bytes(cb), pass,
-			  line_bytes(pass));
-    }
-    if (line_bytes("rxcb_min") != 37 + 6 + rearm)
-	return REASON("rxcb_min %" PRIu64 ", want %" PRIu32,
-		      line_bytes("rxcb_min"), 37 + 6 + rearm);
-    return NULL;
-}
-
 static const char *
 step_no_frame(void)
 {
@@ -738,8 +701,6 @@ step_table(void)
     if (sent != 4 * COUNT)
 	return REASON("%u frames on the air, want %d (txstart, txframe, "
 		      "txdone, eof2cb_tx)", sent, 4 * COUNT);
-    if ((why = check_views(B_RX_START)) != NULL)
-	return why;
     return NULL;
 }
 
@@ -865,8 +826,7 @@ static const char *
 step_nosender(void)
 {
     const char *rx_ops[] = {
-	"rxpass", "rxdriver", "rxcb", "rxpass_min", "rxdriver_min",
-	"rxcb_min", "eof2cb_rx", "turnaround",
+	"rxpass", "rxpass_min", "eof2cb_rx", "turnaround",
     };
     const unsigned nrx = sizeof(rx_ops) / sizeof(rx_ops[0]);
 
@@ -908,8 +868,7 @@ step_dblbuff(void)
     if (line_bytes("power") != 21 || line_bytes("rxframe") != 102)
 	return REASON("power %" PRIu64 ", rxframe %" PRIu64 ", want 21, 102",
 		      line_bytes("power"), line_bytes("rxframe"));
-    /* Double buffered, the driver has the receiver up: rx_ok does not */
-    return check_views(0);
+    return NULL;
 }
 
 

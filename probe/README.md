@@ -967,18 +967,15 @@ dropped`. `bytes` and `accesses` are the driver's own count
 (`DW1000_WITH_SPI_COUNT`, which `build.sh` sets): the role needs it.
 
 The last operations time the driver's event pass,
-`dw1000_process_events()`: `irqmask`, the probe's own interrupt mask and unmask
-around it; `txdone`, the pass that reports a send's completion;
-`rxpass`, the pass that reports a frame, and its two parts, `rxcb`
-(`rx_ok`: the read-out, and single buffered the re-arm) and
-`rxdriver` (the rest, the driver's); and the same three with the
-minimal read-out a ranging stack makes, the frame and its RMARKER
-time (`_min`). Then the latencies: `eof2cb_rx` and `eof2cb_tx`, a
+`dw1000_process_events()`: `txdone`, the pass that reports a send's
+completion; `rxpass`, the pass that reports a frame, read out as the
+probe does; and `rxpass_min`, the same with the minimal read-out a
+ranging stack makes, the frame and its RMARKER time. Then the latencies: `eof2cb_rx` and `eof2cb_tx`, a
 frame's end on the air to its callback on the chip's clock, and
 `turnaround`, `rx_ok`'s start to its reply accepted. `DESIGN.md`'s
-table pins none of their octets. A reception pass waits up to 1 s for each frame:
-`count` frames each, six times, so at a 10 ms gap 1000 samples take
-a minute. Three waits in a row with no event (no sender) give the
+table pins none of their octets. A reception pass waits up to 1 s
+for each frame: `count` frames each, four times, so at a 10 ms gap
+1000 samples take 40 s. Three waits in a row with no event (no sender) give the
 operation up, the rest of its samples refused, and the run warns: a
 run without a sender ends in seconds. A pass that reported something
 else than its event is `outcome=other`, its time the pass's own on the

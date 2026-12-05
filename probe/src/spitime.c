@@ -449,39 +449,6 @@ op_txframe(struct spt *s)
 /* The event pass                                                       */
 /*----------------------------------------------------------------------*/
 
-/* The probe's pass masks the chip's interrupts around the driver's call
- * (capture.c, _dw1000_probe_events_pass()): what that costs, the two
- * dw1000_interrupt() calls, each a read-modify-write of SYS_MASK. */
-static bool
-op_irqmask(struct spt *s)
-{
-    SPT_TIME(s, { dw1000_interrupt(s->dw, s->mask, false);
-                  dw1000_interrupt(s->dw, s->mask, true); });
-    return true;
-}
-
-/* rx_ok's span inside the pass, on the host clock, and its octets: set
- * by the hook capture.c calls around the read-out (and, single
- * buffered, the re-arm after it). */
-static struct {
-    uint32_t t0, t1;
-    uint32_t o0, o1, a0, a1;
-    bool     seen;
-} spt_cb;
-
-static void
-spt_rx_ok_hook(bool begin)
-{
-    if (begin) {
-        dw1000_spi_count_get(spt_dw, &spt_cb.o0, &spt_cb.a0);
-        spt_cb.t0 = spt_clock();
-        return;
-    }
-    spt_cb.t1 = spt_clock();
-    dw1000_spi_count_get(spt_dw, &spt_cb.o1, &spt_cb.a1);
-    spt_cb.seen = true;
-}
-
 /* One pass of the driver, dw1000_process_events(), timed alone: the
  * latch waited for first and the interrupts masked around it, both
  * untimed, as the probe's own pass does. False when no event came in
@@ -499,7 +466,6 @@ spt_pass(struct spt *s)
             return false;
         }
     } while (!dw1000_pending_interrupt(s->dw));
-    spt_cb.seen = false;
     dw1000_interrupt(s->dw, s->mask, false);
     SPT_TIME(s, (void)dw1000_process_events(s->dw));
     dw1000_interrupt(s->dw, s->mask, true);
@@ -534,7 +500,6 @@ static void
 spt_rx_up(struct spt *s, bool minimal)
 {
     _dw1000_probe_capture_minimal_set(minimal);
-    _dw1000_probe_rx_ok_hook_set(spt_rx_ok_hook);
     _dw1000_probe_rearm_set(true);
     (void)dw1000_rx_start(s->dw, DW1000_RX_IMMEDIATE);
 }
@@ -551,47 +516,19 @@ spt_rx_down(struct spt *s)
     _dw1000_probe_capture_minimal_set(false);
 }
 
-/* Which span of a reception pass a sample keeps. */
-enum { SPT_RX_PASS, SPT_RX_DRIVER, SPT_RX_CALLBACK };
-
-/* A frame's pass, one of three views of it: the whole pass, rx_ok
- * (the read-out, and single buffered the re-arm), or the driver's part,
- * the whole less rx_ok. Refused when no event came; other when the
- * pass reported no frame. */
+/* A frame's pass. Refused when no event came; other when the pass
+ * reported no frame. */
 static bool
-spt_rx(struct spt *s, int view)
+op_rxpass(struct spt *s)
 {
     const uint32_t before = _dw1000_probe_rx_count();
 
     if (!spt_pass(s))
         return false;
-    if (_dw1000_probe_rx_count() == before || !spt_cb.seen) {
+    if (_dw1000_probe_rx_count() == before)
         s->outcome = SPT_OTHER;
-        return true;
-    }
-    const uint32_t cb_ticks = spt_cb.t1 - spt_cb.t0;
-    const uint32_t cb_oct = spt_cb.o1 - spt_cb.o0;
-    const uint32_t cb_acc = spt_cb.a1 - spt_cb.a0;
-    switch (view) {
-    case SPT_RX_CALLBACK:
-        s->ticks    = cb_ticks;
-        s->octets   = cb_oct;
-        s->accesses = cb_acc;
-        break;
-    case SPT_RX_DRIVER:
-        s->ticks    = s->ticks > cb_ticks ? s->ticks - cb_ticks : 0;
-        s->octets  -= cb_oct;
-        s->accesses -= cb_acc;
-        break;
-    default:
-        break;
-    }
     return true;
 }
-
-static bool op_rxpass(struct spt *s)   { return spt_rx(s, SPT_RX_PASS); }
-static bool op_rxdriver(struct spt *s) { return spt_rx(s, SPT_RX_DRIVER); }
-static bool op_rxcb(struct spt *s) { return spt_rx(s, SPT_RX_CALLBACK); }
 
 /*----------------------------------------------------------------------*/
 /* Latencies on the chip's clock, and the reply's turnaround             */
@@ -845,22 +782,11 @@ static const struct spt_op spt_ops[] = {
     { .name = "tempvbat", .sample = op_tempvbat },
     { .name = "rxframe", .sample = op_rxframe },
     { .name = "txframe", .sample = op_txframe },
-    { .name = "irqmask", .sample = op_irqmask },
     { .name = "txdone", .sample = op_txdone },
     { .name = "rxpass",
        .setup = spt_rx_up_full, .sample = op_rxpass, .teardown = spt_rx_down },
-    { .name = "rxdriver",
-       .setup = spt_rx_up_full, .sample = op_rxdriver, .teardown = spt_rx_down,
-       .raw_only = true },
-    { .name = "rxcb",
-       .setup = spt_rx_up_full, .sample = op_rxcb, .teardown = spt_rx_down },
     { .name = "rxpass_min",
        .setup = spt_rx_up_min, .sample = op_rxpass, .teardown = spt_rx_down },
-    { .name = "rxdriver_min",
-       .setup = spt_rx_up_min, .sample = op_rxdriver, .teardown = spt_rx_down,
-       .raw_only = true },
-    { .name = "rxcb_min",
-       .setup = spt_rx_up_min, .sample = op_rxcb, .teardown = spt_rx_down },
     { .name = "eof2cb_rx",
        .setup = spt_eof_rx_up, .sample = op_eof2cb_rx, .teardown = spt_lat_down,
        .raw_only = true },

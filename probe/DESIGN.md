@@ -1123,11 +1123,8 @@ option, a frame received since the reset:
 | `tempvbat`       | `dw1000_read_temp_vbat()`, its 4 us wait included |   22 |
 | `rxframe`        | `capture_rx_frame()`'s calls on 36 octets        |   115 |
 | `txframe`        | `dw1000_tx_send()`, 36 octets, as `tx` sends     |    44 |
-| `irqmask`        | `dw1000_interrupt()` off and on: the probe's pass's mask | count |
 | `txdone`         | `dw1000_process_events()` reporting a send's completion | count |
 | `rxpass`, `_min` | `dw1000_process_events()` reporting a frame, read out whole or minimally | count |
-| `rxcb`, `_min`   | its `rx_ok`: the read-out, and single buffered the re-arm | count |
-| `rxdriver`, `_min` | the pass less `rx_ok`: the driver's part      | count |
 | `eof2cb_rx`      | a received frame's end to `rx_ok`, on the chip's clock | count |
 | `eof2cb_tx`      | a sent frame's end to `tx_done`, on the chip's clock | count |
 | `turnaround`     | `rx_ok`'s start to its reply accepted: `dw1000_tx_extended_send()` | count |
@@ -1136,27 +1133,23 @@ option, a frame received since the reset:
 `dw1000_process_events()` itself, the driver's whole handling of an
 event, as a stack's interrupt thread calls it. The latch is waited for
 and the interrupts masked around the call untimed, as the probe's own
-pass does; `irqmask` times that mask and unmask, which belong to the
-probe, not the driver. A wake with nothing pending (an edge an unmask
+pass does. A wake with nothing pending (an edge an unmask
 left) is waited past. A delayed send (`dxstart`, `dxstamp`, the
 turnaround's reply) is set 10 ms out and taken back at once; a host
 stall can hold the take-back past the instant, and the frame then goes
 on the air: a take-back within 1 ms of the instant or after it marks
 the sample `aired`. Three waits in a row that end with no event give
 the operation up, the rest of its samples refused (`gave_up` in the
-result): with no sender, eight operations at 1 s a wait would
+result): with no sender, four operations at 1 s a wait would
 otherwise take days. A latency sample says its ticks are the chip's;
 one that took another event than its own keeps the pass's time on
 the run's clock. `txdone` sends at once, untimed, then times the
 pass that reports the completion. The reception passes need a sender:
 the receiver is kept up, re-armed by `rx_ok` single buffered as a stack
-does and by the driver double buffered, and `rx_ok`, through a hook in
-the probe's capture, marks its own span on the host clock and its
-octets; `rxcb` is that span, `rxdriver` the pass less it, a difference
-of two spans that each carry the clock's cost, so it is not net of the
-`empty` median. `rxcb_min` is the frame, its RMARKER time and the
-re-arm: 37 + 6 + 8 single buffered, 43 double. The table pins none of
-the pass's octets: its branches are too many.
+does and by the driver double buffered. `rxpass` reads the frame out
+as the probe does, `rxpass_min` as a ranging stack does: the frame and
+its RMARKER time. The table pins none of the pass's octets: its
+branches are too many.
 
 **The latencies.** `eof2cb_rx` and `eof2cb_tx` are the time from the
 end of a frame on the air to its callback, on the chip's clock, so the
