@@ -1602,6 +1602,11 @@ dw1000_spi_profile_reset(dw1000_t *dw)
  *          all (A, O, T), times rounded to the nearest microsecond.
  *          With no frame a path reads `N=0` alone.
  *
+ * @warning The time sums are printed as unsigned long: where a long is
+ *          32 bits (a Cortex-M), a path's sum wraps past 2^32 us, about
+ *          71 minutes of SPI time. Reset the profile
+ *          (dw1000_spi_profile_reset()) before that.
+ *
  *          The line grows with its figures' digits: 441 bytes in the
  *          emulation test, 988 with every figure at its type's maximum.
  *          A 1024 byte buffer holds any line.

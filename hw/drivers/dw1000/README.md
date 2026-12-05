@@ -667,6 +667,11 @@ It grows with the figures' digits: 988 bytes with every figure at its
 type's maximum, so a 1024 byte buffer holds any line; a shorter one
 gets the line cut, as `snprintf()` cuts.
 
+> [!WARNING]
+> The time sums are printed as `unsigned long`. Where a long is 32 bits
+> (a Cortex-M), a path's sum wraps past 2^32 us, about 71 minutes of SPI
+> time: reset the profile (`dw1000_spi_profile_reset()`) before that.
+
 The port supplies the clock: `DW1000_CYCLE_CLOCK`,
 `_dw1000_cycles_get()` and `_dw1000_cycles_hz()` in its
 `<dw1000/osal.h>` (Zephyr, Unix, emulation, null); elsewhere the option
