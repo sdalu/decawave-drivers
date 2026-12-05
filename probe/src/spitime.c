@@ -723,6 +723,8 @@ spt_rx_down(struct spt *s)
 
 struct spt_op {
     const char *name;
+    const char *call;        /* the public call(s) the sample times,
+                                `+` between several                    */
     void      (*setup)(struct spt *s);   /* once, before the samples */
     bool      (*sample)(struct spt *s);  /* kept, or false: refused  */
     void      (*teardown)(struct spt *s);/* once, after them         */
@@ -730,42 +732,75 @@ struct spt_op {
                                 with the clock's cost: not net of it  */
 };
 
+/* rxframe's calls, as capture_rx_frame() makes them; the turnaround's,
+ * the minimal read-out and the reply. */
+#define SPT_CALL_RXFRAME                                                \
+    "dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+"            \
+    "dw1000_rx_get_power_estimate+dw1000_rx_get_time_tracking+"        \
+    "dw1000_rx_get_carrier_drift+dw1000_rx_get_diagnostics"
+#define SPT_CALL_TURNAROUND                                             \
+    "dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+"            \
+    "dw1000_tx_extended_send"
+
 /* `empty` first: its median is taken off the others. */
 static const struct spt_op spt_ops[] = {
-    { .name = "empty", .sample = op_empty },
-    { .name = "finfo", .sample = op_finfo },
-    { .name = "rxread12", .sample = op_rxread12 },
-    { .name = "rxread36", .sample = op_rxread36 },
-    { .name = "rxread127", .sample = op_rxread127 },
-    { .name = "txwrite12", .sample = op_txwrite12 },
-    { .name = "txwrite36", .sample = op_txwrite36 },
-    { .name = "txwrite127", .sample = op_txwrite127 },
-    { .name = "rxstamp", .sample = op_rxstamp },
-    { .name = "status", .sample = op_status },
-    { .name = "fctrl", .sample = op_fctrl },
-    { .name = "txstart", .setup = spt_load_short, .sample = op_txstart },
-    { .name = "dxstart", .setup = spt_load_short, .sample = op_dxstart },
+    { .name = "empty", .call = "-", .sample = op_empty },
+    { .name = "finfo", .call = "dw1000_rx_get_frame_info",
+      .sample = op_finfo },
+    { .name = "rxread12", .call = "dw1000_rx_read_frame_data",
+      .sample = op_rxread12 },
+    { .name = "rxread36", .call = "dw1000_rx_read_frame_data",
+      .sample = op_rxread36 },
+    { .name = "rxread127", .call = "dw1000_rx_read_frame_data",
+      .sample = op_rxread127 },
+    { .name = "txwrite12", .call = "dw1000_tx_write_frame_data",
+      .sample = op_txwrite12 },
+    { .name = "txwrite36", .call = "dw1000_tx_write_frame_data",
+      .sample = op_txwrite36 },
+    { .name = "txwrite127", .call = "dw1000_tx_write_frame_data",
+      .sample = op_txwrite127 },
+    { .name = "rxstamp", .call = "dw1000_rx_get_rmarker_time",
+      .sample = op_rxstamp },
+    { .name = "status", .call = "dw1000_pending_interrupt",
+      .sample = op_status },
+    { .name = "fctrl", .call = "dw1000_tx_fctrl", .sample = op_fctrl },
+    { .name = "txstart", .call = "dw1000_tx_start",
+      .setup = spt_load_short, .sample = op_txstart },
+    { .name = "dxstart", .call = "dw1000_txrx_set_time+dw1000_tx_start",
+      .setup = spt_load_short, .sample = op_dxstart },
 #if DW1000_WITH_EXTENDED_SEND
-    { .name = "dxstamp", .sample = op_dxstamp },
-    { .name = "dxstamp10", .sample = op_dxstamp10 },
+    { .name = "dxstamp", .call = "dw1000_tx_extended_send",
+      .sample = op_dxstamp },
+    { .name = "dxstamp10", .call = "dw1000_tx_extended_send",
+      .sample = op_dxstamp10 },
 #endif
-    { .name = "rxstart", .sample = op_rxstart },
-    { .name = "rxstart_nosync", .sample = op_rxstart_nosync },
-    { .name = "drift", .sample = op_drift },
-    { .name = "power", .sample = op_power },
-    { .name = "tempvbat", .sample = op_tempvbat },
-    { .name = "rxframe", .sample = op_rxframe },
-    { .name = "txframe", .sample = op_txframe },
-    { .name = "txdone", .sample = op_txdone },
-    { .name = "rxpass", .setup = spt_rx_full, .sample = op_rxpass,
+    { .name = "rxstart", .call = "dw1000_rx_start", .sample = op_rxstart },
+    { .name = "rxstart_nosync", .call = "dw1000_rx_start",
+      .sample = op_rxstart_nosync },
+    { .name = "drift", .call = "dw1000_rx_get_clock_drift",
+      .sample = op_drift },
+    { .name = "power", .call = "dw1000_rx_get_power_estimate",
+      .sample = op_power },
+    { .name = "tempvbat", .call = "dw1000_read_temp_vbat",
+      .sample = op_tempvbat },
+    { .name = "rxframe", .call = SPT_CALL_RXFRAME, .sample = op_rxframe },
+    { .name = "txframe", .call = "dw1000_tx_send", .sample = op_txframe },
+    { .name = "txdone", .call = "dw1000_process_events",
+      .sample = op_txdone },
+    { .name = "rxpass", .call = "dw1000_process_events",
+      .setup = spt_rx_full, .sample = op_rxpass,
       .teardown = spt_rx_down },
-    { .name = "rxpass_min", .setup = spt_rx_min, .sample = op_rxpass,
+    { .name = "rxpass_min", .call = "dw1000_process_events",
+      .setup = spt_rx_min, .sample = op_rxpass,
       .teardown = spt_rx_down },
-    { .name = "eof2cb_rx", .setup = spt_rx_eof, .sample = op_eof2cb_rx,
+    { .name = "eof2cb_rx", .call = "dw1000_process_events",
+      .setup = spt_rx_eof, .sample = op_eof2cb_rx,
       .teardown = spt_rx_down, .raw_only = true },
-    { .name = "eof2cb_tx", .setup = spt_eof_tx_up, .sample = op_eof2cb_tx,
+    { .name = "eof2cb_tx", .call = "dw1000_process_events",
+      .setup = spt_eof_tx_up, .sample = op_eof2cb_tx,
       .teardown = spt_eof_tx_down, .raw_only = true },
-    { .name = "turnaround", .setup = spt_rx_turn, .sample = op_turnaround,
+    { .name = "turnaround", .call = SPT_CALL_TURNAROUND,
+      .setup = spt_rx_turn, .sample = op_turnaround,
       .teardown = spt_rx_down, .raw_only = true },
 };
 
@@ -933,12 +968,13 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
         }
     }
     snprintf(line, sizeof(line),
-             "SPIOP op=%s path=%s paths=%" PRIu32 " bytes=%s accesses=%s"
+             "SPIOP op=%s call=%s path=%s paths=%" PRIu32 " bytes=%s"
+             " accesses=%s"
              " count=%" PRIu32 " refused=%" PRIu32 " unfinished=%s other=%s"
              " aired=%s floored=%s"
              " median_ns=%s p99_ns=%s min_ns=%s max_ns=%s"
              " node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
-             op->name, v[V_RANK], npaths, v[V_BYTES], v[V_ACC],
+             op->name, op->call, v[V_RANK], npaths, v[V_BYTES], v[V_ACC],
              n, refused, v[V_UNFINISHED], v[V_OTHER], v[V_AIRED],
              v[V_FLOORED], v[V_MED], v[V_P99], v[V_MIN], v[V_MAX],
              fmt_str(o->node),

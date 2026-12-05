@@ -1107,36 +1107,39 @@ without it `spitime.c` compiles to nothing, and an application that
 runs the role stops its build (the Unix probe does). The suite pins
 the count against the table below.
 
-**The operations**, in run order. `bytes` as the driver's source
+**The operations**, in run order. `call=` names the public driver
+call or calls the sample times, `+` between several: for an event
+pass `dw1000_process_events`, but for `turnaround`, which times the
+calls `rx_ok` makes inside it. `bytes` as the driver's source
 explains it: each access is its SPI header (1 octet at sub-index 0, 2
 below 128, 3 above) and its data. Single buffered, `rxauto` off, no profiling
 option, a frame received since the reset:
 
-| `op`             | the call                                         | bytes |
-|------------------|--------------------------------------------------|------:|
-| `empty`          | none: the two clock reads alone                  |     0 |
-| `finfo`          | `dw1000_rx_get_frame_info()`: `RX_FINFO`         |     5 |
-| `rxread12`, `36`, `127` | `dw1000_rx_read_frame_data()`, n octets   | 1 + n |
-| `txwrite12`, `36`, `127` | `dw1000_tx_write_frame_data()`, n octets | 1 + n |
-| `rxstamp`        | `dw1000_rx_get_rmarker_time()`                   |     6 |
-| `status`         | `dw1000_pending_interrupt()`: `SYS_STATUS`, 4 octets |   5 |
-| `fctrl`          | `dw1000_tx_fctrl()`                              |     5 |
-| `txstart`        | `dw1000_tx_start()`, immediate: `SYS_CTRL`       |     2 |
-| `dxstart`        | `dw1000_txrx_set_time()` and `dw1000_tx_start()`, delayed |    33 |
-| `dxstamp`        | `dw1000_tx_extended_send()`, 36 octets, 40-bit timestamp at 0 |    75 |
-| `dxstamp10`      | the same, the timestamp at 10, inside the frame  |    76 |
-| `rxstart`        | `dw1000_rx_start()`, immediate                   |     8 |
-| `rxstart_nosync` | the same with `DW1000_RX_NO_DBLBUFF_SYNC`        |     3 |
-| `drift`          | `dw1000_rx_get_clock_drift()`: `RX_TTCKI`, `RX_TTCKO` |  10 |
-| `power`          | `dw1000_rx_get_power_estimate()`                 |    25 |
-| `tempvbat`       | `dw1000_read_temp_vbat()`, its 4 us wait included |   22 |
-| `rxframe`        | `capture_rx_frame()`'s calls on 36 octets        |   115 |
-| `txframe`        | `dw1000_tx_send()`, 36 octets, as `tx` sends     |    44 |
-| `txdone`         | `dw1000_process_events()` reporting a send's completion | count |
-| `rxpass`, `_min` | `dw1000_process_events()` reporting a frame, read out whole or minimally | count |
-| `eof2cb_rx`      | a received frame's end to `rx_ok`, on the chip's clock | count |
-| `eof2cb_tx`      | a sent frame's end to `tx_done`, on the chip's clock | count |
-| `turnaround`     | `rx_ok`'s start to its reply accepted: `dw1000_tx_extended_send()` | count |
+| `op`             | `call=`                                      | what is timed                                    | bytes |
+|------------------|----------------------------------------------|--------------------------------------------------|------:|
+| `empty`          | `-`                                          | the two clock reads alone                        |     0 |
+| `finfo`          | `dw1000_rx_get_frame_info`                   | `RX_FINFO`                                       |     5 |
+| `rxread12`, `36`, `127` | `dw1000_rx_read_frame_data`           | n octets                                         | 1 + n |
+| `txwrite12`, `36`, `127` | `dw1000_tx_write_frame_data`         | n octets                                         | 1 + n |
+| `rxstamp`        | `dw1000_rx_get_rmarker_time`                 | `RX_STAMP`                                       |     6 |
+| `status`         | `dw1000_pending_interrupt`                   | `SYS_STATUS`, 4 octets                           |     5 |
+| `fctrl`          | `dw1000_tx_fctrl`                            | `TX_FCTRL`                                       |     5 |
+| `txstart`        | `dw1000_tx_start`                            | immediate: `SYS_CTRL`                            |     2 |
+| `dxstart`        | `dw1000_txrx_set_time+dw1000_tx_start`       | delayed                                          |    33 |
+| `dxstamp`        | `dw1000_tx_extended_send`                    | 36 octets, 40-bit timestamp at 0                 |    75 |
+| `dxstamp10`      | `dw1000_tx_extended_send`                    | the same, the timestamp at 10, inside the frame  |    76 |
+| `rxstart`        | `dw1000_rx_start`                            | immediate                                        |     8 |
+| `rxstart_nosync` | `dw1000_rx_start`                            | the same with `DW1000_RX_NO_DBLBUFF_SYNC`        |     3 |
+| `drift`          | `dw1000_rx_get_clock_drift`                  | `RX_TTCKI`, `RX_TTCKO`                           |    10 |
+| `power`          | `dw1000_rx_get_power_estimate`               | the preamble count and the amplitudes            |    25 |
+| `tempvbat`       | `dw1000_read_temp_vbat`                      | its 4 us wait included                           |    22 |
+| `rxframe`        | `dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_rx_get_power_estimate+dw1000_rx_get_time_tracking+dw1000_rx_get_carrier_drift+dw1000_rx_get_diagnostics` | `capture_rx_frame()`'s calls on 36 octets | 115 |
+| `txframe`        | `dw1000_tx_send`                             | 36 octets, as `tx` sends                         |    44 |
+| `txdone`         | `dw1000_process_events`                      | the pass reporting a send's completion           | count |
+| `rxpass`, `_min` | `dw1000_process_events`                      | the pass reporting a frame, read out whole or minimally | count |
+| `eof2cb_rx`      | `dw1000_process_events`                      | a received frame's end to `rx_ok`, on the chip's clock | count |
+| `eof2cb_tx`      | `dw1000_process_events`                      | a sent frame's end to `tx_done`, on the chip's clock | count |
+| `turnaround`     | `dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_tx_extended_send` | `rx_ok`'s start to its reply accepted | count |
 
 **The event pass.** The last operations time
 `dw1000_process_events()` itself, the driver's whole handling of an

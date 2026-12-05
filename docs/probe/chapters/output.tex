@@ -561,7 +561,7 @@ Here the banner and one line, from the emulation, 20 samples:
 
 \begin{lstlisting}[style=out]
 SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
-SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 node=node role=spitime run=-
+SPIOP op=finfo call=dw1000_rx_get_frame_info path=0 paths=1 bytes=5 accesses=1 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 node=node role=spitime run=-
 \end{lstlisting}
 
 The banner gives the samples asked per operation (\texttt{count}), the clock (\texttt{clock}, \texttt{host}) and its rate (\texttt{clock\_hz}).
@@ -579,6 +579,7 @@ The host clock's rate is the port's cycle clock's, or 1000000 for \texttt{dw1000
     Key & What it is \\
     \midrule
     \texttt{op} & the operation; \texttt{empty} first, the two clock reads alone \\
+    \texttt{call} & the public driver call or calls the sample times, \texttt{+} between several; \texttt{dw1000\_process\_events} for an event pass, but for \texttt{turnaround}, the calls \texttt{rx\_ok} makes; \texttt{-} for \texttt{empty} \\
     \texttt{path}, \texttt{paths} & the line's rank among the operation's paths, 0 the most taken, and how many there were \\
     \texttt{bytes} & the octets on the SPI bus per call, SPI headers included; \texttt{-} when no sample was kept \\
     \texttt{accesses} & the register accesses per call, as the driver counted them; \texttt{-} when no sample was kept \\

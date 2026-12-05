@@ -929,9 +929,9 @@ order, one `SPIOP` line per path its samples took, the most taken first:
 
 ```text
 SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
-SPIOP op=empty path=0 paths=1 bytes=0 accesses=0 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=73 p99_ns=96 min_ns=70 max_ns=96 node=node role=spitime run=-
-SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 node=node role=spitime run=-
-SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=4459 p99_ns=4518 min_ns=4082 max_ns=4518 node=node role=spitime run=-
+SPIOP op=empty call=- path=0 paths=1 bytes=0 accesses=0 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=73 p99_ns=96 min_ns=70 max_ns=96 node=node role=spitime run=-
+SPIOP op=finfo call=dw1000_rx_get_frame_info path=0 paths=1 bytes=5 accesses=1 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 node=node role=spitime run=-
+SPIOP op=rxframe call=dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_rx_get_power_estimate+dw1000_rx_get_time_tracking+dw1000_rx_get_carrier_drift+dw1000_rx_get_diagnostics path=0 paths=1 bytes=115 accesses=19 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=4459 p99_ns=4518 min_ns=4082 max_ns=4518 node=node role=spitime run=-
 ```
 
 (From the emulation, `make tests`, 20 samples: not a Pi's times.)
@@ -948,6 +948,7 @@ SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 count=20 refused=0 unfinis
 | `governor` | the CPU frequency governor of the CPU the probe runs on; `-` when unknown |
 | `op`       | `empty` first: the two clock reads alone, 0 octets; its median is taken off the others |
 | `op`       | then the operations, as `DESIGN.md` tabulates them          |
+| `call`     | the public driver call or calls the sample times, `+` between several; `dw1000_process_events` for an event pass, but for `turnaround`, the calls `rx_ok` makes; `-` for `empty` |
 | `path`, `paths` | the line's rank among the operation's paths, 0 the most taken, and how many there were |
 | `bytes`    | octets on the SPI bus per call, SPI headers included; `-` when no sample was kept |
 | `accesses` | register accesses per call, as the driver counted them; `-` when no sample was kept |

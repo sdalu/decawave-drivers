@@ -88,40 +88,69 @@
 
 static const struct {
     const char *name;
+    const char *call;       /* call=: the public call(s) timed         */
     uint32_t    bytes;      /* LIVE: not pinned                         */
     bool        raw;        /* a difference of two spans: net is raw    */
 } want_ops[] = {
-    { .name = "empty", .bytes = 0 },
-    { .name = "finfo", .bytes = 5 },
-    { .name = "rxread12", .bytes = 13 },
-    { .name = "rxread36", .bytes = 37 },
-    { .name = "rxread127", .bytes = 128 },
-    { .name = "txwrite12", .bytes = 13 },
-    { .name = "txwrite36", .bytes = 37 },
-    { .name = "txwrite127", .bytes = 128 },
-    { .name = "rxstamp", .bytes = 6 },
-    { .name = "status", .bytes = 5 },
-    { .name = "fctrl", .bytes = 5 },
-    { .name = "txstart", .bytes = 2 },
-    { .name = "dxstart", .bytes = 33 },
+    { .name = "empty",
+      .call = "-", .bytes = 0 },
+    { .name = "finfo",
+      .call = "dw1000_rx_get_frame_info", .bytes = 5 },
+    { .name = "rxread12",
+      .call = "dw1000_rx_read_frame_data", .bytes = 13 },
+    { .name = "rxread36",
+      .call = "dw1000_rx_read_frame_data", .bytes = 37 },
+    { .name = "rxread127",
+      .call = "dw1000_rx_read_frame_data", .bytes = 128 },
+    { .name = "txwrite12",
+      .call = "dw1000_tx_write_frame_data", .bytes = 13 },
+    { .name = "txwrite36",
+      .call = "dw1000_tx_write_frame_data", .bytes = 37 },
+    { .name = "txwrite127",
+      .call = "dw1000_tx_write_frame_data", .bytes = 128 },
+    { .name = "rxstamp",
+      .call = "dw1000_rx_get_rmarker_time", .bytes = 6 },
+    { .name = "status",
+      .call = "dw1000_pending_interrupt", .bytes = 5 },
+    { .name = "fctrl",
+      .call = "dw1000_tx_fctrl", .bytes = 5 },
+    { .name = "txstart",
+      .call = "dw1000_tx_start", .bytes = 2 },
+    { .name = "dxstart",
+      .call = "dw1000_txrx_set_time+dw1000_tx_start", .bytes = 33 },
 #if DW1000_WITH_EXTENDED_SEND
     /* DW1000_WITH_PROFILING reads SYS_TIME once more for the latency */
-    { .name = "dxstamp", .bytes = 75 + (DW1000_WITH_PROFILING ? 6 : 0) },
-    { .name = "dxstamp10", .bytes = 76 + (DW1000_WITH_PROFILING ? 6 : 0) },
+    { .name = "dxstamp",
+      .call = "dw1000_tx_extended_send", .bytes = 75 + (DW1000_WITH_PROFILING ? 6 : 0) },
+    { .name = "dxstamp10",
+      .call = "dw1000_tx_extended_send", .bytes = 76 + (DW1000_WITH_PROFILING ? 6 : 0) },
 #endif
-    { .name = "rxstart", .bytes = 8 },
-    { .name = "rxstart_nosync", .bytes = 3 },
-    { .name = "drift", .bytes = 10 },
-    { .name = "power", .bytes = 25 },
-    { .name = "tempvbat", .bytes = 22 },
-    { .name = "rxframe", .bytes = 115 },
-    { .name = "txframe", .bytes = 44 },
-    { .name = "txdone", .bytes = LIVE },
-    { .name = "rxpass", .bytes = LIVE },
-    { .name = "rxpass_min", .bytes = LIVE },
-    { .name = "eof2cb_rx", .bytes = LIVE, .raw = true },
-    { .name = "eof2cb_tx", .bytes = LIVE, .raw = true },
-    { .name = "turnaround", .bytes = LIVE, .raw = true },
+    { .name = "rxstart",
+      .call = "dw1000_rx_start", .bytes = 8 },
+    { .name = "rxstart_nosync",
+      .call = "dw1000_rx_start", .bytes = 3 },
+    { .name = "drift",
+      .call = "dw1000_rx_get_clock_drift", .bytes = 10 },
+    { .name = "power",
+      .call = "dw1000_rx_get_power_estimate", .bytes = 25 },
+    { .name = "tempvbat",
+      .call = "dw1000_read_temp_vbat", .bytes = 22 },
+    { .name = "rxframe",
+      .call = "dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_rx_get_power_estimate+dw1000_rx_get_time_tracking+dw1000_rx_get_carrier_drift+dw1000_rx_get_diagnostics", .bytes = 115 },
+    { .name = "txframe",
+      .call = "dw1000_tx_send", .bytes = 44 },
+    { .name = "txdone",
+      .call = "dw1000_process_events", .bytes = LIVE },
+    { .name = "rxpass",
+      .call = "dw1000_process_events", .bytes = LIVE },
+    { .name = "rxpass_min",
+      .call = "dw1000_process_events", .bytes = LIVE },
+    { .name = "eof2cb_rx",
+      .call = "dw1000_process_events", .bytes = LIVE, .raw = true },
+    { .name = "eof2cb_tx",
+      .call = "dw1000_process_events", .bytes = LIVE, .raw = true },
+    { .name = "turnaround",
+      .call = "dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_tx_extended_send", .bytes = LIVE, .raw = true },
 };
 #define NOPS (sizeof(want_ops) / sizeof(want_ops[0]))
 
@@ -475,11 +504,11 @@ check_run(void)
     for (unsigned i = 0; i < NOPS; i++) {
 	const char *l = lines[i + 1];
 	const struct hooked *h = &hooked[i];
-	char op[48];
+	char op[256];
 	uint64_t bytes = 0, count, med, p99, min, max;
 
-	snprintf(op, sizeof(op), "SPIOP op=%s path=0 paths=1 ",
-		 want_ops[i].name);
+	snprintf(op, sizeof(op), "SPIOP op=%s call=%s path=0 paths=1 ",
+		 want_ops[i].name, want_ops[i].call);
 	if (strncmp(l, op, strlen(op)) != 0 ||
 	    strstr(l, " node=node role=spitime run=-") == NULL ||
 	    !field_u64(l, "bytes", &bytes) ||
@@ -729,7 +758,7 @@ step_unfinished(void)
 	char     pat[48];
 	unsigned seen = 0;
 
-	snprintf(pat, sizeof(pat), "SPIOP op=%s path=", ops[k]);
+	snprintf(pat, sizeof(pat), "SPIOP op=%s ", ops[k]);
 	for (unsigned i = 0; i < nlines; i++) {
 	    uint64_t count, unfinished;
 
@@ -769,8 +798,8 @@ step_badcrc(void)
     stub.bad_every = 0;
     pthread_mutex_unlock(&stub.lock);
 
-    snprintf(pass_o, sizeof(pass_o), "SPIOP op=rxpass_min path=");
-    snprintf(eof_o, sizeof(eof_o), "SPIOP op=eof2cb_rx path=");
+    snprintf(pass_o, sizeof(pass_o), "SPIOP op=rxpass_min ");
+    snprintf(eof_o, sizeof(eof_o), "SPIOP op=eof2cb_rx ");
     for (unsigned i = 0; i < nlines; i++) {
 	uint64_t n = 0;
 	const bool other = field_u64(lines[i], "other", &n) && n != 0;
@@ -794,7 +823,7 @@ step_badcrc(void)
 static const char *
 step_future(void)
 {
-    const char *pat = "SPIOP op=eof2cb_rx path=";
+    const char *pat = "SPIOP op=eof2cb_rx ";
     uint64_t med = 0, n = 0;
 
     receive_frames(FRAMES);
@@ -833,11 +862,12 @@ step_nosender(void)
     for (unsigned k = 0; k < nrx; k++) {
 	char pat[48];
 
-	snprintf(pat, sizeof(pat), "SPIOP op=%s path=- paths=0 ", rx_ops[k]);
+	snprintf(pat, sizeof(pat), "SPIOP op=%s ", rx_ops[k]);
 	bool seen = false;
 	for (unsigned i = 0; i < nlines; i++)
 	    if (strncmp(lines[i], pat, strlen(pat)) == 0) {
-		seen = strstr(lines[i], " count=0 refused=20 ") != NULL;
+		seen = strstr(lines[i], " path=- paths=0 ") != NULL &&
+		       strstr(lines[i], " count=0 refused=20 ") != NULL;
 		break;
 	    }
 	if (!seen)
