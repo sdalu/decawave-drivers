@@ -735,6 +735,42 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.8.1
+
+- `DW1000_WITH_SPI_COUNT` (Zephyr `CONFIG_DW1000_SPI_COUNT`): every
+  register access adds its octets, SPI header included, and one access
+  to two counters, read with `dw1000_spi_count_get()`. No clock is
+  read; 8 bytes in `dw1000_t`.
+- `DW1000_WITH_PROFILING_SPI`: each path counts its octets (per frame,
+  minimum to maximum, and the total, with the `rx_ok` callback's
+  share); `dw1000_tx_send()` and `dw1000_tx_sendv()` are profiled as
+  sends; a `done` path holds the event pass that reports a send's
+  completion and no frame; each path prints p50, p95, p99 and max.
+  The line from `dw1000_spi_profile_format()` is up to 988 bytes: give
+  it a 1024-byte buffer. The profile takes about 3.4 KiB in
+  `dw1000_t`.
+- The probe's two-way roles are `twr init` and `twr resp`, printed
+  `role=twr end=init|resp`. The verbs `twr_init` and `twr_resp` are
+  refused, naming the new form. `dw1000_probe_role_end()` is new;
+  `dw1000_probe_role_lookup()` takes the end word.
+- `spitime` needs `DW1000_WITH_SPI_COUNT`: without it the role
+  compiles to nothing, and the Unix probe's build stops. `--clock` is
+  gone, with `dw1000_probe_spitime_params::clock` and
+  `enum dw1000_probe_spitime_clock`: the run is on the host's clock.
+- `spitime` operations: the driver's event pass (`txdone`, `rxpass`,
+  `rxpass_min`, the minimal read-out of a ranging stack), the
+  latencies `eof2cb_rx` and `eof2cb_tx` (a frame's end to its callback,
+  on the chip's clock) and `turnaround` (`rx_ok` to its reply
+  accepted), and `dxstamp10`. `dxstamp`, `rxread12` and `txwrite12` are
+  gone.
+- `SPIOP` lines: one per path, a path being the octets and accesses
+  the call put on the bus; `call=` names the driver call the line
+  times; `bytes=` is the driver's count; `unfinished=`, `other=` and
+  `aired=` count the samples of those outcomes; `floored=` counts the
+  samples the empty median takes to 0. The banner adds `clock_kind=`,
+  `opt=`, `sched=` and `governor=`. Double buffered, the role waits
+  for two frames before its operations.
+
 ### 1.8.0
 
 - The probe gains the `spitime` role: `probe spitime COUNT` times each
