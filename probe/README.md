@@ -929,9 +929,9 @@ order, one `SPIOP` line per path its samples took, the most taken first:
 
 ```text
 SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
-SPIOP op=empty path=0 paths=1 bytes=0 accesses=0 outcome=ok count=20 refused=0 floored=0 median_ns=73 p99_ns=96 min_ns=70 max_ns=96 raw_median_ns=73 raw_p99_ns=96 node=node role=spitime run=-
-SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
-SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 outcome=ok count=20 refused=0 floored=0 median_ns=4459 p99_ns=4518 min_ns=4082 max_ns=4518 raw_median_ns=4532 raw_p99_ns=4591 node=node role=spitime run=-
+SPIOP op=empty path=0 paths=1 bytes=0 accesses=0 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=73 p99_ns=96 min_ns=70 max_ns=96 raw_median_ns=73 raw_p99_ns=96 node=node role=spitime run=-
+SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
+SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=4459 p99_ns=4518 min_ns=4082 max_ns=4518 raw_median_ns=4532 raw_p99_ns=4591 node=node role=spitime run=-
 ```
 
 (From the emulation, `make tests`, 20 samples: not a Pi's times.)
@@ -951,18 +951,20 @@ SPIOP op=rxframe path=0 paths=1 bytes=115 accesses=19 outcome=ok count=20 refuse
 | `path`, `paths` | the line's rank among the operation's paths, 0 the most taken, and how many there were |
 | `bytes`    | octets on the SPI bus per call, SPI headers included; `-` when no sample was kept |
 | `accesses` | register accesses per call, as the driver counted them; `-` when no sample was kept |
-| `outcome`  | `ok`; `unfinished`: a send whose completion never came, taken back by `TRXOFF`, the call's time kept; `other`: an event pass that reported something else than its event; `aired`: a delayed send taken back so near its instant, or after it, that it may have gone on the air (a host stall) |
 | `refused`  | the operation's samples whose call was refused (a send busy or too late), not timed |
+| `unfinished` | the line's samples of a send whose completion never came, taken back by `TRXOFF`, the call's time kept |
+| `other`    | the line's samples of an event pass that reported something else than its event, the pass's time kept |
+| `aired`    | the line's samples of a delayed send taken back so near its instant, or after it, that it may have gone on the air (a host stall) |
 | `floored`  | the line's samples faster than the `empty` median, whose net time reads 0 |
 | `median_ns`, `p99_ns` | net of the `empty` median, nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
 | `min_ns`, `max_ns` | the fastest and the slowest sample, net             |
 | `raw_median_ns`, `raw_p99_ns` | the same ranks, before the `empty` median is taken off |
 
 `driver`, `app` and `firmware` are the rxoffstep banner's. A path is a
-set of samples with the same octets and accesses, and the same
-outcome: a call that took another branch of the driver, or a send that
-never completed, is a line of its own rather than a sample lost or
-mixed in. The summary line is `spitime: N operations, K samples kept, D
+set of samples with the same octets and accesses: a call that took
+another branch of the driver is a line of its own rather than a sample
+lost or mixed in. The figures of a line cover every sample on it,
+those counted in `unfinished`, `other` and `aired` included. The summary line is `spitime: N operations, K samples kept, D
 dropped`. `bytes` and `accesses` are the driver's own count
 (`DW1000_WITH_SPI_COUNT`, which `build.sh` sets): the role needs it.
 
@@ -970,16 +972,16 @@ The last operations time the driver's event pass,
 `dw1000_process_events()`: `txdone`, the pass that reports a send's
 completion; `rxpass`, the pass that reports a frame, read out as the
 probe does; and `rxpass_min`, the same with the minimal read-out a
-ranging stack makes, the frame and its RMARKER time. Then the latencies: `eof2cb_rx` and `eof2cb_tx`, a
-frame's end on the air to its callback on the chip's clock, and
+ranging stack makes, the frame and its RMARKER time. Then the
+latencies: `eof2cb_rx` and `eof2cb_tx`, a frame's end on the air to its callback on the chip's clock, and
 `turnaround`, `rx_ok`'s start to its reply accepted. `DESIGN.md`'s
 table pins none of their octets. A reception pass waits up to 1 s
 for each frame: `count` frames each, four times, so at a 10 ms gap
-1000 samples take 40 s. Three waits in a row with no event (no sender) give the
-operation up, the rest of its samples refused, and the run warns: a
-run without a sender ends in seconds. A pass that reported something
-else than its event is `outcome=other`, its time the pass's own on the
-run's clock.
+1000 samples take 40 s. Three waits in a row with no event (no
+sender) give the operation up, the rest of its samples refused, and
+the run warns: a run without a sender ends in seconds. A pass that
+reported something else than its event is counted in `other`, its
+time the pass's own on the host clock.
 
 The Pi probe keeps up to 100000 samples per operation (`count`), a
 board's build 1000: at 1000 the p99 rests on the ten slowest samples,

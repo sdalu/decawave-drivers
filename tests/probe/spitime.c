@@ -488,7 +488,7 @@ check_run(void)
 	    !field_u64(l, "min_ns", &min) || !field_u64(l, "max_ns", &max) ||
 	    !field_u64(l, "raw_median_ns", &rmed) ||
 	    !field_u64(l, "raw_p99_ns", &rp99) ||
-	    strstr(l, " outcome=ok ") == NULL ||
+	    strstr(l, " unfinished=0 other=0 aired=0 ") == NULL ||
 	    strstr(l, " refused=0 ") == NULL)
 	    return REASON("line %u: %s", i + 1, l);
 	if (count != COUNT || min > med || med > p99 || p99 > max ||
@@ -705,9 +705,8 @@ step_table(void)
 }
 
 /* Every other send left without its completion: txstart and txframe each
- * take two paths, the completed sends (outcome=ok) and the ones taken back
- * (outcome=unfinished), one line each, the most taken first, their counts
- * the run's. */
+ * keep one line, every sample on it, the sends taken back counted in
+ * unfinished=. */
 static const char *
 step_unfinished(void)
 {
@@ -730,35 +729,30 @@ step_unfinished(void)
 
     for (unsigned k = 0; k < 2 && why == NULL; k++) {
 	char     pat[48];
-	uint64_t total = 0, last = UINT64_MAX;
-	unsigned seen = 0, ok = 0, unfinished = 0;
+	unsigned seen = 0;
 
 	snprintf(pat, sizeof(pat), "SPIOP op=%s path=", ops[k]);
 	for (unsigned i = 0; i < nlines; i++) {
-	    uint64_t path, count;
+	    uint64_t count, unfinished;
 
 	    if (strncmp(lines[i], pat, strlen(pat)) != 0)
 		continue;
-	    if (!field_u64(lines[i], "path", &path) || path != seen ||
-		strstr(lines[i], " paths=2 ") == NULL ||
-		!field_u64(lines[i], "count", &count) || count > last)
-		return REASON("line: %s", lines[i]);
-	    ok         += strstr(lines[i], " outcome=ok ") != NULL;
-	    unfinished += strstr(lines[i], " outcome=unfinished ") != NULL;
-	    total      += count;
-	    last        = count;
 	    seen++;
+	    if (strstr(lines[i], " path=0 paths=1 ") == NULL ||
+		!field_u64(lines[i], "count", &count) || count != COUNT ||
+		!field_u64(lines[i], "unfinished", &unfinished) ||
+		unfinished != COUNT / 2)
+		return REASON("line: %s", lines[i]);
 	}
-	if (seen != 2 || ok != 1 || unfinished != 1 || total != COUNT)
-	    why = REASON("%s: %u lines, %u ok, %u unfinished, %" PRIu64
-			 " samples", ops[k], seen, ok, unfinished, total);
+	if (seen != 1)
+	    why = REASON("%s: %u lines", ops[k], seen);
     }
     return why;
 }
 
 /* Every other frame with a bad CRC: the passes that took an error rather
- * than a frame are a path of their own, outcome=other, and keep the
- * pass's time on the host clock: an eof2cb_rx line of them reads what a
+ * than a frame are counted in other=, on a path of their own (an error
+ * pass reads other octets), and keep the pass's time on the host clock: an eof2cb_rx line of them reads what a
  * reception pass of the same kind does, not a 64th of it. */
 static const char *
 step_badcrc(void)
@@ -780,7 +774,8 @@ step_badcrc(void)
     snprintf(pass_o, sizeof(pass_o), "SPIOP op=rxpass_min path=");
     snprintf(eof_o, sizeof(eof_o), "SPIOP op=eof2cb_rx path=");
     for (unsigned i = 0; i < nlines; i++) {
-	const bool other = strstr(lines[i], " outcome=other ") != NULL;
+	uint64_t n = 0;
+	const bool other = field_u64(lines[i], "other", &n) && n != 0;
 
 	if (other && strncmp(lines[i], pass_o, strlen(pass_o)) == 0)
 	    (void)field_u64(lines[i], "raw_median_ns", &pass_raw);
@@ -788,21 +783,21 @@ step_badcrc(void)
 	    (void)field_u64(lines[i], "raw_median_ns", &eof_raw);
     }
     if (pass_raw == 0 || eof_raw == 0)
-	why = REASON("no outcome=other line: rxpass_min %" PRIu64
+	why = REASON("no other= line: rxpass_min %" PRIu64
 		     ", eof2cb_rx %" PRIu64, pass_raw, eof_raw);
     else if (eof_raw * 8 < pass_raw)
-	why = REASON("eof2cb_rx outcome=other reads %" PRIu64 " ns, an"
+	why = REASON("eof2cb_rx other= reads %" PRIu64 " ns, an"
 		     " error pass %" PRIu64 " ns", eof_raw, pass_raw);
     return why;
 }
 
 /* Frames stamped ahead of the chip's clock: an end-of-frame latency that
- * does not hold is outcome other and keeps its pass's time, never 0. */
+ * does not hold is counted in other= and keeps its pass's time, never 0. */
 static const char *
 step_future(void)
 {
     const char *pat = "SPIOP op=eof2cb_rx path=";
-    uint64_t med = 0;
+    uint64_t med = 0, n = 0;
 
     receive_frames(FRAMES);
     pthread_mutex_lock(&stub.lock);
@@ -814,10 +809,10 @@ step_future(void)
     pthread_mutex_unlock(&stub.lock);
     for (unsigned i = 0; i < nlines; i++)
 	if (strncmp(lines[i], pat, strlen(pat)) == 0 &&
-	    strstr(lines[i], " outcome=other ") != NULL)
+	    field_u64(lines[i], "other", &n) && n != 0)
 	    (void)field_u64(lines[i], "raw_median_ns", &med);
     return med != 0 ? NULL
-		    : REASON("eof2cb_rx: no outcome=other line, or one at 0 ns");
+		    : REASON("eof2cb_rx: no other= line, or one at 0 ns");
 }
 
 /* No sender: each reception pass gives up after three waits for nothing,
@@ -968,9 +963,9 @@ main(void)
     step("single buffered, no frame yet: every operation, its octets on"
 	 " the bus", step_no_frame());
     step("single buffered, after a frame: the table", step_table());
-    step("a send left without its completion: a path of its own",
+    step("a send left without its completion: counted unfinished",
 	 step_unfinished());
-    step("frames with a bad CRC: outcome other, the pass's time",
+    step("frames with a bad CRC: counted other, the pass's time",
 	 step_badcrc());
     step("no sender: the passes give up, the run ends",
 	 step_nosender());

@@ -1072,13 +1072,22 @@ of the raw times are the net ones': a line gives both, `raw_` for the
 raw, and `floored=` counts the samples the floor took to 0.
 
 **Paths, not one first sample.** The samples of one operation are
-grouped by their octets and accesses, and by their outcome
-(`ok`, or `unfinished`: a send whose completion never came, taken back
-by `TRXOFF`), and each path is a line, the most taken first (`path=0`).
-A sample that took another branch of the driver is then neither lost
-nor mixed in, and a send that never completed keeps its call's time on
-a line of its own. A refused call (`refused=`) has no time to keep.
-At most eight paths; more are refused.
+grouped by their octets and accesses, and each path is a line, the
+most taken first (`path=0`). An operation whose calls all put the same
+octets on the bus has one line. A sample that took another branch of
+the driver is then neither lost nor mixed in. A refused call
+(`refused=`) has no time to keep. At most eight paths; more are
+refused.
+
+**Outcomes, counted.** A sample whose call did not end as it should is
+kept on its path's line and counted there: `unfinished=`, a send whose
+completion never came, taken back by `TRXOFF`; `other=`, an event pass
+that reported something else than its event; `aired=`, a delayed send
+taken back so near its instant that it may have gone on the air. The
+line's median, P99, minimum and maximum cover every sample on it,
+whatever its outcome: an unfinished or aired send's call time, and an
+other pass's whole time on the host clock, even on a latency's line.
+A line whose counts are not all 0 is read with them in mind.
 
 **What the banner records.** Beside the clock, the build's
 optimisation (`opt=`, the Pi build's `OPT`, `-O2` by default), the
@@ -1137,13 +1146,13 @@ pass does. A wake with nothing pending (an edge an unmask
 left) is waited past. A delayed send (`dxstart`, `dxstamp`, the
 turnaround's reply) is set 10 ms out and taken back at once; a host
 stall can hold the take-back past the instant, and the frame then goes
-on the air: a take-back within 1 ms of the instant or after it marks
-the sample `aired`. Three waits in a row that end with no event give
+on the air: a take-back within 1 ms of the instant or after it counts
+the sample in `aired=`. Three waits in a row that end with no event give
 the operation up, the rest of its samples refused (`gave_up` in the
 result): with no sender, four operations at 1 s a wait would
 otherwise take days. A latency sample says its ticks are the chip's;
 one that took another event than its own keeps the pass's time on
-the run's clock. `txdone` sends at once, untimed, then times the
+the host clock, counted in `other=`. `txdone` sends at once, untimed, then times the
 pass that reports the completion. The reception passes need a sender:
 the receiver is kept up, re-armed by `rx_ok` single buffered as a stack
 does and by the driver double buffered. `rxpass` reads the frame out
@@ -1162,7 +1171,7 @@ the configured delays (`dw1000_config_t`). They hold the interrupt, the
 host's wake, the pass's first reads, and the chip's own decoding after
 the last bit, which no host can shorten: their minimum is that floor.
 A difference past half the 40-bit period is stamps that do not hold:
-`outcome=other`. `turnaround` is what a responder adds after `rx_ok`
+counted in `other=`. `turnaround` is what a responder adds after `rx_ok`
 begins: the minimal read-out and the reply, an extended send with its
 timestamp inside the frame, dated from its own `SYS_TIME` read and set
 10 ms out, then taken back; on the host clock, refused when the chip

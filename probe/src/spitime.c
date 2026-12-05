@@ -102,11 +102,11 @@ void _dw1000_probe_spitime_sample(const char *op, uint32_t raw_ns,
 
 /* What became of a sample: the call returned as it should (ok); a send
  * whose completion never came, taken back by TRXOFF (unfinished); a
- * pass that took something else than the event it waited for (other). */
-enum { SPT_OK, SPT_UNFINISHED, SPT_OTHER, SPT_AIRED };
-static const char *const spt_outcome_name[] = {
-    "ok", "unfinished", "other", "aired",
-};
+ * pass that took something else than the event it waited for (other); a
+ * delayed send taken back so near its instant that it may have gone on
+ * the air (aired). Every outcome is kept; each but ok is counted on
+ * the line. */
+enum { SPT_OK, SPT_UNFINISHED, SPT_OTHER, SPT_AIRED, SPT_OUTCOMES };
 
 struct spt {
     dw1000_t   *dw;
@@ -163,7 +163,7 @@ static struct spt *spt_cur;
 /* A send started: its completion waited for, so that the transmitter is
  * free for the next sample (no SPI read in _dw1000_tx_on_air()); taken
  * back by TRXOFF if none comes, and the sample marked unfinished: the
- * call's time stands, on a path of its own (outcome=unfinished). */
+ * call's time stands, counted in unfinished=. */
 static void
 spt_tx_wait(struct spt *s, uint32_t before)
 {
@@ -774,8 +774,8 @@ static const struct spt_op spt_ops[] = {
 /*======================================================================*/
 
 /* The paths one operation's samples took, told apart by their octets
- * and accesses, and by whether a send's completion came: one line
- * each, the most taken first. More than SPT_PATHS_MAX are refused. */
+ * and accesses: one line each, the most taken first. More than
+ * SPT_PATHS_MAX are refused. */
 #define SPT_PATHS_MAX 8u
 
 /* Waits in a row with no event after which a pass operation gives up. */
@@ -783,9 +783,9 @@ static const struct spt_op spt_ops[] = {
 
 struct spt_path {
     uint32_t bytes, accesses;
-    uint8_t  outcome;       /* SPT_OK, SPT_UNFINISHED, SPT_OTHER       */
     uint32_t n;             /* samples on the path                     */
     uint32_t floored;       /* of them, below the empty median: net 0  */
+    uint32_t outcomes[SPT_OUTCOMES]; /* of them, per outcome            */
 };
 
 /* One operation's samples, static as the header says: the path's index
@@ -873,21 +873,18 @@ spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
     emit_line(line);
 }
 
-/* The index of the path @p b, @p a, @p outcome in @p paths,
- * added if new; SPT_PATHS_MAX when the table is full. */
+/* The index of the path @p b, @p a in @p paths, added if new;
+ * SPT_PATHS_MAX when the table is full. */
 static uint32_t
 spt_path_of(struct spt_path *paths, uint32_t *npaths, uint32_t b,
-            uint32_t a, uint8_t outcome)
+            uint32_t a)
 {
     for (uint32_t i = 0; i < *npaths; i++)
-        if (paths[i].bytes == b && paths[i].accesses == a &&
-            paths[i].outcome == outcome)
+        if (paths[i].bytes == b && paths[i].accesses == a)
             return i;
     if (*npaths == SPT_PATHS_MAX)
         return SPT_PATHS_MAX;
-    paths[*npaths] = (struct spt_path){
-        .bytes = b, .accesses = a, .outcome = outcome,
-    };
+    paths[*npaths] = (struct spt_path){ .bytes = b, .accesses = a };
     return (*npaths)++;
 }
 
@@ -900,8 +897,8 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
          uint32_t off, const struct dw1000_probe_origin *o,
          void (*emit_line)(const char *line))
 {
-    enum { V_RANK, V_BYTES, V_ACC, V_FLOORED, V_MED, V_P99, V_MIN, V_MAX,
-           V_RMED, V_RP99, V_N };
+    enum { V_RANK, V_BYTES, V_ACC, V_UNFINISHED, V_OTHER, V_AIRED,
+           V_FLOORED, V_MED, V_P99, V_MIN, V_MAX, V_RMED, V_RP99, V_N };
     char line[DW1000_PROBE_RECORD_MAX];
     char v[V_N][12];
     const uint32_t n = path != NULL ? path->n : 0;
@@ -916,7 +913,11 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
         const uint32_t p99 = (uint32_t)(((uint64_t)n * 99 + 99) / 100);
         const uint32_t at[] = {
             [V_RANK] = rank, [V_BYTES] = path->bytes,
-            [V_ACC] = path->accesses, [V_FLOORED] = path->floored,
+            [V_ACC] = path->accesses,
+            [V_UNFINISHED] = path->outcomes[SPT_UNFINISHED],
+            [V_OTHER] = path->outcomes[SPT_OTHER],
+            [V_AIRED] = path->outcomes[SPT_AIRED],
+            [V_FLOORED] = path->floored,
             [V_MED] = med - 1, [V_P99] = p99 - 1, [V_MIN] = 0,
             [V_MAX] = n - 1, [V_RMED] = med - 1, [V_RP99] = p99 - 1,
         };
@@ -934,12 +935,13 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
     }
     snprintf(line, sizeof(line),
              "SPIOP op=%s path=%s paths=%" PRIu32 " bytes=%s accesses=%s"
-             " outcome=%s count=%" PRIu32 " refused=%" PRIu32 " floored=%s"
+             " count=%" PRIu32 " refused=%" PRIu32 " unfinished=%s other=%s"
+             " aired=%s floored=%s"
              " median_ns=%s p99_ns=%s min_ns=%s max_ns=%s raw_median_ns=%s"
              " raw_p99_ns=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
              op->name, v[V_RANK], npaths, v[V_BYTES], v[V_ACC],
-             path != NULL ? spt_outcome_name[path->outcome] : "-", n,
-             refused, v[V_FLOORED], v[V_MED], v[V_P99], v[V_MIN], v[V_MAX],
+             n, refused, v[V_UNFINISHED], v[V_OTHER], v[V_AIRED],
+             v[V_FLOORED], v[V_MED], v[V_P99], v[V_MIN], v[V_MAX],
              v[V_RMED], v[V_RP99], fmt_str(o->node),
              DW1000_PROBE_ROLE_ARGS(o->role));
     emit_line(line);
@@ -984,7 +986,7 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
         }
         idle = 0;
         const uint32_t pi = spt_path_of(paths, &npaths, s->octets,
-                                        s->accesses, s->outcome);
+                                        s->accesses);
         if (pi == SPT_PATHS_MAX) {
             /* A ninth path: refused */
             refused++;
@@ -995,6 +997,7 @@ spt_run_op(struct spt *s, const struct spt_op *op, uint32_t count,
         const uint32_t net = raw > off ? raw - off : 0;
 
         paths[pi].n++;
+        paths[pi].outcomes[s->outcome]++;
         paths[pi].floored += off != 0 && raw < off;
         SPT_SAMPLE(op->name, raw, net);
         spt_key[kept++] = ((uint64_t)pi << 32) | raw;

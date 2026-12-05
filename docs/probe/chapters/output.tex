@@ -561,7 +561,7 @@ Here the banner and one line, from the emulation, 20 samples:
 
 \begin{lstlisting}[style=out]
 SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
-SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 outcome=ok count=20 refused=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
+SPIOP op=finfo path=0 paths=1 bytes=5 accesses=1 count=20 refused=0 unfinished=0 other=0 aired=0 floored=0 median_ns=196 p99_ns=328 min_ns=192 max_ns=328 raw_median_ns=269 raw_p99_ns=401 node=node role=spitime run=-
 \end{lstlisting}
 
 The banner gives the samples asked per operation (\texttt{count}), the clock (\texttt{clock}, \texttt{host}) and its rate (\texttt{clock\_hz}).
@@ -582,9 +582,11 @@ The host clock's rate is the port's cycle clock's, or 1000000 for \texttt{dw1000
     \texttt{path}, \texttt{paths} & the line's rank among the operation's paths, 0 the most taken, and how many there were \\
     \texttt{bytes} & the octets on the SPI bus per call, SPI headers included; \texttt{-} when no sample was kept \\
     \texttt{accesses} & the register accesses per call, as the driver counted them; \texttt{-} when no sample was kept \\
-    \texttt{outcome} & \texttt{ok}; \texttt{unfinished}, a send whose completion never came; \texttt{other}, a pass that reported something else than its event; \texttt{aired}, a delayed send taken back so near its instant that it may have gone on the air \\
     \texttt{count} & the samples on the line's path \\
     \texttt{refused} & the operation's samples whose call was refused, not timed \\
+    \texttt{unfinished} & the line's samples of a send whose completion never came \\
+    \texttt{other} & the line's samples of a pass that reported something else than its event \\
+    \texttt{aired} & the line's samples of a delayed send taken back so near its instant that it may have gone on the air \\
     \texttt{floored} & the samples faster than the \texttt{empty} median, net 0 \\
     \texttt{median\_ns} & the median, net, nearest rank: the $\lceil n/2 \rceil$-th sample, in \unit{\ns} \\
     \texttt{p99\_ns} & the 99th percentile, net, nearest rank: the $\lceil 0.99\,n \rceil$-th sample \\
@@ -599,8 +601,8 @@ Every sample but \texttt{empty}'s is net of the \texttt{empty} line's median, fl
 The \texttt{empty} line itself is raw.
 The raw ranks are given beside the net ones.
 
-A path is the samples with the same octets and accesses, and the same outcome.
-A call that took another branch of the driver is a line of its own, and so is a send whose completion never came, taken back by \texttt{TRXOFF}: its call's time stands.
+A path is the samples with the same octets and accesses: a call that took another branch of the driver is a line of its own.
+A line's figures cover every sample on it, those counted in \texttt{unfinished}, \texttt{other} and \texttt{aired} included: a send whose completion never came keeps its call's time, a pass that took another event its own time.
 A refused call, a send busy or too late, has no time and is counted in \texttt{refused}.
 
 The Pi probe keeps up to 100000 samples per operation, a board's build 1000.
