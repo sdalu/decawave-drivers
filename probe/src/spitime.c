@@ -217,7 +217,6 @@ spt_rxread(struct spt *s, size_t n)
     return true;
 }
 
-static bool op_rxread12(struct spt *s)  { return spt_rxread(s, 12);  }
 static bool op_rxread36(struct spt *s)  { return spt_rxread(s, 36);  }
 static bool op_rxread127(struct spt *s) { return spt_rxread(s, 127); }
 
@@ -228,7 +227,6 @@ spt_txwrite(struct spt *s, size_t n)
     return true;
 }
 
-static bool op_txwrite12(struct spt *s)  { return spt_txwrite(s, 12);  }
 static bool op_txwrite36(struct spt *s)  { return spt_txwrite(s, 36);  }
 static bool op_txwrite127(struct spt *s) { return spt_txwrite(s, 127); }
 
@@ -305,10 +303,9 @@ op_dxstart(struct spt *s)
     return rc == 0;
 }
 
-/* The extended send's timestamp, 40 bits: at the frame's start
- * (dxstamp), and at TS_OFFSET_IN, inside the frame as after a MAC
- * header, where its write takes a 2-octet SPI header (dxstamp10). */
-#define TS_OFFSET     0u
+/* The extended send's timestamp, 40 bits, at TS_OFFSET_IN: inside the
+ * frame as after a MAC header, where its write takes a 2-octet SPI
+ * header. */
 #define TS_OFFSET_IN  10u
 
 /* The extended send's flags, as a responder's reply and the delayed tx
@@ -320,11 +317,12 @@ op_dxstart(struct spt *s)
                       DW1000_TX_DELAYED_DELAY)
 
 #if DW1000_WITH_EXTENDED_SEND
-/* The delayed tx role's send (solo.c): the frame, its frame control, the
- * dating SYS_TIME read, DX_TIME, the timestamp, the delayed start; then
- * taken back by TRXOFF. No retry: a late one is dropped. */
+/* The delayed tx role's send (solo.c), its timestamp at TS_OFFSET_IN:
+ * the frame, its frame control, the dating SYS_TIME read, DX_TIME, the
+ * timestamp, the delayed start; then taken back by TRXOFF. No retry: a
+ * late one is dropped. */
 static bool
-spt_dxstamp(struct spt *s, size_t ts_offset)
+op_dxstamp10(struct spt *s)
 {
     const uint32_t lead =
         (uint32_t)DW1000_USEC_TO_CLOCK((uint64_t)SPT_LEAD_US);
@@ -335,21 +333,9 @@ spt_dxstamp(struct spt *s, size_t ts_offset)
     memcpy(frame, s->frame, sizeof(frame));
     SPT_TIME(s, rc = dw1000_tx_extended_send(s->dw, frame, sizeof(frame),
                      SPT_DX_FLAGS | DW1000_TX_DELAYED_RETRY_DELAY,
-                     ts_offset, lead, (uint32_t)0));
+                     (size_t)TS_OFFSET_IN, lead, (uint32_t)0));
     spt_takeback(s, armed);
     return rc == 0;
-}
-
-static bool
-op_dxstamp(struct spt *s)
-{
-    return spt_dxstamp(s, TS_OFFSET);
-}
-
-static bool
-op_dxstamp10(struct spt *s)
-{
-    return spt_dxstamp(s, TS_OFFSET_IN);
 }
 #endif
 
@@ -747,14 +733,10 @@ static const struct spt_op spt_ops[] = {
     { .name = "empty", .call = "-", .sample = op_empty },
     { .name = "finfo", .call = "dw1000_rx_get_frame_info",
       .sample = op_finfo },
-    { .name = "rxread12", .call = "dw1000_rx_read_frame_data",
-      .sample = op_rxread12 },
     { .name = "rxread36", .call = "dw1000_rx_read_frame_data",
       .sample = op_rxread36 },
     { .name = "rxread127", .call = "dw1000_rx_read_frame_data",
       .sample = op_rxread127 },
-    { .name = "txwrite12", .call = "dw1000_tx_write_frame_data",
-      .sample = op_txwrite12 },
     { .name = "txwrite36", .call = "dw1000_tx_write_frame_data",
       .sample = op_txwrite36 },
     { .name = "txwrite127", .call = "dw1000_tx_write_frame_data",
@@ -769,8 +751,6 @@ static const struct spt_op spt_ops[] = {
     { .name = "dxstart", .call = "dw1000_txrx_set_time+dw1000_tx_start",
       .setup = spt_load_short, .sample = op_dxstart },
 #if DW1000_WITH_EXTENDED_SEND
-    { .name = "dxstamp", .call = "dw1000_tx_extended_send",
-      .sample = op_dxstamp },
     { .name = "dxstamp10", .call = "dw1000_tx_extended_send",
       .sample = op_dxstamp10 },
 #endif

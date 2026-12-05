@@ -436,7 +436,8 @@ Run \texttt{probe tx} on another node, at a short gap, for the whole run: the ro
 Before its operations it listens up to \qty{2}{\s} for one frame, two double buffered, any sender's.
 The last operations time the driver's event pass, \texttt{dw1000\_process\_events()}.
 \texttt{txdone} is the pass that reports a send's completion.
-\texttt{rxpass} is the pass that reports a frame, read out as the probe does; \texttt{rxpass\_min} takes the minimal read-out of a ranging stack: the frame and its RMARKER time.
+\texttt{rxpass} is the pass that reports a frame with the probe's full read-out, the probe's own figure.
+\texttt{rxpass\_min} takes the minimal read-out of a ranging stack, the frame and its RMARKER time: it is the per-frame driver figure to set beside the driver's SPI profile.
 \texttt{eof2cb\_rx} and \texttt{eof2cb\_tx} are a frame's end on the air to its callback, on the chip's clock, and \texttt{turnaround} \texttt{rx\_ok}'s start to its reply accepted.
 A reception pass waits up to \qty{1}{\s} for its frame: at a \qty{10}{\ms} gap, 1000 samples of the four take \qty{40}{\s}.
 Three waits in a row with no event give the operation up, its other samples refused, and the run warns.
@@ -446,9 +447,9 @@ The lines are in \cref{sec:output-spitime}.
 
 The operations, in run order:
 
-{\raggedright\texttt{empty}, \texttt{finfo}, \texttt{rxread12}, \texttt{rxread36}, \texttt{rxread127}, \texttt{txwrite12}, \texttt{txwrite36}, \texttt{txwrite127}, \texttt{rxstamp}, \texttt{status}, \texttt{fctrl}, \texttt{txstart}, \texttt{dxstart}, \texttt{dxstamp}, \texttt{rxstart}, \texttt{rxstart\_nosync}, \texttt{drift}, \texttt{power}, \texttt{tempvbat}, \texttt{rxframe}, \texttt{txframe}.\par}
+{\raggedright\texttt{empty}, \texttt{finfo}, \texttt{rxread36}, \texttt{rxread127}, \texttt{txwrite36}, \texttt{txwrite127}, \texttt{rxstamp}, \texttt{status}, \texttt{fctrl}, \texttt{txstart}, \texttt{dxstart}, \texttt{dxstamp10}, \texttt{rxstart}, \texttt{rxstart\_nosync}, \texttt{drift}, \texttt{power}, \texttt{tempvbat}, \texttt{rxframe}, \texttt{txframe}, \texttt{txdone}, \texttt{rxpass}, \texttt{rxpass\_min}, \texttt{eof2cb\_rx}, \texttt{eof2cb\_tx}, \texttt{turnaround}.\par}
 
-The driver call of each, and the octets it puts on the bus, are in \texttt{probe/DESIGN.md}, \enquote{The spitime role}.
+The driver call of each is the \texttt{call} of its line (\cref{tab:output-spiop}).
 
 The Zephyr board does not run the role yet.
 

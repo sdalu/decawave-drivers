@@ -54,7 +54,7 @@
 #endif
 
 /** @brief The octets of the frame the frame operations read and send
- *         (rxframe, txframe, dxstamp), the CRC included for rxframe. */
+ *         (rxframe, txframe, dxstamp10), the CRC included for rxframe. */
 #define DW1000_PROBE_SPITIME_FRAME_LEN 36u
 
 /** @brief How long a run waits for a frame before its operations, in us:

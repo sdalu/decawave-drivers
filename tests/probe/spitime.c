@@ -96,14 +96,10 @@ static const struct {
       .call = "-", .bytes = 0 },
     { .name = "finfo",
       .call = "dw1000_rx_get_frame_info", .bytes = 5 },
-    { .name = "rxread12",
-      .call = "dw1000_rx_read_frame_data", .bytes = 13 },
     { .name = "rxread36",
       .call = "dw1000_rx_read_frame_data", .bytes = 37 },
     { .name = "rxread127",
       .call = "dw1000_rx_read_frame_data", .bytes = 128 },
-    { .name = "txwrite12",
-      .call = "dw1000_tx_write_frame_data", .bytes = 13 },
     { .name = "txwrite36",
       .call = "dw1000_tx_write_frame_data", .bytes = 37 },
     { .name = "txwrite127",
@@ -120,10 +116,8 @@ static const struct {
       .call = "dw1000_txrx_set_time+dw1000_tx_start", .bytes = 33 },
 #if DW1000_WITH_EXTENDED_SEND
     /* DW1000_WITH_PROFILING reads SYS_TIME once more for the latency */
-    { .name = "dxstamp",
-      .call = "dw1000_tx_extended_send", .bytes = 75 + (DW1000_WITH_PROFILING ? 6 : 0) },
-    { .name = "dxstamp10",
-      .call = "dw1000_tx_extended_send", .bytes = 76 + (DW1000_WITH_PROFILING ? 6 : 0) },
+    { .name = "dxstamp10", .call = "dw1000_tx_extended_send",
+      .bytes = 76 + (DW1000_WITH_PROFILING ? 6 : 0) },
 #endif
     { .name = "rxstart",
       .call = "dw1000_rx_start", .bytes = 8 },

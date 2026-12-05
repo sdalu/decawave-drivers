@@ -1119,15 +1119,14 @@ option, a frame received since the reset:
 |------------------|----------------------------------------------|--------------------------------------------------|------:|
 | `empty`          | `-`                                          | the two clock reads alone                        |     0 |
 | `finfo`          | `dw1000_rx_get_frame_info`                   | `RX_FINFO`                                       |     5 |
-| `rxread12`, `36`, `127` | `dw1000_rx_read_frame_data`           | n octets                                         | 1 + n |
-| `txwrite12`, `36`, `127` | `dw1000_tx_write_frame_data`         | n octets                                         | 1 + n |
+| `rxread36`, `127` | `dw1000_rx_read_frame_data`                 | n octets                                         | 1 + n |
+| `txwrite36`, `127` | `dw1000_tx_write_frame_data`               | n octets                                         | 1 + n |
 | `rxstamp`        | `dw1000_rx_get_rmarker_time`                 | `RX_STAMP`                                       |     6 |
 | `status`         | `dw1000_pending_interrupt`                   | `SYS_STATUS`, 4 octets                           |     5 |
 | `fctrl`          | `dw1000_tx_fctrl`                            | `TX_FCTRL`                                       |     5 |
 | `txstart`        | `dw1000_tx_start`                            | immediate: `SYS_CTRL`                            |     2 |
 | `dxstart`        | `dw1000_txrx_set_time+dw1000_tx_start`       | delayed                                          |    33 |
-| `dxstamp`        | `dw1000_tx_extended_send`                    | 36 octets, 40-bit timestamp at 0                 |    75 |
-| `dxstamp10`      | `dw1000_tx_extended_send`                    | the same, the timestamp at 10, inside the frame  |    76 |
+| `dxstamp10`      | `dw1000_tx_extended_send`                    | 36 octets, 40-bit timestamp at 10, inside the frame |    76 |
 | `rxstart`        | `dw1000_rx_start`                            | immediate                                        |     8 |
 | `rxstart_nosync` | `dw1000_rx_start`                            | the same with `DW1000_RX_NO_DBLBUFF_SYNC`        |     3 |
 | `drift`          | `dw1000_rx_get_clock_drift`                  | `RX_TTCKI`, `RX_TTCKO`                           |    10 |
@@ -1136,7 +1135,8 @@ option, a frame received since the reset:
 | `rxframe`        | `dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_rx_get_power_estimate+dw1000_rx_get_time_tracking+dw1000_rx_get_carrier_drift+dw1000_rx_get_diagnostics` | `capture_rx_frame()`'s calls on 36 octets | 115 |
 | `txframe`        | `dw1000_tx_send`                             | 36 octets, as `tx` sends                         |    44 |
 | `txdone`         | `dw1000_process_events`                      | the pass reporting a send's completion           | count |
-| `rxpass`, `_min` | `dw1000_process_events`                      | the pass reporting a frame, read out whole or minimally | count |
+| `rxpass`         | `dw1000_process_events`                      | the pass reporting a frame, the probe's full read-out | count |
+| `rxpass_min`     | `dw1000_process_events`                      | the same, the minimal read-out: the driver's figure per frame | count |
 | `eof2cb_rx`      | `dw1000_process_events`                      | a received frame's end to `rx_ok`, on the chip's clock | count |
 | `eof2cb_tx`      | `dw1000_process_events`                      | a sent frame's end to `tx_done`, on the chip's clock | count |
 | `turnaround`     | `dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_tx_extended_send` | `rx_ok`'s start to its reply accepted | count |
@@ -1146,7 +1146,7 @@ option, a frame received since the reset:
 event, as a stack's interrupt thread calls it. The latch is waited for
 and the interrupts masked around the call untimed, as the probe's own
 pass does. A wake with nothing pending (an edge an unmask
-left) is waited past. A delayed send (`dxstart`, `dxstamp`, the
+left) is waited past. A delayed send (`dxstart`, `dxstamp10`, the
 turnaround's reply) is set 10 ms out and taken back at once; a host
 stall can hold the take-back past the instant, and the frame then goes
 on the air: a take-back within 1 ms of the instant or after it counts
@@ -1158,9 +1158,11 @@ one that took another event than its own keeps the pass's time on
 the host clock, counted in `other=`. `txdone` sends at once, untimed, then times the
 pass that reports the completion. The reception passes need a sender:
 the receiver is kept up, re-armed by `rx_ok` single buffered as a stack
-does and by the driver double buffered. `rxpass` reads the frame out
-as the probe does, `rxpass_min` as a ranging stack does: the frame and
-its RMARKER time. The table pins none of the pass's octets: its
+does and by the driver double buffered. `rxpass` is the probe's full
+read-out, the probe's own figure. `rxpass_min` reads out as a ranging
+stack does, the frame and its RMARKER time: it is the per-frame driver
+figure to set beside the driver's SPI profile
+(`DW1000_WITH_PROFILING_SPI`). The table pins none of the pass's octets: its
 branches are too many.
 
 **The latencies.** `eof2cb_rx` and `eof2cb_tx` are the time from the
@@ -1190,10 +1192,10 @@ Where the octets come from, where they are not one access:
   `DX_TIME` read back to date the send for the dropped-send check (12).
   The `SYS_TIME` read that computes `DX_TIME` is the caller's, outside
   the time.
-- `dxstamp`: the frame (37), `TX_FCTRL` (5), the dating `SYS_TIME` (6),
-  `DX_TIME` (6), the timestamp (6), the start as above without the
-  read-back (15). `dxstamp10`: the timestamp's write at sub-index 10
-  takes a 2-octet header (7), as a timestamp after a MAC header does.
+- `dxstamp10`: the frame (37), `TX_FCTRL` (5), the dating `SYS_TIME`
+  (6), `DX_TIME` (6), the timestamp (7: its write at sub-index 10 takes
+  a 2-octet header, as a timestamp after a MAC header does), the start
+  as above without the read-back (15).
 - `rxstart`: the double buffer sync reads `SYS_STATUS` (5) on every
   start, single buffered too, then `RXENAB` (3). It adds `HRBPT` (3)
   when the pointers are apart, which a `TRXOFF` has just realigned.
@@ -1213,7 +1215,7 @@ What moves them: double buffered, `DRX_RXPACC_NOSAT` and `DRX_CAR_INT`
 are the driver's samples from its event pass and not read (`power` 21,
 `rxframe` 102); `rxauto` idles the transceiver at each send's start
 (17: `SYS_MASK` read, cleared and restored, `TRXOFF`);
-`DW1000_WITH_PROFILING` reads `SYS_TIME` once more in `dxstamp`, and
+`DW1000_WITH_PROFILING` reads `SYS_TIME` once more in `dxstamp10`, and
 `DW1000_WITH_PROFILING_TXSTRT` once more in every delayed start (6
 each). The count follows the build and the configuration the role
 runs with. A refused call (a send busy or too late) is dropped and

@@ -970,9 +970,11 @@ dropped`. `bytes` and `accesses` are the driver's own count
 
 The last operations time the driver's event pass,
 `dw1000_process_events()`: `txdone`, the pass that reports a send's
-completion; `rxpass`, the pass that reports a frame, read out as the
-probe does; and `rxpass_min`, the same with the minimal read-out a
-ranging stack makes, the frame and its RMARKER time. Then the
+completion; `rxpass`, the pass that reports a frame with the probe's
+full read-out, the probe's own figure; and `rxpass_min`, the same with
+the minimal read-out a ranging stack makes, the frame and its RMARKER
+time: the per-frame driver figure to set beside the driver's SPI
+profile. Then the
 latencies: `eof2cb_rx` and `eof2cb_tx`, a frame's end on the air to its callback on the chip's clock, and
 `turnaround`, `rx_ok`'s start to its reply accepted. `DESIGN.md`'s
 table pins none of their octets. A reception pass waits up to 1 s
