@@ -600,42 +600,47 @@ is read, so the times of the calls measured are not touched: two adds
 per access. The probe's `spitime` role reports its octets from it.
 
 `DW1000_WITH_PROFILING_SPI` (default 0) times every SPI transfer on the
-port's cycle clock and counts it, for two paths. Time and count are
-kept apart: each access has a fixed host cost the bus clock does not
-show.
+port's cycle clock, counts it and its octets (SPI header and data),
+for three paths. Time and count are kept apart: each access has a
+fixed host cost the bus clock does not show.
 
 ```text
  dw1000_process_events()                          one pass
  ├─ SYS_STATUS read ─┐
  ├─ read-out, clear ─┤ held: the pass's kind is not known yet
  ├─ rx_ok ───────────┤──── "callback" part
- │   └─ dw1000_tx_extended_send() ── tx path only; the pass pauses
+ │   └─ dw1000_tx_send() ── tx path only; the pass pauses
+ ├─ tx_done ─────────┤
  └─ re-arm ──────────┘
     good frame reported? ── yes: one rx sample (driver + callback)
-                         └─ no:  other passes + 1, nothing sampled
+    completion reported? ── yes: one done sample
+                         └─ neither: other passes + 1, nothing sampled
 ```
 
-| Path | One sample is                                | Not sampled                 |
-| ---- | -------------------------------------------- | --------------------------- |
-| rx   | an event pass that reported a good frame     | other passes (counted)      |
-| tx   | a `dw1000_tx_extended_vsendv()` returning 0  | refused sends (counted)     |
+| Path | One sample is                                                 | Not sampled             |
+| ---- | ------------------------------------------------------------- | ----------------------- |
+| rx   | an event pass that reported a good frame                      | other passes (counted)  |
+| tx   | a `dw1000_tx_send()`, `dw1000_tx_sendv()` or `dw1000_tx_extended_vsendv()` returning 0 | refused sends (counted) |
+| done | an event pass that reported a send's completion and no frame  | other passes (counted)  |
 
-A transfer outside both paths (a `dw1000_rx_start()` of the host, a
-plain `dw1000_tx_send()` outside a pass) is not counted. Per path:
-frames, PSDU and access ranges, a histogram of the time per frame
-(256 buckets of 8.192 us, 2.097 ms) and the sums, rx split into driver
-and callback.
+A pass that reported both a frame and a completion is an rx sample.
+A done sample's PSDU is the length of the driver's last send. A
+transfer outside every path (a `dw1000_rx_start()` of the host) is not
+counted. Per path: frames, PSDU, access and octet ranges, a histogram
+of the time per frame (256 buckets of 8.192 us, 2.097 ms) and the sums,
+rx split into driver and callback.
 
 A caller can also time a span of its own: `dw1000_spi_span_open()`
 zeroes it, and `dw1000_spi_span_close()` returns the cycle clock ticks
-spent inside SPI transfers since, and the number of transfers. Every
+spent inside SPI transfers since, the number of transfers and their
+octets. Every
 transfer counts in the span, in a path or not; passes and sends nest
 inside it and leave it open. The probe's `spitime` role opens one
 around each call of its diagnostic run.
 
 ```c
 dw1000_spi_profile_t p;
-char line[512];
+char line[1024];                    /* holds any line */
 
 dw1000_spi_profile_get(dw, &p);     /* under the guard of the passes */
 dw1000_spi_profile_format(line, sizeof(line), &p);
@@ -649,11 +654,25 @@ under 512 bytes.
 The line, on one line (`<dw1000/dw1000.h>` says what each figure is):
 
 ```text
-SPI rx: N=n, psdu a-b B, accesses a-b, time p50/p95/max a/b/c us
-(over 2097 us: k), total D+C=A acc, D+C=T us; tx: N=n, psdu a-b B,
-accesses a-b, time p50/p95/max a/b/c us (over 2097 us: k),
-total A acc, T us; other passes P, refused sends R
+SPI rx: N=n, psdu a-b B, accesses a-b, octets a-b,
+time p50/p95/p99/max a/b/c/d us (over 2097 us: k),
+total D+C=A acc, D+C=O B, D+C=T us; tx: N=n, psdu a-b B,
+accesses a-b, octets a-b, time p50/p95/p99/max a/b/c/d us
+(over 2097 us: k), total A acc, O B, T us; done: N=n, psdu a-b B,
+accesses a-b, octets a-b, time p50/p95/p99/max a/b/c/d us
+(over 2097 us: k), total A acc, O B, T us;
+other passes P, refused sends R
 ```
+
+The emulation test's line, 441 bytes (`tests/emulation/spi_profile.c`):
+
+```text
+SPI rx: N=3, psdu 22-22 B, accesses 5-7, octets 42-50, time p50/p95/p99/max 3/3/3/3 us (over 2097 us: 0), total 11+6=17 acc, 53+81=134 B, 5+1=6 us; tx: N=4, psdu 22-22 B, accesses 3-3, octets 28-28, time p50/p95/p99/max 9/22/22/22 us (over 2097 us: 0), total 12 acc, 112 B, 34 us; done: N=4, psdu 22-22 B, accesses 2-2, octets 10-10, time p50/p95/p99/max 2/2/2/2 us (over 2097 us: 0), total 8 acc, 40 B, 5 us; other passes 0, refused sends 2
+```
+
+It grows with the figures' digits: 988 bytes with every figure at its
+type's maximum, so a 1024 byte buffer holds any line; a shorter one
+gets the line cut, as `snprintf()` cuts.
 
 The port supplies the clock: `DW1000_CYCLE_CLOCK`,
 `_dw1000_cycles_get()` and `_dw1000_cycles_hz()` in its

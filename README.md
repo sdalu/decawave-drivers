@@ -181,7 +181,7 @@ the compiler command line. `make options` prints this table.
 | `DEBUG`                        | 0       | the bench diagnostics     |
 | `PROFILING`                    | 0       | delayed-send host latency |
 | `PROFILING_TXSTRT`             | 0       | delayed-send latency to TXSTRT, with PROFILING |
-| `PROFILING_SPI`                | 0       | SPI time and accesses per frame, rx and tx |
+| `PROFILING_SPI`                | 0       | SPI time, accesses and octets per frame: rx, tx, completion |
 | `SPI_COUNT`                    | 0       | SPI octets and accesses, as two counters |
 
 One more takes a value rather than a flag:

@@ -1074,12 +1074,13 @@ _dw1000_spi_profile_start(const dw1000_t *dw)
     return dw->spi_timed ? _dw1000_cycles_get() : 0;
 }
 
-// The transfer started at @p t0 is over: its time and one access to the
-// tally of the path it counts in, and to the span's when it is open.
-// spi_at and spi_span are the ones the start read: nothing a transfer
-// runs opens or closes a path or the span.
+// The transfer started at @p t0, of @p octets octets (SPI header and
+// data), is over: its time, one access and its octets to the tally of
+// the path it counts in, and to the span's when it is open. spi_at and
+// spi_span are the ones the start read: nothing a transfer runs opens or
+// closes a path or the span.
 static inline void
-_dw1000_spi_profile_stop(dw1000_t *dw, uint32_t t0)
+_dw1000_spi_profile_stop(dw1000_t *dw, uint32_t t0, size_t octets)
 {
     if (! dw->spi_timed)
 	return;
@@ -1092,10 +1093,12 @@ _dw1000_spi_profile_stop(dw1000_t *dw, uint32_t t0)
 
 	t->cycles += dt;
 	t->count++;
+	t->octets += (uint32_t)octets;
     }
     if (dw->spi_span) {
 	dw->spi_span_tally.cycles += dt;
 	dw->spi_span_tally.count++;
+	dw->spi_span_tally.octets += (uint32_t)octets;
     }
 }
 #endif
@@ -1124,7 +1127,7 @@ void _dw1000_reg_read(dw1000_t *dw,
 #endif
     _dw1000_spi_recv(dw->config->spi, hdr, hdrlen, data, length);
 #if DW1000_WITH_PROFILING_SPI
-    _dw1000_spi_profile_stop(dw, t0);
+    _dw1000_spi_profile_stop(dw, t0, hdrlen + length);
 #endif
 #if DW1000_WITH_SPI_COUNT
     dw->spi_octets   += (uint32_t)(hdrlen + length);
@@ -1149,7 +1152,7 @@ void _dw1000_reg_write(dw1000_t *dw,
 #endif
     _dw1000_spi_send(dw->config->spi, hdr, hdrlen, data, length);
 #if DW1000_WITH_PROFILING_SPI
-    _dw1000_spi_profile_stop(dw, t0);
+    _dw1000_spi_profile_stop(dw, t0, hdrlen + length);
 #endif
 #if DW1000_WITH_SPI_COUNT
     dw->spi_octets   += (uint32_t)(hdrlen + length);
@@ -2447,6 +2450,8 @@ _dw1000_spi_profile_open(dw1000_t *dw, uint8_t at)
 	dw->spi_tally[DW1000_SPI_AT_RX_OK - 1] = (dw1000_spi_tally_t){ 0 };
 	dw->spi_rx_frame = 0;
 	dw->spi_rx_psdu  = 0;
+	dw->spi_tx_done  = 0;
+	dw->spi_tx_psdu  = 0;
     }
     dw->spi_at = at;
     dw->spi_timed = 1;
@@ -2484,13 +2489,17 @@ _dw1000_spi_profile_add(dw1000_spi_path_t *p, const dw1000_spi_tally_t *all,
     p->frames++;
     if (all->count < p->count_min) p->count_min = all->count;
     if (all->count > p->count_max) p->count_max = all->count;
+    if (all->octets < p->octets_min) p->octets_min = all->octets;
+    if (all->octets > p->octets_max) p->octets_max = all->octets;
     if (len < p->psdu_min) p->psdu_min = len;
     if (len > p->psdu_max) p->psdu_max = len;
     if (s > p->time_max) p->time_max = s;
-    p->count    += all->count;
-    p->time     += ns;
-    p->cb_count += cb->count;
-    p->cb_time  += cb_ns;
+    p->count     += all->count;
+    p->octets    += all->octets;
+    p->time      += ns;
+    p->cb_count  += cb->count;
+    p->cb_octets += cb->octets;
+    p->cb_time   += cb_ns;
     if (b < DW1000_SPI_PROFILE_BUCKETS)
 	p->bucket[b]++;
     else
@@ -2500,22 +2509,29 @@ _dw1000_spi_profile_add(dw1000_spi_path_t *p, const dw1000_spi_tally_t *all,
 void
 _dw1000_spi_profile_close_pass(dw1000_t *dw, uint8_t outer)
 {
+    static const dw1000_spi_tally_t none = { 0 };
+    const dw1000_spi_tally_t *pass = &dw->spi_tally[DW1000_SPI_AT_PASS  - 1];
+    const dw1000_spi_tally_t *cb   = &dw->spi_tally[DW1000_SPI_AT_RX_OK - 1];
+
     dw->spi_at = outer;
     dw->spi_timed = (outer != DW1000_SPI_AT_NONE) || dw->spi_span;
 
-    if (! dw->spi_rx_frame) {
-	if (dw->spi_profile.other_passes != UINT32_MAX)
-	    dw->spi_profile.other_passes++;
-	return;
+    // A frame and a completion in one pass: an rx sample, completion
+    // included
+    if (dw->spi_rx_frame) {
+	const dw1000_spi_tally_t all = {
+	    .cycles = pass->cycles + cb->cycles,
+	    .count  = pass->count  + cb->count,
+	    .octets = pass->octets + cb->octets,
+	};
+	_dw1000_spi_profile_add(&dw->spi_profile.rx, &all, cb,
+				dw->spi_rx_psdu);
+    } else if (dw->spi_tx_done) {
+	_dw1000_spi_profile_add(&dw->spi_profile.done, pass, &none,
+				dw->spi_tx_psdu);
+    } else if (dw->spi_profile.other_passes != UINT32_MAX) {
+	dw->spi_profile.other_passes++;
     }
-
-    const dw1000_spi_tally_t *pass = &dw->spi_tally[DW1000_SPI_AT_PASS  - 1];
-    const dw1000_spi_tally_t *cb   = &dw->spi_tally[DW1000_SPI_AT_RX_OK - 1];
-    const dw1000_spi_tally_t  all  = {
-	.cycles = pass->cycles + cb->cycles,
-	.count  = pass->count  + cb->count,
-    };
-    _dw1000_spi_profile_add(&dw->spi_profile.rx, &all, cb, dw->spi_rx_psdu);
 }
 
 void
@@ -2626,28 +2642,35 @@ _dw1000_spi_profile_path(_dw1000_spi_profile_out_t *out, const char *name,
 	_dw1000_spi_profile_rank_us(p, (uint32_t)((n * 50 + 99) / 100));
     const unsigned long p95 =
 	_dw1000_spi_profile_rank_us(p, (uint32_t)((n * 95 + 99) / 100));
+    const unsigned long p99 =
+	_dw1000_spi_profile_rank_us(p, (uint32_t)((n * 99 + 99) / 100));
 
     _dw1000_spi_profile_put(out,
-	"%s: N=%lu, psdu %lu-%lu B, accesses %lu-%lu,"
-	" time p50/p95/max %lu/%lu/%lu us (over %lu us: %lu), total ",
+	"%s: N=%lu, psdu %lu-%lu B, accesses %lu-%lu, octets %lu-%lu,"
+	" time p50/p95/p99/max %lu/%lu/%lu/%lu us (over %lu us: %lu),"
+	" total ",
 	name, (unsigned long)p->frames,
 	(unsigned long)p->psdu_min, (unsigned long)p->psdu_max,
 	(unsigned long)p->count_min, (unsigned long)p->count_max,
-	p50, p95, _dw1000_spi_profile_us_ceil(p->time_max),
+	(unsigned long)p->octets_min, (unsigned long)p->octets_max,
+	p50, p95, p99, _dw1000_spi_profile_us_ceil(p->time_max),
 	_dw1000_spi_profile_us(range), (unsigned long)p->overflow);
 
     if (split)
 	_dw1000_spi_profile_put(out,
-	    "%llu+%llu=%llu acc, %lu+%lu=%lu us",
+	    "%llu+%llu=%llu acc, %llu+%llu=%llu B, %lu+%lu=%lu us",
 	    (unsigned long long)(p->count - p->cb_count),
 	    (unsigned long long)p->cb_count, (unsigned long long)p->count,
+	    (unsigned long long)(p->octets - p->cb_octets),
+	    (unsigned long long)p->cb_octets, (unsigned long long)p->octets,
 	    _dw1000_spi_profile_us(p->time - p->cb_time),
 	    _dw1000_spi_profile_us(p->cb_time),
 	    _dw1000_spi_profile_us(p->time));
     else
 	_dw1000_spi_profile_put(out,
-	    "%llu acc, %lu us",
-	    (unsigned long long)p->count, _dw1000_spi_profile_us(p->time));
+	    "%llu acc, %llu B, %lu us",
+	    (unsigned long long)p->count, (unsigned long long)p->octets,
+	    _dw1000_spi_profile_us(p->time));
 }
 
 int
@@ -2663,6 +2686,8 @@ dw1000_spi_profile_format(char *buf, size_t len,
     _dw1000_spi_profile_path(&out, "SPI rx", &prof->rx, true);
     _dw1000_spi_profile_put(&out, "; ");
     _dw1000_spi_profile_path(&out, "tx", &prof->tx, false);
+    _dw1000_spi_profile_put(&out, "; ");
+    _dw1000_spi_profile_path(&out, "done", &prof->done, false);
     _dw1000_spi_profile_put(&out, "; other passes %lu, refused sends %lu",
 			    (unsigned long)prof->other_passes,
 			    (unsigned long)prof->refused_sends);

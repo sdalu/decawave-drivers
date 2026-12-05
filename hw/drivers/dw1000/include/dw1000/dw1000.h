@@ -165,12 +165,13 @@
 #endif
 
 /**
- * @brief Keep the SPI cost of a received and of a sent frame
+ * @brief Keep the SPI cost of a received frame, a sent one and a
+ *        completion
  *
- * @details Times every SPI transfer on the host and counts it, and
- *          adds both to the path the transfer serves
- *          (dw1000_spi_profile_t). A transfer is one
- *          @p _dw1000_reg_read() or @p _dw1000_reg_write(), the one
+ * @details Times every SPI transfer on the host, counts it and its
+ *          octets (SPI header and data), and adds all three to the path
+ *          the transfer serves (dw1000_spi_profile_t). A transfer is
+ *          one @p _dw1000_reg_read() or @p _dw1000_reg_write(), the one
  *          place the driver reaches the port's SPI. Time and count are
  *          kept apart: each access has a fixed host cost that the bus
  *          clock does not show.
@@ -178,24 +179,26 @@
  *          | Path | Opens | Closes | Counts |
  *          |------|-------|--------|--------|
  *          | rx | @p dw1000_process_events() | its return | an event pass that reports a good frame (rx_ok): its SYS_STATUS read, the read-out, the status clear, the receiver re-arm (rx_keep_on, double buffered enable), and, as "callback", what rx_ok does |
- *          | tx | @p dw1000_tx_extended_vsendv() | its return | the whole call, from the idle check and the frame write to the SYS_CTRL that starts the send, retry included, when it returns 0 |
+ *          | tx | @p dw1000_tx_send(), @p dw1000_tx_sendv(), @p dw1000_tx_extended_vsendv() | its return | the whole call, from the idle check and the frame write to the SYS_CTRL that starts the send, retry included, when it returns 0 |
+ *          | done | @p dw1000_process_events() | its return | an event pass that reports a send's completion (tx_done) and no good frame: every transfer of the pass, its SYS_STATUS read, the TX status clear and what tx_done does included |
  *
  *          A pass's transfers are held until the pass ends, its kind
- *          unknown before: one that reported no good frame (a timeout,
- *          an error, a completion alone) is dropped and counted in
+ *          unknown before. One that reported both a good frame and a
+ *          completion is an rx sample. One that reported neither (a
+ *          timeout, an error) is dropped and counted in
  *          dw1000_spi_profile_t::other_passes. A send made inside a
  *          pass (rx_ok, tx_done) counts in the tx path only; the pass
  *          resumes when it returns. A send that fails is dropped and
  *          counted in dw1000_spi_profile_t::refused_sends. A transfer
- *          outside both paths is not counted. Every transfer counts
- *          once. Passes do not nest.
+ *          outside every path is not counted. Every transfer counts
+ *          once. Passes do not nest, nor do sends.
  *
  *          A caller may also open a span of its own
  *          (@p dw1000_spi_span_open(), @p dw1000_spi_span_close()):
- *          the cycles and the count of every transfer while it is
- *          open, whatever path the transfer counts in, or none. Passes
- *          and sends nest inside it and do not close it; a transfer
- *          inside both a path and the span counts in each.
+ *          the cycles, the count and the octets of every transfer
+ *          while it is open, whatever path the transfer counts in, or
+ *          none. Passes and sends nest inside it and do not close it; a
+ *          transfer inside both a path and the span counts in each.
  *
  *          The clock is the port's cycle clock (DW1000_CYCLE_CLOCK,
  *          @p _dw1000_cycles_get(), @p _dw1000_cycles_hz()); a port
@@ -210,11 +213,8 @@
  *          CLOCK_MONOTONIC, FreeBSD 15.1, amd64, TSC), measured on the
  *          host: 130 ns per pair of reads, 60 ns of it inside the
  *          time. On an nRF52840: to be measured on the board. Also
- *          2256 bytes in @p dw1000_t on amd64: two 1088 byte paths,
+ *          3424 bytes in @p dw1000_t on amd64: three 1112 byte paths,
  *          the frame in hand and the span.
- *
- * @note  Only @p DW1000_WITH_EXTENDED_SEND opens the tx path: the plain
- *        sends count in the path around them, or nowhere.
  */
 #if !defined(DW1000_WITH_PROFILING_SPI) || defined(__DOXYGEN__)
 #define DW1000_WITH_PROFILING_SPI 0
@@ -584,43 +584,52 @@ typedef struct {
  * @brief The SPI cost of the frames of one path
  *
  * @details One sample per frame (DW1000_WITH_PROFILING_SPI says which
- *          transfers a frame takes): its transfers counted, and their
- *          time on the port's cycle clock, converted to nanoseconds
- *          once the frame is closed. The time falls into
+ *          transfers a frame takes): its transfers and their octets
+ *          counted, and their time on the port's cycle clock, converted
+ *          to nanoseconds once the frame is closed. A transfer's octets
+ *          are its SPI header and its data. The time falls into
  *          @p bucket[ns >> DW1000_SPI_PROFILE_SHIFT], or into
  *          @p overflow past the last bucket. Once @p frames reaches
  *          UINT32_MAX the path stops as a unit until the reset.
- *          @p cb_count and @p cb_time are the part of the sums made
- *          inside rx_ok, the rest being the driver's; 0 for tx.
+ *          @p cb_count, @p cb_octets and @p cb_time are the part of the
+ *          sums made inside rx_ok, the rest being the driver's; 0 for
+ *          tx and done.
  */
 typedef struct {
     uint32_t frames;      /**< frames sampled                             */
     uint32_t count_min;   /**< fewest transfers a frame took; UINT32_MAX if none */
     uint32_t count_max;   /**< most transfers a frame took                */
+    uint32_t octets_min;  /**< fewest octets a frame took; UINT32_MAX if none */
+    uint32_t octets_max;  /**< most octets a frame took                   */
     uint32_t psdu_min;    /**< shortest PSDU, octets, FCS included; UINT32_MAX if none */
     uint32_t psdu_max;    /**< longest PSDU                               */
     uint32_t time_max;    /**< longest frame, ns, saturating              */
     uint32_t overflow;    /**< frames past the last bucket                */
     uint64_t count;       /**< transfers, all frames                      */
+    uint64_t octets;      /**< their octets                               */
     uint64_t time;        /**< their time, ns                             */
     uint64_t cb_count;    /**< of those transfers, made inside rx_ok      */
+    uint64_t cb_octets;   /**< their octets                               */
     uint64_t cb_time;     /**< their time, ns                             */
     uint32_t bucket[DW1000_SPI_PROFILE_BUCKETS]; /**< frames per bucket   */
 } dw1000_spi_path_t;
 
 /**
- * @brief The SPI cost of a received and of a sent frame
+ * @brief The SPI cost of a received frame, a sent one and a completion
  *
  * @details Read by @p dw1000_spi_profile_get(), zeroed by
  *          @p dw1000_spi_profile_reset() and by @p dw1000_init().
  */
 typedef struct {
     dw1000_spi_path_t rx;   /**< event passes that reported a good frame */
-    dw1000_spi_path_t tx;   /**< dw1000_tx_extended_vsendv() calls that
-                                 returned 0                              */
-    uint32_t other_passes;  /**< event passes that reported none          */
-    uint32_t refused_sends; /**< dw1000_tx_extended_vsendv() calls that
-                                 returned an error                       */
+    dw1000_spi_path_t tx;   /**< sends that returned 0: dw1000_tx_send(),
+                                 dw1000_tx_sendv(),
+                                 dw1000_tx_extended_vsendv()             */
+    dw1000_spi_path_t done; /**< event passes that reported a send's
+                                 completion and no good frame; the PSDU
+                                 is the driver's last send's             */
+    uint32_t other_passes;  /**< event passes that reported neither       */
+    uint32_t refused_sends; /**< sends that returned an error             */
 } dw1000_spi_profile_t;
 
 /**
@@ -630,6 +639,7 @@ typedef struct {
 typedef struct {
     uint64_t cycles;      /**< their time, on the port's cycle clock      */
     uint32_t count;       /**< transfers                                  */
+    uint32_t octets;      /**< their octets, SPI headers included         */
 } dw1000_spi_tally_t;
 
 /**
@@ -637,10 +647,10 @@ typedef struct {
  * @brief Where a transfer counts: the tally it is added to, plus one
  */
 enum {
-    DW1000_SPI_AT_NONE  = 0,  /**< outside both paths: not counted       */
+    DW1000_SPI_AT_NONE  = 0,  /**< outside every path: not counted       */
     DW1000_SPI_AT_PASS  = 1,  /**< an event pass, outside rx_ok          */
     DW1000_SPI_AT_RX_OK = 2,  /**< an event pass, inside rx_ok           */
-    DW1000_SPI_AT_SEND  = 3,  /**< dw1000_tx_extended_vsendv()           */
+    DW1000_SPI_AT_SEND  = 3,  /**< a send                                */
 };
 #endif
 
@@ -1202,6 +1212,8 @@ struct dw1000 {
                             //  (DW1000_SPI_AT_*)
     uint8_t  spi_rx_frame;  // The pass in hand reported a good frame
     uint16_t spi_rx_psdu;   //  of this length, FCS included
+    uint8_t  spi_tx_done;   // The pass in hand reported a send's
+    uint16_t spi_tx_psdu;   //  completion, of the last send's length
     uint8_t  spi_span;      // A caller's span is open
                             //  (dw1000_spi_span_open())
     uint8_t  spi_timed;     // A path or the span is open: the one test
@@ -1461,8 +1473,9 @@ void _dw1000_reg_write(dw1000_t *dw,
  * @brief Open a path, or a part of one: the transfers count at @p at
  *
  * @details The tally of @p at starts from zero, and for
- *          @p DW1000_SPI_AT_PASS the rx_ok tally and the frame mark
- *          too. The caller gives the answer back to the matching close.
+ *          @p DW1000_SPI_AT_PASS the rx_ok tally and the frame and
+ *          completion marks too. The caller gives the answer back to
+ *          the matching close.
  *
  * @return where transfers counted before, for the close
  */
@@ -1473,9 +1486,10 @@ uint8_t _dw1000_spi_profile_open(dw1000_t *dw, uint8_t at);
  * @brief Close an event pass, back to @p outer
  *
  * @details A pass that reported a good frame is one rx sample, its
- *          pass and rx_ok tallies the driver and callback parts; any
- *          other is dropped and counted in
- *          dw1000_spi_profile_t::other_passes.
+ *          pass and rx_ok tallies the driver and callback parts, a
+ *          completion beside it included; one that reported a send's
+ *          completion alone is one done sample; any other is dropped
+ *          and counted in dw1000_spi_profile_t::other_passes.
  */
 void _dw1000_spi_profile_close_pass(dw1000_t *dw, uint8_t outer);
 
@@ -1517,6 +1531,20 @@ _dw1000_spi_profile_rx_ok_done(dw1000_t *dw)
 }
 
 /**
+ * @internal
+ * @brief The pass in hand reports a send's completion
+ *
+ * @details Called before tx_done, with the length of the driver's last
+ *          send, FCS included: the done sample's PSDU.
+ */
+static inline void
+_dw1000_spi_profile_tx_done(dw1000_t *dw, size_t psdu)
+{
+    dw->spi_tx_done = 1;
+    dw->spi_tx_psdu = (psdu > UINT16_MAX) ? UINT16_MAX : (uint16_t)psdu;
+}
+
+/**
  * @brief Read the SPI cost per path
  *
  * @details Since @p dw1000_init() or the last
@@ -1548,19 +1576,25 @@ dw1000_spi_profile_get(dw1000_t *dw, dw1000_spi_profile_t *out)
 static inline void
 dw1000_spi_profile_reset(dw1000_t *dw)
 {
+    dw1000_spi_path_t *const paths[] = {
+	&dw->spi_profile.rx, &dw->spi_profile.tx, &dw->spi_profile.done,
+    };
+
     dw->spi_profile = (dw1000_spi_profile_t){ 0 };
-    dw->spi_profile.rx.count_min = UINT32_MAX;
-    dw->spi_profile.rx.psdu_min  = UINT32_MAX;
-    dw->spi_profile.tx.count_min = UINT32_MAX;
-    dw->spi_profile.tx.psdu_min  = UINT32_MAX;
+    for (size_t i = 0 ; i < sizeof(paths) / sizeof(paths[0]) ; i++) {
+	paths[i]->count_min  = UINT32_MAX;
+	paths[i]->octets_min = UINT32_MAX;
+	paths[i]->psdu_min   = UINT32_MAX;
+    }
 }
 
 /**
  * @brief Open a span: every transfer from now on is tallied for it
  *
  * @details The span's tally starts from zero. Every transfer until
- *          @p dw1000_spi_span_close() adds its time and one access to
- *          it, inside a path or not; the paths keep their own tallies.
+ *          @p dw1000_spi_span_close() adds its time, one access and its
+ *          octets to it, inside a path or not; the paths keep their
+ *          own tallies.
  *          An event pass or a send may run inside the span. Opening it
  *          again restarts it.
  *
@@ -1578,20 +1612,23 @@ dw1000_spi_span_open(dw1000_t *dw)
 }
 
 /**
- * @brief Close the span: the time and the transfers inside it
+ * @brief Close the span: the time, the transfers and the octets inside it
  *
  * @details @p cycles is on the port's cycle clock
- *          (@p _dw1000_cycles_hz()), saturated at UINT32_MAX. With no
- *          span opened since @p dw1000_init() both read 0.
+ *          (@p _dw1000_cycles_hz()), saturated at UINT32_MAX; @p octets
+ *          is the SPI headers and data of the transfers, modulo 2^32.
+ *          With no span opened since @p dw1000_init() all three read 0.
  *
  * @note  Under the same terms as @p dw1000_spi_span_open().
  *
  * @param[in]  dw      driver context
  * @param[out] cycles  the cycles spent inside SPI transfers, or NULL
  * @param[out] count   the transfers, or NULL
+ * @param[out] octets  their octets, or NULL
  */
 static inline void
-dw1000_spi_span_close(dw1000_t *dw, uint32_t *cycles, uint32_t *count)
+dw1000_spi_span_close(dw1000_t *dw, uint32_t *cycles, uint32_t *count,
+		      uint32_t *octets)
 {
     const uint64_t c = dw->spi_span_tally.cycles;
 
@@ -1599,6 +1636,7 @@ dw1000_spi_span_close(dw1000_t *dw, uint32_t *cycles, uint32_t *count)
     dw->spi_timed = dw->spi_at != DW1000_SPI_AT_NONE;
     if (cycles) *cycles = (c > UINT32_MAX) ? UINT32_MAX : (uint32_t)c;
     if (count)  *count  = dw->spi_span_tally.count;
+    if (octets) *octets = dw->spi_span_tally.octets;
 }
 
 /**
@@ -1606,27 +1644,33 @@ dw1000_spi_span_close(dw1000_t *dw, uint32_t *cycles, uint32_t *count)
  *
  * @details The same bytes on every port, no floating point:
  *
- *          `SPI rx: N=n, psdu a-b B, accesses a-b, time p50/p95/max
- *          a/b/c us (over 2097 us: k), total D+C=A acc, D+C=T us;
- *          tx: N=n, psdu a-b B, accesses a-b, time p50/p95/max a/b/c us
- *          (over 2097 us: k), total A acc, T us; other passes P,
- *          refused sends R`
+ *          `SPI rx: N=n, psdu a-b B, accesses a-b, octets a-b,
+ *          time p50/p95/p99/max a/b/c/d us (over 2097 us: k),
+ *          total D+C=A acc, D+C=O B, D+C=T us; tx: N=n, psdu a-b B,
+ *          accesses a-b, octets a-b, time p50/p95/p99/max a/b/c/d us
+ *          (over 2097 us: k), total A acc, O B, T us; done: N=n, psdu
+ *          a-b B, accesses a-b, octets a-b, time p50/p95/p99/max
+ *          a/b/c/d us (over 2097 us: k), total A acc, O B, T us;
+ *          other passes P, refused sends R`
  *
  *          on one line, no newline. Per frame: the PSDU range, the
- *          transfer count range, and the time percentiles, which are
- *          bucket upper edges (8.2 us coarse), rounded up to the
- *          microsecond and never above the max; one whose rank falls
- *          past the last bucket is the max, the exact one, rounded up.
- *          Then the sums over the N frames, rx as driver (D) plus
- *          callback (C) equals all (A, T), times rounded to the
- *          nearest microsecond. With no frame a path reads `N=0`
- *          alone.
+ *          transfer count range, the octet range (SPI headers and
+ *          data), and the time percentiles, which are bucket upper
+ *          edges (8.2 us coarse), rounded up to the microsecond and
+ *          never above the max; one whose rank falls past the last
+ *          bucket is the max, the exact one, rounded up. Then the sums
+ *          over the N frames, rx as driver (D) plus callback (C) equals
+ *          all (A, O, T), times rounded to the nearest microsecond.
+ *          With no frame a path reads `N=0` alone.
+ *
+ *          The line grows with its figures' digits: 441 bytes in the
+ *          emulation test, 988 with every figure at its type's maximum.
+ *          A 1024 byte buffer holds any line.
  *
  *          The line is written straight into @p buf, so the stack it
  *          takes is one vsnprintf() and a few hundred bytes, whatever
  *          the line's length: a 2 KiB thread can call it.
  *
-
  * @param buf   where the line goes
  * @param len   size of @p buf
  * @param prof  the profile, from @p dw1000_spi_profile_get()

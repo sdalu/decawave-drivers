@@ -346,12 +346,68 @@ _dw1000_tx_prepare_delayed_embed_timestamp(
 
 
 
+#if DW1000_WITH_PROFILING_SPI
+// The PSDU of a send as the chip sends it: the segments, and the CRC it
+// adds (DW1000_WITH_PROFILING_SPI)
+static size_t
+_dw1000_spi_profile_psdu(const struct iovec *iovec, int iovcnt, int tx_mode)
+{
+    size_t psdu = (tx_mode & DW1000_TX_NO_AUTO_CRC) ? 0 : DW1000_CRC_LENGTH;
+
+    for (int i = 0 ; i < iovcnt ; i++)
+	psdu += iovec[i].iov_len;
+    return psdu;
+}
+#endif
+
+
+
 /*===========================================================================*/
 /* Exported functions                                                        */
 /*===========================================================================*/
 
+#if DW1000_WITH_PROFILING_SPI
+static int
+_dw1000_tx_sendv(
+	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode);
+static int
+_dw1000_tx_send(
+	dw1000_t *dw, uint8_t *data, size_t length, int tx_mode);
+
+// The two plain sends below, each call one tx sample of the SPI profile
+// (DW1000_WITH_PROFILING_SPI), as dw1000_tx_extended_vsendv() is. Neither
+// calls the other, nor the extended send: no transfer counts twice.
 int
 dw1000_tx_sendv(
+	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode)
+{
+    const uint8_t outer = _dw1000_spi_profile_open(dw, DW1000_SPI_AT_SEND);
+    const int     rc    = _dw1000_tx_sendv(dw, iovec, iovcnt, tx_mode);
+
+    _dw1000_spi_profile_close_send(dw, outer, rc == 0,
+		_dw1000_spi_profile_psdu(iovec, iovcnt, tx_mode));
+    return rc;
+}
+
+int
+dw1000_tx_send(
+	dw1000_t *dw, uint8_t *data, size_t length, int tx_mode)
+{
+    const uint8_t      outer = _dw1000_spi_profile_open(dw, DW1000_SPI_AT_SEND);
+    const int          rc    = _dw1000_tx_send(dw, data, length, tx_mode);
+    const struct iovec iov   = { .iov_base = data, .iov_len = length };
+
+    _dw1000_spi_profile_close_send(dw, outer, rc == 0,
+		_dw1000_spi_profile_psdu(&iov, 1, tx_mode));
+    return rc;
+}
+
+static int
+_dw1000_tx_sendv(
+#else
+int
+dw1000_tx_sendv(
+#endif
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode)
 {
     // Nothing is written until the transmitter is known free (TX-2)
@@ -369,8 +425,13 @@ dw1000_tx_sendv(
     return dw1000_tx_start(dw, tx_mode);
 }
 
+#if DW1000_WITH_PROFILING_SPI
+static int
+_dw1000_tx_send(
+#else
 int
 dw1000_tx_send(
+#endif
 	dw1000_t *dw, uint8_t *data, size_t length, int tx_mode)
 {
     // Nothing is written until the transmitter is known free (TX-2)
@@ -408,12 +469,8 @@ dw1000_tx_extended_vsendv(
     const int     rc    = _dw1000_tx_extended_vsendv(dw, iovec, iovcnt,
 							 tx_mode, ap);
 
-    // The PSDU as the chip sends it: the segments, and the CRC it adds
-    size_t psdu = (tx_mode & DW1000_TX_NO_AUTO_CRC) ? 0 : DW1000_CRC_LENGTH;
-    for (int i = 0 ; i < iovcnt ; i++)
-	psdu += iovec[i].iov_len;
-
-    _dw1000_spi_profile_close_send(dw, outer, rc == 0, psdu);
+    _dw1000_spi_profile_close_send(dw, outer, rc == 0,
+		_dw1000_spi_profile_psdu(iovec, iovcnt, tx_mode));
     return rc;
 }
 

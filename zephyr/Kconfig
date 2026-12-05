@@ -96,19 +96,21 @@ config DW1000_CYCLE_CLOCK
 	  time around it.
 
 config DW1000_PROFILING_SPI
-        bool "Keep the SPI cost of a received and of a sent frame"
+        bool "Keep the SPI cost of a frame received, a send and a completion"
 	default n
 	select DW1000_CYCLE_CLOCK
 	help
-	  Times every SPI transfer and counts it,
-	  for two paths: the event pass that reports a good frame (the
-	  driver's part and the rx_ok callback's) and
-	  dw1000_tx_extended_vsendv(). Per path a histogram of the time
-	  per frame, the access count and PSDU ranges, and their sums;
-	  read with dw1000_spi_profile_get(), printed with
-	  dw1000_spi_profile_format(). Two counter reads per
-	  transfer inside a path, and about 2.2 KiB in dw1000_t. The
-	  clock is DW1000_CYCLE_CLOCK's.
+	  Times every SPI transfer, counts it and its octets, for
+	  three paths: the event pass that reports a good frame (the
+	  driver's part and the rx_ok callback's), a send
+	  (dw1000_tx_send(), dw1000_tx_sendv(),
+	  dw1000_tx_extended_vsendv()), and the event pass that reports
+	  a send's completion and no frame. Per path a histogram of the
+	  time per frame, the access count, octet and PSDU ranges, and
+	  their sums; read with dw1000_spi_profile_get(), printed with
+	  dw1000_spi_profile_format() (a 1024 byte buffer holds any
+	  line). Two counter reads per transfer inside a path, and
+	  about 3.4 KiB in dw1000_t. The clock is DW1000_CYCLE_CLOCK's.
 
 config DW1000_SPI_COUNT
         bool "Count the SPI octets and accesses"

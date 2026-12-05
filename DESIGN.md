@@ -149,15 +149,16 @@ must be probed below 3 MHz until its PLL is up, and run fast afterwards.
 `DW1000_WITH_PROFILING_SPI` charges each transfer to one path. The
 kind of an event pass is known only once its status word has been
 read, and that read is itself a transfer of the pass, so the pass's
-transfers are held in a tally of their own and either committed as an
-rx sample or dropped when the pass ends. One index, `spi_at`, says
+transfers are held in a tally of their own and, when the pass ends,
+committed as an rx sample (a good frame reported), a done sample (a
+completion reported and no frame) or dropped. One index, `spi_at`, says
 where the next transfer goes:
 
 | `spi_at` | Set by                         | Restored by                  |
 | -------- | ------------------------------ | ---------------------------- |
 | `PASS`   | `dw1000_process_events()` entry | its exit                    |
 | `RX_OK`  | just before `rx_ok`            | its return (back to `PASS`)  |
-| `SEND`   | `dw1000_tx_extended_vsendv()`  | its return (back to the one before) |
+| `SEND`   | a send (`dw1000_tx_send()`, `dw1000_tx_sendv()`, `dw1000_tx_extended_vsendv()`) | its return (back to the one before) |
 | `NONE`   | default                        |                              |
 
 A send saves the index and puts it back, so a send from `rx_ok` or

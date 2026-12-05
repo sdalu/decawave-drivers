@@ -928,8 +928,13 @@ bool dw1000_process_events(dw1000_t *dw) {
 
     
     // Handle TX confirmation event (TXFRS: everything is done)
-    if (status & DW1000_FLG_SYS_STATUS_TXFRS)
+    if (status & DW1000_FLG_SYS_STATUS_TXFRS) {
+#if DW1000_WITH_PROFILING_SPI
+	// Before tx_done, which may start the next send
+	_dw1000_spi_profile_tx_done(dw, dw->tx_length);
+#endif
 	_dw1000_event_tx_done(dw, status, tx_completed);
+    }
 
     
     // What the timeout and error branches drop on top of their own

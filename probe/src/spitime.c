@@ -304,7 +304,7 @@ spt_span_close(struct spt *s)
 #if SPT_SPAN
     uint32_t c, n;
 
-    dw1000_spi_span_close(s->dw, &c, &n);
+    dw1000_spi_span_close(s->dw, &c, &n, NULL);  /* octets: the count's */
     s->span_cyc += c;
     s->span_cnt += n;
 #else
