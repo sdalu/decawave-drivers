@@ -1214,7 +1214,7 @@ Where the octets come from, where they are not one access:
 What moves them: double buffered, `DRX_RXPACC_NOSAT` and `DRX_CAR_INT`
 are the driver's samples from its event pass and not read (`power` 21,
 `rxframe` 102); `rxauto` idles the transceiver at each send's start
-(17: `SYS_MASK` read, cleared and restored, `TRXOFF`);
+(12: `SYS_MASK` cleared and restored from the driver's copy, `TRXOFF`);
 `DW1000_WITH_PROFILING` reads `SYS_TIME` once more in `dxstamp10`, and
 `DW1000_WITH_PROFILING_TXSTRT` once more in every delayed start (6
 each). The count follows the build and the configuration the role

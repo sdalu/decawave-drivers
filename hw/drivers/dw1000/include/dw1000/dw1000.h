@@ -1154,6 +1154,10 @@ struct dw1000 {
     uint8_t  tx_wake;       // TXFRS unmasked by the driver, with no
                             //  tx_done callback, for a receiver restart
                             //  owed at the pending send's completion
+    uint32_t sys_mask;      // SYS_MASK as the driver last wrote it: every
+                            //  change and restore is made from this copy,
+                            //  never from a read of the chip, so a read
+                            //  the bus corrupts cannot widen the mask
 
     // Sends: their lead, and what became of them
     uint32_t tx_ton;        // Preamble+SFD airtime, ticks (APS022 5.4)
@@ -2208,6 +2212,12 @@ dw1000_pending_interrupt(dw1000_t *dw)
  *          good (UM §7.2.16). The mask @p dw1000_initialise() installs
  *          never does this; a caller widening it is on its own.
  *
+ * @note  The driver keeps the mask it writes and changes that copy; it
+ *        never reads SYS_MASK back from the chip, so an SPI read the
+ *        bus corrupts cannot widen it. A host that writes SYS_MASK
+ *        itself, around the driver, is overwritten at the driver's
+ *        next change or restore of the mask.
+ *
  * @param dw        driver context
  * @param bitmask   interrupt bitmask
  *                  (from: @p DW1000_FLG_SYS_MASK_*, @p DW1000_MSK_SYS_MASK_*)
@@ -2217,12 +2227,13 @@ void dw1000_interrupt(dw1000_t *dw, uint32_t bitmask, bool enable);
 
 
 /**
- * @brief Get the interrupt mask the chip holds.
+ * @brief Get the interrupt mask the driver installed.
  *
  * @details What @p dw1000_initialise() installed for the registered
  *          callbacks, as changed by @p dw1000_interrupt() since: a host
  *          that masks the interrupts around @p dw1000_process_events()
- *          reads it once rather than spelling a copy of its own.
+ *          reads it once rather than spelling a copy of its own. It is
+ *          the driver's copy (see @p dw1000_interrupt()): no SPI access.
  *
  * @param[in]  dw       driver context
  *
@@ -2231,9 +2242,7 @@ void dw1000_interrupt(dw1000_t *dw, uint32_t bitmask, bool enable);
 static inline uint32_t
 dw1000_interrupt_get_mask(dw1000_t *dw)
 {
-    // UM §7.2.16: System Event Mask Register
-    return _dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE) &
-	     DW1000_MSK_SYS_MASK;
+    return dw->sys_mask;
 }
 
 

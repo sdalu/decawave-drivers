@@ -1024,6 +1024,47 @@ step_reset_hold_ignored(dw1000_t *dw)
 /* Plumbing                                                             */
 /*----------------------------------------------------------------------*/
 
+/* The interrupt mask is the driver's copy, never a read of the chip: a
+ * SYS_MASK holding every bit, as a read the bus corrupts to all ones
+ * would show it, must not leak into what dw1000_interrupt() writes, and
+ * dw1000_txrx_off() must put the driver's mask back over it. Read back
+ * from the chip, a widened mask unmasks events nothing clears (CPLOCK)
+ * and holds the IRQ line up for good.
+ */
+static const char *
+step_mask_from_copy(dw1000_t *dw)
+{
+    const uint32_t want = dw1000_interrupt_get_mask(dw);
+    const uint32_t bit  = DW1000_FLG_SYS_MASK_MTXFRS;
+    const char    *why  = NULL;
+    uint32_t       got;
+
+    evt_reset();
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
+			0xffffffff);
+    dw1000_interrupt(dw, bit, false);
+    got = _dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
+    if (got != (want & ~bit))
+	why = REASON("dw1000_interrupt() over an all-ones SYS_MASK wrote"
+		     " 0x%08" PRIx32 ", want 0x%08" PRIx32,
+		     got, want & ~bit);
+    dw1000_interrupt(dw, bit, (want & bit) != 0);
+
+    if (why == NULL) {
+	_dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
+			    0xffffffff);
+	dw1000_txrx_off(dw);
+	got = _dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
+	if (got != want)
+	    why = REASON("dw1000_txrx_off() over an all-ones SYS_MASK left"
+			 " 0x%08" PRIx32 ", want 0x%08" PRIx32, got, want);
+    }
+
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, want);
+    evt_reset();
+    return why;
+}
+
 /* Registers the model stores and drives nothing from: a host access must
  * neither abort the model nor lose the value. The event counters are
  * reached through the raw DIG_DIAG bank, the way the driver does, because
@@ -1407,6 +1448,9 @@ main(void)
     step("accumulator after an enable with nothing received",
 			step_acc_enable_then_off(&live.dw, f));
 #endif
+
+    step("interrupt mask from the driver's copy",
+			step_mask_from_copy(&live.dw));
 
     step("hardreset releases the reset line", step_hardreset(&live.dw));
     step("reset line held: no answer, release resets",

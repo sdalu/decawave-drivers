@@ -598,6 +598,7 @@ void _dw1000_softreset(dw1000_t *dw) {
     _dw1000_state_off(dw);
     dw->tx_clk_forced = 0;
     dw->tx_wake       = 0;
+    dw->sys_mask      = 0;              // UM §7.2.16: 0 at reset
     dw->rx_reset_due  = 0;
     dw->rx_want       = DW1000_RX_WANT_NONE;
     dw->rx_want_mode  = DW1000_RX_IMMEDIATE;
@@ -1251,6 +1252,7 @@ void dw1000_hardreset(dw1000_t *dw) {
     _dw1000_ioline_pull_low(dw->config->reset);
     _dw1000_delay_usec(1); // Be large, using 1µs instead of 10ns
     _dw1000_ioline_release(dw->config->reset);
+    dw->sys_mask = 0;                   // UM §7.2.16: 0 at reset
 
     // Ensure wake up after reset
     if (dw->config->wakeup != DW1000_IOLINE_NONE)
@@ -1277,6 +1279,7 @@ int dw1000_hardreset_check(dw1000_t *dw, uint32_t *held_id,
     _dw1000_delay_msec(1);
     held = _dw1000_reg_read32(dw, DW1000_REG_DEV_ID, 0);
     _dw1000_ioline_release(cfg->reset);
+    dw->sys_mask = 0;                   // UM §7.2.16: 0 at reset
 
     if (cfg->wakeup != DW1000_IOLINE_NONE)
 	_dw1000_ioline_set(cfg->wakeup);

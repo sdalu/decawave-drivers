@@ -97,16 +97,15 @@ void _dw1000_rx_sync_dblbuff(dw1000_t *dw) {
  */
 static inline
 void _dw1000_rx_clear_status_dblbuff(dw1000_t *dw, uint32_t clear) {
-    // Save and clear interrupt mask
-    uint32_t sys_mask =
-	_dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
+    // Clear interrupt mask
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
 
     // Clear the requested events bits (done by writting 1 to them)
     _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE, clear);
 
-    // Restore interrupt mask
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, sys_mask);
+    // Restore interrupt mask, from the driver's copy (dw->sys_mask)
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
+			dw->sys_mask);
 }
 
 
@@ -119,12 +118,16 @@ void _dw1000_rx_clear_status_dblbuff(dw1000_t *dw, uint32_t clear) {
 //----------------------------------------------------------------------
 
 void dw1000_interrupt(dw1000_t *dw, uint32_t bitmask, bool enable) {
-    uint32_t sys_mask = _dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, 0);
-    
+    // From the driver's copy, not a read of the chip: a read the bus
+    // corrupts to all ones would otherwise be written back, unmasking
+    // events nothing clears and holding the IRQ line up for good
+    uint32_t sys_mask = dw->sys_mask;
+
     if (enable) { sys_mask |=  bitmask; } // Set
     else        { sys_mask &= ~bitmask; } // Clear
 
     sys_mask &= DW1000_MSK_SYS_MASK;
+    dw->sys_mask = sys_mask;
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, sys_mask);
 }
 
@@ -1034,11 +1037,7 @@ void dw1000_txrx_set_time(dw1000_t *dw, uint64_t time) {
 
 
 void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
-    // Save interrupt mask
-    uint32_t sys_mask =
-	_dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
-
-    // Clear interrupt mask
+    // Clear interrupt mask (restored below from dw->sys_mask)
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
 
     // Disable the radio
@@ -1070,8 +1069,10 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
     // the TX clock it forced on (Errata 1.4 §3.1) has to be released too
     _dw1000_tx_clock_release(dw);
 
-    // Restore interrupt mask
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, sys_mask); 
+    // Restore interrupt mask, from the driver's copy: this also puts
+    // back a mask the chip lost to a corrupted write
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
+			dw->sys_mask);
 
     // After the restore, which would otherwise put it back: nothing is
     // pending any more, so no completion owes a receiver restart
@@ -1232,13 +1233,9 @@ static void _dw1000_tx_wake_owed(dw1000_t *dw) {
 	return;
     // Only a mask the driver changes is the driver's to put back: one
     // the host unmasked itself stays unmasked after the completion
-    const uint32_t sys_mask =
-	_dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
-    if (sys_mask & DW1000_FLG_SYS_MASK_MTXFRS)
+    if (dw->sys_mask & DW1000_FLG_SYS_MASK_MTXFRS)
 	return;
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
-			(sys_mask | DW1000_FLG_SYS_MASK_MTXFRS) &
-			DW1000_MSK_SYS_MASK);
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
     dw->tx_wake = 1;
 }
 
