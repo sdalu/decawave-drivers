@@ -17,7 +17,7 @@
 # the check, the same way format.c already links port/emulation's clock
 # in without calling it just to prove that builds too.
 #
-# SIX TESTS, each saying in its own header comment what it covers:
+# SEVEN TESTS, each saying in its own header comment what it covers:
 #   format    the lines, the arithmetic behind them and the settle rule,
 #             no radio
 #   exchange  the roles against port/emulation: that a responder run
@@ -35,6 +35,10 @@
 #             the bus, counted through the port's two transfers wrapped
 #             by the linker, against the line and the table; each
 #             sample net of the empty median
+#   smoke     the smoke role against port/emulation: the eight checks
+#             passing, each bus check failing on reads the model's SPI
+#             fault hook damages, the irq check through the test's own
+#             dw1000_irq_level()
 #   options   the Unix probe's argv (probe/app/unix/options.c, free of
 #             bitters): parse_args() on argv arrays, the options it
 #             stores and the codes and messages it refuses with
@@ -211,6 +215,28 @@ for spt in "counted $counted" \
 	status=1
     fi
 done
+
+# The smoke test: the role against port/emulation, built with the model's
+# test hooks, whose SPI fault damages the reads, and the port's speed
+# switch and SPI read wrapped by the linker, so that the test sees at
+# which speed each DEV_ID read is made.
+echo "probe: building the smoke test, port/emulation, smoke.c, $cc"
+if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
+	-DDW1000_EMULATION_TEST_HOOKS=1 \
+	-Wl,--wrap=_dw1000_spi_recv -Wl,--wrap=_dw1000_spi_low_speed \
+	-Wl,--wrap=_dw1000_spi_high_speed \
+	-o "$tmp/smoke" "$top/tests/probe/smoke.c" $src $libs \
+	> "$tmp/build.log" 2>&1; then
+    sed 's/^/  /' "$tmp/build.log"
+    echo "probe: the smoke test does not build"
+    status=1
+elif "$tmp/smoke" > "$tmp/run.log" 2>&1; then
+    echo "probe: smoke test passed"
+else
+    sed 's/^/  /' "$tmp/run.log"
+    echo "probe: smoke test FAILED"
+    status=1
+fi
 
 # The OSAL test: the POSIX OSAL, and port/emulation for the dw1000_now()
 # it defines. The test and the POSIX OSAL are compiled with the probe's

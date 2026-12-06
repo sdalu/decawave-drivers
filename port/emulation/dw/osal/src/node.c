@@ -145,6 +145,13 @@ void emu_node_reset_line(struct dw1000_emulation *e, bool held) {
     e->rt->leave(e);
 }
 
+bool emu_node_irq_level(struct dw1000_emulation *e) {
+    e->rt->enter(e);
+    const bool level = emu_core_irq_level(&e->core);
+    e->rt->leave(e);
+    return level;
+}
+
 /* The two inputs below run on the rsvc reader with this medium. Neither
  * queues a frame or a receiver enable in any state (an automatic
  * re-enable tells the medium nothing, e_rx_auto_reenable()), so what
@@ -232,6 +239,19 @@ void dw1000_emulation_reset_ignore_hold(struct dw1000_emulation *e,
 					bool ignore) {
     e->rt->enter(e);
     emu_core_reset_hold_ignore(&e->core, ignore);
+    e->rt->leave(e);
+}
+
+void dw1000_emulation_irq_stuck(struct dw1000_emulation *e, int level) {
+    e->rt->enter(e);
+    emu_core_irq_stuck(&e->core, level);
+    e->rt->leave(e);
+}
+
+void dw1000_emulation_spi_fault(struct dw1000_emulation *e,
+				const struct dw1000_emulation_spi_fault *f) {
+    e->rt->enter(e);
+    emu_core_spi_fault(&e->core, f);
     e->rt->leave(e);
 }
 

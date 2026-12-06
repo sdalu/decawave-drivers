@@ -105,6 +105,7 @@ the macros, the source implements the SPI transfers. The whole contract:
 | `DW1000_IOLINE_NONE`                 | sentinel for "not wired"     |
 | `_dw1000_ioline_set/clear()`         | drive it high or low         |
 | `_dw1000_ioline_pull_low/release()`  | reset line: low, then let go |
+| `_dw1000_ioline_get()`               | its physical level, 1 or 0; -1 when the port cannot read it or for `DW1000_IOLINE_NONE` |
 | `_dw1000_delay_usec/msec()`          | busy wait, or sleep          |
 | `DW1000_ASSERT(cond, reason)`        | programming-error trap       |
 | `dw1000_spi_driver_t`                | bus handle, plus `int error` |
@@ -113,7 +114,9 @@ the macros, the source implements the SPI transfers. The whole contract:
 | `DW1000_CYCLE_CLOCK`, `_dw1000_cycles_get/hz()` | optional: the clock of `DW1000_WITH_PROFILING_SPI` |
 
 Copy `port/null`, which implements all of it wired to nothing, and fill
-it in. Three rules the existing ports learned the hard way.
+it in. Only the probe's smoke role calls `_dw1000_ioline_get()`, on the
+IRQ line; `port/null`, `cf2`, `chibios` and `mynewt` return -1, no bench
+having verified a read there. Three rules the existing ports learned the hard way.
 
 **A failed read must zero the caller's buffer.** The core's register
 helpers return an uninitialised local whatever happens, so a buffer left

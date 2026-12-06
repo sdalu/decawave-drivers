@@ -1,0 +1,710 @@
+/*
+ * Copyright (c) 2026
+ * Stephane D'Alu, Inria Chroma / Inria Agora, INSA Lyon, CITI Lab.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * The smoke role (<dw1000/probe/smoke.h>) against port/emulation.
+ *
+ *  - THE PASS. A sound node passes all eight checks: one line each, six
+ *    for speeds, then `SMOKE result=ok checks=8 ok=8`. The reset line
+ *    reads DEV_ID 0xffffffff held and 0xdeca0130 released. The DEV_ID
+ *    reads are made at the speed their line names, counted on the bus
+ *    through the port's speed switch and transfers, wrapped by the
+ *    linker. Nothing is sent. The chip is left as it was found:
+ *    SYS_MASK, SYS_CFG, and with no reset line EUI, DX_TIME and USR_SFD.
+ *
+ *  - THE FAULTS. The model's SPI fault hook damages reads: DEV_ID read
+ *    all ones, all zeros or with a bit stuck fails spi_read and speeds,
+ *    each counted by its kind; a bit stuck on EUI fails spi_write, on
+ *    USR_SFD spi_long, each naming the first wrong octet. A chip that
+ *    answers with its reset held fails reset.
+ *
+ *  - THE IRQ LINE. The check reads the line through the port's
+ *    _dw1000_ioline_get(), the model's IRQS: irq passes. Held stuck low
+ *    or high by the model's test hook it fails; with no IRQ line
+ *    configured, or CPLOCK cleared, it skips. With SYS_MASK read back
+ *    all ones, the mask is still restored: from the driver's copy.
+ *
+ *  - THE COUNT. 0 and DW1000_PROBE_SMOKE_COUNT_MAX + 1 are refused,
+ *    nothing emitted.
+ *
+ * The medium is a thread in this process that answers every request and
+ * counts the sends. The whole run is under alarm(60).
+ */
+
+#include <errno.h>
+#include <inttypes.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include "dw1000/probe/smoke.h"
+
+#include "dw1000/dw1000.h"
+#include "dw1000/emulation.h"
+#include "dw1000/osal.h"
+#include "dw1000/probe/callbacks.h"
+#include "dw1000/probe/osal.h"
+#include "dw1000/probe/record.h"
+#include "rsvc.h"
+
+#define CHECK_REASON_MAX 512
+#include "../common/check.h"
+#include "../emulation/stub.h"
+
+#if !defined(DW1000_EMULATION_TEST_HOOKS)
+#error "the smoke test damages reads through the model's test hooks"
+#endif
+
+#define COUNT      1000u
+#define TENTH      (COUNT / 10)
+#define LINES_MAX  32
+
+static dw1000_t                 dw;
+static struct dw1000_emulation *emulation;
+
+
+/*----------------------------------------------------------------------*/
+/* The bus: the speed, and the DEV_ID reads made at each                */
+/*----------------------------------------------------------------------*/
+
+void __real__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+void __wrap__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+void __real__dw1000_spi_low_speed(dw1000_spi_driver_t *spi);
+void __wrap__dw1000_spi_low_speed(dw1000_spi_driver_t *spi);
+void __real__dw1000_spi_high_speed(dw1000_spi_driver_t *spi);
+void __wrap__dw1000_spi_high_speed(dw1000_spi_driver_t *spi);
+
+static bool     high_speed;
+static uint32_t id_reads[2];    /* DEV_ID reads, [0] low, [1] high */
+
+void
+__wrap__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			size_t hdrlen, uint8_t *data, size_t datalen)
+{
+    if ((hdr[0] & 0x3F) == DW1000_REG_DEV_ID)
+	id_reads[high_speed ? 1 : 0]++;
+    __real__dw1000_spi_recv(spi, hdr, hdrlen, data, datalen);
+}
+
+void
+__wrap__dw1000_spi_low_speed(dw1000_spi_driver_t *spi)
+{
+    high_speed = false;
+    __real__dw1000_spi_low_speed(spi);
+}
+
+void
+__wrap__dw1000_spi_high_speed(dw1000_spi_driver_t *spi)
+{
+    high_speed = true;
+    __real__dw1000_spi_high_speed(spi);
+}
+
+
+/*----------------------------------------------------------------------*/
+/* The stub medium: every request answered, the sends counted           */
+/*----------------------------------------------------------------------*/
+
+struct stub {
+    int             fd;
+    pthread_mutex_t lock;
+    unsigned        sent;
+};
+
+static struct stub stub;
+
+static void *
+stub_medium(void *args)
+{
+    struct stub *s = args;
+
+    for (;;) {
+	uint8_t buf[sizeof(struct rsvc_inhdr) + RSVC_DATA_MAXLEN];
+	struct sockaddr_un peer;
+	socklen_t peerlen = sizeof(peer);
+	struct rsvc_inhdr hdr;
+	struct dw1000_driver_iopkt in;
+	ssize_t n;
+
+	n = recvfrom(s->fd, buf, sizeof(buf), 0,
+		     (struct sockaddr *)&peer, &peerlen);
+	if (n < (ssize_t)sizeof(hdr))
+	    break;
+	memcpy(&hdr, buf, sizeof(hdr));
+	stub_send(s->fd, &peer, peerlen, hdr.type, hdr.id, 0, 0, NULL, 0);
+	if (hdr.type == RSVC_CLOSE)
+	    break;
+	if (hdr.type != RSVC_UWB_IO)
+	    continue;
+
+	const size_t paylen = (size_t)n - sizeof(hdr);
+	memset(&in, 0, sizeof(in));
+	memcpy(&in, buf + sizeof(hdr), paylen < sizeof(in) ? paylen
+							   : sizeof(in));
+	if (in.type == DW1000_RSVC_TX) {
+	    pthread_mutex_lock(&s->lock);
+	    s->sent++;
+	    pthread_mutex_unlock(&s->lock);
+	}
+    }
+    return NULL;
+}
+
+static unsigned
+stub_sent(void)
+{
+    pthread_mutex_lock(&stub.lock);
+    const unsigned n = stub.sent;
+    pthread_mutex_unlock(&stub.lock);
+    return n;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* The lines                                                            */
+/*----------------------------------------------------------------------*/
+
+static char     lines[LINES_MAX][DW1000_PROBE_RECORD_MAX];
+static unsigned nlines;
+
+static void
+collect(const char *line)
+{
+    if (nlines < LINES_MAX)
+	snprintf(lines[nlines++], sizeof(lines[0]), "%s", line);
+}
+
+static struct dw1000_probe_smoke_result result;
+
+/* A run of @p count, its lines collected and printed, the bus counts
+ * fresh. */
+static void
+run(uint32_t count)
+{
+    const struct dw1000_probe_smoke_params p = { .count = count };
+
+    nlines      = 0;
+    id_reads[0] = id_reads[1] = 0;
+    result = dw1000_probe_smoke_run(&dw, &p, "node", collect);
+    for (unsigned i = 0; i < nlines; i++)
+	printf("%s\n", lines[i]);
+}
+
+/* The line that starts with @p head (`SMOKE check=spi_read speed=high`
+ * and a space), or NULL. */
+static const char *
+line_of(const char *head)
+{
+    char pat[96];
+
+    snprintf(pat, sizeof(pat), "SMOKE %s ", head);
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], pat, strlen(pat)) == 0)
+	    return lines[i];
+    return NULL;
+}
+
+/* Whether the line of @p head holds every " key=value" of @p want, a
+ * space-separated list. */
+static const char *
+want_line(const char *head, const char *want)
+{
+    const char *l = line_of(head);
+    char        copy[256];
+
+    if (l == NULL)
+	return REASON("no line '%s'", head);
+    snprintf(copy, sizeof(copy), "%s", want);
+    for (char *kv = strtok(copy, " "); kv != NULL; kv = strtok(NULL, " ")) {
+	char pat[96];
+
+	snprintf(pat, sizeof(pat), " %s ", kv);
+	if (strstr(l, pat) == NULL)
+	    return REASON("'%s' lacks %s: %s", head, kv, l);
+    }
+    if (strstr(l, " node=node role=smoke run=-") == NULL)
+	return REASON("'%s': origin: %s", head, l);
+    return NULL;
+}
+
+/* The summary line, and the result as the role returned it. */
+static const char *
+want_summary(const char *word, uint32_t ok, uint32_t failed,
+	     uint32_t skipped)
+{
+    char want[128];
+
+    snprintf(want, sizeof(want), "SMOKE result=%s checks=8 ok=%" PRIu32
+	     " failed=%" PRIu32 " skipped=%" PRIu32
+	     " node=node role=smoke run=-", word, ok, failed, skipped);
+    if (nlines == 0 || strcmp(lines[nlines - 1], want) != 0)
+	return REASON("summary: '%s', want '%s'",
+		      nlines ? lines[nlines - 1] : "", want);
+    if (result.refused || result.checks != 8 || result.ok != ok ||
+	result.failed != failed || result.skipped != skipped)
+	return REASON("result: %" PRIu32 " checks, %" PRIu32 " ok, %" PRIu32
+		      " failed, %" PRIu32 " skipped", result.checks,
+		      result.ok, result.failed, result.skipped);
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* The steps                                                            */
+/*----------------------------------------------------------------------*/
+
+static dw1000_config_t config;
+
+/* Every check passes, in order, at the speeds its lines name; nothing on
+ * the air; SYS_MASK, SYS_CFG and CHAN_CTRL (the radio) as they were. */
+static const char *
+step_pass(void)
+{
+    static const char *const order[] = {
+	"check=reset", "check=spi_read", "check=spi_write",
+	"check=spi_long", "check=speeds part=spi_read speed=low",
+	"check=speeds part=spi_write speed=low",
+	"check=speeds part=spi_long speed=low",
+	"check=speeds part=spi_read speed=high",
+	"check=speeds part=spi_write speed=high",
+	"check=speeds part=spi_long speed=high",
+	"check=irq", "check=clock", "check=tempvbat", "result=ok",
+    };
+    const unsigned sent = stub_sent();
+    const uint32_t mask = _dw1000_reg_read32(&dw, DW1000_REG_SYS_MASK, 0);
+    const uint32_t cfg  = _dw1000_reg_read32(&dw, DW1000_REG_SYS_CFG, 0);
+    const uint32_t chan = _dw1000_reg_read32(&dw, DW1000_REG_CHAN_CTRL, 0);
+    const char    *why;
+
+    run(COUNT);
+    if (nlines != sizeof(order) / sizeof(order[0]))
+	return REASON("%u lines, want %zu", nlines,
+		      sizeof(order) / sizeof(order[0]));
+    for (unsigned i = 0; i < nlines; i++) {
+	char pat[96];
+
+	snprintf(pat, sizeof(pat), "SMOKE %s ", order[i]);
+	if (strncmp(lines[i], pat, strlen(pat)) != 0 ||
+	    (i + 1 < nlines && strstr(lines[i], " result=ok ") == NULL))
+	    return REASON("line %u, want '%s ... result=ok': %s", i,
+			  order[i], lines[i]);
+    }
+    if ((why = want_line("check=reset", "held=0xffffffff"
+			 " released=0xdeca0130 init=ok")) != NULL ||
+	(why = want_line("check=spi_read speed=high",
+			 "count=1000 bad=0 ones=0 zeros=0 other=0")) != NULL ||
+	(why = want_line("check=spi_write speed=high",
+			 "writes=212 bad=0 first=- restored=1")) != NULL ||
+	(why = want_line("check=spi_long speed=high",
+			 "writes=658 bad=0 first=- restored=1")) != NULL ||
+	(why = want_line("check=speeds part=spi_read speed=low",
+			 "count=100 bad=0")) != NULL ||
+	(why = want_line("check=irq", "pin=yes cplock=1 high=1 low=0"))
+	    != NULL ||
+	(why = want_summary("ok", 8, 0, 0)) != NULL)
+	return why;
+    /* The reset's two reads and dw1000_initialise()'s at the low speed */
+    if (id_reads[0] != TENTH + 3 || id_reads[1] != COUNT + TENTH)
+	return REASON("DEV_ID reads: %" PRIu32 " low, %" PRIu32 " high, want"
+		      " %u and %u", id_reads[0], id_reads[1], TENTH + 3,
+		      COUNT + TENTH);
+    if (!high_speed)
+	return "the bus is left at the low speed";
+    if (stub_sent() != sent)
+	return REASON("%u frames sent", stub_sent() - sent);
+    if (_dw1000_reg_read32(&dw, DW1000_REG_SYS_MASK, 0) != mask ||
+	_dw1000_reg_read32(&dw, DW1000_REG_SYS_CFG, 0) != cfg ||
+	_dw1000_reg_read32(&dw, DW1000_REG_CHAN_CTRL, 0) != chan)
+	return "SYS_MASK, SYS_CFG or CHAN_CTRL not as they were";
+    return NULL;
+}
+
+/* The clock and the sensors in their bounds: what the pass rests on. */
+static const char *
+step_clock_tempvbat(void)
+{
+    const char *l = line_of("check=clock");
+    const char *t = line_of("check=tempvbat");
+    long ppm;
+    int  temp;
+    unsigned vbat;
+
+    if (l == NULL || t == NULL)
+	return "no clock or tempvbat line";
+    const char *p = strstr(l, " ppm=");
+    if (p == NULL || sscanf(p, " ppm=%ld", &ppm) != 1 ||
+	ppm < -DW1000_PROBE_SMOKE_CLOCK_PPM_MAX ||
+	ppm > DW1000_PROBE_SMOKE_CLOCK_PPM_MAX)
+	return REASON("clock: %s", l);
+    p = strstr(t, " temp_cdeg=");
+    if (p == NULL ||
+	sscanf(p, " temp_cdeg=%d vbat_mv=%u", &temp, &vbat) != 2 ||
+	temp < DW1000_PROBE_SMOKE_TEMP_MIN_CDEG ||
+	temp > DW1000_PROBE_SMOKE_TEMP_MAX_CDEG ||
+	vbat < DW1000_PROBE_SMOKE_VBAT_MIN_MV ||
+	vbat > DW1000_PROBE_SMOKE_VBAT_MAX_MV)
+	return REASON("tempvbat: %s", t);
+    return NULL;
+}
+
+/* No reset line: reset skips, and the registers the checks write keep
+ * the values the test gave them. */
+static const char *
+step_no_reset(void)
+{
+    uint8_t eui[DW1000_LEN_EUI], dx[DW1000_LEN_DX_TIME];
+    uint8_t sfd[DW1000_LEN_USR_SFD], back[DW1000_LEN_USR_SFD];
+    const char *why;
+
+    for (size_t i = 0; i < sizeof(sfd); i++)
+	sfd[i] = (uint8_t)(0x30 + i);
+    memcpy(eui, sfd, sizeof(eui));
+    memcpy(dx, sfd + 8, sizeof(dx));
+    _dw1000_reg_write(&dw, DW1000_REG_EUI, 0, eui, sizeof(eui));
+    _dw1000_reg_write(&dw, DW1000_REG_DX_TIME, 0, dx, sizeof(dx));
+    _dw1000_reg_write(&dw, DW1000_REG_USR_SFD, 0, sfd, sizeof(sfd));
+
+    run(COUNT);
+    if ((why = want_line("check=reset", "held=- released=- init=-"))
+	    != NULL ||
+	strstr(line_of("check=reset"), " result=skip ") == NULL ||
+	(why = want_summary("ok", 7, 0, 1)) != NULL)
+	return why != NULL ? why : "reset: no result=skip";
+    _dw1000_reg_read(&dw, DW1000_REG_EUI, 0, back, sizeof(eui));
+    if (memcmp(back, eui, sizeof(eui)) != 0)
+	return "EUI not restored";
+    _dw1000_reg_read(&dw, DW1000_REG_DX_TIME, 0, back, sizeof(dx));
+    if (memcmp(back, dx, sizeof(dx)) != 0)
+	return "DX_TIME not restored";
+    _dw1000_reg_read(&dw, DW1000_REG_USR_SFD, 0, back, sizeof(sfd));
+    if (memcmp(back, sfd, sizeof(sfd)) != 0)
+	return "USR_SFD not restored";
+    if (id_reads[0] != TENTH || id_reads[1] != COUNT + TENTH)
+	return REASON("DEV_ID reads: %" PRIu32 " low, %" PRIu32 " high",
+		      id_reads[0], id_reads[1]);
+    return NULL;
+}
+
+/* One read of DEV_ID in a hundred damaged as @p f says: spi_read and
+ * speeds fail, ten and one and one counted under @p kind. */
+static const char *
+step_dev_id(struct dw1000_emulation_spi_fault f, const char *kind)
+{
+    char want[96];
+    const char *why;
+
+    f.reg   = DW1000_REG_DEV_ID;
+    f.every = 100;
+    dw1000_emulation_spi_fault(emulation, &f);
+    run(COUNT);
+    dw1000_emulation_spi_fault(emulation, NULL);
+
+    snprintf(want, sizeof(want), "count=1000 bad=10 %s=10 result=fail",
+	     kind);
+    if ((why = want_line("check=spi_read speed=high", want)) != NULL)
+	return why;
+    snprintf(want, sizeof(want), "count=100 bad=1 %s=1 result=fail", kind);
+    if ((why = want_line("check=speeds part=spi_read speed=low", want))
+	    != NULL ||
+	(why = want_line("check=speeds part=spi_read speed=high", want))
+	    != NULL ||
+	(why = want_line("check=spi_write speed=high", "bad=0 result=ok"))
+	    != NULL)
+	return why;
+    return want_summary("fail", 5, 2, 1);
+}
+
+/* A bit stuck in every read of @p reg: the check of @p head and speeds
+ * fail, the first wrong octet named. */
+static const char *
+step_stuck(int reg, uint8_t set, uint8_t clear, const char *head,
+	   const char *first)
+{
+    const struct dw1000_emulation_spi_fault f = {
+	.reg = reg, .set = set, .clear = clear,
+    };
+    char want[96];
+    const char *why;
+
+    dw1000_emulation_spi_fault(emulation, &f);
+    run(COUNT);
+    dw1000_emulation_spi_fault(emulation, NULL);
+
+    snprintf(want, sizeof(want), "first=%s result=fail", first);
+    if ((why = want_line(head, want)) != NULL ||
+	(why = want_line("check=spi_read speed=high", "bad=0 result=ok"))
+	    != NULL)
+	return why;
+    return want_summary("fail", 5, 2, 1);
+}
+
+/* The model answering with RSTn held: reset fails, the chip comes up. */
+static const char *
+step_reset_unwired(void)
+{
+    const char *why;
+
+    dw1000_emulation_reset_ignore_hold(emulation, true);
+    run(COUNT);
+    dw1000_emulation_reset_ignore_hold(emulation, false);
+    if ((why = want_line("check=reset", "held=0xdeca0130"
+			 " released=0xdeca0130 init=ok result=fail")) != NULL)
+	return why;
+    return want_summary("fail", 7, 1, 0);
+}
+
+/* The irq line as the run found it. */
+static const char *
+step_irq_run(const char *want, uint32_t ok, uint32_t failed,
+	     uint32_t skipped)
+{
+    const char *why;
+
+    run(COUNT);
+    if ((why = want_line("check=irq", want)) != NULL)
+	return why;
+    return want_summary(failed ? "fail" : "ok", ok, failed, skipped);
+}
+
+/* The line held at @p level by the model, its pin stuck. */
+static const char *
+step_irq(int level, const char *want, uint32_t ok, uint32_t failed,
+	 uint32_t skipped)
+{
+    dw1000_emulation_irq_stuck(emulation, level);
+    const char *why = step_irq_run(want, ok, failed, skipped);
+    dw1000_emulation_irq_stuck(emulation, -1);
+    return why;
+}
+
+/* No IRQ line configured: _dw1000_ioline_get() says -1, irq skips. */
+static const char *
+step_irq_no_line(void)
+{
+    const dw1000_ioline_t irq = config.irq;
+
+    config.irq = DW1000_IOLINE_NONE;
+    const char *why = step_irq_run("pin=no cplock=- high=- low=-"
+				   " result=skip", 6, 0, 2);
+    config.irq = irq;
+    return why;
+}
+
+/* SYS_MASK read back all ones: the check writes back the driver's copy,
+ * which a damaged read cannot change. */
+static const char *
+step_irq_mask_copy(void)
+{
+    const struct dw1000_emulation_spi_fault f = {
+	.reg = DW1000_REG_SYS_MASK, .set = 0xff,
+    };
+    const char *why;
+
+    dw1000_emulation_spi_fault(emulation, &f);
+    why = step_irq_run("pin=yes cplock=1 high=1 low=0 result=ok", 7, 0, 1);
+    dw1000_emulation_spi_fault(emulation, NULL);
+    if (why != NULL)
+	return why;
+    const uint32_t mask = _dw1000_reg_read32(&dw, DW1000_REG_SYS_MASK, 0);
+    if (mask != dw1000_interrupt_get_mask(&dw))
+	return REASON("SYS_MASK 0x%08" PRIx32 ", the driver's copy 0x%08"
+		      PRIx32, mask, dw1000_interrupt_get_mask(&dw));
+    return NULL;
+}
+
+/* CPLOCK cleared (write one to clear): nothing to unmask, irq skips. */
+static const char *
+step_irq_no_cplock(void)
+{
+    _dw1000_reg_write32(&dw, DW1000_REG_SYS_STATUS, 0,
+			DW1000_FLG_SYS_STATUS_CPLOCK);
+    if (_dw1000_reg_read32(&dw, DW1000_REG_SYS_STATUS, 0) &
+	DW1000_FLG_SYS_STATUS_CPLOCK)
+	return "the model keeps CPLOCK set";
+    return step_irq_run("pin=yes cplock=0 high=- low=- result=skip", 6, 0, 2);
+}
+
+static const char *
+step_count_refused(void)
+{
+    const uint32_t counts[] = { 0, DW1000_PROBE_SMOKE_COUNT_MAX + 1 };
+
+    for (unsigned k = 0; k < 2; k++) {
+	const struct dw1000_probe_smoke_params p = { .count = counts[k] };
+
+	nlines = 0;
+	const struct dw1000_probe_smoke_result r =
+	    dw1000_probe_smoke_run(&dw, &p, "node", collect);
+	if (!r.refused || r.checks != 0 || nlines != 0)
+	    return REASON("count %" PRIu32 " taken, %u lines", counts[k],
+			  nlines);
+    }
+    return NULL;
+}
+
+
+/*----------------------------------------------------------------------*/
+/* Bring-up                                                             */
+/*----------------------------------------------------------------------*/
+
+static void
+line_cb(int line, void *args)
+{
+    (void)args;
+    if (line == DW1000_IOLINE_IRQ)
+	dw1000_wake();
+}
+
+static bool
+stub_start(const char *path, pthread_t *thread)
+{
+    struct sockaddr_un addr;
+
+    memset(&stub, 0, sizeof(stub));
+    pthread_mutex_init(&stub.lock, NULL);
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path))
+	return false;
+    memcpy(addr.sun_path, path, strlen(path));
+    if ((stub.fd = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0 ||
+	bind(stub.fd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
+	return false;
+    return pthread_create(thread, NULL, stub_medium, &stub) == 0;
+}
+
+static void
+steps(dw1000_ioline_t reset)
+{
+    const struct dw1000_emulation_spi_fault ones  = { .set = 0xff };
+    const struct dw1000_emulation_spi_fault zeros = { .clear = 0xff };
+    const struct dw1000_emulation_spi_fault stuck = { .set = 0x01 };
+
+    step("a sound node: every check, at its speed, nothing sent, the chip"
+	 " as found", step_pass());
+    step("the clock and the sensors in their bounds", step_clock_tempvbat());
+    step("the reset line answered while held: reset fails",
+	 step_reset_unwired());
+    step("count 0, above the most: refused, nothing emitted",
+	 step_count_refused());
+
+    /* No reset line from here: the reset would not damage reads, and the
+     * registers the test sets would not survive it */
+    config.reset = DW1000_IOLINE_NONE;
+    step("no reset line: reset skips, the registers restored",
+	 step_no_reset());
+    step("DEV_ID read all ones: counted ones", step_dev_id(ones, "ones"));
+    step("DEV_ID read all zeros: counted zeros", step_dev_id(zeros, "zeros"));
+    step("DEV_ID read with a bit stuck: counted other",
+	 step_dev_id(stuck, "other"));
+    step("EUI read with bit 0 stuck at 1: spi_write fails",
+	 step_stuck(DW1000_REG_EUI, 0x01, 0, "check=spi_write speed=high",
+		    "0x01:0:0xaa:0xab"));
+    step("USR_SFD read with bit 7 stuck at 0: spi_long fails",
+	 step_stuck(DW1000_REG_USR_SFD, 0, 0x80, "check=spi_long speed=high",
+		    "0x21:0:0xaa:0x2a"));
+    step("SYS_MASK read all ones: put back from the driver's copy",
+	 step_irq_mask_copy());
+    step("the line stuck low: irq fails",
+	 step_irq(0, "pin=yes cplock=1 high=0 low=0 result=fail", 6, 1, 1));
+    step("the line stuck high: irq fails",
+	 step_irq(1, "pin=yes cplock=1 high=1 low=1 result=fail", 6, 1, 1));
+    step("no IRQ line: irq skips", step_irq_no_line());
+    step("CPLOCK clear: irq skips", step_irq_no_cplock());
+    config.reset = reset;
+}
+
+int
+main(void)
+{
+    char dir[128];
+    char sockpath[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    pthread_t stub_thread;
+    rsvc_t   *rsvc;
+    struct stat st;
+
+    static struct dw1000_ioline ioline_irq   = { .line = DW1000_IOLINE_IRQ };
+    static struct dw1000_ioline ioline_reset = { .line = DW1000_IOLINE_RESET };
+    static dw1000_spi_driver_t  spi;
+    config = (dw1000_config_t){
+	.spi              = &spi,
+	.irq              = &ioline_irq,
+	.reset            = &ioline_reset,
+	.lde_loading      = 1,
+	.tx_antenna_delay = 16436,
+	.rx_antenna_delay = 16436,
+	.cb.tx_done       = dw1000_probe_cb_tx_done,
+	.cb.rx_ok         = dw1000_probe_cb_rx_ok,
+	.cb.rx_error      = dw1000_probe_cb_rx_error,
+	.cb.rx_timeout    = dw1000_probe_cb_rx_timeout,
+    };
+    struct dw1000_radio radio = {
+	.channel  = 5,
+	.prf      = DW1000_PRF_64MHZ,
+	.rx_pac   = DW1000_PAC8,
+	.tx_plen  = DW1000_PLEN_128,
+	.tx_pcode = 10,
+	.rx_pcode = 10,
+	.bitrate  = DW1000_BITRATE_6800KBPS,
+	.tx_power = DW1000_TX_POWER_AUTO,
+    };
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    signal(SIGALRM, on_alarm);
+    alarm(60);
+
+    if (!make_socket_dir("smoke", dir, sizeof(dir), sockpath,
+			 sizeof(sockpath)) ||
+	!stub_start(sockpath, &stub_thread) ||
+	(rsvc = rsvc_open(sockpath, (char *)"smoke", NULL)) == NULL) {
+	fprintf(stderr, "smoke: cannot start the medium: %s\n",
+		strerror(errno));
+	return 1;
+    }
+    emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
+    ioline_irq.emulation   = emulation;
+    ioline_reset.emulation = emulation;
+    spi.emulation          = emulation;
+
+    dw1000_init(&dw, &config);
+    dw1000_hardreset(&dw);
+    if (dw1000_initialise(&dw) != 0 || dw1000_configure(&dw, &radio) != 0) {
+	fprintf(stderr, "smoke: the chip does not come up\n");
+	return 1;
+    }
+
+    steps(&ioline_reset);
+
+    dw1000_txrx_off(&dw);
+    dw1000_emulation_stop(emulation);
+    rsvc_close(rsvc);
+    pthread_join(stub_thread, NULL);
+    dw1000_emulation_destroy(emulation);
+    close(stub.fd);
+    unlink(sockpath);
+    step("cleanup", (rmdir(dir) == 0 && stat(dir, &st) < 0 && errno == ENOENT)
+		    ? NULL : REASON("%s is still there", dir));
+
+    return failures == 0 ? 0 : 1;
+}
+
+// Local Variables:
+// mode: c
+// c-basic-offset: 4
+// End:

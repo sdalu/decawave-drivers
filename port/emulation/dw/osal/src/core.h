@@ -62,9 +62,22 @@ void emu_core_reset(struct emu_core *c, emu_time_t now);
 /* RSTn held low (@p held) or let go; the release does not reset. */
 void emu_core_reset_line(struct emu_core *c, emu_time_t now, bool held);
 
+/* The IRQ line's level: IRQS as last computed, or the level
+ * dw1000_emulation_irq_stuck() holds it at. */
+bool emu_core_irq_level(const struct emu_core *c);
+
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 /* dw1000_emulation_reset_ignore_hold(): a held RSTn silences no SPI. */
 void emu_core_reset_hold_ignore(struct emu_core *c, bool ignore);
+
+/* dw1000_emulation_spi_fault(): the damage to the host's reads, or
+ * none for NULL. */
+void emu_core_spi_fault(struct emu_core *c,
+                        const struct dw1000_emulation_spi_fault *f);
+
+/* dw1000_emulation_irq_stuck(): the line held at @p level, or -1 for
+ * the model's. */
+void emu_core_irq_stuck(struct emu_core *c, int level);
 #endif
 
 /* A host SPI write of @p datalen bytes at @p offset in register file

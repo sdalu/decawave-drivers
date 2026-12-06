@@ -259,6 +259,19 @@ _dw1000_ioline_release(dw1000_ioline_t line) {
     gpio_pin_configure(line->gpio_dev, line->gpio_pin, GPIO_INPUT);
 }
 
+/* The line's physical level: gpio_pin_get_raw() ignores GPIO_ACTIVE_LOW,
+ * as _dw1000_ioline_set()'s gpio_pin_set_raw() does, so a devicetree
+ * flag cannot invert what the chip drives. -1 on an error (-EIO,
+ * -EWOULDBLOCK) or with no line. Zephyr 2.2 or later, as the reset pair
+ * above. */
+static inline int
+_dw1000_ioline_get(dw1000_ioline_t line) {
+    if (line == DW1000_IOLINE_NONE)
+        return -1;
+    const int value = gpio_pin_get_raw(line->gpio_dev, line->gpio_pin);
+    return value < 0 ? -1 : value;
+}
+
 
 
 /*----------------------------------------------------------------------*/

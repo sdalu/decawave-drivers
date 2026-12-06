@@ -40,15 +40,17 @@ typedef enum {
                                             against on (rxoffstep.h)            */
     DW1000_PROBE_ROLE_SPITIME,         /**< the host time of each driver
                                             operation (spitime.h)               */
+    DW1000_PROBE_ROLE_SMOKE,           /**< the wiring and the bus checked,
+                                            nothing sent (smoke.h)              */
     DW1000_PROBE_ROLE__COUNT
 } dw1000_probe_role_t;
 
 /**
  * @brief The canonical spelling of a role, as printed in `role=`.
  *
- * These six spellings and no others:
+ * These seven spellings and no others:
  *
- *     "twr"  "tx"  "rx"  "temperature"  "rxoffstep"  "spitime"
+ *     "twr"  "tx"  "rx"  "temperature"  "rxoffstep"  "spitime"  "smoke"
  *
  * Both ends of the ranging exchange are "twr"; dw1000_probe_role_end()
  * tells them apart.

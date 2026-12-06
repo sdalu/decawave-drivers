@@ -175,9 +175,42 @@ void emu_core_reset_line(struct emu_core *c, emu_time_t now, bool held) {
     c->reset_held = held;
 }
 
+bool emu_core_irq_level(const struct emu_core *c) {
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    if (c->irq_stuck != 0)
+	return c->irq_stuck == 2;
+#endif
+    return c->irq;
+}
+
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 void emu_core_reset_hold_ignore(struct emu_core *c, bool ignore) {
     c->reset_hold_ignored = ignore;
+}
+
+void emu_core_spi_fault(struct emu_core *c,
+			const struct dw1000_emulation_spi_fault *f) {
+    c->spi_fault_on    = f != NULL;
+    c->spi_fault_reads = 0;
+    if (f != NULL)
+	c->spi_fault = *f;
+}
+
+void emu_core_irq_stuck(struct emu_core *c, int level) {
+    c->irq_stuck = level < 0 ? 0 : level + 1;
+}
+
+/* The octets a damaged read hands the host, the model left as it is. */
+static void e_spi_fault_locked(struct emu_core *c, uint8_t reg,
+			       uint8_t *data, size_t datalen) {
+    const struct dw1000_emulation_spi_fault *f = &c->spi_fault;
+
+    if (!c->spi_fault_on || (f->reg >= 0 && f->reg != reg))
+	return;
+    if (f->every > 1 && (c->spi_fault_reads++ % f->every) != 0)
+	return;
+    for (size_t i = 0; i < datalen; i++)
+	data[i] = (uint8_t)((data[i] | f->set) & ~f->clear);
 }
 #endif
 
@@ -389,6 +422,10 @@ void emu_core_spi_read(struct emu_core *c, emu_time_t now, uint8_t reg,
      */
     if (reg == DW1000_REG_SYS_STATUS)
 	e_status_live_view_locked(c, offset, data, datalen);
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    e_spi_fault_locked(c, reg, data, datalen);
+#endif
 }
 
 

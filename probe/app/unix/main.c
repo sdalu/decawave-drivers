@@ -10,7 +10,7 @@
  *
  * Where a board's shell offers the roles as `probe` commands, this
  * offers the same (twr init, twr resp, tx, rx, temperature, rxoffstep), the
- * spitime role, and the
+ * spitime and smoke roles, and the
  * same three read-backs (info, config, power) as one argv-driven run:
  * bring the radio up, run the selected role once, report a summary,
  * exit. Both drive the roles in probe/src, so what is left here is
@@ -60,6 +60,7 @@
 #include <dw1000/probe/exchange.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/settle.h>
+#include <dw1000/probe/smoke.h>
 #include <dw1000/probe/solo.h>
 #include <dw1000/probe/spitime.h>
 
@@ -825,6 +826,25 @@ run_spitime(const struct probe_options *o, bool realtime)
     return EXIT_OK;
 }
 
+/* The checks, and the exit code: EXIT_ERROR when one failed. */
+static int
+run_smoke(const struct probe_options *o)
+{
+    const struct dw1000_probe_smoke_result result =
+        dw1000_probe_smoke_run(&dw0, &o->smoke, o->node_name,
+                               line_buf_append);
+    line_buf_dump();
+    if (result.refused) {
+        WARN("smoke: the count is not from 1 to %u",
+             (unsigned)DW1000_PROBE_SMOKE_COUNT_MAX);
+        return EXIT_ERROR;
+    }
+    INFO("smoke: %" PRIu32 " checks, %" PRIu32 " ok, %" PRIu32 " failed, %"
+         PRIu32 " skipped", result.checks, result.ok, result.failed,
+         result.skipped);
+    return result.failed == 0 ? EXIT_OK : EXIT_ERROR;
+}
+
 /* The role argv chose, on the interrupt line, then the radio shut down:
  * the exit code. */
 static int
@@ -859,6 +879,9 @@ run_role(const struct probe_options *o, bool realtime)
         break;
     case DW1000_PROBE_ROLE_SPITIME:
         rc = run_spitime(o, realtime);
+        break;
+    case DW1000_PROBE_ROLE_SMOKE:
+        rc = run_smoke(o);
         break;
     default:
         break;

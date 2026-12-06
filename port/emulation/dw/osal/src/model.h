@@ -90,6 +90,11 @@ struct emu_core {
     bool reset_held;                    /* RSTn pulled low, not yet released */
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     bool reset_hold_ignored;            /* dw1000_emulation_reset_ignore_hold() */
+    bool spi_fault_on;                  /* dw1000_emulation_spi_fault() */
+    struct dw1000_emulation_spi_fault spi_fault;
+    unsigned spi_fault_reads;           /* reads of spi_fault.reg seen */
+    int irq_stuck;                      /* dw1000_emulation_irq_stuck(), 0 for
+                                           none: the level plus one */
 #endif
     unsigned rf_writes_in_send;         /* dw1000_emulation_rf_writes_in_send() */
 

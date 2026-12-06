@@ -115,6 +115,18 @@ _dw1000_ioline_release(dw1000_ioline_t line) {
     bitters_gpio_pin_write(line, 1);
 }
 
+/* The line's level as bitters reads it: the physical one for a pin
+ * enabled without active_low, as the probe and the sniffer enable theirs;
+ * -1 when the read fails or there is no line. */
+static inline int
+_dw1000_ioline_get(dw1000_ioline_t line) {
+    int value;
+
+    if (line == DW1000_IOLINE_NONE || bitters_gpio_pin_read(line, &value) < 0)
+        return -1;
+    return value;
+}
+
 
 
 /*----------------------------------------------------------------------*/

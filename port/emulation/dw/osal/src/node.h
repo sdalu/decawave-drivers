@@ -266,6 +266,8 @@ void emu_node_reset(struct dw1000_emulation *e);
  * emu_node_reset().
  */
 void emu_node_reset_line(struct dw1000_emulation *e, bool held);
+/* The IRQ line's level, in a hold of its own (_dw1000_ioline_get()). */
+bool emu_node_irq_level(struct dw1000_emulation *e);
 /* Every slot due at the runtime's now; for a runtime that does not hold
  * its own pass (the live deadline thread does).
  */

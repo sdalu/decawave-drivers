@@ -24,6 +24,7 @@
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/settle.h>
+#include <dw1000/probe/smoke.h>
 #include <dw1000/probe/solo.h>
 #include <dw1000/probe/spitime.h>
 
@@ -98,6 +99,11 @@ struct probe_options {
     struct dw1000_probe_rxoffstep_params rxoffstep;
     bool     rxoffstep_set;
     bool     rxoffstep_send;
+
+    /* smoke: the DEV_ID reads of spi_read (--count), count_set when given,
+     * which every other role refuses. */
+    struct dw1000_probe_smoke_params smoke;
+    bool     count_set;
 
     /* The verb and its positional arguments. */
     const char          *verb;

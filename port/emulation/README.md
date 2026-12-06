@@ -630,8 +630,11 @@ ioline_reset.emulation = emulation;   /* RESET line */
 spi.emulation          = emulation;   /* SPI bus    */
 ```
 
-`_dw1000_ioline_set/clear()`, `_dw1000_ioline_pull_low/release()` and
-`_dw1000_spi_send/recv()` read that field to find their model. `line_cb(DW1000_IOLINE_IRQ, args)` is the IRQ
+`_dw1000_ioline_set/clear()`, `_dw1000_ioline_pull_low/release()`,
+`_dw1000_ioline_get()` and `_dw1000_spi_send/recv()` read that field to
+find their model. `_dw1000_ioline_get()` answers for the IRQ line only:
+the model's level, `IRQS` as the last input computed it (`status.c`);
+-1 for the other lines and `DW1000_IOLINE_NONE`. `line_cb(DW1000_IOLINE_IRQ, args)` is the IRQ
 edge (see Threads).
 
 The RESET line, as the chip answers it:
@@ -643,6 +646,25 @@ The RESET line, as the chip answers it:
 
 `dw1000_emulation_reset_ignore_hold(e, ignore)` (test hooks) makes the
 model answer while held, as a chip whose reset line is not wired.
+
+`dw1000_emulation_spi_fault(e, f)` (test hooks) damages the host's SPI
+reads, as a faulty bus would. The model is read as usual; the octets
+the host gets are then changed. Writes are not damaged.
+
+| Field   | Meaning                                                         |
+|---------|-----------------------------------------------------------------|
+| `reg`   | the register file whose reads are damaged; `-1`: every one      |
+| `set`   | bits forced to 1 in each octet (`0xff`: the bus reads all ones) |
+| `clear` | bits forced to 0 in each octet (`0xff`: all zeros)              |
+| `every` | the first matching read, then one in every `every`; 0 or 1: all |
+
+`NULL` clears it. A read the held reset silences is neither counted nor
+damaged. Off until set; a reset leaves it.
+
+`dw1000_emulation_irq_stuck(e, level)` (test hooks) holds the IRQ line
+as `_dw1000_ioline_get()` reads it at `level`, 0 or 1, as a stuck pin
+would; -1 follows the model again. `IRQS`, the edges and the line
+callback are untouched. Off until set; a reset leaves it.
 
 
 ## Tests

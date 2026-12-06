@@ -145,6 +145,14 @@ _dw1000_ioline_release(dw1000_ioline_t line) {
     _dw1000_ioline_reset_mode(line, 0);
 }
 
+/* The line's level: not read on this port, which no bench has verified;
+ * -1, as for DW1000_IOLINE_NONE. */
+static inline int
+_dw1000_ioline_get(dw1000_ioline_t line) {
+    (void)line;
+    return -1;
+}
+
 
 
 /*----------------------------------------------------------------------*/

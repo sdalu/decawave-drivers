@@ -144,6 +144,9 @@ void _dw1000_ioline_set(dw1000_ioline_t line);
 void _dw1000_ioline_clear(dw1000_ioline_t line);
 void _dw1000_ioline_pull_low(dw1000_ioline_t line);
 void _dw1000_ioline_release(dw1000_ioline_t line);
+/* The IRQ line's level, the model's (IRQS as last computed); -1 for any
+ * other line and for DW1000_IOLINE_NONE. */
+int  _dw1000_ioline_get(dw1000_ioline_t line);
 
 
 

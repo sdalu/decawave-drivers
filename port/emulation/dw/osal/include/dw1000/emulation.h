@@ -291,6 +291,48 @@ void dw1000_emulation_reset_ignore_hold(struct dw1000_emulation *e,
 					bool ignore);
 
 /**
+ * A damage to the host's SPI reads (dw1000_emulation_spi_fault()): in
+ * the damaged reads, every octet has the bits of @p set forced to 1 and
+ * those of @p clear forced to 0. @p set 0xff is a bus reading all ones,
+ * @p clear 0xff all zeros, one bit in either a stuck data line.
+ */
+struct dw1000_emulation_spi_fault {
+    int      reg;    /**< the register file whose reads are damaged, or
+                          -1 for every one                              */
+    uint8_t  set;    /**< bits forced to 1 in each octet               */
+    uint8_t  clear;  /**< bits forced to 0 in each octet               */
+    unsigned every;  /**< the first read of @p reg and one in every
+                          @p every after it; 0 or 1: every read         */
+};
+
+/**
+ * Damage the host's SPI reads, as a faulty bus would: the model is
+ * read as usual, and the octets the host gets are then changed as @p f
+ * says. The model's registers are untouched, and writes are not
+ * damaged. A read that a held reset silences (0xff octets) is not
+ * counted or damaged. For a test of a host that checks its bus.
+ * Compiled only with DW1000_EMULATION_TEST_HOOKS; off until set, not
+ * touched by a reset.
+ *
+ * @param e		the emulation
+ * @param f		the damage, copied; NULL for none
+ */
+void dw1000_emulation_spi_fault(struct dw1000_emulation *e,
+				const struct dw1000_emulation_spi_fault *f);
+
+/**
+ * Hold the IRQ line, as the host reads it (_dw1000_ioline_get()), at
+ * @p level, as a pin stuck low or high would: 0 or 1, or -1 to follow
+ * the model again. Only the read is held: the model's IRQS, its edges
+ * and the line callback go on as before. Compiled only with
+ * DW1000_EMULATION_TEST_HOOKS; off until set, not touched by a reset.
+ *
+ * @param e		the emulation
+ * @param level		0, 1, or -1 for none
+ */
+void dw1000_emulation_irq_stuck(struct dw1000_emulation *e, int level);
+
+/**
  * Wait for the model's thread to be holding at a deadline it found due
  * (dw1000_emulation_timer_hold()).
  *

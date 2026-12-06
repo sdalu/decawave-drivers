@@ -178,6 +178,18 @@ _dw1000_ioline_release(dw1000_ioline_t line) {
 }
 
 
+/* The IRQ line as the host would read its pin: the model's level, which
+ * every input recomputes (status.c). The reset and wakeup lines are the
+ * host's outputs here: nothing to read.
+ */
+int
+_dw1000_ioline_get(dw1000_ioline_t line) {
+    if (line == DW1000_IOLINE_NONE || line->line != DW1000_IOLINE_IRQ)
+	return -1;
+    return emu_node_irq_level(line->emulation) ? 1 : 0;
+}
+
+
 void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 		      uint8_t *hdr,  size_t hdrlen,
 		      uint8_t *data, size_t datalen) {

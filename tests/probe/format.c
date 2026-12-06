@@ -591,10 +591,10 @@ case_role_names(void)
 {
     static const char *want[] = {
 	"twr", "twr", "tx", "rx", "temperature", "rxoffstep",
-	"spitime",
+	"spitime", "smoke",
     };
     static const char *const want_end[] = {
-	"init", "resp", NULL, NULL, NULL, NULL, NULL,
+	"init", "resp", NULL, NULL, NULL, NULL, NULL, NULL,
     };
     size_t i;
     const char *got, *end;

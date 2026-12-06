@@ -393,7 +393,12 @@ Each item is something the bench needed and could not get from a board.
    clock or the chip's, and the octets it puts on the bus. See
    [The spitime role](#the-spitime-role).
 
-9. **The same core on Zephyr and on Linux.** Not a reimplementation:
+9. **A node checked before it is measured.** The `smoke` role: the
+   reset line, the SPI bus at both speeds, the interrupt line, the
+   chip's clock and its sensors, one line each, nothing sent. See
+   [The smoke role](#the-smoke-role).
+
+10. **The same core on Zephyr and on Linux.** Not a reimplementation:
    the same `probe/` sources, over `OSAL=zephyr` and `OSAL=unix`. This
    is what makes a board-to-host pair measurable at all. It holds for
    every role and every read-back: all of them are in `probe/src`, and
@@ -1234,6 +1239,97 @@ sample by sample, single and double buffered, before and after a frame
 suite each sample raw and net, which it checks against the `empty`
 median. That pins `bytes` and the subtraction; the times are the
 host's and the emulation's, not a chip's.
+
+## The smoke role
+
+Whether a node can be measured with: the wiring between host and chip,
+checked before any run rests on it. One node, no partner, nothing on
+the air, so it runs on a bench with no peer and disturbs none.
+
+**What each check proves, and what it cannot see.**
+
+| Check      | Proves                                                    | Cannot see                                              |
+|------------|-----------------------------------------------------------|---------------------------------------------------------|
+| `reset`    | RSTn reaches the chip: DEV_ID silent while held, `0xDECA0130` 8 ms after the release | a line that holds the chip in reset for good: `spi_read` sees that |
+| `spi_read` | MISO, SCLK and CS carry a known 32-bit word, `--count` times | MOSI beyond the header: DEV_ID is read-only           |
+| `spi_write`| MOSI and MISO carry every bit both ways, and at each position in the word | a fault both directions share: written and read back alike |
+| `spi_long` | the same over a 41-octet transfer, one CS assertion       | a fault past 41 octets: the frame buffers are the receiver's |
+| `speeds`   | the bus at the low speed, which the reset and the bring-up use, and at the high one, which the run uses | a speed between the two |
+| `irq`      | the pin follows the chip's IRQ output, up and down        | the edge the host's handler takes: a pin read is a level |
+| `clock`    | the chip's 38.4 MHz crystal and PLL run at their nominal rate | an error under 1000 ppm: the window is 10 ms of host time |
+| `tempvbat` | the SAR, its OTP references and the supply read plausibly | a sensor off by less than the bounds                   |
+
+**Why the reads are counted by kind.** All ones is MISO undriven:
+the chip absent, unpowered, held in reset, or CS not reaching it. All
+zeros is MISO stuck low, or a port that zeroes the buffer of a failed
+transfer (`port/unix` and `port/zephyr` do). Anything else is a bit
+error: noise, a speed the wiring does not carry, a loose wire.
+
+**Why these registers.** EUI and DX_TIME are the read-write registers
+of a few octets that nothing reads while the chip is idle: frame
+filtering reads EUI, a delayed send DX_TIME. USR_SFD is read-write
+and 41 octets long (UM table 15), one transfer each way; the chip reads
+it only with a Decawave or user SFD selected, and the transceiver is
+off throughout. Each is saved first and written back
+after the last pattern, failed or not.
+
+**Why walking bits as well as 0x55 and 0xAA.** The two alternating
+patterns catch a bit stuck at either level. A walking one and a walking
+zero also catch two bits shorted together and a bit landing at the
+wrong position, which an alternating pattern can read back intact.
+
+**The internal accessors.** The driver has no public call that reads
+or writes a register by number, switches the bus speed or reads a
+line: the checks use `_dw1000_reg_read()`, `_dw1000_reg_write()`,
+`_dw1000_spi_low_speed()`, `_dw1000_spi_high_speed()`, the ones the
+driver itself uses, and the port's `_dw1000_ioline_get()`.
+
+**The interrupt pin.** The chip's IRQ output is the OR of SYS_STATUS
+over SYS_MASK (UM §7.2.16). CPLOCK is set once the clock PLL locks, and
+the driver's event pass leaves it set (`dw1000_interrupt()`'s warning).
+The check reads it set first, or skips. With CPLOCK alone unmasked the
+output must rise; with nothing unmasked it must fall. SYS_MASK is written
+whole, not read-modify-written, so that no other source holds the line,
+and put back from the driver's copy (`dw1000_interrupt_get_mask()`),
+not from a read a damaged bus could corrupt. The pin is read through
+the driver port's `_dw1000_ioline_get()` on the configured IRQ line,
+its physical level: the line is the port's, as its set and clear are.
+A port that cannot read it returns -1, and the check skips. The rise
+latches a wake-up, which the check takes.
+
+**The clock.** Each SYS_TIME read is bracketed by two host clock reads,
+and dated at their middle; the narrowest of five brackets is kept, so
+a read the host was preempted in does not set the rate. 10 ms of host
+sleep between the two: 1000 ppm is 10 µs there, to set against
+`bracket_us`. The rate is against the host's clock, whose own error is
+in `ppm`.
+
+**The re-initialisation.** `reset` resets the chip, so the role brings
+it up again as the probe's start does, with the radio the driver held.
+Whatever a host wrote beyond `dw1000_initialise()` and
+`dw1000_configure()` is lost. With no reset line configured nothing is
+reset and the check skips.
+
+**What the emulation proves.** `tests/probe/smoke.c` runs the role
+against `port/emulation`, whose SPI fault hook damages the host's reads
+(all ones, all zeros, a stuck bit, on one register or all). It pins
+the pass path, one fail path per bus check, the irq outcomes through
+the port's own `_dw1000_ioline_get()` (a model hook holds the line
+stuck), the mask written back from the driver's copy when SYS_MASK
+reads all ones, and, through the port's speed
+switch wrapped by the linker, the speed each DEV_ID read is made at.
+It cannot pin a bus speed's effect: the emulation's switch does
+nothing.
+
+**Open: the low bits of DX_TIME.** The manual says the chip ignores
+DX_TIME's 9 low bits (UM §7.2.12); it does not say they read back as
+written. The check assumes they do. A chip where `first=` names
+`0x0a` at offset 0 or 1 alone fails for that, not for its bus.
+
+**A stuck read cannot be undone.** With a read bit stuck, the value
+saved is wrong, the restore writes it back, and its read-back matches
+(`restored=1`): the register now holds the damaged value. `bad=` and
+`first=` still fail the check.
 
 ## Facts worth not rediscovering
 

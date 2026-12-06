@@ -455,6 +455,38 @@ case_spitime(void)
     return NULL;
 }
 
+static const char *
+case_smoke(void)
+{
+    parse(ARGV("smoke"), false);
+    WANT_GO_ON();
+    CHECK(o.role == DW1000_PROBE_ROLE_SMOKE &&
+          o.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT && !o.count_set);
+    parse(ARGV("smoke", "--count=1"), false);
+    WANT_GO_ON();
+    CHECK(o.smoke.count == 1 && o.count_set);
+    parse(ARGV("--count=10000000", "smoke"), false);
+    WANT_GO_ON();
+    CHECK(o.smoke.count == 10000000);
+
+    parse(ARGV("smoke", "10"), false);
+    WANT_USAGE("usage: probe ");
+    parse(ARGV("--count=0", "smoke"), true);
+    CHECK(p.status == EXIT_ERROR &&
+          starts(p.err, "invalid --count value '0' (1..10000000)"));
+    parse(ARGV("--count=10000001", "smoke"), true);
+    CHECK(p.status == EXIT_ERROR &&
+          starts(p.err, "invalid --count value '10000001'"));
+    parse(ARGV("--count=5", "--count=6", "smoke"), true);
+    CHECK(p.status == EXIT_ERROR &&
+          starts(p.err, "--count given twice"));
+    parse(ARGV("--count=5", "spitime", "10"), false);
+    WANT_USAGE("probe: an option given does not apply to 'spitime'");
+    parse(ARGV("--gap=5", "smoke"), false);
+    WANT_USAGE("probe: an option given does not apply to 'smoke'");
+    return NULL;
+}
+
 
 /*----------------------------------------------------------------------*/
 /* 3. The probe's own options                                           */
@@ -925,6 +957,8 @@ main(void)
     step("temperature: seconds or none",   case_temperature());
     step("rxoffstep: send cycles, receive seconds", case_rxoffstep());
     step("spitime: count, 1 to 1000", case_spitime());
+    step("smoke: no argument, --count 1 to 10000000, its own only",
+         case_smoke());
     step("options: twr",                   case_options_twr());
     step("options: --reply-lead, --reply-wait", case_options_reply());
     step("options: --payload, its range",  case_options_payload());

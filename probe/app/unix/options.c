@@ -30,6 +30,7 @@
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/settle.h>
+#include <dw1000/probe/smoke.h>
 #include <dw1000/probe/solo.h>
 #include <dw1000/probe/spitime.h>
 
@@ -73,6 +74,10 @@ usage(FILE *out, const char *prog)
         "              time each driver operation count times, 1 to %u\n"
         "              (SPIOP lines, one per path: octets on the bus,\n"
         "              median, P99, min, max, net and raw)\n"
+        "  smoke       check the reset line, the SPI bus at both speeds,\n"
+        "              the interrupt line, the chip's clock and its\n"
+        "              sensors, one SMOKE line each; sends nothing; exit\n"
+        "              status 2 when a check fails\n"
         "\n"
         "read-backs (bring the radio up, print, exit):\n"
         "  info        chip and lot id, OTP references, radio, power\n"
@@ -155,10 +160,15 @@ usage(FILE *out, const char *prog)
         "  --onsweep=MS,...  rxoffstep send: a V frame after each on time\n"
         "                    (the leads and the lists: ms, three decimals\n"
         "                    at most, up to 40, eight per list)\n"
+        "  --count=N         smoke: DEV_ID reads of spi_read, 1 to %u\n"
+        "                    (default %u); speeds makes a tenth of them\n"
+        "                    at each speed\n"
         "\n"
         "  --help            this, and exit\n"
         "  --version         the probe's driver and bitters, and exit\n",
-        prog, (unsigned)DW1000_PROBE_SPITIME_COUNT_MAX);
+        prog, (unsigned)DW1000_PROBE_SPITIME_COUNT_MAX,
+        (unsigned)DW1000_PROBE_SMOKE_COUNT_MAX,
+        (unsigned)DW1000_PROBE_SMOKE_COUNT_DEFAULT);
 }
 
 /* A whole number in [min, max]. */
@@ -208,6 +218,8 @@ probe_options_default(struct probe_options *o, const char *prog)
         .rxoffstep     = DW1000_PROBE_RXOFFSTEP_PARAMS_DEFAULT,
         .rxoffstep_set   = false,
         .rxoffstep_send  = false,
+        .smoke         = { .count = DW1000_PROBE_SMOKE_COUNT_DEFAULT },
+        .count_set     = false,
     };
     o->rxoffstep.app = "probe-unix";
 
@@ -242,6 +254,7 @@ static struct {
     { "--dsweep",           false },
     { "--sweep",            false },
     { "--onsweep",          false },
+    { "--count",            false },
     { "--power",            false },
     { "--node",             false },
     { "--channel",          false },
@@ -420,6 +433,12 @@ parse_option(struct probe_options *o, const char *a)
             DIE("invalid --onsweep value '%s' (ms,...)", a + 10);
         o->rxoffstep.onsweeps = (uint8_t)n;
         o->rxoffstep_set      = true;
+    } else if (strncmp(a, "--count=", 8) == 0) {
+        if (!parse_ulong(a + 8, 1, DW1000_PROBE_SMOKE_COUNT_MAX, &v))
+            DIE("invalid --count value '%s' (1..%u)", a + 8,
+                (unsigned)DW1000_PROBE_SMOKE_COUNT_MAX);
+        o->smoke.count = (uint32_t)v;
+        o->count_set   = true;
     } else if (strncmp(a, "--power=", 8) == 0) {
         if (!dw1000_probe_parse_power(a + 8, &o->power))
             DIE("invalid --power value '%s'", a + 8);
@@ -509,6 +528,8 @@ parse_verb(struct probe_options *o, const char *verb, const char *end)
                          (action == ACTION_ROLE &&
                           role == DW1000_PROBE_ROLE_TX))) ||
         (o->rxoffstep_set && !is_rxoffstep) ||
+        (o->count_set && !(action == ACTION_ROLE &&
+                           role == DW1000_PROBE_ROLE_SMOKE)) ||
         (o->jitter_us &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
         (o->jitter_us && o->delayed.lead_us) ||
@@ -591,6 +612,7 @@ parse_positional(struct probe_options *o, char **args, int nargs)
                                           want = nargs > 0 ? 1 : 0;  break;
         case DW1000_PROBE_ROLE_RXOFFSTEP:   want = 2;                  break;
         case DW1000_PROBE_ROLE_SPITIME:   want = 1;                  break;
+        case DW1000_PROBE_ROLE_SMOKE:     want = 0;                  break;
         default:                                                     break;
         }
     }
