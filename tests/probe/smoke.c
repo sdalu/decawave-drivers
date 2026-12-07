@@ -640,6 +640,31 @@ step_tx(void)
     return NULL;
 }
 
+/* --tx with TX_TIME read all ones, as a silent bus reads it: the
+ * completions still come (the model sends and reports each one), but no
+ * TX_STAMP shows a frame that left, so every send is lost and spi_tx
+ * fails though every DEV_ID read is good. A completion counted on its
+ * own would read lost=0. */
+static const char *
+step_tx_unstamped(void)
+{
+    const struct dw1000_emulation_spi_fault f = {
+	.reg = DW1000_REG_TX_TIME, .set = 0xff,
+    };
+    char        want[128];
+    const char *why;
+
+    dw1000_emulation_spi_fault(emulation, &f);
+    run_tx(COUNT, true);
+    dw1000_emulation_spi_fault(emulation, NULL);
+
+    snprintf(want, sizeof(want), "count=1000 bad=0 ones=0 zeros=0 other=0"
+	     " frames=%u lost=%u result=fail", TX_FRAMES, TX_FRAMES);
+    if ((why = want_line("check=spi_tx speed=high", want)) != NULL)
+	return why;
+    return want_summary("fail", 8, 1, 1);
+}
+
 /* DEV_ID read all ones while the model is in @p when, and only then,
  * with --tx: the check of @p head fails, every bad read all ones, and
  * every other bus check passes, @p other_head's among them. */
@@ -739,6 +764,8 @@ steps(dw1000_ioline_t reset)
     step("SYS_MASK read all ones: put back from the driver's copy",
 	 step_irq_mask_copy());
     step("--tx: spi_tx sends, every send complete, and passes", step_tx());
+    step("--tx, TX_TIME read all ones: every send lost, spi_tx fails",
+	 step_tx_unstamped());
     step("DEV_ID read all ones only while receiving: spi_rx alone fails",
 	 step_radio_fault(DW1000_EMULATION_SPI_FAULT_RX,
 			  "check=spi_rx speed=high",

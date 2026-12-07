@@ -446,18 +446,38 @@ smk_tx_wait(dw1000_t *dw, uint32_t done0, uint32_t wait_us)
     return true;
 }
 
+/* Whether @p stamp, the TX_STAMP read after a completion, shows a frame
+ * that left: not the all-ones word a silent bus reads, and past @p prev,
+ * the previous send's, within half the 40-bit period. A status word read
+ * all ones carries TXFRS, so the completion alone proves nothing on the
+ * bus this check exists to doubt. */
+static bool
+smk_tx_stamped(uint64_t stamp, uint64_t prev, bool first)
+{
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    const uint64_t half = 1ull << (DW1000_TIME_CLOCK_BITS - 1);
+    const uint64_t step = (stamp - prev) & mask;
+
+    if (stamp == mask)
+        return false;
+    return first || (step != 0 && step < half);
+}
+
 /* `spi_tx`: back-to-back sends of a 12-octet frame, each followed by up
  * to DW1000_PROBE_SMOKE_TX_READS DEV_ID reads while it goes out, then
  * waited to completion, until @p count reads are made. A send refused,
- * or whose completion does not come within its airtime and
- * SMK_TX_SETTLE_US, is lost, and the transceiver idled before the next.
- * Skips, nothing sent, without @p tx. */
+ * whose completion does not come within its airtime and
+ * SMK_TX_SETTLE_US, or whose TX_STAMP does not show it left
+ * (smk_tx_stamped()) is lost, and the transceiver idled before the
+ * next. Skips, nothing sent, without @p tx. */
 static enum smk_result
 smk_spi_tx(struct smk *s, uint32_t count, bool tx)
 {
     dw1000_t        *dw = s->dw;
     struct smk_reads rd = { 0 };
     uint32_t         frames = 0, lost = 0;
+    uint64_t         prev = 0;
+    bool             stamped = false;
     char             reads[96];
 
     if (!tx) {
@@ -485,7 +505,15 @@ smk_spi_tx(struct smk *s, uint32_t count, bool tx)
         if (sent != 0 || !smk_tx_wait(dw, done0, wait_us)) {
             lost++;
             dw1000_txrx_off(dw);
+            continue;
         }
+        const uint64_t stamp = dw1000_tx_get_rmarker_time(dw);
+        if (!smk_tx_stamped(stamp, prev, !stamped)) {
+            lost++;
+            continue;
+        }
+        prev    = stamp;
+        stamped = true;
     }
     dw1000_txrx_off(dw);
 

@@ -1257,7 +1257,7 @@ role runs on a bench with no peer and disturbs none.
 | `spi_long` | the same over a 41-octet transfer, one CS assertion       | a fault past 41 octets: the frame buffers are the receiver's |
 | `speeds`   | the bus at the low speed, which the reset and the bring-up use, and at the high one, which the run uses | a speed between the two |
 | `spi_rx`   | `spi_read`'s word, `--count` times, with the receiver on and its events taken between reads | a fault the receiver's activity on a frame brings (preamble, demodulation): with no traffic, it only hunts |
-| `spi_tx`   | `spi_read`'s word, `--count` times, 32 reads after each send while it goes out; every send completed | a read late in a burst, once the frame is over: only the reads within its airtime overlap it |
+| `spi_tx`   | `spi_read`'s word, `--count` times, 32 reads after each send while it goes out; every send completed, its `TX_STAMP` past the previous one: a status word read all ones carries TXFRS, so a completion alone proves nothing on a silent bus | a read late in a burst, once the frame is over: only the reads within its airtime overlap it |
 | `irq`      | the pin follows the chip's IRQ output, up and down        | the edge the host's handler takes: a pin read is a level |
 | `clock`    | the chip's 38.4 MHz crystal and PLL run at their nominal rate | an error under 1000 ppm: the window is 10 ms of host time |
 | `tempvbat` | the SAR, its OTP references and the supply read plausibly | a sensor off by less than the bounds                   |

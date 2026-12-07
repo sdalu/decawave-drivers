@@ -1092,7 +1092,7 @@ SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 
 | `ones`, `zeros`, `other` | `spi_read`, `spi_rx`, `spi_tx` | of the bad reads: `0xffffffff` (nothing drives MISO), `0x00000000`, anything else |
 | `rearms`     | `spi_rx`     | receiver events taken during the reads (timeouts, rejections, overruns, frames), each followed by the receiver put back up |
 | `frames`     | `spi_rx`, `spi_tx` | `spi_rx`: frames received (another node's); `spi_tx`: sends made, one per 32 reads |
-| `lost`       | `spi_tx`     | of the sends, those refused or whose completion did not come within the frame's airtime and 10 ms |
+| `lost`       | `spi_tx`     | of the sends, those refused, whose completion did not come within the frame's airtime and 10 ms, or whose `TX_STAMP` does not show a frame that left (read all ones, or not past the previous send's) |
 | `reason`     | `spi_rx`, `spi_tx` | why the reads were not made: `no-tx` (`spi_tx` without `--tx`), `rx-start` (the receiver refused to start); only on such a line |
 | `writes`     | `spi_write`, `spi_long` | patterns written and read back, the restore not counted |
 | `first`      | `spi_write`, `spi_long` | the first wrong octet, `reg:offset:wrote:read`, or `-` |
