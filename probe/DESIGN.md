@@ -1321,10 +1321,17 @@ switch wrapped by the linker, the speed each DEV_ID read is made at.
 It cannot pin a bus speed's effect: the emulation's switch does
 nothing.
 
-**Open: the low bits of DX_TIME.** The manual says the chip ignores
-DX_TIME's 9 low bits (UM §7.2.12); it does not say they read back as
-written. The check assumes they do. A chip where `first=` names
-`0x0a` at offset 0 or 1 alone fails for that, not for its bus.
+**The low bits of DX_TIME read back.** The manual says the chip
+ignores DX_TIME's 9 low bits (UM §7.2.12), not whether they read back
+as written. They do: `spi_write` passes on DWM1000 modules, every
+pattern on DX_TIME included.
+
+**An idle bus only.** Every check runs with the transceiver off: no
+reception, no transmission, the chip at its idle current. A fault that
+needs the radio running (a supply that sags under the receiver's or
+the transmitter's current, a bus that fails only beside the chip's own
+activity) passes all eight. A node with corrupt reads during ranging
+has passed `smoke` on 130 000 reads at both speeds.
 
 **A stuck read cannot be undone.** With a read bit stuck, the value
 saved is wrong, the restore writes it back, and its read-back matches
