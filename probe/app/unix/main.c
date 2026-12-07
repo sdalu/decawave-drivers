@@ -387,6 +387,10 @@ bring_up(struct probe_options *o)
         if (!smoke)
             DIE("DW1000 not identified");
         WARN("DW1000 not identified: smoke runs on");
+        /* Never configured, the driver holds no radio, and smoke's reset
+         * would have none to bring up a chip that answers by then: it is
+         * given the probe's, as dw1000_configure() would have kept it. */
+        dw0.radio = o->probe_radio;
     } else if (dw1000_configure(&dw0, &o->probe_radio) < 0) {
         if (!smoke)
             DIE("DW1000 radio configuration rejected");
