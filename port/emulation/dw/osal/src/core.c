@@ -207,6 +207,18 @@ static void e_spi_fault_locked(struct emu_core *c, uint8_t reg,
 
     if (!c->spi_fault_on || (f->reg >= 0 && f->reg != reg))
 	return;
+    switch (f->when) {
+    case DW1000_EMULATION_SPI_FAULT_ALWAYS:
+	break;
+    case DW1000_EMULATION_SPI_FAULT_RX:
+	if (!E_IS_STATE(c, RX))
+	    return;
+	break;
+    case DW1000_EMULATION_SPI_FAULT_TX:
+	if (!E_IS_STATE(c, TX))
+	    return;
+	break;
+    }
     if (f->every > 1 && (c->spi_fault_reads++ % f->every) != 0)
 	return;
     for (size_t i = 0; i < datalen; i++)

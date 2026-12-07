@@ -100,8 +100,9 @@ struct probe_options {
     bool     rxoffstep_set;
     bool     rxoffstep_send;
 
-    /* smoke: the DEV_ID reads of spi_read (--count), count_set when given,
-     * which every other role refuses. */
+    /* smoke: the DEV_ID reads of its read checks (--count), count_set
+     * when given, and spi_tx's sends (--tx): every other role refuses
+     * both. */
     struct dw1000_probe_smoke_params smoke;
     bool     count_set;
 

@@ -291,6 +291,21 @@ void dw1000_emulation_reset_ignore_hold(struct dw1000_emulation *e,
 					bool ignore);
 
 /**
+ * When a damage to the host's SPI reads applies: the model's state at
+ * the read. The zero value, always, is the default.
+ */
+enum dw1000_emulation_spi_fault_when {
+    DW1000_EMULATION_SPI_FAULT_ALWAYS = 0, /**< whatever the state        */
+    DW1000_EMULATION_SPI_FAULT_RX,         /**< the receiver on (RX); not
+                                                a delayed receive waiting
+                                                for DX_TIME              */
+    DW1000_EMULATION_SPI_FAULT_TX,         /**< the transmitter on (TX),
+                                                from the start to the
+                                                completion; not a delayed
+                                                send waiting for DX_TIME */
+};
+
+/**
  * A damage to the host's SPI reads (dw1000_emulation_spi_fault()): in
  * the damaged reads, every octet has the bits of @p set forced to 1 and
  * those of @p clear forced to 0. @p set 0xff is a bus reading all ones,
@@ -303,6 +318,9 @@ struct dw1000_emulation_spi_fault {
     uint8_t  clear;  /**< bits forced to 0 in each octet               */
     unsigned every;  /**< the first read of @p reg and one in every
                           @p every after it; 0 or 1: every read         */
+    enum dw1000_emulation_spi_fault_when
+             when;   /**< in which state a read is damaged; a read in
+                          another is neither counted nor damaged       */
 };
 
 /**
@@ -310,7 +328,8 @@ struct dw1000_emulation_spi_fault {
  * read as usual, and the octets the host gets are then changed as @p f
  * says. The model's registers are untouched, and writes are not
  * damaged. A read that a held reset silences (0xff octets) is not
- * counted or damaged. For a test of a host that checks its bus.
+ * counted or damaged, nor one made outside the state @p f's `when`
+ * names: a bus that fails only beside the radio's activity. For a test of a host that checks its bus.
  * Compiled only with DW1000_EMULATION_TEST_HOOKS; off until set, not
  * touched by a reset.
  *

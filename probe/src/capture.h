@@ -61,6 +61,7 @@ uint32_t _dw1000_probe_rx_reject_count(dw1000_probe_reject_t reason);
 uint32_t _dw1000_probe_rx_ovrr_count(void);    /* receiver overruns
                                                 * (RXOVRR), not the
                                                 * ring's: see below     */
+uint32_t _dw1000_probe_rx_timeout_count(void); /* receive timeouts      */
 
 /* The callbacks re-arm the receiver as tx --io=rearm wants while @p on:
  * set by the tx role from its own io when it starts, cleared when it

@@ -6,10 +6,11 @@
  */
 
 /**
- * The smoke role: the reset line, the SPI bus, the interrupt line, the
- * chip's clock and its sensors, one SMOKE line per check. See
- * <dw1000/probe/smoke.h> for the contract and probe/DESIGN.md, "The
- * smoke role", for what each check can and cannot see.
+ * The smoke role: the reset line, the SPI bus idle and beside the
+ * radio, the interrupt line, the chip's clock and its sensors, one SMOKE
+ * line per check. See <dw1000/probe/smoke.h> for the contract and
+ * probe/DESIGN.md, "The smoke role", for what each check can and cannot
+ * see.
  */
 
 #include <inttypes.h>
@@ -20,12 +21,14 @@
 #include <string.h>
 
 #include <dw1000/dw1000.h>
+#include <dw1000/dw1000_send.h>
 #include <dw1000/probe/osal.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/smoke.h>
 
+#include "capture.h"
 #include "fmt.h"
 
 /* DEV_ID of a DW1000 (UM 7.2.2): what dw1000_initialise() checks. */
@@ -47,6 +50,17 @@
 
 /* The largest register a pattern check writes: USR_SFD. */
 #define SMK_REG_MAX      DW1000_LEN_USR_SFD
+
+/* How long past its airtime a send of spi_tx is given to complete: slack
+ * for the host to take the interrupt, not a measured bound. */
+#define SMK_TX_SETTLE_US 10000u
+
+/* spi_tx's frame: the payload, the chip appending the two octets of CRC.
+ * Not const: dw1000_tx_send() takes a non-const buffer. */
+static uint8_t smk_tx_payload[DW1000_PROBE_SMOKE_TX_OCTETS -
+                              DW1000_CRC_LENGTH] = {
+    'P', 'R', 'O', 'B', 'E', 'S', 'M', 'O', 'K', 'E',
+};
 
 enum smk_result { SMK_OK, SMK_FAIL, SMK_SKIP };
 
@@ -153,31 +167,59 @@ smk_speed(struct smk *s, bool high)
         _dw1000_spi_low_speed(s->dw->config->spi);
 }
 
+/* DEV_ID reads, each one wrong counted by kind. */
+struct smk_reads {
+    uint32_t count;
+    uint32_t ones;
+    uint32_t zeros;
+    uint32_t other;
+};
+
+static void
+smk_read_id(struct smk *s, struct smk_reads *rd)
+{
+    const uint32_t id = _dw1000_reg_read32(s->dw, DW1000_REG_DEV_ID,
+                                           DW1000_OFF_NONE);
+
+    rd->count++;
+    if (id == SMK_DEV_ID)
+        return;
+    if (id == UINT32_MAX)
+        rd->ones++;
+    else if (id == 0)
+        rd->zeros++;
+    else
+        rd->other++;
+}
+
+static uint32_t
+smk_bad(const struct smk_reads *rd)
+{
+    return rd->ones + rd->zeros + rd->other;
+}
+
+/* `count= bad= ones= zeros= other=` of @p rd, into @p buf. */
+static void
+smk_reads_format(char *buf, size_t len, const struct smk_reads *rd)
+{
+    snprintf(buf, len, "count=%" PRIu32 " bad=%" PRIu32 " ones=%" PRIu32
+             " zeros=%" PRIu32 " other=%" PRIu32, rd->count, smk_bad(rd),
+             rd->ones, rd->zeros, rd->other);
+}
+
 /* @p count DEV_ID reads: each one wrong counted, by kind. */
 static enum smk_result
 smk_spi_read(struct smk *s, const char *head, uint32_t count)
 {
-    uint32_t ones = 0, zeros = 0, other = 0;
+    struct smk_reads rd = { 0 };
+    char             reads[96];
 
-    for (uint32_t i = 0; i < count; i++) {
-        const uint32_t id = _dw1000_reg_read32(s->dw, DW1000_REG_DEV_ID,
-                                               DW1000_OFF_NONE);
+    for (uint32_t i = 0; i < count; i++)
+        smk_read_id(s, &rd);
+    const enum smk_result r = smk_bad(&rd) == 0 ? SMK_OK : SMK_FAIL;
 
-        if (id == SMK_DEV_ID)
-            continue;
-        if (id == UINT32_MAX)
-            ones++;
-        else if (id == 0)
-            zeros++;
-        else
-            other++;
-    }
-    const uint32_t bad = ones + zeros + other;
-    const enum smk_result r = bad == 0 ? SMK_OK : SMK_FAIL;
-
-    smk_line(s, head, r, "count=%" PRIu32 " bad=%" PRIu32 " ones=%" PRIu32
-             " zeros=%" PRIu32 " other=%" PRIu32, count, bad, ones, zeros,
-             other);
+    smk_reads_format(reads, sizeof(reads), &rd);
+    smk_line(s, head, r, "%s", reads);
     return r;
 }
 
@@ -316,6 +358,143 @@ smk_speeds(struct smk *s, uint32_t count)
         r = smk_worse(r, smk_spi_rw(s, head, smk_long_regs,
                                     SMK_NREGS(smk_long_regs)));
     }
+    return r;
+}
+
+
+/*======================================================================*/
+/* The bus beside the radio                                             */
+/*======================================================================*/
+
+/* The receiver events the callbacks took and re-armed after: timeouts,
+ * rejections, overruns. Frames are apart: single buffered, the check
+ * re-arms after them itself. */
+static uint32_t
+smk_rx_events(void)
+{
+    return _dw1000_probe_rx_timeout_count() +
+           _dw1000_probe_rx_error_count() + _dw1000_probe_rx_ovrr_count();
+}
+
+/* `spi_rx`: @p count DEV_ID reads with the receiver on. Nothing is sent;
+ * whatever it hears meanwhile goes through the probe's event pass, run
+ * between two reads, and the receiver is put back up after it: by the
+ * callbacks after a timeout or a rejection, here after a frame single
+ * buffered, as the rx role does. The receiver off at the end. */
+static enum smk_result
+smk_spi_rx(struct smk *s, uint32_t count)
+{
+    dw1000_t        *dw = s->dw;
+    struct smk_reads rd = { 0 };
+    char             reads[96];
+
+    _dw1000_probe_events_start(dw);
+    dw1000_txrx_off(dw);
+    const uint32_t frames0 = _dw1000_probe_rx_count();
+    const uint32_t events0 = smk_rx_events();
+    uint32_t       seen    = frames0;
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) < 0) {
+        smk_line(s, "spi_rx speed=high", SMK_FAIL, "count=- bad=- ones=-"
+                 " zeros=- other=- rearms=- frames=- reason=rx-start");
+        return SMK_FAIL;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        smk_read_id(s, &rd);
+        _dw1000_probe_events_poll(dw);
+        if (!dw->config->dblbuff && _dw1000_probe_rx_count() != seen) {
+            seen = _dw1000_probe_rx_count();
+            (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+        }
+    }
+    _dw1000_probe_events_poll(dw);
+    dw1000_txrx_off(dw);
+
+    const uint32_t frames = _dw1000_probe_rx_count() - frames0;
+    const uint32_t rearms = smk_rx_events() - events0 + frames;
+    const enum smk_result r = smk_bad(&rd) == 0 ? SMK_OK : SMK_FAIL;
+
+    smk_reads_format(reads, sizeof(reads), &rd);
+    smk_line(s, "spi_rx speed=high", r, "%s rearms=%" PRIu32 " frames=%"
+             PRIu32, reads, rearms, frames);
+    return r;
+}
+
+/* spi_tx's frame on the air, rounded up to the microsecond. */
+static uint32_t
+smk_tx_air_us(dw1000_t *dw)
+{
+    const uint64_t ticks = dw1000_tx_get_frame_airtime(dw,
+                               DW1000_PROBE_SMOKE_TX_OCTETS);
+
+    return (uint32_t)((ticks * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
+                      / DW1000_TIME_CLOCK_HZ);
+}
+
+/* Whether a completion beyond @p done0 came within @p wait_us, the
+ * chip's events taken meanwhile. */
+static bool
+smk_tx_wait(dw1000_t *dw, uint32_t done0, uint32_t wait_us)
+{
+    const dw1000_time_t deadline = dw1000_now() + wait_us;
+
+    while (_dw1000_probe_tx_count() == done0) {
+        if (dw1000_now() >= deadline)
+            return false;
+        _dw1000_probe_events_wait(dw, deadline);
+    }
+    return true;
+}
+
+/* `spi_tx`: back-to-back sends of a 12-octet frame, each followed by up
+ * to DW1000_PROBE_SMOKE_TX_READS DEV_ID reads while it goes out, then
+ * waited to completion, until @p count reads are made. A send refused,
+ * or whose completion does not come within its airtime and
+ * SMK_TX_SETTLE_US, is lost, and the transceiver idled before the next.
+ * Skips, nothing sent, without @p tx. */
+static enum smk_result
+smk_spi_tx(struct smk *s, uint32_t count, bool tx)
+{
+    dw1000_t        *dw = s->dw;
+    struct smk_reads rd = { 0 };
+    uint32_t         frames = 0, lost = 0;
+    char             reads[96];
+
+    if (!tx) {
+        smk_line(s, "spi_tx", SMK_SKIP, "count=- bad=- ones=- zeros=-"
+                 " other=- frames=- lost=- reason=no-tx");
+        return SMK_SKIP;
+    }
+
+    const uint32_t wait_us = smk_tx_air_us(dw) + SMK_TX_SETTLE_US;
+
+    _dw1000_probe_events_start(dw);
+    dw1000_txrx_off(dw);
+    while (rd.count < count) {
+        const uint32_t done0 = _dw1000_probe_tx_count();
+        const int      sent  = dw1000_tx_send(dw, smk_tx_payload,
+                                              sizeof(smk_tx_payload),
+                                              DW1000_TX_IMMEDIATE);
+        const uint32_t left  = count - rd.count;
+        const uint32_t n     = left < DW1000_PROBE_SMOKE_TX_READS
+                             ? left : DW1000_PROBE_SMOKE_TX_READS;
+
+        frames++;
+        for (uint32_t i = 0; i < n; i++)
+            smk_read_id(s, &rd);
+        if (sent != 0 || !smk_tx_wait(dw, done0, wait_us)) {
+            lost++;
+            dw1000_txrx_off(dw);
+        }
+    }
+    dw1000_txrx_off(dw);
+
+    const enum smk_result r = smk_bad(&rd) == 0 && lost == 0 ? SMK_OK
+                                                             : SMK_FAIL;
+
+    smk_reads_format(reads, sizeof(reads), &rd);
+    smk_line(s, "spi_tx speed=high", r, "%s frames=%" PRIu32 " lost=%"
+             PRIu32, reads, frames, lost);
     return r;
 }
 
@@ -504,7 +683,8 @@ dw1000_probe_smoke_run(dw1000_t *dw, const struct dw1000_probe_smoke_params *p,
     const uint32_t tenth = p->count / 10 > 0 ? p->count / 10 : 1;
 
     dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_SMOKE, node_name,
-                            DW1000_PROBE_SEND_NONE, false, 0);
+                            p->tx ? DW1000_PROBE_SEND_IMMEDIATE
+                                  : DW1000_PROBE_SEND_NONE, false, 0);
     dw1000_txrx_off(dw);
 
     smk_count(&s, smk_reset(&s));
@@ -516,6 +696,8 @@ dw1000_probe_smoke_run(dw1000_t *dw, const struct dw1000_probe_smoke_params *p,
     smk_count(&s, smk_spi_rw(&s, "spi_long speed=high", smk_long_regs,
                              SMK_NREGS(smk_long_regs)));
     smk_count(&s, smk_speeds(&s, tenth));
+    smk_count(&s, smk_spi_rx(&s, p->count));
+    smk_count(&s, smk_spi_tx(&s, p->count, p->tx));
     smk_count(&s, smk_irq(&s));
     smk_count(&s, smk_clock(&s));
     smk_count(&s, smk_tempvbat(&s));

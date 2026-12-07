@@ -52,7 +52,8 @@
  * off the chip inside rx_ok, where they are still this frame's), every
  * transmit completion, every frame the chip rejected (bad CRC, bad PHR,
  * SFD timeout), and apart from those every receiver overrun (RXOVRR:
- * both buffers held, good frames lost). The rejections are what let a
+ * both buffers held, good frames lost) and every receive timeout. The
+ * rejections are what let a
  * listener tell "corrupt frames arriving" from "nothing arriving"; an
  * overrun is not one of them. Each role reports what its own run
  * counted in its result.
@@ -86,7 +87,7 @@ void dw1000_probe_cb_rx_ok(dw1000_t *dw, uint32_t status, size_t length,
                            bool ranging);
 
 /**
- * @brief dw1000_config_t.cb.rx_timeout: re-arm.
+ * @brief dw1000_config_t.cb.rx_timeout: count the timeout, then re-arm.
  */
 void dw1000_probe_cb_rx_timeout(dw1000_t *dw, uint32_t status);
 

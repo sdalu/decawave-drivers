@@ -74,10 +74,11 @@ usage(FILE *out, const char *prog)
         "              time each driver operation count times, 1 to %u\n"
         "              (SPIOP lines, one per path: octets on the bus,\n"
         "              median, P99, min, max, net and raw)\n"
-        "  smoke       check the reset line, the SPI bus at both speeds,\n"
-        "              the interrupt line, the chip's clock and its\n"
-        "              sensors, one SMOKE line each; sends nothing; exit\n"
-        "              status 2 when a check fails\n"
+        "  smoke       check the reset line, the SPI bus at both speeds\n"
+        "              and with the receiver on, the interrupt line, the\n"
+        "              chip's clock and its sensors, one SMOKE line each;\n"
+        "              sends nothing without --tx; exit status 2 when a\n"
+        "              check fails\n"
         "\n"
         "read-backs (bring the radio up, print, exit):\n"
         "  info        chip and lot id, OTP references, radio, power\n"
@@ -160,15 +161,18 @@ usage(FILE *out, const char *prog)
         "  --onsweep=MS,...  rxoffstep send: a V frame after each on time\n"
         "                    (the leads and the lists: ms, three decimals\n"
         "                    at most, up to 40, eight per list)\n"
-        "  --count=N         smoke: DEV_ID reads of spi_read, 1 to %u\n"
-        "                    (default %u); speeds makes a tenth of them\n"
-        "                    at each speed\n"
+        "  --count=N         smoke: DEV_ID reads of spi_read, spi_rx and\n"
+        "                    spi_tx, 1 to %u (default %u); speeds makes\n"
+        "                    a tenth of them at each speed\n"
+        "  --tx              smoke: spi_tx sends a frame every %u reads;\n"
+        "                    puts frames on the air (skipped without)\n"
         "\n"
         "  --help            this, and exit\n"
         "  --version         the probe's driver and bitters, and exit\n",
         prog, (unsigned)DW1000_PROBE_SPITIME_COUNT_MAX,
         (unsigned)DW1000_PROBE_SMOKE_COUNT_MAX,
-        (unsigned)DW1000_PROBE_SMOKE_COUNT_DEFAULT);
+        (unsigned)DW1000_PROBE_SMOKE_COUNT_DEFAULT,
+        (unsigned)DW1000_PROBE_SMOKE_TX_READS);
 }
 
 /* A whole number in [min, max]. */
@@ -255,6 +259,7 @@ static struct {
     { "--sweep",            false },
     { "--onsweep",          false },
     { "--count",            false },
+    { "--tx",               false },
     { "--power",            false },
     { "--node",             false },
     { "--channel",          false },
@@ -272,7 +277,8 @@ static struct {
 };
 
 /* A value option given a second time DIEs, before its value is read. The
- * name is the text before '='; --io is the one that stands bare. */
+ * name is the text before '='; --io and --tx are the ones that stand
+ * bare. */
 static void
 refuse_repeat(const char *a)
 {
@@ -284,7 +290,8 @@ refuse_repeat(const char *a)
         if (strlen(value_options[i].name) != nlen ||
             strncmp(a, value_options[i].name, nlen) != 0)
             continue;
-        if (eq == NULL && strcmp(value_options[i].name, "--io") != 0)
+        if (eq == NULL && strcmp(value_options[i].name, "--io") != 0 &&
+            strcmp(value_options[i].name, "--tx") != 0)
             return;
         if (value_options[i].seen)
             DIE("%s given twice: one value decides", value_options[i].name);
@@ -439,6 +446,8 @@ parse_option(struct probe_options *o, const char *a)
                 (unsigned)DW1000_PROBE_SMOKE_COUNT_MAX);
         o->smoke.count = (uint32_t)v;
         o->count_set   = true;
+    } else if (strcmp(a, "--tx") == 0) {
+        o->smoke.tx = true;
     } else if (strncmp(a, "--power=", 8) == 0) {
         if (!dw1000_probe_parse_power(a + 8, &o->power))
             DIE("invalid --power value '%s'", a + 8);
@@ -528,8 +537,8 @@ parse_verb(struct probe_options *o, const char *verb, const char *end)
                          (action == ACTION_ROLE &&
                           role == DW1000_PROBE_ROLE_TX))) ||
         (o->rxoffstep_set && !is_rxoffstep) ||
-        (o->count_set && !(action == ACTION_ROLE &&
-                           role == DW1000_PROBE_ROLE_SMOKE)) ||
+        ((o->count_set || o->smoke.tx) &&
+         !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_SMOKE)) ||
         (o->jitter_us &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||
         (o->jitter_us && o->delayed.lead_us) ||

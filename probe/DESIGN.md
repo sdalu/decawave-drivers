@@ -1244,7 +1244,8 @@ host's and the emulation's, not a chip's.
 
 Whether a node can be measured with: the wiring between host and chip,
 checked before any run rests on it. One node, no partner, nothing on
-the air, so it runs on a bench with no peer and disturbs none.
+the air unless `--tx` asks for `spi_tx`'s frames, so without it the
+role runs on a bench with no peer and disturbs none.
 
 **What each check proves, and what it cannot see.**
 
@@ -1255,6 +1256,8 @@ the air, so it runs on a bench with no peer and disturbs none.
 | `spi_write`| MOSI and MISO carry every bit both ways, and at each position in the word | a fault both directions share: written and read back alike |
 | `spi_long` | the same over a 41-octet transfer, one CS assertion       | a fault past 41 octets: the frame buffers are the receiver's |
 | `speeds`   | the bus at the low speed, which the reset and the bring-up use, and at the high one, which the run uses | a speed between the two |
+| `spi_rx`   | `spi_read`'s word, `--count` times, with the receiver on and its events taken between reads | a fault the receiver's activity on a frame brings (preamble, demodulation): with no traffic, it only hunts |
+| `spi_tx`   | `spi_read`'s word, `--count` times, 32 reads after each send while it goes out; every send completed | a read late in a burst, once the frame is over: only the reads within its airtime overlap it |
 | `irq`      | the pin follows the chip's IRQ output, up and down        | the edge the host's handler takes: a pin read is a level |
 | `clock`    | the chip's 38.4 MHz crystal and PLL run at their nominal rate | an error under 1000 ppm: the window is 10 ms of host time |
 | `tempvbat` | the SAR, its OTP references and the supply read plausibly | a sensor off by less than the bounds                   |
@@ -1312,8 +1315,12 @@ reset and the check skips.
 
 **What the emulation proves.** `tests/probe/smoke.c` runs the role
 against `port/emulation`, whose SPI fault hook damages the host's reads
-(all ones, all zeros, a stuck bit, on one register or all). It pins
-the pass path, one fail path per bus check, the irq outcomes through
+(all ones, all zeros, a stuck bit, on one register or all, always or
+only while the model receives or transmits). It pins the pass path,
+one fail path per bus check, `spi_rx` failing alone on reads damaged
+only while receiving and `spi_tx` alone on reads damaged only while
+transmitting (the test's medium holds each send on the air for 2 ms,
+so every read of a burst falls in it there), the irq outcomes through
 the port's own `_dw1000_ioline_get()` (a model hook holds the line
 stuck), the mask written back from the driver's copy when SYS_MASK
 reads all ones, and, through the port's speed
@@ -1326,12 +1333,42 @@ ignores DX_TIME's 9 low bits (UM §7.2.12), not whether they read back
 as written. They do: `spi_write` passes on DWM1000 modules, every
 pattern on DX_TIME included.
 
-**An idle bus only.** Every check runs with the transceiver off: no
-reception, no transmission, the chip at its idle current. A fault that
-needs the radio running (a supply that sags under the receiver's or
-the transmitter's current, a bus that fails only beside the chip's own
-activity) passes all eight. A node with corrupt reads during ranging
-has passed `smoke` on 130 000 reads at both speeds.
+**The bus beside the radio.** The checks before `spi_rx` run with the
+transceiver off, the chip at its idle current. A fault that needs the
+radio running (a supply that sags under the receiver's or the
+transmitter's current, a bus that fails only beside the chip's own
+activity) passes them all: a node with corrupt reads during ranging
+has passed them on 130 000 reads at both speeds. `spi_rx` and
+`spi_tx` read the same word with the radio running:
+
+| Check    | The radio during the reads                       | On the air            |
+|----------|--------------------------------------------------|-----------------------|
+| `spi_rx` | the receiver on throughout, hunting preamble      | nothing               |
+| `spi_tx` | a 12-octet frame going out, back to back, completed between bursts | a frame every 32 reads (`--tx` only) |
+
+`spi_rx` sends nothing, so it is in every run. Whatever the receiver
+reports while it reads (a timeout, a rejection, another node's frame)
+goes through the probe's own event pass and callbacks, as in the rx
+role, and the receiver is put back up: `rearms=` counts those,
+`frames=` the frames among them. The receive timeout is left as the
+run found it. `spi_tx` puts frames on the air, which another run on
+the channel hears, so it waits for `--tx`, and skips without it. 32
+reads a frame make `--count=10000` some 313 frames.
+
+What still escapes them:
+
+- **Ranging timing.** The reads are back to back, not at the moments
+  a ranging exchange reads: a frame's read-out after `RXFCG`, a
+  delayed send armed a few hundred microseconds ahead, the receiver
+  turned round from a send to its answer.
+- **A partner's traffic.** With no other node on the air the receiver
+  only hunts preamble; it never acquires, demodulates or runs the LDE,
+  whose current and activity a ranging run has on every frame. A
+  frame `spi_rx` happens to hear is one, by chance.
+- **The rest of a burst.** On a chip, only the reads of a burst made
+  within the frame's airtime overlap it; how many depends on the
+  airtime and the bus speed, and the rest fall after it, the
+  transmitter idle again.
 
 **A stuck read cannot be undone.** With a read bit stuck, the value
 saved is wrong, the restore writes it back, and its read-back matches

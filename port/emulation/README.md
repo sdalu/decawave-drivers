@@ -657,9 +657,18 @@ the host gets are then changed. Writes are not damaged.
 | `set`   | bits forced to 1 in each octet (`0xff`: the bus reads all ones) |
 | `clear` | bits forced to 0 in each octet (`0xff`: all zeros)              |
 | `every` | the first matching read, then one in every `every`; 0 or 1: all |
+| `when`  | the state a read is damaged in (below); `0`: always             |
 
-`NULL` clears it. A read the held reset silences is neither counted nor
-damaged. Off until set; a reset leaves it.
+| `when`                              | A read is damaged in                     |
+|-------------------------------------|------------------------------------------|
+| `DW1000_EMULATION_SPI_FAULT_ALWAYS` | any state (the default)                  |
+| `DW1000_EMULATION_SPI_FAULT_RX`     | `RX`: the receiver on                    |
+| `DW1000_EMULATION_SPI_FAULT_TX`     | `TX`: a send started and not yet complete |
+
+A delayed send or receive waiting for `DX_TIME` (`TX_WAIT`, `RX_WAIT`)
+is in neither. `NULL` clears it. A read the held reset silences, or one
+outside `when`, is neither counted nor damaged. Off until set; a reset
+leaves it.
 
 `dw1000_emulation_irq_stuck(e, level)` (test hooks) holds the IRQ line
 as `_dw1000_ioline_get()` reads it at `level`, 0 or 1, as a stuck pin

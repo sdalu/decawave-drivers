@@ -191,8 +191,11 @@ probe [options] info | config | power
   --onsweep=MS,...  rxoffstep send: a V frame after each on time
                     (the leads and the lists: ms, three decimals at
                     most, up to 40, eight a list)
-  --count=N         smoke: DEV_ID reads of spi_read, 1 to 10000000
-                    (default 10000); speeds makes a tenth at each speed
+  --count=N         smoke: DEV_ID reads of spi_read, spi_rx and
+                    spi_tx, 1 to 10000000 (default 10000); speeds
+                    makes a tenth at each speed
+  --tx              smoke: spi_tx sends a frame every 32 reads; puts
+                    frames on the air (skipped without)
 ```
 
 The options come before the role; `--help` prints them and `--version`
@@ -1005,12 +1008,16 @@ double buffered fewer than two).
 ## The smoke role
 
 Whether a node is wired and its bus sound, before any measurement. One
-node, no partner, no frame sent. Why each check and what it cannot see
-is in [`DESIGN.md`](DESIGN.md#the-smoke-role).
+node, no partner. Without `--tx` no frame is sent, and the run disturbs
+no other node's. With `--tx`, `spi_tx` puts some 313 frames on the air
+(`--count=10000`), which other runs on the channel hear: give it a
+channel to itself. Why each check and what it cannot see is in
+[`DESIGN.md`](DESIGN.md#the-smoke-role).
 
 ```sh
-probe --node=rpi-b smoke                 # 10000 DEV_ID reads
+probe --node=rpi-b smoke                 # 10000 DEV_ID reads a check
 probe --node=rpi-b smoke --count=100000
+probe --node=rpi-b smoke --tx            # spi_tx sends: frames on the air
 ```
 
 The checks, in this order:
@@ -1022,6 +1029,8 @@ The checks, in this order:
 | `spi_write`| EUI (8 octets) and DX_TIME (5): save, patterns, restore    | one pattern or the restore reads back otherwise |                          |
 | `spi_long` | USR_SFD (41 octets), the same                              | the same                                      |                            |
 | `speeds`   | the three above at the low speed, then at the high one, DEV_ID a tenth of `--count` | one of the six fails |                   |
+| `spi_rx`   | the receiver on, nothing sent: DEV_ID read `--count` times at the high speed; what the receiver reports meanwhile taken by the probe's callbacks, the receiver put back up | one read is not `0xDECA0130`; the receiver does not start | |
+| `spi_tx`   | a 12-octet frame (`PROBESMOKE` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `--count` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--tx` |
 | `irq`      | SYS_MASK CPLOCK alone: the pin must rise; SYS_MASK 0: fall; then the driver's mask written back | the pin does not, within 10 ms | no pin to read; CPLOCK clear |
 | `clock`    | SYS_TIME across a 10 ms host sleep                         | off the nominal rate by more than 1000 ppm    |                            |
 | `tempvbat` | `dw1000_read_temp_vbat()`, the receiver off                | outside -40..+85 °C or 2.5..3.8 V             |                            |
@@ -1034,8 +1043,9 @@ is written back after the last pattern, whatever the patterns found.
 `reset` resets the chip, then brings it up as the probe's start does:
 `dw1000_init()`, `dw1000_hardreset_check()`, `dw1000_initialise()`,
 `dw1000_configure()` with the run's radio. Every other check restores
-what it wrote, SYS_MASK included. The chip is left as the run found it,
-the receiver off and the bus at the high speed.
+what it wrote, SYS_MASK included; `spi_rx` leaves the receive timeout
+as it is. The chip is left as the run found it, the receiver off and
+the bus at the high speed.
 
 The lines: `SETUP`, one `SMOKE check=` line per check (six for
 `speeds`, `part=` naming the check repeated), and the `SMOKE result=`
@@ -1052,10 +1062,18 @@ SMOKE check=speeds part=spi_long speed=low writes=658 bad=0 first=- restored=1 r
 SMOKE check=speeds part=spi_read speed=high count=100 bad=0 ones=0 zeros=0 other=0 result=ok node=node role=smoke run=-
 SMOKE check=speeds part=spi_write speed=high writes=212 bad=0 first=- restored=1 result=ok node=node role=smoke run=-
 SMOKE check=speeds part=spi_long speed=high writes=658 bad=0 first=- restored=1 result=ok node=node role=smoke run=-
+SMOKE check=spi_rx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 rearms=0 frames=0 result=ok node=node role=smoke run=-
+SMOKE check=spi_tx count=- bad=- ones=- zeros=- other=- frames=- lost=- reason=no-tx result=skip node=node role=smoke run=-
 SMOKE check=irq pin=yes cplock=1 high=1 low=0 result=ok node=node role=smoke run=-
 SMOKE check=clock host_us=13508 chip_us=13508 ppm=-1 bracket_us=0 result=ok node=node role=smoke run=-
 SMOKE check=tempvbat temp_cdeg=2300 vbat_mv=3300 result=ok node=node role=smoke run=-
-SMOKE result=ok checks=8 ok=8 failed=0 skipped=0 node=node role=smoke run=-
+SMOKE result=ok checks=10 ok=9 failed=0 skipped=1 node=node role=smoke run=-
+```
+
+With `--tx`, `spi_tx`'s line instead:
+
+```text
+SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 lost=0 result=ok node=node role=smoke run=-
 ```
 
 (From the emulation, `make tests`, `--count=1000`: not a Pi's.)
@@ -1069,9 +1087,13 @@ SMOKE result=ok checks=8 ok=8 failed=0 skipped=0 node=node role=smoke run=-
 | `held`       | `reset`      | DEV_ID read with RSTn held low; `-` when skipped            |
 | `released`   | `reset`      | DEV_ID read after the release; must be `0xdeca0130`         |
 | `init`       | `reset`      | `ok` when `dw1000_initialise()` and `dw1000_configure()` took the chip again, else `fail` |
-| `count`      | `spi_read`   | DEV_ID reads made                                           |
-| `bad`        | bus checks   | `spi_read`: reads not `0xDECA0130`; `spi_write`, `spi_long`: patterns read back otherwise |
-| `ones`, `zeros`, `other` | `spi_read` | of the bad reads: `0xffffffff` (nothing drives MISO), `0x00000000`, anything else |
+| `count`      | `spi_read`, `spi_rx`, `spi_tx` | DEV_ID reads made; `-` when skipped or not started |
+| `bad`        | bus checks   | `spi_read`, `spi_rx`, `spi_tx`: reads not `0xDECA0130`; `spi_write`, `spi_long`: patterns read back otherwise |
+| `ones`, `zeros`, `other` | `spi_read`, `spi_rx`, `spi_tx` | of the bad reads: `0xffffffff` (nothing drives MISO), `0x00000000`, anything else |
+| `rearms`     | `spi_rx`     | receiver events taken during the reads (timeouts, rejections, overruns, frames), each followed by the receiver put back up |
+| `frames`     | `spi_rx`, `spi_tx` | `spi_rx`: frames received (another node's); `spi_tx`: sends made, one per 32 reads |
+| `lost`       | `spi_tx`     | of the sends, those refused or whose completion did not come within the frame's airtime and 10 ms |
+| `reason`     | `spi_rx`, `spi_tx` | why the reads were not made: `no-tx` (`spi_tx` without `--tx`), `rx-start` (the receiver refused to start); only on such a line |
 | `writes`     | `spi_write`, `spi_long` | patterns written and read back, the restore not counted |
 | `first`      | `spi_write`, `spi_long` | the first wrong octet, `reg:offset:wrote:read`, or `-` |
 | `restored`   | `spi_write`, `spi_long` | 1 when every register read back its saved value after the patterns |
@@ -1082,7 +1104,7 @@ SMOKE result=ok checks=8 ok=8 failed=0 skipped=0 node=node role=smoke run=-
 | `ppm`        | `clock`      | the chip's rate off its nominal 63.8976 GHz, against the host's clock |
 | `bracket_us` | `clock`      | the wider of the two reads' host brackets: the uncertainty of `host_us` |
 | `temp_cdeg`, `vbat_mv` | `tempvbat` | the die in 1/100 °C, the supply in mV; `-` when the read was refused |
-| `checks`, `ok`, `failed`, `skipped` | last line | the eight checks, by outcome          |
+| `checks`, `ok`, `failed`, `skipped` | last line | the ten checks, by outcome; `spi_tx` without `--tx` is one skipped |
 
 The bounds of `clock` and `tempvbat` are the probe's sanity bounds, wide
 of any working node: not the datasheet's limits. `ppm` includes the
@@ -1180,19 +1202,26 @@ gaps alone and says afterwards if lines were lost.
   nothing emitted.
 - **smoke**: the smoke role against `port/emulation`, built with the
   model's test hooks and the port's speed switch and SPI read wrapped
-  by the linker: that a sound node passes the eight checks in order,
-  each DEV_ID read at the speed its line names, nothing sent, the
-  chip's mask, configuration and radio as found, and with no reset
+  by the linker: that a sound node passes the checks in order,
+  `spi_tx` skipped, each DEV_ID read at the speed its line names,
+  nothing sent, the chip's mask, configuration and radio as found, and with no reset
   line `reset` skipped and EUI, DX_TIME and USR_SFD restored; that
   DEV_ID read all ones, all zeros or with a bit stuck fails `spi_read`
-  and `speeds`, each read counted by its kind; that a bit stuck on
+  and `speeds`, each read counted by its kind (and `spi_rx`, which
+  reads DEV_ID too); that a bit stuck on
   EUI fails `spi_write`, on USR_SFD `spi_long`, the first wrong octet
   named; that a chip answering with its reset held fails `reset`; that
   an IRQ line stuck low or high fails `irq`, and no IRQ line or CPLOCK
   clear skips it, through the emulation port's own line read and a
   model hook that holds the line; that with SYS_MASK read back all
-  ones the mask written back is still the driver's; that a count of 0
-  or above 10000000 is refused, nothing emitted.
+  ones the mask written back is still the driver's; that `spi_rx`
+  passes on a sound model and `spi_tx` skips without `--tx`, nothing
+  sent; that with `--tx` `spi_tx` passes, every send completed by the
+  test's medium and counted by it; that DEV_ID damaged only while the
+  model receives fails `spi_rx` alone, and only while it transmits
+  `spi_tx` alone, `spi_read` and `speeds` passing (the model's SPI
+  fault hook, conditioned on its state); that a count of 0 or above
+  10000000 is refused, nothing emitted.
 - **options**: the Unix shell's command surface (`parse_args()`, in
   `app/unix/options.c`): every verb and its arguments, every option's
   accepted and refused values, a value given twice, and each refusal's

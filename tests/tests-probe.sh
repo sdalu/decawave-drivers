@@ -35,9 +35,11 @@
 #             the bus, counted through the port's two transfers wrapped
 #             by the linker, against the line and the table; each
 #             sample net of the empty median
-#   smoke     the smoke role against port/emulation: the eight checks
-#             passing, each bus check failing on reads the model's SPI
-#             fault hook damages, the irq check through the test's own
+#   smoke     the smoke role against port/emulation: the checks
+#             passing, spi_tx with and without --tx, each bus check
+#             failing on reads the model's SPI fault hook damages (spi_rx
+#             and spi_tx on reads damaged only while receiving or
+#             transmitting), the irq check through the test's own
 #             dw1000_irq_level()
 #   options   the Unix probe's argv (probe/app/unix/options.c, free of
 #             bitters): parse_args() on argv arrays, the options it

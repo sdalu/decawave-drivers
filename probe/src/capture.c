@@ -122,6 +122,7 @@ static uint32_t          rx_error_seq;   /* frames the chip rejected     */
 static uint32_t          rx_reject_seq[DW1000_PROBE_REJECT__COUNT];
                                          /* ... by first reason         */
 static uint32_t          rx_ovrr_seq;    /* receiver overruns (RXOVRR)   */
+static uint32_t          rx_timeout_seq; /* receive timeouts             */
 
 /* Called from rx_ok, before the receiver is re-armed: single buffered,
  * a restart is free to disturb the frame data, its RMARKER time and its
@@ -373,6 +374,7 @@ dw1000_probe_cb_rx_timeout(dw1000_t *dw, uint32_t status)
 {
     (void)status;
 
+    rx_timeout_seq++;
     dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
@@ -443,6 +445,12 @@ uint32_t
 _dw1000_probe_rx_ovrr_count(void)
 {
     return rx_ovrr_seq;
+}
+
+uint32_t
+_dw1000_probe_rx_timeout_count(void)
+{
+    return rx_timeout_seq;
 }
 
 /* For frame_wait()'s walk of the ring; see capture.h. */

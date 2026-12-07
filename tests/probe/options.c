@@ -461,7 +461,8 @@ case_smoke(void)
     parse(ARGV("smoke"), false);
     WANT_GO_ON();
     CHECK(o.role == DW1000_PROBE_ROLE_SMOKE &&
-          o.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT && !o.count_set);
+          o.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT &&
+          !o.count_set && !o.smoke.tx);
     parse(ARGV("smoke", "--count=1"), false);
     WANT_GO_ON();
     CHECK(o.smoke.count == 1 && o.count_set);
@@ -484,6 +485,23 @@ case_smoke(void)
     WANT_USAGE("probe: an option given does not apply to 'spitime'");
     parse(ARGV("--gap=5", "smoke"), false);
     WANT_USAGE("probe: an option given does not apply to 'smoke'");
+
+    /* --tx: bare, smoke's alone, once */
+    parse(ARGV("--tx", "smoke"), false);
+    WANT_GO_ON();
+    CHECK(o.role == DW1000_PROBE_ROLE_SMOKE && o.smoke.tx &&
+          o.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT);
+    parse(ARGV("smoke", "--tx", "--count=7"), false);
+    WANT_GO_ON();
+    CHECK(o.smoke.tx && o.smoke.count == 7);
+    parse(ARGV("--tx", "--tx", "smoke"), true);
+    CHECK(p.status == EXIT_ERROR && starts(p.err, "--tx given twice"));
+    parse(ARGV("--tx", "spitime", "10"), false);
+    WANT_USAGE("probe: an option given does not apply to 'spitime'");
+    parse(ARGV("--tx", "tx", "10"), false);
+    WANT_USAGE("probe: an option given does not apply to 'tx'");
+    parse(ARGV("--tx=1", "smoke"), false);
+    WANT_USAGE("probe: unknown option --tx=1\n");
     return NULL;
 }
 
@@ -957,7 +975,8 @@ main(void)
     step("temperature: seconds or none",   case_temperature());
     step("rxoffstep: send cycles, receive seconds", case_rxoffstep());
     step("spitime: count, 1 to 1000", case_spitime());
-    step("smoke: no argument, --count 1 to 10000000, its own only",
+    step("smoke: no argument, --count 1 to 10000000, --tx bare and once,"
+         " both its own only",
          case_smoke());
     step("options: twr",                   case_options_twr());
     step("options: --reply-lead, --reply-wait", case_options_reply());
