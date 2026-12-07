@@ -1042,7 +1042,7 @@ The checks, in this order:
 | `spi_rx`   | the receiver on, nothing sent: DEV_ID read `--count` times at the high speed; what the receiver reports meanwhile taken by the probe's callbacks, the receiver put back up | one read is not `0xDECA0130`; the receiver does not start | the chip not initialised |
 | `spi_tx`   | a 12-octet frame (`PROBESMOKE` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `--count` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--tx`; the chip not initialised |
 | `irq`      | SYS_MASK CPLOCK alone: the pin must rise; SYS_MASK 0: fall; then the driver's mask written back | the pin does not, within 10 ms | no pin to read; CPLOCK clear; the chip not initialised |
-| `clock`    | SYS_TIME across a 10 ms host sleep                         | off the nominal rate by more than 1000 ppm    | the chip not initialised   |
+| `clock`    | SYS_TIME across a 100 ms host sleep                        | off the nominal rate by more than `limit_ppm` | the chip not initialised   |
 | `tempvbat` | `dw1000_read_temp_vbat()`, the receiver off                | outside -40..+85 °C or 2.5..3.8 V             | the chip not initialised   |
 
 The patterns, per register: every octet `0x55`, every octet `0xAA`,
@@ -1075,7 +1075,7 @@ SMOKE check=speeds part=spi_long speed=high writes=658 bad=0 first=- restored=1 
 SMOKE check=spi_rx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 rearms=0 frames=0 result=ok node=node role=smoke run=-
 SMOKE check=spi_tx count=- bad=- ones=- zeros=- other=- frames=- lost=- reason=no-tx result=skip node=node role=smoke run=-
 SMOKE check=irq pin=yes cplock=1 high=1 low=0 result=ok node=node role=smoke run=-
-SMOKE check=clock host_us=13508 chip_us=13508 ppm=-1 bracket_us=0 result=ok node=node role=smoke run=-
+SMOKE check=clock host_us=100012 chip_us=100010 ppm=-20 limit_ppm=1120 bracket_us=6 result=ok node=node role=smoke run=-
 SMOKE check=tempvbat temp_cdeg=2300 vbat_mv=3300 result=ok node=node role=smoke run=-
 SMOKE result=ok checks=10 ok=9 failed=0 skipped=1 node=node role=smoke run=-
 ```
@@ -1112,6 +1112,7 @@ SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 
 | `high`, `low`| `irq`        | the pin's level after CPLOCK was unmasked, and after SYS_MASK was cleared; `-` when skipped |
 | `host_us`, `chip_us` | `clock` | the time between the two SYS_TIME reads, on the host's clock and on the chip's |
 | `ppm`        | `clock`      | the chip's rate off its nominal 63.8976 GHz, against the host's clock |
+| `limit_ppm`  | `clock`      | the bound on `ppm`: 1000, plus twice `bracket_us` over `host_us`, in ppm, rounded up |
 | `bracket_us` | `clock`      | the wider of the two reads' host brackets: the uncertainty of `host_us` |
 | `temp_cdeg`, `vbat_mv` | `tempvbat` | the die in 1/100 °C, the supply in mV; `-` when the read was refused |
 | `checks`, `ok`, `failed`, `skipped` | last line | the ten checks, by outcome; `spi_tx` without `--tx` is one skipped |

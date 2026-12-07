@@ -39,8 +39,10 @@
 #define SMK_IRQ_WAIT_US  10000u
 #define SMK_IRQ_POLL_US  100u
 
-/* The host's sleep between the two SYS_TIME reads of `clock`. */
-#define SMK_CLOCK_US     10000u
+/* The host's sleep between the two SYS_TIME reads of `clock`: long
+ * enough that the reads' dating, a bracket of some 30 us on a board's
+ * bus, weighs a few hundred ppm at most. */
+#define SMK_CLOCK_US     100000u
 
 /* Each SYS_TIME read of `clock` is the narrowest of this many, the host
  * clock read on each side: a read the host was preempted in is wide. */
@@ -654,13 +656,20 @@ smk_clock(struct smk *s)
     const long   ppm     = host_us > 0 ? smk_round((chip_us / host_us - 1.0)
                                                    * 1e6)
                                        : -999999999L;
-    const long   bound   = DW1000_PROBE_SMOKE_CLOCK_PPM_MAX;
+    /* Each read is dated to within its bracket, so the rate is known to
+     * within twice the wider bracket over the window: the bound widens
+     * by that much, rounded up, or a slow bus fails a sound clock. */
+    const dw1000_time_t bracket = w0 > w1 ? w0 : w1;
+    const double slack   = host_us > 0 ? 2.0 * (double)bracket * 1e6 / host_us
+                                       : 0.0;
+    const long   bound   = DW1000_PROBE_SMOKE_CLOCK_PPM_MAX +
+                           smk_round(slack + 0.5);
     const enum smk_result r = ppm >= -bound && ppm <= bound ? SMK_OK
                                                             : SMK_FAIL;
 
-    smk_line(s, "clock", r, "host_us=%ld chip_us=%ld ppm=%ld bracket_us=%"
-             PRIu64, smk_round(host_us), smk_round(chip_us), ppm,
-             (uint64_t)(w0 > w1 ? w0 : w1));
+    smk_line(s, "clock", r, "host_us=%ld chip_us=%ld ppm=%ld limit_ppm=%ld"
+             " bracket_us=%" PRIu64, smk_round(host_us), smk_round(chip_us),
+             ppm, bound, (uint64_t)bracket);
     return r;
 }
 
@@ -762,7 +771,7 @@ dw1000_probe_smoke_run(dw1000_t *dw, const struct dw1000_probe_smoke_params *p,
         smk_count(&s, smk_no_init(&s, "irq", "pin=- cplock=- high=-"
                                   " low=-"));
         smk_count(&s, smk_no_init(&s, "clock", "host_us=- chip_us=-"
-                                  " ppm=- bracket_us=-"));
+                                  " ppm=- limit_ppm=- bracket_us=-"));
         smk_count(&s, smk_no_init(&s, "tempvbat", "temp_cdeg=-"
                                   " vbat_mv=-"));
     }

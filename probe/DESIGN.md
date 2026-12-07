@@ -1259,7 +1259,7 @@ role runs on a bench with no peer and disturbs none.
 | `spi_rx`   | `spi_read`'s word, `--count` times, with the receiver on and its events taken between reads | a fault the receiver's activity on a frame brings (preamble, demodulation): with no traffic, it only hunts |
 | `spi_tx`   | `spi_read`'s word, `--count` times, 32 reads after each send while it goes out; every send completed, its `TX_STAMP` past the previous one: a status word read all ones carries TXFRS, so a completion alone proves nothing on a silent bus | a read late in a burst, once the frame is over: only the reads within its airtime overlap it |
 | `irq`      | the pin follows the chip's IRQ output, up and down        | the edge the host's handler takes: a pin read is a level |
-| `clock`    | the chip's 38.4 MHz crystal and PLL run at their nominal rate | an error under 1000 ppm: the window is 10 ms of host time |
+| `clock`    | the chip's 38.4 MHz crystal and PLL run at their nominal rate | an error under its limit, 1000 ppm and the dating's share: 100 ms of host time |
 | `tempvbat` | the SAR, its OTP references and the supply read plausibly | a sensor off by less than the bounds                   |
 
 **Why the reads are counted by kind.** All ones is MISO undriven:
@@ -1302,10 +1302,15 @@ latches a wake-up, which the check takes.
 
 **The clock.** Each SYS_TIME read is bracketed by two host clock reads,
 and dated at their middle; the narrowest of five brackets is kept, so
-a read the host was preempted in does not set the rate. 10 ms of host
-sleep between the two: 1000 ppm is 10 µs there, to set against
-`bracket_us`. The rate is against the host's clock, whose own error is
-in `ppm`.
+a read the host was preempted in does not set the rate. 100 ms of host
+sleep between the two. Each read is dated only to within its bracket,
+which a board's bus makes some 30 µs wide against 6 µs on a Raspberry
+Pi; over a 10 ms window that alone moved the rate by more than
+1000 ppm, either way from one pass to the next. The limit is therefore
+1000 ppm plus twice the wider bracket over the window (`limit_ppm`):
+about 1600 ppm on a board, 1120 on a Pi. A clock that does not run,
+or runs at a wrong multiple, is still far outside it. The rate is
+against the host's clock, whose own error is in `ppm`.
 
 **The re-initialisation.** `reset` resets the chip, so the role brings
 it up again as the probe's start does, with the radio the driver held.

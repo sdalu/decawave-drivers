@@ -401,11 +401,25 @@ step_clock_tempvbat(void)
 
     if (l == NULL || t == NULL)
 	return "no clock or tempvbat line";
+    long limit, host_us;
+    unsigned long bracket;
     const char *p = strstr(l, " ppm=");
-    if (p == NULL || sscanf(p, " ppm=%ld", &ppm) != 1 ||
-	ppm < -DW1000_PROBE_SMOKE_CLOCK_PPM_MAX ||
-	ppm > DW1000_PROBE_SMOKE_CLOCK_PPM_MAX)
+    const char *h = strstr(l, " host_us=");
+    if (p == NULL || h == NULL ||
+	sscanf(p, " ppm=%ld limit_ppm=%ld bracket_us=%lu", &ppm, &limit,
+	       &bracket) != 3 ||
+	sscanf(h, " host_us=%ld", &host_us) != 1 ||
+	ppm < -limit || ppm > limit)
 	return REASON("clock: %s", l);
+    /* The limit: the bound, widened by the dating's share over the
+     * window, rounded up; the window the long one, 100 ms. */
+    const long want = DW1000_PROBE_SMOKE_CLOCK_PPM_MAX +
+		      (long)((2.0 * (double)bracket * 1e6) / (double)host_us
+			     + 1.0);
+    if (host_us < 100000 || limit < DW1000_PROBE_SMOKE_CLOCK_PPM_MAX ||
+	limit > want)
+	return REASON("clock: limit_ppm %ld, host_us %ld, want a window of"
+		      " 100 ms and at most %ld", limit, host_us, want);
     p = strstr(t, " temp_cdeg=");
     if (p == NULL ||
 	sscanf(p, " temp_cdeg=%d vbat_mv=%u", &temp, &vbat) != 2 ||
