@@ -101,10 +101,11 @@ struct probe_options {
     bool     rxoffstep_send;
 
     /* smoke: the DEV_ID reads of its read checks (--count), count_set
-     * when given, and spi_tx's sends (--tx): every other role refuses
-     * both. */
+     * when given, spi_tx's sends (--tx), and running on past a failed
+     * bring-up (--force): every other role refuses all three. */
     struct dw1000_probe_smoke_params smoke;
     bool     count_set;
+    bool     force;
 
     /* The verb and its positional arguments. */
     const char          *verb;

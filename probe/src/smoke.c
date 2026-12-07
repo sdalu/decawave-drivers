@@ -69,6 +69,8 @@ struct smk {
     struct dw1000_probe_origin         origin;
     void                             (*emit_line)(const char *line);
     struct dw1000_probe_smoke_result  *result;
+    bool                               ready; /* the chip identified and
+                                                 initialised after reset */
 };
 
 static const char *
@@ -115,6 +117,15 @@ smk_count(struct smk *s, enum smk_result r)
     }
 }
 
+/* A check skipped because reset left the chip unidentified: @p keys its
+ * line's keys, each `-`. */
+static enum smk_result
+smk_no_init(struct smk *s, const char *check, const char *keys)
+{
+    smk_line(s, check, SMK_SKIP, "%s reason=no-init", keys);
+    return SMK_SKIP;
+}
+
 static enum smk_result
 smk_worse(enum smk_result a, enum smk_result b)
 {
@@ -138,6 +149,7 @@ smk_reset(struct smk *s)
 
     /* Nothing to check and nothing reset: the chip stays as it is. */
     if (cfg->reset == DW1000_IOLINE_NONE) {
+        s->ready = dw->id.device == SMK_DEV_ID;
         smk_line(s, "reset", SMK_SKIP, "held=- released=- init=-");
         return SMK_SKIP;
     }
@@ -147,6 +159,14 @@ smk_reset(struct smk *s)
     const bool init = dw1000_initialise(dw) == 0 &&
                       dw1000_configure(dw, &radio) == 0;
     const enum smk_result r = rc == 0 && init ? SMK_OK : SMK_FAIL;
+
+    /* dw1000_init() cleared the radio the driver held, and a chip that
+     * did not come up was not configured with it: put it back, or the
+     * next run's reset would have none to configure a sound chip with.
+     * Nothing reads it meanwhile: the checks that use the radio skip. */
+    if (!init)
+        dw->radio = radio;
+    s->ready = init;
 
     smk_line(s, "reset", r, "held=0x%08" PRIx32 " released=0x%08" PRIx32
              " init=%s", held, after, init ? "ok" : "fail");
@@ -724,11 +744,28 @@ dw1000_probe_smoke_run(dw1000_t *dw, const struct dw1000_probe_smoke_params *p,
     smk_count(&s, smk_spi_rw(&s, "spi_long speed=high", smk_long_regs,
                              SMK_NREGS(smk_long_regs)));
     smk_count(&s, smk_speeds(&s, tenth));
-    smk_count(&s, smk_spi_rx(&s, p->count));
-    smk_count(&s, smk_spi_tx(&s, p->count, p->tx));
-    smk_count(&s, smk_irq(&s));
-    smk_count(&s, smk_clock(&s));
-    smk_count(&s, smk_tempvbat(&s));
+    if (s.ready) {
+        smk_count(&s, smk_spi_rx(&s, p->count));
+        smk_count(&s, smk_spi_tx(&s, p->count, p->tx));
+        smk_count(&s, smk_irq(&s));
+        smk_count(&s, smk_clock(&s));
+        smk_count(&s, smk_tempvbat(&s));
+    } else {
+        /* A chip not identified after reset runs the bus checks above,
+         * which need nothing of it but the bus; the ones below drive the
+         * radio, the event mask or the SAR of an initialised chip, and
+         * would only restate reset's failure. */
+        smk_count(&s, smk_no_init(&s, "spi_rx", "count=- bad=- ones=-"
+                                  " zeros=- other=- rearms=- frames=-"));
+        smk_count(&s, smk_no_init(&s, "spi_tx", "count=- bad=- ones=-"
+                                  " zeros=- other=- frames=- lost=-"));
+        smk_count(&s, smk_no_init(&s, "irq", "pin=- cplock=- high=-"
+                                  " low=-"));
+        smk_count(&s, smk_no_init(&s, "clock", "host_us=- chip_us=-"
+                                  " ppm=- bracket_us=-"));
+        smk_count(&s, smk_no_init(&s, "tempvbat", "temp_cdeg=-"
+                                  " vbat_mv=-"));
+    }
     smk_summary(&s);
     return result;
 }

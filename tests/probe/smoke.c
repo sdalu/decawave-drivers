@@ -640,6 +640,57 @@ step_tx(void)
     return NULL;
 }
 
+/* Every DEV_ID read all ones, the chip unidentified after reset: reset,
+ * spi_read and speeds fail, spi_write and spi_long still run and pass,
+ * and the five checks that need an initialised chip skip with
+ * reason=no-init rather than restate the failure. */
+static const char *
+step_not_identified(void)
+{
+    const struct dw1000_emulation_spi_fault f = {
+	.reg = DW1000_REG_DEV_ID, .set = 0xff,
+    };
+    static const char *const skipped[] = {
+	"check=spi_rx", "check=spi_tx", "check=irq", "check=clock",
+	"check=tempvbat",
+    };
+    const char *why;
+
+    dw1000_emulation_spi_fault(emulation, &f);
+    run(COUNT);
+    dw1000_emulation_spi_fault(emulation, NULL);
+
+    /* The chip brought back up for the steps after, which run with no
+     * reset line: a clean run's reset identifies it again. The faulty
+     * run's lines are kept for the checks below. */
+    static char    kept[LINES_MAX][DW1000_PROBE_RECORD_MAX];
+    const unsigned kept_n = nlines;
+    const struct dw1000_probe_smoke_result kept_result = result;
+
+    memcpy(kept, lines, sizeof(lines));
+    run(COUNT);
+    if (result.failed != 0)
+	return "the chip did not come back up once DEV_ID read sound";
+    memcpy(lines, kept, sizeof(lines));
+    nlines = kept_n;
+    result = kept_result;
+
+    if ((why = want_line("check=reset", "released=0xffffffff init=fail"
+			 " result=fail")) != NULL ||
+	(why = want_line("check=spi_read speed=high", "result=fail"))
+	    != NULL ||
+	(why = want_line("check=spi_write speed=high", "bad=0 first=-"
+			 " restored=1 result=ok")) != NULL ||
+	(why = want_line("check=spi_long speed=high", "bad=0 first=-"
+			 " restored=1 result=ok")) != NULL)
+	return why;
+    for (size_t i = 0; i < sizeof(skipped) / sizeof(skipped[0]); i++)
+	if ((why = want_line(skipped[i], "reason=no-init result=skip"))
+	    != NULL)
+	    return why;
+    return want_summary("fail", 2, 3, 5);
+}
+
 /* --tx with TX_TIME read all ones, as a silent bus reads it: the
  * completions still come (the model sends and reports each one), but no
  * TX_STAMP shows a frame that left, so every send is lost and spi_tx
@@ -745,6 +796,8 @@ steps(dw1000_ioline_t reset)
 	 step_reset_unwired());
     step("count 0, above the most: refused, nothing emitted",
 	 step_count_refused());
+    step("DEV_ID read all ones: the bus checks run, the radio's skip",
+	 step_not_identified());
 
     /* No reset line from here: the reset would not damage reads, and the
      * registers the test sets would not survive it */

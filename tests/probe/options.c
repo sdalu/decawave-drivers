@@ -502,6 +502,15 @@ case_smoke(void)
     WANT_USAGE("probe: an option given does not apply to 'tx'");
     parse(ARGV("--tx=1", "smoke"), false);
     WANT_USAGE("probe: unknown option --tx=1\n");
+    parse(ARGV("smoke", "--force"), false);
+    WANT_GO_ON();
+    CHECK(o.force && !o.smoke.tx);
+    parse(ARGV("--force", "--force", "smoke"), true);
+    CHECK(p.status == EXIT_ERROR && starts(p.err, "--force given twice"));
+    parse(ARGV("--force", "rx"), false);
+    WANT_USAGE("probe: an option given does not apply to 'rx'");
+    parse(ARGV("--force=1", "smoke"), false);
+    WANT_USAGE("probe: unknown option --force=1\n");
     return NULL;
 }
 

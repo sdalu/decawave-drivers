@@ -361,26 +361,37 @@ bring_up(struct probe_options *o)
      * (sniffer/app/unix/uwb_dw1000.c). The reset is the checked one: a
      * chip the reset line does not reach starts each run in whatever
      * state the last one left it, which no measurement may rest on. */
+    /* smoke --force goes on past a failed bring-up, as a warning: it is
+     * the role that diagnoses one, and its own reset check reports the
+     * failure and runs the bus checks that need no identified chip. */
+    const bool smoke = o->role == DW1000_PROBE_ROLE_SMOKE && o->force;
     {
         uint32_t held_id = 0, after_id = 0;
         int      rc = dw1000_hardreset_check(&dw0, &held_id, &after_id);
 
         /* Nothing was read: without a reset line there is no check. */
-        if (rc == -3)
+        if (rc == -3 && !smoke)
             DIE("no reset line configured: the reset cannot be checked");
-        INFO("reset: held DEV_ID=0x%08" PRIx32 " released DEV_ID=0x%08" PRIx32,
-             held_id, after_id);
-        if (rc == -1)
+        if (rc != -3)
+            INFO("reset: held DEV_ID=0x%08" PRIx32
+                 " released DEV_ID=0x%08" PRIx32, held_id, after_id);
+        if (rc == -1 && !smoke)
             DIE("the reset line does not reach the DW1000: it answered"
                 " while held");
-        if (rc == -2)
+        if (rc == -2 && !smoke)
             DIE("DW1000 not identified after reset");
+        if (rc < 0 && rc != -3 && smoke)
+            WARN("reset check failed (%d): smoke runs on", rc);
     }
-    if (dw1000_initialise(&dw0) < 0)
-        DIE("DW1000 not identified");
-
-    if (dw1000_configure(&dw0, &o->probe_radio) < 0)
-        DIE("DW1000 radio configuration rejected");
+    if (dw1000_initialise(&dw0) < 0) {
+        if (!smoke)
+            DIE("DW1000 not identified");
+        WARN("DW1000 not identified: smoke runs on");
+    } else if (dw1000_configure(&dw0, &o->probe_radio) < 0) {
+        if (!smoke)
+            DIE("DW1000 radio configuration rejected");
+        WARN("DW1000 radio configuration rejected: smoke runs on");
+    }
 
     /* Only now is the airtime known, and a lead within it is one the
      * driver refuses for every frame. */

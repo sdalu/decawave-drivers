@@ -1313,6 +1313,16 @@ Whatever a host wrote beyond `dw1000_initialise()` and
 `dw1000_configure()` is lost. With no reset line configured nothing is
 reset and the check skips.
 
+**A chip that fails the bring-up.** The probe stops before any role
+when the reset check or the identification fails, which is right for a
+measurement and leaves nothing to diagnose. `--force` lets `smoke` go
+on. The bus checks need only the bus: they run, and they are what
+characterises the fault (which reads fail, and how). The five that drive
+the radio, the event mask or the SAR need an initialised chip, and skip
+with `reason=no-init` rather than restate `reset`'s failure. A reset
+that leaves the chip down puts back the radio `dw1000_init()` cleared,
+so that the next run's reset can configure a chip that comes up.
+
 **What the emulation proves.** `tests/probe/smoke.c` runs the role
 against `port/emulation`, whose SPI fault hook damages the host's reads
 (all ones, all zeros, a stuck bit, on one register or all, always or

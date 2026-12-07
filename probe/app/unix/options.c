@@ -166,6 +166,8 @@ usage(FILE *out, const char *prog)
         "                    a tenth of them at each speed\n"
         "  --tx              smoke: spi_tx sends a frame every %u reads;\n"
         "                    puts frames on the air (skipped without)\n"
+        "  --force           smoke: runs on past a failed bring-up (reset\n"
+        "                    check, identification), to diagnose it\n"
         "\n"
         "  --help            this, and exit\n"
         "  --version         the probe's driver and bitters, and exit\n",
@@ -260,6 +262,7 @@ static struct {
     { "--onsweep",          false },
     { "--count",            false },
     { "--tx",               false },
+    { "--force",            false },
     { "--power",            false },
     { "--node",             false },
     { "--channel",          false },
@@ -277,8 +280,8 @@ static struct {
 };
 
 /* A value option given a second time DIEs, before its value is read. The
- * name is the text before '='; --io and --tx are the ones that stand
- * bare. */
+ * name is the text before '='; --io, --tx and --force are the ones
+ * that stand bare. */
 static void
 refuse_repeat(const char *a)
 {
@@ -291,7 +294,8 @@ refuse_repeat(const char *a)
             strncmp(a, value_options[i].name, nlen) != 0)
             continue;
         if (eq == NULL && strcmp(value_options[i].name, "--io") != 0 &&
-            strcmp(value_options[i].name, "--tx") != 0)
+            strcmp(value_options[i].name, "--tx") != 0 &&
+            strcmp(value_options[i].name, "--force") != 0)
             return;
         if (value_options[i].seen)
             DIE("%s given twice: one value decides", value_options[i].name);
@@ -448,6 +452,8 @@ parse_option(struct probe_options *o, const char *a)
         o->count_set   = true;
     } else if (strcmp(a, "--tx") == 0) {
         o->smoke.tx = true;
+    } else if (strcmp(a, "--force") == 0) {
+        o->force = true;
     } else if (strncmp(a, "--power=", 8) == 0) {
         if (!dw1000_probe_parse_power(a + 8, &o->power))
             DIE("invalid --power value '%s'", a + 8);
@@ -537,7 +543,7 @@ parse_verb(struct probe_options *o, const char *verb, const char *end)
                          (action == ACTION_ROLE &&
                           role == DW1000_PROBE_ROLE_TX))) ||
         (o->rxoffstep_set && !is_rxoffstep) ||
-        ((o->count_set || o->smoke.tx) &&
+        ((o->count_set || o->smoke.tx || o->force) &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_SMOKE)) ||
         (o->jitter_us &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TX)) ||

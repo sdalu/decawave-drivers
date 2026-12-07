@@ -196,6 +196,8 @@ probe [options] info | config | power
                     makes a tenth at each speed
   --tx              smoke: spi_tx sends a frame every 32 reads; puts
                     frames on the air (skipped without)
+  --force           smoke: runs on past a failed bring-up (reset
+                    check, identification), to diagnose it
 ```
 
 The options come before the role; `--help` prints them and `--version`
@@ -1018,7 +1020,15 @@ channel to itself. Why each check and what it cannot see is in
 probe --node=rpi-b smoke                 # 10000 DEV_ID reads a check
 probe --node=rpi-b smoke --count=100000
 probe --node=rpi-b smoke --tx            # spi_tx sends: frames on the air
+probe --node=rpi-d smoke --force         # a chip that fails the bring-up
 ```
+
+The probe checks the reset line and identifies the chip before any role
+("Reading the output"), and stops when either fails. `--force` makes
+`smoke` go on past that, with a warning, so that a node whose bring-up
+fails can still be diagnosed: `reset` then fails, the bus checks run,
+and the five that need an initialised chip (`spi_rx`, `spi_tx`, `irq`,
+`clock`, `tempvbat`) skip with `reason=no-init`.
 
 The checks, in this order:
 
@@ -1029,11 +1039,11 @@ The checks, in this order:
 | `spi_write`| EUI (8 octets) and DX_TIME (5): save, patterns, restore    | one pattern or the restore reads back otherwise |                          |
 | `spi_long` | USR_SFD (41 octets), the same                              | the same                                      |                            |
 | `speeds`   | the three above at the low speed, then at the high one, DEV_ID a tenth of `--count` | one of the six fails |                   |
-| `spi_rx`   | the receiver on, nothing sent: DEV_ID read `--count` times at the high speed; what the receiver reports meanwhile taken by the probe's callbacks, the receiver put back up | one read is not `0xDECA0130`; the receiver does not start | |
-| `spi_tx`   | a 12-octet frame (`PROBESMOKE` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `--count` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--tx` |
-| `irq`      | SYS_MASK CPLOCK alone: the pin must rise; SYS_MASK 0: fall; then the driver's mask written back | the pin does not, within 10 ms | no pin to read; CPLOCK clear |
-| `clock`    | SYS_TIME across a 10 ms host sleep                         | off the nominal rate by more than 1000 ppm    |                            |
-| `tempvbat` | `dw1000_read_temp_vbat()`, the receiver off                | outside -40..+85 °C or 2.5..3.8 V             |                            |
+| `spi_rx`   | the receiver on, nothing sent: DEV_ID read `--count` times at the high speed; what the receiver reports meanwhile taken by the probe's callbacks, the receiver put back up | one read is not `0xDECA0130`; the receiver does not start | the chip not initialised |
+| `spi_tx`   | a 12-octet frame (`PROBESMOKE` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `--count` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--tx`; the chip not initialised |
+| `irq`      | SYS_MASK CPLOCK alone: the pin must rise; SYS_MASK 0: fall; then the driver's mask written back | the pin does not, within 10 ms | no pin to read; CPLOCK clear; the chip not initialised |
+| `clock`    | SYS_TIME across a 10 ms host sleep                         | off the nominal rate by more than 1000 ppm    | the chip not initialised   |
+| `tempvbat` | `dw1000_read_temp_vbat()`, the receiver off                | outside -40..+85 °C or 2.5..3.8 V             | the chip not initialised   |
 
 The patterns, per register: every octet `0x55`, every octet `0xAA`,
 then a walking one and a walking zero over every bit: 2 + 2 × 8 × the
@@ -1093,7 +1103,7 @@ SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 
 | `rearms`     | `spi_rx`     | receiver events taken during the reads (timeouts, rejections, overruns, frames), each followed by the receiver put back up |
 | `frames`     | `spi_rx`, `spi_tx` | `spi_rx`: frames received (another node's); `spi_tx`: sends made, one per 32 reads |
 | `lost`       | `spi_tx`     | of the sends, those refused, whose completion did not come within the frame's airtime and 10 ms, or whose `TX_STAMP` does not show a frame that left (read all ones, or not past the previous send's) |
-| `reason`     | `spi_rx`, `spi_tx` | why the reads were not made: `no-tx` (`spi_tx` without `--tx`), `rx-start` (the receiver refused to start); only on such a line |
+| `reason`     | `spi_rx`, `spi_tx`, `irq`, `clock`, `tempvbat` | why the reads were not made: `no-tx` (`spi_tx` without `--tx`), `rx-start` (the receiver refused to start), `no-init` (reset left the chip unidentified or unconfigured: `spi_rx`, `spi_tx`, `irq`, `clock`, `tempvbat`); only on such a line |
 | `writes`     | `spi_write`, `spi_long` | patterns written and read back, the restore not counted |
 | `first`      | `spi_write`, `spi_long` | the first wrong octet, `reg:offset:wrote:read`, or `-` |
 | `restored`   | `spi_write`, `spi_long` | 1 when every register read back its saved value after the patterns |
