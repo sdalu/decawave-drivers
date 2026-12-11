@@ -128,6 +128,9 @@ probe [options] info | config | power
   --rxauto          the chip re-enables the receiver itself after
                     each frame (RXAUTR); for a receiver only
   --no-rxauto       the driver re-enables it (default)
+  --rearm-stamp     rx: the driver dates its receiver re-enable,
+                    and the role prints a REARM line (one SPI
+                    access more per frame)
   --rt              the probe's threads SCHED_FIFO 48, below the
                     kernel's interrupt threads, its memory locked;
                     wants root

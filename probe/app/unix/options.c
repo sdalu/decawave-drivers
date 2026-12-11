@@ -105,6 +105,9 @@ usage(FILE *out, const char *prog)
         "  --rxauto          the chip re-enables the receiver itself after\n"
         "                    each frame (RXAUTR); for a receiver only\n"
         "  --no-rxauto       the driver re-enables it (default)\n"
+        "  --rearm-stamp     rx: the driver dates its receiver re-enable,\n"
+        "                    and the role prints a REARM line (one SPI\n"
+        "                    access more per frame)\n"
         "  --rt              the probe's threads SCHED_FIFO, below the\n"
         "                    kernel's interrupt threads, its memory locked;\n"
         "                    wants root\n"
@@ -221,6 +224,7 @@ probe_options_default(struct probe_options *o, const char *prog)
         .node_name     = {0},
         .dblbuff       = PROBE_DBLBUFF_DEFAULT,
         .rxauto        = false,
+        .rearm_stamp   = false,
         .action        = ACTION_ROLE,
         .role          = DW1000_PROBE_ROLE__COUNT,
         .count         = 0,
@@ -478,6 +482,8 @@ parse_option(struct probe_options *o, const char *a)
         o->rxauto = true;
     } else if (strcmp(a, "--no-rxauto") == 0) {
         o->rxauto = false;
+    } else if (strcmp(a, "--rearm-stamp") == 0) {
+        o->rearm_stamp = true;
     } else if (strcmp(a, "--help") == 0) {
         usage(stdout, prog);
         return EXIT_OK;

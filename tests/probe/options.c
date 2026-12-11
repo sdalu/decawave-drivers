@@ -694,7 +694,10 @@ case_options_any(void)
     CHECK(o.rxauto);
     parse(ARGV("--rxauto", "--no-rxauto", "rx", "1"), false);
     WANT_GO_ON();
-    CHECK(!o.rxauto);
+    CHECK(!o.rxauto && !o.rearm_stamp);
+    parse(ARGV("--rearm-stamp", "rx", "1"), false);
+    WANT_GO_ON();
+    CHECK(o.rearm_stamp);
     return NULL;
 }
 

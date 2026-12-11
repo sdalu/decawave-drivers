@@ -3714,6 +3714,68 @@ step_rx(struct stub *s)
     return temp_lines_increase();
 }
 
+static const char *node_dblbuff(bool on);
+
+/* With the driver's re-arm stamp on, the rx role ends with one REARM
+ * line accounting for its good frames, after the TEMP lines. Double
+ * buffered, where
+ * the event pass re-enables the receiver: the node is restarted so, then
+ * as it was. */
+static const char *
+rx_rearm_body(struct stub *s)
+{
+    struct dw1000_probe_rx_result r;
+    const char *last;
+    unsigned    n, other;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    enqueue(s, "xyz", 'P', 0, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "dwp", 'R', 0, 0x0042,   PEER_ADDR, 12);
+
+    nlines = 0;
+    cfgp->rx_rearm_stamp = 1;
+    r = dw1000_probe_rx_run(&dw, 1, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+			    "T1", collect);
+    cfgp->rx_rearm_stamp = 0;
+
+    if (r.failed || r.received != 2)
+	return REASON("received %u, failed %d: the case under test never"
+		      " arose", (unsigned)r.received, (int)r.failed);
+    if (nlines < 2)
+	return REASON("%u lines", nlines);
+    last = lines[nlines - 1];
+    /* The stub stamps its frames on a clock of its own, not the chip's
+     * SYS_TIME the driver's stamp reads, so a frame may land in either
+     * count here; every frame must be in one of them. The times are the
+     * bench's to judge. */
+    if (sscanf(last, "REARM n=%u ", &n) != 1 ||
+	sscanf(strstr(last, " other=") ? strstr(last, " other=") : "",
+	       " other=%u", &other) != 1)
+	return REASON("the last line is not REARM: %s", last);
+    if (n + other != 2)
+	return REASON("REARM accounts for %u frames, the run received 2:"
+		      " %s", n + other, last);
+    for (unsigned i = 0; i + 1 < nlines; i++)
+	if (temp_elapsed_ds(lines[i]) < 0)
+	    return REASON("line %u is not TEMP: %s", i, lines[i]);
+    return NULL;
+}
+
+static const char *
+step_rx_rearm(struct stub *s)
+{
+    const bool  was = cfgp->dblbuff;
+    const char *why = node_dblbuff(true);
+
+    if (why == NULL)
+	why = rx_rearm_body(s);
+    const char *back = node_dblbuff(was);
+    return why != NULL ? why : back;
+}
+
 /* The chip's receiver state at each TEMP line of a run: PMSC_STATE (SYS_STATE
  * bits 16..20, UM 7.2.35) read as the line is emitted, right after the
  * reading it dates. 3 is RX_WAIT, the first microseconds after an enable,
@@ -4908,6 +4970,7 @@ main(void)
     step("tx samples between sends",  step_tx_samples_between_sends(&stub));
     step("tx delayed under load",     step_tx_delayed_load(&stub));
     step("rx counts, and rejections", step_rx(&stub));
+    step("rx with the re-arm stamp: one REARM line", step_rx_rearm(&stub));
     step("rx counts an overrun apart, and hears after it",
 	 step_rx_overrun(&stub));
     step("rx reads every TEMP with the receiver on",

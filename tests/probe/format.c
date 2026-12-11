@@ -872,6 +872,17 @@ case_stats_ready_temp(void)
 	    return REASON("TEMP, rx no state: got '%s'", buf);
     }
 
+    {
+	const struct dw1000_probe_rearm r = {
+	    .n = 4997, .over = 1, .other = 0, .min_us = 61,
+	    .median_us = 72, .p99_us = 90, .max_us = 1400,
+	};
+	dw1000_probe_rearm_format(buf, sizeof(buf), &r, &o);
+	if (strcmp(buf, "REARM n=4997 min_us=61 median_us=72 p99_us=90"
+			" max_us=1400 over=1 other=0 node=D4 run=r1") != 0)
+	    return REASON("REARM: got '%s'", buf);
+    }
+
     /* DW1000_PROBE_RECORD_MAX claims to hold any line these formatters
        produce, given a node and a run of 64 bytes each. STATS is the
        line that grew when the reception account was added to it, so the

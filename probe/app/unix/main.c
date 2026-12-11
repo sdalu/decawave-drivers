@@ -350,6 +350,7 @@ bring_up(struct probe_options *o)
     dw1000_config_run                  = dw1000_config;
     dw1000_config_run.dblbuff          = o->dblbuff;
     dw1000_config_run.rxauto           = o->rxauto;
+    dw1000_config_run.rx_rearm_stamp   = o->rearm_stamp;
     dw1000_config_run.tx_antenna_delay = o->radio.tx_antenna_delay;
     dw1000_config_run.rx_antenna_delay = o->radio.rx_antenna_delay;
     /* --io listens for the whole run, which is the driver's keep-on: the

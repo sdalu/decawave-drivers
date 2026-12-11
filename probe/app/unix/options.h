@@ -96,6 +96,10 @@ struct probe_options {
      * README), and a receiver may want the chip to re-enable itself, to
      * compare the two against the same air. */
     bool     rxauto;
+    /* The driver's re-arm stamp (dw1000_config_t::rx_rearm_stamp), off
+     * unless --rearm-stamp: one SPI access more per frame, for the rx
+     * role's REARM line. */
+    bool     rearm_stamp;
     struct dw1000_probe_radio radio;
 
     /* rxoffstep: its cycle, and which side runs; rxoffstep_set when one of

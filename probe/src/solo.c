@@ -715,6 +715,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
 
     /* From IDLE, with no chip-side timeout: the listening is bounded by
      * this loop's clock, not by the chip's 16-bit microsecond field. */
+    _dw1000_probe_rearm_reset();
     rx_before  = _dw1000_probe_rx_count();
     err_before = _dw1000_probe_rx_error_count();
     ovrr_before = _dw1000_probe_rx_ovrr_count();
@@ -792,6 +793,16 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     result.received = _dw1000_probe_rx_count()       - rx_before;
     result.rejected = _dw1000_probe_rx_error_count() - err_before;
     result.overruns = _dw1000_probe_rx_ovrr_count() - ovrr_before;
+
+    /* With the driver's re-arm stamp on, one line for the run. */
+    struct dw1000_probe_rearm stamped;
+    _dw1000_probe_rearm_get(&stamped);
+    if (stamped.n > 0 || stamped.other > 0) {
+        char line[DW1000_PROBE_RECORD_MAX];
+
+        dw1000_probe_rearm_format(line, sizeof(line), &stamped, &s.origin);
+        emit_line(line);
+    }
 
     result.elapsed_ds = (uint32_t)((dw1000_now() - listen_from) / 100000u);
     return result;

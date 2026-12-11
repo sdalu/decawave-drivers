@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <dw1000/dw1000.h>
 #include <dw1000/probe/callbacks.h>
@@ -124,6 +125,86 @@ static uint32_t          rx_reject_seq[DW1000_PROBE_REJECT__COUNT];
 static uint32_t          rx_ovrr_seq;    /* receiver overruns (RXOVRR)   */
 static uint32_t          rx_timeout_seq; /* receive timeouts             */
 
+/* The re-arm times, from a frame's end to the driver's stamp: 2 us bins
+ * to 1022 us, 1 KiB, small enough for a board. Counted in rx_ok, no SPI
+ * access: the stamp is the driver's, the frame's end the RMARKER (the
+ * RX_STAMP with the receive antenna delay put back) and the air after
+ * it, computed from the radio. */
+#define REARM_BIN_US 2u
+#define REARM_BINS   512u
+
+static uint16_t rearm_hist[REARM_BINS];
+static uint32_t rearm_n, rearm_over, rearm_other;
+static uint32_t rearm_min_us, rearm_max_us;
+
+static void
+capture_rearm(dw1000_t *dw, uint64_t rx_time, size_t length)
+{
+    const uint64_t stamp = dw1000_rx_get_rearm_time(dw);
+
+    if (stamp == DW1000_RX_REARM_NONE)
+	return;
+
+    const uint64_t mask = (UINT64_C(1) << DW1000_TIME_CLOCK_BITS) - 1;
+    const uint64_t end  = rx_time + dw->config->rx_antenna_delay +
+			  dw1000_tx_get_frame_airtime(dw, length) -
+			  dw1000_tx_get_preamble_airtime(dw);
+    const uint64_t ticks = (stamp - end) & mask;
+
+    if (ticks > mask / 2) {
+	rearm_other++;
+	return;
+    }
+    const uint32_t us  = (uint32_t)((ticks * 1000000u) / DW1000_TIME_CLOCK_HZ);
+    const uint32_t bin = us / REARM_BIN_US;
+
+    if (rearm_n == 0 || us < rearm_min_us)
+	rearm_min_us = us;
+    if (us > rearm_max_us)
+	rearm_max_us = us;
+    rearm_n++;
+    if (bin >= REARM_BINS)
+	rearm_over++;
+    else if (rearm_hist[bin] < UINT16_MAX)
+	rearm_hist[bin]++;
+}
+
+void
+_dw1000_probe_rearm_reset(void)
+{
+    memset(rearm_hist, 0, sizeof(rearm_hist));
+    rearm_n = rearm_over = rearm_other = 0;
+    rearm_min_us = rearm_max_us = 0;
+}
+
+/* The bin's top of the sample of rank @p rank (0-based), or the most when
+ * it is past the histogram. */
+static uint32_t
+rearm_rank_us(uint32_t rank)
+{
+    uint32_t seen = 0;
+
+    for (uint32_t b = 0; b < REARM_BINS; b++) {
+	seen += rearm_hist[b];
+	if (seen > rank)
+	    return (b + 1) * REARM_BIN_US;
+    }
+    return rearm_max_us;
+}
+
+void
+_dw1000_probe_rearm_get(struct dw1000_probe_rearm *out)
+{
+    out->n      = rearm_n;
+    out->over   = rearm_over;
+    out->other  = rearm_other;
+    out->min_us = rearm_min_us;
+    out->max_us = rearm_max_us;
+    out->median_us = rearm_n ? rearm_rank_us(rearm_n / 2) : 0;
+    out->p99_us    = rearm_n ? rearm_rank_us((uint32_t)
+				   (((uint64_t)rearm_n * 99) / 100)) : 0;
+}
+
 /* Called from rx_ok, before the receiver is re-armed: single buffered,
  * a restart is free to disturb the frame data, its RMARKER time and its
  * power estimate, all three read here. */
@@ -137,6 +218,7 @@ capture_rx_frame(dw1000_t *dw, size_t length)
     dw1000_rx_read_frame_data(dw, slot->data, copy_len, 0);
     slot->length  = length;
     slot->rx_time = dw1000_rx_get_rmarker_time(dw);
+    capture_rearm(dw, slot->rx_time, length);
     dw1000_rx_get_power_estimate(dw, &slot->power_signal_dbm,
                                  &slot->power_firstpath_dbm);
     /* Both clock offset estimates here, inside rx_ok, for the reason the

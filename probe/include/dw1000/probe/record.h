@@ -1025,6 +1025,34 @@ struct dw1000_probe_rx_progress {
  * chip is, and `sys_status=` what the chip's event flags and buffer
  * pointers hold while it is stopped.
  */
+/**
+ * @brief The rx role's re-arm times: from a frame's end to the event
+ *        pass's receiver re-enable, as the driver stamped it
+ *        (dw1000_config_t::rx_rearm_stamp), over the frames of a run.
+ */
+struct dw1000_probe_rearm {
+    uint32_t n;          /**< frames stamped                            */
+    uint32_t over;       /**< of them, past the histogram's top        */
+    uint32_t other;      /**< stamps before the frame's end: not counted */
+    uint32_t min_us;     /**< the least, in microseconds               */
+    uint32_t median_us;  /**< the median, to the histogram's bin       */
+    uint32_t p99_us;     /**< the 99th percentile, the same            */
+    uint32_t max_us;     /**< the most                                 */
+};
+
+/**
+ * @brief Write the rx role's `REARM` line, once at the end of a run with
+ *        stamped frames.
+ *
+ * `REARM n=N min_us= median_us= p99_us= max_us= over=N other=N node=
+ * run=`. The time runs from the frame's end on the air (its RMARKER and
+ * the air after it) to the system time the driver read one SPI access
+ * after the re-enable, so it bounds the re-arm from above.
+ */
+size_t dw1000_probe_rearm_format(char *buf, size_t len,
+                         const struct dw1000_probe_rearm *r,
+                         const struct dw1000_probe_origin *origin);
+
 size_t dw1000_probe_temp_rx_format(char *buf, size_t len,
                          uint32_t elapsed_ds, int16_t temp, uint16_t vbat,
                          const struct dw1000_probe_rx_progress *rx,

@@ -87,6 +87,11 @@ uint32_t _dw1000_probe_rx_overrun(uint32_t upto);
  * the ring has not wrapped past it. */
 void _dw1000_probe_rx_frame_at(uint32_t seq, struct rx_capture *out);
 
+/* The re-arm times rx_ok takes when the driver stamps them
+ * (dw1000_config_t::rx_rearm_stamp): cleared, then summed up. */
+void _dw1000_probe_rearm_reset(void);
+void _dw1000_probe_rearm_get(struct dw1000_probe_rearm *out);
+
 /* Read back the interrupt mask the chip holds, for the pass: once, when
  * a role starts, before its first pass. */
 void _dw1000_probe_events_start(dw1000_t *dw);

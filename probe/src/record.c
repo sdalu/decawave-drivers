@@ -906,6 +906,21 @@ dw1000_probe_temp_format(char *buf, size_t len,
 }
 
 size_t
+dw1000_probe_rearm_format(char *buf, size_t len,
+		  const struct dw1000_probe_rearm *r,
+		  const struct dw1000_probe_origin *origin)
+{
+    return (size_t)snprintf(buf, len,
+	"REARM n=%lu min_us=%lu median_us=%lu p99_us=%lu max_us=%lu"
+	" over=%lu other=%lu node=%s run=%s",
+	(unsigned long)r->n, (unsigned long)r->min_us,
+	(unsigned long)r->median_us, (unsigned long)r->p99_us,
+	(unsigned long)r->max_us, (unsigned long)r->over,
+	(unsigned long)r->other, fmt_str(origin->node),
+	fmt_str(origin->run));
+}
+
+size_t
 dw1000_probe_temp_rx_format(char *buf, size_t len,
 		  uint32_t elapsed_ds, int16_t temp, uint16_t vbat,
 		  const struct dw1000_probe_rx_progress *rx,

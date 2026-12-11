@@ -60,6 +60,7 @@
 #include <unistd.h>
 
 #include "dw1000/probe/smoke.h"
+#include "dw1000/probe/solo.h"
 
 #include "dw1000/dw1000.h"
 #include "dw1000/emulation.h"
@@ -626,11 +627,51 @@ step_rx_clear_with_sender(void)
     pthread_mutex_unlock(&stub.lock);
     run(COUNT);
 
+    /* The rx role with the driver's re-arm stamp, on the same air, run
+     * here while smoke's reset has the node double buffered: one REARM
+     * line, every frame received in it, stamped (n) or with a stamp
+     * before its end (other). The times themselves are the bench's: the
+     * model hands a frame over at its timestamp, with no air time, so
+     * its end computed from the radio may fall after the stamp. */
+    static char    kept[LINES_MAX][DW1000_PROBE_RECORD_MAX];
+    const unsigned kept_n = nlines;
+
+    memcpy(kept, lines, sizeof(kept));
+    config.rx_rearm_stamp = 1;
+    nlines = 0;
+    const struct dw1000_probe_rx_result rx =
+	dw1000_probe_rx_run(&dw, 1, DW1000_PROBE_SAMPLE_INTERVAL_MS, "node",
+			    collect);
+    config.rx_rearm_stamp = 0;
+    unsigned rn = 0, rother = 1, rmin = 0, rmed = 0, rmax = 0;
+    const char *rl = nlines ? lines[nlines - 1] : "";
+    const bool  rok = sscanf(rl, "REARM n=%u min_us=%u median_us=%u"
+			     " p99_us=%*u max_us=%u over=%*u other=%u",
+			     &rn, &rmin, &rmed, &rmax, &rother) == 5;
+    char rearm_why[CHECK_REASON_MAX] = "";
+    if (rx.failed || rx.received == 0)
+	snprintf(rearm_why, sizeof(rearm_why), "rx with the re-arm stamp:"
+		 " %u frames, failed %d", (unsigned)rx.received,
+		 (int)rx.failed);
+    else if (!rok)
+	snprintf(rearm_why, sizeof(rearm_why), "rx with the re-arm stamp:"
+		 " no REARM line last: '%s'", rl);
+    else if (rn + rother != rx.received || rmax < rmed || rmed < rmin)
+	snprintf(rearm_why, sizeof(rearm_why), "rx with the re-arm stamp:"
+		 " %u frames received, REARM '%s'", (unsigned)rx.received,
+		 rl);
+
+    /* smoke's lines back, for the parts below */
+    memcpy(lines, kept, sizeof(kept));
+    nlines = kept_n;
+
     pthread_mutex_lock(&stub.lock);
     stub.sending   = false;
     pthread_mutex_unlock(&stub.lock);
     config.dblbuff = dblbuff;
     config.rxauto  = rxauto;
+    if (rearm_why[0] != '\0')
+	return REASON("%s", rearm_why);
 
     /* Proportions, not counts: a trial whose frame misses its 50 ms
      * wait (a loaded host) is left out of its part, not failed. */
