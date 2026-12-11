@@ -493,7 +493,13 @@ sets under `rx_keep_on` and only `dw1000_txrx_off()` ends, and which no
 enable spends; ONCE is a single start, recorded because it came over a
 send on the air, and spent the moment the receiver is back up. A start
 recorded with the policy also asking is nothing but KEEP, so there is
-no fourth setting. That
+no fourth setting.
+A frame reported beside the completion of a send that expected a
+response is taken for that response, and the pass takes the send's
+`WAIT4RESP` receiver down with a `TRXOFF` before the callbacks, so that a
+send made from them finds the chip idle; a frame that receiver was taking
+in that pass is cut and lost, unreported, since the same pass clears the
+detect bits and its end-of-pass enable resets the record. That
 reconcile is one function, `_dw1000_rx_reconcile()`, and it is the only
 thing in the pass that writes `RXENAB` on the policy's behalf, which is
 what makes the order of the branches irrelevant to the receiver; the

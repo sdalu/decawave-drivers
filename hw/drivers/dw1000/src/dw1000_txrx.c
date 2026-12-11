@@ -609,6 +609,14 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    // IDLE, and the WAIT4RESP of a TX_W4R send consumed with it:
 	    // nothing is waited for once the response is reported, and
 	    // the receiver the end of the pass puts back is the driver's.
+	    // That WAIT4RESP receiver is up on the chip (the completion
+	    // booked RX_W4R) and is taken down first, the events kept, so
+	    // that the IDLE is the chip's too: left up, a send made from
+	    // this pass's callbacks would find the state IDLE, skip its
+	    // own idle, and write its start into a listening receiver,
+	    // which drops it.
+	    if (dw->state == DW1000_STATE_RX_W4R)
+		_dw1000_txrx_off(dw, 0);
 	    _dw1000_state_rx_retake(dw);
 	    if (dw->rx_want != DW1000_RX_WANT_KEEP)
 		dw->rx_want = DW1000_RX_WANT_ONCE;

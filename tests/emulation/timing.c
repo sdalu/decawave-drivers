@@ -3217,6 +3217,132 @@ step_state_beside_completion(dw1000_t *dw, struct fx *f)
     return frozen(state_beside_completion_frozen, dw, f);
 }
 
+static int send_now_rc;
+
+/* An rx_ok that sends at once, as a responder answering from rx_ok. */
+static void
+cb_rx_ok_send_now(dw1000_t *dw, uint32_t status, size_t length, bool rng)
+{
+    (void)status; (void)length; (void)rng;
+    evt.rx_ok  = true;
+    send_now_rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+				 DW1000_TX_IMMEDIATE);
+}
+
+/* Double buffered, a frame held from before a response-expected send is
+ * reported beside that send's completion, the chip's own WAIT4RESP
+ * receiver up. A send made from that frame's rx_ok must reach the
+ * medium: the transceiver taken to IDLE first, not its start written
+ * into the listening receiver, where the chip drops it (the model does,
+ * tx.c). The single buffered twin is
+ * step_state_beside_completion_single, from outside the pass.
+ *
+ * On the frozen clock nothing here is timed: the frames and the
+ * completions are datagrams, waited for by their effect on the chip.
+ */
+static const char *
+send_from_rx_ok_beside_w4r_frozen(dw1000_t *dw, struct fx *f)
+{
+    struct fx_policy *p;
+    const uint32_t both = DW1000_FLG_SYS_STATUS_RXFCG |
+			  DW1000_FLG_SYS_STATUS_TXFRS;
+    const char *why = NULL;
+    uint32_t    status;
+    unsigned    tx_before;
+
+    if (!TIMING_DBLBUFF)
+	return NULL;                 /* double buffered only */
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+
+    /* A frame for the receiver to hold, sent now and looped back. */
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the frame to hold was refused";
+	goto done;
+    }
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
+	why = "the frame to hold did not complete";
+	goto done;
+    }
+    fx_lock(f)->deliver = true;
+    fx_unlock(f);
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if (!sim_wait_line(f)) {
+	why = "no interrupt for the held frame";
+	goto done;
+    }
+
+    /* The response-expected send, beside that standing frame. */
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_idle(dw);
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send beside the held frame was refused";
+	goto done;
+    }
+    if (!dw1000_tx_is_status_done(dw)) {
+	why = "the response-expected send did not complete";
+	goto done;
+    }
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if ((status & both) != both) {
+	why = REASON("the status word does not carry both RXFCG and TXFRS"
+		      " (0x%08" PRIx32 "): the case under test never arose",
+		      status);
+	goto done;
+    }
+    if (sys_state_pmsc(dw) != 5) {
+	why = REASON("PMSC reads %u, not 5: the WAIT4RESP receiver is not"
+		      " up, the case under test never arose",
+		      sys_state_pmsc(dw));
+	goto done;
+    }
+
+    /* The pass, rx_ok answering at once. */
+    tx_before   = fx_counts(f).tx;
+    send_now_rc = -1000;
+    sim_cfgp->cb.rx_ok = cb_rx_ok_send_now;
+    dw1000_process_events(dw);
+    sim_cfgp->cb.rx_ok = cb_rx_ok;
+    if (!evt.rx_ok || (send_now_rc != 0)) {
+	why = REASON("rx_ok=%d, and the send from it answered %d",
+		      (int)evt.rx_ok, send_now_rc);
+	goto done;
+    }
+    evt.tx_done = false;
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
+	why = "no completion for the send from rx_ok: its start went into"
+	      " the listening WAIT4RESP receiver";
+	goto done;
+    }
+    if (fx_counts(f).tx == tx_before)
+	why = "the send from rx_ok never reached the medium";
+
+done:
+    sim_cfgp->cb.rx_ok = cb_rx_ok;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_send_from_rx_ok_beside_w4r(dw1000_t *dw, struct fx *f)
+{
+    return frozen(send_from_rx_ok_beside_w4r_frozen, dw, f);
+}
+
 /* The single buffered twin of the step above: a good frame beside a
  * response-expected send's own completion must not cost the send its
  * TX_W4R. Single buffered, the good-frame branch takes the transceiver
@@ -7726,6 +7852,8 @@ main(void)
     step("a standing completion is consumed", step_standing_completion_is_consumed(&sdw, sf));
     step("state follows a re-arm from rx_ok", step_state_follows_rearm(&sdw, sf));
     step("a frame beside the completion leaves the state up", step_state_beside_completion(&sdw, sf));
+    step("a send from rx_ok beside a WAIT4RESP completion goes out",
+         step_send_from_rx_ok_beside_w4r(&sdw, sf));
     step("a frame beside the completion leaves a single buffered WAIT4RESP up",
 	 step_state_beside_completion_single(&sdw, sf));
     step("the delayed-receive fallback keeps the state", step_delayed_rx_fallback_keeps_state(&sdw, sf));
