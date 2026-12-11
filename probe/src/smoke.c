@@ -782,12 +782,22 @@ smk_rxclr_line(struct smk *s, const char *part, const struct smk_rxclr *r)
  * the toggle. SYS_MASK is put back from the driver's copy. */
 struct smk_rxrel {
     uint32_t landed, irqs, pin;
+    uint32_t after_irqs, after_pin;   /* clear_up: after the clear     */
     int      pin_read;          /* the port reads the line: 1, else 0 */
-    uint32_t w;                 /* the first landed trial's word      */
+    uint32_t w, w_after;        /* the first landed trial's words     */
 };
 
+/* How a release trial runs: `release` as above; `release_rxoff` clears
+ * B's buffer in full with the receiver off before the first toggle, so
+ * that buffer holds no flag of its own when the host comes back (IRQS
+ * then high says the chip's live record of C raises it, low that the
+ * buffer's own flags did); `clear_up` is `release`, then a full clear in
+ * the line-high state and IRQS and the pin read again (low says a status
+ * clear is enough to let the line fall). */
+enum smk_rxrel_mode { SMK_REL, SMK_REL_RXOFF, SMK_REL_CLEAR };
+
 static void
-smk_rxclr_release(dw1000_t *dw, struct smk_rxrel *r)
+smk_rxclr_release(dw1000_t *dw, struct smk_rxrel *r, enum smk_rxrel_mode m)
 {
     r->pin_read = _dw1000_ioline_get(dw->config->irq) >= 0;
     for (uint32_t i = 0; i < DW1000_PROBE_SMOKE_RXCLR_TRIALS; i++) {
@@ -799,13 +809,26 @@ smk_rxclr_release(dw1000_t *dw, struct smk_rxrel *r)
                             DW1000_FLG_SYS_CTRL_RXENAB);
         if (!smk_rxclr_landed(dw, st0, &stb))
             continue;
-        _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                            DW1000_FLG_SYS_CTRL_RXENAB);
-        _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-                            DW1000_MSK_SYS_STATUS_ALL_RX_GOOD &
-                            ~SMK_RXCLR_SWING);
-        _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
-                           1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24));
+        if (m == SMK_REL_RXOFF) {
+            /* B's buffer cleared with the receiver off, where the clear
+             * takes, then the toggle, then the enable for C. */
+            _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+                                DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
+            _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
+                               1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24));
+            stb = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+                                     DW1000_OFF_NONE);
+            _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+                                DW1000_FLG_SYS_CTRL_RXENAB);
+        } else {
+            _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+                                DW1000_FLG_SYS_CTRL_RXENAB);
+            _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+                                DW1000_MSK_SYS_STATUS_ALL_RX_GOOD &
+                                ~SMK_RXCLR_SWING);
+            _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
+                               1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24));
+        }
         if (!smk_rxclr_landed(dw, stb, &stc))
             continue;
         _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
@@ -817,6 +840,20 @@ smk_rxclr_release(dw1000_t *dw, struct smk_rxrel *r)
         w = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
         if (r->pin_read && smk_irq_wait(dw, 1) == 1)
             r->pin++;
+        if (m == SMK_REL_CLEAR) {
+            uint32_t wa;
+
+            _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+                                DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
+            wa = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+                                    DW1000_OFF_NONE);
+            if (r->pin_read && smk_irq_wait(dw, 0) == 1)
+                r->after_pin++;
+            if (wa & DW1000_FLG_SYS_STATUS_IRQS)
+                r->after_irqs++;
+            if (r->landed == 0)
+                r->w_after = wa;
+        }
         _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
                             dw1000_interrupt_get_mask(dw));
         if (r->landed++ == 0)
@@ -888,12 +925,38 @@ smk_rxclr_off(dw1000_t *dw, struct smk_rxoff *r)
     }
 }
 
+static void
+smk_rxrel_line(struct smk *s, const char *part, const struct smk_rxrel *r,
+               bool after)
+{
+    char pin[16] = "-", apin[16] = "-", tail[96] = "";
+
+    if (r->landed == 0) {
+        smk_line(s, "rx_clear", SMK_OK, "part=%s trials=%u landed=0 irqs=-"
+                 " pin=- w=-%s", part,
+                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS,
+                 after ? " after_irqs=- after_pin=- w_after=-" : "");
+        return;
+    }
+    if (r->pin_read) {
+        snprintf(pin, sizeof(pin), "%" PRIu32, r->pin);
+        snprintf(apin, sizeof(apin), "%" PRIu32, r->after_pin);
+    }
+    if (after)
+        snprintf(tail, sizeof(tail), " after_irqs=%" PRIu32 " after_pin=%s"
+                 " w_after=0x%08" PRIx32, r->after_irqs, apin, r->w_after);
+    smk_line(s, "rx_clear", SMK_OK, "part=%s trials=%u landed=%" PRIu32
+             " irqs=%" PRIu32 " pin=%s w=0x%08" PRIx32 "%s", part,
+             (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, r->landed, r->irqs,
+             pin, r->w, tail);
+}
+
 static enum smk_result
 smk_rx_clear(struct smk *s)
 {
     dw1000_t        *dw = s->dw;
     struct smk_rxclr full = { 0 }, narrow = { 0 };
-    struct smk_rxrel release = { 0 };
+    struct smk_rxrel release = { 0 }, rel_rxoff = { 0 }, clear_up = { 0 };
     struct smk_rxoff off = { 0 };
     bool             sender;
 
@@ -907,7 +970,9 @@ smk_rx_clear(struct smk *s)
     if (sender) {
         (void)smk_rxclr_part(dw, DW1000_MSK_SYS_STATUS_ALL_RX_GOOD &
                                  ~SMK_RXCLR_SWING, &narrow);
-        smk_rxclr_release(dw, &release);
+        smk_rxclr_release(dw, &release, SMK_REL);
+        smk_rxclr_release(dw, &rel_rxoff, SMK_REL_RXOFF);
+        smk_rxclr_release(dw, &clear_up, SMK_REL_CLEAR);
         smk_rxclr_off(dw, &off);
     }
     dw1000_txrx_off(dw);
@@ -920,20 +985,9 @@ smk_rx_clear(struct smk *s)
     }
     smk_rxclr_line(s, "full", &full);
     smk_rxclr_line(s, "narrow", &narrow);
-    if (release.landed > 0) {
-        char pin[16] = "-";
-
-        if (release.pin_read)
-            snprintf(pin, sizeof(pin), "%" PRIu32, release.pin);
-        smk_line(s, "rx_clear", SMK_OK, "part=release trials=%u landed=%"
-                 PRIu32 " irqs=%" PRIu32 " pin=%s w=0x%08" PRIx32,
-                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, release.landed,
-                 release.irqs, pin, release.w);
-    }
-    else
-        smk_line(s, "rx_clear", SMK_OK, "part=release trials=%u landed=0"
-                 " irqs=- pin=- w=-",
-                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS);
+    smk_rxrel_line(s, "release", &release, false);
+    smk_rxrel_line(s, "release_rxoff", &rel_rxoff, false);
+    smk_rxrel_line(s, "clear_up", &clear_up, true);
     if (off.landed > 0)
         smk_line(s, "rx_clear", SMK_OK, "part=off trials=%u landed=%" PRIu32
                  " overrun=%" PRIu32 " free=%" PRIu32 " none=%" PRIu32

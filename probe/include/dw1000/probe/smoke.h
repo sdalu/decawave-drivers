@@ -79,7 +79,8 @@
 #define DW1000_PROBE_SMOKE_CHECKS 11u
 
 /** @brief `rx_clear`'s trials per part (`full`, `narrow`, `release`,
- *         `off`), each two or three frames from a sender. */
+ *         `release_rxoff`, `clear_up`, `off`), each two or three frames
+ *         from a sender. */
 #define DW1000_PROBE_SMOKE_RXCLR_TRIALS 10u
 
 /** @brief `rx_clear`'s wait for each frame, in microseconds: with no
