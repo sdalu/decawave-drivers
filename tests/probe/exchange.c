@@ -3709,6 +3709,8 @@ step_rx(struct stub *s)
 				  " rx_overruns=0 state=rx sys_state=0x")
 	== NULL)
 	return REASON("closing line: %s", lines[nlines - 1]);
+    if (strstr(lines[nlines - 1], " sys_status=0x") == NULL)
+	return REASON("closing line lacks sys_status: %s", lines[nlines - 1]);
     return temp_lines_increase();
 }
 

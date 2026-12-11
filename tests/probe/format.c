@@ -851,13 +851,13 @@ case_stats_ready_temp(void)
     {
 	struct dw1000_probe_rx_progress rx = {
 	    .frames = 1667, .rejected = 2, .overruns = 0,
-	    .state = "rx", .sys_state = 0x00050100,
+	    .state = "rx", .sys_state = 0x00050100, .sys_status = 0x00806f03,
 	};
 	dw1000_probe_temp_rx_format(buf, sizeof(buf), 125, 2537, 3300,
 				    &rx, &o);
 	if (strcmp(buf, "TEMP 12.5 2537 3300 rx_frames=1667 rx_rejected=2"
 			" rx_overruns=0 state=rx sys_state=0x00050100"
-			" node=D4 run=r1") != 0)
+			" sys_status=0x00806f03 node=D4 run=r1") != 0)
 	    return REASON("TEMP, rx: got '%s'", buf);
 	rx.state = "idle";
 	rx.sys_state = 0x00010000;

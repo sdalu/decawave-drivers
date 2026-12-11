@@ -915,7 +915,7 @@ dw1000_probe_temp_rx_format(char *buf, size_t len,
        on every other line. */
     return (size_t)snprintf(buf, len,
 	"TEMP %u.%u %d %u rx_frames=%lu rx_rejected=%lu rx_overruns=%lu"
-	" state=%s sys_state=0x%08lx node=%s run=%s",
+	" state=%s sys_state=0x%08lx sys_status=0x%08lx node=%s run=%s",
 	(unsigned)(elapsed_ds / 10), (unsigned)(elapsed_ds % 10),
 	(int)temp, (unsigned)vbat,
 	(unsigned long)rx->frames,
@@ -923,6 +923,7 @@ dw1000_probe_temp_rx_format(char *buf, size_t len,
 	(unsigned long)rx->overruns,
 	fmt_str(rx->state),
 	(unsigned long)rx->sys_state,
+	(unsigned long)rx->sys_status,
 	fmt_str(origin->node),
 	fmt_str(origin->run));
 }

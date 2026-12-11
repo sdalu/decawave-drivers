@@ -1009,6 +1009,7 @@ struct dw1000_probe_rx_progress {
     uint32_t overruns;   /**< receive overruns since then             */
     const char *state;   /**< the driver's dw->state, by name         */
     uint32_t sys_state;  /**< SYS_STATE's low 32 bits, read at the line */
+    uint32_t sys_status; /**< SYS_STATUS's low 32 bits, read at the line */
 };
 
 /**
@@ -1016,11 +1017,13 @@ struct dw1000_probe_rx_progress {
  *        run's progress by key, before the origin.
  *
  * `TEMP <elapsed> <temp> <vbat> rx_frames=N rx_rejected=N rx_overruns=N
- * state=S sys_state=0xXXXXXXXX node= run=`, S the driver's state as
- * the caller names it (`-` for NULL or empty). The counts are
- * cumulative from the run's start, so a receiver that stops shows them
- * flat across lines; `state=` and `sys_state=` then tell whether the
- * driver still believes it is receiving and whether the chip is.
+ * state=S sys_state=0xXXXXXXXX sys_status=0xXXXXXXXX node= run=`, S the
+ * driver's state as the caller names it (`-` for NULL or empty). The
+ * counts are cumulative from the run's start, so a receiver that stops
+ * shows them flat across lines; `state=` and `sys_state=` then tell
+ * whether the driver still believes it is receiving and whether the
+ * chip is, and `sys_status=` what the chip's event flags and buffer
+ * pointers hold while it is stopped.
  */
 size_t dw1000_probe_temp_rx_format(char *buf, size_t len,
                          uint32_t elapsed_ds, int16_t temp, uint16_t vbat,

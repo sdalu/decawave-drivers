@@ -193,7 +193,8 @@ sample_emit(struct sampler *s, dw1000_time_t now,
     if (s->rx) {
         /* Counts, the driver's state and the chip's, read as the line is
          * made: a stalled receiver shows flat counts, and which of the
-         * two still says receiving. */
+         * two still says receiving; the event flags and buffer pointers
+         * say how it came to stop. Both reads are side-effect free. */
         struct dw1000_probe_rx_progress p = {
             .frames    = _dw1000_probe_rx_count()       - s->rx_base.frames,
             .rejected  = _dw1000_probe_rx_error_count() - s->rx_base.rejected,
@@ -201,6 +202,8 @@ sample_emit(struct sampler *s, dw1000_time_t now,
             .state     = driver_state_name(s->dw->state),
             .sys_state = _dw1000_reg_read32(s->dw, DW1000_REG_SYS_STATE,
                                             DW1000_OFF_NONE),
+            .sys_status = _dw1000_reg_read32(s->dw, DW1000_REG_SYS_STATUS,
+                                             DW1000_OFF_NONE),
         };
         dw1000_probe_temp_rx_format(line, sizeof(line), elapsed_ds(s, now),
                                     temp, vbat, &p, &s->origin);
