@@ -80,6 +80,55 @@ void _dw1000_rx_sync_dblbuff(dw1000_t *dw) {
 }
 
 
+// The swinging group of SYS_MASK (UM table 7)
+#define _DW1000_MSK_SYS_MASK_SWING					\
+    (DW1000_FLG_SYS_MASK_MRXDFR | DW1000_FLG_SYS_MASK_MRXFCG |		\
+     DW1000_FLG_SYS_MASK_MRXFCE | DW1000_FLG_SYS_MASK_MLDEDONE)
+
+/**
+ * @internal
+ * @brief Write SYS_MASK from the driver's copy
+ *
+ * @details Double buffered, a buffer the host toggled off with RXDFR,
+ *          RXFCG and LDEDONE still set keeps them until a receiver
+ *          enable into it, and holds IRQS and the line up once the host
+ *          is back on it with the receiver off: the next event, a
+ *          send's completion, then raises no edge (DW1000.md, "A
+ *          released buffer keeps its swinging status bits past the
+ *          toggle"). No status write is known to clear them there, so
+ *          while the receiver is down (dw->rx_irq_held) their four mask
+ *          bits are left out of what is written: nothing can raise them
+ *          with the receiver off. dw->sys_mask keeps the whole mask.
+ *
+ * @param dw        driver context
+ */
+static void _dw1000_irq_mask_write(dw1000_t *dw) {
+    uint32_t sys_mask = dw->sys_mask;
+
+    if (dw->rx_irq_held)
+	sys_mask &= ~(uint32_t)_DW1000_MSK_SYS_MASK_SWING;
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, sys_mask);
+}
+
+/**
+ * @internal
+ * @brief The receiver is up: the swinging group is unmasked again
+ *
+ * @details Called after the enable, which is what drops a released
+ *          buffer's bits; one SYS_MASK write, and only when the group
+ *          was held. A frame already in raises the line at the write
+ *          (UM §7.2.16).
+ *
+ * @param dw        driver context
+ */
+static void _dw1000_rx_irq_release(dw1000_t *dw) {
+    if (! dw->rx_irq_held)
+	return;
+    dw->rx_irq_held = 0;
+    _dw1000_irq_mask_write(dw);
+}
+
+
 /**
  * @internal
  * @brief Clear event status bits with the interrupts masked off
@@ -104,8 +153,7 @@ void _dw1000_rx_clear_status_dblbuff(dw1000_t *dw, uint32_t clear) {
     _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE, clear);
 
     // Restore interrupt mask, from the driver's copy (dw->sys_mask)
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
-			dw->sys_mask);
+    _dw1000_irq_mask_write(dw);
 }
 
 
@@ -128,7 +176,7 @@ void dw1000_interrupt(dw1000_t *dw, uint32_t bitmask, bool enable) {
 
     sys_mask &= DW1000_MSK_SYS_MASK;
     dw->sys_mask = sys_mask;
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, sys_mask);
+    _dw1000_irq_mask_write(dw);
 }
 
 
@@ -149,6 +197,8 @@ void dw1000_interrupt(dw1000_t *dw, uint32_t bitmask, bool enable) {
  */
 static void _dw1000_rx_drop_status(dw1000_t *dw, uint32_t clear) {
     if (dw->config->dblbuff) {
+	// The receiver is down, a send being in flight
+	dw->rx_irq_held = 1;
 	_dw1000_rx_clear_status_dblbuff(dw, clear);
     } else {
 	_dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
@@ -701,6 +751,11 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    clear &= ~(DW1000_FLG_SYS_STATUS_RXDFR |
 		       DW1000_FLG_SYS_STATUS_RXFCG |
 		       DW1000_FLG_SYS_STATUS_LDEDONE);
+	// The toggle below lands the host on the other buffer: with the
+	// receiver down its swinging bits stay out of the mask the clear
+	// restores (_dw1000_irq_mask_write()), and come back with the
+	// enable; re-enabled above, the whole mask is restored.
+	dw->rx_irq_held = rearmed ? 0 : 1;
 	_dw1000_rx_clear_status_dblbuff(dw, clear);
 #if DW1000_WITH_DEBUG
 	dw->dbg_pass[1] = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
@@ -1067,6 +1122,12 @@ bool dw1000_process_events(dw1000_t *dw) {
 	    cfg->cb.rx_error(dw, DW1000_FLG_SYS_STATUS_HPDWARN);
     }
 
+    // The receiver WAIT4RESP put up is the chip's own enable: the
+    // swinging group held out of the mask since the receiver went down
+    // is unmasked by the completion's pass
+    if (dw->state == DW1000_STATE_RX_W4R)
+	_dw1000_rx_irq_release(dw);
+
 #if DW1000_WITH_PROFILING_SPI
     _dw1000_spi_profile_close_pass(dw, spi_outer);
 #endif
@@ -1125,9 +1186,13 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
     _dw1000_tx_clock_release(dw);
 
     // Restore interrupt mask, from the driver's copy: this also puts
-    // back a mask the chip lost to a corrupted write
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
-			dw->sys_mask);
+    // back a mask the chip lost to a corrupted write. Double buffered,
+    // without the swinging group until the receiver is up again: the
+    // sync above may have left the host on a released buffer whose
+    // bits would hold the line up (_dw1000_irq_mask_write()).
+    if (dw->config->dblbuff)
+	dw->rx_irq_held = 1;
+    _dw1000_irq_mask_write(dw);
 
     // After the restore, which would otherwise put it back: nothing is
     // pending any more, so no completion owes a receiver restart
@@ -1376,6 +1441,12 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 #endif
     _dw1000_state_tx_started(dw,
 			     (tx_mode & DW1000_TX_RESPONSE_EXPECTED) != 0);
+    // A response is expected and no completion pass will run to
+    // unmask its RXFCG (TXFRS masked): unmasked here, the line then up
+    // on a released buffer's bits until WAIT4RESP's enable drops them
+    if ((tx_mode & DW1000_TX_RESPONSE_EXPECTED) &&
+	! (dw->sys_mask & DW1000_FLG_SYS_MASK_MTXFRS))
+	_dw1000_rx_irq_release(dw);
     dw->tx_suspect = 0;
     dw->tx_delayed = (tx_mode & DW1000_TX_DELAYED_START) ? 1 : 0;
     // A bound, not a timestamp: dropped-send detection adds a
@@ -1541,6 +1612,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
         sys_ctrl |= DW1000_FLG_SYS_CTRL_RXDLYE ;
     }
     _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE, sys_ctrl);
+    _dw1000_rx_irq_release(dw);
     _dw1000_state_rx_started(dw);
     dw->rx_delayed = (rx_mode & DW1000_RX_DELAYED_START) ? 1 : 0;
 
@@ -1565,6 +1637,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	    // Fallback to immediate start
 	    _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 				DW1000_FLG_SYS_CTRL_RXENAB);
+	    _dw1000_rx_irq_release(dw);
 	    _dw1000_state_rx_started(dw);
 	    dw->rx_delayed = 0;
 	    if (wanted)

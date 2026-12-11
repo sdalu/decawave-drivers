@@ -181,6 +181,39 @@ the pointers aligned: `tests/emulation/dblbuff.c`,
 reads the frame out, toggles, and the completion's pass finds that word
 and reports nothing.
 
+### The swinging group is masked while the receiver is down
+
+A buffer the host toggles off with `RXDFR|RXFCG|LDEDONE` set keeps them
+until a receiver enable into it, and holds the line up once the host is
+back on it with the receiver off (`DW1000.md`, "A released buffer keeps
+its swinging status bits past the toggle"). The pass that re-enables the
+receiver before its read-out leaves a buffer that way, and
+`dw1000_txrx_off()` over the next frame, or a pass that ends with the
+receiver down, toggles the host back onto it. A send's completion then
+raises no edge. No status write is known to clear the bits there, so the
+driver masks them: `dw->rx_irq_held` set, `_dw1000_irq_mask_write()`
+leaves `MRXDFR|MRXFCG|MRXFCE|MLDEDONE` out of the `SYS_MASK` it writes,
+`dw->sys_mask` keeping the whole mask. Nothing raises them with the
+receiver off.
+
+| Where                                             | `rx_irq_held` | SPI cost                      |
+| :------------------------------------------------ | :------------ | :---------------------------- |
+| `_dw1000_txrx_off()`, its mask restore            | set           | none, the restore was written |
+| a good frame's clear, receiver not re-enabled     | set           | none                          |
+| a good frame's clear, receiver re-enabled         | cleared       | none                          |
+| receive status dropped over a send in flight      | set           | none                          |
+| `_dw1000_rx_start()`, after `RXENAB`              | cleared       | one `SYS_MASK` write, if set  |
+| end of the pass, state `RX_W4R`                   | cleared       | one `SYS_MASK` write, if set  |
+| a response-expected send with `MTXFRS` masked     | cleared       | one `SYS_MASK` write, if set  |
+
+The unmask follows the enable, which is what drops the bits; a frame
+already in raises the line at the write (UM §7.2.16). Two cases unmask
+before the chip's enable and may raise one edge with nothing to report:
+a delayed receive, until `DX_TIME`, and the response-expected send with
+`MTXFRS` masked, until `WAIT4RESP`'s receiver. Tests:
+`tests/emulation/timing.c`, `step_off_onto_released_buffer` and
+`step_response_after_off`.
+
 ### The frame whose LDE run was cut
 
 A pass can find `RXFCG` set with `LDEDONE` clear and a detect bit
@@ -415,6 +448,7 @@ enforce it, because it returns void and cannot know a send will follow.
 The transceiver is one field, `dw->state`, and every public operation
 and every event branch is a cell of the table below.
 `rx_held` (a frame being read out of the double buffer),
+`rx_irq_held` (the swinging group out of `SYS_MASK`, the receiver down),
 `rx_reset_due` (a receiver reset owed, UM 4.1.6) and `rx_want` (what the
 host has asked of the receiver: NONE, ONCE for a start that came over a
 send, KEEP for the standing ask of `rx_keep_on`) ride alongside; none of

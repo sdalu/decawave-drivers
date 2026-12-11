@@ -6883,6 +6883,218 @@ sim_wait_status(dw1000_t *dw, struct fx *f)
     return _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
 }
 
+/* Double buffered: dw1000_txrx_off() over a frame that landed while the
+ * pass was reading the one before leaves the interrupt line down, and
+ * the next receiver start hears a frame.
+ *
+ * The pass re-enables the receiver before its read-out and so leaves
+ * RXDFR, RXFCG and LDEDONE set in the buffer it toggles off; the off
+ * drops the frame in the other buffer and its pointer sync toggles the
+ * host back onto the first, receiver down. There those bits hold IRQS
+ * and the line up (DW1000.md, "A released buffer keeps its swinging
+ * status bits past the toggle"), and a send's completion raises no edge.
+ *
+ * On the frozen clock nothing here is timed: a frame is a datagram the
+ * medium hands over at each receiver enable while it delivers.
+ */
+static const char *
+off_onto_released_buffer_frozen(dw1000_t *dw, struct fx *f)
+{
+    const uint32_t ptrs = DW1000_FLG_SYS_STATUS_HSRBP |
+			  DW1000_FLG_SYS_STATUS_ICRBP;
+    struct fx_policy *p;
+    const char *why = NULL;
+    uint32_t    status;
+
+    if (!TIMING_DBLBUFF)
+	return NULL;                 /* double buffered only */
+
+    sim_cfgp->rx_keep_on = 1;
+    rearm = false;
+
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+
+    /* A frame for the medium to loop back at every enable. */
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the frame was refused";
+	goto done;
+    }
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
+	why = "the frame did not complete";
+	goto done;
+    }
+    dw1000_txrx_off(dw);
+
+    /* One frame in, and a second during its pass: the pass's own enable
+     * brings it, before the clear and the toggle. */
+    fx_lock(f)->deliver = true;
+    fx_unlock(f);
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if (!sim_wait_irq(dw, f) || !evt.rx_ok) {
+	why = "no frame reported";
+	goto done;
+    }
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    sim_cfgp->rx_keep_on = 0;
+
+    status = sim_wait_status(dw, f);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXFCG) ||
+	((status & ptrs) == 0) || ((status & ptrs) == ptrs)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " after the pass: no second"
+		     " frame waiting in the other buffer", status);
+	goto done;
+    }
+
+    dw1000_txrx_off(dw);
+    status = sim_wait_status(dw, f);
+    if (((status & ptrs) != 0) && ((status & ptrs) != ptrs)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " after dw1000_txrx_off():"
+		     " the buffer pointers are apart", status);
+	goto done;
+    }
+    if (status & DW1000_FLG_SYS_STATUS_IRQS) {
+	why = REASON("IRQS is up after dw1000_txrx_off() (SYS_STATUS 0x%08"
+		     PRIx32 "): the next event raises no edge", status);
+	goto done;
+    }
+
+    /* The next event is a send's completion, and it raises the line. */
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the send after dw1000_txrx_off() was refused";
+	goto done;
+    }
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
+	why = "no interrupt for the send's completion after"
+	      " dw1000_txrx_off()";
+	goto done;
+    }
+
+    /* And the next receiver start reports its frame by interrupt. */
+    fx_lock(f)->deliver = true;
+    fx_unlock(f);
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the second reception";
+	goto done;
+    }
+    if (!sim_wait_irq(dw, f) || !evt.rx_ok)
+	why = "no interrupt for the frame after the receiver start: RXFCG"
+	      " is still masked";
+
+done:
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    sim_cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_off_onto_released_buffer(dw1000_t *dw, struct fx *f)
+{
+    return frozen(off_onto_released_buffer_frozen, dw, f);
+}
+
+/* Double buffered: the response to a send made after dw1000_txrx_off()
+ * raises the line. The off leaves the swinging group out of SYS_MASK
+ * (step_off_onto_released_buffer), and the receiver WAIT4RESP puts up
+ * is the chip's own enable, not one the driver writes: RXFCG is unmasked
+ * by the completion's pass, or at the send when TXFRS is masked and no
+ * such pass runs (@p tx_done false, the mask a configuration without
+ * the callback gets).
+ */
+static const char *
+response_after_off(dw1000_t *dw, struct fx *f, bool tx_done)
+{
+    const uint16_t fcs = crc16_ccitt(payload, PAYLOAD_LEN);
+    uint8_t        frame[FRAME_LEN];
+    struct fx_policy *p;
+    const char    *why = NULL;
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    frame[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+
+    dw1000_txrx_off(dw);
+    if (!tx_done) {
+	sim_cfgp->cb.tx_done = NULL;
+	dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, false);
+    }
+
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    if (tx_done && (!sim_wait_irq(dw, f) || !evt.tx_done)) {
+	why = "the response-expected send did not complete";
+	goto done;
+    }
+    settle(f);
+    if (sys_state_pmsc(dw) != 5) {
+	why = REASON("PMSC reads %u after the send, not 5 (RX): no"
+		     " WAIT4RESP receiver", sys_state_pmsc(dw));
+	goto done;
+    }
+
+    /* The response, the WAIT4RESP receiver listening. */
+    evt_reset();
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    if (!sim_wait_for(dw, f, &evt.rx_ok))
+	why = tx_done
+	    ? "no interrupt for the response: RXFCG is still masked after"
+	      " the completion's pass"
+	    : "no interrupt for the response: RXFCG is still masked, TXFRS"
+	      " masked too";
+
+done:
+    sim_cfgp->cb.tx_done = cb_tx_done;
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+response_after_off_frozen(dw1000_t *dw, struct fx *f)
+{
+    const char *why;
+
+    if (!TIMING_DBLBUFF)
+	return NULL;                 /* double buffered only */
+
+    why = response_after_off(dw, f, true);
+    if (why == NULL)
+	why = response_after_off(dw, f, false);
+    return why;
+}
+
+static const char *
+step_response_after_off(dw1000_t *dw, struct fx *f)
+{
+    return frozen(response_after_off_frozen, dw, f);
+}
+
 /* rx_keep_on: a response-expected send whose response lands in the
  * same pass as its completion. The WAIT4RESP receiver is one-shot and
  * has finished with that frame, so the policy has to put the receiver
@@ -8123,6 +8335,14 @@ main(void)
     {
 	step("a completion overtaken by rx_start is counted",
 	     step_completion_overtaken_by_rx_start(&sdw, sf));
+    }
+    {
+	step("dw1000_txrx_off onto a released buffer leaves the line down",
+	     step_off_onto_released_buffer(&sdw, sf));
+    }
+    {
+	step("the response to a send after dw1000_txrx_off raises the line",
+	     step_response_after_off(&sdw, sf));
     }
     {
 	step("a polled delayed-send acknowledgement releases the TX clock",

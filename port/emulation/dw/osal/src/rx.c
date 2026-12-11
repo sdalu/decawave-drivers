@@ -47,7 +47,6 @@ void e_dblbuff_publish_locked(struct emu_core *c) {
  * command."
  */
 void e_dblbuff_toggle_host_locked(struct emu_core *c) {
-    e_status_release_set_locked(c);
     c->rbp_host = !c->rbp_host;
     if (c->pending > 0)
 	c->pending--;
@@ -213,9 +212,11 @@ void e_rx_arm_timeouts_locked(struct emu_core *c, uint64_t from_full) {
      * re-enables. So this is where the chip's flags of the last
      * reception go: "The next receiver enable resets them" (DW1000.md,
      * "With the buffer pointers aligned, the swinging status bits are
-     * the chip's flags, not the buffer's").
+     * the chip's flags, not the buffer's"), and the swinging bits left
+     * in the buffer the enable is into (e_status_enable_set_locked()).
      */
     e_rx_live_clear_locked(c);
+    e_status_enable_set_locked(c);
 
     uint32_t sys_cfg  = E_REG_IC_READ32_KEY(c, SYS_CFG);
     uint16_t pretoc   = E_REG_IC_READ16_KEY(c, DRX_CONF, DRX_PRETOC);

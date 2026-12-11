@@ -44,7 +44,8 @@ _Static_assert((E_MSK_SYS_STATUS_SWING & ~(0xffu << (8 * E_SYS_STATUS_SWING_BYTE
  * clear that takes with the receiver off is what the register sets
  * already did, and the clear that does not take with the receiver on is
  * not modelled (port/emulation/README.md, "Still not modelled"); what
- * the host reads after the toggle is (e_status_release_set_locked()),
+ * a released set keeps until the enable into it is
+ * (e_status_enable_set_locked()),
  * and the clear written with both buffers held is
  * (e_status_write_both_held_locked()).
  *
@@ -53,8 +54,9 @@ _Static_assert((E_MSK_SYS_STATUS_SWING & ~(0xffu << (8 * E_SYS_STATUS_SWING_BYTE
  * a TRXOFF and an HRBPT all leave it alone. It is deliberately not put
  * into either register set. Writing it into storage would make the
  * chip's flags part of a buffer's latch, which is the very thing the
- * measurement says they are not, and would carry them into IRQS, whose
- * behaviour with the pointers aligned nothing measured.
+ * measurement says they are not. IRQS stays the storage's: with the
+ * pointers aligned it is up while the host's set holds an unmasked bit
+ * (e_status_enable_set_locked()).
  */
 void e_rx_live_set_locked(struct emu_core *c, uint32_t sys_status) {
     c->rx_live = sys_status & E_MSK_SYS_STATUS_SWING;
@@ -113,8 +115,8 @@ void e_status_live_view_locked(struct emu_core *c, size_t offset,
  */
 void e_status_write_both_held_locked(struct emu_core *c, size_t offset,
 				     uint8_t *data, size_t length) {
-    if (!c->dblbuff || (c->rbp_host != c->rbp_ic) || (c->pending != 2) ||
-	!E_IS_STATE(c, IDLE))
+    if (!c->dblbuff || (c->rbp_host != c->rbp_ic) ||
+	((c->pending != 2) && (c->pending != 0)) || !E_IS_STATE(c, IDLE))
 	return;
     if ((offset > E_SYS_STATUS_SWING_BYTE) ||
 	((offset + length) <= E_SYS_STATUS_SWING_BYTE))
@@ -125,32 +127,41 @@ void e_status_write_both_held_locked(struct emu_core *c, size_t offset,
     uint8_t      *byte  = &data[E_SYS_STATUS_SWING_BYTE - offset];
     const int     other = (c->rbp_host + 1) % 2;
 
-    E_REG_KEY(c, SYS_STATUS)->data[other][E_SYS_STATUS_SWING_BYTE] &=
-	(uint8_t)~(*byte & mask);
+    /* Both held: the clear goes to the other set, the newer frame's.
+     * Nothing pending: it goes nowhere, the host's set keeping its bits
+     * (DW1000.md, "A released buffer keeps its swinging status bits past
+     * the toggle": a full clear there left IRQS and the pin up). */
+    if (c->pending == 2)
+	E_REG_KEY(c, SYS_STATUS)->data[other][E_SYS_STATUS_SWING_BYTE] &=
+	    (uint8_t)~(*byte & mask);
     *byte &= (uint8_t)~mask;
 }
 
 
-/* HRBPT releases the buffer the host is on, and that buffer's swinging
- * bits go with it. A clear of them written with the receiver on does not
- * take, nor does one written with both buffers held, and what the host
- * reads afterwards never shows them again: they "disappear only with the
- * toggle" (DW1000.md, "With the buffer pointers aligned, the swinging
- * status bits are the chip's flags, not the buffer's"). Where the chip
- * drops them is not measured, the toggle or the next enable into that
- * buffer; the toggle is taken here, which keeps a released set out of
- * IRQS when the host comes back onto it with the pointers aligned, a
- * case nothing measured (e_rx_live_set_locked()). Called before the host
- * pointer moves.
+/* A receiver enable drops the swinging bits of the buffer it is into,
+ * the one the IC pointer is on; HRBPT drops nothing. Measured, double
+ * buffered with RXAUTR clear (DW1000.md, "A released buffer keeps its
+ * swinging status bits past the toggle"): a set left by HRBPT with its
+ * bits still set holds IRQS and the line up when the host comes back
+ * onto it with the pointers aligned and the receiver off, and an enable
+ * leaves the bits of the buffer the IC is not on as they were. Which
+ * leaves the enable into that buffer as where they go.
+ *
+ * Two cases are left alone, neither measured: both buffers held, where
+ * the IC's buffer still carries a frame the host has not read, and
+ * RXAUTR set. In both the next frame into the buffer overwrites them.
+ * Called at a receiver turn-on (e_rx_arm_timeouts_locked()).
  */
-void e_status_release_set_locked(struct emu_core *c) {
-    if (!c->dblbuff)
+void e_status_enable_set_locked(struct emu_core *c) {
+    if (!c->dblbuff || (c->pending >= 2))
+	return;
+    if (DW1000_GET_FLG(E_REG_IC_READ32_KEY(c, SYS_CFG), SYS_CFG_RXAUTR))
 	return;
 
     const uint8_t mask = (uint8_t)(E_MSK_SYS_STATUS_SWING >>
 				   (8 * E_SYS_STATUS_SWING_BYTE));
 
-    E_REG_KEY(c, SYS_STATUS)->data[c->rbp_host][E_SYS_STATUS_SWING_BYTE] &=
+    E_REG_KEY(c, SYS_STATUS)->data[c->rbp_ic][E_SYS_STATUS_SWING_BYTE] &=
 	(uint8_t)~mask;
 }
 

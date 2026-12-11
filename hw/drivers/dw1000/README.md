@@ -118,6 +118,12 @@ IRQ line stays asserted, and the host spins. `CPLOCK`, `GPIOIRQ`,
 `TXBERR`, `RFPLL_LL`, `CLKPLL_LL` and any intermediate TX or RX bit
 without its terminal bit are all in that category.
 
+Double buffered, the driver leaves `MRXDFR`, `MRXFCG`, `MRXFCE` and
+`MLDEDONE` out of the `SYS_MASK` it writes while the receiver is down,
+and writes them back after the enable (`DESIGN.md`, "The swinging group
+is masked while the receiver is down"). `dw1000_interrupt_get_mask()`
+returns the whole mask either way.
+
 ### A frame that failed its CRC: `rx_bad_frame`
 
 `cb.rx_bad_frame(dw, status, length)` is optional and is called for a

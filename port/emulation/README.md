@@ -481,11 +481,20 @@ suspended by a preamble detection.
   pointers together, both buffers held and the chip idle, a host write
   clearing `LDEDONE RXDFR RXFCG RXFCE` leaves the host's set and clears
   them in the other set. Test: `step_frame_in_the_pass`.
-- **Released at the toggle**: `HRBPT` clears the swinging bits of the
-  set the host leaves, so a set whose clear did not take never holds
-  `IRQS` up when the host comes back onto it. Where the chip drops them
-  is not measured, the toggle or the next enable into that buffer; what
-  the host reads matches either.
+- **Dropped at the enable into the buffer** (DW1000.md, "A released
+  buffer keeps its swinging status bits past the toggle"): `HRBPT`
+  leaves the swinging bits of the set the host toggles off. A receiver
+  turn-on clears them in the set `ICRBP` is on, and in no other. A set
+  left with them holds `IRQS` up, from its storage, once the host is
+  back on it, pointers aligned or not. Left alone, neither measured:
+  the enable with both buffers held, and every enable under `RXAUTR`;
+  the next frame into the buffer overwrites them. A host write that
+  clears them with the pointers aligned, nothing pending and the chip
+  idle leaves them, as measured. Tests:
+  `step_off_onto_released_buffer`, `step_response_after_off`, and in
+  `tests/probe/smoke.c` the sender step, which runs every `rx_clear`
+  part against what the bench read
+  (`tests/emulation/timing.c`).
 - **A dropped receiver enable** (`dw1000_emulation_drop_next_rx_enable()`):
   the next `RXENAB` is taken and nothing follows, the receiver left as
   it was. It stands for an enable lost on the bus or ignored by the

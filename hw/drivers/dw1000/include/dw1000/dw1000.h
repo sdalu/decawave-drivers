@@ -1130,6 +1130,11 @@ struct dw1000 {
                             //  in the host side buffer, being read out
                             //  by the rx_ok callback. Releasing it now
                             //  would hand it back to the chip mid-read.
+    uint8_t  rx_irq_held;   // Double buffered: MRXDFR, MRXFCG, MRXFCE and
+                            //  MLDEDONE are kept out of the SYS_MASK
+                            //  written, the receiver being down: a buffer
+                            //  released with its swinging bits set would
+                            //  hold the IRQ line up until the next enable
     uint8_t  rx_reset_due;  // A receive error or timeout was handled
                             //  while a transmission was in flight, so
                             //  the receiver reset UM 4.1.6 asks for
