@@ -98,6 +98,9 @@ struct sampler {
                                                airtime included        */
     dw1000_time_t               passed;     /* when this sampler's waits
                                                last ran the pass       */
+    bool                        rx;         /* the rx role: its lines
+                                               carry the run's progress */
+    struct dw1000_probe_rx_progress rx_base;  /* the counts at its start */
 };
 
 /* An interval of 0 would never advance the sampling, and one above the
@@ -167,22 +170,55 @@ read_die_idle(dw1000_t *dw, int16_t *temp, uint16_t *vbat)
     return idle;
 }
 
+/* The driver's dw->state, as the rx role's TEMP lines name it. */
+static const char *
+driver_state_name(uint8_t state)
+{
+    switch (state) {
+    case DW1000_STATE_IDLE:   return "idle";
+    case DW1000_STATE_RX:     return "rx";
+    case DW1000_STATE_RX_W4R: return "rx_w4r";
+    case DW1000_STATE_TX:     return "tx";
+    case DW1000_STATE_TX_W4R: return "tx_w4r";
+    default:                  return "?";
+    }
+}
+
 static void
 sample_emit(struct sampler *s, dw1000_time_t now,
             int16_t temp, uint16_t vbat)
 {
     char line[DW1000_PROBE_RECORD_MAX];
 
-    dw1000_probe_temp_format(line, sizeof(line), elapsed_ds(s, now),
-                             temp, vbat, &s->origin);
+    if (s->rx) {
+        /* Counts, the driver's state and the chip's, read as the line is
+         * made: a stalled receiver shows flat counts, and which of the
+         * two still says receiving. */
+        struct dw1000_probe_rx_progress p = {
+            .frames    = _dw1000_probe_rx_count()       - s->rx_base.frames,
+            .rejected  = _dw1000_probe_rx_error_count() - s->rx_base.rejected,
+            .overruns  = _dw1000_probe_rx_ovrr_count()  - s->rx_base.overruns,
+            .state     = driver_state_name(s->dw->state),
+            .sys_state = _dw1000_reg_read32(s->dw, DW1000_REG_SYS_STATE,
+                                            DW1000_OFF_NONE),
+        };
+        dw1000_probe_temp_rx_format(line, sizeof(line), elapsed_ds(s, now),
+                                    temp, vbat, &p, &s->origin);
+    } else {
+        dw1000_probe_temp_format(line, sizeof(line), elapsed_ds(s, now),
+                                 temp, vbat, &s->origin);
+    }
     s->emit_line(line);
     s->lines++;
 }
 
-/* Takes and emits the opening sample, at elapsed 0. */
+/* Takes and emits the opening sample, at elapsed 0. @p rx_base, for the
+ * rx role only (NULL otherwise), holds the reception counts at the run's
+ * start, from which its lines count. */
 static void
 sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
               dw1000_probe_role_t role, const char *node_name,
+              const struct dw1000_probe_rx_progress *rx_base,
               void (*emit_line)(const char *line))
 {
     int16_t  temp;
@@ -198,6 +234,9 @@ sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
     s->deferred    = false;
     s->send_over   = 0;
     s->passed      = 0;
+    s->rx          = rx_base != NULL;
+    if (rx_base != NULL)
+        s->rx_base = *rx_base;
 
     const bool read = read_die(dw, &temp, &vbat);
     s->start = dw1000_now();
@@ -494,7 +533,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
         }
     }
     sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_TX,
-                  node_name, emit_line);
+                  node_name, NULL, emit_line);
 
     /* A fixed threshold, not a collision test: a frame that comes to its
      * send later than this after its slot is still pending when the next
@@ -691,8 +730,13 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     seen = rx_before;
     const dw1000_time_t listen_from = dw1000_now();
     dw1000_time_t end = listen_from + (dw1000_time_t)seconds * 1000000u;
+    const struct dw1000_probe_rx_progress base = {
+        .frames   = rx_before,
+        .rejected = err_before,
+        .overruns = ovrr_before,
+    };
     sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_RX,
-                  node_name, emit_line);
+                  node_name, &base, emit_line);
 
     for (;;) {
         dw1000_time_t at;
@@ -794,7 +838,7 @@ dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
     dw1000_txrx_off(dw);
 
     sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_TEMPERATURE,
-                  node_name, emit_line);
+                  node_name, NULL, emit_line);
 
     if (seconds > 0) {
         sampler_wait_until(&s, s.start +

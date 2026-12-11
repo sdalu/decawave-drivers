@@ -1000,6 +1000,33 @@ size_t dw1000_probe_temp_format(char *buf, size_t len,
                          uint32_t elapsed_ds, int16_t temp, uint16_t vbat,
                          const struct dw1000_probe_origin *origin);
 
+/**
+ * @brief Where an rx run stands when one of its TEMP lines is taken.
+ */
+struct dw1000_probe_rx_progress {
+    uint32_t frames;     /**< frames received since the run began     */
+    uint32_t rejected;   /**< frames the chip rejected since then     */
+    uint32_t overruns;   /**< receive overruns since then             */
+    const char *state;   /**< the driver's dw->state, by name         */
+    uint32_t sys_state;  /**< SYS_STATE's low 32 bits, read at the line */
+};
+
+/**
+ * @brief Write the rx role's `TEMP` line: the positional three, then the
+ *        run's progress by key, before the origin.
+ *
+ * `TEMP <elapsed> <temp> <vbat> rx_frames=N rx_rejected=N rx_overruns=N
+ * state=S sys_state=0xXXXXXXXX node= run=`, S the driver's state as
+ * the caller names it (`-` for NULL or empty). The counts are
+ * cumulative from the run's start, so a receiver that stops shows them
+ * flat across lines; `state=` and `sys_state=` then tell whether the
+ * driver still believes it is receiving and whether the chip is.
+ */
+size_t dw1000_probe_temp_rx_format(char *buf, size_t len,
+                         uint32_t elapsed_ds, int16_t temp, uint16_t vbat,
+                         const struct dw1000_probe_rx_progress *rx,
+                         const struct dw1000_probe_origin *origin);
+
 /** @} */
 
 #endif

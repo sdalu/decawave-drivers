@@ -621,14 +621,30 @@ all read with the receiver on, the first after it is started and the
 last before it is stopped, so the series has no step; such a reading
 carries the driver's offset for it (`dw1000_read_temp_vbat()`:
 temperature 1.7 to 3.4 C high, supply 425 to 650 mV low). `temperature`
-reads with the radio stopped. A settle run:
+reads with the radio stopped.
+
+The `TEMP` lines of `rx` also carry the run's progress, by key, before
+the origin:
+
+| Key | Value |
+|---|---|
+| `rx_frames` | frames received since the run began |
+| `rx_rejected` | frames the chip rejected since then |
+| `rx_overruns` | receive overruns since then |
+| `state` | the driver's state: `idle`, `rx`, `rx_w4r`, `tx`, `tx_w4r` |
+| `sys_state` | `SYS_STATE`'s low 32 bits, read at the line, in hex |
+
+A receiver that stops shows the counts flat from one line to the next;
+`state` says whether the driver still believes it is receiving, and
+`PMSC_STATE` (`sys_state` bits 16..20: 5 RX, 3 RX_WAIT, 1 IDLE) whether
+the chip is. A settle run:
 
 ```text
-TEMP 0.0 3012 3298 node=rpi-d run=-
+TEMP 0.0 3012 3298 rx_frames=0 rx_rejected=0 rx_overruns=0 state=rx sys_state=… node=rpi-d run=-
 SETTLE window=1 elapsed=30.0 mean=3105 spread=- threshold=20 state=unsettled node=rpi-d role=rx run=-
 …
 SETTLE window=9 elapsed=270.0 mean=3388 spread=14 threshold=20 state=settled node=rpi-d role=rx run=-
-TEMP 270.1 3378 3297 node=rpi-d run=-
+TEMP 270.1 3378 3297 rx_frames=0 rx_rejected=0 rx_overruns=0 state=rx sys_state=… node=rpi-d run=-
 ```
 
 `spread` is the largest minus the smallest of the last four window

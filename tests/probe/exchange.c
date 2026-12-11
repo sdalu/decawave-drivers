@@ -3700,6 +3700,15 @@ step_rx(struct stub *s)
     for (i = 0; i < nlines; i++)
 	if (temp_elapsed_ds(lines[i]) < 0)
 	    return REASON("line %u is not TEMP: %s", i, lines[i]);
+    /* The run's progress on its lines: none at the opening one, the
+     * run's own counts at the closing one, the receiver still on. */
+    if (strstr(lines[0], " rx_frames=0 rx_rejected=0 rx_overruns=0"
+			 " state=rx sys_state=0x") == NULL)
+	return REASON("opening line: %s", lines[0]);
+    if (strstr(lines[nlines - 1], " rx_frames=2 rx_rejected=1"
+				  " rx_overruns=0 state=rx sys_state=0x")
+	== NULL)
+	return REASON("closing line: %s", lines[nlines - 1]);
     return temp_lines_increase();
 }
 

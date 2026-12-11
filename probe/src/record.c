@@ -905,4 +905,26 @@ dw1000_probe_temp_format(char *buf, size_t len,
 	fmt_str(origin->run));
 }
 
+size_t
+dw1000_probe_temp_rx_format(char *buf, size_t len,
+		  uint32_t elapsed_ds, int16_t temp, uint16_t vbat,
+		  const struct dw1000_probe_rx_progress *rx,
+		  const struct dw1000_probe_origin *origin)
+{
+    /* The progress keys go before the origin, which stays last as it is
+       on every other line. */
+    return (size_t)snprintf(buf, len,
+	"TEMP %u.%u %d %u rx_frames=%lu rx_rejected=%lu rx_overruns=%lu"
+	" state=%s sys_state=0x%08lx node=%s run=%s",
+	(unsigned)(elapsed_ds / 10), (unsigned)(elapsed_ds % 10),
+	(int)temp, (unsigned)vbat,
+	(unsigned long)rx->frames,
+	(unsigned long)rx->rejected,
+	(unsigned long)rx->overruns,
+	fmt_str(rx->state),
+	(unsigned long)rx->sys_state,
+	fmt_str(origin->node),
+	fmt_str(origin->run));
+}
+
 /** @} */

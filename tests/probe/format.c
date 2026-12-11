@@ -25,7 +25,7 @@
  *  - that a too-small buffer reports the untruncated length and writes
  *    nothing past it;
  *  - the STATS, READY and TEMP lines, the reception account on STATS
- *    included;
+ *    and the rx role's progress on TEMP included;
  *  - the CIR line: the whole accumulator byte for byte against its
  *    base64, the padding by RFC 4648's vectors, a lost CIR, the frame
  *    names, the widest line and a cut one;
@@ -848,6 +848,29 @@ case_stats_ready_temp(void)
     dw1000_probe_temp_format(buf, sizeof(buf), 125, 2537, 3300, &o);
     if (strcmp(buf, "TEMP 12.5 2537 3300 node=D4 run=r1") != 0)
 	return REASON("TEMP: got '%s'", buf);
+    {
+	struct dw1000_probe_rx_progress rx = {
+	    .frames = 1667, .rejected = 2, .overruns = 0,
+	    .state = "rx", .sys_state = 0x00050100,
+	};
+	dw1000_probe_temp_rx_format(buf, sizeof(buf), 125, 2537, 3300,
+				    &rx, &o);
+	if (strcmp(buf, "TEMP 12.5 2537 3300 rx_frames=1667 rx_rejected=2"
+			" rx_overruns=0 state=rx sys_state=0x00050100"
+			" node=D4 run=r1") != 0)
+	    return REASON("TEMP, rx: got '%s'", buf);
+	rx.state = "idle";
+	rx.sys_state = 0x00010000;
+	dw1000_probe_temp_rx_format(buf, sizeof(buf), 125, 2537, 3300,
+				    &rx, &o);
+	if (strstr(buf, " state=idle sys_state=0x00010000 ") == NULL)
+	    return REASON("TEMP, rx idle: got '%s'", buf);
+	rx.state = NULL;
+	dw1000_probe_temp_rx_format(buf, sizeof(buf), 125, 2537, 3300,
+				    &rx, &o);
+	if (strstr(buf, " state=- ") == NULL)
+	    return REASON("TEMP, rx no state: got '%s'", buf);
+    }
 
     /* DW1000_PROBE_RECORD_MAX claims to hold any line these formatters
        produce, given a node and a run of 64 bytes each. STATS is the
