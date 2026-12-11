@@ -1032,7 +1032,9 @@ bool dw1000_process_events(dw1000_t *dw) {
     // The receiver back on after every callback, if the host wants it
     // and nothing has it up (not over a send on the air, whose
     // completion pass gets here too). With the two branches above,
-    // this is the only RXENAB written on the policy's behalf.
+    // this is the only RXENAB the pass writes on the policy's behalf;
+    // a send refused after taking the receiver down puts it back
+    // itself (_dw1000_tx_refused(), dw1000_send.c).
     delay_dropped |= _dw1000_rx_reconcile(dw) != 0;
 
     // The host's dw1000_rx_start() returned 0 when the start was

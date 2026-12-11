@@ -449,9 +449,15 @@ on from its first `dw1000_rx_start()` until `dw1000_txrx_off()`;
 receiver stays off only while a send is on the air, and the pass that
 handles that send's completion brings it back. The callbacks then re-arm
 nothing, and the receiver reset UM 4.1.6 asks for is applied where the
-receiver is brought back. This is the one place the policy writes
-`RXENAB`, after every callback of the pass has run, so the order of the
-branches above it does not matter to it.
+receiver is brought back. In a pass this is the one place the policy
+writes `RXENAB`, after every callback of the pass has run, so the order
+of the branches above it does not matter to it. A send that takes the
+receiver down and is then refused (too long, too late, a lead or mode
+refused) puts it back at once, since no completion follows; a send that
+found it down leaves it as it was. So a host that idled the transceiver
+itself before the send, or that starts one with `dw1000_tx_start()`,
+puts the receiver back itself after a refusal; from a callback, the
+pass does it.
 
 A `dw1000_rx_start()` issued over a send on the air is recorded and
 honoured at the completion, and returns 0, under either policy;

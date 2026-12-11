@@ -501,7 +501,9 @@ send made from them finds the chip idle; a frame that receiver was taking
 in that pass is cut and lost, unreported, since the same pass clears the
 detect bits and its end-of-pass enable resets the record. That
 reconcile is one function, `_dw1000_rx_reconcile()`, and it is the only
-thing in the pass that writes `RXENAB` on the policy's behalf, which is
+thing in the pass that writes `RXENAB` on the policy's behalf (a send
+refused after taking the receiver down puts it back itself,
+`_dw1000_tx_refused()`, as no completion follows), which is
 what makes the order of the branches irrelevant to the receiver; the
 same function honours a start that came over a send. It runs at the end
 of the pass, after every callback, and once more in each of the timeout

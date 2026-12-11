@@ -41,8 +41,9 @@
  * host this refusal exists to tell.
  */
 static inline bool
-_dw1000_tx_idle(dw1000_t *dw)
+_dw1000_tx_idle(dw1000_t *dw, bool *idled)
 {
+    *idled = false;
     /* Pending: over, dropped, or on the air. The chip says which. A
      * completion standing unreported is consumed by this send, the
      * host having chosen to send again rather than process it (every
@@ -56,9 +57,38 @@ _dw1000_tx_idle(dw1000_t *dw)
      * does, and only when the receiver may be up: after an RXENAB, after
      * WAIT4RESP, or with RXAUTR, which re-enables it behind the driver's
      * back. A host that idled already pays nothing more. */
-    if (_dw1000_rx_up(dw) || dw->config->rxauto)
+    if (_dw1000_rx_up(dw) || dw->config->rxauto) {
 	dw1000_txrx_idle(dw);
+	*idled = true;
+    }
     return true;
+}
+
+/* A send refused after _dw1000_tx_idle() took the receiver down itself
+ * (@p idled): no completion follows to put back the receiver the policy
+ * keeps on (rx_keep_on, a standing KEEP), and outside a pass nothing
+ * else would, so it is put back here. A receiver the send found down
+ * already is left as it was: inside a pass that is the pass holding it
+ * down until its end, after every callback (_dw1000_rx_reconcile()).
+ * Nothing on a refusal for being busy, which idles nothing, nor when the
+ * host keeps no receiver on, nor single buffered over an unread frame,
+ * whose pass is due. Returns @p rc. */
+static int
+_dw1000_tx_refused(dw1000_t *dw, bool idled, int rc)
+{
+    if ((rc < 0) && idled && (dw->rx_want == DW1000_RX_WANT_KEEP) &&
+	(dw->state == DW1000_STATE_IDLE)) {
+	// Single buffered, a frame landed and not yet reported sits in
+	// the one buffer, and its pass is due: the restart is left to
+	// that pass, after the frame is read, rather than risk an enable
+	// over it. One status read, on a refusal only.
+	if (! dw->config->dblbuff &&
+	    (_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
+	     (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXDFR)))
+	    return rc;
+	(void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    }
+    return rc;
 }
 
 /* Whether the chip holds a received frame the host has not read out.
@@ -411,7 +441,8 @@ dw1000_tx_sendv(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode)
 {
     // Nothing is written until the transmitter is known free (TX-2)
-    if (! _dw1000_tx_idle(dw))
+    bool idled;
+    if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
     // Prepare data and frame control
@@ -420,9 +451,9 @@ dw1000_tx_sendv(
     size_t length = _dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
     int    rc     = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
     if (rc < 0)
-	return rc;
+	return _dw1000_tx_refused(dw, idled, rc);
     // Start trasmit
-    return dw1000_tx_start(dw, tx_mode);
+    return _dw1000_tx_refused(dw, idled, dw1000_tx_start(dw, tx_mode));
 }
 
 #if DW1000_WITH_PROFILING_SPI
@@ -435,16 +466,17 @@ dw1000_tx_send(
 	dw1000_t *dw, uint8_t *data, size_t length, int tx_mode)
 {
     // Nothing is written until the transmitter is known free (TX-2)
-    if (! _dw1000_tx_idle(dw))
+    bool idled;
+    if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
     // Prepare data and frame control
     _dw1000_tx_prepare_data_send(dw, data, length);
     int rc = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
     if (rc < 0)
-	return rc;
+	return _dw1000_tx_refused(dw, idled, rc);
     // Start trasmit
-    return dw1000_tx_start(dw, tx_mode);
+    return _dw1000_tx_refused(dw, idled, dw1000_tx_start(dw, tx_mode));
 }
 
 
@@ -484,18 +516,19 @@ dw1000_tx_extended_vsendv(
 	va_list ap)
 {
     // Nothing is written until the transmitter is known free (TX-2)
-    if (! _dw1000_tx_idle(dw))
+    bool idled;
+    if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
     // Prepare data and frame control
     size_t length = _dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
     int    prep   = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
     if (prep < 0)
-	return prep;
+	return _dw1000_tx_refused(dw, idled, prep);
 
     // If not embedding timestamp, send it now
     if (! (tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP)) {
-	return dw1000_tx_start(dw, tx_mode);
+	return _dw1000_tx_refused(dw, idled, dw1000_tx_start(dw, tx_mode));
     }
 
     // Embedding a timestamp only makes sense for a delayed send: the
@@ -565,14 +598,14 @@ dw1000_tx_extended_vsendv(
     // caller passed. A host that reconfigured the radio to a longer
     // preamble without revisiting its default finds out here.
     if ((delay == 0) || (delay <= dw->tx_ton))
-	return DW1000_TX_ERR_LEAD;
+	return _dw1000_tx_refused(dw, idled, DW1000_TX_ERR_LEAD);
 
     // Prepare embedded timestamp and start transmit
     prep = _dw1000_tx_prepare_delayed_embed_timestamp(dw, iovec, iovcnt,
 						      offset, length, delay,
 						      tx_mode, &dated);
     if (prep < 0)
-	return prep;
+	return _dw1000_tx_refused(dw, idled, prep);
     // The dating read stands for the arming, and DX_TIME is the one
     // just set: no read of either after the command. The same read
     // dates the latency sample below.
@@ -608,7 +641,7 @@ dw1000_tx_extended_vsendv(
 	last_try = true;
 	goto retry;
     }
-    return rc;
+    return _dw1000_tx_refused(dw, idled, rc);
 }
 
 // Microseconds to ticks, truncated; dw1000_format.c has the way back.

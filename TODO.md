@@ -266,3 +266,62 @@ emulation that the registers hold the forced values for the whole run.
 The driver's TX-1 workaround read-modify-writes `PMSC_CTRL0` for
 `TXCLKS` alone, so a forced `SYSCLKS`/`RXCLKS` survives it, which that
 test checks.
+
+
+## rx_keep_on after a refusal the host's own idle preceded
+
+**Status**: deferred. No host in reach is exposed: the probe drives its
+receiver itself, zephyr-redskin's firmware (`rx_keep_on` set) sends
+through the send functions with the receiver up, and the Ruby binding
+offers no idle, its receiver down only after `txrx_off`, which ends the
+policy.
+
+### Problem
+
+Under `rx_keep_on`, a send refused after it took the receiver down
+puts it back (`_dw1000_tx_refused()`, `dw1000_send.c`). Two refusals
+leave it down, with no completion and no pass to restore it:
+
+| Host sequence                                                  | Refusal                         |
+|----------------------------------------------------------------|---------------------------------|
+| `dw1000_txrx_idle()`, then a send function                     | any after the idle: too long, held buffer, lead, mode, timestamp, too late |
+| a raw `dw1000_tx_start()` of a delayed send                    | `DW1000_TX_ERR_TOO_LATE`        |
+
+The README states the rule: whoever took the receiver down by hand puts
+it back.
+
+### Design
+
+A one-bit "pass open" field beside `rx_want` in `dw1000_t`, set on
+entry to `dw1000_process_events()` and cleared before its return.
+Outside a pass, the policy's KEEP with the state at IDLE after a refusal
+always means the receiver is wanted; inside one, the pass owns it.
+
+- `_dw1000_tx_refused()` restores on `idled || !pass_open` instead of
+  `idled` alone.
+- `dw1000_tx_start()` restores on `DW1000_TX_ERR_TOO_LATE` with KEEP,
+  IDLE and the bit clear, through `_dw1000_rx_start()` with its
+  immediate mode (the public `dw1000_rx_start()` would reset a mode
+  recorded over an earlier send).
+- The README's rule goes back to: a refused send leaves the receiver
+  as the policy wants it.
+
+Rejected: restoring in `_dw1000_tx_start()` (it would land between the
+extended send's two attempts, its retry then dropped into a listening
+receiver); restoring in `dw1000_tx_start()` unconditionally (it would
+enable inside a single buffered `rx_ok`, over the buffer being read);
+`dw1000_txrx_idle()` ending KEEP (a host that idles then sends would
+no longer get its receiver back at the completion, a silent change of
+a released behaviour).
+
+### Cost
+
+No SPI access on an accepted send or in a pass; a restoring refusal
+costs a status read and an `RXENAB`. Seen by a consumer: after a
+refusal outside a pass the receiver is up where it was down, and a host
+that idled, then retries a raw `dw1000_tx_start()` without idling
+again, has that start dropped into the listening receiver (the send
+functions idle by themselves). Tests: a refusal after
+`dw1000_txrx_idle()` and a raw start found too late, each leaving PMSC
+at RX; the refusal from a single buffered `rx_ok` and the extended
+send's retry steps unchanged.
