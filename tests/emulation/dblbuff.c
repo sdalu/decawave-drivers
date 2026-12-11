@@ -469,6 +469,17 @@ err_probe_rx_ok(dw1000_t *dw, uint32_t status)
     }
 }
 
+/* What step_rx_rearm_stamp() records in rx_ok: the re-arm stamp, the
+ * frame's RMARKER and SYS_TIME as rx_ok begins.
+ */
+static struct {
+    bool     active;
+    unsigned rx_ok;
+    uint64_t rearm;
+    uint64_t rmarker;
+    uint64_t now;
+} rearm_probe;
+
 /* What step_rx_bad_frame() records: both receive-error callbacks, in the
  * order they ran, and what rx_bad_frame could read where it stood.
  * Inactive for every other step; rx_bad_frame is registered only for
@@ -574,6 +585,15 @@ static void
 cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 {
     (void)len; (void)rng;
+
+    if (rearm_probe.active) {
+	(void)status;
+	rearm_probe.rx_ok++;
+	rearm_probe.rearm   = dw1000_rx_get_rearm_time(dw);
+	rearm_probe.rmarker = dw1000_rx_get_rmarker_time(dw);
+	rearm_probe.now     = dw1000_get_system_time(dw);
+	return;
+    }
 
     if (lde_probe.active) {
 	if (lde_probe.rx_ok++ == 0) {
@@ -2478,6 +2498,75 @@ step_carrier_integrator_is_the_frames(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+/* The re-arm stamp, for the probe (dw1000_config_t::rx_rearm_stamp): set,
+ * a good frame's pass enables the receiver again before rx_ok and dates
+ * that enable, so rx_ok sees a stamp not before the frame's RMARKER and
+ * not after its own start; clear, it sees DW1000_RX_REARM_NONE. The
+ * fixture's clock stands during a pass, so the three may be equal: the
+ * step proves the stamp is a system time read in order, not how long
+ * after the frame it came. Run with rxauto clear, the configuration the
+ * probe measures.
+ */
+static const char *
+rx_rearm_stamp_run(dw1000_t *dw, struct fx *f, bool stamp)
+{
+    const uint64_t mask = (UINT64_C(1) << 40) - 1;
+    uint32_t    st;
+    const char *why;
+
+    g_config->rx_rearm_stamp = stamp;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&rearm_probe, 0, sizeof(rearm_probe));
+    if ((why = deliver(dw, f)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
+	return REASON("no RXFCG once the frame was handled (status 0x%08"
+		      PRIx32 ")", st);
+
+    rearm_probe.active = true;
+    dw1000_process_events(dw);
+    rearm_probe.active = false;
+
+    if (rearm_probe.rx_ok != 1)
+	return REASON("rx_ok ran %u times for one frame", rearm_probe.rx_ok);
+    if (! stamp) {
+	if (rearm_probe.rearm != DW1000_RX_REARM_NONE)
+	    return REASON("the setting clear, rx_ok saw stamp 0x%010" PRIx64
+			  ", not DW1000_RX_REARM_NONE", rearm_probe.rearm);
+	return NULL;
+    }
+    if (rearm_probe.rearm == DW1000_RX_REARM_NONE)
+	return "the setting set, rx_ok saw no re-arm stamp";
+
+    const uint64_t after  = (rearm_probe.rearm - rearm_probe.rmarker) & mask;
+    const uint64_t before = (rearm_probe.now   - rearm_probe.rearm)   & mask;
+    printf("    re-arm: %" PRIu64 " ticks after the RMARKER, %" PRIu64
+	   " before rx_ok\n", after, before);
+    if (after > mask / 2)
+	return REASON("the stamp 0x%010" PRIx64 " is not after the RMARKER"
+		      " 0x%010" PRIx64, rearm_probe.rearm, rearm_probe.rmarker);
+    if (before > mask / 2)
+	return REASON("the stamp 0x%010" PRIx64 " is after rx_ok began"
+		      " (0x%010" PRIx64 ")", rearm_probe.rearm,
+		      rearm_probe.now);
+    return NULL;
+}
+
+static const char *
+step_rx_rearm_stamp(dw1000_t *dw, struct fx *f)
+{
+    const char *why;
+
+    g_config->rxauto = 0;
+    why = rx_rearm_stamp_run(dw, f, true);
+    if (why == NULL)
+	why = rx_rearm_stamp_run(dw, f, false);
+    g_config->rxauto = 1;
+    g_config->rx_rearm_stamp = 0;
+    return why;
+}
+
 /* Whether the driver's eight values are the model's, field by field. */
 static bool
 diag_is(const dw1000_rxdiag_t *got,
@@ -2839,6 +2928,8 @@ main(void)
                                     step_carrier_integrator_is_the_frames(&dw, f));
     step("the receive diagnostics are the frame's",
                                     step_rx_diagnostics_are_the_frames(&dw, f));
+    step("the re-arm stamp, for the probe",
+                                    step_rx_rearm_stamp(&dw, f));
 
     step("a bad frame reaches rx_bad_frame before rx_error",
                                     step_rx_bad_frame(&dw, f));

@@ -910,6 +910,19 @@ typedef struct dw1000_config {
      * once that send is over; a mask the host set itself is left alone.
      */
     uint8_t    rx_keep_on:1;
+    /**
+     * @brief Stamp the receiver's re-arm; its purpose is the probe
+     *
+     * Double buffered, the event pass enables the receiver again as
+     * soon as it has sampled a good frame's single-instance registers,
+     * before the read-out and rx_ok. Set, it reads SYS_TIME right after
+     * that RXENAB write and keeps it for rx_ok
+     * (dw1000_rx_get_rearm_time()), so that the probe can date the
+     * re-arm against the frame's end. One SYS_TIME read more per such
+     * frame, after the enable: it delays the read-out and rx_ok by one
+     * SPI access, not the re-arm. Leave clear outside a measurement.
+     */
+    uint8_t    rx_rearm_stamp:1;
 #if DW1000_WITH_DEBUG || defined(__DOXYGEN__)
     /**
      * @brief Bench knob: enable the receiver inside the event pass
@@ -1181,6 +1194,10 @@ struct dw1000 {
     uint64_t tx_latency_txstrt; // That read, for the attempt in hand
 #endif
 #endif
+    uint64_t rx_rearm_time; // SYS_TIME right after the in-pass RXENAB
+                            //  of the frame in hand (config
+                            //  rx_rearm_stamp), else
+                            //  DW1000_RX_REARM_NONE
     uint32_t tx_consumed;   // Completions a send took over unreported:
                             //  a TXFRS standing when the next send
                             //  started, released with no tx_done. Wraps
@@ -3205,6 +3222,33 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
     }
 }
 
+
+/**
+ * @brief No re-arm stamp for the frame in hand
+ *        (@p dw1000_rx_get_rearm_time())
+ */
+#define DW1000_RX_REARM_NONE UINT64_MAX
+
+/**
+ * @brief Get the re-arm stamp of the frame in hand
+ *
+ * @details For the probe: with @p dw1000_config_t::rx_rearm_stamp set,
+ *          the SYS_TIME read right after the RXENAB write by which the
+ *          event pass enabled the receiver again for this frame. That
+ *          read follows the write by one SPI access, so the stamp is
+ *          an upper bound on the re-arm. Valid in rx_ok.
+ *
+ * @param[in]  dw        driver context
+ *
+ * @return system time (40-bit clock), or @p DW1000_RX_REARM_NONE when
+ *         the setting is clear, the driver is single buffered, or the
+ *         pass wrote no RXENAB for this frame (a frame beside the
+ *         host's own completion, or a send pending)
+ */
+static inline
+uint64_t dw1000_rx_get_rearm_time(dw1000_t *dw) {
+    return dw->rx_rearm_time;
+}
 
 /**
  * @brief Get frame reception time

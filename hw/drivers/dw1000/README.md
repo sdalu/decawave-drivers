@@ -560,6 +560,18 @@ accessors that need them (`dw1000_rx_get_power_estimate()` and
 `dw1000_rx_get_info()`) use the sampled values. Nothing for a caller
 to do, but it explains why `max_noise` is not a live read in this mode.
 
+### `rx_rearm_stamp`: dating the re-arm, for the probe
+
+Double buffered, the pass enables the receiver again before the
+read-out. With `rx_rearm_stamp` set in `dw1000_config_t`, it reads
+`SYS_TIME` right after that `RXENAB` write, and `rx_ok` gets it from
+`dw1000_rx_get_rearm_time()`: one SPI access more per good frame,
+after the enable. The read follows the write, so the stamp is an upper
+bound on the re-arm. A frame for which the pass wrote no `RXENAB` (one
+beside the host's own completion, or with a send pending) has
+`DW1000_RX_REARM_NONE`. Its purpose is the probe's measurement of how
+long the receiver stays off after a frame; leave it clear otherwise.
+
 ### An overrun is reported as a receive error
 
 A third frame arriving while both buffers are held is an overrun. The

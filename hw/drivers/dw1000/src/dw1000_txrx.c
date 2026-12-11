@@ -559,6 +559,9 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     // Clear all receive status bits
     uint32_t clear = DW1000_MSK_SYS_STATUS_ALL_RX_GOOD;
 
+    // This frame's re-arm stamp, if the pass writes its RXENAB below
+    dw->rx_rearm_time = DW1000_RX_REARM_NONE;
+
     // UM §4.3.3: double buffered, the frame sits in the host side
     // buffer and the receive registers are read from it, so the
     // receiver is re-enabled right away and the next frame lands in the
@@ -612,6 +615,9 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	} else if (! _dw1000_tx_pending(dw)) {
 	    _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 				DW1000_FLG_SYS_CTRL_RXENAB);
+	    // For the probe: dated right after the write, never before
+	    if (cfg->rx_rearm_stamp)
+		dw->rx_rearm_time = dw1000_get_system_time(dw);
 	    _dw1000_state_rx_started(dw);
 	}
 
