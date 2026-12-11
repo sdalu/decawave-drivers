@@ -74,8 +74,16 @@
 #define DW1000_PROBE_SMOKE_VBAT_MIN_MV     2500
 #define DW1000_PROBE_SMOKE_VBAT_MAX_MV     3800
 
-/** @brief The checks a run makes, `spi_tx` counted when it skips. */
-#define DW1000_PROBE_SMOKE_CHECKS 10u
+/** @brief The checks a run makes, `spi_tx` and `rx_clear` counted when
+ *         they skip. */
+#define DW1000_PROBE_SMOKE_CHECKS 11u
+
+/** @brief `rx_clear`'s trials, each two frames from a sender. */
+#define DW1000_PROBE_SMOKE_RXCLR_TRIALS 20u
+
+/** @brief `rx_clear`'s wait for each frame, in microseconds: with no
+ *         frame by then the trial, or with none at all the check, ends. */
+#define DW1000_PROBE_SMOKE_RXCLR_WAIT_US 50000u
 
 /** @brief `spi_tx`'s DEV_ID reads after each send, before its completion
  *         is waited for: 10000 reads are 313 frames. */
@@ -108,7 +116,7 @@ struct dw1000_probe_smoke_result {
 };
 
 /**
- * @brief Run the ten checks.
+ * @brief Run the eleven checks.
  *
  * Emits `SETUP`, one `SMOKE check=` line per check (six for `speeds`,
  * one per register check and speed), then the `SMOKE result=` line:

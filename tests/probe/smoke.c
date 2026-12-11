@@ -9,8 +9,8 @@
  * The smoke role (<dw1000/probe/smoke.h>) against port/emulation.
  *
  *  - THE PASS. A sound node passes nine checks, spi_tx skipping without
- *    --tx: one line each, six for speeds, then `SMOKE result=ok
- *    checks=10 ok=9 skipped=1`. The reset line reads DEV_ID 0xffffffff
+ *    --tx and rx_clear with no sender: one line each, six for speeds,
+ *    then `SMOKE result=ok checks=11 ok=9 skipped=2`. The reset line reads DEV_ID 0xffffffff
  *    held and 0xdeca0130 released. The DEV_ID reads are made at the
  *    speed their line names, counted on the bus through the port's speed
  *    switch and transfers, wrapped by the linker. Nothing is sent. The
@@ -295,13 +295,13 @@ want_summary(const char *word, uint32_t ok, uint32_t failed,
 {
     char want[128];
 
-    snprintf(want, sizeof(want), "SMOKE result=%s checks=10 ok=%" PRIu32
+    snprintf(want, sizeof(want), "SMOKE result=%s checks=11 ok=%" PRIu32
 	     " failed=%" PRIu32 " skipped=%" PRIu32
 	     " node=node role=smoke run=-", word, ok, failed, skipped);
     if (nlines == 0 || strcmp(lines[nlines - 1], want) != 0)
 	return REASON("summary: '%s', want '%s'",
 		      nlines ? lines[nlines - 1] : "", want);
-    if (result.refused || result.checks != 10 || result.ok != ok ||
+    if (result.refused || result.checks != 11 || result.ok != ok ||
 	result.failed != failed || result.skipped != skipped)
 	return REASON("result: %" PRIu32 " checks, %" PRIu32 " ok, %" PRIu32
 		      " failed, %" PRIu32 " skipped", result.checks,
@@ -329,7 +329,7 @@ step_pass(void)
 	"check=speeds part=spi_read speed=high",
 	"check=speeds part=spi_write speed=high",
 	"check=speeds part=spi_long speed=high",
-	"check=spi_rx speed=high", "check=spi_tx",
+	"check=spi_rx speed=high", "check=spi_tx", "check=rx_clear",
 	"check=irq", "check=clock", "check=tempvbat", "result=ok",
     };
     const unsigned sent = stub_sent();
@@ -346,7 +346,8 @@ step_pass(void)
 	char pat[96];
 
 	snprintf(pat, sizeof(pat), "SMOKE %s ", order[i]);
-	const char *word = strcmp(order[i], "check=spi_tx") == 0
+	const char *word = (strcmp(order[i], "check=spi_tx") == 0 ||
+			    strcmp(order[i], "check=rx_clear") == 0)
 			 ? " result=skip " : " result=ok ";
 
 	if (strncmp(lines[i], pat, strlen(pat)) != 0 ||
@@ -368,9 +369,12 @@ step_pass(void)
 			 " zeros=0 other=0 rearms=0 frames=0")) != NULL ||
 	(why = want_line("check=spi_tx", "count=- bad=- frames=- lost=-"
 			 " reason=no-tx result=skip")) != NULL ||
+	(why = want_line("check=rx_clear", "trials=- landed=- cleared=-"
+			 " kept=- w1=- w2=- w3=- reason=single result=skip"))
+	    != NULL ||
 	(why = want_line("check=irq", "pin=yes cplock=1 high=1 low=0"))
 	    != NULL ||
-	(why = want_summary("ok", 9, 0, 1)) != NULL)
+	(why = want_summary("ok", 9, 0, 2)) != NULL)
 	return why;
     /* The reset's two reads and dw1000_initialise()'s at the low speed;
      * spi_read's and spi_rx's at the high one */
@@ -452,7 +456,7 @@ step_no_reset(void)
     if ((why = want_line("check=reset", "held=- released=- init=-"))
 	    != NULL ||
 	strstr(line_of("check=reset"), " result=skip ") == NULL ||
-	(why = want_summary("ok", 8, 0, 2)) != NULL)
+	(why = want_summary("ok", 8, 0, 3)) != NULL)
 	return why != NULL ? why : "reset: no result=skip";
     _dw1000_reg_read(&dw, DW1000_REG_EUI, 0, back, sizeof(eui));
     if (memcmp(back, eui, sizeof(eui)) != 0)
@@ -499,7 +503,7 @@ step_dev_id(struct dw1000_emulation_spi_fault f, const char *kind)
 	     kind);
     if ((why = want_line("check=spi_rx speed=high", want)) != NULL)
 	return why;
-    return want_summary("fail", 5, 3, 2);
+    return want_summary("fail", 5, 3, 3);
 }
 
 /* A bit stuck in every read of @p reg: the check of @p head and speeds
@@ -523,7 +527,7 @@ step_stuck(int reg, uint8_t set, uint8_t clear, const char *head,
 	(why = want_line("check=spi_read speed=high", "bad=0 result=ok"))
 	    != NULL)
 	return why;
-    return want_summary("fail", 6, 2, 2);
+    return want_summary("fail", 6, 2, 3);
 }
 
 /* The model answering with RSTn held: reset fails, the chip comes up. */
@@ -538,7 +542,29 @@ step_reset_unwired(void)
     if ((why = want_line("check=reset", "held=0xdeca0130"
 			 " released=0xdeca0130 init=ok result=fail")) != NULL)
 	return why;
-    return want_summary("fail", 8, 1, 1);
+    return want_summary("fail", 8, 1, 2);
+}
+
+/* rx_clear double buffered with RXAUTR clear and no sender: the first
+ * trial's frame never comes, and the check skips after its wait rather
+ * than measure nothing. */
+static const char *
+step_rx_clear_no_sender(void)
+{
+    const uint8_t dblbuff = config.dblbuff, rxauto = config.rxauto;
+    const char   *why;
+
+    config.dblbuff = 1;
+    config.rxauto  = 0;
+    run(COUNT);
+    config.dblbuff = dblbuff;
+    config.rxauto  = rxauto;
+    if ((why = want_line("check=rx_clear", "trials=20 landed=0 cleared=-"
+			 " kept=- w1=- w2=- w3=- reason=no-frames"
+			 " result=skip")) != NULL)
+	return why;
+    /* Run after the reset line is gone: reset skips too. */
+    return want_summary("ok", 8, 0, 3);
 }
 
 /* The irq line as the run found it. */
@@ -573,7 +599,7 @@ step_irq_no_line(void)
 
     config.irq = DW1000_IOLINE_NONE;
     const char *why = step_irq_run("pin=no cplock=- high=- low=-"
-				   " result=skip", 7, 0, 3);
+				   " result=skip", 7, 0, 4);
     config.irq = irq;
     return why;
 }
@@ -589,7 +615,7 @@ step_irq_mask_copy(void)
     const char *why;
 
     dw1000_emulation_spi_fault(emulation, &f);
-    why = step_irq_run("pin=yes cplock=1 high=1 low=0 result=ok", 8, 0, 2);
+    why = step_irq_run("pin=yes cplock=1 high=1 low=0 result=ok", 8, 0, 3);
     dw1000_emulation_spi_fault(emulation, NULL);
     if (why != NULL)
 	return why;
@@ -609,8 +635,7 @@ step_irq_no_cplock(void)
     if (_dw1000_reg_read32(&dw, DW1000_REG_SYS_STATUS, 0) &
 	DW1000_FLG_SYS_STATUS_CPLOCK)
 	return "the model keeps CPLOCK set";
-    return step_irq_run("pin=yes cplock=0 high=- low=- result=skip", 7, 0,
-			3);
+    return step_irq_run("pin=yes cplock=0 high=- low=- result=skip", 7, 0, 4);
 }
 
 static const char *
@@ -646,7 +671,7 @@ step_tx(void)
     if ((why = want_line("check=spi_tx speed=high", want)) != NULL ||
 	(why = want_line("check=spi_rx speed=high", "bad=0 result=ok"))
 	    != NULL ||
-	(why = want_summary("ok", 9, 0, 1)) != NULL)
+	(why = want_summary("ok", 9, 0, 2)) != NULL)
 	return why;
     if (stub_sent() - sent != TX_FRAMES)
 	return REASON("%u frames sent, want %u", stub_sent() - sent,
@@ -656,7 +681,7 @@ step_tx(void)
 
 /* Every DEV_ID read all ones, the chip unidentified after reset: reset,
  * spi_read and speeds fail, spi_write and spi_long still run and pass,
- * and the five checks that need an initialised chip skip with
+ * and the six checks that need an initialised chip skip with
  * reason=no-init rather than restate the failure. */
 static const char *
 step_not_identified(void)
@@ -665,8 +690,8 @@ step_not_identified(void)
 	.reg = DW1000_REG_DEV_ID, .set = 0xff,
     };
     static const char *const skipped[] = {
-	"check=spi_rx", "check=spi_tx", "check=irq", "check=clock",
-	"check=tempvbat",
+	"check=spi_rx", "check=spi_tx", "check=rx_clear", "check=irq",
+	"check=clock", "check=tempvbat",
     };
     const char *why;
 
@@ -702,7 +727,7 @@ step_not_identified(void)
 	if ((why = want_line(skipped[i], "reason=no-init result=skip"))
 	    != NULL)
 	    return why;
-    return want_summary("fail", 2, 3, 5);
+    return want_summary("fail", 2, 3, 6);
 }
 
 /* --tx with TX_TIME read all ones, as a silent bus reads it: the
@@ -727,7 +752,7 @@ step_tx_unstamped(void)
 	     " frames=%u lost=%u result=fail", TX_FRAMES, TX_FRAMES);
     if ((why = want_line("check=spi_tx speed=high", want)) != NULL)
 	return why;
-    return want_summary("fail", 8, 1, 1);
+    return want_summary("fail", 8, 1, 2);
 }
 
 /* DEV_ID read all ones while the model is in @p when, and only then,
@@ -762,7 +787,7 @@ step_radio_fault(enum dw1000_emulation_spi_fault_when when,
     if (p == NULL || sscanf(p, " bad=%u ones=%u", &bad, &ones) != 2 ||
 	bad == 0 || ones != bad)
 	return REASON("'%s': bad and ones: %s", head, l);
-    return want_summary("fail", 8, 1, 1);
+    return want_summary("fail", 8, 1, 2);
 }
 
 
@@ -842,10 +867,11 @@ steps(dw1000_ioline_t reset)
 			  "check=spi_tx speed=high",
 			  "check=spi_rx speed=high"));
     step("the line stuck low: irq fails",
-	 step_irq(0, "pin=yes cplock=1 high=0 low=0 result=fail", 7, 1, 2));
+	 step_irq(0, "pin=yes cplock=1 high=0 low=0 result=fail", 7, 1, 3));
     step("the line stuck high: irq fails",
-	 step_irq(1, "pin=yes cplock=1 high=1 low=1 result=fail", 7, 1, 2));
+	 step_irq(1, "pin=yes cplock=1 high=1 low=1 result=fail", 7, 1, 3));
     step("no IRQ line: irq skips", step_irq_no_line());
+    step("rx_clear with no sender skips", step_rx_clear_no_sender());
     step("CPLOCK clear: irq skips", step_irq_no_cplock());
     config.reset = reset;
 }
