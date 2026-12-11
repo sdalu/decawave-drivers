@@ -865,6 +865,59 @@ smk_rxclr_release(dw1000_t *dw, struct smk_rxrel *r, enum smk_rxrel_mode m)
     (void)dw1000_wait(0);
 }
 
+/* rx_clear's `decode` part: how long after a frame's end on the air the
+ * chip says it is in (RXDFR), the time a receiver is idle before any host
+ * can know. A trial enables the receiver and polls SYS_STATUS until RXDFR
+ * sets, reads SYS_TIME at once, then the frame's RMARKER (RX_STAMP with
+ * the receive antenna delay put back) and length: the end is the RMARKER
+ * and the air after it. The resolution is one status read and the
+ * SYS_TIME read; a time before the end is counted in `other`. */
+struct smk_rxdec {
+    uint32_t landed, other;
+    uint32_t us[DW1000_PROBE_SMOKE_RXCLR_TRIALS];
+};
+
+static void
+smk_rxclr_decode(dw1000_t *dw, struct smk_rxdec *r)
+{
+    const uint64_t mask = (UINT64_C(1) << DW1000_TIME_CLOCK_BITS) - 1;
+
+    for (uint32_t i = 0; i < DW1000_PROBE_SMOKE_RXCLR_TRIALS; i++) {
+        const dw1000_time_t deadline = dw1000_now() +
+                                       DW1000_PROBE_SMOKE_RXCLR_WAIT_US;
+        uint32_t st;
+        bool     in = false;
+
+        dw1000_txrx_off(dw);
+        _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+                            DW1000_FLG_SYS_CTRL_RXENAB);
+        do {
+            st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+                                    DW1000_OFF_NONE);
+            if (st & DW1000_FLG_SYS_STATUS_RXDFR) {
+                in = true;
+                break;
+            }
+        } while (dw1000_now() < deadline);
+        if (!in)
+            continue;
+        const uint64_t now    = dw1000_get_system_time(dw);
+        const uint64_t rx     = dw1000_rx_get_rmarker_time(dw);
+        const size_t   length = dw1000_rx_get_frame_length(dw);
+        const uint64_t end    = rx + dw->config->rx_antenna_delay +
+                                dw1000_tx_get_frame_airtime(dw, length) -
+                                dw1000_tx_get_preamble_airtime(dw);
+        const uint64_t ticks  = (now - end) & mask;
+
+        if (ticks > mask / 2) {
+            r->other++;
+            continue;
+        }
+        r->us[r->landed++] = (uint32_t)((ticks * 1000000u) /
+                                        DW1000_TIME_CLOCK_HZ);
+    }
+}
+
 /* rx_clear's `off` part: whether dw1000_txrx_off() with both buffers held
  * releases them. A trial lets B land, enables again, lets C land (both
  * buffers held), calls dw1000_txrx_off(), enables again and waits for a
@@ -958,6 +1011,7 @@ smk_rx_clear(struct smk *s)
     struct smk_rxclr full = { 0 }, narrow = { 0 };
     struct smk_rxrel release = { 0 }, rel_rxoff = { 0 }, clear_up = { 0 };
     struct smk_rxoff off = { 0 };
+    struct smk_rxdec decode = { 0 };
     bool             sender;
 
     if (!dw->config->dblbuff || dw->config->rxauto) {
@@ -973,6 +1027,7 @@ smk_rx_clear(struct smk *s)
         smk_rxclr_release(dw, &release, SMK_REL);
         smk_rxclr_release(dw, &rel_rxoff, SMK_REL_RXOFF);
         smk_rxclr_release(dw, &clear_up, SMK_REL_CLEAR);
+        smk_rxclr_decode(dw, &decode);
         smk_rxclr_off(dw, &off);
     }
     dw1000_txrx_off(dw);
@@ -988,6 +1043,24 @@ smk_rx_clear(struct smk *s)
     smk_rxrel_line(s, "release", &release, false);
     smk_rxrel_line(s, "release_rxoff", &rel_rxoff, false);
     smk_rxrel_line(s, "clear_up", &clear_up, true);
+    if (decode.landed > 0) {
+        /* Insertion sort of at most DW1000_PROBE_SMOKE_RXCLR_TRIALS */
+        for (uint32_t i = 1; i < decode.landed; i++)
+            for (uint32_t j = i; j > 0 && decode.us[j - 1] > decode.us[j]; j--) {
+                const uint32_t t = decode.us[j];
+                decode.us[j] = decode.us[j - 1];
+                decode.us[j - 1] = t;
+            }
+        smk_line(s, "rx_clear", SMK_OK, "part=decode trials=%u landed=%"
+                 PRIu32 " other=%" PRIu32 " min_us=%" PRIu32 " median_us=%"
+                 PRIu32 " max_us=%" PRIu32,
+                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, decode.landed,
+                 decode.other, decode.us[0], decode.us[decode.landed / 2],
+                 decode.us[decode.landed - 1]);
+    } else
+        smk_line(s, "rx_clear", SMK_OK, "part=decode trials=%u landed=0"
+                 " other=%" PRIu32 " min_us=- median_us=- max_us=-",
+                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, decode.other);
     if (off.landed > 0)
         smk_line(s, "rx_clear", SMK_OK, "part=off trials=%u landed=%" PRIu32
                  " overrun=%" PRIu32 " free=%" PRIu32 " none=%" PRIu32

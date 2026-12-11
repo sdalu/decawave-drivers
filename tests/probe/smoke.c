@@ -707,6 +707,19 @@ step_rx_clear_with_sender(void)
 	    return REASON("'%s':%s%u, want %s (landed %u): %s", head, key, v,
 			  eq[i].want, landed, l);
     }
+    /* decode: every trial whose frame came is counted, as a time or as
+     * one before the frame's end; the times are the bench's, the model
+     * handing a frame over with no air time. */
+    {
+	const char *l = line_of("check=rx_clear part=decode");
+	unsigned    landed = 0, other = 0;
+	const char *k;
+
+	if (l == NULL || (k = strstr(l, " landed=")) == NULL ||
+	    sscanf(k, " landed=%u other=%u", &landed, &other) != 2 ||
+	    landed + other == 0)
+	    return REASON("decode: nothing counted: %s", l ? l : "no line");
+    }
     /* The off leaves both buffers held: one trial lands, the rest stuck. */
     if ((why = want_line("check=rx_clear part=off", "landed=1 overrun=1"
 			 " free=0")) != NULL)
