@@ -1654,6 +1654,16 @@ dw1000_spi_profile_reset(dw1000_t *dw)
  */
 int dw1000_spi_profile_format(char *buf, size_t len,
 			      const dw1000_spi_profile_t *prof);
+#else
+/* Without DW1000_WITH_PROFILING_SPI a send opens and closes no sample:
+ * the two the send functions call are no-ops, so that those functions
+ * are written once whatever the option (dw1000_send.c). Macros, so that
+ * the place, a DW1000_SPI_AT_* that exists only with the option, is not
+ * evaluated. */
+#define _dw1000_spi_profile_open(dw, at)				\
+    ((void)(dw), (uint8_t)0)
+#define _dw1000_spi_profile_close_send(dw, outer, sent, psdu)		\
+    ((void)(dw), (void)(outer), (void)(sent), (void)(psdu))
 #endif
 
 #if DW1000_WITH_SPI_COUNT || defined(__DOXYGEN__)

@@ -396,20 +396,23 @@ with the defaults:
 | -------- | ------------------------------------------------------------------ | ------ |
 | PREAMBLE | `PROPRIETARY_PREAMBLE_LENGTH`                                      | 2      |
 | R        | `PROPRIETARY_SFD` `PROPRIETARY_LONG_FRAME` `SFD_TIMEOUT` `SFD_TIMEOUT_DEFAULT` | 16 |
-| P        | `EXTENDED_SEND` `PROFILING` `PROFILING_TXSTRT` `PROFILING_SPI`     | 12     |
+| P        | `EXTENDED_SEND` `PROFILING` `PROFILING_TXSTRT`                     | 6      |
+| SPIP     | `PROFILING_SPI`                                                    | 2      |
 | EVENTS   | `EVENT_COUNTERS`                                                   | 2      |
 | ACC      | `ACCUMULATOR`                                                      | 2      |
 | TEMP     | `TEMP_COMPENSATION`                                                | 2      |
 | DEBUG    | `DEBUG`                                                            | 2      |
 | SPIC     | `SPI_COUNT`                                                        | 2      |
 
-P has 12 values, not 16: `PROFILING_TXSTRT` without `PROFILING` is an
+P has 6 values, not 8: `PROFILING_TXSTRT` without `PROFILING` is an
 `#error` (`NEEDS` in the script), so it is not a value. `PROFILING_SPI`
-is in P because its `#if` in `dw1000_send.c` nests in `EXTENDED_SEND`.
+is a factor of its own: the send functions are written once, its
+hooks no-ops without it (`dw1000.h`), so no `#if` of it nests in
+`EXTENDED_SEND`.
 
 | Run                   | Compiles                                    | Time  |
 | --------------------- | ------------------------------------------- | ----- |
-| `make check`          | 369: at most two factors off the defaults   | 55 s   |
+| `make check`          | 264: at most two factors off the defaults   | 28 s   |
 | `make check FULL=yes` | 12288: all 16384 combinations, 4096 skipped | 32 min |
 
 The base point is the defaults, as the README's table gives them. The

@@ -376,10 +376,9 @@ _dw1000_tx_prepare_delayed_embed_timestamp(
 
 
 
-#if DW1000_WITH_PROFILING_SPI
 // The PSDU of a send as the chip sends it: the segments, and the CRC it
-// adds (DW1000_WITH_PROFILING_SPI)
-static size_t
+// adds (DW1000_WITH_PROFILING_SPI; unused, and compiled away, without)
+static inline size_t
 _dw1000_spi_profile_psdu(const struct iovec *iovec, int iovcnt, int tx_mode)
 {
     size_t psdu = (tx_mode & DW1000_TX_NO_AUTO_CRC) ? 0 : DW1000_CRC_LENGTH;
@@ -388,7 +387,6 @@ _dw1000_spi_profile_psdu(const struct iovec *iovec, int iovcnt, int tx_mode)
 	psdu += iovec[i].iov_len;
     return psdu;
 }
-#endif
 
 
 
@@ -396,7 +394,6 @@ _dw1000_spi_profile_psdu(const struct iovec *iovec, int iovcnt, int tx_mode)
 /* Exported functions                                                        */
 /*===========================================================================*/
 
-#if DW1000_WITH_PROFILING_SPI
 static int
 _dw1000_tx_sendv(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode);
@@ -407,6 +404,7 @@ _dw1000_tx_send(
 // The two plain sends below, each call one tx sample of the SPI profile
 // (DW1000_WITH_PROFILING_SPI), as dw1000_tx_extended_vsendv() is. Neither
 // calls the other, nor the extended send: no transfer counts twice.
+// Without the profile the open and the close are no-ops (dw1000.h).
 int
 dw1000_tx_sendv(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode)
@@ -434,10 +432,6 @@ dw1000_tx_send(
 
 static int
 _dw1000_tx_sendv(
-#else
-int
-dw1000_tx_sendv(
-#endif
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode)
 {
     // Nothing is written until the transmitter is known free (TX-2)
@@ -456,13 +450,8 @@ dw1000_tx_sendv(
     return _dw1000_tx_refused(dw, idled, dw1000_tx_start(dw, tx_mode));
 }
 
-#if DW1000_WITH_PROFILING_SPI
 static int
 _dw1000_tx_send(
-#else
-int
-dw1000_tx_send(
-#endif
 	dw1000_t *dw, uint8_t *data, size_t length, int tx_mode)
 {
     // Nothing is written until the transmitter is known free (TX-2)
@@ -483,7 +472,6 @@ dw1000_tx_send(
 
 #if DW1000_WITH_EXTENDED_SEND
 
-#if DW1000_WITH_PROFILING_SPI
 static int
 _dw1000_tx_extended_vsendv(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode,
@@ -508,10 +496,6 @@ dw1000_tx_extended_vsendv(
 
 static int
 _dw1000_tx_extended_vsendv(
-#else
-int
-dw1000_tx_extended_vsendv(
-#endif
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode,
 	va_list ap)
 {
