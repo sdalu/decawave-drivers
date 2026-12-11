@@ -102,6 +102,9 @@ usage(FILE *out, const char *prog)
         "                    (default: this host's hostname)\n"
         "  --dblbuff         double-buffered receive (default)\n"
         "  --no-dblbuff      single-buffered, to compare against\n"
+        "  --rxauto          the chip re-enables the receiver itself after\n"
+        "                    each frame (RXAUTR); for a receiver only\n"
+        "  --no-rxauto       the driver re-enables it (default)\n"
         "  --rt              the probe's threads SCHED_FIFO, below the\n"
         "                    kernel's interrupt threads, its memory locked;\n"
         "                    wants root\n"
@@ -217,6 +220,7 @@ probe_options_default(struct probe_options *o, const char *prog)
         .power         = DW1000_TX_POWER_AUTO,
         .node_name     = {0},
         .dblbuff       = PROBE_DBLBUFF_DEFAULT,
+        .rxauto        = false,
         .action        = ACTION_ROLE,
         .role          = DW1000_PROBE_ROLE__COUNT,
         .count         = 0,
@@ -470,6 +474,10 @@ parse_option(struct probe_options *o, const char *a)
         o->dblbuff = true;
     } else if (strcmp(a, "--no-dblbuff") == 0) {
         o->dblbuff = false;
+    } else if (strcmp(a, "--rxauto") == 0) {
+        o->rxauto = true;
+    } else if (strcmp(a, "--no-rxauto") == 0) {
+        o->rxauto = false;
     } else if (strcmp(a, "--help") == 0) {
         usage(stdout, prog);
         return EXIT_OK;

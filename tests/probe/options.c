@@ -207,6 +207,7 @@ case_defaults(void)
     CHECK(o.settle_params.give_up_s == sd.give_up_s);
     CHECK(o.power == DW1000_TX_POWER_AUTO);
     CHECK(o.dblbuff);
+    CHECK(!o.rxauto);
     /* 154.6 m round trip: 16475 ticks each way. */
     CHECK(o.radio.tx_antenna_delay == 16475);
     CHECK(o.radio.rx_antenna_delay == 16475);
@@ -688,6 +689,12 @@ case_options_any(void)
           false);
     WANT_GO_ON();
     CHECK(o.dblbuff && o.power == DW1000_TX_POWER_AUTO);
+    parse(ARGV("--rxauto", "rx", "1"), false);
+    WANT_GO_ON();
+    CHECK(o.rxauto);
+    parse(ARGV("--rxauto", "--no-rxauto", "rx", "1"), false);
+    WANT_GO_ON();
+    CHECK(!o.rxauto);
     return NULL;
 }
 

@@ -125,6 +125,9 @@ probe [options] info | config | power
   --node=NAME       the name emitted lines carry (default: hostname)
   --dblbuff         double-buffered receive (default)
   --no-dblbuff      single-buffered, to compare against
+  --rxauto          the chip re-enables the receiver itself after
+                    each frame (RXAUTR); for a receiver only
+  --no-rxauto       the driver re-enables it (default)
   --rt              the probe's threads SCHED_FIFO 48, below the
                     kernel's interrupt threads, its memory locked;
                     wants root

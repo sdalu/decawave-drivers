@@ -92,6 +92,10 @@ struct probe_options {
      * them, which is the only way to compare them against the same air.
      */
     bool     dblbuff;
+    /* RXAUTR, off unless --rxauto: a sender keeps it off (the driver's
+     * README), and a receiver may want the chip to re-enable itself, to
+     * compare the two against the same air. */
+    bool     rxauto;
     struct dw1000_probe_radio radio;
 
     /* rxoffstep: its cycle, and which side runs; rxoffstep_set when one of
