@@ -142,6 +142,8 @@ struct stub {
     int             fd;
     pthread_mutex_t lock;
     unsigned        sent;
+    bool            sending;    /* a frame for every receiver enable   */
+    unsigned        delivered;  /* frames handed to the node so far    */
 };
 
 static struct stub stub;
@@ -165,6 +167,35 @@ stub_tx_done(struct stub *s, const struct sockaddr_un *peer,
 	      RSVC_HDR_FLG_INTERRUPT, &out,
 	      offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
 	      sizeof(out.tx_done.seq));
+}
+
+/* A sender on the air, when the step asks for one: a 12-octet frame and
+ * its FCS for every receiver enable the node writes (RX_CONFIG: a host
+ * RXENAB, not one RXAUTR makes), raising the interrupt line, stamped now.
+ * rx_clear's trials enable once per frame they wait for. */
+static void
+stub_rx(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen)
+{
+    static const uint8_t frame[12] = {
+	'S', 'M', 'O', 'K', 'E', 'R', 'X', 'C', 'L', 'E', 'A', 'R',
+    };
+    struct dw1000_driver_iopkt out;
+    const uint16_t fcs = crc16_ccitt(frame, sizeof(frame));
+
+    memset(&out, 0, sizeof(out));
+    out.drvid        = 0;
+    out.type         = DW1000_RSVC_RX;
+    out.rx.timestamp = DW1000_CLOCK_ROUNDUP(dw1000_emulation_clock()) &
+		       ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
+    memcpy(out.rx.frame, frame, sizeof(frame));
+    out.rx.frame[sizeof(frame)]     = (uint8_t)(fcs & 0xff);
+    out.rx.frame[sizeof(frame) + 1] = (uint8_t)(fcs >> 8);
+    pthread_mutex_lock(&s->lock);
+    s->delivered++;
+    pthread_mutex_unlock(&s->lock);
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0, RSVC_HDR_FLG_INTERRUPT,
+	      &out, offsetof(struct dw1000_driver_iopkt, rx.frame) +
+	      sizeof(frame) + 2);
 }
 
 static void *
@@ -200,6 +231,12 @@ stub_medium(void *args)
 	    s->sent++;
 	    pthread_mutex_unlock(&s->lock);
 	    stub_tx_done(s, &peer, peerlen, &in);
+	} else if (in.type == DW1000_RSVC_RX_CONFIG) {
+	    pthread_mutex_lock(&s->lock);
+	    const bool sending = s->sending;
+	    pthread_mutex_unlock(&s->lock);
+	    if (sending)
+		stub_rx(s, &peer, peerlen);
 	}
     }
     return NULL;
@@ -567,6 +604,50 @@ step_rx_clear_no_sender(void)
     return want_summary("ok", 8, 0, 3);
 }
 
+/* rx_clear with a sender, double buffered and RXAUTR clear: every part
+ * runs, and the parts the bench has measured read as it did on A2 and a
+ * Pi (DW1000.md, "With both buffers held, a status clear of the swinging
+ * bits wipes the newer frame's", and the release and off measurements):
+ * the full clear loses C every trial, the narrow one keeps it, the host
+ * back on a released buffer finds IRQS up, not when that buffer was
+ * cleared with the receiver off first, and still up after a full status
+ * clear; an off with both buffers held leaves them held, the next frame
+ * an overrun and every trial after it stuck. */
+static const char *
+step_rx_clear_with_sender(void)
+{
+    const uint8_t dblbuff = config.dblbuff, rxauto = config.rxauto;
+    const char   *why;
+
+    config.dblbuff = 1;
+    config.rxauto  = 0;
+    pthread_mutex_lock(&stub.lock);
+    stub.sending   = true;
+    pthread_mutex_unlock(&stub.lock);
+    run(COUNT);
+    pthread_mutex_lock(&stub.lock);
+    stub.sending   = false;
+    pthread_mutex_unlock(&stub.lock);
+    config.dblbuff = dblbuff;
+    config.rxauto  = rxauto;
+
+    if ((why = want_line("check=rx_clear part=full",
+			 "trials=10 landed=10 lost=10 kept=0")) != NULL ||
+	(why = want_line("check=rx_clear part=narrow",
+			 "trials=10 landed=10 lost=0 kept=10")) != NULL ||
+	(why = want_line("check=rx_clear part=release",
+			 "trials=10 landed=10 irqs=10 pin=10")) != NULL ||
+	(why = want_line("check=rx_clear part=release_rxoff",
+			 "trials=10 landed=10 irqs=0 pin=0")) != NULL ||
+	(why = want_line("check=rx_clear part=clear_up",
+			 "trials=10 landed=10 irqs=10 pin=10 after_irqs=10"
+			 " after_pin=10")) != NULL ||
+	(why = want_line("check=rx_clear part=off",
+			 "trials=10 landed=1 overrun=1 free=0 none=0")) != NULL)
+	return why;
+    return NULL;
+}
+
 /* The irq line as the run found it. */
 static const char *
 step_irq_run(const char *want, uint32_t ok, uint32_t failed,
@@ -831,6 +912,8 @@ steps(dw1000_ioline_t reset)
     step("a sound node: every check, at its speed, nothing sent, the chip"
 	 " as found", step_pass());
     step("the clock and the sensors in their bounds", step_clock_tempvbat());
+    step("rx_clear with a sender: every part, as the bench measured",
+	 step_rx_clear_with_sender());
     step("the reset line answered while held: reset fails",
 	 step_reset_unwired());
     step("count 0, above the most: refused, nothing emitted",
