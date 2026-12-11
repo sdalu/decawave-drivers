@@ -682,15 +682,16 @@ smk_clock(struct smk *s)
  * completed after its receiver enable. Double buffered with RXAUTR
  * clear, a trial lets frame B land, enables the receiver again without
  * reading B (the pass's in-pass RXENAB), lets frame C land, which leaves
- * the pointers aligned and the chip idle, then writes the pass's clear of
- * the good-frame bits and toggles the host pointer. W1 is the status word
- * before the clear, W2 after it, W3 after the toggle. A clear that takes
- * on C (W2 without RXFCG) loses C and leaves the receiver down with the
- * pointers apart, which is the bench's stalled receiver; one that does
- * not take leaves C for the next pass. Measured, not judged: the check
- * passes once a trial has landed both frames, and skips with no sender.
- * Driven on the registers, the driver's state untouched, and left as
- * dw1000_txrx_off() leaves it. */
+ * both buffers held and the chip idle, then writes a clear and toggles
+ * the host pointer onto C. W1 is the status word before the clear, W2
+ * after it, W3 after the toggle: C is lost when W3 shows no RXFCG, the
+ * bench's stalled receiver (pointers apart, nothing to report), and kept
+ * when it does. Two parts of the same trials: `full` writes the pass's
+ * clear of every good-frame bit, `narrow` leaves out the four that swing
+ * with the buffer (RXDFR, RXFCG, LDEDONE, RXFCE). Measured, not judged:
+ * the check passes once a trial has landed both frames, and skips with no
+ * sender. Driven on the registers, the driver's state untouched, and left
+ * as dw1000_txrx_off() leaves it. */
 static bool
 smk_rxclr_landed(dw1000_t *dw, uint32_t from, uint32_t *st)
 {
@@ -705,20 +706,21 @@ smk_rxclr_landed(dw1000_t *dw, uint32_t from, uint32_t *st)
     return false;
 }
 
-static enum smk_result
-smk_rx_clear(struct smk *s)
-{
-    dw1000_t *dw = s->dw;
-    uint32_t  landed = 0, cleared = 0, kept = 0;
-    uint32_t  w1 = 0, w2 = 0, w3 = 0;
-    char      words[64] = "w1=- w2=- w3=-";
+#define SMK_RXCLR_SWING (DW1000_FLG_SYS_STATUS_RXDFR   | \
+                         DW1000_FLG_SYS_STATUS_RXFCG   | \
+                         DW1000_FLG_SYS_STATUS_LDEDONE | \
+                         DW1000_FLG_SYS_STATUS_RXFCE)
 
-    if (!dw->config->dblbuff || dw->config->rxauto) {
-        smk_line(s, "rx_clear", SMK_SKIP, "trials=- landed=- cleared=-"
-                 " kept=- w1=- w2=- w3=- reason=%s",
-                 !dw->config->dblbuff ? "single" : "rxauto");
-        return SMK_SKIP;
-    }
+struct smk_rxclr {
+    uint32_t landed, lost, kept;
+    uint32_t w1, w2, w3;        /* the first landed trial's */
+};
+
+/* One part's trials, @p clear the bits its clear writes. False when the
+ * first trial's first frame never came: no sender. */
+static bool
+smk_rxclr_part(dw1000_t *dw, uint32_t clear, struct smk_rxclr *r)
+{
     for (uint32_t i = 0; i < DW1000_PROBE_SMOKE_RXCLR_TRIALS; i++) {
         uint32_t st0, stb, a, b, c;
 
@@ -728,7 +730,7 @@ smk_rx_clear(struct smk *s)
                             DW1000_FLG_SYS_CTRL_RXENAB);
         if (!smk_rxclr_landed(dw, st0, &stb)) {
             if (i == 0)
-                break;          /* no sender: nothing to measure */
+                return false;
             continue;
         }
         _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
@@ -736,35 +738,65 @@ smk_rx_clear(struct smk *s)
         if (!smk_rxclr_landed(dw, stb, &a))
             continue;
         _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-                            DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
+                            clear);
         b = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
         _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
                            1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24));
         c = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        if (landed++ == 0) {
-            w1 = a;
-            w2 = b;
-            w3 = c;
+        if (r->landed++ == 0) {
+            r->w1 = a;
+            r->w2 = b;
+            r->w3 = c;
         }
-        if (b & DW1000_FLG_SYS_STATUS_RXFCG)
-            kept++;
+        if (c & DW1000_FLG_SYS_STATUS_RXFCG)
+            r->kept++;
         else
-            cleared++;
+            r->lost++;
     }
+    return true;
+}
+
+static void
+smk_rxclr_line(struct smk *s, const char *part, const struct smk_rxclr *r)
+{
+    char words[64] = "w1=- w2=- w3=-";
+
+    if (r->landed > 0)
+        snprintf(words, sizeof(words), "w1=0x%08" PRIx32 " w2=0x%08" PRIx32
+                 " w3=0x%08" PRIx32, r->w1, r->w2, r->w3);
+    smk_line(s, "rx_clear", SMK_OK, "part=%s trials=%u landed=%" PRIu32
+             " lost=%" PRIu32 " kept=%" PRIu32 " %s", part,
+             (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, r->landed, r->lost,
+             r->kept, words);
+}
+
+static enum smk_result
+smk_rx_clear(struct smk *s)
+{
+    dw1000_t        *dw = s->dw;
+    struct smk_rxclr full = { 0 }, narrow = { 0 };
+    bool             sender;
+
+    if (!dw->config->dblbuff || dw->config->rxauto) {
+        smk_line(s, "rx_clear", SMK_SKIP, "trials=- landed=- lost=- kept=-"
+                 " w1=- w2=- w3=- reason=%s",
+                 !dw->config->dblbuff ? "single" : "rxauto");
+        return SMK_SKIP;
+    }
+    sender = smk_rxclr_part(dw, DW1000_MSK_SYS_STATUS_ALL_RX_GOOD, &full);
+    if (sender)
+        (void)smk_rxclr_part(dw, DW1000_MSK_SYS_STATUS_ALL_RX_GOOD &
+                                 ~SMK_RXCLR_SWING, &narrow);
     dw1000_txrx_off(dw);
 
-    if (landed == 0) {
-        smk_line(s, "rx_clear", SMK_SKIP, "trials=%u landed=0 cleared=-"
-                 " kept=- w1=- w2=- w3=- reason=no-frames",
+    if (full.landed + narrow.landed == 0) {
+        smk_line(s, "rx_clear", SMK_SKIP, "trials=%u landed=0 lost=- kept=-"
+                 " w1=- w2=- w3=- reason=no-frames",
                  (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS);
         return SMK_SKIP;
     }
-    snprintf(words, sizeof(words), "w1=0x%08" PRIx32 " w2=0x%08" PRIx32
-             " w3=0x%08" PRIx32, w1, w2, w3);
-    smk_line(s, "rx_clear", SMK_OK, "trials=%u landed=%" PRIu32
-             " cleared=%" PRIu32 " kept=%" PRIu32 " %s",
-             (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, landed, cleared,
-             kept, words);
+    smk_rxclr_line(s, "full", &full);
+    smk_rxclr_line(s, "narrow", &narrow);
     return SMK_OK;
 }
 
@@ -860,7 +892,7 @@ dw1000_probe_smoke_run(dw1000_t *dw, const struct dw1000_probe_smoke_params *p,
         smk_count(&s, smk_no_init(&s, "spi_tx", "count=- bad=- ones=-"
                                   " zeros=- other=- frames=- lost=-"));
         smk_count(&s, smk_no_init(&s, "rx_clear", "trials=- landed=-"
-                                  " cleared=- kept=- w1=- w2=- w3=-"));
+                                  " lost=- kept=- w1=- w2=- w3=-"));
         smk_count(&s, smk_no_init(&s, "irq", "pin=- cplock=- high=-"
                                   " low=-"));
         smk_count(&s, smk_no_init(&s, "clock", "host_us=- chip_us=-"

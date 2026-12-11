@@ -78,8 +78,9 @@
  *         they skip. */
 #define DW1000_PROBE_SMOKE_CHECKS 11u
 
-/** @brief `rx_clear`'s trials, each two frames from a sender. */
-#define DW1000_PROBE_SMOKE_RXCLR_TRIALS 20u
+/** @brief `rx_clear`'s trials per part (`full`, `narrow`), each two
+ *         frames from a sender. */
+#define DW1000_PROBE_SMOKE_RXCLR_TRIALS 10u
 
 /** @brief `rx_clear`'s wait for each frame, in microseconds: with no
  *         frame by then the trial, or with none at all the check, ends. */

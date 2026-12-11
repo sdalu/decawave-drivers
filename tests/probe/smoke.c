@@ -369,7 +369,7 @@ step_pass(void)
 			 " zeros=0 other=0 rearms=0 frames=0")) != NULL ||
 	(why = want_line("check=spi_tx", "count=- bad=- frames=- lost=-"
 			 " reason=no-tx result=skip")) != NULL ||
-	(why = want_line("check=rx_clear", "trials=- landed=- cleared=-"
+	(why = want_line("check=rx_clear", "trials=- landed=- lost=-"
 			 " kept=- w1=- w2=- w3=- reason=single result=skip"))
 	    != NULL ||
 	(why = want_line("check=irq", "pin=yes cplock=1 high=1 low=0"))
@@ -559,7 +559,7 @@ step_rx_clear_no_sender(void)
     run(COUNT);
     config.dblbuff = dblbuff;
     config.rxauto  = rxauto;
-    if ((why = want_line("check=rx_clear", "trials=20 landed=0 cleared=-"
+    if ((why = want_line("check=rx_clear", "trials=10 landed=0 lost=-"
 			 " kept=- w1=- w2=- w3=- reason=no-frames"
 			 " result=skip")) != NULL)
 	return why;

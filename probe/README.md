@@ -1060,7 +1060,7 @@ The checks, in this order:
 | `speeds`   | the three above at the low speed, then at the high one, DEV_ID a tenth of `--count` | one of the six fails |                   |
 | `spi_rx`   | the receiver on, nothing sent: DEV_ID read `--count` times at the high speed; what the receiver reports meanwhile taken by the probe's callbacks, the receiver put back up | one read is not `0xDECA0130`; the receiver does not start | the chip not initialised |
 | `spi_tx`   | a 12-octet frame (`PROBESMOKE` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `--count` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--tx`; the chip not initialised |
-| `rx_clear` | double buffered, `RXAUTR` clear, a sender on the air: 20 trials, each letting frame B land, enabling the receiver again without reading B, letting frame C land (pointers aligned, chip idle), then writing the event pass's clear of the good-frame bits and toggling the host pointer; a measurement, not a verdict | never | single buffered; `RXAUTR` set; no frame within 50 ms; the chip not initialised |
+| `rx_clear` | double buffered, `RXAUTR` clear, a sender on the air: trials each letting frame B land, enabling the receiver again without reading B, letting frame C land (both buffers held, chip idle), then writing a clear and toggling the host pointer onto C; 10 trials with the event pass's clear of every good-frame bit (`part=full`), 10 with the four that swing with the buffer left out (`part=narrow`: `RXDFR`, `RXFCG`, `LDEDONE`, `RXFCE`); a measurement, not a verdict, one line per part | never | single buffered; `RXAUTR` set; no frame within 50 ms; the chip not initialised |
 | `irq`      | SYS_MASK CPLOCK alone: the pin must rise; SYS_MASK 0: fall; then the driver's mask written back | the pin does not, within 10 ms | no pin to read; CPLOCK clear; the chip not initialised |
 | `clock`    | SYS_TIME across a 100 ms host sleep                        | off the nominal rate by more than `limit_ppm` | the chip not initialised   |
 | `tempvbat` | `dw1000_read_temp_vbat()`, the receiver off                | outside -40..+85 °C or 2.5..3.8 V             | the chip not initialised   |
@@ -1094,7 +1094,7 @@ SMOKE check=speeds part=spi_write speed=high writes=212 bad=0 first=- restored=1
 SMOKE check=speeds part=spi_long speed=high writes=658 bad=0 first=- restored=1 result=ok node=node role=smoke run=-
 SMOKE check=spi_rx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 rearms=0 frames=0 result=ok node=node role=smoke run=-
 SMOKE check=spi_tx count=- bad=- ones=- zeros=- other=- frames=- lost=- reason=no-tx result=skip node=node role=smoke run=-
-SMOKE check=rx_clear trials=- landed=- cleared=- kept=- w1=- w2=- w3=- reason=single result=skip node=node role=smoke run=-
+SMOKE check=rx_clear trials=- landed=- lost=- kept=- w1=- w2=- w3=- reason=single result=skip node=node role=smoke run=-
 SMOKE check=irq pin=yes cplock=1 high=1 low=0 result=ok node=node role=smoke run=-
 SMOKE check=clock host_us=100012 chip_us=100010 ppm=-20 limit_ppm=1120 bracket_us=6 result=ok node=node role=smoke run=-
 SMOKE check=tempvbat temp_cdeg=2300 vbat_mv=3300 result=ok node=node role=smoke run=-
@@ -1112,7 +1112,6 @@ SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 
 | Key          | Line         | What it is                                                  |
 |--------------|--------------|-------------------------------------------------------------|
 | `check`      | every check  | the check, as in the table above                            |
-| `part`       | `speeds`     | the check repeated: `spi_read`, `spi_write`, `spi_long`     |
 | `speed`      | bus checks   | `low` or `high`: the bus speed the reads and writes ran at  |
 | `result`     | every line   | `ok`, `fail` or `skip`; on the last line, `ok` when no check failed |
 | `held`       | `reset`      | DEV_ID read with RSTn held low; `-` when skipped            |
@@ -1128,10 +1127,11 @@ SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 
 | `writes`     | `spi_write`, `spi_long` | patterns written and read back, the restore not counted |
 | `first`      | `spi_write`, `spi_long` | the first wrong octet, `reg:offset:wrote:read`, or `-` |
 | `restored`   | `spi_write`, `spi_long` | 1 when every register read back its saved value after the patterns |
-| `trials`     | `rx_clear`   | trials made, 20; `-` when skipped before the first          |
+| `part`       | `speeds`, `rx_clear` | `speeds`: the check repeated, `spi_read`, `spi_write`, `spi_long`; `rx_clear`: `full` or `narrow`, the clear the part writes |
+| `trials`     | `rx_clear`   | trials made per part, 10; `-` when skipped before the first  |
 | `landed`     | `rx_clear`   | trials in which both frames landed                          |
-| `cleared`, `kept` | `rx_clear` | of them, those whose clear took on frame C (`RXFCG` gone after it) and those whose did not |
-| `w1`, `w2`, `w3` | `rx_clear` | the first landed trial's `SYS_STATUS` low 32 bits: before the clear, after it, after the toggle; `-` when none landed |
+| `lost`, `kept` | `rx_clear` | of them, those whose frame C shows no `RXFCG` once the host is on it (lost to the clear, the stalled receiver's state) and those where it does |
+| `w1`, `w2`, `w3` | `rx_clear` | the part's first landed trial's `SYS_STATUS` low 32 bits: before the clear, after it, after the toggle; `-` when none landed |
 | `pin`        | `irq`        | `yes` when the port reads the IRQ line, `no` when it cannot or none is configured |
 | `cplock`     | `irq`        | SYS_STATUS CPLOCK before the check; `-` with no pin         |
 | `high`, `low`| `irq`        | the pin's level after CPLOCK was unmasked, and after SYS_MASK was cleared; `-` when skipped |
