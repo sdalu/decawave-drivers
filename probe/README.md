@@ -654,9 +654,10 @@ TEMP 270.1 3378 3297 rx_frames=0 rx_rejected=0 rx_overruns=0 state=rx sys_state=
 means, and the die is settled when it is below the threshold; why
 means and not readings, and why the spread and not each step, is in
 [`DESIGN.md`](DESIGN.md) and `include/dw1000/probe/settle.h`. Each role
-ends with a summary line of its own: `tx: 3000/3000 started, 3000
-completed, 0 consumed` (with `--lead`, the late ones too, and the
-latency line),
+ends with a summary line of its own: `tx: 3000/3000 started, 0 busy,
+0 refused, 3000 completed, 0 consumed`, a send not started being busy
+(the previous frame still pending) or refused (with `--lead`, the late
+ones too, and the latency line),
 then the frames behind their slot; `rx: N frames received over S s` and `rx: N frames REJECTED
 by the chip`, the second separating corrupt frames from no frames, and
 `rx: N receiver overruns` when both buffers were held and frames were

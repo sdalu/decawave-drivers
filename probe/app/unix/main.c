@@ -688,15 +688,20 @@ run_tx(const struct probe_options *o, bool realtime)
     if (o->delayed.lead_us) {
         tx_report_delayed(o, &result, realtime);
     } else {
+        /* Busy and refused too: a send not started is one of them, and
+         * which one tells a slow host from a refusing chip. */
         if (o->jitter_us)
-            INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed, %"
-                 PRIu32 " consumed, jitter %" PRIu32 " us%s",
-                 result.started, o->count, result.completed,
-                 result.consumed, o->jitter_us, realtime ? ", rt" : "");
+            INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " busy, %"
+                 PRIu32 " refused, %" PRIu32 " completed, %" PRIu32
+                 " consumed, jitter %" PRIu32 " us%s",
+                 result.started, o->count, result.busy, result.refused,
+                 result.completed, result.consumed, o->jitter_us,
+                 realtime ? ", rt" : "");
         else
-            INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " completed, %"
-                 PRIu32 " consumed%s", result.started, o->count,
-                 result.completed, result.consumed,
+            INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " busy, %"
+                 PRIu32 " refused, %" PRIu32 " completed, %" PRIu32
+                 " consumed%s", result.started, o->count, result.busy,
+                 result.refused, result.completed, result.consumed,
                  realtime ? ", rt" : "");
     }
     /* Apart, so that a run says which path took them over. */
