@@ -127,6 +127,7 @@ void emu_core_rx_plan_default(struct emu_core *c,
 void emu_core_rx_plan_next(struct emu_core *c,
                            const struct dw1000_emulation_rx_plan *plan);
 void emu_core_drop_next_start(struct emu_core *c);
+void emu_core_drop_next_rx_enable(struct emu_core *c);
 unsigned emu_core_rf_writes_in_send(const struct emu_core *c);
 
 /*-- Outputs -----------------------------------------------------------*/

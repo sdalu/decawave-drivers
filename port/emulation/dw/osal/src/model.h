@@ -87,6 +87,7 @@ struct emu_out {
  */
 struct emu_core {
     bool drop_next_start;               /* dw1000_emulation_drop_next_start() */
+    bool drop_next_rx_enable;           /* dw1000_emulation_drop_next_rx_enable() */
     bool reset_held;                    /* RSTn pulled low, not yet released */
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     bool reset_hold_ignored;            /* dw1000_emulation_reset_ignore_hold() */

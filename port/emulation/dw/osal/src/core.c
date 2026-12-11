@@ -533,6 +533,10 @@ void emu_core_drop_next_start(struct emu_core *c) {
     c->drop_next_start = true;
 }
 
+void emu_core_drop_next_rx_enable(struct emu_core *c) {
+    c->drop_next_rx_enable = true;
+}
+
 unsigned emu_core_rf_writes_in_send(const struct emu_core *c) {
     return c->rf_writes_in_send;
 }

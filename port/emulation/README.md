@@ -476,6 +476,10 @@ suspended by a preamble detection.
   reception completes and reset by the next receiver enable. Both
   buffers held by the host (UM §4.3.5) is the other alignment: there the
   host's set is that buffer's latch. Test: `step_stale_frame_told_apart`.
+- **A dropped receiver enable** (`dw1000_emulation_drop_next_rx_enable()`):
+  the next `RXENAB` is taken and nothing follows, the receiver left as
+  it was. It stands for an enable lost on the bus or ignored by the
+  chip, which no register reports. Test: `step_lost_rx_enable`.
 - **The LDE phase**, with a plan's non-zero `lde_delay`:
 
 ```text

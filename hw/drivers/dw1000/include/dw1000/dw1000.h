@@ -1134,6 +1134,11 @@ struct dw1000 {
                             //  while a transmission was in flight, so
                             //  the receiver reset UM 4.1.6 asks for
                             //  was put off: dw1000_rx_start() applies it
+    uint8_t  rx_delayed;    // Double buffered: a delayed receiver start
+                            //  is written and the status word has not
+                            //  shown it taken yet, so the chip's stale
+                            //  record may stand without the receiver
+                            //  being lost (_dw1000_rx_stale())
 
     // The frame being reported
     uint16_t rxpacc_nosat;  // Sampled for the frame being reported:

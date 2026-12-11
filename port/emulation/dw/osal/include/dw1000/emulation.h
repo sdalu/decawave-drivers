@@ -73,6 +73,15 @@ void dw1000_emulation_reset(struct dw1000_emulation *e);
 void dw1000_emulation_drop_next_start(struct dw1000_emulation *e);
 
 /**
+ * Drop the next receiver enable: the RXENAB is taken and nothing
+ * follows, the receiver left as it was. One enable only; the one after
+ * is honoured. For a test of a driver that believes the receiver on
+ * after an enable the chip did not take, a lost SPI write or an enable
+ * the chip ignored, which no register reports.
+ */
+void dw1000_emulation_drop_next_rx_enable(struct dw1000_emulation *e);
+
+/**
  * Count the host writes to RF_CONF (0x28), any part of it, and to
  * TX_CAL's TC_SARC made while the model's transmitter is waiting for
  * DX_TIME or on the air: the writes of a temperature and voltage read,

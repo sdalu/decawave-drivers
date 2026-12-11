@@ -213,6 +213,12 @@ void dw1000_emulation_drop_next_start(struct dw1000_emulation *e) {
     e->rt->leave(e);
 }
 
+void dw1000_emulation_drop_next_rx_enable(struct dw1000_emulation *e) {
+    e->rt->enter(e);
+    emu_core_drop_next_rx_enable(&e->core);
+    e->rt->leave(e);
+}
+
 unsigned dw1000_emulation_rf_writes_in_send(struct dw1000_emulation *e) {
     e->rt->enter(e);
     unsigned count = emu_core_rf_writes_in_send(&e->core);

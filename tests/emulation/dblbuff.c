@@ -2567,6 +2567,72 @@ step_rx_rearm_stamp(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* A receiver enable the chip does not take, double buffered with RXAUTR
+ * clear: the bench's stalled receiver (the driver in RX, the chip idle
+ * for good). The frame's pass writes its in-pass RXENAB, which the model
+ * drops, reads the frame out with the receiver off and toggles onto the
+ * chip's buffer, which leaves the chip's stale record standing. The next
+ * pass must take that record for what it says, no enable taken since,
+ * and start the receiver again; without it nothing would, the end of the
+ * pass enabling only from IDLE.
+ */
+static const char *
+lost_rx_enable_body(dw1000_t *dw, struct fx *f)
+{
+    uint32_t    st;
+    unsigned    after_frame, after_next;
+    const char *why;
+
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&rearm_probe, 0, sizeof(rearm_probe));
+    if ((why = deliver(dw, f)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
+	return REASON("no RXFCG once the frame was handled (status 0x%08"
+		      PRIx32 ")", st);
+
+    dw1000_emulation_drop_next_rx_enable(g_emulation);
+    rearm_probe.active = true;
+    dw1000_process_events(dw);
+    after_frame = pmsc_state(dw);
+    st = sys_status(dw);
+    printf("    after the frame's pass: state %d, PMSC %u, status 0x%08"
+	   PRIx32 "\n", (int)dw->state, after_frame, st);
+    if (rearm_probe.rx_ok != 1)
+	return REASON("rx_ok ran %u times for one frame", rearm_probe.rx_ok);
+    if (after_frame == 5 || after_frame == 3)
+	return REASON("the dropped enable left the receiver on (PMSC %u):"
+		      " the step proves nothing", after_frame);
+    if (dw->state != DW1000_STATE_RX)
+	return REASON("the driver is in state %d, not RX, after the frame's"
+		      " pass: not the stalled case", (int)dw->state);
+
+    dw1000_process_events(dw);
+    rearm_probe.active = false;
+    after_next = pmsc_state(dw);
+    printf("    after the next pass   : state %d, PMSC %u, status 0x%08"
+	   PRIx32 "\n", (int)dw->state, after_next, sys_status(dw));
+    if (rearm_probe.rx_ok != 1)
+	return REASON("rx_ok ran %u times: the stale record was reported"
+		      " as a frame", rearm_probe.rx_ok);
+    if (after_next != 5 && after_next != 3)
+	return REASON("the pass after left the chip idle (PMSC %u) with"
+		      " the driver in state %d: a lost enable stalls the"
+		      " receiver for good", after_next, (int)dw->state);
+    return NULL;
+}
+
+static const char *
+step_lost_rx_enable(dw1000_t *dw, struct fx *f)
+{
+    g_config->rxauto = 0;
+    const char *why = lost_rx_enable_body(dw, f);
+    g_config->rxauto = 1;
+    rearm_probe.active = false;
+    return why;
+}
+
 /* Whether the driver's eight values are the model's, field by field. */
 static bool
 diag_is(const dw1000_rxdiag_t *got,
@@ -2930,6 +2996,8 @@ main(void)
                                     step_rx_diagnostics_are_the_frames(&dw, f));
     step("the re-arm stamp, for the probe",
                                     step_rx_rearm_stamp(&dw, f));
+    step("a lost receiver enable is started again",
+                                    step_lost_rx_enable(&dw, f));
 
     step("a bad frame reaches rx_bad_frame before rx_error",
                                     step_rx_bad_frame(&dw, f));

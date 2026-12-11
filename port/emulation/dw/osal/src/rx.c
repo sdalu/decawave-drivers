@@ -279,6 +279,15 @@ void e_rx_enable_locked(struct emu_core *c, emu_time_t now) {
     DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_RXDLYE);
     E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
 
+    /* Asked for by dw1000_emulation_drop_next_rx_enable(): the enable
+     * is taken and nothing happens, the receiver left as it was.
+     */
+    if (c->drop_next_rx_enable) {
+	c->drop_next_rx_enable = false;
+	EMU_WARNING("receiver enable dropped on request");
+	return;
+    }
+
     /* Sanity check.
      *
      * Not "the model is idle": with RXAUTR the receiver puts itself back

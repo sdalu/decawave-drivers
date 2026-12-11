@@ -619,6 +619,7 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    if (cfg->rx_rearm_stamp)
 		dw->rx_rearm_time = dw1000_get_system_time(dw);
 	    _dw1000_state_rx_started(dw);
+	    dw->rx_delayed = 0;
 	}
 
 	// From here to the toggle below the host side buffer belongs
@@ -929,6 +930,24 @@ bool dw1000_process_events(dw1000_t *dw) {
     if (cfg->dblbuff && _dw1000_rx_stale(status)) {
 	status &= ~(DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXDFR |
 		    DW1000_FLG_SYS_STATUS_LDEDONE);
+
+	// The record stands only until a receiver enable is taken
+	// (DW1000.md, "With the buffer pointers aligned"), so a state
+	// that has the receiver up (RX) holds an enable the chip never
+	// took, and the end of the pass, which enables only from IDLE,
+	// would leave it down for good. Retaken as a frame beside a
+	// completion is, so that the end of the pass starts it afresh.
+	// Not over a send, nor over a delayed start still waiting for
+	// its time, which leaves the record standing too.
+	if ((dw->state == DW1000_STATE_RX) && ! dw->rx_delayed &&
+	    ! _dw1000_tx_pending(dw)) {
+	    _dw1000_state_rx_retake(dw);
+	    if (dw->rx_want != DW1000_RX_WANT_KEEP)
+		dw->rx_want = DW1000_RX_WANT_ONCE;
+	}
+    } else if (cfg->dblbuff) {
+	// No stale record: any delayed start written has been taken
+	dw->rx_delayed = 0;
     }
 
     // Handle RX good frame event (RXFCG: everything is ok)
@@ -1043,6 +1062,9 @@ void dw1000_txrx_set_time(dw1000_t *dw, uint64_t time) {
 
 
 void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
+    // No start is waiting once the radio is off
+    dw->rx_delayed = 0;
+
     // Clear interrupt mask (restored below from dw->sys_mask)
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
 
@@ -1493,6 +1515,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     }
     _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE, sys_ctrl);
     _dw1000_state_rx_started(dw);
+    dw->rx_delayed = (rx_mode & DW1000_RX_DELAYED_START) ? 1 : 0;
 
     // Check for errors if delayed start was requested
     if (rx_mode & DW1000_RX_DELAYED_START) {
@@ -1516,6 +1539,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	    _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 				DW1000_FLG_SYS_CTRL_RXENAB);
 	    _dw1000_state_rx_started(dw);
+	    dw->rx_delayed = 0;
 	    if (wanted)
 		dw->rx_want = DW1000_RX_WANT_KEEP;
 	    return 1;
