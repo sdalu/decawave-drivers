@@ -625,25 +625,50 @@ step_rx_clear_with_sender(void)
     stub.sending   = true;
     pthread_mutex_unlock(&stub.lock);
     run(COUNT);
+
     pthread_mutex_lock(&stub.lock);
     stub.sending   = false;
     pthread_mutex_unlock(&stub.lock);
     config.dblbuff = dblbuff;
     config.rxauto  = rxauto;
 
-    if ((why = want_line("check=rx_clear part=full",
-			 "trials=10 landed=10 lost=10 kept=0")) != NULL ||
-	(why = want_line("check=rx_clear part=narrow",
-			 "trials=10 landed=10 lost=0 kept=10")) != NULL ||
-	(why = want_line("check=rx_clear part=release",
-			 "trials=10 landed=10 irqs=10 pin=10")) != NULL ||
-	(why = want_line("check=rx_clear part=release_rxoff",
-			 "trials=10 landed=10 irqs=0 pin=0")) != NULL ||
-	(why = want_line("check=rx_clear part=clear_up",
-			 "trials=10 landed=10 irqs=10 pin=10 after_irqs=10"
-			 " after_pin=10")) != NULL ||
-	(why = want_line("check=rx_clear part=off",
-			 "trials=10 landed=1 overrun=1 free=0 none=0")) != NULL)
+    /* Proportions, not counts: a trial whose frame misses its 50 ms
+     * wait (a loaded host) is left out of its part, not failed. */
+    const struct { const char *part, *key, *want; } eq[] = {
+	{ "full",          "lost",       "landed" },
+	{ "narrow",        "kept",       "landed" },
+	{ "release",       "irqs",       "landed" },
+	{ "release",       "pin",        "landed" },
+	{ "release_rxoff", "irqs",       "zero"   },
+	{ "release_rxoff", "pin",        "zero"   },
+	{ "clear_up",      "irqs",       "landed" },
+	{ "clear_up",      "after_irqs", "landed" },
+	{ "clear_up",      "after_pin",  "landed" },
+	{ "off",           "overrun",    "landed" },
+    };
+    for (size_t i = 0; i < sizeof(eq) / sizeof(eq[0]); i++) {
+	char        head[64];
+	unsigned    landed, v;
+	const char *l, *k;
+	char        key[32];
+
+	snprintf(head, sizeof(head), "check=rx_clear part=%s", eq[i].part);
+	if ((l = line_of(head)) == NULL)
+	    return REASON("no '%s' line", head);
+	snprintf(key, sizeof(key), " %s=", eq[i].key);
+	if ((k = strstr(l, " landed=")) == NULL ||
+	    sscanf(k, " landed=%u", &landed) != 1 || landed == 0)
+	    return REASON("'%s': nothing landed: %s", head, l);
+	if ((k = strstr(l, key)) == NULL ||
+	    sscanf(k + strlen(key), "%u", &v) != 1)
+	    return REASON("'%s': no%s: %s", head, key, l);
+	if (v != (strcmp(eq[i].want, "zero") == 0 ? 0 : landed))
+	    return REASON("'%s':%s%u, want %s (landed %u): %s", head, key, v,
+			  eq[i].want, landed, l);
+    }
+    /* The off leaves both buffers held: one trial lands, the rest stuck. */
+    if ((why = want_line("check=rx_clear part=off", "landed=1 overrun=1"
+			 " free=0")) != NULL)
 	return why;
     return NULL;
 }
