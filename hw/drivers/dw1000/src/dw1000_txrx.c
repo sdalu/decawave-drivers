@@ -562,6 +562,9 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     // This frame's re-arm stamp, if the pass writes its RXENAB below
     dw->rx_rearm_time = DW1000_RX_REARM_NONE;
 
+    // Whether the pass enabled the receiver again for the next frame
+    bool rearmed = false;
+
     // UM §4.3.3: double buffered, the frame sits in the host side
     // buffer and the receive registers are read from it, so the
     // receiver is re-enabled right away and the next frame lands in the
@@ -628,6 +631,7 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 		dw->rx_rearm_time = dw1000_get_system_time(dw);
 	    _dw1000_state_rx_started(dw);
 	    dw->rx_delayed = 0;
+	    rearmed = true;
 	}
 
 	// From here to the toggle below the host side buffer belongs
@@ -684,6 +688,19 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     //   the swinging set and glitch as they go, so the interrupts
     //   are masked around the write (UM §4.3.3, figure 14)
     if (cfg->dblbuff) {
+	// Re-enabled above, the receiver may have taken the next frame in
+	// already, RXAUTR clear leaving the chip idle with both buffers
+	// held; a clear of the swinging bits written then wipes that newer
+	// frame's (DW1000.md, "With both buffers held, a status clear of the
+	// swinging bits wipes the newer frame's"), and the toggle below
+	// lands the host on a buffer with nothing to report and the chip
+	// idle for good. With the receiver on they are not cleared here:
+	// such a clear does not take on the host's buffer anyway, and the
+	// toggle moves the host off it.
+	if (rearmed)
+	    clear &= ~(DW1000_FLG_SYS_STATUS_RXDFR |
+		       DW1000_FLG_SYS_STATUS_RXFCG |
+		       DW1000_FLG_SYS_STATUS_LDEDONE);
 	_dw1000_rx_clear_status_dblbuff(dw, clear);
 #if DW1000_WITH_DEBUG
 	dw->dbg_pass[1] = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,

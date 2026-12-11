@@ -43,7 +43,10 @@ _Static_assert((E_MSK_SYS_STATUS_SWING & ~(0xffu << (8 * E_SYS_STATUS_SWING_BYTE
  * one buffer the host reads the chip's own flags. Of the other two, the
  * clear that takes with the receiver off is what the register sets
  * already did, and the clear that does not take with the receiver on is
- * not modelled at all (port/emulation/README.md, "Still not modelled").
+ * not modelled (port/emulation/README.md, "Still not modelled"); what
+ * the host reads after the toggle is (e_status_release_set_locked()),
+ * and the clear written with both buffers held is
+ * (e_status_write_both_held_locked()).
  *
  * The record is set where a reception completes, cleared on every
  * receiver turn-on, and read at the host's own access: a status write,
@@ -92,6 +95,63 @@ void e_status_live_view_locked(struct emu_core *c, size_t offset,
     uint8_t      *byte = &data[E_SYS_STATUS_SWING_BYTE - offset];
 
     *byte = (uint8_t)((*byte & ~mask) | (live & mask));
+}
+
+
+/* What a host write of SYS_STATUS does to the swinging bits with both
+ * buffers held: double buffered, RXAUTR clear, a frame B read into the
+ * host's buffer, the receiver enabled again without a toggle, and frame C
+ * landed in the other one, which leaves the pointers together (`pending`
+ * 2, UM 4.3.5) and the chip idle. Measured (DW1000.md, "With both buffers
+ * held, a status clear of the swinging bits wipes the newer frame's"): a
+ * write-one-to-clear of LDEDONE RXDFR RXFCG RXFCE leaves the host's set
+ * as it was, and clears those bits in the other set, C's, which the host
+ * finds empty once it toggles onto it. Done here by taking the swinging
+ * bits out of the write @p data, the host's set then untouched, and
+ * clearing them in the other set's storage. Nothing else is modelled
+ * outside that state: there the write goes to the host's set as before.
+ */
+void e_status_write_both_held_locked(struct emu_core *c, size_t offset,
+				     uint8_t *data, size_t length) {
+    if (!c->dblbuff || (c->rbp_host != c->rbp_ic) || (c->pending != 2) ||
+	!E_IS_STATE(c, IDLE))
+	return;
+    if ((offset > E_SYS_STATUS_SWING_BYTE) ||
+	((offset + length) <= E_SYS_STATUS_SWING_BYTE))
+	return;
+
+    const uint8_t mask  = (uint8_t)(E_MSK_SYS_STATUS_SWING >>
+				    (8 * E_SYS_STATUS_SWING_BYTE));
+    uint8_t      *byte  = &data[E_SYS_STATUS_SWING_BYTE - offset];
+    const int     other = (c->rbp_host + 1) % 2;
+
+    E_REG_KEY(c, SYS_STATUS)->data[other][E_SYS_STATUS_SWING_BYTE] &=
+	(uint8_t)~(*byte & mask);
+    *byte &= (uint8_t)~mask;
+}
+
+
+/* HRBPT releases the buffer the host is on, and that buffer's swinging
+ * bits go with it. A clear of them written with the receiver on does not
+ * take, nor does one written with both buffers held, and what the host
+ * reads afterwards never shows them again: they "disappear only with the
+ * toggle" (DW1000.md, "With the buffer pointers aligned, the swinging
+ * status bits are the chip's flags, not the buffer's"). Where the chip
+ * drops them is not measured, the toggle or the next enable into that
+ * buffer; the toggle is taken here, which keeps a released set out of
+ * IRQS when the host comes back onto it with the pointers aligned, a
+ * case nothing measured (e_rx_live_set_locked()). Called before the host
+ * pointer moves.
+ */
+void e_status_release_set_locked(struct emu_core *c) {
+    if (!c->dblbuff)
+	return;
+
+    const uint8_t mask = (uint8_t)(E_MSK_SYS_STATUS_SWING >>
+				   (8 * E_SYS_STATUS_SWING_BYTE));
+
+    E_REG_KEY(c, SYS_STATUS)->data[c->rbp_host][E_SYS_STATUS_SWING_BYTE] &=
+	(uint8_t)~mask;
 }
 
 

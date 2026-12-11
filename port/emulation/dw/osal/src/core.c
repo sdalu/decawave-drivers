@@ -261,6 +261,16 @@ void emu_core_spi_write(struct emu_core *c, emu_time_t now, uint8_t reg,
 	  (offset + datalen > DW1000_OFF_TC_SARC))))
 	c->rf_writes_in_send++;
 
+    /* With both buffers held the swinging bits of a status write go to
+     * the other set (e_status_write_both_held_locked()); the write is
+     * patched in a copy, the caller's bytes untouched. */
+    uint8_t status[DW1000_LEN_SYS_STATUS];
+    if ((reg == DW1000_REG_SYS_STATUS) && (datalen <= sizeof(status))) {
+	memcpy(status, data, datalen);
+	e_status_write_both_held_locked(c, offset, status, datalen);
+	data = status;
+    }
+
     E_REG_HOST_WRITE_IDX(c, reg, offset, data, datalen);
 
     /* CALSTART starts a pulse generator measurement and the chip clears

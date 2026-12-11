@@ -47,6 +47,7 @@ void e_dblbuff_publish_locked(struct emu_core *c) {
  * command."
  */
 void e_dblbuff_toggle_host_locked(struct emu_core *c) {
+    e_status_release_set_locked(c);
     c->rbp_host = !c->rbp_host;
     if (c->pending > 0)
 	c->pending--;

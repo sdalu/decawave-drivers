@@ -2623,6 +2623,75 @@ lost_rx_enable_body(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+/* The next frame landing in the pass, between its receiver enable and
+ * its status clear: RXAUTR clear, so the chip is idle with both buffers
+ * held, and the clear must not wipe that newer frame's flags (DW1000.md,
+ * "With both buffers held, a status clear of the swinging bits wipes the
+ * newer frame's"). The burst asked for before the pass lands at the
+ * pass's own RXENAB, which is the window. The frame must be reported by
+ * the next pass, and the receiver back on after it.
+ */
+static const char *
+frame_in_the_pass_body(dw1000_t *dw, struct fx *f)
+{
+    uint32_t    st;
+    const char *why;
+
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&rearm_probe, 0, sizeof(rearm_probe));
+    if ((why = deliver(dw, f)) != NULL)
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
+	return REASON("no RXFCG once the first frame was handled (status"
+		      " 0x%08" PRIx32 ")", st);
+
+    fx_lock(f)->burst = 1;
+    fx_unlock(f);
+    rearm_probe.active = true;
+    dw1000_process_events(dw);
+    st = sys_status(dw);
+    printf("    after the first pass : rx_ok %u, PMSC %u, status 0x%08"
+	   PRIx32 "\n", rearm_probe.rx_ok, pmsc_state(dw), st);
+    if (rearm_probe.rx_ok != 1)
+	return REASON("rx_ok ran %u times in the first pass",
+		      rearm_probe.rx_ok);
+    if (! frames_landed(f))
+	return "the second frame never landed: the step proves nothing";
+
+    dw1000_process_events(dw);
+    rearm_probe.active = false;
+    printf("    after the second pass: rx_ok %u, PMSC %u, status 0x%08"
+	   PRIx32 "\n", rearm_probe.rx_ok, pmsc_state(dw), sys_status(dw));
+    if (rearm_probe.rx_ok != 2)
+	return REASON("the frame landed in the first pass was not reported"
+		      " (rx_ok ran %u times): the pass's clear wiped it, and"
+		      " the receiver is down for good (PMSC %u, state %d)",
+		      rearm_probe.rx_ok, pmsc_state(dw), (int)dw->state);
+    if (pmsc_state(dw) != 5 && pmsc_state(dw) != 3)
+	return REASON("the receiver is not back after the second pass"
+		      " (PMSC %u)", pmsc_state(dw));
+    /* Both frames reported and both buffers released, the host is back
+     * on the first one's buffer, whose swinging bits the first pass did
+     * not clear: they went with the toggle, and hold no interrupt up. */
+    st = sys_status(dw);
+    if (st & (DW1000_FLG_SYS_STATUS_IRQS | DW1000_FLG_SYS_STATUS_RXFCG))
+	return REASON("the status after both passes (0x%08" PRIx32 ") still"
+		      " carries the first frame's flags or IRQS: the next"
+		      " event raises no edge", st);
+    return NULL;
+}
+
+static const char *
+step_frame_in_the_pass(dw1000_t *dw, struct fx *f)
+{
+    g_config->rxauto = 0;
+    const char *why = frame_in_the_pass_body(dw, f);
+    g_config->rxauto = 1;
+    rearm_probe.active = false;
+    return why;
+}
+
 static const char *
 step_lost_rx_enable(dw1000_t *dw, struct fx *f)
 {
@@ -2998,6 +3067,8 @@ main(void)
                                     step_rx_rearm_stamp(&dw, f));
     step("a lost receiver enable is started again",
                                     step_lost_rx_enable(&dw, f));
+    step("a frame landed in the pass is not wiped by its clear",
+                                    step_frame_in_the_pass(&dw, f));
 
     step("a bad frame reaches rx_bad_frame before rx_error",
                                     step_rx_bad_frame(&dw, f));

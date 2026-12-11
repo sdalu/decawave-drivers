@@ -476,6 +476,16 @@ suspended by a preamble detection.
   reception completes and reset by the next receiver enable. Both
   buffers held by the host (UM §4.3.5) is the other alignment: there the
   host's set is that buffer's latch. Test: `step_stale_frame_told_apart`.
+- **Both buffers held** (DW1000.md, "With both buffers held, a status
+  clear of the swinging bits wipes the newer frame's"): with the
+  pointers together, both buffers held and the chip idle, a host write
+  clearing `LDEDONE RXDFR RXFCG RXFCE` leaves the host's set and clears
+  them in the other set. Test: `step_frame_in_the_pass`.
+- **Released at the toggle**: `HRBPT` clears the swinging bits of the
+  set the host leaves, so a set whose clear did not take never holds
+  `IRQS` up when the host comes back onto it. Where the chip drops them
+  is not measured, the toggle or the next enable into that buffer; what
+  the host reads matches either.
 - **A dropped receiver enable** (`dw1000_emulation_drop_next_rx_enable()`):
   the next `RXENAB` is taken and nothing follows, the receiver left as
   it was. It stands for an enable lost on the bus or ignored by the
