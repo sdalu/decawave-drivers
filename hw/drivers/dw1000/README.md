@@ -764,6 +764,36 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### Unreleased
+
+The number is the maintainer's to give; until then these are the
+changes since 1.8.1 a host may have to act on.
+
+- `dw1000_interrupt_get_mask()` returns the driver's copy of the mask
+  and makes no SPI access; the driver never reads `SYS_MASK` back. A
+  host that writes `SYS_MASK` itself, not through
+  `dw1000_interrupt()`, is no longer seen by it.
+- `dw1000_config_t::rx_rearm_stamp` (default clear) and
+  `dw1000_rx_get_rearm_time()`: double buffered, the system time read
+  right after the event pass's receiver re-enable, for a measurement.
+  One SPI access more per good frame when set.
+- Double buffered, a frame reported beside the completion of a send
+  that expected a response is taken for that response, and the pass
+  now turns that send's `WAIT4RESP` receiver off before the callbacks:
+  a send made from them reaches the air, and a frame that receiver was
+  taking in during that pass is lost, unreported.
+- Under `rx_keep_on`, a send refused after it took the receiver down
+  puts it back. One the host took down itself (`dw1000_txrx_idle()`
+  before the send, or a raw `dw1000_tx_start()`) the host puts back
+  itself, as before.
+- Double buffered, while the receiver is down the `SYS_MASK` written to
+  the chip leaves out `MRXDFR`, `MRXFCG`, `MRXFCE` and `MLDEDONE`, and
+  they are written back when the receiver is up again; the driver's
+  copy keeps them. A host reading `SYS_MASK` from the chip sees the
+  reduced mask; `dw1000_interrupt_get_mask()` does not.
+- `dw1000_t` gains fields (`sys_mask`, `rx_rearm_time`, `rx_delayed`,
+  `rx_irq_held`): a host that sizes or copies it rebuilds.
+
 ### 1.8.1
 
 - `DW1000_WITH_SPI_COUNT` (Zephyr `CONFIG_DW1000_SPI_COUNT`): every
