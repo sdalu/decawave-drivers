@@ -2603,7 +2603,7 @@ bool _dw1000_rx_reset_up(dw1000_t *dw);
  *          them out (the receiver up under RXAUTR, or both buffers
  *          held), then HRBPT is issued, unless RXOVRR stands: the toggle
  *          would clear it, and the overrun is recovered instead
- *          (_dw1000_rx_overrun_polled()). The chip's stale record
+ *          (_dw1000_rx_overrun_recover()). The chip's stale record
  *          (RXFCG with the pointers aligned and no detect bit) is no
  *          frame: its flags are cleared, nothing toggled.
  *
@@ -2614,18 +2614,19 @@ void _dw1000_rx_release_polled(dw1000_t *dw, uint32_t status);
 
 /**
  * @internal
- * @brief Double buffered: recover an overrun a polling host acknowledges
+ * @brief Double buffered: recover an overrun (RXOVRR)
  *
- * @details The recovery of dw1000_process_events() (UM §4.3.5): both
- *          buffers dropped, the receiver taken down and reset (owed to
- *          the next start over a send on the air), HRBPT and the buffer
- *          pointers realigned, then rx_error with @p status. The state
- *          is IDLE; the caller puts back a receiver the host wants.
+ * @details UM §4.3.3/§4.3.5, for dw1000_process_events() and a polling
+ *          host's dw1000_rx_clear_status_done(): both buffers dropped,
+ *          the receiver taken down and reset (owed to the next start
+ *          over a send on the air), HRBPT and the buffer pointers
+ *          realigned, then rx_error with @p status. The state is IDLE;
+ *          the caller puts back a receiver the host wants.
  *
  * @param[in]  dw       driver context
  * @param[in]  status   the SYS_STATUS word read, RXOVRR set
  */
-void _dw1000_rx_overrun_polled(dw1000_t *dw, uint32_t status);
+void _dw1000_rx_overrun_recover(dw1000_t *dw, uint32_t status);
 
 /**
  * @internal
@@ -3513,7 +3514,7 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
     // nothing of the receive side is left to book but the frame the
     // host has read, its state set by the recovery.
     if (dw->config->dblbuff && (status & DW1000_FLG_SYS_STATUS_RXOVRR)) {
-	_dw1000_rx_overrun_polled(dw, status);
+	_dw1000_rx_overrun_recover(dw, status);
 	status &= ~(DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
 		    DW1000_MSK_SYS_STATUS_ALL_RX_TO);
     } else if (dw->config->dblbuff &&

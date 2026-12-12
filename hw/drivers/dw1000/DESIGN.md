@@ -710,7 +710,8 @@ A polling host reads a frame out before `dw1000_rx_clear_status_done()`,
 as `rx_ok` reads it inside the pass: the acknowledgement is where the
 receiver comes back. Double buffered, whatever `RXAUTR` and over a send
 on the air too, a good frame's acknowledgement releases its buffer as
-the pass's good-frame branch does (`_dw1000_rx_release_polled()`): the
+the pass's good-frame branch does (`_dw1000_rx_release_polled()`, through
+the pass's own `_dw1000_rx_frame_clear()` and `_dw1000_rx_release()`): the
 masked clear, without `RXDFR RXFCG LDEDONE` when the receiver is up
 (`RXAUTR`, no send on the air) or both buffers are held, the `RXOVRR`
 test, then `HRBPT`. Without it the host stays on the buffer it read,
@@ -724,7 +725,7 @@ receiver the chip enabled again:
 
 Double buffered, with or without `RXAUTR`, an `RXOVRR` standing at the
 acknowledgement, or found before that toggle, is recovered by the pass's
-own `_dw1000_rx_overrun_recover()` (`_dw1000_rx_overrun_polled()`).
+own `_dw1000_rx_overrun_recover()`.
 Without `RXAUTR` the chip idles after each frame, so both buffers are
 held only when the host starts the receiver over frames it has not
 read.
