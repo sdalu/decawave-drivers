@@ -473,8 +473,9 @@
  * @p DW1000_TX_ERR_TOO_LATE and @p DW1000_TX_ERR_BUSY are transient: the
  * same call may succeed later, with more lead or once the transmitter is
  * free. @p DW1000_TX_ERR_LEAD is a configuration the host has to fix
- * (see @p dw1000_tx_set_default_delay()). The rest will fail identically
- * however often they are retried.
+ * (see @p dw1000_tx_set_default_delay()). @p DW1000_TX_ERR_SPI is
+ * transient too: retry, and suspect the bus if it repeats. The rest
+ * will fail identically however often they are retried.
  * @{
  */
 /** The chip refused the programmed transmission time */
@@ -494,6 +495,8 @@
 /** Errata 1.4 §3.2 (RX-1): too long while a received frame is held or
  *  stands unread in the other buffer */
 #define DW1000_TX_ERR_BUFFER_HELD   (-7)
+/** A register read returned a value the register cannot hold: an SPI fault */
+#define DW1000_TX_ERR_SPI           (-8)
 /** @} */
 
 /**

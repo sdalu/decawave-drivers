@@ -5347,6 +5347,110 @@ lead_run_settle(dw1000_t *dw, struct fx *f, unsigned *before)
     *before = fx_counts(f).tx;
 }
 
+/* A trial's SYS_TIME read the bus failed: t1, the read right after the
+ * send returns, as all zeros (the port's failed read) or all ones, and
+ * t2, the read after the TRXOFF, as all ones. All ones cannot be a
+ * counter value (UM 7.2.8: the nine low-order bits read 0), and a zero
+ * t1 lies outside the dating read and t2. The measurement answers
+ * DW1000_TX_ERR_SPI rather than take the read for a sample, an all-ones
+ * t2 included, which the late test would otherwise call late. A t1 is
+ * damaged from the first read made with the transmitter waiting (after
+ * TXSTRT): the next SYS_TIME read is t1. A t2 from the gap after the
+ * TRXOFF write: the next read is t2. Either is disarmed once read.
+ */
+static struct {
+    struct fx *f;
+    uint8_t    fill;
+    bool       t2;              /* damage t2, not t1                    */
+    bool       waited;          /* the transmitter was seen waiting     */
+    bool       armed;
+    bool       done;
+} lead_rd;
+
+static void
+lead_rd_arm(void)
+{
+    const struct dw1000_emulation_spi_fault fault = {
+	.reg   = DW1000_REG_SYS_TIME,
+	.set   = lead_rd.fill,
+	.clear = (uint8_t)~lead_rd.fill,
+	.every = 1000,
+    };
+    dw1000_emulation_spi_fault(fx_emulation(lead_rd.f), &fault);
+    lead_rd.armed = true;
+}
+
+static void
+lead_rd_read_hook(void *arg, uint8_t reg)
+{
+    (void)arg;
+    struct dw1000_emulation *e = fx_emulation(lead_rd.f);
+    if (lead_rd.done)
+	return;
+    if (lead_rd.armed) {
+	if (reg == DW1000_REG_SYS_TIME) {
+	    dw1000_emulation_spi_fault(e, NULL);
+	    lead_rd.done = true;
+	}
+	return;
+    }
+    if (!lead_rd.t2 && E_IS_STATE(&e->core, TX_WAIT))
+	lead_rd_arm();
+}
+
+static void
+lead_rd_gap_hook(void *arg, bool frame)
+{
+    (void)arg; (void)frame;
+    struct dw1000_emulation *e = fx_emulation(lead_rd.f);
+    if (!lead_rd.t2 || lead_rd.armed || lead_rd.done)
+	return;
+    if (E_IS_STATE(&e->core, TX_WAIT))
+	lead_rd.waited = true;
+    else if (lead_rd.waited && E_IS_STATE(&e->core, IDLE))
+	lead_rd_arm();
+}
+
+static const char *
+step_tx_lead_measure_failed_read(dw1000_t *dw, struct fx *f)
+{
+    static const struct { uint8_t fill; bool t2; } cases[3] = {
+	{ 0x00, false }, { 0xff, false }, { 0xff, true },
+    };
+    const int        mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
+			    DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN;
+    struct dw1000_emulation *e = fx_emulation(f);
+    uint32_t         samples[4];
+    dw1000_tx_lead_t lead;
+    unsigned         before;
+    const char      *why = NULL;
+
+    for (unsigned i = 0; (why == NULL) && (i < 3); i++) {
+	const char *which = cases[i].t2 ? "t2" : "t1";
+	memset(&lead_rd, 0, sizeof(lead_rd));
+	lead_rd.f    = f;
+	lead_rd.fill = cases[i].fill;
+	lead_rd.t2   = cases[i].t2;
+	dw1000_emulation_read_hook(e, lead_rd_read_hook, NULL);
+	dw1000_emulation_gap_hook(e, lead_rd_gap_hook, NULL);
+	int rc = dw1000_tx_measure_lead(dw, samples, 4, mode, &lead);
+	dw1000_emulation_read_hook(e, NULL, NULL);
+	dw1000_emulation_gap_hook(e, NULL, NULL);
+	dw1000_emulation_spi_fault(e, NULL);
+	lead_run_settle(dw, f, &before);
+	printf("    %s read as 0x%02x octets: rc %d\n", which,
+	       cases[i].fill, rc);
+	if (!lead_rd.done)
+	    why = REASON("no SYS_TIME read was damaged (%s, 0x%02x): the"
+			 " case under test never arose", which,
+			 cases[i].fill);
+	else if (rc != DW1000_TX_ERR_SPI)
+	    why = REASON("a trial whose %s read 0x%02x octets answered %d,"
+			 " not DW1000_TX_ERR_SPI", which, cases[i].fill, rc);
+    }
+    return why;
+}
+
 /* One measurement of 50 trials in @p mode, judged on its own outputs:
  * the samples and the summary are seeded with values no measurement
  * leaves, so a run that writes nothing cannot pass on an earlier one's.
@@ -14639,6 +14743,8 @@ main(void)
     step("tx lead statistics",   step_tx_lead_stats(&sdw, sf));
     step("tx lead measurement",  step_tx_lead_measure(&dw, f));
     step("tx lead measure, busy",step_tx_lead_measure_busy(&sdw, sf));
+    step("tx lead measure, a SYS_TIME read the bus failed",
+	 step_tx_lead_measure_failed_read(&sdw, sf));
 #if DW1000_HOST_CLOCK
     step("tx lead measure, a whole period held up",
 	 step_tx_lead_measure_whole_period(&sdw, sf));

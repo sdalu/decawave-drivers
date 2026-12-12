@@ -52,6 +52,7 @@ about them differs. All are negative, so `rc < 0` still works:
 | `DW1000_TX_ERR_MODE`          | permanent; the flags disagree        |
 | `DW1000_TX_ERR_TIMESTAMP`     | permanent; no room at that offset    |
 | `DW1000_TX_ERR_BUFFER_HELD`   | permanent while a frame is unread    |
+| `DW1000_TX_ERR_SPI`           | retry; suspect the SPI if it repeats |
 
 The driver uses the distinction itself: the extended send retries only
 `DW1000_TX_ERR_TOO_LATE`, that being the one more lead time can cure.
@@ -1143,6 +1144,13 @@ changes since 1.8.1 a host may have to act on.
   they were, when both `TC_SARL` bytes read 0x00 (a failed read per the
   OSAL) or 0xFF (a bus returning all ones). It answered true with a
   temperature and voltage computed from them.
+- `DW1000_TX_ERR_SPI` (-8), new: `dw1000_tx_measure_lead()` answers it
+  when a trial's `SYS_TIME` read cannot be a counter value (all ones:
+  UM §7.2.8 has its nine low-order bits always zero) or the read after
+  the send is not between the dating read and the read after the
+  `TRXOFF` (zeros, a failed read). It took that read for a sample, which
+  could move the lead's 99th percentile. Retry; suspect the bus if it
+  repeats.
 
 ### 1.8.1
 

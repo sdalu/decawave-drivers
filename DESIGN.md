@@ -252,7 +252,11 @@ once; a third read bounds when that happened, and a trial not stopped
 within the guard is refused as `DW1000_TX_ERR_TOO_LATE`, since its
 preamble may have started: the answer a trial held up before `TXSTRT`
 already gets from the chip, the cause and the remedy being the same.
-So a measurement costs no airtime. The trials are not sends, and the
+A trial whose `SYS_TIME` reads cannot be readings, all ones (UM §7.2.8:
+the nine low-order bits are always zero) or the read after the send not
+between the dating read and the third, is refused as
+`DW1000_TX_ERR_SPI`, tested first: an all-ones third read would
+otherwise read as late. So a measurement costs no airtime. The trials are not sends, and the
 too-late counters are left as they were found.
 
 It reports the minimum, median, 99th percentile and maximum of the
