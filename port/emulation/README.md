@@ -349,7 +349,7 @@ the clock itself.
 |--------------------------------------|-------------------------------|----------------------------------------------------------|
 | SPI write (`emu_node_spi_write`)     | on taking the lock            | a delayed start's lap, receive timeouts                  |
 | SPI read (`emu_node_spi_read`)       | on taking the lock            | `SYS_TIME` (`now` masked to 40 bits), HPDWARN and TXPUTE |
-| `emu_node_rx`, `emu_node_tx_done`    | on taking the lock            | receive timeouts, the LDE deadline, IRQS                 |
+| `emu_node_rx`, `emu_node_tx_done`    | on taking the lock            | receive timeouts, the LDE and phase deadlines, IRQS      |
 | deadline thread                      | once per pass                 | which slots are due, and the advance that fires them     |
 
 One place reads it again, because a wait comes between the first read
@@ -422,6 +422,8 @@ default.
 - `diag`: `RXPACC` (with `RX_FINFO`), `DRX_RXPACC_NOSAT`, `FP_INDEX`,
   `FP_AMPL1`, `RX_FQUAL` (with `RX_TIME`).
 - `lde_delay`: length of the LDE phase, 0 for none.
+- `airtime`: the frame is received over its airtime (below, "A frame
+  in progress"); false: at once.
 - `accumulator`: the 4064 octets left in `ACC_MEM`, `NULL` for zeros
   (test hooks; other lengths fatal).
 
@@ -462,9 +464,43 @@ octet (0): the whole memory is 4065 octets; past the end is fatal.
 | `RX_FWTO`    | 65536 ticks (512 counts of 499.2 MHz, UM §7.2.14)                      |
 | `DRX_PRETOC` | `(value + 1)` PACs; PAC size from `DRX_TUNE2`'s eight documented words |
 
-`RXSFDTO` is not modelled: a frame arrives whole or not at all, with no
-preamble or SFD detection. For the same reason `DRX_PRETOC` is never
-suspended by a preamble detection.
+A frame's arrival is its preamble detection: it stops `RXPTO` (UM
+§7.2.40.9) and, for a frame received at once, `RXRFTO` with it. For a
+frame received over its airtime `RXRFTO` runs on, counted from the
+turn-on, to the frame's end (UM §7.2.14(b), p. 78); reached first, it
+cuts the frame.
+
+`RXSFDTO` is not modelled: UM §7.2.40.7 counts it from the preamble
+detection, and where in the preamble the chip detects it is not
+documented, so the time left to the SFD is not known.
+
+**A frame in progress** (a plan's `airtime`):
+
+```text
+arrival             + preamble + SFD      + PHY header        + data
+   │ RXPRD             │ RXSFDD              │ RXPHD             │ RXDFR, RXFCG or RXFCE,
+   │ RXPTO stopped     │                     │ (RXPHE: phy_fail, │ the frame written,
+   │                   │                     │  ends here)       │ RXRFTO stopped, then LDE
+   ├───────────────────┼─────────────────────┼───────────────────┤
+     TRXOFF, soft reset, receiver enable, RXRFTO here: the frame is cut
+```
+
+- The lengths come from the model's configuration: `TX_FCTRL`'s
+  preamble length and data rate stand for the sender's, `CHAN_CTRL`'s
+  `RXPRF` gives the symbol (UM table 60); the standard SFD (UM §4.1.3);
+  the PHY header and data as the driver's
+  `dw1000_tx_get_frame_airtime()` counts them (UM §10.2, §4.1.4).
+- The cut: the bits raised before it stay, nothing after it comes, no
+  `RXDFR`. Which bits the chip leaves after a cut the manual says only
+  partly; the model keeps the ones raised and invents no other.
+- A send started over the frame (state no longer RX) cuts it too.
+- The receiver-only reset (bit 28 alone) does not cut it: the model
+  takes that reset as storage only (above, "The soft reset").
+- A second frame arriving while one is in progress is dropped with a
+  warning: the medium has no overlapping frames.
+
+Tests: `tests/emulation/timing.c`, `step_airtime_phases_and_cut`,
+`step_owed_reset_cuts_response_in_progress`.
 
 **The double buffer** (UM table 7). `HSRBP`, `ICRBP`, `HRBPT`, per-buffer
 `LDEDONE RXDFR RXFCG RXFCE`, a good CRC moving `ICRBP` and a bad one not,
@@ -585,6 +621,8 @@ frame arrives                                   + lde_delay
 - **Errata 1.4**: none of TX-1, RX-1, IRQ-1.
 - **Overrun corruption**: UM §4.3.5 corrupts the buffered frames; here
   they survive.
+- **Frames overlapping on the air**: a frame arriving while another
+  is in progress over its airtime is dropped with a warning.
 - **A frame during an LDE phase**: dropped with a warning, the pending
   frame completing untouched; it arises only when a receive plan's
   `lde_delay` exceeds the gap between frames.
@@ -631,7 +669,8 @@ frame arrives                                   + lde_delay
   to its next 64-bit instant.
 - `deadline.c`: deadline slots, `emu_core_next_deadline()`,
   `emu_core_advance()`.
-- `rx.c`: receiver, timeouts, double buffer, LDE phase, a frame's
+- `rx.c`: receiver, timeouts, double buffer, LDE phase, a frame in
+  progress over its airtime, a frame's
   receive plan and its arrival.
 - `tx.c`: immediate and delayed send, `TX_DONE`.
 - `medium.h`: `struct emu_medium` (`tx`, `rx_on`, `detach`), the inputs

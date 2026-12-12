@@ -606,6 +606,7 @@ static void e_rx_plan_copy_locked(struct e_rx_plan *to,
     to->car_int   = plan->carrier_integrator;
     to->diag      = plan->diag;
     to->lde_delay = plan->lde_delay;
+    to->airtime   = plan->airtime;
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     if (plan->accumulator != NULL)
 	memcpy(to->acc, plan->accumulator, sizeof(to->acc));

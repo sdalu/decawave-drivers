@@ -202,6 +202,20 @@ struct dw1000_emulation_rx_plan {
      */
     uint32_t lde_delay;
 
+    /**
+     * Receive the frame over its airtime instead of at once. The frame's
+     * arrival is its preamble detection (RXPRD); RXSFDD follows the
+     * preamble and SFD, RXPHD the PHY header, and RXDFR with the rest at
+     * the end of the data, each a deadline of the model, the lengths
+     * worked out from the model's TX_FCTRL (preamble length, data rate),
+     * CHAN_CTRL.RXPRF and the frame's length. A TRXOFF, a soft reset, a
+     * receiver enable or a frame wait timeout between the detection and
+     * the end cuts the frame: the detect bits raised stay, no RXDFR. With
+     * @p phy_fail the frame ends at its PHY header. false keeps the
+     * reception instantaneous, as the clock-frozen tests need.
+     */
+    bool airtime;
+
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     /**
      * The channel impulse response the frame leaves in the accumulator

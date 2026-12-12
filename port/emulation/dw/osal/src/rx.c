@@ -206,6 +206,8 @@ static uint64_t e_ticks_per_psym(struct emu_core *c) {
  * both stop the reception, so a single slot holds them.
  */
 void e_rx_arm_timeouts_locked(struct emu_core *c, uint64_t from_full) {
+    c->rx_on_at = from_full;
+
     /* Every receiver turn-on passes through here, and only a turn-on
      * does: the host's RXENAB, a delayed receive coming due, the
      * WAIT4RESP receiver at the end of a send, and the three RXAUTR
@@ -303,6 +305,10 @@ void e_rx_enable_locked(struct emu_core *c, emu_time_t now) {
     DW1000_ASSERT(! DW1000_GET_FLG(sys_ctrl, SYS_CTRL_TXSTRT),
 		  "receiver enabled with no transmit pending");
 
+    /* The enable has the receiver begin "hunting for the preamble
+     * sequence" (UM 7.2.14): a frame in progress is cut. */
+    e_rx_phase_cut_locked(c);
+
 
     if (delayed) {
 	/* UM 4.2: the chip stays idle until SYS_TIME reaches DX_TIME and
@@ -380,6 +386,10 @@ void e_fire_rxto(struct emu_core *c, emu_time_t now,
 
     EMU_DEBUG("rx: timeout reached (%s)",
 	      (flag == DW1000_FLG_SYS_STATUS_RXPTO) ? "RXPTO" : "RXRFTO");
+
+    /* RXRFTO "disables the receiver" (UM 7.2.14(a)): a frame in
+     * progress is cut. */
+    e_rx_phase_cut_locked(c);
 
     if ((flag == DW1000_FLG_SYS_STATUS_RXPTO) &&
 	e_rx_auto_reenable(c, false)) {
@@ -466,16 +476,17 @@ static bool e_rx_lde_pending_locked(const struct emu_core *c) {
     return c->deadline[E_DEADLINE_LDE].armed;
 }
 
-/* The frame of emu_node_rx(). Returns
- * false when the frame ends early: lost to a receiver that is not on,
- * IRQS left alone, or failed in its header or overrun, IRQS recomputed.
- * *taken is set when a good frame is to move the IC on.
+/* A frame's end: its PHY header failed (the plan's phy_fail), an
+ * overrun, a lone RXDFR, or the frame written to the registers. Reached
+ * at the arrival for a frame received at once, at the last phase for one
+ * received over its airtime; the receive timeouts already stopped, the
+ * plan already taken. Returns false when the frame ends early, IRQS
+ * recomputed; *taken is set when a good frame is to move the IC on.
  */
-bool e_rx_arrival_locked(struct emu_core *c, emu_time_t now,
-			 const struct emu_rx *rx, bool *taken) {
-    DW1000_ASSERT((rx->len >= 2) && (rx->len <= DW1000_LEN_RX_BUFFER),
-		  "frame length was checked on arrival");
-    // Frame length, bounded by the receive buffer just above
+static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
+				 const struct emu_rx *rx,
+				 const struct e_rx_plan *plan, bool *taken) {
+    // Frame length, bounded by the receive buffer (checked on arrival)
     int framelen = (int)rx->len;
 
     // Ranging
@@ -496,41 +507,6 @@ bool e_rx_arrival_locked(struct emu_core *c, emu_time_t now,
     EMU_DEBUG("RSVC INT <RX_DONE>"
 	      " (frame-size=%d, crc=%s, state=%s)",
 	      framelen, crc_ok ? "OK" : "KO", E_GET_STATE_STR(c));
-
-    // State check
-    if (! E_IS_STATE(c, RX)) {
-	EMU_WARNING("packet lost (receiver not enabled: %s)",
-		    E_GET_STATE_STR(c));
-	return false;
-    }
-
-    /* A frame arriving while the previous one's LDE phase is pending,
-     * which only a receive plan whose lde_delay is longer than the gap
-     * between frames brings about. Writing it would overwrite that
-     * frame in the buffer it has not yet left and replace its run, and
-     * UM 4.3.5 raises RXOVRR only with both buffers held; what the chip
-     * does is not documented. So the frame is dropped, its plan taken as
-     * any frame takes one, and the first completes untouched.
-     */
-    if (e_rx_lde_pending_locked(c)) {
-	(void)e_rx_plan_take_locked(c);
-	EMU_WARNING("frame dropped: the previous frame's LDE phase is"
-		    " still pending (a receive plan's lde_delay longer"
-		    " than the gap between frames)");
-	return false;
-    }
-
-    /* UM 7.2.14(b): a frame arriving stops the frame wait timeout
-     * counter, so RXRFTO will not be set. Same for the preamble
-     * timeout, which UM 7.2.40.9 ends at preamble detection.
-     */
-    e_deadline_disarm_locked(c, E_DEADLINE_RXTO);
-
-    /* The frame's receive plan, taken here, once: everything below
-     * that the frame reports, and its LDE phase, comes from it. A
-     * frame lost to a receiver that is off takes none.
-     */
-    const struct e_rx_plan *plan = e_rx_plan_take_locked(c);
 
     /* Asked for by the plan's phy_fail: this one ends in the PHY
      * header.
@@ -792,4 +768,221 @@ bool e_rx_arrival_locked(struct emu_core *c, emu_time_t now,
     }
 
     return true;
+}
+
+
+/*-- A frame over its airtime ------------------------------------------*/
+
+/* Whether a frame received over its airtime is in progress. */
+static bool e_rx_phase_pending_locked(const struct emu_core *c) {
+    return c->deadline[E_DEADLINE_RXPHASE].armed;
+}
+
+/* The frame in progress is cut: none of its later phases comes. */
+void e_rx_phase_cut_locked(struct emu_core *c) {
+    if (!e_rx_phase_pending_locked(c))
+	return;
+    EMU_DEBUG("rx: frame in progress cut");
+    e_deadline_disarm_locked(c, E_DEADLINE_RXPHASE);
+}
+
+/* The frame wait timeout alone, counting from the receiver's turn-on:
+ * the preamble detection stops RXPTO (UM 7.2.40.9), and RXRFTO runs on
+ * until "a valid receive frame arrives and sets the RXDFR and RXFCG
+ * bits" (UM 7.2.14(b), p. 78).
+ */
+static void e_rx_arm_rfto_locked(struct emu_core *c) {
+    uint32_t sys_cfg = E_REG_IC_READ32_KEY(c, SYS_CFG);
+    uint16_t fwto    = E_REG_IC_READ16_KEY(c, RX_FWTO);
+
+    if (DW1000_GET_FLG(sys_cfg, SYS_CFG_RXWTOE) && (fwto != 0))
+	e_deadline_arm_locked(c, E_DEADLINE_RXTO,
+			      c->rx_on_at + (uint64_t)fwto * E_TICKS_PER_FWTO,
+			      DW1000_FLG_SYS_STATUS_RXRFTO);
+    else
+	e_deadline_disarm_locked(c, E_DEADLINE_RXTO);
+}
+
+/* The lengths of the three parts of a frame on the air, in device
+ * ticks, from the model's own configuration: the receiver has no
+ * preamble length or data rate of its own to read, so TX_FCTRL's are
+ * taken for the sender's, and CHAN_CTRL.RXPRF for the PRF.
+ *
+ * Preamble and SFD: the symbols of TXPSR/PE plus the standard SFD, 64
+ * symbols at 110 kbps and 8 otherwise (UM 4.1.3), as e_tx_ton() counts
+ * them, at the RXPRF symbol length (UM table 60). PHY header and data:
+ * the formula of the driver's dw1000_tx_get_frame_airtime() (UM 10.2,
+ * 4.1.4): 21 header bits of 512 chips (4096 at 110 kbps), the data
+ * with 48 Reed-Solomon parity bits per block of up to 330, 64, 512 or
+ * 4096 chips a bit at 6.8 Mbps, 850 kbps, 110 kbps; 128 ticks a chip.
+ */
+static uint64_t e_rx_shr_ticks(struct emu_core *c) {
+    static const uint16_t plen_symbols[16] = {
+	   0,   64, 1024, 4096,    0,  128, 1536,    0,
+	   0,  256, 2048,    0,    0,  512,    0,    0,
+    };
+    uint32_t tx_fctrl = E_REG_IC_READ32_KEY(c, TX_FCTRL);
+    unsigned plen     = (tx_fctrl >> DW1000_SFT_TX_FCTRL_TXPSR) & 0xF;
+    unsigned bitrate  = (tx_fctrl >> DW1000_SFT_TX_FCTRL_TXBR ) & 0x3;
+
+    return (uint64_t)(plen_symbols[plen] +
+		      ((bitrate == DW1000_BITRATE_110KBPS) ? 64 : 8))
+	 * e_ticks_per_psym(c);
+}
+
+static uint64_t e_rx_bit_chips(struct emu_core *c, bool header) {
+    uint32_t tx_fctrl = E_REG_IC_READ32_KEY(c, TX_FCTRL);
+
+    switch ((tx_fctrl >> DW1000_SFT_TX_FCTRL_TXBR) & 0x3) {
+    case DW1000_BITRATE_110KBPS:  return 4096;
+    case DW1000_BITRATE_850KBPS:  return  512;
+    default:                      return header ? 512 : 64;
+    }
+}
+
+static uint64_t e_rx_phr_ticks(struct emu_core *c) {
+    return 21 * e_rx_bit_chips(c, true) * 128;
+}
+
+static uint64_t e_rx_data_ticks(struct emu_core *c, size_t len) {
+    const uint64_t bits   = (uint64_t)len * 8;
+    const uint64_t blocks = (bits + 330 - 1) / 330;
+
+    return (bits + blocks * 48) * e_rx_bit_chips(c, false) * 128;
+}
+
+/* A phase of the frame in progress has come due. A state other than RX
+ * (a send started over it) cuts it.
+ */
+void e_fire_rxphase(struct emu_core *c, emu_time_t now,
+		    emu_time_t at, uint64_t phase) {
+    if (!E_IS_STATE(c, RX)) {
+	EMU_DEBUG("rx: frame in progress no longer current, dropped");
+	return;
+    }
+
+    const struct emu_rx rx = {
+	.stamp   = c->rx_pend.stamp,
+	.ranging = c->rx_pend.ranging,
+	.len     = c->rx_pend.len,
+	.frame   = c->rx_pend.frame,
+    };
+    uint32_t sys_status = E_REG_IC_READ32_KEY(c, SYS_STATUS);
+    bool     taken      = false;
+
+    switch (phase) {
+    case E_RXPHASE_SFD:
+	DW1000_SET_FLG(sys_status, SYS_STATUS_RXSFDD);
+	E_REG_IC_WRITE32_KEY(c, sys_status, SYS_STATUS);
+	e_deadline_arm_locked(c, E_DEADLINE_RXPHASE,
+			      at + e_rx_phr_ticks(c), E_RXPHASE_PHR);
+	e_irq_update_locked(c, now);
+	return;
+
+    case E_RXPHASE_PHR:
+	if (c->rx_pend.plan.phy_fail) {
+	    e_deadline_disarm_locked(c, E_DEADLINE_RXTO);
+	    (void)e_rx_complete_locked(c, now, &rx, &c->rx_pend.plan, &taken);
+	    return;
+	}
+	DW1000_SET_FLG(sys_status, SYS_STATUS_RXPHD);
+	E_REG_IC_WRITE32_KEY(c, sys_status, SYS_STATUS);
+	e_deadline_arm_locked(c, E_DEADLINE_RXPHASE,
+			      at + e_rx_data_ticks(c, rx.len), E_RXPHASE_END);
+	e_irq_update_locked(c, now);
+	return;
+
+    default:
+	e_deadline_disarm_locked(c, E_DEADLINE_RXTO);
+	if (e_rx_complete_locked(c, now, &rx, &c->rx_pend.plan, &taken)) {
+	    e_irq_update_locked(c, now);
+	    if (taken)
+		e_dblbuff_advance_ic_locked(c);
+	}
+	return;
+    }
+}
+
+/* The frame of emu_node_rx(). Returns false when the frame ends early
+ * or is still in progress: lost to a receiver that is not on, IRQS left
+ * alone; failed in its header, overrun, a lone RXDFR, or its preamble
+ * detected with the rest to come over its airtime, IRQS recomputed.
+ * *taken is set when a good frame is to move the IC on.
+ */
+bool e_rx_arrival_locked(struct emu_core *c, emu_time_t now,
+			 const struct emu_rx *rx, bool *taken) {
+    DW1000_ASSERT((rx->len >= 2) && (rx->len <= DW1000_LEN_RX_BUFFER),
+		  "frame length was checked on arrival");
+
+    // State check
+    if (! E_IS_STATE(c, RX)) {
+	EMU_WARNING("packet lost (receiver not enabled: %s)",
+		    E_GET_STATE_STR(c));
+	return false;
+    }
+
+    /* A frame arriving while the previous one's LDE phase is pending,
+     * which only a receive plan whose lde_delay is longer than the gap
+     * between frames brings about. Writing it would overwrite that
+     * frame in the buffer it has not yet left and replace its run, and
+     * UM 4.3.5 raises RXOVRR only with both buffers held; what the chip
+     * does is not documented. So the frame is dropped, its plan taken as
+     * any frame takes one, and the first completes untouched.
+     */
+    if (e_rx_lde_pending_locked(c)) {
+	(void)e_rx_plan_take_locked(c);
+	EMU_WARNING("frame dropped: the previous frame's LDE phase is"
+		    " still pending (a receive plan's lde_delay longer"
+		    " than the gap between frames)");
+	return false;
+    }
+
+    /* A frame arriving while another is in progress over its airtime:
+     * two frames overlapping on the air, which the medium does not
+     * model. Dropped as above, the first going on untouched.
+     */
+    if (e_rx_phase_pending_locked(c)) {
+	(void)e_rx_plan_take_locked(c);
+	EMU_WARNING("frame dropped: another frame is in progress");
+	return false;
+    }
+
+    /* The frame's receive plan, taken here, once: everything below
+     * that the frame reports, and its LDE phase, comes from it. A
+     * frame lost to a receiver that is off takes none.
+     */
+    const struct e_rx_plan *plan = e_rx_plan_take_locked(c);
+
+    /* A frame received over its airtime: its arrival is its preamble
+     * detection (RXPRD, UM 7.2.17), which stops the preamble detection
+     * timeout (UM 7.2.40.9) and not the frame wait timeout, which runs
+     * to the frame's end (UM 7.2.14). The rest follows as deadlines
+     * (e_fire_rxphase()).
+     */
+    if (plan->airtime) {
+	c->rx_pend.stamp   = rx->stamp;
+	c->rx_pend.ranging = rx->ranging;
+	c->rx_pend.len     = rx->len;
+	memcpy(c->rx_pend.frame, rx->frame, rx->len);
+	c->rx_pend.plan    = *plan;
+
+	uint32_t sys_status = E_REG_IC_READ32_KEY(c, SYS_STATUS);
+	DW1000_SET_FLG(sys_status, SYS_STATUS_RXPRD);
+	E_REG_IC_WRITE32_KEY(c, sys_status, SYS_STATUS);
+
+	e_rx_arm_rfto_locked(c);
+	e_deadline_arm_locked(c, E_DEADLINE_RXPHASE,
+			      now + e_rx_shr_ticks(c), E_RXPHASE_SFD);
+	EMU_DEBUG("rx: preamble detected, frame of %zu octets in progress",
+		  rx->len);
+	e_irq_update_locked(c, now);
+	return false;
+    }
+
+    /* UM 7.2.14(b): a frame arriving stops the frame wait timeout
+     * counter, so RXRFTO will not be set. Same for the preamble
+     * timeout, which UM 7.2.40.9 ends at preamble detection.
+     */
+    e_deadline_disarm_locked(c, E_DEADLINE_RXTO);
+    return e_rx_complete_locked(c, now, rx, plan, taken);
 }

@@ -12059,6 +12059,196 @@ static const char *
 step_owed_reset_spares_response_at_polled_read(dw1000_t *dw, struct fx *f)
 { return owed_reset_spares_response_at_read(dw, f, true); }
 
+/* A good frame of FRAME_LEN octets carrying the payload. */
+static void
+airtime_frame(uint8_t frame[FRAME_LEN])
+{
+    const uint16_t fcs = crc16_ccitt(payload, PAYLOAD_LEN);
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    frame[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+}
+
+/* A frame received over its airtime (a plan's `airtime`): RXPRD at its
+ * arrival, then RXSFDD, RXPHD, and RXDFR with RXFCG at its end, the end
+ * within 64 preamble symbols of dw1000_tx_get_frame_airtime() (the
+ * model counts the standard SFD). Then a TRXOFF, written raw, between
+ * RXSFDD and the end cuts it: RXPRD and RXSFDD stay, no RXDFR, no RXFCG.
+ */
+static const char *
+airtime_phases_and_cut_frozen(dw1000_t *dw, struct fx *f)
+{
+    static const struct dw1000_emulation_rx_plan plan = { .airtime = true };
+    const uint64_t step  = USEC(1);
+    const uint64_t want  = dw1000_tx_get_frame_airtime(dw, FRAME_LEN);
+    const uint64_t slack = 64 * 508 * 128 + step;
+    uint8_t     frame[FRAME_LEN];
+    struct fx_policy *p;
+    const char *why = NULL;
+    uint64_t    t, t_sfd = 0, t_phd = 0, t_dfr = 0;
+    uint32_t    status;
+
+    airtime_frame(frame);
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    dw1000_emulation_rx_next(fx_emulation(f), &plan);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXPRD) ||
+	(status & (DW1000_FLG_SYS_STATUS_RXSFDD | DW1000_FLG_SYS_STATUS_RXDFR))) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " at the arrival, want RXPRD"
+		     " alone of RXPRD, RXSFDD, RXDFR", status);
+	goto done;
+    }
+    for (t = step; (t_dfr == 0) && (t <= 2 * want); t += step) {
+	advance(f, step);
+	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+				    DW1000_OFF_NONE);
+	if ((t_sfd == 0) && (status & DW1000_FLG_SYS_STATUS_RXSFDD)) t_sfd = t;
+	if ((t_phd == 0) && (status & DW1000_FLG_SYS_STATUS_RXPHD))  t_phd = t;
+	if ((t_dfr == 0) && (status & DW1000_FLG_SYS_STATUS_RXDFR))  t_dfr = t;
+    }
+    if ((t_sfd == 0) || (t_sfd >= t_phd) || (t_phd >= t_dfr) ||
+	!(status & DW1000_FLG_SYS_STATUS_RXFCG)) {
+	why = REASON("RXSFDD at %" PRIu64 ", RXPHD at %" PRIu64 ", RXDFR at"
+		     " %" PRIu64 " ticks, status 0x%08" PRIx32 ": want them"
+		     " in that order, RXFCG at the end", t_sfd, t_phd, t_dfr,
+		     status);
+	goto done;
+    }
+    if ((t_dfr + slack < want) || (t_dfr > want + slack)) {
+	why = REASON("the frame ended %" PRIu64 " ticks after its arrival,"
+		     " want %" PRIu64 " within %" PRIu64, t_dfr, want, slack);
+	goto done;
+    }
+    dw1000_process_events(dw);
+    dw1000_txrx_off(dw);
+
+    /* The cut. */
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+			DW1000_MSK_SYS_STATUS_ALL_RX);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "the second dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    dw1000_emulation_rx_next(fx_emulation(f), &plan);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    advance(f, t_sfd);
+    _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+		       DW1000_FLG_SYS_CTRL_TRXOFF);
+    advance(f, 2 * want);
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (((status & (DW1000_FLG_SYS_STATUS_RXPRD | DW1000_FLG_SYS_STATUS_RXSFDD))
+	 != (DW1000_FLG_SYS_STATUS_RXPRD | DW1000_FLG_SYS_STATUS_RXSFDD)) ||
+	(status & (DW1000_FLG_SYS_STATUS_RXDFR | DW1000_FLG_SYS_STATUS_RXFCG)))
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " after a TRXOFF past RXSFDD,"
+		     " want RXPRD and RXSFDD, no RXDFR, no RXFCG", status);
+
+done:
+    dw1000_emulation_rx_default(fx_emulation(f), NULL);
+    dw1000_txrx_off(dw);
+    fx_quiet(f);
+    evt_reset();
+    return why;
+}
+
+static const char *
+step_airtime_phases_and_cut(dw1000_t *dw, struct fx *f)
+{
+    return frozen(airtime_phases_and_cut_frozen, dw, f);
+}
+
+/* A polling host acknowledges the completion of a response-expected
+ * send that owes a receiver reset (UM 4.1.6) while the response is
+ * being received: its preamble detected, its end to come
+ * (dw1000_emulation_rx_plan's `airtime`). The acknowledgement's status
+ * read finds no frame, the TRXOFF of _dw1000_rx_reset_up() cuts the
+ * response, the read after it finds none either, and the reset is paid
+ * and the WAIT4RESP receiver put back. The cut response is lost: no
+ * RXDFR, no RXFCG, nothing for the host to read; the reset is no
+ * longer owed (SOFTRESET, written 0xE0 by the step, reads 0xF0).
+ */
+static const char *
+step_owed_reset_cuts_response_in_progress(dw1000_t *dw, struct fx *f)
+{
+    static const struct dw1000_emulation_rx_plan plan = { .airtime = true };
+    uint8_t     frame[FRAME_LEN];
+    const char *why = NULL;
+    uint32_t    status;
+    uint8_t     softreset;
+
+    airtime_frame(frame);
+    if ((why = owed_reset_over_w4r_send(dw, f, false)) != NULL)
+	goto done;
+    advance(f, MSEC(100));
+    if (!dw1000_tx_is_status_done(dw) || !receiver_is_up(dw)) {
+	why = "the send did not complete into a WAIT4RESP receiver: the"
+	      " case under test never arose";
+	goto done;
+    }
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xE0);
+
+    dw1000_emulation_rx_next(fx_emulation(f), &plan);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXPRD) ||
+	(status & DW1000_FLG_SYS_STATUS_RXDFR)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " after the response's"
+		     " arrival: not in progress, the case under test never"
+		     " arose", status);
+	goto done;
+    }
+
+    evt_reset();
+    dw1000_tx_clear_status_done(dw);            /* the polling host's ack */
+    advance(f, MSEC(5));
+    fx_quiet(f);
+
+    softreset = _dw1000_reg_read8(dw, DW1000_REG_PMSC,
+				  DW1000_OFF_PMSC_CTRL0_SOFTRESET);
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if ((softreset != 0xF0) || dw->rx_reset_due) {
+	why = REASON("SOFTRESET 0x%02x, rx_reset_due %u after the"
+		     " acknowledgement: the owed reset was not paid",
+		     (unsigned)softreset, dw->rx_reset_due);
+	goto done;
+    }
+    if ((status & (DW1000_FLG_SYS_STATUS_RXDFR | DW1000_FLG_SYS_STATUS_RXFCG)) ||
+	dw1000_rx_is_status_done(dw) || evt.rx_ok) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 ", rx_ok %d after the cut:"
+		     " a frame is reported", status, (int)evt.rx_ok);
+	goto done;
+    }
+    if (!receiver_is_up(dw) || !dw1000_tx_is_expecting_response(dw))
+	why = REASON("PMSC %u, state %u after the acknowledgement: the"
+		     " WAIT4RESP receiver was not put back",
+		     sys_state_pmsc(dw), (unsigned)dw->state);
+
+done:
+    dw1000_emulation_rx_default(fx_emulation(f), NULL);
+    fx_lock(f)->tx_done_delay = 0;
+    fx_unlock(f);
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xF0);
+    owed_reset_paid(dw);
+    fx_quiet(f);
+    evt_reset();
+    return why;
+}
+
 /* A polling host acknowledges the completion of a response-expected
  * send that owes a receiver reset (UM 4.1.6), and the response lands
  * after the status read that guards the reset and before the TRXOFF
@@ -14053,6 +14243,12 @@ main(void)
 	step("an owed reset at a polled completion spares a response landed"
 	     " after a status read",
 	     step_owed_reset_spares_response_at_polled_read(&sdw, sf));
+	step("a frame over its airtime raises its phases in order, and a"
+	     " TRXOFF cuts it",
+	     step_airtime_phases_and_cut(&sdw, sf));
+	step("an owed reset at a polled completion cuts a response in"
+	     " progress, which is not reported",
+	     step_owed_reset_cuts_response_in_progress(&sdw, sf));
 	step("a polled host reads frames in a row under rx_keep_on",
 	     step_polled_frames_keep_on(&sdw, sf));
 	step("a response after a polled completion, nothing up before the"

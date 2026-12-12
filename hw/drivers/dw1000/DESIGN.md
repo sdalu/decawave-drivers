@@ -254,8 +254,11 @@ Tests: `tests/emulation/timing.c`, `step_off_onto_released_buffer`,
 `step_owed_reset_from_plain_send_wakes_w4r`,
 `step_owed_reset_spares_response_in_pass`,
 `step_owed_reset_spares_response_at_polled_completion`,
-`step_owed_reset_spares_response_at_pass_read` and
-`step_owed_reset_spares_response_at_polled_read`.
+`step_owed_reset_spares_response_at_pass_read`,
+`step_owed_reset_spares_response_at_polled_read` and
+`step_owed_reset_cuts_response_in_progress` (a response still being
+received when the `TRXOFF` is written is cut: lost, not reported, the
+reset paid and the `WAIT4RESP` receiver put back).
 
 ### The frame whose LDE run was cut
 

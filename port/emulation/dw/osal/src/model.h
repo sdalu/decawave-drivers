@@ -41,7 +41,14 @@
 #define E_DEADLINE_RX		1	/* a delayed receive turns on   */
 #define E_DEADLINE_RXTO		2	/* a receive timeout expires    */
 #define E_DEADLINE_LDE		3	/* an LDE run finishes          */
-#define E_DEADLINE_COUNT	4
+#define E_DEADLINE_RXPHASE	4	/* a frame in progress moves on */
+#define E_DEADLINE_COUNT	5
+
+/* The phases of a frame received over its airtime (E_DEADLINE_RXPHASE's
+ * argument): the one the slot reaches when it fires. */
+#define E_RXPHASE_SFD		0	/* RXSFDD                       */
+#define E_RXPHASE_PHR		1	/* RXPHD, or the PHY header error */
+#define E_RXPHASE_END		2	/* RXDFR and the rest           */
 
 struct e_deadline {
     bool	armed;
@@ -61,6 +68,7 @@ struct e_rx_plan {
     int32_t				   car_int;
     struct dw1000_emulation_rx_diagnostics diag;
     uint32_t				   lde_delay;
+    bool				   airtime;
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     uint8_t				   acc[DW1000_LEN_ACC_MEM];
 #endif
@@ -122,6 +130,23 @@ struct emu_core {
     struct dw1000_emulation_rx_diagnostics
 			lde_rx_diag;    /* RX_TIME's and RX_FQUAL's rest   */
     bool		lde_crc_ok;     /* only a good CRC moves ICRBP     */
+
+    /* A frame received over its airtime (a plan's `airtime`), between
+     * its preamble detection and its end: its bytes, stamp and plan,
+     * carried from one phase of E_DEADLINE_RXPHASE to the next. In
+     * progress while that slot is armed.
+     */
+    struct {
+	uint64_t	stamp;
+	bool		ranging;
+	size_t		len;
+	uint8_t		frame[DW1000_LEN_RX_BUFFER];
+	struct e_rx_plan plan;
+    } rx_pend;
+
+    /* The instant the receiver last turned on: the frame wait timeout
+     * counts from it past a preamble detection (UM 7.2.14). */
+    uint64_t		rx_on_at;
 
     /* The LDE microcode is in its RAM: OTP_CTRL's LDELOAD written (UM
      * 2.5.5.10, table 4; UM 7.2.46.3). "After powering up the DW1000 ...
@@ -299,6 +324,8 @@ void e_fire_rxto(struct emu_core *c, emu_time_t now,
                  emu_time_t at, uint64_t arg);
 void e_fire_lde (struct emu_core *c, emu_time_t now,
                  emu_time_t at, uint64_t arg);
+void e_fire_rxphase(struct emu_core *c, emu_time_t now,
+                    emu_time_t at, uint64_t arg);
 
 /*-- reg.c -------------------------------------------------------------*/
 
@@ -329,6 +356,7 @@ void e_rx_arm_timeouts_locked(struct emu_core *c, uint64_t from_full);
 void e_dblbuff_publish_locked(struct emu_core *c);
 void e_dblbuff_toggle_host_locked(struct emu_core *c);
 void e_dblbuff_advance_ic_locked(struct emu_core *c);
+void e_rx_phase_cut_locked(struct emu_core *c);
 bool e_rx_arrival_locked(struct emu_core *c, emu_time_t now,
                          const struct emu_rx *rx, bool *taken);
 
