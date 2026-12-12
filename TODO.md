@@ -302,17 +302,6 @@ others with the same error as a bad field.
 
 **Cost**: a table and a lookup at configure.
 
-### AUTOACK set behind the driver
-
-**Problem**: AUTOACK is tested on the driver's cached `SYS_CFG`, and
-`dw1000_rx_set_timeout()` writes that copy back, clearing an AUTOACK a
-host wrote to the chip directly.
-
-**Design**: document that `SYS_CFG` is the driver's, as `SYS_MASK` is;
-or give AUTOACK a setter that keeps the copy in step.
-
-**Cost**: a sentence, or one setter.
-
 ### The carrier integrator under RXAUTR
 
 **Problem**: under RXAUTR the chip may have re-enabled the receiver

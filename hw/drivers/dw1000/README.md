@@ -845,6 +845,10 @@ changes since 1.8.1 a host may have to act on.
   frame, single buffered. `rxoffstep-analyse.rb` reads lines by key and
   skips it.
 
+- `dw1000_rx_set_autoack()` sets or clears `SYS_CFG`'s `AUTOACK` in the
+  chip and in the driver's copy. `SYS_CFG` is the driver's, as
+  `SYS_MASK` is: an `AUTOACK` a host writes to the chip itself is
+  cleared by the next `dw1000_rx_set_timeout()` or `dw1000_configure()`.
 - `dw1000_configure()` drops a frame received and not yet reported,
   with every receive event standing, at the `TRXOFF` that ends its
   tuning: no `rx_ok` runs for it, its report using the new radio's

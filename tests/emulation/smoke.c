@@ -1098,6 +1098,36 @@ step_mask_from_copy(dw1000_t *dw)
     return why;
 }
 
+/* AUTOACK set through dw1000_rx_set_autoack() is in the driver's SYS_CFG
+ * copy: a later writer of that copy (dw1000_rx_set_timeout()) keeps it,
+ * and a clear takes it out of both.
+ */
+static const char *
+step_autoack_in_step(dw1000_t *dw)
+{
+    const char *why = NULL;
+    uint32_t    got;
+
+    dw1000_rx_set_autoack(dw, true);
+    dw1000_rx_set_timeout(dw, 100);
+    got = _dw1000_reg_read32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE);
+    if (! (got & DW1000_FLG_SYS_CFG_AUTOACK) ||
+	! (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_AUTOACK))
+	why = REASON("AUTOACK set, then dw1000_rx_set_timeout(): SYS_CFG"
+		     " 0x%08" PRIx32 ", the driver's copy 0x%08" PRIx32,
+		     got, dw->reg.sys_cfg);
+
+    dw1000_rx_set_autoack(dw, false);
+    dw1000_rx_set_timeout(dw, 0);
+    got = _dw1000_reg_read32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE);
+    if ((why == NULL) &&
+	((got & DW1000_FLG_SYS_CFG_AUTOACK) ||
+	 (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_AUTOACK)))
+	why = REASON("AUTOACK cleared: SYS_CFG 0x%08" PRIx32 ", the driver's"
+		     " copy 0x%08" PRIx32, got, dw->reg.sys_cfg);
+    return why;
+}
+
 /* Registers the model stores and drives nothing from: a host access must
  * neither abort the model nor lose the value. The event counters are
  * reached through the raw DIG_DIAG bank, the way the driver does, because
@@ -1485,6 +1515,8 @@ main(void)
 
     step("interrupt mask from the driver's copy",
 			step_mask_from_copy(&live.dw));
+    step("AUTOACK kept in the driver's SYS_CFG copy",
+			step_autoack_in_step(&live.dw));
 
     step("hardreset releases the reset line", step_hardreset(&live.dw));
     step("reset line held: no answer, release resets",

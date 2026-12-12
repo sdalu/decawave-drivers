@@ -147,9 +147,10 @@ Kept here so they are not raised again.
 
 ## Coherence between operations
 
-- **SYS_CFG shadow.** All four writers (`dw1000_initialise()`,
+- **SYS_CFG shadow.** All five writers (`dw1000_initialise()`,
   `dw1000_configure()`, `dw1000_rx_set_timeout()`,
-  `dw1000_rx_set_frame_filtering()`) keep `dw->reg.sys_cfg` in step with
+  `dw1000_rx_set_frame_filtering()`, `dw1000_rx_set_autoack()`) keep
+  `dw->reg.sys_cfg` in step with
   the chip, so configuration preserves filtering and timeout bits and
   initialisation rebuilds the shadow after the reset.
 - **Bring-up sequence.** Soft reset follows §7.2.50.1 exactly; the LDE

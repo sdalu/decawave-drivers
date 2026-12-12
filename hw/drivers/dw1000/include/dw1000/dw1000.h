@@ -3309,6 +3309,24 @@ void dw1000_rx_set_timeout(dw1000_t *dw, uint16_t timeout);
  */
 void dw1000_rx_set_frame_filtering(dw1000_t *dw, uint16_t bitmask);
 
+/**
+ * @brief Enable/Disable automatic acknowledgement (AUTOACK)
+ *
+ * @details Sets or clears SYS_CFG's AUTOACK (UM §7.2.6) in the chip and
+ *          in the driver's copy of SYS_CFG, which the driver tests and
+ *          which its other SYS_CFG writers (@p dw1000_rx_set_timeout(),
+ *          @p dw1000_configure()) write back whole. SYS_CFG is the
+ *          driver's, as SYS_MASK is (@p dw1000_interrupt()): an AUTOACK
+ *          a host writes to the chip itself is cleared by the next of
+ *          those writes, and not seen by the driver until then. UM §5.3:
+ *          an acknowledgement is sent only with frame filtering on
+ *          (@p dw1000_rx_set_frame_filtering()).
+ *
+ * @param[in] dw        driver context
+ * @param[in] enable    true to set AUTOACK, false to clear it
+ */
+void dw1000_rx_set_autoack(dw1000_t *dw, bool enable);
+
 
 
 /**

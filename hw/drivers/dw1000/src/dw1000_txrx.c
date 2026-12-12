@@ -2093,6 +2093,15 @@ void dw1000_rx_set_frame_filtering(dw1000_t *dw, uint16_t bitmask) {
     dw->reg.sys_cfg = sys_cfg;
 }
 
+void dw1000_rx_set_autoack(dw1000_t *dw, bool enable) {
+    // UM §7.2.6: System Configuration, from the driver's copy, which the
+    // driver tests (dw1000.h, _dw1000_state_tx_started()) and writes back
+    if (enable) { dw->reg.sys_cfg |=  DW1000_FLG_SYS_CFG_AUTOACK; }
+    else        { dw->reg.sys_cfg &= ~DW1000_FLG_SYS_CFG_AUTOACK; }
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE,
+			dw->reg.sys_cfg);
+}
+
 
 /* A start that cannot be made now, recorded for the pass that can
  * (_dw1000_rx_reconcile()): with its delay and its DX_TIME, or the
