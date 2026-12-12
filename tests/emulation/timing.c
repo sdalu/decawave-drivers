@@ -2227,6 +2227,125 @@ step_dropped_delayed_found_out_late(dw1000_t *dw, struct fx *f)
     return frozen_sighted(dropped_delayed_found_out_late_frozen, dw, f);
 }
 
+/* A delayed send found too late on TXPUTE (UM 7.2.17): the transmitter
+ * was coming up, and "it will clear as soon as the DW1000 begins to send
+ * preamble". The read hook below moves the clock on between the status
+ * read that saw it and the driver's TRXOFF, so the preamble has begun
+ * and TXFRB stands when the send is cancelled. An immediate send the
+ * chip then drops (TX-1, or a start into a listening receiver) raises
+ * no flag of its own, and a standing TXFRB would be taken for it on the
+ * air: every later send BUSY. Each sighting moves both clocks 3 ms on;
+ * within ten the send must be found dropped and the next one go out.
+ */
+static struct {
+    struct fx *f;
+    bool       armed;
+    bool       began;
+} late_began;
+
+static void
+late_began_hook(void *arg, uint8_t reg)
+{
+    (void)arg;
+    if ((reg != DW1000_REG_SYS_STATUS) || !late_began.armed)
+	return;
+    struct dw1000_emulation *e = fx_emulation(late_began.f);
+    if (!E_IS_STATE(&e->core, TX_WAIT))
+	return;
+    late_began.armed = false;
+    advance(late_began.f, DW1000_USEC_TO_CLOCK(10));
+    late_began.began = E_IS_STATE(&e->core, TX);
+}
+
+static const char *
+late_send_began_then_dropped_frozen(dw1000_t *dw, struct fx *f)
+{
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    struct dw1000_emulation *e = fx_emulation(f);
+    struct fx_policy *p;
+    const char *why = NULL;
+    uint64_t    ton, now, dx;
+    uint32_t    status;
+    int         rc = 0;
+
+    sim_cfgp->rx_keep_on = 0;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_idle(dw);
+    evt_reset();
+
+    /* Ton, as the model takes it for this frame: a send 5 ms ahead,
+     * cancelled */
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    dw1000_txrx_set_time(dw, (dw1000_get_system_time(dw) + MSEC(5)) & mask);
+    if (dw1000_tx_start(dw, DW1000_TX_DELAYED_START) != 0) {
+	why = "a delayed send 5 ms ahead was refused";
+	goto done;
+    }
+    ton = e->core.tx_rmarker - e->core.tx_start;
+    dw1000_txrx_off(dw);
+
+    /* The transmitter's start 2 us ahead: inside the power-up window */
+    now = dw1000_get_system_time(dw);
+    dx  = (now + ton + DW1000_USEC_TO_CLOCK(2) + 0x200) & mask;
+    dw1000_txrx_set_time(dw, dx);
+    late_began.f     = f;
+    late_began.armed = true;
+    late_began.began = false;
+    dw1000_emulation_read_hook(e, late_began_hook, NULL);
+    rc = dw1000_tx_start(dw, DW1000_TX_DELAYED_START);
+    dw1000_emulation_read_hook(e, NULL, NULL);
+    late_began.armed = false;
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    printf("    late send: rc %d, preamble begun %d, status 0x%08" PRIx32
+	   "\n", rc, (int)late_began.began, status);
+    if ((rc != DW1000_TX_ERR_TOO_LATE) || !late_began.began) {
+	why = REASON("the send answered %d, the preamble begun %d: not a"
+		     " TXPUTE refusal over a begun preamble, the case under"
+		     " test never arose", rc, (int)late_began.began);
+	goto done;
+    }
+
+    dw1000_emulation_drop_next_start(e);
+    rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			DW1000_TX_IMMEDIATE);
+    if (rc != 0) {
+	why = REASON("the send to be dropped answered %d", rc);
+	goto done;
+    }
+    for (unsigned i = 0; i < 10; i++) {
+	sightings_advance(f, 3000);
+	rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			    DW1000_TX_IMMEDIATE);
+	if (rc != DW1000_TX_ERR_BUSY)
+	    break;
+    }
+    printf("    after the dropped send: rc %d, dropped %d\n", rc,
+	   (int)evt.tx_dropped);
+    if ((rc != 0) || !evt.tx_dropped)
+	why = REASON("30 ms after a dropped start the send answers %d"
+		     " (dropped: %d): the TXFRB the late send left is taken"
+		     " for the dropped one on the air", rc,
+		     (int)evt.tx_dropped);
+    else if (!sim_wait_irq(dw, f) || !evt.tx_done)
+	why = "no completion for the send after the dropped one";
+
+done:
+    dw1000_emulation_read_hook(e, NULL, NULL);
+    dw1000_txrx_off(dw);
+    dw1000_process_events(dw);
+    return why;
+}
+
+static const char *
+step_late_send_began_then_dropped(dw1000_t *dw, struct fx *f)
+{
+    return frozen_sighted(late_send_began_then_dropped_frozen, dw, f);
+}
+
 /* The same, the send embedding its timestamp: the read that computed
  * DX_TIME dates its arming, and the dropped send is found out as well.
  */
@@ -14474,6 +14593,8 @@ main(void)
 	 step_dropped_embed_found_out_late(&sdw, sf));
     step("a dropped delayed send, armed past its time",
 	 step_dropped_delayed_armed_late(&sdw, sf));
+    step("a too-late send whose preamble began, then a dropped start",
+	 step_late_send_began_then_dropped(&sdw, sf));
 #if DW1000_HOST_CLOCK
     step("a send dated past its DX_TIME is due at once",
 	 step_arm_due_at_once(&sdw, sf));

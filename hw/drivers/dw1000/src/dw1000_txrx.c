@@ -1472,19 +1472,7 @@ static bool _dw1000_rx_irq_holdable(dw1000_t *dw, uint32_t clear) {
 }
 
 void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
-    // A send this TRXOFF may abort on the air leaves the flags it had
-    // raised: UM §7.2.17 has TXFRB, TXPRS and TXPHS cleared "at the next
-    // transmitter enable" or by a write of 1, and a TRXOFF is neither.
-    // Nor is a later TXSTRT the chip drops, which would inherit them, and
-    // _dw1000_tx_dropped() takes any of them for proof the send is on
-    // the air. Cleared with the send, in the status write below, one
-    // more write when nothing else is cleared. Not TXFRS: a completion
-    // that landed before the TRXOFF stands for whoever kept the events.
-    if (_dw1000_tx_pending(dw))
-	clear |= DW1000_FLG_SYS_STATUS_TXFRB | DW1000_FLG_SYS_STATUS_TXPRS |
-		 DW1000_FLG_SYS_STATUS_TXPHS;
-
-    // That TXFRS, kept, belongs to no send pending once the state is
+    // A TXFRS, kept, belongs to no send pending once the state is
     // off: the next start consumes it (_dw1000_tx_start()), or its
     // TXSTRT would wipe it uncounted
     if (clear & DW1000_FLG_SYS_STATUS_TXFRS)
@@ -1507,6 +1495,21 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
 }
 
 void _dw1000_trxoff_tail(dw1000_t *dw, uint32_t clear, unsigned how) {
+    // A send this TRXOFF may abort on the air leaves the flags it had
+    // raised: UM §7.2.17 has TXFRB, TXPRS and TXPHS cleared "at the next
+    // transmitter enable" or by a write of 1, and a TRXOFF is neither.
+    // Nor is a later TXSTRT the chip drops, which would inherit them, and
+    // _dw1000_tx_dropped() takes any of them for proof the send is on
+    // the air. A delayed send refused on TXPUTE may have begun its
+    // preamble before the TRXOFF ("it will clear as soon as the DW1000
+    // begins to send preamble"). Cleared with the send, in the status
+    // write below, one more write when nothing else is cleared. Not
+    // TXFRS: a completion that landed before the TRXOFF stands for
+    // whoever kept the events.
+    if (_dw1000_tx_pending(dw))
+	clear |= DW1000_FLG_SYS_STATUS_TXFRB | DW1000_FLG_SYS_STATUS_TXPRS |
+		 DW1000_FLG_SYS_STATUS_TXPHS;
+
     // UM §7.2.17: System Event Status Register
     // Clear the requested events bits (done by writting 1 to them)
     if (clear != 0)

@@ -1112,6 +1112,12 @@ changes since 1.8.1 a host may have to act on.
   `dw1000_rx_get_carrier_drift()` NAN, both power estimates
   `-INFINITY`. They were the newer frame's values. Three register reads
   fewer for that frame.
+- A delayed send refused as `DW1000_TX_ERR_TOO_LATE` clears `TXFRB`,
+  `TXPRS` and `TXPHS` with it, as `dw1000_txrx_off()` does over a send:
+  refused on `TXPUTE`, its preamble may have begun before the `TRXOFF`,
+  and a later start the chip drops inherited the standing `TXFRB`,
+  taken for that send on the air: every send after it answered
+  `DW1000_TX_ERR_BUSY`. One `SYS_STATUS` write more per refusal.
 
 ### 1.8.1
 

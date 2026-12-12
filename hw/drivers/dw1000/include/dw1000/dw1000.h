@@ -2423,8 +2423,9 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear);
  * @internal
  * @brief What follows a TRXOFF write
  *
- * The status clear of @p clear and what it implies (the double buffer
- * pointers re-aligned, rx_exposed), the state off, the forced TX clock
+ * The status clear of @p clear, with TXFRB, TXPRS and TXPHS when a send
+ * is pending, and what it implies (the double buffer pointers
+ * re-aligned, rx_exposed), the state off, the forced TX clock
  * and the transmit wake mask released, and per @p how the swinging
  * group held out of SYS_MASK and SYS_MASK restored. Shared by
  * _dw1000_txrx_off(), the late refusal of a delayed send, and the SFD
