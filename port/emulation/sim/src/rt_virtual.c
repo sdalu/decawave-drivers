@@ -416,6 +416,37 @@ static void e_virtual_check(const struct dw1000_emulation_sim *sim,
     }
 }
 
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+void dw1000_emulation_sim_jump(struct dw1000_emulation_sim *sim, uint64_t t) {
+    e_sim_owner(sim, "dw1000_emulation_sim_jump()");
+    if (sim->running)
+	EMU_FATAL("dw1000_emulation_sim_jump() from inside a run");
+    if (t < sim->now)
+	EMU_FATAL("dw1000_emulation_sim_jump() before now");
+    for (const struct e_vnode *n = sim->first ; n != NULL ; n = n->next)
+	if (n->held)
+	    EMU_FATAL("dw1000_emulation_sim_jump() inside a node's hold");
+
+    /* A line callback owed is keyed at the instant its edges were
+     * handed over: re-keyed at t, or run_until would set the clock
+     * back to it. Anything else due before t would be skipped. */
+    for (size_t i = 0 ; i < sim->len ; i++) {
+	const struct e_ev *ev = sim->heap[i];
+	if ((ev->at < t) && (ev->rank != E_EV_IRQ))
+	    EMU_FATAL("dw1000_emulation_sim_jump() over an event due before"
+		      " its instant");
+    }
+    for (struct e_vnode *n = sim->first ; n != NULL ; n = n->next) {
+	if ((n->irq.pos != E_EV_NOWHERE) && (n->irq.at < t)) {
+	    e_queue_remove(sim, &n->irq);
+	    n->irq.at = t;
+	    e_queue_push(sim, &n->irq);
+	}
+    }
+    sim->now = t;
+}
+#endif
+
 void dw1000_emulation_sim_run_until(struct dw1000_emulation_sim *sim,
 				    uint64_t t) {
     e_sim_owner(sim, "dw1000_emulation_sim_run_until()");

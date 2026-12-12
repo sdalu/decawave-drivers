@@ -143,4 +143,17 @@ void dw1000_emulation_sim_at(struct dw1000_emulation_sim *sim, uint64_t at,
 void dw1000_emulation_sim_run_until(struct dw1000_emulation_sim *sim,
                                     uint64_t t);
 
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+/**
+ * Move the clock to @p t at once, running nothing: for a test that lets
+ * chip time pass inside one driver call, in the gap of an SPI access
+ * (dw1000_emulation_gap_hook(), dw1000_emulation_read_hook()), and then
+ * runs the deadline now due itself (emu_node_advance()). A line callback
+ * owed moves to @p t with the clock, still owed. Fatal inside a run,
+ * inside a node's hold, before now, and with any other event (a call, a
+ * deadline) due before @p t.
+ */
+void dw1000_emulation_sim_jump(struct dw1000_emulation_sim *sim, uint64_t t);
+#endif
+
 #endif

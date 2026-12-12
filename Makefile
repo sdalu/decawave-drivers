@@ -75,6 +75,9 @@ W_no       =
 # The option matrix: no compiles every pair of option factors from the
 # defaults, yes every combination of every option (`make tag` does).
 FULL      ?= no
+# explore-deep's bound and landing sample (tests/emulation/explore.c)
+DEPTH     ?= 5
+SAMPLE    ?= 1/64
 
 # --- sources ----------------------------------------------------------
 # SRC_CORE never calls into dw1000_send.c, so an application that only
@@ -227,6 +230,11 @@ tests: tests-validate tests-emulation tests-probe tests-sniffer	## run the radio
 # because five of the eight preamble lengths are proprietary and what the
 # API may accept depends on the build's options, which is the half that
 # used to be wrong in the hand-written copy this replaced.
+explore-deep:					## the emulation's explorer past the gate's slice (DEPTH=5, SAMPLE=1/64 by default; long)
+	@CC='$(CC)' CFLAGS='$(ALL_CFLAGS)' EMULATION_TESTS=explore \
+	    EXPLORE_DEPTH='$(DEPTH)' EXPLORE_SAMPLE='$(SAMPLE)' \
+	    EXPLORE_MAX_FAILURES=20 sh tests/tests-emulation.sh
+
 tests-validate:					## the radio-value validation against what dw1000_configure() accepts
 	@CC='$(CC)' CFLAGS='$(ALL_CFLAGS)' sh tests/tests-validate.sh
 
@@ -394,6 +402,6 @@ distclean: clean				## clean, plus the generated documentation and the manuals' 
 .PHONY: help portcheck check check-options check-manifest check-radio-options \
 	check-emulation-live \
 	tests-validate \
-	lib tests tests-emulation tests-probe tests-sniffer \
+	lib tests tests-emulation explore-deep tests-probe tests-sniffer \
 	version version-full tag ports options sources doc manuals clean distclean \
 	state validate lead

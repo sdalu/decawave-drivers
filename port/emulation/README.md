@@ -269,6 +269,11 @@ call the driver and the air inputs, never `run_until`. The test hooks
 above (`irq_hold`, `irq_drain`, `timer_*`) are the live
 runtime's and fatal on a sim node; so is `dw1000_emulation_destroy()`
 (`dw1000_emulation_sim_destroy()` frees the nodes).
+`dw1000_emulation_sim_jump(sim, t)` (test hooks) moves the clock to `t`
+running nothing, a line callback owed moving with it: chip time passing
+inside one driver call, in an SPI gap, the caller then running the
+deadline due (`emu_node_advance()`). Fatal inside a run or a hold, before
+now, or over any other event due before `t`. Test: `tests/emulation/explore.c`.
 
 ### Shutdown
 
@@ -978,6 +983,13 @@ server away as an exiting process does.
   refused for its arguments: no SPI transfer and `dw1000_t` unchanged
   from IDLE, RX, RX_W4R and `rx_ok`, and under `rx_keep_on` outside a
   pass no transmit register touched, the receiver left up.
+- `explore.c`: on `dw1000_emulation_sim_node()` with a medium of its
+  own (not the fixture's): every sequence of host calls and medium
+  inputs to a bound, each input also landed in every SPI gap of a call
+  (the gap and read hooks, `dw1000_emulation_sim_jump()` for a timeout
+  or a deadline), invariants checked after each; the gate runs depth 4,
+  `make explore-deep` deeper. The file's header says how to replay a
+  sequence it prints.
 
 | Build               | Source          | Adds                                                |
 |---------------------|-----------------|-----------------------------------------------------|
@@ -994,6 +1006,7 @@ server away as an exiting process does.
 | `spi_profile`       | `spi_profile.c` | `DW1000_WITH_PROFILING_SPI`, every transfer wrapped |
 | `refusal`           | `refusal.c`     | `DW1000_WITH_SPI_COUNT`, every transfer wrapped     |
 | `refusal_longframe` | `refusal.c`     | `REFUSAL_LONGFRAME`, double buffered, long frames   |
+| `explore`           | `explore.c`     | `explore_engine.c`, test hooks, both transfers and `dw1000_now` wrapped |
 
 Every `timing` build also takes the test hooks and
 `-Wl,--wrap=dw1000_now`; every `dblbuff` build the test hooks.

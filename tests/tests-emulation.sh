@@ -36,6 +36,12 @@
 #           under rx_keep_on outside a pass it touches no transmit
 #           register and leaves the receiver up; built with
 #           DW1000_WITH_SPI_COUNT, in a sim
+#   explore the driver against the model over every sequence of host
+#           calls and medium inputs to a bound, each input also landed
+#           in every SPI gap of a call, invariants checked after each
+#           (tests/emulation/explore.c says how, and how to replay);
+#           here the gate's slice, EXPLORE_DEPTH 4 and one landing in
+#           32, `make explore-deep` the deeper walk
 #
 # smoke is built twice: the second build turns on the driver's
 # accumulator read and the model's test hooks, whose fill knob gives the
@@ -113,7 +119,9 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # here should be added here deliberately.
 tests="smoke smoke_accumulator smoke_asan smoke_tsan timing timing_dblbuff
        timing_profiling timing_chipclock dblbuff dblbuff_longframe
-       spi_profile refusal refusal_longframe"
+       spi_profile refusal refusal_longframe explore"
+# EMULATION_TESTS names a subset (`make explore-deep`: explore alone)
+tests=${EMULATION_TESTS:-$tests}
 
 status=0
 for t in $tests; do
@@ -168,6 +176,12 @@ for t in $tests; do
     refusal) extra="$extra -DDW1000_WITH_SPI_COUNT=1
 		    -Wl,--wrap=_dw1000_spi_send
 		    -Wl,--wrap=_dw1000_spi_recv" ;;
+    # explore.c is two files, its engine apart; it lands inputs through
+    # the gap and read hooks, jumps the sim's clock (test hooks), runs
+    # dw1000_now() on the sim's clock and watches every SPI transfer
+    explore) extra="$extra $top/tests/emulation/explore_engine.c
+		    -DDW1000_EMULATION_TEST_HOOKS=1 -Wl,--wrap=dw1000_now
+		    -Wl,--wrap=_dw1000_spi_send -Wl,--wrap=_dw1000_spi_recv" ;;
     spi_profile) extra="$extra -DDW1000_WITH_PROFILING_SPI=1
 			-Wl,--wrap=_dw1000_spi_send
 			-Wl,--wrap=_dw1000_spi_recv" ;;
