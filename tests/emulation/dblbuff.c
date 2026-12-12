@@ -2619,38 +2619,138 @@ step_extended_refusal_writes_nothing(dw1000_t *dw, struct fx *f)
 #endif
 
 #if DW1000_WITH_PROPRIETARY_LONG_FRAME
+/* The model's CRC (port/emulation/dw/osal/src/core.c), for a long frame
+ * with a good FCS. */
+uint16_t e_crc16_ccitt(const uint8_t *src, size_t len);
+
+/* A long frame (RX1_FRAME_LEN octets, octet i holding i & 0xff, a good
+ * FCS) landed in the second buffer, set 1, which Errata 1.4 3.2 (RX-1)
+ * corrupts: a first frame into set 0 is released (HRBPT), the host is
+ * then on set 1, and the long frame lands there, unreported and unread.
+ * NULL, or why the premise did not arise.
+ */
+#define RX1_FRAME_LEN   200
+
+static const char *
+rx1_long_frame_in_set1(dw1000_t *dw, struct fx *f)
+{
+    static uint8_t frame[RX1_FRAME_LEN];
+    int         host, ic;
+    uint32_t    st;
+    uint16_t    fcs;
+    const char *why;
+
+    if ((why = deliver(dw, f)) != NULL)
+	return why;
+    clear_rx_status(dw);
+    hrbpt(dw);
+
+    for (size_t i = 0 ; i < RX1_FRAME_LEN - 2 ; i++)
+	frame[i] = (uint8_t)i;
+    fcs = e_crc16_ccitt(frame, RX1_FRAME_LEN - 2);
+    frame[RX1_FRAME_LEN - 2] = (uint8_t)(fcs & 0xff);
+    frame[RX1_FRAME_LEN - 1] = (uint8_t)(fcs >> 8);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    fx_quiet(f);
+
+    st = sys_status(dw);
+    buffer_pointers(dw, &host, &ic);
+    if (!(st & DW1000_FLG_SYS_STATUS_RXFCG) || (host != 1) || (ic != 0))
+	return REASON("the long frame is not held in set 1 (SYS_STATUS"
+		      " 0x%08" PRIx32 ", HSRBP %d, ICRBP %d)", st, host, ic);
+    return NULL;
+}
+
+/* RX_BUFFER octet 128 in the set the host is on. */
+static uint8_t
+rx1_octet128(dw1000_t *dw)
+{
+    uint8_t b = 0;
+    _dw1000_reg_read(dw, DW1000_REG_RX_BUFFER, 128, &b, 1);
+    return b;
+}
+
+/* Errata 1.4 3.2 (RX-1), the model: "The 129th octet (i.e. buffer offset
+ * index[128]) of the second RX buffer ... gets corrupted when the user
+ * writes TX data at offsets greater than index 127, and issues a TX send
+ * command, before reading the received frame." Register writes, no
+ * driver send: a send command after a TX write that stops at index 127
+ * leaves the octet; one after a write reaching index 128 changes it.
+ */
+static const char *
+step_errata_rx1_model(dw1000_t *dw, struct fx *f)
+{
+    static uint8_t data[130];
+    uint8_t     got;
+    const char *why;
+
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    if ((why = rx1_long_frame_in_set1(dw, f)) != NULL)
+	return why;
+    memset(data, 0x33, sizeof(data));
+
+    /* TX data up to index 127: a send command corrupts nothing */
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+			DW1000_FLG_SYS_CTRL_TRXOFF);
+    _dw1000_reg_write(dw, DW1000_REG_TX_BUFFER, 0, data, 128);
+    dw1000_tx_fctrl(dw, 130, 0, DW1000_TX_IMMEDIATE);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+			DW1000_FLG_SYS_CTRL_TXSTRT);
+    fx_quiet(f);
+
+    /* TX data at index 128: the next send command corrupts octet 128 */
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+			DW1000_FLG_SYS_CTRL_TRXOFF);
+    _dw1000_reg_write(dw, DW1000_REG_TX_BUFFER, 0, data, 130);
+    dw1000_tx_fctrl(dw, 132, 0, DW1000_TX_IMMEDIATE);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+			DW1000_FLG_SYS_CTRL_TXSTRT);
+    fx_quiet(f);
+
+    got = rx1_octet128(dw);
+    dw1000_txrx_off(dw);
+    if (got == 128)
+	return "RX_BUFFER octet 128 of the second buffer is intact after a"
+	       " send command following a TX write past index 127";
+    return NULL;
+}
+
 /* Errata 1.4 3.2 (RX-1), before the pass: a frame has landed and no
  * dw1000_process_events() has reported it, so the driver holds nothing
- * (rx_held is the pass's own) while the chip holds a frame the host has
- * not read. A 200 octet send then reaches TX index 128 just the same,
- * and must be refused just the same. The model does not corrupt the
- * buffer as the chip would, so the refusal is what is checked.
+ * (rx_held is the pass's own) while the chip holds, in its second
+ * buffer, a frame the host has not read. A 200 octet send then reaches
+ * TX index 128 just the same, and must be refused just the same, the
+ * held frame's octet 128 intact (step_errata_rx1_model() shows the
+ * model corrupts it otherwise).
  */
 static const char *
 step_errata_rx1_unreported(dw1000_t *dw, struct fx *f)
 {
     static uint8_t big[200];
     const char *why;
-    uint32_t    st;
+    uint8_t     got;
 
     if ((why = restart(dw, f)) != NULL)
 	return why;
-
-    if ((why = deliver(dw, f)) != NULL)
+    if ((why = rx1_long_frame_in_set1(dw, f)) != NULL)
 	return why;
-    if (! ((st = sys_status(dw)) & DW1000_FLG_SYS_STATUS_RXFCG))
-	return REASON("no frame stands before the send (SYS_STATUS"
-		      " 0x%08" PRIx32 ")", st);
     if (dw->rx_held)
 	return "rx_held is set with no pass run: not the unreported case";
 
     memset(big, 0x33, sizeof(big));
     const int rc = dw1000_tx_send(dw, big, sizeof(big), DW1000_TX_IMMEDIATE);
+    fx_quiet(f);
+    got = rx1_octet128(dw);
+    dw1000_txrx_off(dw);
     if (rc != DW1000_TX_ERR_BUFFER_HELD)
 	return REASON("a 200 byte payload with an unreported frame standing"
 		      " answered %d, not DW1000_TX_ERR_BUFFER_HELD (%d):"
 		      " that write reaches TX index 128",
 		      rc, DW1000_TX_ERR_BUFFER_HELD);
+    if (got != 128)
+	return REASON("the held frame's octet 128 reads 0x%02x, not 0x80:"
+		      " corrupted (errata RX-1)", got);
     return NULL;
 }
 #endif
@@ -3438,6 +3538,8 @@ main(void)
     step("errata RX-1 long send",   step_errata_rx1(&dw, f));
     step("errata RX-1 long send before the pass",
                                     step_errata_rx1_unreported(&dw, f));
+    step("errata RX-1 in the model: octet 128 of the second buffer",
+                                    step_errata_rx1_model(&dw, f));
 #endif
 #if DW1000_WITH_SPI_COUNT && DW1000_WITH_EXTENDED_SEND
     step("a refused extended send writes none of its frame",

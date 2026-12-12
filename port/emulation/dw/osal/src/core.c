@@ -90,6 +90,8 @@ static void e_digital_reset_locked(struct emu_core *c) {
     c->rbp_host = 0;
     c->rbp_ic   = 0;
     c->pending  = 0;
+    c->tx_past_127 = false;
+    c->rx1_unread  = false;
 
     // Nothing has been received, so there are no flags of a last one
     e_rx_live_clear_locked(c);
@@ -344,6 +346,11 @@ void emu_core_spi_write(struct emu_core *c, emu_time_t now, uint8_t reg,
 
     E_REG_HOST_WRITE_IDX(c, reg, offset, data, datalen);
 
+    /* Errata 1.4 3.2 (RX-1): "TX data at offsets greater than index
+     * 127", one of its conditions (e_rx1_send_locked()). */
+    if ((reg == DW1000_REG_TX_BUFFER) && (offset + datalen > 128))
+	c->tx_past_127 = true;
+
     e_soft_reset_locked(c, reg, offset, data, datalen);
 
     /* LDELOAD, OTP_CTRL bit 15 (UM 7.2.46.3, p. 193): "Set LDELOAD to 1
@@ -527,6 +534,12 @@ void emu_core_spi_read(struct emu_core *c, emu_time_t now, uint8_t reg,
 	e_acc_read(c, offset, data, datalen);
     else
 	E_REG_HOST_READ_IDX(c, reg, offset, data, datalen );
+
+    /* Errata 1.4 3.2 (RX-1) corrupts the frame of the second buffer only
+     * "before reading the received frame": a host read of RX_BUFFER
+     * there is that reading. */
+    if ((reg == DW1000_REG_RX_BUFFER) && (E_SWINGSET_HOST(c) == 1))
+	c->rx1_unread = false;
 
     /* And the swinging bits of SYS_STATUS are the chip's flags of its
      * last reception, not the set's storage, whenever the two buffer

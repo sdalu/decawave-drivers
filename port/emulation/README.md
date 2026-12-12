@@ -518,6 +518,18 @@ Tests: `tests/emulation/timing.c`, `step_airtime_phases_and_cut`,
   into a buffer writes it whole. Tests: `step_overrun`,
   `step_overrun_recovered_in_the_pass` (`tests/emulation/dblbuff.c`),
   `step_polled_overrun_*` (`tests/emulation/timing.c`).
+- **Errata RX-1** (errata 1.4 §3.2, p. 7): "The 129th octet (i.e.
+  buffer offset index[128]) of the second RX buffer (i.e. the one
+  accessed when HSRBP = 1) gets corrupted when the user writes TX data
+  at offsets greater than index 127, and issues a TX send command,
+  before reading the received frame". Gated on the three: double
+  buffering; a host `TX_BUFFER` write reaching index 128 since the last
+  send command (`TXSTRT`, taken or dropped, spends it); the frame the IC
+  wrote into set 1 not yet read (a host `RX_BUFFER` read on set 1 is
+  the reading). The errata gives no value: the model inverts the octet,
+  once per frame. Tests: `step_errata_rx1_model`,
+  `step_errata_rx1_unreported` (`tests/emulation/dblbuff.c`, long-frame
+  build).
 
 | `RXAUTR` re-enables after              | Double buffered | Single buffered |
 |----------------------------------------|-----------------|-----------------|
@@ -631,7 +643,7 @@ frame arrives                                   + lde_delay
   `AGC_CTRL`, `EXT_SYNC`, `RF_CONF`, `FS_CTRL`, `AON`, `PMSC`,
   `TX_POWER`, `OTP_IF` (but `LDELOAD`), `DRX_CONF` (but `DRX_PRETOC`, `DRX_TUNE2`,
   `RXPACC_NOSAT`, `DRX_CAR_INT`).
-- **Errata 1.4**: none of TX-1, RX-1, IRQ-1.
+- **Errata 1.4**: neither TX-1 nor IRQ-1 (RX-1 is, above).
 - **The overrun's persisting error state** (UM §4.3.5, figure 14): the
   receiver-only reset it calls for changes nothing here (above, "The
   soft reset"); `RX_BUFFER` keeps the frames.

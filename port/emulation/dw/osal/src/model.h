@@ -173,6 +173,14 @@ struct emu_core {
     int			rbp_ic;
     unsigned		pending;
 
+    /* Errata 1.4 3.2 (RX-1), its two conditions (e_rx1_send_locked()):
+     * the host has written TX_BUFFER past index 127 since the last send
+     * command, and the frame in the second buffer (set 1, HSRBP = 1) has
+     * not been read since the IC wrote it.
+     */
+    bool		tx_past_127;
+    bool		rx1_unread;
+
     /* The chip's own flags of its last completed reception: the swinging
      * status bits it wrote for that frame (RXDFR|RXFCG|LDEDONE, or
      * RXDFR|RXFCE|LDEDONE for a bad CRC), kept beside the two register
@@ -357,6 +365,7 @@ void e_dblbuff_publish_locked(struct emu_core *c);
 void e_dblbuff_toggle_host_locked(struct emu_core *c);
 void e_dblbuff_advance_ic_locked(struct emu_core *c);
 void e_dblbuff_corrupt_locked(struct emu_core *c);
+void e_rx1_send_locked(struct emu_core *c);
 void e_rx_phase_cut_locked(struct emu_core *c);
 bool e_rx_arrival_locked(struct emu_core *c, emu_time_t now,
                          const struct emu_rx *rx, bool *taken);

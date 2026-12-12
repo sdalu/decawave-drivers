@@ -130,6 +130,9 @@ void e_tx_start_locked(struct emu_core *c, emu_time_t now) {
      * reports the frame sent (DW1000_RSVC_TX_DONE).
      */
 
+    /* Errata 1.4 3.2 (RX-1): the send command, taken or dropped below. */
+    e_rx1_send_locked(c);
+
     /* Asked for by dw1000_emulation_drop_next_start(): the start is
      * taken and nothing happens, as under Errata TX-1.
      */

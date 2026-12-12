@@ -124,6 +124,32 @@ void e_dblbuff_advance_ic_locked(struct emu_core *c) {
 	      c->rbp_ic, c->rbp_host, c->pending);
 }
 
+/* A send command (TXSTRT): Errata 1.4 3.2 (RX-1), p. 7.
+ *
+ * "The 129th octet (i.e. buffer offset index[128]) of the second RX
+ * buffer (i.e. the one accessed when HSRBP = 1) gets corrupted when the
+ * user writes TX data at offsets greater than index 127, and issues a TX
+ * send command, before reading the received frame." Gated on all three:
+ * double buffering, a write past TX index 127 since the last send
+ * command (tx_past_127), and the frame the IC wrote into set 1 not read
+ * by the host since (rx1_unread). The errata gives no value: the model
+ * inverts the octet, once per frame (rx1_unread is spent), so that it is
+ * no longer the frame's. Every send command spends tx_past_127, whether
+ * the start is then taken or dropped.
+ */
+void e_rx1_send_locked(struct emu_core *c) {
+    const bool past = c->tx_past_127;
+
+    c->tx_past_127 = false;
+    if (!past || !c->dblbuff || !c->rx1_unread)
+	return;
+
+    c->rx1_unread = false;
+    E_REG_KEY(c, RX_BUFFER)->data[1][128] ^= 0xff;
+    EMU_WARNING("errata RX-1: RX_BUFFER octet 128 of the second buffer"
+		" corrupted by a send after a TX write past index 127");
+}
+
 /* An overrun has corrupted the frames both buffers hold.
  *
  * UM 4.3.5 (p. 39): "The overrun condition results in the corruption of
@@ -697,6 +723,8 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 
     // Update RX_BUFFER
     memcpy(E_REG_DATA_KEY(c, RX_BUFFER), rx->frame, framelen);
+    if (E_SWINGSET_IC(c) == 1)
+	c->rx1_unread = true;          // Errata 1.4 RX-1, e_rx1_send_locked()
 
     /* The accumulator, the plan's CIR, zeros without the test hooks.
      * One memory, outside the swinging set of UM table 7, so the next
