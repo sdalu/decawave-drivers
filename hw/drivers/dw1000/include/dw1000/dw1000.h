@@ -2411,6 +2411,28 @@ void dw1000_txrx_set_time(dw1000_t *dw, uint64_t time);
  */
 void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear);
 
+/** _dw1000_trxoff_tail(): SYS_MASK was written 0 before the TRXOFF */
+#define _DW1000_TRXOFF_MASKED	0x01
+/** _dw1000_trxoff_tail(): double buffered, hold the swinging group */
+#define _DW1000_TRXOFF_HOLD	0x02
+
+/**
+ * @internal
+ * @brief What follows a TRXOFF write
+ *
+ * The status clear of @p clear and what it implies (the double buffer
+ * pointers re-aligned, rx_exposed), the state off, the forced TX clock
+ * and the transmit wake mask released, and per @p how the swinging
+ * group held out of SYS_MASK and SYS_MASK restored. Shared by
+ * _dw1000_txrx_off(), the late refusal of a delayed send, and the SFD
+ * hotfix of dw1000_configure().
+ *
+ * @param dw        driver context
+ * @param clear     event status bits to clear (none when 0)
+ * @param how       _DW1000_TRXOFF_MASKED, _DW1000_TRXOFF_HOLD, or 0
+ */
+void _dw1000_trxoff_tail(dw1000_t *dw, uint32_t clear, unsigned how);
+
 /**
  * @internal
  * @brief Whether the send in progress never began, clearing it if so

@@ -1459,14 +1459,18 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
     // No start is waiting once the radio is off
     dw->rx_delayed = 0;
 
-    // Clear interrupt mask (restored below from dw->sys_mask)
+    // Clear interrupt mask (restored from dw->sys_mask by the tail)
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
 
     // Disable the radio
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 		       DW1000_FLG_SYS_CTRL_TRXOFF);
 
-    
+    _dw1000_trxoff_tail(dw, clear,
+			_DW1000_TRXOFF_MASKED | _DW1000_TRXOFF_HOLD);
+}
+
+void _dw1000_trxoff_tail(dw1000_t *dw, uint32_t clear, unsigned how) {
     // UM §7.2.17: System Event Status Register
     // Clear the requested events bits (done by writting 1 to them)
     if (clear != 0)
@@ -1497,7 +1501,12 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
     // the TX clock it forced on (Errata 1.4 §3.1) has to be released too
     _dw1000_tx_clock_release(dw);
 
-    // Restore interrupt mask, from the driver's copy: this also puts
+    // The TRXOFF took down any receiver that was up. Double buffered,
+    // with _DW1000_TRXOFF_HOLD, the swinging group leaves the mask with
+    // it.
+    //
+    // With _DW1000_TRXOFF_MASKED, SYS_MASK was written 0 before the
+    // TRXOFF: restored from the driver's copy, which also puts
     // back a mask the chip lost to a corrupted write. Double buffered,
     // without the swinging group until the receiver is up again: the
     // sync above may have left the host on a released buffer whose
@@ -1512,10 +1521,16 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
     // buffer's bits carry no detect bit (_dw1000_rx_stale()) and stay
     // held, as does a group held already. One status read, paid by a
     // TRXOFF that keeps the receive events with the group unmasked.
-    if (dw->config->dblbuff && ! dw->rx_irq_held &&
-	_dw1000_rx_irq_holdable(dw, clear))
+    //
+    // Not masked before the TRXOFF, SYS_MASK is written only when the
+    // hold changes it, and then once: the wake release writes it, when
+    // there is one.
+    const bool hold = (how & _DW1000_TRXOFF_HOLD) && dw->config->dblbuff &&
+		      ! dw->rx_irq_held && _dw1000_rx_irq_holdable(dw, clear);
+    if (hold)
 	dw->rx_irq_held = 1;
-    _dw1000_irq_mask_write(dw);
+    if ((how & _DW1000_TRXOFF_MASKED) || (hold && ! dw->tx_wake))
+	_dw1000_irq_mask_write(dw);
 
     // After the restore, which would otherwise put it back: nothing is
     // pending any more, so no completion owes a receiver restart
@@ -1853,7 +1868,6 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 	// as well other flags
 	_dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
 			   DW1000_FLG_SYS_CTRL_TRXOFF);
-	_dw1000_state_off(dw);
 #if DW1000_WITH_PROFILING
 	// Where the latency sample of a refused attempt ends: right after
 	// the TRXOFF write that cancels it, so a refused sample holds that
@@ -1862,25 +1876,14 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 	dw->tx_latency_end = dw1000_get_system_time(dw);
 #endif
 
-	// Nothing is pending anymore: let the TX clock be sequenced again
-	// (Errata 1.4 §3.1)
-	_dw1000_tx_clock_release(dw);
-
-	// The TRXOFF took down any receiver that was up. Double buffered,
-	// the swinging group leaves the mask with it: a released buffer's
-	// bits would hold the line up (_dw1000_irq_mask_write()). Not over
-	// a frame or a CRC error standing unreported, which the TRXOFF
-	// keeps: its pass is due, and the masked group would drop the line
-	// under it. One SYS_STATUS read with the group unmasked, and one
-	// SYS_MASK write at most, the wake release's when there is one.
-	const bool hold = dw->config->dblbuff && ! dw->rx_irq_held &&
-			  _dw1000_rx_irq_holdable(dw, 0);
-	if (hold)
-	    dw->rx_irq_held = 1;
-	if (dw->tx_wake)
-	    _dw1000_tx_wake_release(dw);
-	else if (hold)
-	    _dw1000_irq_mask_write(dw);
+	// Nothing is pending anymore: the state off, the TX clock
+	// sequenced again (Errata 1.4 §3.1), and double buffered the
+	// swinging group out of the mask with the receiver the TRXOFF took
+	// down. Not over a frame or a CRC error standing unreported, which
+	// the TRXOFF keeps: its pass is due, and the masked group would
+	// drop the line under it. One SYS_STATUS read with the group
+	// unmasked, and one SYS_MASK write at most.
+	_dw1000_trxoff_tail(dw, 0, _DW1000_TRXOFF_HOLD);
 
 	return DW1000_TX_ERR_TOO_LATE;
     }

@@ -538,7 +538,8 @@ and `_dw1000_tx_clock_release()` releases it wherever the send stops
 being pending: its completion in `dw1000_process_events()`, a completion
 consumed by the next send, a send found dropped, `dw1000_txrx_off()`, the
 late refusal of `dw1000_tx_start()`, and the SFD hotfix that
-`dw1000_configure()` ends with (it aborts whatever was armed). Each of
+`dw1000_configure()` ends with (it aborts whatever was armed). The last
+three share what follows their TRXOFF, `_dw1000_trxoff_tail()`. Each of
 those also releases the transmit wake mask (`_dw1000_tx_wake_release()`),
 the `TXFRS` unmask made for a receiver restart owed at the completion,
 or for a double-buffered response-expected send. Without the clock force a send whose programmed time falls just

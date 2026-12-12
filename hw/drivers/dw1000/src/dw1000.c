@@ -974,10 +974,7 @@ void _dw1000_radio_tuning(dw1000_t *dw) {
     // reading TX would refuse the next send until the dropped-send
     // check gave up on it and reported it through tx_dropped, the TX
     // clock forced on for it (Errata 1.4 §3.1) all that while.
-    _dw1000_state_off(dw);
-    dw->tx_suspect = 0;
-    _dw1000_tx_clock_release(dw);
-    _dw1000_tx_wake_release(dw);
+    _dw1000_trxoff_tail(dw, 0, 0);
 }
 
 
