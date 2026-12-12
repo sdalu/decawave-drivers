@@ -448,3 +448,30 @@ that no caller relies on its status read there.
 
 **Cost**: one `SYS_STATUS` read less per single buffered start, which
 changes the SPI counts tabulated for a reception.
+
+## Explorer findings off the thesis paths
+
+**Status**: deferred. The bounded exhaustive explorer
+(`tests/emulation/explore.c`) finds these at the commit that adds this
+entry; each is listed in its `expected[]` with a replayable sequence
+(`EXPLORE_CONFIG=<config> EXPLORE_REPLAY=<sequence>`). None is on a
+path the bench uses: the nodes run double buffered, RXAUTR clear,
+`rx_keep_on`, event-driven, configured once, with no delayed receive;
+the probe's rx role adds RXAUTR; the Pi probe runs single buffered and
+re-arms from its callbacks; no host there uses the polled receive API.
+Each fix is designed when its path is first used.
+
+| Id | Case | Why off the paths |
+| :-- | :-- | :-- |
+| W4 | a frame landed during a pass that sends from `rx_ok` is left with the swinging interrupts held | needs a `dw1000_configure()` while listening |
+| L1 | the TRXOFF clear in `_dw1000_radio_tuning()` and in a late delayed start wipes an unreported frame | a reconfigure while listening, or a delayed receive |
+| T1 | single buffered, a response-expected send over an unreported frame: WAIT4RESP's receiver overwrites it | the bench's two-way exchanges have one frame in flight |
+| O1 | `dw1000_txrx_off()` with both buffers held leaves `RXFCG` standing (the clear does not take, `DW1000.md`) | no double buffered host stops the receiver with both held |
+| P1 | the polled acknowledgement's release ignores RXRFTO and a host enable when deciding the receiver is up | the polled receive API |
+| P2 | `dw1000_rx_is_status_done()` returns the chip's record with the pointers aligned | the polled receive API |
+| P3 | `dw1000_rx_clear_status_done()` releases an event the host never read | the polled receive API, an inherent race of its shape |
+| P4 | `dw1000_tx_clear_status_done()` after a response leaves the `rx_keep_on` receiver down | the polled API with `rx_keep_on` and RXAUTR |
+| R1 | `dw1000_rx_clear_status_done()` writes the receiver reset with the receiver up | the polled receive API |
+
+**Cost**: one design each; the explorer checks the fix by losing its
+`expected[]` entry.
