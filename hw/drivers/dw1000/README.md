@@ -282,7 +282,8 @@ driver clears the four itself before the start: measured, a standing
 send goes out.
 
 A completion standing when the next send starts is taken over by that
-send: the previous frame went out, the transmitter is free, and no
+send, the host's own `dw1000_txrx_idle()` between them or not: the
+previous frame went out, the transmitter is free, and no
 `tx_done` is called for it. `dw1000_tx_get_consumed()` counts these, so
 a host counting its `tx_done` calls can add them back; the two together
 are the frames that went out.
@@ -408,6 +409,23 @@ After an error or a timeout the receiver is left off. Re-enabling it is
 the callback's job, or `RXAUTR`'s if you set `cfg->rxauto`. Decawave's
 driver re-enables inside its ISR; this one does not, deliberately, so
 that a host decides when to listen again.
+
+### A polling host reads the frame out, then acknowledges it
+
+A host that polls `dw1000_rx_is_status_done()` instead of calling
+`dw1000_process_events()` reads the frame out first, then calls
+`dw1000_rx_clear_status_done()`, the order `rx_ok` has inside a pass.
+The acknowledgement can enable the receiver (`rx_keep_on`, a
+`dw1000_rx_start()` recorded over a send): single buffered into the one
+buffer the frame is in, where the next frame overwrites it. Double
+buffered under `rxauto` it toggles the host onto the other buffer. A
+frame read after the acknowledgement may be the next one.
+
+```
+poll   dw1000_rx_is_status_done()      RXFCG
+read   dw1000_rx_get_frame_length(), dw1000_rx_read_frame_data(), ...
+ack    dw1000_rx_clear_status_done()   receiver back, buffer released
+```
 
 ### `dw1000_process_events()` returns whether anything was handled
 
@@ -931,6 +949,24 @@ changes since 1.8.1 a host may have to act on.
   read per `dw1000_rx_start()` while the receiver has been up since the
   last frame reported or the last `dw1000_txrx_off()`; none for a start
   made from `rx_ok`.
+- A send refused for its arguments (`DW1000_TX_ERR_FRAME_SIZE`,
+  `DW1000_TX_ERR_BUFFER_HELD`, `DW1000_TX_ERR_MODE`,
+  `DW1000_TX_ERR_TIMESTAMP`, `DW1000_TX_ERR_LEAD`) is refused before
+  the send idles the transceiver, and changes nothing: a `WAIT4RESP`
+  receiver stays up, its response reported, and a completion standing
+  is left to its pass, no longer taken over. Such a send made while
+  one is on the air answers that refusal, not `DW1000_TX_ERR_BUSY`.
+- A completion that `dw1000_txrx_idle()` kept over a send in progress
+  is consumed by the next send or `dw1000_tx_start()` and counted by
+  `dw1000_tx_get_consumed()`, where that start wiped it uncounted. One
+  `SYS_STATUS` read at that start; `dw1000_t` gains `tx_kept`.
+- A `dw1000_rx_start()` made over a receive error or timeout not yet
+  reported, its interrupt unmasked, no longer enables the receiver for
+  that event's pass to turn off again: the start is recorded, as over a
+  send, and made by that pass after the UM 4.1.6 receiver reset. Both
+  buffer modes. Double buffered, one `SYS_STATUS` read per
+  `dw1000_rx_start()` while the receiver has been up since the last
+  `dw1000_txrx_off()`, when a receive error or timeout is unmasked.
 - Single buffered, after a response-expected send whose completion was
   taken outside a pass (`dw1000_tx_clear_status_done()`, a send or a
   start made over it), the next good frame leaves the state at
@@ -981,6 +1017,30 @@ changes since 1.8.1 a host may have to act on.
   receiver has already stopped on a frame, an error or a timeout. One
   `SYS_STATUS` read per polled acknowledgement that finds the receiver
   up, with a start recorded or `rx_keep_on` set.
+- `dw1000_tx_clear_status_done()` that applies an owed receiver reset
+  reads `SYS_STATUS` once more after its `TRXOFF`, and leaves the
+  receiver off, the state idle and the reset owed when a response, an
+  error or a timeout landed after its first read: that response is the
+  host's to read, no longer reset and enabled over.
+- Under `rxauto`, `dw1000_rx_clear_status_done()` after an error or a
+  timeout other than `RXRFTO` turns off the receiver `RXAUTR` enabled
+  again, keeping the events, before the UM 4.1.6 reset, then enables
+  it: the `TRXOFF`'s three SPI writes, one `SYS_STATUS` read (two
+  double buffered) and the `RXENAB` more.
+- Double buffered under `rxauto`, `dw1000_rx_clear_status_done()` after
+  a good frame toggles the host onto the other buffer (`HRBPT`), where
+  the next frame was never reported and the one after overran both.
+  The receive events are cleared with the interrupts masked, `RXDFR`,
+  `RXFCG` and `LDEDONE` left out, as the pass clears them. One
+  `SYS_STATUS` read, two `SYS_MASK` writes and the `HRBPT` write more.
+  The frame is read out before the acknowledgement.
+- Double buffered, `dw1000_rx_clear_status_done()` over a standing
+  `RXOVRR` (a third frame landed with both buffers held: under
+  `rxauto`, or after `dw1000_rx_start()` calls over frames not yet
+  read) recovers the overrun as `dw1000_process_events()` does: both
+  buffers dropped, the receiver reset, `rx_error` called with the
+  status word, then a receiver `rx_keep_on` keeps on put back. The
+  host was left with `RXOVRR` standing and no frame reported again.
 - `dw1000_t` gains fields (`sys_mask`, `rx_rearm_time`, `rx_delayed`,
   `rx_irq_held`, `rx_pass`, `rx_exposed`, `rx_w4r_taken`): a host that
   sizes or copies it rebuilds.

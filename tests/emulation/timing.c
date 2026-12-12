@@ -3398,6 +3398,7 @@ step_keep_on_after_refused_send(dw1000_t *dw, struct fx *f)
 }
 
 static int      refused_in_cb_rc;
+static unsigned refused_in_cb_pmsc_before;
 static unsigned refused_in_cb_pmsc;
 
 /* An rx_ok that makes a send the driver refuses (a payload past the
@@ -3411,6 +3412,7 @@ cb_rx_ok_send_refused(dw1000_t *dw, uint32_t status, size_t length,
     (void)status; (void)length; (void)rng;
     evt.rx_ok = true;
     memset(big, 0x5a, sizeof(big));
+    refused_in_cb_pmsc_before = sys_state_pmsc(dw);
     refused_in_cb_rc   = dw1000_tx_send(dw, big, sizeof(big),
 					DW1000_TX_IMMEDIATE);
     refused_in_cb_pmsc = sys_state_pmsc(dw);
@@ -3703,11 +3705,11 @@ receiver_is_up(dw1000_t *dw)
 }
 
 /* rx_keep_on: send A goes out of a listening receiver, and send B is
- * made before A's completion is processed. B takes that completion
- * over, then is refused (a payload past the frame ceiling). Nothing is
- * on the air and no completion is left to run a pass, so the receiver
- * must be up when B returns: README, "rx_keep_on": the receiver stays
- * off only while a send is on the air.
+ * made before A's completion is processed. B is refused for its size (a
+ * payload past the frame ceiling) before it touches anything, so A's
+ * completion stands, unconsumed, and its pass puts the receiver back:
+ * README, "rx_keep_on": the receiver stays off only while a send is on
+ * the air.
  */
 static const char *
 keep_on_refused_over_completion_frozen(dw1000_t *dw, struct fx *f)
@@ -3760,10 +3762,17 @@ keep_on_refused_over_completion_frozen(dw1000_t *dw, struct fx *f)
 		     DW1000_TX_ERR_FRAME_SIZE);
 	goto done;
     }
-    if (!receiver_is_up(dw))
-	why = REASON("PMSC reads %u after send B refused over send A's"
-		     " completion (state %u, rx_want %u): the receiver kept"
-		     " on is down, and nothing restarts it",
+    if (!_dw1000_tx_pending(dw) || !dw1000_tx_is_status_done(dw)) {
+	why = REASON("state %u after send B refused for its size: send A's"
+		     " completion was taken over by a send that changes"
+		     " nothing", (unsigned)dw->state);
+	goto done;
+    }
+    dw1000_process_events(dw);        /* the pass for the line seen */
+    if (!evt.tx_done || !receiver_is_up(dw))
+	why = REASON("tx_done %d, PMSC %u after send A's completion pass"
+		     " (state %u, rx_want %u): the receiver kept on is down,"
+		     " and nothing restarts it", (int)evt.tx_done,
 		     sys_state_pmsc(dw), (unsigned)dw->state,
 		     (unsigned)dw->rx_want);
 
@@ -3781,9 +3790,9 @@ step_keep_on_refused_over_completion(dw1000_t *dw, struct fx *f)
 
 /* Without the policy: a dw1000_rx_start() over send A on the air is
  * recorded and answers 0, to be honoured at A's completion. Send B,
- * made before that completion is processed, takes it over and is
- * refused. No pass is left to honour the start, so the receiver must be
- * up when B returns.
+ * made before that completion is processed, is refused for its size
+ * before it touches anything: A's completion stands, and its pass makes
+ * the recorded start.
  */
 static const char *
 recorded_start_refused_over_completion_frozen(dw1000_t *dw, struct fx *f)
@@ -3828,10 +3837,17 @@ recorded_start_refused_over_completion_frozen(dw1000_t *dw, struct fx *f)
 		     DW1000_TX_ERR_FRAME_SIZE);
 	goto done;
     }
-    if (!receiver_is_up(dw))
-	why = REASON("PMSC reads %u after send B refused over send A's"
-		     " completion (state %u, rx_want %u): the start recorded"
-		     " over send A was never made", sys_state_pmsc(dw),
+    if (!_dw1000_tx_pending(dw) || !dw1000_tx_is_status_done(dw)) {
+	why = REASON("state %u after send B refused for its size: send A's"
+		     " completion was taken over by a send that changes"
+		     " nothing", (unsigned)dw->state);
+	goto done;
+    }
+    dw1000_process_events(dw);        /* the pass for the line seen */
+    if (!evt.tx_done || !receiver_is_up(dw))
+	why = REASON("tx_done %d, PMSC %u after send A's completion pass"
+		     " (state %u, rx_want %u): the start recorded over send A"
+		     " was never made", (int)evt.tx_done, sys_state_pmsc(dw),
 		     (unsigned)dw->state, (unsigned)dw->rx_want);
 
 done:
@@ -4184,10 +4200,12 @@ keep_on_refused_beside_completion_frozen(dw1000_t *dw, struct fx *f)
 	why = "the 200 octet send from rx_ok was accepted";
 	goto done;
     }
-    if ((refused_in_cb_pmsc == 5) || (refused_in_cb_pmsc == 3)) {
-	why = REASON("PMSC read %u after the refused send inside rx_ok:"
-		     " the receiver was started over the buffer being read",
-		     refused_in_cb_pmsc);
+    if (((refused_in_cb_pmsc == 5) || (refused_in_cb_pmsc == 3)) &&
+	(refused_in_cb_pmsc_before != refused_in_cb_pmsc)) {
+	why = REASON("PMSC read %u after the refused send inside rx_ok, %u"
+		     " before it: the receiver was started over the buffer"
+		     " being read", refused_in_cb_pmsc,
+		     refused_in_cb_pmsc_before);
 	goto done;
     }
     pmsc = sys_state_pmsc(dw);
@@ -8615,6 +8633,21 @@ done:
     return why;
 }
 
+/* Turns the transceiver off and pays a receiver reset still owed (a
+ * start applies it), so that no step leaves rx_reset_due to the next:
+ * left set, the next step's first start or response-expected send
+ * would take a path its own setup never asked for. The done path of
+ * every step built on owed_reset_over_w4r_send() ends with it. */
+static void
+owed_reset_paid(dw1000_t *dw)
+{
+    dw1000_txrx_off(dw);
+    if (dw->rx_reset_due) {
+	dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+	dw1000_txrx_off(dw);
+    }
+}
+
 /* A bad frame latched, then a send expecting a response made over it
  * and held on the air for 100 ms, and the pass that reports the error
  * over that send: the receiver reset UM 4.1.6 asks for is owed, the
@@ -8742,7 +8775,7 @@ done:
 		       0xF0);
     sim_cfgp->cb.tx_done = cb_tx_done;
     dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
-    dw1000_txrx_off(dw);
+    owed_reset_paid(dw);
     return why;
 }
 
@@ -8802,7 +8835,7 @@ done:
     fx_unlock(f);
     _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
 		       0xF0);
-    dw1000_txrx_off(dw);
+    owed_reset_paid(dw);
     return why;
 }
 
@@ -9085,11 +9118,7 @@ done:
 		       0xF0);
     sim_cfgp->cb.tx_done = cb_tx_done;
     dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
-    dw1000_txrx_off(dw);
-    if (dw->rx_reset_due) {          /* paid, not carried to later steps */
-	dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
-	dw1000_txrx_off(dw);
-    }
+    owed_reset_paid(dw);
     return why;
 }
 
@@ -9197,11 +9226,7 @@ done:
     fx_unlock(f);
     _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
 		       0xF0);
-    dw1000_txrx_off(dw);
-    if (dw->rx_reset_due) {          /* paid, not carried to later steps */
-	dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
-	dw1000_txrx_off(dw);
-    }
+    owed_reset_paid(dw);
     return why;
 }
 
@@ -10599,7 +10624,7 @@ step_dropped_after_abandoned(dw1000_t *dw, struct fx *f)
  * applied to a receiver that is down. dw1000_rx_start() over the
  * standing completion of a response-expected send finds WAIT4RESP's
  * receiver up: it is taken down before the reset and enabled after it,
- * as the completion's pass does (_dw1000_rx_reset_w4r()); the manual
+ * as the completion's pass does (_dw1000_rx_reset_up()); the manual
  * says nothing of a reset applied to a listening receiver.
  *
  * The model drops the enable that start writes
@@ -10640,7 +10665,7 @@ owed_reset_finds_receiver_down_frozen(dw1000_t *dw, struct fx *f)
 done:
     fx_lock(f)->tx_done_delay = 0;
     fx_unlock(f);
-    dw1000_txrx_off(dw);
+    owed_reset_paid(dw);
     return why;
 }
 
@@ -10693,13 +10718,18 @@ once_start_beside_timeout_and_error_frozen(dw1000_t *dw, struct fx *f)
     fx_deliver(f, 0, frame, sizeof(frame), false);
     (void)sim_wait_line(f);
 
-    /* The receiver again, to its frame wait timeout. */
+    /* The receiver again, to its frame wait timeout. The receive errors
+     * are masked for the start: unmasked, a start over the standing
+     * RXPHE is recorded for its pass (_dw1000_rx_start_waits_for()). */
     dw1000_rx_set_timeout_preamble(dw, 0);      /* RXPTO out of the way */
     dw1000_rx_set_timeout(dw, FWTO_UNITS);
+    dw1000_interrupt(dw, DW1000_MSK_SYS_MASK_ALL_RX_ERR, false);
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	dw1000_interrupt(dw, DW1000_MSK_SYS_MASK_ALL_RX_ERR, true);
 	why = "the second dw1000_rx_start was refused";
 	goto done;
     }
+    dw1000_interrupt(dw, DW1000_MSK_SYS_MASK_ALL_RX_ERR, true);
     advance(f, FWTO_TICKS);
     (void)sim_wait_line(f);
 
@@ -11077,6 +11107,1084 @@ step_polled_recorded_start_spent(dw1000_t *dw, struct fx *f)
 static const char *
 step_polled_recorded_start_beside_response(dw1000_t *dw, struct fx *f)
 { return polled_recorded_start(dw, f, true); }
+
+/* RXAUTR on the chip and in the configuration, as dw1000_initialise()
+ * sets it for cfg rxauto, or off again. */
+static void
+rxauto_set(dw1000_t *dw, bool on)
+{
+    sim_cfgp->rxauto = on ? 1 : 0;
+    if (on)
+	dw->reg.sys_cfg |=  DW1000_FLG_SYS_CFG_RXAUTR;
+    else
+	dw->reg.sys_cfg &= ~DW1000_FLG_SYS_CFG_RXAUTR;
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE,
+			dw->reg.sys_cfg);
+}
+
+/* A step that failed half way may leave RXOVRR standing, which only a
+ * pass recovers (HRBPT): run one, so that the next step starts clean. */
+static void
+rx_unstick(dw1000_t *dw)
+{
+    if (_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
+	DW1000_FLG_SYS_STATUS_RXOVRR)
+	dw1000_process_events(dw);
+    dw1000_txrx_off(dw);
+}
+
+/* Whether the state says the receiver is up as the chip has it. */
+static const char *
+state_follows_chip(dw1000_t *dw, const char *where)
+{
+    const bool chip_up  = receiver_is_up(dw);
+    const bool state_up = dw->state != DW1000_STATE_IDLE;
+
+    if (chip_up == state_up)
+	return NULL;
+    return REASON("dw->state %u and PMSC %u %s: the state says the"
+		  " receiver is %s, the chip has it %s", (unsigned)dw->state,
+		  sys_state_pmsc(dw), where, state_up ? "up" : "down",
+		  chip_up ? "up" : "down");
+}
+
+/* The response lands at the gap of the nth SPI write after arming. */
+static struct {
+    unsigned       countdown;
+    bool           landed;
+    struct fx     *f;
+    const uint8_t *frame;
+    size_t         len;
+} land_at_write;
+
+static void
+land_at_write_hook(void *arg, bool frame)
+{
+    (void)arg; (void)frame;
+    if ((land_at_write.countdown == 0) || (--land_at_write.countdown != 0))
+	return;
+    fx_deliver(land_at_write.f, 0, land_at_write.frame, land_at_write.len,
+	       false);
+    land_at_write.landed = true;
+}
+
+/* A polling host acknowledges the completion of a response-expected
+ * send that owes a receiver reset (UM 4.1.6), and the response lands
+ * after the status read that guards the reset and before the TRXOFF
+ * that starts it: the gap hook delivers it at the acknowledgement's
+ * second SPI write, the first being the clear of the transmit events
+ * and the second the mask write that opens the TRXOFF. The reset and
+ * the enable must not be applied over it: the response is the host's
+ * to read, whole, with the chip idle under it, and the reset stays owed
+ * to the next start.
+ */
+static const char *
+step_owed_reset_spares_response_at_polled_completion(dw1000_t *dw,
+						     struct fx *f)
+{
+    const uint16_t fcs = crc16_ccitt(payload, PAYLOAD_LEN);
+    uint8_t        frame[FRAME_LEN], got[FRAME_LEN];
+    const char    *why = NULL;
+    uint32_t       status;
+    uint8_t        softreset;
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    frame[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+
+    if ((why = owed_reset_over_w4r_send(dw, f, false)) != NULL)
+	goto done;
+    advance(f, MSEC(100));
+    if (!dw1000_tx_is_status_done(dw) || !receiver_is_up(dw)) {
+	why = "the send did not complete into a WAIT4RESP receiver: the"
+	      " case under test never arose";
+	goto done;
+    }
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xE0);
+
+    land_at_write.f         = f;
+    land_at_write.frame     = frame;
+    land_at_write.len       = sizeof(frame);
+    land_at_write.landed    = false;
+    land_at_write.countdown = 2;
+    dw1000_emulation_gap_hook(fx_emulation(f), land_at_write_hook, NULL);
+    dw1000_tx_clear_status_done(dw);            /* the polling host's ack */
+    dw1000_emulation_gap_hook(fx_emulation(f), NULL, NULL);
+    land_at_write.countdown = 0;
+    fx_quiet(f);
+
+    if (!land_at_write.landed) {
+	why = "the acknowledgement made no second SPI write to land the"
+	      " response at: the case under test never arose";
+	goto done;
+    }
+    softreset = _dw1000_reg_read8(dw, DW1000_REG_PMSC,
+				  DW1000_OFF_PMSC_CTRL0_SOFTRESET);
+    if ((softreset != 0xE0) || !dw->rx_reset_due) {
+	why = REASON("SOFTRESET reads 0x%02x and rx_reset_due %u after the"
+		     " polled acknowledgement: the owed receiver reset was"
+		     " applied over a response that had landed",
+		     (unsigned)softreset, dw->rx_reset_due);
+	goto done;
+    }
+    if ((why = state_follows_chip(dw, "after the polled acknowledgement"))
+	!= NULL)
+	goto done;
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXFCG) ||
+	!dw1000_rx_is_status_done(dw)) {
+	why = REASON("no RXFCG for the response that landed (0x%08" PRIx32
+		     ")", status);
+	goto done;
+    }
+    memset(got, 0, sizeof(got));
+    if (dw1000_rx_get_frame_length(dw) == FRAME_LEN)
+	dw1000_rx_read_frame_data(dw, got, PAYLOAD_LEN, 0);
+    if (memcmp(got, payload, PAYLOAD_LEN) != 0) {
+	why = REASON("the response reads back %zu octets, not the %u sent:"
+		     " it was not left whole", dw1000_rx_get_frame_length(dw),
+		     (unsigned)FRAME_LEN);
+	goto done;
+    }
+    dw1000_rx_clear_status_done(dw);            /* the polling host's ack */
+    why = state_follows_chip(dw, "once the response is acknowledged");
+
+done:
+    dw1000_emulation_gap_hook(fx_emulation(f), NULL, NULL);
+    land_at_write.countdown = 0;
+    fx_lock(f)->tx_done_delay = 0;
+    fx_unlock(f);
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xF0);
+    dw1000_txrx_off(dw);
+    if (dw->rx_reset_due) {          /* paid, not carried to later steps */
+	dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+	dw1000_txrx_off(dw);
+    }
+    return why;
+}
+
+/* A polling host receives frames in a row: it waits for RXFCG, reads the
+ * frame out, then acknowledges it (dw1000_rx_clear_status_done()), the
+ * order its header documents. Each frame must be read once, whole and in
+ * order, from the buffer it landed in, and the state must follow the
+ * chip after each acknowledgement.
+ *
+ * @p keep_on: under rx_keep_on the acknowledgement puts the receiver
+ * back; otherwise the host starts it again, unless RXAUTR has it up.
+ * @p rxauto: RXAUTR set. Double buffered it re-enables the receiver
+ * after a good frame, and the frames then come two at a time, the second
+ * landing in the other buffer before the host reads the first.
+ */
+#define POLLED_FRAMES 6
+
+static const char *
+polled_frames_in_a_row(dw1000_t *dw, struct fx *f, bool keep_on, bool rxauto)
+{
+    const bool  pairs = rxauto && TIMING_DBLBUFF;
+    uint8_t     frame[FX_BURST_FRAME_LEN], got[FX_BURST_FRAME_LEN];
+    const char *why = NULL;
+    uint32_t    status;
+    size_t      len;
+    unsigned    i;
+
+    sim_cfgp->rx_keep_on = keep_on;
+    rearm = false;
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, rxauto);
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    evt_reset();
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    for (i = 0 ; i < POLLED_FRAMES ; i++) {
+	if (!pairs || ((i % 2) == 0)) {
+	    fx_burst_frame(frame, 0x30 + i);
+	    fx_deliver(f, 0, frame, sizeof(frame), false);
+	    if (pairs) {
+		fx_burst_frame(frame, 0x30 + i + 1);
+		fx_deliver(f, 0, frame, sizeof(frame), false);
+	    }
+	}
+	status = sim_wait_status(dw, f);
+	if (!(status & DW1000_FLG_SYS_STATUS_RXFCG) ||
+	    !dw1000_rx_is_status_done(dw)) {
+	    why = REASON("frame %u: no RXFCG for it (0x%08" PRIx32 ", state"
+			 " %u, PMSC %u)", i, status, (unsigned)dw->state,
+			 sys_state_pmsc(dw));
+	    goto done;
+	}
+	len = dw1000_rx_get_frame_length(dw);
+	memset(got, 0, sizeof(got));
+	if (len == FX_BURST_FRAME_LEN)
+	    dw1000_rx_read_frame_data(dw, got, sizeof(got), 0);
+	if ((len != FX_BURST_FRAME_LEN) || (got[0] != 0x30 + i)) {
+	    why = REASON("frame %u reads %zu octets, first 0x%02x, not frame"
+			 " 0x%02x: a frame lost, repeated, or read from the"
+			 " wrong buffer", i, len, (unsigned)got[0], 0x30 + i);
+	    goto done;
+	}
+	dw1000_rx_clear_status_done(dw);        /* the polling host's ack */
+	if ((why = state_follows_chip(dw, "after the acknowledgement"))
+	    != NULL)
+	    goto done;
+	if ((keep_on || (rxauto && TIMING_DBLBUFF)) && !receiver_is_up(dw)) {
+	    why = REASON("frame %u: PMSC %u after its acknowledgement, the"
+			 " receiver down", i, sys_state_pmsc(dw));
+	    goto done;
+	}
+	if (!keep_on && !receiver_is_up(dw) &&
+	    (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)) {
+	    why = REASON("frame %u: the host's start was refused", i);
+	    goto done;
+	}
+    }
+    status = sim_wait_status(dw, f);
+    if (status & DW1000_FLG_SYS_STATUS_RXFCG)
+	why = REASON("RXFCG stands after the last frame is acknowledged"
+		     " (0x%08" PRIx32 "): a frame read twice", status);
+
+done:
+    sim_cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, false);
+    rx_unstick(dw);
+    evt_reset();
+    return why;
+}
+
+static const char *
+step_polled_frames_keep_on(dw1000_t *dw, struct fx *f)
+{ return polled_frames_in_a_row(dw, f, true, false); }
+
+static const char *
+step_polled_frames_rxauto(dw1000_t *dw, struct fx *f)
+{ return polled_frames_in_a_row(dw, f, false, true); }
+
+static const char *
+step_polled_frames_keep_on_rxauto(dw1000_t *dw, struct fx *f)
+{ return polled_frames_in_a_row(dw, f, true, true); }
+
+/* RXAUTR set, a polling host: a reception failure acknowledged with
+ * dw1000_rx_clear_status_done(). @p kind is the failure: a frame that
+ * fails its PHY header (RXPHE; a bad FCS is no use here, double buffered
+ * RXAUTR's re-enable taking RXFCE out of the host's sight with the
+ * pointers aligned), a preamble detection timeout (RXPTO), or a frame
+ * wait timeout (RXRFTO). @p w4r: the receiver is the one a
+ * response-expected send put up, its completion acknowledged with
+ * dw1000_tx_clear_status_done(); otherwise a dw1000_rx_start().
+ *
+ * UM 7.2.6 (p. 73) has RXAUTR re-enable the receiver after every
+ * failure but RXRFTO. After the acknowledgement the receiver reset UM
+ * 4.1.6 asks for is applied (SOFTRESET, kept by the model, reads the
+ * 0xF0 of its release), the state follows the chip, and a receiver
+ * RXAUTR has up still hears the next frame.
+ *
+ * @p drop: the model drops the next receiver enable
+ * (dw1000_emulation_drop_next_rx_enable()), so PMSC reads the receiver
+ * as the reset found it: the receiver RXAUTR re-enabled is to be taken
+ * down before the reset, as dw1000_rx_start() takes down a listening
+ * receiver before an owed reset; the manual says nothing of a reset
+ * applied to a listening receiver.
+ */
+enum polled_fail { FAIL_PHE, FAIL_RXPTO, FAIL_RXRFTO };
+
+static const char *
+polled_rxauto_failure(dw1000_t *dw, struct fx *f, enum polled_fail kind,
+		      bool w4r, bool drop)
+{
+    static const char *const name[] = { "RXPHE", "RXPTO", "RXRFTO" };
+    const uint32_t bit[] = { DW1000_FLG_SYS_STATUS_RXPHE,
+			     DW1000_FLG_SYS_STATUS_RXPTO,
+			     DW1000_FLG_SYS_STATUS_RXRFTO };
+    struct fx_policy *p;
+    uint8_t     frame[FX_BURST_FRAME_LEN], got[FX_BURST_FRAME_LEN];
+    const char *why = NULL;
+    uint32_t    status;
+    uint8_t     softreset;
+    bool        listens;
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->answer_tx     = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, true);
+    dw1000_rx_set_timeout(dw, (kind == FAIL_RXRFTO) ? FWTO_UNITS : 0);
+    dw1000_rx_set_timeout_preamble(dw, (kind == FAIL_RXPTO) ? RXPTO_PRETOC
+							    : 0);
+    evt_reset();
+
+    if (w4r) {
+	if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			   DW1000_TX_IMMEDIATE |
+			   DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	    why = "the response-expected send was refused";
+	    goto done;
+	}
+	status = sim_wait_status(dw, f);
+	if (!(status & DW1000_FLG_SYS_STATUS_TXFRS)) {
+	    why = "no TXFRS to acknowledge";
+	    goto done;
+	}
+	dw1000_tx_clear_status_done(dw);        /* the polling host's ack */
+	if (!dw1000_tx_is_expecting_response(dw) || !receiver_is_up(dw)) {
+	    why = REASON("state %u and PMSC %u after the polled completion:"
+			 " no WAIT4RESP receiver", (unsigned)dw->state,
+			 sys_state_pmsc(dw));
+	    goto done;
+	}
+    } else if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+
+    switch (kind) {
+    case FAIL_PHE:
+	fx_burst_frame(frame, 0x41);
+	dw1000_emulation_rx_next(fx_emulation(f),
+	    &(struct dw1000_emulation_rx_plan){ .phy_fail = true });
+	fx_deliver(f, 0, frame, sizeof(frame), false);
+	break;
+    case FAIL_RXPTO:  advance(f, RXPTO_TICKS); break;
+    case FAIL_RXRFTO: advance(f, FWTO_TICKS);  break;
+    }
+    status  = sim_wait_status(dw, f);
+    listens = kind != FAIL_RXRFTO;
+    if (!(status & bit[kind]) || (receiver_is_up(dw) != listens)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " and PMSC %u after the %s:"
+		     " the case under test never arose", status,
+		     sys_state_pmsc(dw), name[kind]);
+	goto done;
+    }
+
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xE0);
+    if (drop)
+	dw1000_emulation_drop_next_rx_enable(fx_emulation(f));
+    dw1000_rx_clear_status_done(dw);            /* the polling host's ack */
+    softreset = _dw1000_reg_read8(dw, DW1000_REG_PMSC,
+				  DW1000_OFF_PMSC_CTRL0_SOFTRESET);
+    if (softreset != 0xF0) {
+	why = REASON("SOFTRESET is 0x%02x after the %s's acknowledgement:"
+		     " the receiver was not reset", (unsigned)softreset,
+		     name[kind]);
+	goto done;
+    }
+    if (drop) {
+	if (sys_state_pmsc(dw) != 1)
+	    why = REASON("PMSC %u after the %s's acknowledgement, its enable"
+			 " dropped, not 1 (IDLE): the receiver reset was"
+			 " applied to the receiver RXAUTR had re-enabled, with"
+			 " no TRXOFF before it", sys_state_pmsc(dw),
+			 name[kind]);
+	goto done;
+    }
+    if ((why = state_follows_chip(dw, "after the acknowledgement")) != NULL)
+	goto done;
+    if (receiver_is_up(dw) != listens) {
+	why = REASON("PMSC %u after the %s's acknowledgement: the receiver"
+		     " is not where RXAUTR leaves it", sys_state_pmsc(dw),
+		     name[kind]);
+	goto done;
+    }
+    if (!listens)
+	goto done;
+
+    /* The receiver hears the next frame */
+    fx_burst_frame(frame, 0x42);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    status = sim_wait_status(dw, f);
+    memset(got, 0, sizeof(got));
+    if (dw1000_rx_get_frame_length(dw) == FX_BURST_FRAME_LEN)
+	dw1000_rx_read_frame_data(dw, got, sizeof(got), 0);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXFCG) || (got[0] != 0x42)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 ", first octet 0x%02x: the"
+		     " receiver left up after the %s did not hear the next"
+		     " frame", status, (unsigned)got[0], name[kind]);
+	goto done;
+    }
+    dw1000_rx_clear_status_done(dw);            /* the polling host's ack */
+    why = state_follows_chip(dw, "after the next frame's acknowledgement");
+
+done:
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xF0);
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, false);
+    rx_unstick(dw);
+    if (drop) {                     /* an enable left to drop is spent */
+	dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+	dw1000_txrx_off(dw);
+    }
+    if (dw->rx_reset_due) {
+	dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+	dw1000_txrx_off(dw);
+    }
+    evt_reset();
+    return why;
+}
+
+static const char *
+step_polled_rxauto_phe(dw1000_t *dw, struct fx *f)
+{ return polled_rxauto_failure(dw, f, FAIL_PHE, false, false); }
+
+static const char *
+step_polled_rxauto_rxpto(dw1000_t *dw, struct fx *f)
+{ return polled_rxauto_failure(dw, f, FAIL_RXPTO, false, false); }
+
+static const char *
+step_polled_rxauto_rxrfto(dw1000_t *dw, struct fx *f)
+{ return polled_rxauto_failure(dw, f, FAIL_RXRFTO, false, false); }
+
+static const char *
+step_polled_rxauto_w4r_phe(dw1000_t *dw, struct fx *f)
+{ return polled_rxauto_failure(dw, f, FAIL_PHE, true, false); }
+
+static const char *
+step_polled_rxauto_w4r_rxpto(dw1000_t *dw, struct fx *f)
+{ return polled_rxauto_failure(dw, f, FAIL_RXPTO, true, false); }
+
+static const char *
+step_polled_rxauto_w4r_rxrfto(dw1000_t *dw, struct fx *f)
+{ return polled_rxauto_failure(dw, f, FAIL_RXRFTO, true, false); }
+
+static const char *
+step_polled_rxauto_phe_reset_down(dw1000_t *dw, struct fx *f)
+{ return polled_rxauto_failure(dw, f, FAIL_PHE, false, true); }
+
+static const char *
+step_polled_rxauto_rxpto_reset_down(dw1000_t *dw, struct fx *f)
+{ return polled_rxauto_failure(dw, f, FAIL_RXPTO, false, true); }
+
+/* RXAUTR set, a polling host: the response to a response-expected send
+ * whose completion was acknowledged with dw1000_tx_clear_status_done(),
+ * read out, then acknowledged. Single buffered RXAUTR leaves the chip
+ * idle after a good frame, double buffered it re-enables the receiver;
+ * the state must follow, and dw1000_tx_is_expecting_response() answer
+ * false once the response is acknowledged.
+ */
+/* Double buffered, under rx_keep_on, a polling host: a third frame lands
+ * while the host still holds the first two, and RXOVRR stands when it
+ * acknowledges the first (dw1000_rx_clear_status_done()). The
+ * acknowledgement recovers as the pass recovers (UM 4.3.5): rx_error
+ * with RXOVRR, both buffers dropped, RXOVRR gone, the receiver back on;
+ * the next frame is then received and acknowledged as usual.
+ *
+ * @p rxauto: RXAUTR takes the three frames in by itself. Without it the
+ * chip idles after each frame, and the host reaches both buffers held
+ * only by starting the receiver over frames it has not read: a
+ * dw1000_rx_start() after each of the first two.
+ */
+static const char *
+polled_overrun(dw1000_t *dw, struct fx *f, bool rxauto)
+{
+    uint8_t     frame[FX_BURST_FRAME_LEN], got[FX_BURST_FRAME_LEN];
+    const char *why = NULL;
+    uint32_t    status;
+    unsigned    i;
+
+    if (!TIMING_DBLBUFF)
+	return NULL;                 /* double buffered only */
+
+    sim_cfgp->rx_keep_on = 1;
+    rearm = false;
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, rxauto);
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    evt_reset();
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    for (i = 0 ; i < 3 ; i++) {
+	fx_burst_frame(frame, 0x50 + i);
+	fx_deliver(f, 0, frame, sizeof(frame), false);
+	fx_quiet(f);
+	if (!rxauto && (i < 2))
+	    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    }
+    status = sim_wait_status(dw, f);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXOVRR) ||
+	!(status & DW1000_FLG_SYS_STATUS_RXFCG)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " after three frames: no"
+		     " overrun beside a frame, the case under test never"
+		     " arose", status);
+	goto done;
+    }
+    memset(got, 0, sizeof(got));
+    dw1000_rx_read_frame_data(dw, got, sizeof(got), 0);
+    evt_reset();
+    dw1000_rx_clear_status_done(dw);            /* the polling host's ack */
+
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (status & DW1000_FLG_SYS_STATUS_RXOVRR) {
+	why = REASON("RXOVRR stands after the acknowledgement (0x%08" PRIx32
+		     "): the overrun was not recovered", status);
+	goto done;
+    }
+    if (!evt.rx_error ||
+	!(evt.rx_error_status & DW1000_FLG_SYS_STATUS_RXOVRR)) {
+	why = REASON("rx_error %s (status 0x%08" PRIx32 ") at the"
+		     " acknowledgement: the overrun was not reported",
+		     evt.rx_error ? "called" : "not called",
+		     evt.rx_error_status);
+	goto done;
+    }
+    if ((why = state_follows_chip(dw, "after the overrun's acknowledgement"))
+	!= NULL)
+	goto done;
+    if (!receiver_is_up(dw)) {
+	why = REASON("PMSC %u after the overrun's acknowledgement: the"
+		     " receiver kept on is down", sys_state_pmsc(dw));
+	goto done;
+    }
+
+    fx_burst_frame(frame, 0x5A);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    status = sim_wait_status(dw, f);
+    memset(got, 0, sizeof(got));
+    if (dw1000_rx_get_frame_length(dw) == FX_BURST_FRAME_LEN)
+	dw1000_rx_read_frame_data(dw, got, sizeof(got), 0);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXFCG) || (got[0] != 0x5A)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 ", first octet 0x%02x: the"
+		     " frame after the overrun was not received", status,
+		     (unsigned)got[0]);
+	goto done;
+    }
+    dw1000_rx_clear_status_done(dw);            /* the polling host's ack */
+    if ((why = state_follows_chip(dw, "after the next frame's"
+				  " acknowledgement")) != NULL)
+	goto done;
+    status = sim_wait_status(dw, f);
+    if (status & (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXOVRR))
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " after the next frame's"
+		     " acknowledgement: a frame read twice, or an overrun",
+		     status);
+
+done:
+    sim_cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, false);
+    rx_unstick(dw);
+    evt_reset();
+    return why;
+}
+
+static const char *
+step_polled_overrun_rxauto(dw1000_t *dw, struct fx *f)
+{ return polled_overrun(dw, f, true); }
+
+static const char *
+step_polled_overrun_started_over_frames(dw1000_t *dw, struct fx *f)
+{ return polled_overrun(dw, f, false); }
+
+static const char *
+step_polled_rxauto_w4r_response(dw1000_t *dw, struct fx *f)
+{
+    struct fx_policy *p;
+    uint8_t     frame[FX_BURST_FRAME_LEN], got[FX_BURST_FRAME_LEN];
+    const char *why = NULL;
+    uint32_t    status;
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->answer_tx     = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, true);
+    evt_reset();
+
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    status = sim_wait_status(dw, f);
+    if (!(status & DW1000_FLG_SYS_STATUS_TXFRS)) {
+	why = "no TXFRS to acknowledge";
+	goto done;
+    }
+    dw1000_tx_clear_status_done(dw);            /* the polling host's ack */
+    if ((why = state_follows_chip(dw, "after the polled completion"))
+	!= NULL)
+	goto done;
+
+    fx_burst_frame(frame, 0x43);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    status = sim_wait_status(dw, f);
+    memset(got, 0, sizeof(got));
+    if (dw1000_rx_get_frame_length(dw) == FX_BURST_FRAME_LEN)
+	dw1000_rx_read_frame_data(dw, got, sizeof(got), 0);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXFCG) || (got[0] != 0x43)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 ", first octet 0x%02x: the"
+		     " response was not read", status, (unsigned)got[0]);
+	goto done;
+    }
+    dw1000_rx_clear_status_done(dw);            /* the polling host's ack */
+    if ((why = state_follows_chip(dw, "once the response is acknowledged"))
+	!= NULL)
+	goto done;
+    if (dw1000_tx_is_expecting_response(dw))
+	why = "still expecting a response once it is acknowledged";
+    else if (receiver_is_up(dw) != (bool)TIMING_DBLBUFF)
+	why = REASON("PMSC %u once the response is acknowledged: the"
+		     " receiver is not where RXAUTR leaves it",
+		     sys_state_pmsc(dw));
+
+done:
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, false);
+    rx_unstick(dw);
+    evt_reset();
+    return why;
+}
+
+
+/* A dw1000_rx_start() made over a receive timeout that no pass has
+ * reported yet is up once that pass has run. The pass takes the receiver
+ * down and resets it for the timeout (UM 4.1.6); an enable written
+ * before it would be taken down with it, and nothing would bring it
+ * back. Both buffer modes.
+ *
+ * On the frozen clock the timeout comes due at its tick, and the
+ * receiver the pass brings back cannot time out before PMSC is read:
+ * the frame wait timeout is off by then.
+ */
+static const char *
+rx_start_over_unreported_timeout_frozen(dw1000_t *dw, struct fx *f)
+{
+    struct fx_policy *p;
+    const char *why = NULL;
+    uint32_t    st;
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    dw1000_rx_set_timeout_preamble(dw, 0);      /* RXPTO out of the way */
+    dw1000_rx_set_timeout(dw, FWTO_UNITS);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    advance(f, FWTO_TICKS);
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(st & DW1000_FLG_SYS_STATUS_RXRFTO) || receiver_is_up(dw)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 ", PMSC %u at the frame wait"
+		     " timeout: the case under test never arose", st,
+		     sys_state_pmsc(dw));
+	goto done;
+    }
+
+    /* The host listens again before its pass, the timeout unreported. */
+    dw1000_rx_set_timeout(dw, 0);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start over the unreported timeout did not answer 0";
+	goto done;
+    }
+    if (!sim_wait_irq(dw, f) || !evt.rx_timeout) {
+	why = "the timeout was not reported";
+	goto done;
+    }
+    if (!receiver_is_up(dw) || (dw->state != DW1000_STATE_RX))
+	why = REASON("PMSC reads %u and dw->state %u after the timeout's"
+		     " pass (rx_want %u): the start made over the unreported"
+		     " timeout was taken down by that pass, and nothing"
+		     " brought it back", sys_state_pmsc(dw),
+		     (unsigned)dw->state, (unsigned)dw->rx_want);
+
+done:
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_rx_start_over_unreported_timeout(dw1000_t *dw, struct fx *f)
+{
+    return frozen(rx_start_over_unreported_timeout_frozen, dw, f);
+}
+
+/* A raw dw1000_tx_start() made with no idle over the standing completion
+ * of a response-expected send: the start consumes that completion
+ * (dw1000_tx_get_consumed()) and goes into the receiver WAIT4RESP put up,
+ * which drops it (DW1000.md, "A transmit start written into an enabled
+ * receiver is dropped"). dw1000_tx_start() keeps the IDLE precondition
+ * (README.md, "A send reaches IDLE itself"): nothing is lost silently
+ * all the same. The response that receiver takes is reported through
+ * rx_ok, the start through tx_dropped, and the state ends IDLE with the
+ * chip. Both buffer modes.
+ */
+static const char *
+raw_start_over_w4r_completion_frozen(dw1000_t *dw, struct fx *f)
+{
+    uint8_t           frame[FX_BURST_FRAME_LEN];
+    struct fx_policy *p;
+    const char       *why = NULL;
+    uint32_t          consumed;
+    unsigned          before;
+    int               rc, i;
+
+    fx_burst_frame(frame, 0x66);
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->answer_tx     = false;
+    p->tx_done_delay = 0;
+    p->hold_for_step = true;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    fx_release_held(f);
+    settle(f);
+    if (!dw1000_tx_is_status_done(dw) ||
+	(dw->state != DW1000_STATE_TX_W4R) || !receiver_is_up(dw)) {
+	why = REASON("dw->state %u, PMSC %u with the completion standing:"
+		     " the case under test never arose", (unsigned)dw->state,
+		     sys_state_pmsc(dw));
+	goto done;
+    }
+
+    consumed = dw1000_tx_get_consumed(dw);
+    before   = fx_counts(f).tx;
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    rc = dw1000_tx_start(dw, DW1000_TX_IMMEDIATE);
+    settle(f);
+    if ((rc != 0) || (dw1000_tx_get_consumed(dw) != consumed + 1) ||
+	(fx_counts(f).tx != before)) {
+	why = REASON("the raw start answered %d, consumed %" PRIu32
+		     " completion(s), put %u frame(s) on the air: not 0, 1"
+		     " and 0", rc, dw1000_tx_get_consumed(dw) - consumed,
+		     fx_counts(f).tx - before);
+	goto done;
+    }
+
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    settle(f);
+    for (i = 0 ; (i < 3) && !evt.tx_dropped ; i++) {
+	sightings_advance(f, 3000);
+	dw1000_process_events(dw);
+    }
+    if (!evt.rx_ok || !evt.tx_dropped || evt.tx_done ||
+	(dw->state != DW1000_STATE_IDLE) || receiver_is_up(dw))
+	why = REASON("rx_ok %d, tx_dropped %d, tx_done %d, dw->state %u,"
+		     " PMSC %u after the passes: want 1, 1, 0, IDLE and 1",
+		     (int)evt.rx_ok, (int)evt.tx_dropped, (int)evt.tx_done,
+		     (unsigned)dw->state, sys_state_pmsc(dw));
+
+done:
+    fx_release_held(f);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_raw_start_over_w4r_completion(dw1000_t *dw, struct fx *f)
+{
+    return frozen_sighted(raw_start_over_w4r_completion_frozen, dw, f);
+}
+
+/* A dropped start found out by a pass leaves dw->state IDLE over the
+ * listening receiver that dropped it unless the drop takes that receiver
+ * down. The send that follows, through dw1000_tx_send(), believes the
+ * state, skips its idle, and would be dropped in its turn. The first drop
+ * is the documented one, a raw start into a listening receiver, found
+ * out within three passes.
+ */
+static const char *
+send_after_found_drop_frozen(dw1000_t *dw, struct fx *f)
+{
+    const char *why = NULL;
+    unsigned    before;
+    int         i;
+
+    sim_cfgp->rx_keep_on = 0;
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+
+    dw1000_txrx_off(dw);
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    dw1000_tx_write_frame_data(dw, (uint8_t *)payload, PAYLOAD_LEN, 0);
+    dw1000_tx_fctrl(dw, FRAME_LEN, 0, DW1000_TX_IMMEDIATE);
+    if (dw1000_tx_start(dw, DW1000_TX_IMMEDIATE) != 0) {
+	why = "the raw start was refused: the case never arose";
+	goto done;
+    }
+    for (i = 0 ; i < 3 && !evt.tx_dropped ; i++) {
+	sightings_advance(f, 3000);
+	dw1000_process_events(dw);
+    }
+    if (!evt.tx_dropped) {
+	why = "the raw start was not found dropped: the case never arose";
+	goto done;
+    }
+
+    before = fx_counts(f).tx;
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the send after the drop was refused";
+	goto done;
+    }
+    advance(f, MSEC(5));
+    if (fx_counts(f).tx == before)
+	why = REASON("the dw1000_tx_send() after tx_dropped never reached"
+		     " the medium: dw->state was IDLE over PMSC %u, and its"
+		     " start went into the receiver that dropped the first",
+		     sys_state_pmsc(dw));
+
+done:
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_send_after_found_drop(dw1000_t *dw, struct fx *f)
+{
+    return frozen_sighted(send_after_found_drop_frozen, dw, f);
+}
+
+/* A soft reset resets the chip, and the driver's bookkeeping of the chip
+ * goes with it: dw1000_initialise() runs one, and every field that
+ * describes the transceiver, its receive flags or its interrupt mask
+ * reads as after dw1000_init(). The receiver is left waiting on a delayed
+ * start first, which sets rx_exposed and rx_delayed.
+ */
+static const char *
+softreset_resets_bookkeeping_frozen(dw1000_t *dw, struct fx *f)
+{
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    struct fx_policy *p;
+    const char *why = NULL;
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    dw1000_txrx_set_time(dw, (dw1000_get_system_time(dw) + MSEC(100)) & mask);
+    if (dw1000_rx_start(dw, DW1000_RX_DELAYED_START) != 0) {
+	why = "the delayed receive was refused";
+	goto done;
+    }
+    if (!dw->rx_exposed || !dw->rx_delayed) {
+	why = REASON("rx_exposed %u, rx_delayed %u after a delayed start:"
+		     " the case under test never arose",
+		     (unsigned)dw->rx_exposed, (unsigned)dw->rx_delayed);
+	goto done;
+    }
+
+    if ((dw1000_initialise(dw) != 0) || (dw1000_configure(dw, &radio) != 0)) {
+	why = "dw1000_initialise or dw1000_configure failed";
+	goto done;
+    }
+    if ((dw->state != DW1000_STATE_IDLE) || dw->rx_exposed ||
+	dw->rx_delayed || dw->rx_w4r_taken || dw->rx_reset_due ||
+	dw->rx_irq_held || dw->tx_wake || dw->tx_delayed ||
+	dw->tx_clk_forced || (dw->tx_suspect != 0) ||
+	(dw->rx_want != DW1000_RX_WANT_NONE))
+	why = REASON("after the soft reset: state %u, rx_exposed %u,"
+		     " rx_delayed %u, rx_w4r_taken %u, rx_reset_due %u,"
+		     " rx_irq_held %u, tx_wake %u, tx_delayed %u,"
+		     " tx_clk_forced %u, tx_suspect %d, rx_want %u: want all"
+		     " 0", (unsigned)dw->state, (unsigned)dw->rx_exposed,
+		     (unsigned)dw->rx_delayed, (unsigned)dw->rx_w4r_taken,
+		     (unsigned)dw->rx_reset_due, (unsigned)dw->rx_irq_held,
+		     (unsigned)dw->tx_wake, (unsigned)dw->tx_delayed,
+		     (unsigned)dw->tx_clk_forced, dw->tx_suspect != 0,
+		     (unsigned)dw->rx_want);
+
+done:
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_softreset_resets_bookkeeping(dw1000_t *dw, struct fx *f)
+{
+    return frozen(softreset_resets_bookkeeping_frozen, dw, f);
+}
+
+/* A send refused for its arguments changes nothing: made while the
+ * receiver WAIT4RESP put up waits for the response, with no receiver
+ * wanted (no rx_keep_on, no start recorded), it leaves that receiver up
+ * and the state RX_W4R, and the response is reported. Both buffer
+ * modes.
+ */
+static const char *
+refused_send_keeps_w4r_frozen(dw1000_t *dw, struct fx *f)
+{
+    static uint8_t    big[200];
+    uint8_t           frame[FX_BURST_FRAME_LEN];
+    struct fx_policy *p;
+    const char       *why = NULL;
+    int               rc;
+
+    fx_burst_frame(frame, 0x68);
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->answer_tx     = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    if (!sim_wait_for(dw, f, &evt.tx_done) ||
+	(dw->state != DW1000_STATE_RX_W4R) || !receiver_is_up(dw)) {
+	why = REASON("dw->state %u, PMSC %u after the completion: the case"
+		     " under test never arose", (unsigned)dw->state,
+		     sys_state_pmsc(dw));
+	goto done;
+    }
+
+    memset(big, 0x5a, sizeof(big));
+    rc = dw1000_tx_send(dw, big, sizeof(big), DW1000_TX_IMMEDIATE);
+    if (rc != DW1000_TX_ERR_FRAME_SIZE) {
+	why = REASON("the long send answered %d, not DW1000_TX_ERR_FRAME_SIZE"
+		     " (%d): the case under test never arose", rc,
+		     DW1000_TX_ERR_FRAME_SIZE);
+	goto done;
+    }
+    if ((dw->state != DW1000_STATE_RX_W4R) || !receiver_is_up(dw)) {
+	why = REASON("dw->state %u, PMSC %u after the refused send: the"
+		     " WAIT4RESP receiver was taken down by a send that put"
+		     " nothing on the air", (unsigned)dw->state,
+		     sys_state_pmsc(dw));
+	goto done;
+    }
+
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    if (!sim_wait_for(dw, f, &evt.rx_ok))
+	why = "the response after the refused send was never reported";
+
+done:
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_refused_send_keeps_w4r(dw1000_t *dw, struct fx *f)
+{
+    return frozen(refused_send_keeps_w4r_frozen, dw, f);
+}
+
+/* A completion the host's own dw1000_txrx_idle() kept, standing
+ * unprocessed when the next send starts, is consumed by that send and
+ * counted (dw1000_tx_get_consumed()), as a completion standing over a
+ * pending send is: the send's start clears TXFRS (UM 7.2.17), and
+ * nothing would report it afterwards. Both buffer modes.
+ */
+static const char *
+kept_completion_consumed_frozen(dw1000_t *dw, struct fx *f)
+{
+    struct fx_policy *p;
+    const char       *why = NULL;
+    uint32_t          consumed;
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->answer_tx     = false;
+    p->tx_done_delay = 0;
+    p->hold_for_step = true;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "send A was refused";
+	goto done;
+    }
+    fx_release_held(f);
+    settle(f);
+    if (!dw1000_tx_is_status_done(dw)) {
+	why = "send A's completion does not stand: the case under test"
+	      " never arose";
+	goto done;
+    }
+    dw1000_txrx_idle(dw);
+    if (!dw1000_tx_is_status_done(dw) || (dw->state != DW1000_STATE_IDLE)) {
+	why = REASON("dw->state %u after the idle, TXFRS %s: the case under"
+		     " test never arose", (unsigned)dw->state,
+		     dw1000_tx_is_status_done(dw) ? "kept" : "gone");
+	goto done;
+    }
+
+    consumed = dw1000_tx_get_consumed(dw);
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "send B was refused";
+	goto done;
+    }
+    if (dw1000_tx_get_consumed(dw) != consumed + 1) {
+	why = REASON("send B consumed %" PRIu32 " completion(s), not 1: send"
+		     " A's completion, kept by the idle, was wiped by B's"
+		     " start unreported and uncounted",
+		     dw1000_tx_get_consumed(dw) - consumed);
+	goto done;
+    }
+    if (!sim_wait_for(dw, f, &evt.tx_done))
+	why = "no completion for send B";
+
+done:
+    fx_release_held(f);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_kept_completion_consumed(dw1000_t *dw, struct fx *f)
+{
+    return frozen(kept_completion_consumed_frozen, dw, f);
+}
 
 int
 main(void)
@@ -11491,6 +12599,52 @@ main(void)
 	step("a polled host's start recorded over a send survives a"
 	     " response in before the acknowledgement",
 	     step_polled_recorded_start_beside_response(&sdw, sf));
+	step("an owed reset at a polled completion spares a response landed"
+	     " after its status read",
+	     step_owed_reset_spares_response_at_polled_completion(&sdw, sf));
+	step("a polled host reads frames in a row under rx_keep_on",
+	     step_polled_frames_keep_on(&sdw, sf));
+	step("a polled host reads frames in a row under rxauto",
+	     step_polled_frames_rxauto(&sdw, sf));
+	step("a polled host reads frames in a row under rx_keep_on and rxauto",
+	     step_polled_frames_keep_on_rxauto(&sdw, sf));
+	step("rxauto: a polled PHY header error is reset and heard after",
+	     step_polled_rxauto_phe(&sdw, sf));
+	step("rxauto: a polled RXPTO is reset and heard after",
+	     step_polled_rxauto_rxpto(&sdw, sf));
+	step("rxauto: a polled RXRFTO leaves the receiver down",
+	     step_polled_rxauto_rxrfto(&sdw, sf));
+	step("rxauto: a polled response is booked",
+	     step_polled_rxauto_w4r_response(&sdw, sf));
+	step("rxauto: a polled PHY header error after a send is reset and"
+	     " heard after",
+	     step_polled_rxauto_w4r_phe(&sdw, sf));
+	step("rxauto: a polled RXPTO after a send is reset and heard after",
+	     step_polled_rxauto_w4r_rxpto(&sdw, sf));
+	step("rxauto: a polled RXRFTO after a send leaves the receiver down",
+	     step_polled_rxauto_w4r_rxrfto(&sdw, sf));
+	step("rxauto: a polled PHY header error's reset finds the receiver"
+	     " down",
+	     step_polled_rxauto_phe_reset_down(&sdw, sf));
+	step("rxauto: a polled RXPTO's reset finds the receiver down",
+	     step_polled_rxauto_rxpto_reset_down(&sdw, sf));
+	step("a polled overrun under rxauto is recovered at the acknowledgement",
+	     step_polled_overrun_rxauto(&sdw, sf));
+	step("a polled overrun from starts over unread frames is recovered",
+	     step_polled_overrun_started_over_frames(&sdw, sf));
+	step("a start over an unreported timeout is up after its pass",
+	     step_rx_start_over_unreported_timeout(&sdw, sf));
+	step("a raw start over a standing response-expected completion is"
+	     " found dropped, the response reported",
+	     step_raw_start_over_w4r_completion(&sdw, sf));
+	step("a send after a drop found out by a pass goes out",
+	     step_send_after_found_drop(&sdw, sf));
+	step("a soft reset resets the driver's bookkeeping of the chip",
+	     step_softreset_resets_bookkeeping(&sdw, sf));
+	step("a send refused for its size leaves the WAIT4RESP receiver up",
+	     step_refused_send_keeps_w4r(&sdw, sf));
+	step("a completion kept by dw1000_txrx_idle is consumed by the next"
+	     " send", step_kept_completion_consumed(&sdw, sf));
     }
 
     dw1000_txrx_off(&dw);

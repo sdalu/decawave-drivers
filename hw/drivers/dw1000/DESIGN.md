@@ -241,15 +241,19 @@ The pass reads `SYS_STATUS` once more before it applies the reset: a
 frame, an error or a timeout the receiver stopped on after the pass's
 first read would otherwise have the `TRXOFF` and the enable written over
 it. The reset then stays owed to the next start, and the next pass
-reports what landed. `dw1000_tx_clear_status_done()` makes the same test.
+reports what landed. `dw1000_tx_clear_status_done()` makes the same test,
+and a second one once its `TRXOFF` is written (`_dw1000_rx_reset_up()`):
+what lands between its read and the `TRXOFF` is left to the host, the
+receiver off and the state IDLE.
 
 Tests: `tests/emulation/timing.c`, `step_off_onto_released_buffer`,
 `step_response_after_off`, `step_response_after_frame_over_send`,
 `step_response_after_error_over_send`, `step_refused_w4r_send_line`,
 `step_dropped_w4r_send_line`,
 `step_response_after_polled_completion`,
-`step_owed_reset_from_plain_send_wakes_w4r` and
-`step_owed_reset_spares_response_in_pass`.
+`step_owed_reset_from_plain_send_wakes_w4r`,
+`step_owed_reset_spares_response_in_pass` and
+`step_owed_reset_spares_response_at_polled_completion`.
 
 ### The frame whose LDE run was cut
 
@@ -358,7 +362,7 @@ The `TRXOFF` and the UM 4.1.6 receiver reset are unchanged by that
 condition: they still happen unless a transmission is in flight, in
 which case the status is dropped without the `TRXOFF` and the reset is
 owed to `dw1000_rx_start()`, or to the completion of a send that
-expects a response (`_dw1000_rx_reset_w4r()`). The reset after an error is a requirement
+expects a response (`_dw1000_rx_reset_up()`). The reset after an error is a requirement
 of the manual, not a matter of what the pass saw.
 
 A word that carries both is handled once: the receiver is taken down
@@ -444,13 +448,19 @@ reason is Errata TX-2: writing the
 transmit buffer while a transmission is in progress corrupts what is on
 the air, and that write happens before any later check could stop it.
 A free transmitter costs no SPI: the driver already maintains the
-state.
+state. The refusals the arguments alone decide (a frame too long, one
+Errata RX-1 forbids, a lead, a mode, a timestamp offset) come before
+that, and before the idle below: a send refused for them changes
+nothing, a `WAIT4RESP` receiver and a standing completion included.
 
 The state is a shadow, and it can be stale: a completion left standing,
 or a send the chip dropped. So `_dw1000_tx_idle()` asks the chip
 before refusing, once: a completion standing there is consumed by
 the new send, a send with no flag goes through `_dw1000_tx_dropped()`,
-and only a frame on the air refuses. The consequence for the driver is
+and only a frame on the air refuses. A completion a `TRXOFF` keeping
+the events left behind its send (`dw1000_txrx_idle()` over a send in
+progress, `dw->tx_kept`) is consumed the same way by the next start,
+one status read there. The consequence for the driver is
 that IDLE is enforced rather than documented, the way the vendor does
 it, but with the receiver's events kept and only when the receiver may
 be up (the state says so, or `rxauto` is set, which re-enables it
@@ -493,18 +503,19 @@ and every event branch is a cell of the table below.
 `rx_irq_held` (the swinging group out of `SYS_MASK`, the receiver down),
 `rx_reset_due` (a receiver reset owed, UM 4.1.6), `rx_want` (what the
 host has asked of the receiver: NONE, ONCE for a start that came over a
-send or, single buffered, over an unreported frame, KEEP for the
-standing ask of `rx_keep_on`), `rx_exposed` (single buffered, a frame
-may stand unreported: `dw1000_rx_start()` reads `SYS_STATUS` before it
-enables) and `rx_w4r_taken` (RX_W4R booked by a completion taken
-outside a pass) ride alongside; none of them says what the transceiver
-is doing.
+send, over an unreported receive error or timeout or, single buffered,
+over an unreported frame, KEEP for the standing ask of `rx_keep_on`),
+`rx_exposed` (a receive event may stand unreported: `dw1000_rx_start()`
+reads `SYS_STATUS` before it enables) and `rx_w4r_taken` (RX_W4R booked
+by a completion taken outside a pass) ride alongside; none of them says
+what the transceiver is doing.
 
 | Event or call            | IDLE                | RX / RX_W4R                    | TX / TX_W4R                            |
 | :----------------------- | :------------------ | :----------------------------- | :------------------------------------- |
 | `dw1000_tx_send()`       | start, TX or TX_W4R | TRXOFF keeping events, start   | busy; over or dropped: consume, start  |
 | `dw1000_rx_start()`      | RXENAB, RX          | RXENAB again, RX               | recorded (`rx_want`), stay             |
 | the same, single buffered, a frame unreported | recorded (`rx_want`), stay | recorded (`rx_want`), stay | recorded (`rx_want`), stay |
+| the same, an error or timeout unreported, unmasked or inside a pass | recorded (`rx_want`), stay | recorded (`rx_want`), stay | recorded (`rx_want`), stay |
 | good frame               | (cannot happen)     | report; RX (dblbuff RXENAB) or IDLE | report, stay; no RXENAB; beside TXFRS: enable at the end of the pass |
 | error, timeout, overrun  | (cannot happen)     | TRXOFF, reset, report; IDLE    | drop status, owe reset, report; stay   |
 | TXFRS                    | stale, cleared      | (cannot happen)                | report; IDLE, or RX_W4R from TX_W4R    |
@@ -624,6 +635,27 @@ A polling host's `dw1000_tx_clear_status_done()` that leaves the
 the completion's pass does, unless `SYS_STATUS` shows that receiver
 stopped on a frame, an error or a timeout: the start then brings it
 back at the acknowledgement of the reception.
+
+A polling host reads a frame out before `dw1000_rx_clear_status_done()`,
+as `rx_ok` reads it inside the pass: the acknowledgement is where the
+receiver comes back. Under `RXAUTR` it also does what the pass does for
+the receiver the chip enabled again:
+
+| Status acknowledged              | Under `RXAUTR`                                          |
+|----------------------------------|---------------------------------------------------------|
+| an error, a timeout but `RXRFTO` | `TRXOFF`, events kept, reset, `RXENAB` (`_dw1000_rx_reset_up()`) |
+| a good frame, double buffered    | masked clear without `RXDFR RXFCG LDEDONE`, then `HRBPT` (`_dw1000_rx_release_polled()`) |
+
+Double buffered, with or without `RXAUTR`, an `RXOVRR` standing at the
+acknowledgement, or found before that toggle, is recovered by the pass's
+own `_dw1000_rx_overrun_recover()` (`_dw1000_rx_overrun_polled()`).
+Without `RXAUTR` the chip idles after each frame, so both buffers are
+held only when the host starts the receiver over frames it has not
+read.
+
+Tests: `tests/emulation/timing.c`, `step_polled_frames_keep_on`,
+`step_polled_frames_rxauto`, `step_polled_frames_keep_on_rxauto`, the
+`step_polled_rxauto_*` and `step_polled_overrun_*` steps.
 
 ```
             rx_pass  IDLE, rx_want set, left by a call

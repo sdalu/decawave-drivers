@@ -1152,18 +1152,19 @@ struct dw1000 {
                             //  the receiver reset UM 4.1.6 asks for
                             //  was put off: dw1000_rx_start() applies
                             //  it, or the completion of a send expecting
-                            //  a response (_dw1000_rx_reset_w4r())
+                            //  a response (_dw1000_rx_reset_up())
     uint8_t  rx_delayed;    // Double buffered: a delayed receiver start
                             //  is written and the status word has not
                             //  shown it taken yet, so the chip's stale
                             //  record may stand without the receiver
                             //  being lost (_dw1000_rx_stale())
-    uint8_t  rx_exposed;    // Single buffered: the receiver has been up
-                            //  since the frame-ready flags were last
-                            //  known clear with the chip idle, so a
-                            //  frame may stand unreported in the one
-                            //  buffer: a host's dw1000_rx_start() asks
-                            //  the chip before it enables over it
+    uint8_t  rx_exposed;    // The receiver has been up since the
+                            //  receive flags were last known clear
+                            //  with the chip idle, so a frame (single
+                            //  buffered), an error or a timeout may
+                            //  stand unreported: a host's
+                            //  dw1000_rx_start() asks the chip before
+                            //  it enables over it
     uint8_t  rx_w4r_taken;  // The completion that booked RX_W4R was
                             //  taken outside the status word of a pass
                             //  (dw1000_tx_clear_status_done(), a send or
@@ -1200,6 +1201,10 @@ struct dw1000 {
                             //  Past the airtime it is a
                             //  dropped send.
     uint8_t  tx_clk_forced; // TX clock forced on (errata 1.4 3.1, TX-1)
+    uint8_t  tx_kept;       // A TRXOFF keeping the events ended a send
+                            //  in progress: its TXFRS may stand, no
+                            //  send pending, until the next start
+                            //  consumes it (_dw1000_tx_start())
     uint8_t  tx_wake;       // TXFRS unmasked by the driver, with no
                             //  tx_done callback, for a receiver restart
                             //  owed at the pending send's completion
@@ -2516,22 +2521,59 @@ void _dw1000_rx_reset(dw1000_t *dw);
 
 /**
  * @internal
- * @brief Apply an owed receiver reset to the receiver WAIT4RESP put up
+ * @brief Apply the UM 4.1.6 receiver reset to a receiver that is up
  *
- * @details A reset owed from an error handled over a send (UM §4.1.6,
- *          dw->rx_reset_due) is applied by dw1000_rx_start(), which a
- *          send expecting a response bypasses: the chip enabled the
- *          receiver by itself, unreset. Where that send's completion is
- *          taken (the pass of dw1000_process_events(),
- *          dw1000_tx_clear_status_done()) the receiver is taken down
- *          with a TRXOFF that keeps the events, reset and enabled
- *          again; the state stays RX_W4R. For a caller that found the
- *          state RX_W4R with the reset owed and no frame in: the enable
- *          would be written over one, single buffered.
+ * @details For the completion of a send expecting a response, the
+ *          receiver WAIT4RESP put up with a reset owed: the completion's
+ *          pass, and a polling host's dw1000_tx_clear_status_done();
+ *          and for the one RXAUTR enabled again after a failure
+ *          (dw1000_rx_clear_status_done()). Taken down with a TRXOFF that
+ *          keeps the events, reset and enabled again, as
+ *          dw1000_rx_start() does over a listening receiver; the state
+ *          is RX again, RX_W4R when it was. Three SPI writes for the
+ *          TRXOFF, two for the reset, then the enable.
+ *
+ * @param[in]  dw       driver context, the state RX or RX_W4R
+ * @param[in]  spare    read SYS_STATUS once the receiver is off, and
+ *                      leave it off, the state IDLE and the reset owed,
+ *                      when a frame, an error or a timeout landed after
+ *                      the caller's own read
+ *
+ * @return false when @p spare left the receiver off
+ */
+bool _dw1000_rx_reset_up(dw1000_t *dw, bool spare);
+
+/**
+ * @internal
+ * @brief Double buffered, RXAUTR set: release the buffer a polling host
+ *        has read
+ *
+ * @details For dw1000_rx_clear_status_done() after a good frame: RXAUTR
+ *          has the receiver up on the other buffer, and no pass follows
+ *          to toggle the host onto it. The receive events are cleared
+ *          inside the masked window UM §4.3.4 asks for, but RXDFR, RXFCG
+ *          and LDEDONE, as the pass leaves them, then HRBPT is issued,
+ *          unless RXOVRR stands: the toggle would clear it, and the
+ *          overrun is recovered instead (_dw1000_rx_overrun_polled()).
  *
  * @param[in]  dw       driver context
  */
-void _dw1000_rx_reset_w4r(dw1000_t *dw);
+void _dw1000_rx_release_polled(dw1000_t *dw);
+
+/**
+ * @internal
+ * @brief Double buffered: recover an overrun a polling host acknowledges
+ *
+ * @details The recovery of dw1000_process_events() (UM §4.3.5): both
+ *          buffers dropped, the receiver taken down and reset (owed to
+ *          the next start over a send on the air), HRBPT and the buffer
+ *          pointers realigned, then rx_error with @p status. The state
+ *          is IDLE; the caller puts back a receiver the host wants.
+ *
+ * @param[in]  dw       driver context
+ * @param[in]  status   the SYS_STATUS word read, RXOVRR set
+ */
+void _dw1000_rx_overrun_polled(dw1000_t *dw, uint32_t status);
 
 /**
  * @internal
@@ -2843,6 +2885,15 @@ void dw1000_tx_write_frame_data(dw1000_t *dw,
  *         doing so would cost a SYS_TIME read on the critical path.
  *         @p dw1000_txrx_set_time() says what "far enough" means; a time
  *         that is not comes back as HPDWARN, and returns -1.
+ * @warning The transceiver must be IDLE, which this function does not
+ *         reach itself. A completion standing over a previous send is
+ *         consumed here, but one of a send made with
+ *         @p DW1000_TX_RESPONSE_EXPECTED leaves the receiver WAIT4RESP
+ *         put up listening, and a start written into a listening
+ *         receiver is dropped by the chip: it is found out later and
+ *         reported through tx_dropped. Idle the transceiver first
+ *         (@p dw1000_txrx_idle()); the completion it keeps is consumed
+ *         here all the same.
  *
  * @param dw         driver context
  * @param tx_mode    a set of the following flags are supported:
@@ -2944,12 +2995,15 @@ dw1000_tx_clear_status_done(dw1000_t *dw)
     // only where the reset is owed: not once that receiver has stopped
     // on a frame, an error or a timeout, the enable being written over
     // the frame single buffered; the reset then stays owed to the next
-    // start.
+    // start. One that lands after this read, before the TRXOFF, is
+    // found by a second read with the receiver off, and spared the same
+    // way (_dw1000_rx_reset_up()): the receiver is left off, the state
+    // IDLE.
     if (dw->rx_reset_due && (dw->state == DW1000_STATE_RX_W4R) &&
 	! (_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
 	   (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
 	    DW1000_MSK_SYS_STATUS_ALL_RX_TO)))
-	_dw1000_rx_reset_w4r(dw);
+	(void)_dw1000_rx_reset_up(dw, true);
 
     // The receiver WAIT4RESP put up is the chip's own enable, and no
     // pass has taken this completion: the swinging group held out of
@@ -3171,10 +3225,14 @@ void dw1000_rx_set_frame_filtering(dw1000_t *dw, uint16_t bitmask);
  *                   error bit. Without an rx_error callback nothing
  *                   reports it. Recorded the same way single buffered
  *                   over a frame landed and not yet reported, which the
- *                   enable would receive over: the receiver comes up at
- *                   the end of the dw1000_process_events() that reports
- *                   the frame. One SYS_STATUS read there, paid while the
- *                   receiver has been up since the last frame reported.
+ *                   enable would receive over, and in both modes over a
+ *                   receive error or timeout not yet reported, its
+ *                   interrupt unmasked, whose pass would turn the
+ *                   receiver off: the receiver comes up at the end of
+ *                   the dw1000_process_events() that reports the event.
+ *                   One SYS_STATUS read there, paid while the receiver
+ *                   has been up since the last frame reported
+ *                   (single buffered) or the last dw1000_txrx_off().
  * @retval <0        Refused, one of @ref RxError:
  *                   @p DW1000_RX_ERR_TOO_LATE when
  *                   @p DW1000_RX_DELAYED_START and
@@ -3360,10 +3418,33 @@ dw1000_rx_is_status_done(dw1000_t *dw)
 /**
  * @brief Clear/Acknowledge the RX done events (good, errors, timeout)
  *
- * @details An error or a timeout among them is followed by the receiver
+ * @details A frame is read out before it is acknowledged here, as rx_ok
+ *          reads it before its pass goes on: the acknowledgement can
+ *          enable the receiver (rx_keep_on, a start recorded over a
+ *          send), single buffered into the one buffer the frame is in,
+ *          and double buffered it can hand the host's buffer back to
+ *          the chip. A frame read after it may be the next one, or
+ *          another buffer.
+ *
+ *          An error or a timeout among them is followed by the receiver
  *          reset UM §4.1.6 asks for, as dw1000_process_events() applies
  *          it: at once, or, while a transmission is in flight, owed to
- *          the next dw1000_rx_start().
+ *          the next dw1000_rx_start(). Under @p rxauto a receiver the
+ *          chip has enabled again after the failure is turned off first,
+ *          the events kept, then reset and enabled again.
+ *
+ *          Double buffered under @p rxauto, a good frame's buffer is
+ *          handed back to the chip, which has the receiver up on the
+ *          other one: the host is toggled onto it (HRBPT), as the pass
+ *          toggles it after rx_ok, so that the frame landed there is the
+ *          next one reported.
+ *
+ *          Double buffered, RXOVRR standing (a third frame landed with
+ *          both buffers held) is recovered as dw1000_process_events()
+ *          recovers it (UM §4.3.5): both buffers dropped, the receiver
+ *          reset, rx_error called with the status word. The frame read
+ *          out before the acknowledgement is the last one delivered; a
+ *          receiver the host wants is then put back.
  *
  *          The reception is over for a polling host here, no pass
  *          following, so the state is booked from the status read: a
@@ -3378,21 +3459,49 @@ dw1000_rx_is_status_done(dw1000_t *dw)
  */
 static inline
 void dw1000_rx_clear_status_done(dw1000_t *dw) {
-    const uint32_t status =
+    uint32_t status =
 	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    const bool rxautr = (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) != 0;
 
-    // Trigger clearing of RX frame received event by setting them to 1
-    // UM §7.2.17: System Event Status Register
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-		       DW1000_MSK_SYS_STATUS_ALL_RX);
+    // Double buffered, a frame landed with both buffers held: only
+    // HRBPT clears RXOVRR, and none comes from a polling host. With
+    // RXAUTR a third frame needs nothing more; without it, a start made
+    // over frames not yet read. Recovered as the pass recovers it, and
+    // nothing of the receive side is left to book but the frame the
+    // host has read, its state set by the recovery.
+    if (dw->config->dblbuff && (status & DW1000_FLG_SYS_STATUS_RXOVRR)) {
+	_dw1000_rx_overrun_polled(dw, status);
+	status &= ~(DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+		    DW1000_MSK_SYS_STATUS_ALL_RX_TO);
+    } else if (dw->config->dblbuff && rxautr &&
+	       (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
+	       ! _dw1000_tx_pending(dw)) {
+	// Double buffered under RXAUTR, a good frame leaves the receiver
+	// up on the other buffer, and nothing but a toggle moves the host
+	// onto it: without one the frame landed there is never seen, and
+	// the next one overruns both. Not over a send on the air, which
+	// took the receiver down.
+	_dw1000_rx_release_polled(dw);
+    } else {
+	// Trigger clearing of RX frame received event by setting them to 1
+	// UM §7.2.17: System Event Status Register
+	_dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+			    DW1000_MSK_SYS_STATUS_ALL_RX);
+    }
 
     // UM §4.1.6: without a receiver reset after an error or timeout
     // event, the next frame received can carry a wrong timestamp. Put
-    // off over a send in flight, as the event pass puts it off.
+    // off over a send in flight, as the event pass puts it off. Under
+    // RXAUTR the chip has the receiver up again after any failure but
+    // RXRFTO, and the reset is applied to it turned off, as
+    // dw1000_rx_start() applies an owed one.
     if (status & (DW1000_MSK_SYS_STATUS_ALL_RX_TO |
 		  DW1000_MSK_SYS_STATUS_ALL_RX_ERR)) {
 	if (_dw1000_tx_pending(dw))
 	    dw->rx_reset_due = 1;
+	else if (rxautr && ! (status & DW1000_FLG_SYS_STATUS_RXRFTO) &&
+		 _dw1000_rx_up(dw))
+	    (void)_dw1000_rx_reset_up(dw, false);
 	else
 	    _dw1000_rx_reset(dw);
     }
@@ -3407,7 +3516,6 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
     // lists RXPTO among the "events indicating failure". The state then
     // keeps the receiver up. Nothing over a send on the air, whose
     // events these are not.
-    const bool rxautr = (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) != 0;
     if (status & DW1000_FLG_SYS_STATUS_RXFCG) {
 	_dw1000_state_rx_answered(dw, false);
 	if (! (dw->config->dblbuff && rxautr))

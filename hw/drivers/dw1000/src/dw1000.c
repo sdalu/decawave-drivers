@@ -595,12 +595,21 @@ void _dw1000_softreset(dw1000_t *dw) {
 			0xF0);
     
     // Reset internal flags
+    //   Every one that describes the chip goes with it: no receiver, no
+    //   send, no start waiting, and SYS_STATUS 0 (UM §7.2.17, its reset
+    //   value). rx_pass and rx_held describe a pass and an rx_ok callback
+    //   of the caller's own, still running when this is reached from
+    //   one, and stay.
     _dw1000_state_off(dw);
     dw->tx_clk_forced = 0;
     dw->tx_wake       = 0;
+    dw->tx_delayed    = 0;
+    dw->tx_kept       = 0;
     dw->sys_mask      = 0;              // UM §7.2.16: 0 at reset
     dw->rx_irq_held   = 0;
     dw->rx_reset_due  = 0;
+    dw->rx_exposed    = 0;
+    dw->rx_delayed    = 0;
     dw->rx_want       = DW1000_RX_WANT_NONE;
     dw->rx_want_mode  = DW1000_RX_IMMEDIATE;
     dw->tx_suspect    = 0;

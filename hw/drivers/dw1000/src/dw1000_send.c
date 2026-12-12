@@ -221,15 +221,6 @@ _dw1000_tx_write_fctrl(dw1000_t *dw, size_t length, int tx_mode)
     return dw1000_tx_fctrl(dw, length, 0, tx_mode);
 }
 
-static inline int
-_dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
-{
-    const int rc = _dw1000_tx_frame_check(dw, length, tx_mode);
-    if (rc < 0)
-	return rc;
-    return _dw1000_tx_write_fctrl(dw, length, tx_mode);
-}
-
 #if DW1000_WITH_EXTENDED_SEND
 /* The two helpers below serve dw1000_tx_extended_vsendv() alone, and use
  * the DW1000_TX_DELAYED_EMBED_TIMESTAMP_* constants that dw1000_send.h
@@ -478,15 +469,20 @@ static int
 _dw1000_tx_sendv(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode)
 {
+    // A frame too long, or one Errata RX-1 forbids, is refused first,
+    // the chip left as it was (_dw1000_tx_frame_check())
+    size_t length = _dw1000_tx_iovec_length(dw, iovec, iovcnt);
+    int    rc     = _dw1000_tx_frame_check(dw, length, tx_mode);
+    if (rc < 0)
+	return _dw1000_tx_refused(dw, false, rc);
+
     // Nothing is written until the transmitter is known free (TX-2)
     bool idled;
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
-    // Frame control, then data: a frame too long, or one Errata RX-1
-    // forbids, is refused before any octet is written
-    size_t length = _dw1000_tx_iovec_length(dw, iovec, iovcnt);
-    int    rc     = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
+    // Frame control, then data
+    rc = _dw1000_tx_write_fctrl(dw, length, tx_mode);
     if (rc < 0)
 	return _dw1000_tx_refused(dw, idled, rc);
     (void)_dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
@@ -499,14 +495,19 @@ static int
 _dw1000_tx_send(
 	dw1000_t *dw, uint8_t *data, size_t length, int tx_mode)
 {
+    // A frame too long, or one Errata RX-1 forbids, is refused first,
+    // the chip left as it was (_dw1000_tx_frame_check())
+    int rc = _dw1000_tx_frame_check(dw, length, tx_mode);
+    if (rc < 0)
+	return _dw1000_tx_refused(dw, false, rc);
+
     // Nothing is written until the transmitter is known free (TX-2)
     bool idled;
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
-    // Frame control, then data: a frame too long, or one Errata RX-1
-    // forbids, is refused before any octet is written
-    int rc = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
+    // Frame control, then data
+    rc = _dw1000_tx_write_fctrl(dw, length, tx_mode);
     if (rc < 0)
 	return _dw1000_tx_refused(dw, idled, rc);
     _dw1000_tx_prepare_data_send(dw, data, length);
@@ -546,22 +547,22 @@ _dw1000_tx_extended_vsendv(
 	dw1000_t *dw, struct iovec *iovec, int iovcnt, int tx_mode,
 	va_list ap)
 {
-    // Nothing is written until the transmitter is known free (TX-2)
-    bool idled;
-    if (! _dw1000_tx_idle(dw, &idled))
-	return DW1000_TX_ERR_BUSY;
-
-    // Every refusal the arguments alone decide comes before any octet
-    // is written: a frame too long, one Errata RX-1 forbids and, for an
-    // embedded timestamp, the first attempt's lead, the mode and the
-    // offset. Frame control, then data, follow them.
+    // Every refusal the arguments alone decide comes before the idle and
+    // before any octet is written, the chip left as it was: a frame too
+    // long, one Errata RX-1 forbids and, for an embedded timestamp, both
+    // attempts' leads, the mode and the offset. Frame control, then
+    // data, follow them.
     size_t length = _dw1000_tx_iovec_length(dw, iovec, iovcnt);
     int    prep   = _dw1000_tx_frame_check(dw, length, tx_mode);
     if (prep < 0)
-	return _dw1000_tx_refused(dw, idled, prep);
+	return _dw1000_tx_refused(dw, false, prep);
 
     // If not embedding timestamp, send it now
+    bool idled;
     if (! (tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP)) {
+	// Nothing is written until the transmitter is known free (TX-2)
+	if (! _dw1000_tx_idle(dw, &idled))
+	    return DW1000_TX_ERR_BUSY;
 	prep = _dw1000_tx_write_fctrl(dw, length, tx_mode);
 	if (prep < 0)
 	    return _dw1000_tx_refused(dw, idled, prep);
@@ -626,10 +627,14 @@ _dw1000_tx_extended_vsendv(
     // retry lead of 0 is a retry disabled, not a lead.
     if ((delay == 0) || (delay <= dw->tx_ton) ||
 	((retry_delay != 0) && (retry_delay <= dw->tx_ton)))
-	return _dw1000_tx_refused(dw, idled, DW1000_TX_ERR_LEAD);
+	return _dw1000_tx_refused(dw, false, DW1000_TX_ERR_LEAD);
     const int size = _dw1000_tx_embed_check(tx_mode, offset, length);
     if (size < 0)
-	return _dw1000_tx_refused(dw, idled, size);
+	return _dw1000_tx_refused(dw, false, size);
+
+    // Nothing is written until the transmitter is known free (TX-2)
+    if (! _dw1000_tx_idle(dw, &idled))
+	return DW1000_TX_ERR_BUSY;
 
     // Frame control, then data
     prep = _dw1000_tx_write_fctrl(dw, length, tx_mode);

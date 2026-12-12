@@ -177,6 +177,29 @@ are the one figure the two days of October do not repeat; they went
 through the engine on another build and may have carried that day's
 temperature or supply, which the supply test would bear on.
 
+## 8. What the UM 4.1.6 receiver reset does beside a held buffer
+
+**Seen.** Nothing yet: the question comes from the code. The driver
+applies the receiver-only reset (`PMSC_CTRL0` `SOFTRESET` bit 28) the
+manual asks for after an error, sometimes while the other buffer of
+the double buffer holds a frame not yet read
+(`_dw1000_rx_start()`, an owed reset). The manual says what the reset is
+for (UM 4.1.6), not what it leaves of `RX_BUFFER`, `RX_FINFO`, the
+time stamps or the swinging status bits of the held buffer, nor whether
+`HSRBP` and `ICRBP` survive it. The chip model keeps them all.
+
+**Why it matters.** If the reset clears the held buffer or moves a
+pointer, the frame is lost or read from the wrong buffer, and the
+pass that follows reports it from registers that no longer describe
+it.
+
+**Next.** On one node, double buffered: receive two frames without
+reading them, apply the reset as `_dw1000_rx_reset()` does, then read
+`SYS_STATUS`, `RX_FINFO`, the first octets of the buffer and both
+pointers, against the same reads taken just before. Run it 20 times. A
+second run with a receiver listening at the reset answers whether the
+reset alone stops it. Cost: an hour on the two nodes.
+
 ## Housekeeping, not investigation
 
 - The shelf in `docs/` is behind Qorvo's current revisions for seven
