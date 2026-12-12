@@ -10440,6 +10440,170 @@ done:
     return why;
 }
 
+/* Double buffered, RXAUTR clear: a frame reported with both buffers held
+ * and no completion beside it. ICRBP is back on the buffer rx_ok reads,
+ * so a receiver enabled before the read-out would take the next frame
+ * there and overrun both (UM 4.3.5; DW1000.md, "With both buffers held").
+ * The pass leaves the receiver down through rx_ok, as beside a
+ * completion, and the end of the pass enables it after the toggle. A
+ * frame delivered from inside rx_ok is then lost to a receiver that is
+ * off, not an overrun of both buffers.
+ *
+ * Two ways to both buffers held: a dw1000_rx_start() over an unread
+ * frame (@p after_w4r false) and a second frame in after it; or, after
+ * the pass of step_both_held_beside_completion, which enables the
+ * receiver at its end with the newer frame unread, one more frame
+ * before the next pass (@p after_w4r true).
+ */
+static struct fx *both_held_inject_f;
+static uint8_t    both_held_inject[FX_BURST_FRAME_LEN];
+static bool       both_held_inject_due;
+
+static void
+cb_rx_ok_inject(dw1000_t *dw, uint32_t status, size_t length, bool rng)
+{
+    cb_rx_ok_first_octet(dw, status, length, rng);
+    if (both_held_inject_due) {
+	both_held_inject_due = false;
+	fx_deliver(both_held_inject_f, 0, both_held_inject,
+		   sizeof(both_held_inject), false);
+    }
+}
+
+static const char *
+both_held_no_rearm(dw1000_t *dw, struct fx *f, bool after_w4r)
+{
+    uint8_t	   one[FX_BURST_FRAME_LEN], two[FX_BURST_FRAME_LEN];
+    uint8_t	   three[FX_BURST_FRAME_LEN];
+    const uint8_t  want0 = after_w4r ? 0x22 : 0x11;
+    const uint8_t  want1 = after_w4r ? 0x33 : 0x22;
+    struct fx_policy *p;
+    const char	  *why = NULL;
+    unsigned	   base, pmsc;
+    int		   i;
+
+    if (!TIMING_DBLBUFF)
+	return NULL;		     /* double buffered only */
+
+    fx_burst_frame(one,   0x11);
+    fx_burst_frame(two,   0x22);
+    fx_burst_frame(three, 0x33);
+    fx_burst_frame(both_held_inject, 0x44);
+    both_held_inject_f   = f;
+    both_held_inject_due = false;
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver	     = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+    both_held_ok_count = 0;
+    sim_cfgp->cb.rx_ok = cb_rx_ok_inject;
+
+    /* A frame in, unread. */
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    fx_deliver(f, 0, one, sizeof(one), false);
+    (void)sim_wait_line(f);
+
+    if (!after_w4r) {
+	/* A start over it, and a second frame in the other buffer. */
+	if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	    why = "dw1000_rx_start over the unread frame failed";
+	    goto done;
+	}
+	fx_deliver(f, 0, two, sizeof(two), false);
+	settle(f);
+    } else {
+	/* The send over it, a response expected, the response in, and the
+	 * pass that reports the first frame and enables the receiver at
+	 * its end; then one more frame. */
+	if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			   DW1000_TX_IMMEDIATE |
+			   DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	    why = "the response-expected send was refused";
+	    goto done;
+	}
+	settle(f);
+	fx_deliver(f, 0, two, sizeof(two), false);
+	settle(f);
+	(void)sim_wait_line(f);
+	dw1000_process_events(dw);
+	if ((both_held_ok_count != 1) || (both_held_ok_first[0] != 0x11) ||
+	    (sys_state_pmsc(dw) != 5)) {
+	    why = REASON("the pass beside the completion reported %u"
+			 " frame(s), PMSC %u: not the first frame, the"
+			 " receiver up", both_held_ok_count,
+			 sys_state_pmsc(dw));
+	    goto done;
+	}
+	fx_deliver(f, 0, three, sizeof(three), false);
+	settle(f);
+    }
+
+    /* Both buffers held: the pointers on one buffer, two frames in. */
+    {
+	const uint32_t st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+					       DW1000_OFF_NONE);
+	if ((((st & DW1000_FLG_SYS_STATUS_HSRBP) != 0) !=
+	     ((st & DW1000_FLG_SYS_STATUS_ICRBP) != 0)) ||
+	    !(st & DW1000_FLG_SYS_STATUS_RXFCG)) {
+	    why = REASON("SYS_STATUS 0x%08" PRIx32 ": both buffers are not"
+			 " held, the case under test never arose", st);
+	    goto done;
+	}
+    }
+
+    /* The pass, a frame delivered from inside its rx_ok, and every pass
+     * a host would run after it. */
+    base = both_held_ok_count;
+    both_held_inject_due = true;
+    (void)sim_wait_line(f);
+    dw1000_process_events(dw);
+    if (evt.rx_error) {
+	why = "a frame delivered during rx_ok overran both buffers: the"
+	      " pass enabled the receiver with both held";
+	goto done;
+    }
+    for (i = 0; i < 3; i++) {
+	(void)sim_wait_line(f);
+	dw1000_process_events(dw);
+    }
+    pmsc = sys_state_pmsc(dw);
+    if ((both_held_ok_count != base + 2) ||
+	(both_held_ok_first[base] != want0) ||
+	(both_held_ok_first[base + 1] != want1) || evt.rx_error ||
+	(pmsc != 5))
+	why = REASON("rx_ok %u time(s) after both held, first octets 0x%02x"
+		     " 0x%02x, rx_error %d, PMSC %u: not the two held frames"
+		     " in order, no error, the receiver up",
+		     both_held_ok_count - base, both_held_ok_first[base],
+		     both_held_ok_count > base + 1
+			 ? both_held_ok_first[base + 1] : 0,
+		     (int)evt.rx_error, pmsc);
+
+done:
+    both_held_inject_due = false;
+    sim_cfgp->cb.rx_ok = cb_rx_ok;
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    evt_reset();
+    return why;
+}
+
+static const char *
+step_both_held_after_start_no_rearm(dw1000_t *dw, struct fx *f)
+{ return both_held_no_rearm(dw, f, false); }
+
+static const char *
+step_both_held_after_w4r_pass_no_rearm(dw1000_t *dw, struct fx *f)
+{ return both_held_no_rearm(dw, f, true); }
+
 /* Double buffered: an event dw1000_txrx_idle() keeps is still shown by
  * dw1000_pending_interrupt(), the poll README.md gives as the other way
  * to run the pass.
@@ -12739,6 +12903,12 @@ main(void)
 	step("two frames in before a pass beside a completion are both"
 	     " reported",
 	     frozen(step_both_held_beside_completion, &sdw, sf));
+	step("double buffered, both held after a start over an unread frame:"
+	     " no receiver enabled before rx_ok",
+	     frozen(step_both_held_after_start_no_rearm, &sdw, sf));
+	step("double buffered, both held after the pass beside a completion:"
+	     " no receiver enabled before rx_ok",
+	     frozen(step_both_held_after_w4r_pass_no_rearm, &sdw, sf));
 	step("a frame kept by dw1000_txrx_idle is still pending",
 	     frozen(step_idle_keeps_frame_pending, &sdw, sf));
 	step("an error kept by dw1000_txrx_idle is still pending",

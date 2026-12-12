@@ -769,7 +769,15 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 #else
 	const bool enable_late = true;
 #endif
-	if (tx_completed && enable_late) {
+	// Nor with both buffers held, RXAUTR clear: ICRBP is back on the
+	// buffer the read-out below and rx_ok read, and a frame the
+	// receiver took there would overrun both (UM §4.3.5). Taken as
+	// beside a completion, the receiver enabled at the end of the
+	// pass, after the toggle. Not under RXAUTR, which enables the
+	// receiver by itself (UM §7.2.6).
+	const bool held_off = both_held && ! cfg->rxauto &&
+			      ! _dw1000_tx_pending(dw);
+	if ((tx_completed && enable_late) || held_off) {
 	    // Beside the send's own completion the frame is taken for
 	    // the response the send may have expected (a frame from
 	    // before the send cannot be told from it here), and the

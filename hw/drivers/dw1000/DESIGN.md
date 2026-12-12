@@ -611,7 +611,12 @@ and error branches, where a receiver left down costs preambles (see
 above). Neither of the two `RXENAB`s that are not the
 policy's goes through it: the good-frame branch's belongs to the double
 buffer, and the re-enable the `TXFRS` branch owes a WAIT4RESP receiver
-belongs to that receiver.
+belongs to that receiver. The good-frame branch writes its `RXENAB`
+neither beside a completion nor, `RXAUTR` clear, with both buffers held
+on entry (`ICRBP` equal to `HSRBP`): `ICRBP` is then on the buffer
+`rx_ok` reads, and a frame taken there overruns both (UM §4.3.5). Both
+cases retake the receiver (IDLE, ONCE unless KEEP), and the end of the
+pass enables it after the toggle.
 
 Outside a pass nothing is due to run the reconcile, so a call that
 leaves the state IDLE with `rx_want` set and no completion to come runs

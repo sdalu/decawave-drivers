@@ -1060,6 +1060,12 @@ changes since 1.8.1 a host may have to act on.
   `RXFCE`, `LDEDONE` and `LDEERR` (UM 7.2.17, p. 88: the LDE code is
   not running) takes the receiver down, resets it and calls `rx_error`
   with that word, where nothing was reported.
+- Double buffered with `rxauto` clear, a frame reported with both
+  buffers held (a `dw1000_rx_start()` over an unread frame and a second
+  frame in, or a frame in after the pass beside a completion) no longer
+  has the receiver enabled before `rx_ok`, where a third frame landing
+  during `rx_ok` overran both: the end of the pass enables it, after
+  the toggle. A frame on the air during `rx_ok` is lost there instead.
 
 ### 1.8.1
 
