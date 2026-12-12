@@ -1741,6 +1741,14 @@ int dw1000_configure(dw1000_t *dw, dw1000_radio_t radio) {
      */
     _dw1000_radio_tuning(dw);
 
+    /* The tuning ends on a TRXOFF, which takes a listening receiver
+     * down and cancels a pending send, raising no event for either: no
+     * pass is due to bring back a receiver the host wants (rx_keep_on,
+     * or a start recorded over the send cancelled), so it is brought
+     * back here. Nothing without one wanted, as at the first
+     * configuration. */
+    _dw1000_rx_restore(dw, false);
+
     return 0;
 }
 

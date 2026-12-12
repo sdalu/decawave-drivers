@@ -1129,6 +1129,13 @@ struct dw1000 {
                             //  delayed start would listen at once
     uint64_t rx_want_dx;    // DX_TIME as that start found it, written
                             //  back for its enable when it is delayed
+    uint8_t  rx_pass;       // dw1000_process_events() is running and has
+                            //  not yet made its last receiver enable:
+                            //  the receiver is the pass's to put back,
+                            //  after its callbacks. Clear, nothing is
+                            //  due to put it back, and whoever leaves
+                            //  it down with rx_want set does so
+                            //  (_dw1000_rx_restore())
     uint8_t  rx_held;       // Double buffered: a reported frame is still
                             //  in the host side buffer, being read out
                             //  by the rx_ok callback. Releasing it now
@@ -2495,6 +2502,28 @@ typedef struct dw1000_tx_dated {
 
 /**
  * @internal
+ * @brief Put back a receiver the host wants and no pass is due to
+ *        bring up
+ *
+ * @details For a call that leaves the transceiver idle with no
+ *          completion to come: a refused send, a delayed start
+ *          cancelled as too late, dw1000_configure(). Nothing unless
+ *          the state is IDLE with dw->rx_want set; nothing inside a
+ *          pass, which makes the enable itself after its callbacks,
+ *          unless @p own; nothing single buffered over a frame not yet
+ *          reported. One status read single buffered, then the enable.
+ *          A delayed start recorded over a send and found late is
+ *          reported through rx_error, HPDWARN alone.
+ *
+ * @param[in]  dw       driver context
+ * @param[in]  own      the caller took down itself a receiver that
+ *                      was up: under rx_keep_on it is put back inside
+ *                      a pass too
+ */
+void _dw1000_rx_restore(dw1000_t *dw, bool own);
+
+/**
+ * @internal
  * @brief dw1000_tx_start(), with the start of a delayed send's wait
  *
  * @details For a caller that computed DX_TIME from a system time it read
@@ -2761,7 +2790,11 @@ void dw1000_tx_write_frame_data(dw1000_t *dw,
  *                   tx_dropped callback run), and, with
  *                   @p DW1000_TX_DELAYED_START,
  *                   @p DW1000_TX_ERR_TOO_LATE when the chip found the
- *                   programmed time already past.
+ *                   programmed time already past. The send is
+ *                   cancelled, and outside an event pass a receiver
+ *                   the host wants (rx_keep_on, or a start recorded
+ *                   over a send) is enabled before the return: idle
+ *                   the transceiver again before another start.
  */
 int dw1000_tx_start(dw1000_t *dw, int tx_mode);
 
@@ -2843,6 +2876,11 @@ dw1000_tx_clear_status_done(dw1000_t *dw)
     // the mask is unmasked here, or the response raises no line
     if (dw->state == DW1000_STATE_RX_W4R)
 	_dw1000_rx_irq_release(dw);
+
+    // The send is over for a polling host here, and no pass follows: a
+    // receiver the policy keeps on, or a start recorded over the send,
+    // is put back now, as the completion's pass would have
+    _dw1000_rx_restore(dw, false);
 }
 
 

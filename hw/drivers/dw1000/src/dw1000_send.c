@@ -67,30 +67,23 @@ _dw1000_tx_idle(dw1000_t *dw, bool *idled)
     return true;
 }
 
-/* A send refused after _dw1000_tx_idle() took the receiver down itself
- * (@p idled): no completion follows to put back the receiver the policy
- * keeps on (rx_keep_on, a standing KEEP), and outside a pass nothing
- * else would, so it is put back here. A receiver the send found down
- * already is left as it was: inside a pass that is the pass holding it
- * down until its end, after every callback (_dw1000_rx_reconcile()).
- * Nothing on a refusal for being busy, which idles nothing, nor when the
- * host keeps no receiver on, nor single buffered over an unread frame,
- * whose pass is due. Returns @p rc. */
+/* A refused send puts nothing on the air, so no completion follows to
+ * put back a receiver the host wants: the policy's standing KEEP
+ * (rx_keep_on), or a start recorded over an earlier send whose
+ * completion this send took over (_dw1000_tx_idle()). Outside a pass
+ * nothing else would, so it is put back here, whoever took it down:
+ * this send, the host's own dw1000_txrx_idle(), or the send before.
+ * Inside a pass only a receiver this send took down itself (@p idled)
+ * is: one it found down is the pass holding it down until its end,
+ * after every callback (_dw1000_rx_restore()). Nothing on a refusal for
+ * being busy, which never gets here, nor when the host has asked for no
+ * receiver, nor single buffered over an unread frame, whose pass is
+ * due. Returns @p rc. */
 static int
 _dw1000_tx_refused(dw1000_t *dw, bool idled, int rc)
 {
-    if ((rc < 0) && idled && (dw->rx_want == DW1000_RX_WANT_KEEP) &&
-	(dw->state == DW1000_STATE_IDLE)) {
-	// Single buffered, a frame landed and not yet reported sits in
-	// the one buffer, and its pass is due: the restart is left to
-	// that pass, after the frame is read, rather than risk an enable
-	// over it. One status read, on a refusal only.
-	if (! dw->config->dblbuff &&
-	    (_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
-	     (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXDFR)))
-	    return rc;
-	(void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
-    }
+    if (rc < 0)
+	_dw1000_rx_restore(dw, idled);
     return rc;
 }
 
@@ -468,7 +461,8 @@ _dw1000_tx_sendv(
 	return _dw1000_tx_refused(dw, idled, rc);
     (void)_dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
     // Start trasmit
-    return _dw1000_tx_refused(dw, idled, dw1000_tx_start(dw, tx_mode));
+    return _dw1000_tx_refused(dw, idled,
+			      _dw1000_tx_start(dw, tx_mode, NULL));
 }
 
 static int
@@ -487,7 +481,8 @@ _dw1000_tx_send(
 	return _dw1000_tx_refused(dw, idled, rc);
     _dw1000_tx_prepare_data_send(dw, data, length);
     // Start trasmit
-    return _dw1000_tx_refused(dw, idled, dw1000_tx_start(dw, tx_mode));
+    return _dw1000_tx_refused(dw, idled,
+			      _dw1000_tx_start(dw, tx_mode, NULL));
 }
 
 
@@ -536,7 +531,8 @@ _dw1000_tx_extended_vsendv(
 
     // If not embedding timestamp, send it now
     if (! (tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP)) {
-	return _dw1000_tx_refused(dw, idled, dw1000_tx_start(dw, tx_mode));
+	return _dw1000_tx_refused(dw, idled,
+				  _dw1000_tx_start(dw, tx_mode, NULL));
     }
 
     // Embedding a timestamp only makes sense for a delayed send: the

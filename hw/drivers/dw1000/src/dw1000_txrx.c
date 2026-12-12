@@ -573,6 +573,47 @@ static int _dw1000_rx_reconcile(dw1000_t *dw) {
     return 0;
 }
 
+/* The receiver put back by a call that leaves the transceiver idle with
+ * nothing on the air and no completion to come: a refused send, a
+ * delayed start cancelled as too late, dw1000_configure()'s TRXOFF.
+ *
+ * Outside a pass no pass is due for it, so IDLE with rx_want set means
+ * a receiver the host wants and nothing will bring up: KEEP, the
+ * policy's standing ask, or ONCE, a start recorded over a send whose
+ * completion was taken over or will never come. It is made here, as
+ * the end of a pass would make it (_dw1000_rx_reconcile()). A delayed
+ * start found late is reported as the pass reports it: rx_error with
+ * HPDWARN alone.
+ *
+ * Inside a pass (dw->rx_pass) the receiver is the pass's, which holds
+ * it down until every callback has run: an enable written from rx_ok
+ * would land on the buffer the host is reading. Only a caller that took
+ * down itself (@p own) a receiver the policy keeps on puts it back
+ * there.
+ *
+ * Single buffered, a frame landed and not yet reported sits in the one
+ * buffer and its pass is due: the restart is left to that pass, after
+ * the frame is read, an enable now being written over it. One status
+ * read, paid only where a restart is owed.
+ */
+void _dw1000_rx_restore(dw1000_t *dw, bool own) {
+    if ((dw->state != DW1000_STATE_IDLE) ||
+	(dw->rx_want == DW1000_RX_WANT_NONE))
+	return;
+    if (dw->rx_pass && !(own && (dw->rx_want == DW1000_RX_WANT_KEEP)))
+	return;
+    if (! dw->config->dblbuff &&
+	(_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
+	 (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXDFR)))
+	return;
+    if (dw->rx_pass) {
+	(void)_dw1000_rx_start(dw, DW1000_RX_IMMEDIATE, true);
+	return;
+    }
+    if ((_dw1000_rx_reconcile(dw) != 0) && dw->config->cb.rx_error)
+	dw->config->cb.rx_error(dw, DW1000_FLG_SYS_STATUS_HPDWARN);
+}
+
 
 // Double buffered, RXFCG shown with the two buffer pointers on the same
 // buffer and none of the detect bits set is not a frame: the swinging
@@ -902,6 +943,11 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
 bool dw1000_process_events(dw1000_t *dw) {
     const dw1000_config_t *cfg = dw->config;
 
+    // The receiver is this pass's to put back from here to its last
+    // enable: a call made from a callback leaves it to that enable
+    // (_dw1000_rx_restore())
+    dw->rx_pass = 1;
+
 #if DW1000_WITH_PROFILING_SPI
     // Every transfer of the pass, its kind known only at its end
     const uint8_t spi_outer = _dw1000_spi_profile_open(dw, DW1000_SPI_AT_PASS);
@@ -1109,9 +1155,14 @@ bool dw1000_process_events(dw1000_t *dw) {
     // and nothing has it up (not over a send on the air, whose
     // completion pass gets here too). With the two branches above,
     // this is the only RXENAB the pass writes on the policy's behalf;
-    // a send refused after taking the receiver down puts it back
-    // itself (_dw1000_tx_refused(), dw1000_send.c).
+    // a send refused after taking down a receiver that was up puts it
+    // back itself (_dw1000_tx_refused(), dw1000_send.c).
     delay_dropped |= _dw1000_rx_reconcile(dw) != 0;
+
+    // No enable of this pass is left to come: a call that leaves the
+    // receiver down from here on, the callback below included, puts it
+    // back itself
+    dw->rx_pass = 0;
 
     // The host's dw1000_rx_start() returned 0 when the start was
     // recorded, long before the chip refused its delay, so the refusal
@@ -1305,7 +1356,15 @@ void dw1000_tx_write_frame_data(dw1000_t *dw,
 
 
 int dw1000_tx_start(dw1000_t *dw, int tx_mode) {
-    return _dw1000_tx_start(dw, tx_mode, NULL);
+    const int rc = _dw1000_tx_start(dw, tx_mode, NULL);
+
+    // A delayed start cancelled as too late leaves the transceiver off
+    // with no completion to come. Here and not in _dw1000_tx_start():
+    // the extended send retries after it, and a retry written into a
+    // listening receiver is dropped.
+    if (rc == DW1000_TX_ERR_TOO_LATE)
+	_dw1000_rx_restore(dw, false);
+    return rc;
 }
 
 /* The wait of a delayed send just accepted, recorded once, so that a

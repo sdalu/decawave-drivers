@@ -459,17 +459,35 @@ handles that send's completion brings it back. The callbacks then re-arm
 nothing, and the receiver reset UM 4.1.6 asks for is applied where the
 receiver is brought back. In a pass this is the one place the policy
 writes `RXENAB`, after every callback of the pass has run, so the order
-of the branches above it does not matter to it. A send that takes the
-receiver down and is then refused (too long, too late, a lead or mode
-refused) puts it back at once, since no completion follows; a send that
-found it down leaves it as it was. So a host that idled the transceiver
-itself before the send, or that starts one with `dw1000_tx_start()`,
-puts the receiver back itself after a refusal; from a callback, the
-pass does it.
+of the branches above it does not matter to it.
+
+Outside a pass, a call that leaves the transceiver idle with no
+completion to come puts the receiver back before it returns:
+
+| Call                                   | Leaves the transceiver idle when                         |
+|----------------------------------------|----------------------------------------------------------|
+| a send function                        | it is refused: too long, too late, a lead or mode refused |
+| `dw1000_tx_start()` of a delayed send  | it answers `DW1000_TX_ERR_TOO_LATE`                      |
+| `dw1000_configure()`                   | always: the tuning ends on a `TRXOFF`                    |
+
+Whoever took the receiver down does not matter: the call itself, the
+host's own `dw1000_txrx_idle()`, or an earlier send whose unprocessed
+completion the call took over. A host that drives the transmitter by
+hand therefore idles the transceiver again before it retries a
+`dw1000_tx_start()` found too late: a start written into a listening
+receiver is dropped. Single buffered, over a frame landed and not yet
+reported, the restart is left to the pass due for that frame. From a
+callback the pass does it, after every callback; only a send that took
+down itself a receiver that was up puts it back from inside one.
 
 A `dw1000_rx_start()` issued over a send on the air is recorded and
 honoured at the completion, and returns 0, under either policy;
-`DW1000_RX_ERR_BUSY` is never returned any more. A Ruby binding's engine
+`DW1000_RX_ERR_BUSY` is never returned any more. A recorded start whose
+completion never gets a pass is honoured by the call that ends the wait
+for it, as in the table above: a refused send that took the completion
+over, or the `dw1000_configure()` that cancelled the send. Delayed and
+found late there, it is reported as the pass reports it, by `rx_error`
+with `HPDWARN` alone, called from inside that call. A Ruby binding's engine
 runs under the policy and has no re-arm of its own left; the probe and
 firmware applications still drive the receiver themselves.
 
@@ -784,10 +802,21 @@ changes since 1.8.1 a host may have to act on.
   now turns that send's `WAIT4RESP` receiver off before the callbacks:
   a send made from them reaches the air, and a frame that receiver was
   taking in during that pass is lost, unreported.
-- Under `rx_keep_on`, a send refused after it took the receiver down
-  puts it back. One the host took down itself (`dw1000_txrx_idle()`
-  before the send, or a raw `dw1000_tx_start()`) the host puts back
-  itself, as before.
+- Under `rx_keep_on`, outside a pass, a refused send puts the receiver
+  back, whoever took it down: the send, the host's own
+  `dw1000_txrx_idle()`, or an earlier send whose unprocessed completion
+  it took over. So does a `dw1000_tx_start()` answering
+  `DW1000_TX_ERR_TOO_LATE`, and `dw1000_configure()`. A host that
+  idled, then retries a raw `dw1000_tx_start()` found too late, idles
+  again first: the receiver is listening by then. A restoring call
+  costs one `SYS_STATUS` read (single buffered) and the `RXENAB`.
+- So does a polling host's `dw1000_tx_clear_status_done()`, the send
+  being over for it there with no pass to follow.
+- A `dw1000_rx_start()` recorded over a send is made by a refused send
+  that took that send's completion over, and by a `dw1000_configure()`
+  that cancelled the send, where it was left unmade. A delayed one
+  found late is reported by `rx_error` (`HPDWARN` alone) from inside
+  that call.
 - Double buffered, while the receiver is down the `SYS_MASK` written to
   the chip leaves out `MRXDFR`, `MRXFCG`, `MRXFCE` and `MLDEDONE`, and
   they are written back when the receiver is up again; the driver's
@@ -798,8 +827,22 @@ changes since 1.8.1 a host may have to act on.
   interrupt, and the host calls `dw1000_process_events()` for it (or
   `dw1000_tx_clear_status_done()`) before the response can raise its
   own. Without `tx_done` registered no callback runs for it.
+- `dw1000_initialise()` refuses `xtrim` above `0x1F`, which it used to
+  cut to its five bits with `dw->xtrim` reporting the value given.
+- A send refused (too long, `DW1000_TX_ERR_BUFFER_HELD` under Errata
+  RX-1, a mode or a lead) writes nothing to `TX_BUFFER`: the checks run
+  before the payload is written.
+- A fixed lead given in microseconds (`dw1000_tx_lead_fixed()`) is
+  rounded up to ticks, no longer truncated: one tick more for four
+  values in five, and the lines read back the microseconds given.
+- Single buffered, a receiver reset owed from an error handled over a
+  response-expected send is no longer applied by re-enabling the
+  receiver once the response is in: it stays owed to the next start,
+  and the receiver is idle after the exchange.
+- `DW1000_CLR_FLG()` and `DW1000_SET_VAL()` keep the bits above 31 of a
+  64-bit value whatever the type of the flag or mask.
 - `dw1000_t` gains fields (`sys_mask`, `rx_rearm_time`, `rx_delayed`,
-  `rx_irq_held`): a host that sizes or copies it rebuilds.
+  `rx_irq_held`, `rx_pass`): a host that sizes or copies it rebuilds.
 
 ### 1.8.1
 

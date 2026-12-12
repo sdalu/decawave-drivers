@@ -551,7 +551,7 @@ in that pass is cut and lost, unreported, since the same pass clears the
 detect bits and its end-of-pass enable resets the record. That
 reconcile is one function, `_dw1000_rx_reconcile()`, and it is the only
 thing in the pass that writes `RXENAB` on the policy's behalf (a send
-refused after taking the receiver down puts it back itself,
+refused after taking down a receiver that was up puts it back itself,
 `_dw1000_tx_refused()`, as no completion follows), which is
 what makes the order of the branches irrelevant to the receiver; the
 same function honours a start that came over a send. It runs at the end
@@ -561,6 +561,39 @@ above). Neither of the two `RXENAB`s that are not the
 policy's goes through it: the good-frame branch's belongs to the double
 buffer, and the re-enable the `TXFRS` branch owes a WAIT4RESP receiver
 belongs to that receiver.
+
+Outside a pass nothing is due to run the reconcile, so a call that
+leaves the state IDLE with `rx_want` set and no completion to come runs
+it itself, through `_dw1000_rx_restore()`:
+
+| Caller                 | When                                             |
+|------------------------|--------------------------------------------------|
+| `_dw1000_tx_refused()` | every refusal of a send function but busy        |
+| `dw1000_tx_start()`    | `DW1000_TX_ERR_TOO_LATE`                         |
+| `dw1000_configure()`   | after the `TRXOFF` that ends the radio tuning    |
+
+`dw->rx_pass` tells the two apart. `dw1000_process_events()` sets it on
+entry and clears it after its last reconcile; while it is set
+`_dw1000_rx_restore()` writes nothing, except for a send that took down
+itself a receiver the policy keeps on.
+
+```
+            rx_pass  IDLE, rx_want set, left by a call
+outside        0     the call enables the receiver
+callback       1     left down; the pass's last reconcile enables it
+after the      0     the call enables it (the rx_error callback for a
+last reconcile       delayed start found late runs here)
+```
+
+Three constraints place it. An enable written from a single buffered
+`rx_ok` would land on the buffer the host is reading, so the pass keeps
+the receiver until its callbacks are done. The extended send retries
+after a too-late attempt, and a retry written into a listening receiver
+is dropped, so the restore sits in the public `dw1000_tx_start()` and in
+`_dw1000_tx_refused()`, never in `_dw1000_tx_start()`. Single buffered,
+a frame landed and not yet reported is in the one buffer, so the
+restore reads `SYS_STATUS` first and leaves the restart to that frame's
+pass.
 
 `_dw1000_tx_dropped()` is the one read of `SYS_STATE` in the driver, and
 it happens only where a stale state would otherwise refuse
