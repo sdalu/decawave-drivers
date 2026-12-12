@@ -305,6 +305,23 @@ static struct {
     dw1000_rxdiag_t second;     /* reported for that frame, next pass    */
 } diag_probe;
 
+/* What step_held_samples_*() records: what the getters reported in each
+ * rx_ok of passes entered with both buffers held, [0] the older frame,
+ * [1] the newer.
+ */
+static struct {
+    bool     active;
+    unsigned rx_ok;
+    struct held_got {
+	dw1000_rxdiag_t diag;
+	dw1000_rxinfo_t info;
+	int32_t         cint;
+	double          drift;
+	double          signal;
+	double          firstpath;
+    } got[2];
+} held_probe;
+
 /* The model itself, for the steps that reach past the registers to ask
  * it for what it would never produce on its own: a failed frame, a
  * carrier integrator, a frame's receive diagnostics. Set by main().
@@ -627,6 +644,21 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	    ovr_probe.len_ok     = len;
 	    ovr_probe.rmarker_ok = dw1000_rx_get_rmarker_time(dw);
 	}
+	return;
+    }
+
+    if (held_probe.active) {
+	(void)status;
+	if (held_probe.rx_ok < 2) {
+	    unsigned i = held_probe.rx_ok;
+	    dw1000_rx_get_diagnostics(dw, &held_probe.got[i].diag);
+	    dw1000_rx_get_info(dw, &held_probe.got[i].info);
+	    held_probe.got[i].cint  = dw1000_rx_get_carrier_integrator(dw);
+	    held_probe.got[i].drift = dw1000_rx_get_carrier_drift(dw);
+	    dw1000_rx_get_power_estimate(dw, &held_probe.got[i].signal,
+					 &held_probe.got[i].firstpath);
+	}
+	held_probe.rx_ok++;
 	return;
     }
 
@@ -3178,6 +3210,118 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+/* A pass entered with both buffers held: the older frame is reported
+ * first, and DRX_RXPACC_NOSAT, DRX_CAR_INT and LDE_THRESH, one live
+ * instance each (UM table 7), already hold the newer frame's. The older
+ * frame's are lost: its getters say unknown (rxpacc_nosat, max_noise
+ * and the integrator 0, the carrier drift NAN, the power estimates
+ * -INFINITY), and its swinging values are its own. The newer frame,
+ * reported after the toggle, gets its own. Two ways in: RXAUTR set and
+ * a burst of two before the pass; RXAUTR clear and dw1000_rx_start()
+ * over the frame not yet reported, a second frame landing on it.
+ */
+static const char *
+held_samples_run(dw1000_t *dw, struct fx *f, bool rxauto)
+{
+    static const struct dw1000_emulation_rx_plan p1 = {
+	.carrier_integrator = -1000,
+	.diag = { .rxpacc = 0x101, .rxpacc_nosat = 0x101, .fp_index = 0x1103,
+		  .fp_ampl1 = 0x1104, .fp_ampl2 = 0x1105, .fp_ampl3 = 0x1106,
+		  .std_noise = 0x1107, .cir_pwr = 0x1108 } };
+    static const struct dw1000_emulation_rx_plan p2 = {
+	.carrier_integrator = 2000,
+	.diag = { .rxpacc = 0x201, .rxpacc_nosat = 0x2ff, .fp_index = 0x2203,
+		  .fp_ampl1 = 0x2204, .fp_ampl2 = 0x2205, .fp_ampl3 = 0x2206,
+		  .std_noise = 0x2207, .cir_pwr = 0x2208 } };
+    int host, ic;
+    const char *why;
+
+    g_config->rxauto = rxauto;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&held_probe, 0, sizeof(held_probe));
+    dw1000_emulation_rx_next(g_emulation, &p1);
+    dw1000_emulation_rx_next(g_emulation, &p2);
+    if (rxauto) {
+	if (! deliver_until(dw, f, 2, DW1000_FLG_SYS_STATUS_RXFCG, PTRS_EQUAL))
+	    return "the burst of two did not leave both buffers held";
+    } else {
+	if ((why = deliver(dw, f)) != NULL)
+	    return why;
+	fx_lock(f)->burst = 1;
+	fx_unlock(f);
+	int rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+	if (! frames_landed(f))
+	    return REASON("no second frame after rx_start (rc %d)", rc);
+    }
+    buffer_pointers(dw, &host, &ic);
+    if (host != ic)
+	return REASON("HSRBP %d, ICRBP %d before the pass: both buffers are"
+		      " not held, and the step proves nothing", host, ic);
+
+    held_probe.active = true;
+    dw1000_process_events(dw);
+    dw1000_process_events(dw);
+    held_probe.active = false;
+
+    for (unsigned i = 0; i < 2; i++)
+	printf("    frame %u: " DIAG_FMT ", max_noise %u, cint %" PRId32
+	       ", drift %g, signal %g, firstpath %g\n", i + 1,
+	       DIAG_ARGS(held_probe.got[i].diag),
+	       (unsigned)held_probe.got[i].info.max_noise,
+	       held_probe.got[i].cint, held_probe.got[i].drift,
+	       held_probe.got[i].signal, held_probe.got[i].firstpath);
+
+    if (held_probe.rx_ok != 2)
+	return REASON("rx_ok ran %u times, want 2", held_probe.rx_ok);
+    const struct held_got *o = &held_probe.got[0];
+    const struct held_got *n = &held_probe.got[1];
+    if (o->diag.rxpacc != p1.diag.rxpacc ||
+	o->diag.fp_index != p1.diag.fp_index)
+	return "the older frame's swinging values are not its own";
+    if (o->diag.rxpacc_nosat != 0 || o->info.max_noise != 0 || o->cint != 0)
+	return REASON("the older frame was handed rxpacc_nosat %u, max_noise"
+		      " %u, integrator %" PRId32 ", not the unknown 0s: the"
+		      " newer frame's live registers",
+		      (unsigned)o->diag.rxpacc_nosat,
+		      (unsigned)o->info.max_noise, o->cint);
+    if (! isnan(o->drift))
+	return REASON("the older frame's carrier drift is %g, not NAN",
+		      o->drift);
+    if (! (isinf(o->signal) && o->signal < 0 &&
+	   isinf(o->firstpath) && o->firstpath < 0))
+	return REASON("the older frame's power estimates are %g and %g, not"
+		      " -INFINITY", o->signal, o->firstpath);
+    if (n->diag.rxpacc_nosat != p2.diag.rxpacc_nosat ||
+	n->cint != p2.carrier_integrator)
+	return REASON("the newer frame was handed rxpacc_nosat 0x%x,"
+		      " integrator %" PRId32 ", not its own",
+		      (unsigned)n->diag.rxpacc_nosat, n->cint);
+    if (! (n->signal > -INFINITY))
+	return "the newer frame has no power estimate";
+    if (! rxauto && isnan(n->drift))
+	return "the newer frame has no carrier drift";
+    return NULL;
+}
+
+static const char *
+step_held_samples_rxauto(dw1000_t *dw, struct fx *f)
+{
+    const char *why = held_samples_run(dw, f, true);
+    g_config->rxauto = 1;
+    held_probe.active = false;
+    return why;
+}
+
+static const char *
+step_held_samples_start(dw1000_t *dw, struct fx *f)
+{
+    const char *why = held_samples_run(dw, f, false);
+    g_config->rxauto = 1;
+    held_probe.active = false;
+    return why;
+}
+
 /* A frame that fails its CRC is handed to rx_bad_frame, whole, and
  * rx_error follows with the same status. One damaged frame, then the
  * pass, with the callback registered and then with it NULL: the second
@@ -3567,6 +3711,10 @@ main(void)
                                     step_carrier_integrator_is_the_frames(&dw, f));
     step("the receive diagnostics are the frame's",
                                     step_rx_diagnostics_are_the_frames(&dw, f));
+    step("both held at entry, RXAUTR: the older frame's samples unknown",
+                                    step_held_samples_rxauto(&dw, f));
+    step("both held at entry, rx_start over a frame: samples unknown",
+                                    step_held_samples_start(&dw, f));
     step("the re-arm stamp, for the probe",
                                     step_rx_rearm_stamp(&dw, f));
     step("a lost receiver enable is started again",

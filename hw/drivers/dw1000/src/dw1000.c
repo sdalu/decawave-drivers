@@ -1944,6 +1944,10 @@ double dw1000_rx_get_carrier_drift(dw1000_t *dw) {
     // stands until the host re-enables.
     if (dw->config->rxauto && dw->config->dblbuff)
 	return NAN;
+    // Reported with both buffers held, the frame's integrator is lost
+    // (_dw1000_rx_sample_live()): 0 would read as "no offset"
+    if (dw->config->dblbuff && dw->rx_live_lost)
+	return NAN;
 
     double fc;
     switch (dw->radio.channel) {
@@ -1979,6 +1983,12 @@ void dw1000_rx_get_power_estimate(dw1000_t *dw,
     //  A       -   113.77    121.74
     double N  = (double) _dw1000_rx_get_pacc_count(dw);
     double A  = dw->radio.prf == DW1000_PRF_16MHZ ? 113.77 : 121.74;
+
+    // Reported with both buffers held, the frame's DRX_RXPACC_NOSAT is
+    // lost (_dw1000_rx_sample_live()), and with it whether N takes the
+    // SFD adjustment: no usable estimate either
+    if (dw->config->dblbuff && dw->rx_live_lost)
+	N = 0.0;
 
     // N divides both estimates below. The SFD adjustment in
     // _dw1000_rx_get_pacc_count() can legitimately leave it at 0, and so

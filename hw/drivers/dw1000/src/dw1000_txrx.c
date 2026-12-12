@@ -816,10 +816,21 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own) {
  * LDE_THRESH read these samples: the three are absent from UM table 7,
  * one live instance each, overwritten by the next reception. Taken for
  * a frame, good or failed, before the receiver is enabled again.
+ *
+ * With @p both_held the frame is the older of two: the live registers
+ * are already the newer frame's, and this one's are lost. Nothing is
+ * read; the getters report them unknown (dw1000.h).
  */
 static void
-_dw1000_rx_sample_live(dw1000_t *dw)
+_dw1000_rx_sample_live(dw1000_t *dw, bool both_held)
 {
+    dw->rx_live_lost = both_held;
+    if (both_held) {
+	dw->rxpacc_nosat = 0;
+	dw->car_int      = 0;
+	dw->lde_thresh   = 0;
+	return;
+    }
     dw->rxpacc_nosat = _dw1000_reg_read16(dw, DW1000_REG_DRX_CONF,
 					  DW1000_OFF_DRX_RXPACC_NOSAT);
     dw->car_int      = _dw1000_rx_read_car_int(dw);
@@ -867,8 +878,8 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     // therefore NOT re-enable the receiver.
     if (cfg->dblbuff) {
 	// Sampled while they belong to this frame, before the receiver
-	// is re-enabled
-	_dw1000_rx_sample_live(dw);
+	// is re-enabled; with both held they belong to the newer one
+	_dw1000_rx_sample_live(dw, both_held);
 
 	// Not over a transmission: this frame arrived before the send
 	// and the chip is in TX, so the receiver is not enabled on top
@@ -1352,9 +1363,11 @@ bool dw1000_process_events(dw1000_t *dw) {
     // point where the host reads it as the chip left it. Nothing is
     // read without the callback.
     if ((status & DW1000_FLG_SYS_STATUS_RXFCE) && cfg->cb.rx_bad_frame) {
-	// The getters read the samples double buffered: this frame's
+	// The getters read the samples double buffered: this frame's. A
+	// bad FCS leaves ICRBP where it is (UM §4.3.2), so equal
+	// pointers here do not say a newer frame is held
 	if (cfg->dblbuff)
-	    _dw1000_rx_sample_live(dw);
+	    _dw1000_rx_sample_live(dw, false);
 	cfg->cb.rx_bad_frame(dw, status, dw1000_rx_get_frame_length(dw));
     }
 

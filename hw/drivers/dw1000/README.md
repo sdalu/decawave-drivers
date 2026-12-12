@@ -1103,6 +1103,15 @@ changes since 1.8.1 a host may have to act on.
   So does the `AUTOACK` turn-off at a response-expected send's
   completion: beside a frame held the reset is owed, not written; one
   `SYS_STATUS` read there.
+- Double buffered, a frame reported with both buffers held (a burst of
+  two under `rxauto`, or a `dw1000_rx_start()` or `WAIT4RESP` receiver
+  enabled over a frame not yet reported) reports its single-instance
+  values as unknown: `DRX_RXPACC_NOSAT`, `DRX_CAR_INT` and
+  `LDE_THRESH` already hold the newer frame's. `rxpacc_nosat`,
+  `max_noise` and `dw1000_rx_get_carrier_integrator()` read 0,
+  `dw1000_rx_get_carrier_drift()` NAN, both power estimates
+  `-INFINITY`. They were the newer frame's values. Three register reads
+  fewer for that frame.
 
 ### 1.8.1
 

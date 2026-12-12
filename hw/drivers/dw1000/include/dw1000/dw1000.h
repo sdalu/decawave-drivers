@@ -1187,6 +1187,9 @@ struct dw1000 {
     uint16_t rxpacc_nosat;  // Sampled for the frame being reported:
     uint16_t lde_thresh;    // none of the three is in the swinging set,
     int32_t  car_int;       //  UM table 7 (car_int sign-extended)
+    uint8_t  rx_live_lost;  // The three above are not the frame's: it
+                            //  was reported with both buffers held, the
+                            //  live registers already the newer frame's
 
     // The send in progress
     uint16_t tx_length;    // Frame length of the send in progress, CRC
@@ -3355,6 +3358,11 @@ void dw1000_rx_read_frame_data(dw1000_t *dw,
  *         reported, not a live read: LDE_THRESH is not part of the
  *         double buffered swinging set, and the receiver has been
  *         re-enabled by the time the rx_ok callback runs.
+ *         A frame reported with both buffers held (a newer frame in
+ *         the other, as after a burst under @p rxauto, or a
+ *         dw1000_rx_start() over a frame not yet reported) has lost it:
+ *         the live register already holds the newer frame's, and
+ *         @p max_noise reads 0.
  *
  * @param [in]  dw      driver context
  * @param [out] rxinfo  information about frame reception
@@ -3375,6 +3383,11 @@ void dw1000_rx_get_info(dw1000_t *dw, dw1000_rxinfo_t *rxinfo);
  *         @p dw1000_rx_get_info() gives for @p max_noise:
  *         DRX_RXPACC_NOSAT is not part of the double buffered swinging
  *         set. The other seven are.
+ *         A frame reported with both buffers held (a newer frame in
+ *         the other, as after a burst under @p rxauto, or a
+ *         dw1000_rx_start() over a frame not yet reported) has lost it:
+ *         the live register already holds the newer frame's, and
+ *         @p rxpacc_nosat reads 0.
  *
  * @param [in]  dw      driver context
  * @param [out] diag    the frame's register values
@@ -3409,7 +3422,9 @@ void dw1000_rx_get_time_tracking(dw1000_t *dw,
  *
  * @note  Both are set to -INFINITY when the preamble accumulation count
  *        is 0, which leaves no usable estimate (a frame shorter than the
- *        SFD adjustment, or a failed SPI read).
+ *        SFD adjustment, or a failed SPI read), and in double buffered
+ *        mode for a frame whose DRX_RXPACC_NOSAT was lost, which decides
+ *        the SFD adjustment (see dw1000_rx_get_diagnostics()).
  *
  * @param[in]  dw         driver context
  * @param[out] signal     received signal power in dBm
@@ -3687,6 +3702,12 @@ double dw1000_rx_get_clock_drift(dw1000_t *dw) {
  *          double buffered mode the value is the one
  *          dw1000_process_events() sampled for the frame being
  *          reported, as for the preamble accumulation count.
+ *          A frame reported with both buffers held (a newer frame in
+ *          the other, as after a burst under @p rxauto, or a
+ *          dw1000_rx_start() over a frame not yet reported) has lost it:
+ *          the live register already holds the newer frame's,
+ *          and the value reads 0; dw1000_rx_get_carrier_drift()
+ *          reports NAN.
  *
  * @note    With @p rxauto set, double buffered, it reads 0: the chip's
  *          own re-enable clears it before a host can read it (measured,
@@ -3715,6 +3736,9 @@ int32_t dw1000_rx_get_carrier_integrator(dw1000_t *dw);
  *          configured. NAN when @p rxauto and @p dblbuff are both set,
  *          the integrator then reading 0 whatever the offset (see
  *          dw1000_rx_get_carrier_integrator()); test with isnan().
+ *          NAN too, double buffered, for a frame whose integrator was
+ *          lost, both buffers held (see
+ *          dw1000_rx_get_carrier_integrator()).
  *
  * @param[in]  dw       driver context
  */
