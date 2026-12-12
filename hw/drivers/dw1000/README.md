@@ -1051,6 +1051,15 @@ changes since 1.8.1 a host may have to act on.
   the host (`dw1000_interrupt()`), no pass ran at the completion and
   the receiver stayed down. One `SYS_MASK` write at the send and one
   at the completion.
+- Single buffered, a frame unreported is `RXFCG`, no longer `RXDFR`: a
+  `dw1000_rx_start()` over a frame failed on its FCS whose `RXFCE` is
+  masked enables the receiver at once, where it was recorded for a
+  pass that never came and the receiver stayed down. A send refused
+  under `rx_keep_on` puts the receiver back over it the same way.
+- With the LDE loaded, a pass that finds `RXDFR` with none of `RXFCG`,
+  `RXFCE`, `LDEDONE` and `LDEERR` (UM 7.2.17, p. 88: the LDE code is
+  not running) takes the receiver down, resets it and calls `rx_error`
+  with that word, where nothing was reported.
 
 ### 1.8.1
 

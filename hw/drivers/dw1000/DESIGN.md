@@ -325,6 +325,12 @@ which must call `rx_error` once with `RXFCG` set and `LDEDONE` clear,
 call `rx_ok` not at all, leave both buffer pointers where they were,
 and report the next frame normally with its own stamp.
 
+`RXDFR` alone, with neither `RXFCG` nor `RXFCE` and neither `LDEDONE`
+nor `LDEERR`, takes the errors' route too when the LDE is loaded: UM
+7.2.17 (p. 88) reads it as the LDE code not loaded or not running. No
+frame is reported; `rx_error` is handed the word. The model raises no
+such word, so no step covers it.
+
 ### The registers that do not swing
 
 UM table 7 lists what the double buffer duplicates. `DRX_RXPACC_NOSAT`,
@@ -673,7 +679,11 @@ is dropped, so the restore sits in the public `dw1000_tx_start()` and in
 `_dw1000_tx_refused()`, never in `_dw1000_tx_start()`. Single buffered,
 a frame landed and not yet reported is in the one buffer, so the
 restore reads `SYS_STATUS` first and leaves the restart to that frame's
-pass.
+pass. A frame is `RXFCG`, the stale record excepted
+(`_dw1000_rx_frame_due()`), and not `RXDFR`: UM 7.2.17 (p. 88) raises
+that for a frame failed on its FCS too, and alone when the LDE is not
+running, and the receiver enable clears it. A `dw1000_rx_start()` over
+an unreported frame waits on the same test.
 
 `_dw1000_tx_dropped()` is the one read of `SYS_STATE` in the driver, and
 it happens only where a stale state would otherwise refuse

@@ -530,6 +530,37 @@ static inline bool _dw1000_rx_lde_pending(uint32_t status) {
 }
 
 
+// Double buffered, RXFCG shown with the two buffer pointers on the same
+// buffer and none of the detect bits set is not a frame: the swinging
+// bits then read as the chip's record of its last reception, which no
+// status write clears and the next receiver enable resets (DW1000.md,
+// "With the buffer pointers aligned"). A frame read out with the
+// receiver off leaves exactly that, and reported it would be the
+// previous frame a second time. RXPRD, RXSFDD and RXPHD are single
+// instances, cleared with every frame reported and set by any
+// reception since, so their absence beside RXFCG is the mark. Nothing
+// is cleared or toggled for it: the enable that ends the pass resets
+// the flags.
+static inline bool _dw1000_rx_stale(uint32_t status) {
+    return (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
+	   (((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+	    ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0)) &&
+	   ! (status & (DW1000_FLG_SYS_STATUS_RXPRD  |
+			DW1000_FLG_SYS_STATUS_RXSFDD |
+			DW1000_FLG_SYS_STATUS_RXPHD));
+}
+
+
+// A frame whose pass is due: RXFCG, the chip's stale record excepted.
+// Not RXDFR: UM 7.2.17 (p. 88) raises it for a frame that failed its FCS
+// too, beside RXFCE, and alone when the LDE is not running; the receiver
+// enable clears it. A start made over either is not written over a frame
+// to report.
+static inline bool _dw1000_rx_frame_due(uint32_t status) {
+    return (status & DW1000_FLG_SYS_STATUS_RXFCG) && ! _dw1000_rx_stale(status);
+}
+
+
 // Up already, WAIT4RESP's doing: a recorded start is spent, and its
 // delay with it, or a later enable would wait for a stale time
 static inline void _dw1000_rx_want_spent(dw1000_t *dw) {
@@ -620,9 +651,9 @@ static int _dw1000_rx_reconcile(dw1000_t *dw) {
  * only.
  *
  * Single buffered, a frame landed and not yet reported sits in the one
- * buffer and its pass is due: the restart is left to that pass, after
- * the frame is read, an enable now being written over it. One status
- * read, paid only where a restart is owed.
+ * buffer and its pass is due (_dw1000_rx_frame_due()): the restart is
+ * left to that pass, after the frame is read, an enable now being
+ * written over it. One status read, paid only where a restart is owed.
  *
  * Outside a pass, a receiver the state has up (a polling host's
  * dw1000_tx_clear_status_done() leaving WAIT4RESP's) spends a start
@@ -651,8 +682,8 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own) {
 			 (dw->rx_want == DW1000_RX_WANT_KEEP)))
 	return;
     if (! dw->config->dblbuff &&
-	(_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
-	 (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXDFR)))
+	_dw1000_rx_frame_due(_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+						DW1000_OFF_NONE)))
 	return;
     if (dw->rx_pass) {
 	// Inside rx_ok, the pointers on one buffer: both are held
@@ -668,27 +699,6 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own) {
     }
     if ((_dw1000_rx_reconcile(dw) != 0) && dw->config->cb.rx_error)
 	dw->config->cb.rx_error(dw, DW1000_FLG_SYS_STATUS_HPDWARN);
-}
-
-
-// Double buffered, RXFCG shown with the two buffer pointers on the same
-// buffer and none of the detect bits set is not a frame: the swinging
-// bits then read as the chip's record of its last reception, which no
-// status write clears and the next receiver enable resets (DW1000.md,
-// "With the buffer pointers aligned"). A frame read out with the
-// receiver off leaves exactly that, and reported it would be the
-// previous frame a second time. RXPRD, RXSFDD and RXPHD are single
-// instances, cleared with every frame reported and set by any
-// reception since, so their absence beside RXFCG is the mark. Nothing
-// is cleared or toggled for it: the enable that ends the pass resets
-// the flags.
-static inline bool _dw1000_rx_stale(uint32_t status) {
-    return (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
-	   (((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
-	    ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0)) &&
-	   ! (status & (DW1000_FLG_SYS_STATUS_RXPRD  |
-			DW1000_FLG_SYS_STATUS_RXSFDD |
-			DW1000_FLG_SYS_STATUS_RXPHD));
 }
 
 
@@ -1197,6 +1207,21 @@ bool dw1000_process_events(dw1000_t *dw) {
 	dw->rx_delayed = 0;
     }
 
+    // UM §7.2.17 (p. 88, the NOTE under RXDFR): RXDFR with neither RXFCG
+    // nor RXFCE, and neither LDEDONE nor LDEERR, means the LDE code is
+    // not loaded or not running. No frame to report: taken the errors'
+    // route, the receiver down and reset, rx_error handed the word. Only
+    // with the LDE loaded; the cut frame and the stale record are out of
+    // the word by here, their RXDFR with them.
+    const bool lde_absent = cfg->lde_loading &&
+	((status & (DW1000_FLG_SYS_STATUS_RXDFR   |
+		    DW1000_FLG_SYS_STATUS_RXFCG   |
+		    DW1000_FLG_SYS_STATUS_RXFCE   |
+		    DW1000_FLG_SYS_STATUS_LDEDONE |
+		    DW1000_FLG_SYS_STATUS_LDEERR)) == DW1000_FLG_SYS_STATUS_RXDFR);
+    if (lde_absent)
+	processed = true;
+
     // Handle RX good frame event (RXFCG: everything is ok)
     if (status & DW1000_FLG_SYS_STATUS_RXFCG)
 	status = _dw1000_event_rx_frame(dw, status, tx_completed, &processed);
@@ -1225,8 +1250,8 @@ bool dw1000_process_events(dw1000_t *dw) {
 			     ((status & DW1000_FLG_SYS_STATUS_RXFCG)
 			      ? 0 : DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
 
-    // Timeouts, receive errors, and the cut frame, which takes the
-    // errors' route
+    // Timeouts, receive errors, and the cut frame and the absent LDE,
+    // which take the errors' route
     //   For each: the receiver down and reset (_dw1000_rx_down()), then
     //   back on before the callback when the policy or a recorded start
     //   wants it, every microsecond down being a preamble missed. Not
@@ -1253,7 +1278,8 @@ bool dw1000_process_events(dw1000_t *dw) {
     // back, a start recorded over a send (ONCE) being spent by then.
     const bool rx_timed_out = (status & DW1000_MSK_SYS_STATUS_ALL_RX_TO) != 0;
     const bool rx_failed    =
-	((status & DW1000_MSK_SYS_STATUS_ALL_RX_ERR) != 0) || lde_cut;
+	((status & DW1000_MSK_SYS_STATUS_ALL_RX_ERR) != 0) || lde_cut ||
+	lde_absent;
 
     if (rx_timed_out || rx_failed) {
 	_dw1000_rx_down(dw, rx_drop);
@@ -1864,7 +1890,9 @@ static void _dw1000_rx_record(dw1000_t *dw, int8_t rx_mode, bool wanted) {
  * Single buffered, a frame landed in the one buffer: an enable written
  * now would receive over it, and leave the receiver up through a pass
  * that books the chip idle once its frame is in, the next send's start
- * then dropped into it.
+ * then dropped into it. RXFCG, the chip's stale record excepted
+ * (_dw1000_rx_waits()): RXDFR alone is no frame to report, and the
+ * enable clears it (UM 7.2.17, p. 88).
  *
  * In both modes, a receive error or timeout: its pass takes the receiver
  * down and resets it (_dw1000_rx_down(), UM §4.1.6), and an enable
@@ -1884,8 +1912,18 @@ static uint32_t _dw1000_rx_start_waits_for(const dw1000_t *dw) {
     uint32_t bits = (DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
 		     DW1000_MSK_SYS_STATUS_ALL_RX_TO) & mask;
     if (! dw->config->dblbuff)
-	bits |= DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXDFR;
+	bits |= DW1000_FLG_SYS_STATUS_RXFCG;
     return bits;
+}
+
+/* Whether @p status carries one of the events in @p waits
+ * (_dw1000_rx_start_waits_for()) whose pass is still due: RXFCG only for
+ * a frame (_dw1000_rx_frame_due()). */
+static bool _dw1000_rx_waits(uint32_t waits, uint32_t status) {
+    if (status & waits & ~(uint32_t)DW1000_FLG_SYS_STATUS_RXFCG)
+	return true;
+    return (waits & DW1000_FLG_SYS_STATUS_RXFCG) &&
+	   _dw1000_rx_frame_due(status);
 }
 
 /* The start itself. A host's call (host true) speaks for the host: it
@@ -1924,8 +1962,9 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     if (host && dw->rx_exposed) {
 	const uint32_t waits = _dw1000_rx_start_waits_for(dw);
 	if ((waits != 0) &&
-	    (_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
-	     waits)) {
+	    _dw1000_rx_waits(waits,
+			     _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+						DW1000_OFF_NONE))) {
 	    _dw1000_rx_record(dw, rx_mode, wanted);
 	    return 0;
 	}

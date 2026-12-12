@@ -10241,6 +10241,108 @@ static const char *
 step_rx_start_over_unread_response(dw1000_t *dw, struct fx *f)
 { return rx_start_over_unread(dw, f, true); }
 
+/* Single buffered: a frame whose pass is due is RXFCG, not RXDFR. A
+ * frame failed on its FCS leaves RXDFR beside RXFCE; with MRXFCE masked
+ * no pass is due for it, and a start made over it is made at once, the
+ * enable clearing RXDFR (UM 7.2.17, p. 88): nothing is recorded. Taken
+ * for a frame, the start was recorded for a pass that never comes and
+ * the receiver stayed down. The control: a good frame left unread, its
+ * RXFCG and RXDFR standing, still has the start recorded and made by
+ * its pass. */
+static const char *
+step_rx_start_over_masked_bad_frame(dw1000_t *dw, struct fx *f)
+{
+    const uint16_t fcs = crc16_ccitt(payload, PAYLOAD_LEN);
+    uint8_t        bad[FRAME_LEN];
+    uint8_t        good[FX_BURST_FRAME_LEN];
+    struct fx_policy *p;
+    const char    *why = NULL;
+    uint32_t       status;
+    unsigned       pmsc;
+
+    if (TIMING_DBLBUFF)
+	return NULL;                 /* single buffered only */
+
+    memcpy(bad, payload, PAYLOAD_LEN);
+    bad[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    bad[PAYLOAD_LEN + 1] = (uint8_t)((fcs >> 8) ^ 0xFF);   /* bad FCS */
+    fx_burst_frame(good, 0x33);
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    /* The bad frame in, its error masked, no pass run. */
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MRXFCE, false);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    fx_deliver(f, 0, bad, sizeof(bad), false);
+    settle(f);
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if ((status & (DW1000_FLG_SYS_STATUS_RXDFR | DW1000_FLG_SYS_STATUS_RXFCE |
+		   DW1000_FLG_SYS_STATUS_RXFCG)) !=
+	(DW1000_FLG_SYS_STATUS_RXDFR | DW1000_FLG_SYS_STATUS_RXFCE)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " after the bad frame does"
+		     " not carry RXDFR and RXFCE alone of the three: the"
+		     " case under test never arose", status);
+	goto done;
+    }
+
+    /* The start over it: made, not recorded. */
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start over the masked bad frame failed";
+	goto done;
+    }
+    pmsc = sys_state_pmsc(dw);
+    if ((dw->rx_want != DW1000_RX_WANT_NONE) || (pmsc != 5)) {
+	why = REASON("rx_want %u and PMSC %u after a start over a bad frame"
+		     " with MRXFCE masked, not 0 and 5 (RX): the start was"
+		     " recorded for a pass that is not due", dw->rx_want,
+		     pmsc);
+	goto done;
+    }
+
+    /* The control: a good frame left unread. */
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MRXFCE, true);
+    dw1000_txrx_off(dw);
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "the control's dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    fx_deliver(f, 0, good, sizeof(good), false);
+    (void)sim_wait_line(f);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "the control's start over the unread frame failed";
+	goto done;
+    }
+    if (dw->rx_want != DW1000_RX_WANT_ONCE) {
+	why = REASON("rx_want %u after a start over an unread good frame,"
+		     " not ONCE: the start was not recorded", dw->rx_want);
+	goto done;
+    }
+    dw1000_process_events(dw);
+    pmsc = sys_state_pmsc(dw);
+    if (!evt.rx_ok || (pmsc != 5) || (dw->rx_want != DW1000_RX_WANT_NONE))
+	why = REASON("rx_ok %d, PMSC %u, rx_want %u after the control's"
+		     " pass, not 1, 5 (RX) and 0", (int)evt.rx_ok, pmsc,
+		     dw->rx_want);
+
+done:
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MRXFCE, true);
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    evt_reset();
+    return why;
+}
+
 /* Double buffered: two frames in before the pass, the receiver down when
  * it runs, and both are reported.
  *
@@ -12624,6 +12726,9 @@ main(void)
 	     step_rx_start_over_unread_frame(&sdw, sf));
 	step("a start over an unread response is up after its pass",
 	     step_rx_start_over_unread_response(&sdw, sf));
+	step("single buffered, a start over a bad frame with MRXFCE masked"
+	     " is made at once",
+	     step_rx_start_over_masked_bad_frame(&sdw, sf));
 	step("a stale frame's pass after a polled completion leaves the"
 	     " state up",
 	     step_polled_ack_then_stale_frame(&sdw, sf));
