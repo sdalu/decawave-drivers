@@ -209,6 +209,8 @@ static void _dw1000_rx_drop_status(dw1000_t *dw, uint32_t clear) {
 }
 
 
+static void _dw1000_tx_wake(dw1000_t *dw);
+
 /**
  * @internal
  * @brief Take the receiver down after an error, a timeout or an overrun
@@ -236,6 +238,12 @@ static void _dw1000_rx_drop_status(dw1000_t *dw, uint32_t clear) {
  *          dropped without it, and the reset is owed to
  *          dw1000_rx_start().
  *
+ *          A send expecting a response brings the receiver up without
+ *          dw1000_rx_start(): the reset owed is then applied by that
+ *          send's completion pass (_dw1000_rx_reset_w4r()), before the
+ *          response, and with TXFRS masked no interrupt would run that
+ *          pass. TXFRS is unmasked for the send, one SYS_MASK write.
+ *
  * @param[in]  dw       driver context
  * @param[in]  clear    receive status bits to drop
  */
@@ -243,6 +251,8 @@ static void _dw1000_rx_down(dw1000_t *dw, uint32_t clear) {
     if (_dw1000_tx_pending(dw)) {
 	_dw1000_rx_drop_status(dw, clear);
 	dw->rx_reset_due = 1;
+	if (dw->state == DW1000_STATE_TX_W4R)
+	    _dw1000_tx_wake(dw);
     } else {
 	_dw1000_txrx_off(dw, clear);
 	_dw1000_rx_reset(dw);
@@ -456,11 +466,13 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status) {
 	return false;
 #endif
 
-    // Dropped: the transmitter is free, and nothing is on the air
-    _dw1000_state_off(dw);
-    dw->tx_suspect = 0;
-    _dw1000_tx_clock_release(dw);
-    _dw1000_tx_wake_release(dw);
+    // Dropped: the transmitter is free, and nothing is on the air. The
+    // chip is taken to IDLE with it, keeping its events: a start dropped
+    // into a listening receiver leaves that receiver up, and a state of
+    // IDLE over it would have the next send skip its own idle and be
+    // dropped the same way. The off releases the forced TX clock and
+    // the transmit wake mask as well.
+    _dw1000_txrx_off(dw, 0);
     if (dw->config->cb.tx_dropped)
 	dw->config->cb.tx_dropped(dw);
     return true;
@@ -575,7 +587,8 @@ static int _dw1000_rx_reconcile(dw1000_t *dw) {
 
 /* The receiver put back by a call that leaves the transceiver idle with
  * nothing on the air and no completion to come: a refused send, a
- * delayed start cancelled as too late, dw1000_configure()'s TRXOFF.
+ * delayed start cancelled as too late, dw1000_configure()'s TRXOFF, a
+ * polling host's dw1000_tx_clear_status_done().
  *
  * Outside a pass no pass is due for it, so IDLE with rx_want set means
  * a receiver the host wants and nothing will bring up: KEEP, the
@@ -600,7 +613,13 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own) {
     if ((dw->state != DW1000_STATE_IDLE) ||
 	(dw->rx_want == DW1000_RX_WANT_NONE))
 	return;
-    if (dw->rx_pass && !(own && (dw->rx_want == DW1000_RX_WANT_KEEP)))
+    // Inside a pass only a double buffered receiver the send took down
+    // is put back here, its frame being in the other buffer. Single
+    // buffered, a receiver the state still calls up may be the one a
+    // frame beside a WAIT4RESP completion stopped, whose buffer the
+    // host is reading: the pass's last reconcile restarts it instead.
+    if (dw->rx_pass && !(own && dw->config->dblbuff &&
+			 (dw->rx_want == DW1000_RX_WANT_KEEP)))
 	return;
     if (! dw->config->dblbuff &&
 	(_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
@@ -904,19 +923,15 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
     }
 
     // A receiver reset owed from an error handled while this send was
-    // on the air is applied by dw1000_rx_start(), which WAIT4RESP
-    // bypasses: the chip enabled the receiver by itself, unreset. Take
-    // it down, reset and re-enable it here, before a response can
-    // arrive; the state stays RX_W4R for tx_done. Not when this pass
-    // has already reported a frame beside the completion: the response
-    // is in, the exchange over, and re-enabling would leave the receiver
-    // listening after it; the reset stays owed to the next start.
+    // on the air is applied here, before a response can arrive
+    // (_dw1000_rx_reset_w4r()); the state stays RX_W4R for tx_done. Not
+    // when this pass has already reported a frame beside the
+    // completion: the response is in, the exchange over, and
+    // re-enabling would leave the receiver listening after it; the
+    // reset stays owed to the next start.
     if (dw->rx_reset_due && (dw->state == DW1000_STATE_RX_W4R) &&
-	! (status & DW1000_FLG_SYS_STATUS_RXFCG)) {
-	_dw1000_txrx_off(dw, 0);
-	_dw1000_rx_start(dw, DW1000_RX_IMMEDIATE, false);
-	_dw1000_state_rx_expects(dw);       // still the chip's own receive
-    }
+	! (status & DW1000_FLG_SYS_STATUS_RXFCG))
+	_dw1000_rx_reset_w4r(dw);
 
     // Call the corresponding callback if present
     if (cfg->cb.tx_done) {
@@ -1742,4 +1757,10 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 
 int dw1000_rx_start(dw1000_t *dw, int8_t rx_mode) {
     return _dw1000_rx_start(dw, rx_mode, true);
+}
+
+void _dw1000_rx_reset_w4r(dw1000_t *dw) {
+    _dw1000_txrx_off(dw, 0);
+    _dw1000_rx_start(dw, DW1000_RX_IMMEDIATE, false);   // applies the reset
+    _dw1000_state_rx_expects(dw);       // still the chip's own receive
 }

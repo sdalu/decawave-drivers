@@ -1066,7 +1066,9 @@ typedef struct dw1000_config {
 	void (*rx_bad_frame)(dw1000_t *dw, uint32_t status, size_t length);
 	/** A send that never began has been found out and cleared: the
 	 *  transmitter is free again, and the host waiting for that send's
-	 *  completion can stop. Diagnosed on dw1000_tx_send(),
+	 *  completion can stop. The transceiver is IDLE by then, a
+	 *  receiver the start was written into turned off: rx_keep_on or
+	 *  the host starts it again. Diagnosed on dw1000_tx_send(),
 	 *  dw1000_tx_start(), dw1000_rx_start() and dw1000_process_events(),
 	 *  from the chip's state read past the frame's airtime; optional.
 	 *  It runs inside the call that found the send out, which then goes
@@ -1148,7 +1150,9 @@ struct dw1000 {
     uint8_t  rx_reset_due;  // A receive error or timeout was handled
                             //  while a transmission was in flight, so
                             //  the receiver reset UM 4.1.6 asks for
-                            //  was put off: dw1000_rx_start() applies it
+                            //  was put off: dw1000_rx_start() applies
+                            //  it, or the completion of a send expecting
+                            //  a response (_dw1000_rx_reset_w4r())
     uint8_t  rx_delayed;    // Double buffered: a delayed receiver start
                             //  is written and the status word has not
                             //  shown it taken yet, so the chip's stale
@@ -2370,7 +2374,9 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear);
  *          flag, or PMSC in TX or TX_WAIT, means the send is real. Seen
  *          absent, the send is only suspected, the time noted; seen
  *          absent again past its airtime and a margin, it is dropped:
- *          the state returns to IDLE, the tx_dropped callback runs, and
+ *          the transceiver is taken to IDLE, a receiver the start was
+ *          dropped into with it and the events kept
+ *          (_dw1000_txrx_off()), the tx_dropped callback runs, and
  *          true is returned. No SPI on a send that is where it should be
  *          beyond the status word the caller already has. The times are
  *          the host clock's with DW1000_HOST_CLOCK, read with no SPI;
@@ -2480,6 +2486,25 @@ void _dw1000_rx_reset(dw1000_t *dw);
 
 /**
  * @internal
+ * @brief Apply an owed receiver reset to the receiver WAIT4RESP put up
+ *
+ * @details A reset owed from an error handled over a send (UM §4.1.6,
+ *          dw->rx_reset_due) is applied by dw1000_rx_start(), which a
+ *          send expecting a response bypasses: the chip enabled the
+ *          receiver by itself, unreset. Where that send's completion is
+ *          taken (the pass of dw1000_process_events(),
+ *          dw1000_tx_clear_status_done()) the receiver is taken down
+ *          with a TRXOFF that keeps the events, reset and enabled
+ *          again; the state stays RX_W4R. For a caller that found the
+ *          state RX_W4R with the reset owed and no frame in: the enable
+ *          would be written over one, single buffered.
+ *
+ * @param[in]  dw       driver context
+ */
+void _dw1000_rx_reset_w4r(dw1000_t *dw);
+
+/**
+ * @internal
  * @brief Read the carrier recovery integrator off the chip
  *
  * @param[in]  dw       driver context
@@ -2507,18 +2532,20 @@ typedef struct dw1000_tx_dated {
  *
  * @details For a call that leaves the transceiver idle with no
  *          completion to come: a refused send, a delayed start
- *          cancelled as too late, dw1000_configure(). Nothing unless
+ *          cancelled as too late, dw1000_configure(), a polling host's
+ *          dw1000_tx_clear_status_done(). Nothing unless
  *          the state is IDLE with dw->rx_want set; nothing inside a
  *          pass, which makes the enable itself after its callbacks,
- *          unless @p own; nothing single buffered over a frame not yet
+ *          unless @p own double buffered; nothing single buffered
+ *          over a frame not yet
  *          reported. One status read single buffered, then the enable.
  *          A delayed start recorded over a send and found late is
  *          reported through rx_error, HPDWARN alone.
  *
  * @param[in]  dw       driver context
  * @param[in]  own      the caller took down itself a receiver that
- *                      was up: under rx_keep_on it is put back inside
- *                      a pass too
+ *                      was up: under rx_keep_on, double buffered, it is
+ *                      put back inside a pass too
  */
 void _dw1000_rx_restore(dw1000_t *dw, bool own);
 
@@ -2598,6 +2625,12 @@ dw1000_txrx_off(dw1000_t *dw)
  * The transceiver returns to IDLE, leaving the event status untouched:
  * a frame the receiver has already reported, or a transmission that has
  * just completed, is still there to be processed.
+ *
+ * Under rx_keep_on the receiver is not enabled again by this call, which
+ * is how a host stops it before a send: it stays down until the next
+ * dw1000_process_events() ends, or until a call that puts it back
+ * returns (a refused send, dw1000_configure()). A host that idles and
+ * then makes no such call enables it with dw1000_rx_start().
  *
  * @param dw        driver context
  */
@@ -2870,6 +2903,19 @@ dw1000_tx_clear_status_done(dw1000_t *dw)
     // or a polling host keeps it forced on after the send is over.
     _dw1000_tx_clock_release(dw);
     _dw1000_tx_wake_release(dw);
+
+    // A receiver reset owed from an error handled over this send (UM
+    // §4.1.6): the receiver WAIT4RESP put up listens without it, and no
+    // pass has taken this completion to apply it. One status read, paid
+    // only where the reset is owed: not once that receiver has stopped
+    // on a frame, an error or a timeout, the enable being written over
+    // the frame single buffered; the reset then stays owed to the next
+    // start.
+    if (dw->rx_reset_due && (dw->state == DW1000_STATE_RX_W4R) &&
+	! (_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
+	   (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+	    DW1000_MSK_SYS_STATUS_ALL_RX_TO)))
+	_dw1000_rx_reset_w4r(dw);
 
     // The receiver WAIT4RESP put up is the chip's own enable, and no
     // pass has taken this completion: the swinging group held out of

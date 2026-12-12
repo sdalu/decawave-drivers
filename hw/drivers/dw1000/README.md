@@ -186,7 +186,11 @@ the send, the chip would raise no TXFRS for a frame it never finished,
 and a host waiting for the completion would wait for nothing. The
 receiver's status is dropped instead, the callback is still called, and
 the receiver reset UM 4.1.6 asks for is applied where the receiver is
-next brought up. A good frame found there is read out as usual, but in
+next brought up. For a send that expects a response the chip brings it
+up, at the completion: the receiver is taken down, reset and enabled
+again where that completion is taken, the pass or a polling host's
+`dw1000_tx_clear_status_done()`, and with `MTXFRS` masked `TXFRS` is
+unmasked until then so that the pass runs. A good frame found there is read out as usual, but in
 double buffered receive the receiver is not re-enabled on top of the
 transmission; the completion's pass brings it back. A good frame found
 beside the send's own completion, in one status word, is read out with
@@ -238,9 +242,11 @@ that would otherwise be refused, on a `dw1000_rx_start()`, and at the
 start of every `dw1000_process_events()`, a send that is pending with no transmit flag
 and the transceiver neither in TX nor waiting to transmit (`SYS_STATE`,
 one read) is suspected, its time noted; seen so again past its airtime
-and a millisecond, it is dropped: the state returns to idle, the
-`tx_dropped` callback runs, and the call goes on as if the transmitter
-had been free. Nothing is read for a send that is where it should be.
+and a millisecond, it is dropped: the transceiver is taken to IDLE
+with a `TRXOFF` that keeps the pending events, which turns off a
+receiver the start was written into, the `tx_dropped` callback runs,
+and the call goes on as if the transmitter had been free. `rx_keep_on`
+brings that receiver back; without it the host starts it again. Nothing is read for a send that is where it should be.
 So a host still bounds its wait for a completion, as every host here
 does, but the transmitter frees itself the moment the host next asks
 anything of it, and `DW1000_TX_ERR_BUSY` is never a stale state's doing.
@@ -260,8 +266,9 @@ record ends when the driver next sights the send (on a send, a
 stops the transmitter. A dropped send raises no interrupt, and a
 completion raises one only when a `tx_done` callback is registered
 (`TXFRS` is masked otherwise, but for a send whose completion owes a
-receiver restart and, double buffered, a response-expected send, which
-unmask it for themselves), so a host that polls the query with no
+receiver restart, a response-expected send that owes a receiver reset
+and, double buffered, any response-expected send, which unmask it for
+themselves), so a host that polls the query with no
 other traffic calls `dw1000_process_events()` to have the send sighted.
 
 What the transmitter raised for an earlier send is gone once the next
@@ -479,6 +486,12 @@ receiver is dropped. Single buffered, over a frame landed and not yet
 reported, the restart is left to the pass due for that frame. From a
 callback the pass does it, after every callback; only a send that took
 down itself a receiver that was up puts it back from inside one.
+
+`dw1000_txrx_idle()` is not one of those calls: it is how a host stops
+the receiver before a send, so it leaves the receiver down. With no
+send, no pass and none of the calls above after it, the receiver stays
+down; a host that idles and then wants to listen calls
+`dw1000_rx_start()`.
 
 A `dw1000_rx_start()` issued over a send on the air is recorded and
 honoured at the completion, and returns 0, under either policy;
@@ -812,6 +825,26 @@ changes since 1.8.1 a host may have to act on.
   costs one `SYS_STATUS` read (single buffered) and the `RXENAB`.
 - So does a polling host's `dw1000_tx_clear_status_done()`, the send
   being over for it there with no pass to follow.
+- Single buffered, under `rx_keep_on`, a send refused from `rx_ok`
+  beside a response-expected send's completion no longer starts the
+  receiver over the frame being read; the end of the pass does.
+- A send found never to have begun ends with a `TRXOFF` that keeps the
+  pending events, before `tx_dropped` runs: a receiver the start was
+  written into is turned off, where it was left listening under a
+  state of idle and dropped the next send too. `rx_keep_on` brings it
+  back; another host starts it again. Three SPI writes per dropped
+  send.
+- Single buffered, a response-expected send over which a receive error
+  or timeout is handled unmasks `TXFRS` until its completion when
+  `MTXFRS` is masked: the completion raises the interrupt, and its pass
+  applies the UM 4.1.6 receiver reset to the `WAIT4RESP` receiver.
+  Without `tx_done` registered no callback runs for it. One `SYS_MASK`
+  write there and one at the completion.
+- `dw1000_tx_clear_status_done()` applies that owed reset too, where
+  the response-expected send's receiver was left listening without it:
+  one `SYS_STATUS` read, then the receiver is taken down, reset and
+  enabled again, unless it has already stopped on a frame, an error or
+  a timeout.
 - A `dw1000_rx_start()` recorded over a send is made by a refused send
   that took that send's completion over, and by a `dw1000_configure()`
   that cancelled the send, where it was left unmade. A delayed one
@@ -829,9 +862,9 @@ changes since 1.8.1 a host may have to act on.
   own. Without `tx_done` registered no callback runs for it.
 - `dw1000_initialise()` refuses `xtrim` above `0x1F`, which it used to
   cut to its five bits with `dw->xtrim` reporting the value given.
-- A send refused (too long, `DW1000_TX_ERR_BUFFER_HELD` under Errata
-  RX-1, a mode or a lead) writes nothing to `TX_BUFFER`: the checks run
-  before the payload is written.
+- A send refused as too long (`DW1000_TX_ERR_FRAME_SIZE`) or under
+  Errata RX-1 (`DW1000_TX_ERR_BUFFER_HELD`) writes nothing to
+  `TX_BUFFER`: those checks run before the payload is written.
 - A fixed lead given in microseconds (`dw1000_tx_lead_fixed()`) is
   rounded up to ticks, no longer truncated: one tick more for four
   values in five, and the lines read back the microseconds given.

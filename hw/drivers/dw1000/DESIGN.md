@@ -223,6 +223,13 @@ mask), one `SYS_MASK` write at the send and one at its completion. A
 send that is refused as too late or found dropped puts no receiver up
 and leaves the group held.
 
+Single buffered, the same pass is owed for one case only: a receive
+error or timeout handled over a response-expected send puts the UM
+4.1.6 reset off (`rx_reset_due`), and `WAIT4RESP` brings the receiver up
+without `dw1000_rx_start()`, which applies it. The completion's pass
+applies it instead, so `_dw1000_rx_down()` unmasks `TXFRS` for that
+send, through the same transmit wake mask.
+
 Tests: `tests/emulation/timing.c`, `step_off_onto_released_buffer`,
 `step_response_after_off`, `step_response_after_frame_over_send`,
 `step_response_after_error_over_send`, `step_refused_w4r_send_line`,
@@ -335,7 +342,8 @@ what takes its bits away (the section above).
 The `TRXOFF` and the UM 4.1.6 receiver reset are unchanged by that
 condition: they still happen unless a transmission is in flight, in
 which case the status is dropped without the `TRXOFF` and the reset is
-owed to `dw1000_rx_start()`. The reset after an error is a requirement
+owed to `dw1000_rx_start()`, or to the completion of a send that
+expects a response (`_dw1000_rx_reset_w4r()`). The reset after an error is a requirement
 of the manual, not a matter of what the pass saw.
 
 Once the reset is applied, and before the callback, both branches run
@@ -566,16 +574,19 @@ Outside a pass nothing is due to run the reconcile, so a call that
 leaves the state IDLE with `rx_want` set and no completion to come runs
 it itself, through `_dw1000_rx_restore()`:
 
-| Caller                 | When                                             |
-|------------------------|--------------------------------------------------|
-| `_dw1000_tx_refused()` | every refusal of a send function but busy        |
-| `dw1000_tx_start()`    | `DW1000_TX_ERR_TOO_LATE`                         |
-| `dw1000_configure()`   | after the `TRXOFF` that ends the radio tuning    |
+| Caller                          | When                                             |
+|---------------------------------|--------------------------------------------------|
+| `_dw1000_tx_refused()`          | every refusal of a send function but busy        |
+| `dw1000_tx_start()`             | `DW1000_TX_ERR_TOO_LATE`                         |
+| `dw1000_configure()`            | after the `TRXOFF` that ends the radio tuning    |
+| `dw1000_tx_clear_status_done()` | a polling host's acknowledgement of a completion |
 
 `dw->rx_pass` tells the two apart. `dw1000_process_events()` sets it on
 entry and clears it after its last reconcile; while it is set
-`_dw1000_rx_restore()` writes nothing, except for a send that took down
-itself a receiver the policy keeps on.
+`_dw1000_rx_restore()` writes nothing, except, double buffered, for a
+send that took down itself a receiver the policy keeps on. Single
+buffered the pass's last reconcile restarts it: a receiver the state
+calls up there may be one a frame stopped, its buffer being read.
 
 ```
             rx_pass  IDLE, rx_want set, left by a call
@@ -603,6 +614,19 @@ later sighting past its airtime and a millisecond. The two sightings are
 what keep the moment after `TXSTRT`, when the chip still reads IDLE, from
 being mistaken for a drop. The airtime is computed at the start from the
 frame length and the bitrate, as a bound rather than a timestamp.
+
+A send called dropped ends on `_dw1000_txrx_off()`, events kept. The
+state goes to IDLE there, and the chip has to be idle with it: a start
+dropped into a listening receiver leaves that receiver up, and a send
+function idles only a receiver the state has up, so the next send would
+be written into it and dropped in turn. The `TRXOFF` makes the state
+true without asking the chip which case it is.
+
+```
+raw TXSTRT into RX     state TX    chip RX
+found dropped          TRXOFF      chip IDLE   state IDLE   tx_dropped
+next dw1000_tx_send()  no idle due             TXSTRT goes out
+```
 
 A delayed send waits for DX_TIME, and its wait is recorded once, at
 arming, from a dating read: the read of `SYS_TIME` that computed DX_TIME

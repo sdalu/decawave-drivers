@@ -453,8 +453,8 @@ _dw1000_tx_sendv(
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
-    // Frame control, then data: the checks run before any octet is
-    // written, so a refusal leaves TX_BUFFER as it was
+    // Frame control, then data: a frame too long, or one Errata RX-1
+    // forbids, is refused before any octet is written
     size_t length = _dw1000_tx_iovec_length(dw, iovec, iovcnt);
     int    rc     = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
     if (rc < 0)
@@ -474,8 +474,8 @@ _dw1000_tx_send(
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
-    // Frame control, then data: the checks run before any octet is
-    // written, so a refusal leaves TX_BUFFER as it was
+    // Frame control, then data: a frame too long, or one Errata RX-1
+    // forbids, is refused before any octet is written
     int rc = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
     if (rc < 0)
 	return _dw1000_tx_refused(dw, idled, rc);
@@ -521,8 +521,8 @@ _dw1000_tx_extended_vsendv(
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
-    // Frame control, then data: the checks run before any octet is
-    // written, so a refusal leaves TX_BUFFER as it was
+    // Frame control, then data: a frame too long, or one Errata RX-1
+    // forbids, is refused before any octet is written
     size_t length = _dw1000_tx_iovec_length(dw, iovec, iovcnt);
     int    prep   = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
     if (prep < 0)
@@ -649,11 +649,11 @@ _dw1000_tx_extended_vsendv(
 }
 
 // Microseconds to ticks, rounded up, so that the way back
-// (dw1000_format.c, truncated) gives the microseconds given: a tick is
-// 1/63.8976 us, so a truncated conversion lost the last microsecond of
-// four values in five. Exact in integers: below 2^32 microseconds,
-// times DW1000_TIME_CLOCK_HZ, stays inside 64 bits; up to
-// DW1000_TX_LEAD_MAX_US the result still fits 32 bits.
+// (dw1000_format.c, truncated) gives the microseconds given: at
+// 63897.6 ticks a microsecond, truncating here would read back one
+// microsecond short for four values in five. Exact in integers: up to
+// DW1000_TX_LEAD_MAX_US, the only values callers pass, the product
+// stays inside 64 bits and the result fits 32 bits.
 static uint32_t
 _dw1000_tx_lead_usec_to_ticks(uint32_t us)
 {

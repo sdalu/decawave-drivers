@@ -175,6 +175,8 @@ static struct {
     bool   rx1_mode;            /* run the errata RX-1 sends instead */
     int    rx1_long_rc;         /* 129 bytes: past TX index 127 */
     uint32_t rx1_long_octets;   /* what that refused send put on the bus */
+    int      rx1_longv_rc;      /* the same 129 bytes, two segments */
+    uint32_t rx1_longv_octets;  /* what that refused sendv put on the bus */
     int    rx1_short_rc;        /* 128 bytes: the last safe length */
 #endif
 } rx_probe;
@@ -699,6 +701,15 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 #if DW1000_WITH_SPI_COUNT
 	dw1000_spi_count_get(dw, &o1, NULL);
 	rx_probe.rx1_long_octets = o1 - o0;
+
+	/* The same 129 bytes as two segments, through the vector send */
+	struct iovec seg[2] = { { big, 100 }, { big + 100, 29 } };
+	dw1000_txrx_idle(dw);
+	dw1000_spi_count_get(dw, &o0, NULL);
+	rx_probe.rx1_longv_rc = dw1000_tx_sendv(dw, seg, 2,
+						DW1000_TX_IMMEDIATE);
+	dw1000_spi_count_get(dw, &o1, NULL);
+	rx_probe.rx1_longv_octets = o1 - o0;
 #endif
 
 	/* Back to IDLE before the second one. When the guard is in place
@@ -2381,6 +2392,13 @@ step_errata_rx1(dw1000_t *dw, struct fx *f)
 	return REASON("the refused 129 byte send put %" PRIu32 " octets on"
 		      " the bus: its payload was written before the"
 		      " refusal", rx_probe.rx1_long_octets);
+    if (rx_probe.rx1_longv_rc != DW1000_TX_ERR_BUFFER_HELD)
+	return REASON("a 129 byte sendv while a frame was held answered %d,"
+		      " not DW1000_TX_ERR_BUFFER_HELD", rx_probe.rx1_longv_rc);
+    if (rx_probe.rx1_longv_octets >= 129)
+	return REASON("the refused 129 byte sendv put %" PRIu32 " octets on"
+		      " the bus: its payload was written before the"
+		      " refusal", rx_probe.rx1_longv_octets);
 #endif
     return NULL;
 }
