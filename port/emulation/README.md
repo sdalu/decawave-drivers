@@ -725,6 +725,10 @@ Tests: `tests/emulation/timing.c`, `step_autoack_sends_ack`,
   `RX_STAMP`, `FP_INDEX`, `FP_AMPL1` read 0.
 - **The LDE itself**: a length only, no algorithm, no `LDEERR`;
   `LDE_THRESH` read, unused.
+- **`TC_SARL`**: constants 0x01 0x01, written when `TC_SARC.SAR_CTRL` is
+  set; no temperature or voltage is modelled. One step above the OTP
+  references, which read 0: about 24 °C and 3.3 V. Not 0x00 0x00 nor
+  0xFF 0xFF, which the driver refuses as a failed read.
 - **Derived from the model's state**: `SYS_STATE` (`PMSC_STATE`,
   `TX_STATE`, `RX_STATE`, the values the chip shows on the bench).
 - **Stored, read back, driving nothing**: `RX_SNIFF`,

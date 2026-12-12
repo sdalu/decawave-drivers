@@ -388,6 +388,24 @@ void emu_core_spi_write(struct emu_core *c, emu_time_t now, uint8_t reg,
 	}
     }
 
+    /* SAR_CTRL set starts a temperature and voltage reading (UM
+     * 7.2.43.1); the model reads nothing, and TC_SARL takes two
+     * constants at once, the model's choice: one step above the OTP
+     * references the model holds (0), so a reading in range, about
+     * 24 C and 3.3 V; neither 0x00 nor 0xFF, which the driver takes
+     * for a failed read.
+     */
+    if ((reg == DW1000_REG_TX_CAL) && (offset == DW1000_OFF_TC_SARC) &&
+	(datalen >= 1)) {
+	uint8_t sarc;
+	e_reg_read(c, DW1000_REG_TX_CAL, DW1000_OFF_TC_SARC, &sarc, 1, true);
+	if (sarc & DW1000_FLG_TC_SARC_SAR_CTRL) {
+	    uint8_t sarl[2] = { 0x01, 0x01 };
+	    e_reg_write(c, DW1000_REG_TX_CAL, DW1000_OFF_TC_SARL,
+			sarl, sizeof(sarl), true);
+	}
+    }
+
     if (reg == DW1000_REG_SYS_CFG) {
 	/* UM 4.3.1: double buffering is DIS_DRXB cleared. Tracked here
 	 * rather than read per access, since which set an access uses is

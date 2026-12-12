@@ -2562,6 +2562,47 @@ step_temp_read_reports(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+/* A SAR read the bus fails (UM 7.2.43.2, TC_SARL): both octets 0x00,
+ * the port's failed read, or 0xFF, a bus returning all ones, read as an
+ * ordinary temperature and voltage. The read answers false and leaves
+ * both outputs as they were; with the fault cleared it answers true
+ * again.
+ */
+static const char *
+step_temp_read_failed_sar(dw1000_t *dw, struct fx *f)
+{
+    static const uint8_t fill[2] = { 0x00, 0xff };
+    struct dw1000_emulation *e = fx_emulation(f);
+    const char *why = NULL;
+
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_txrx_idle(dw);
+    for (unsigned i = 0; (why == NULL) && (i < 2); i++) {
+	const struct dw1000_emulation_spi_fault fault = {
+	    .reg   = DW1000_REG_TX_CAL,
+	    .set   = fill[i],
+	    .clear = (uint8_t)~fill[i],
+	};
+	int16_t  temp = INT16_MIN;
+	uint16_t vbat = 0;
+	dw1000_emulation_spi_fault(e, &fault);
+	bool ok = dw1000_read_temp_vbat(dw, &temp, &vbat);
+	dw1000_emulation_spi_fault(e, NULL);
+	printf("    TC_SARL 0x%02x 0x%02x: %s, temp %d vbat %u\n",
+	       fill[i], fill[i], ok ? "true" : "false", (int)temp,
+	       (unsigned)vbat);
+	if (ok || (temp != INT16_MIN) || (vbat != 0))
+	    why = REASON("a SAR read of 0x%02x 0x%02x answered %s, temp %d"
+			 " vbat %u: not a refusal with the outputs left",
+			 fill[i], fill[i], ok ? "true" : "false", (int)temp,
+			 (unsigned)vbat);
+    }
+    if ((why == NULL) && !dw1000_read_temp_vbat(dw, NULL, NULL))
+	why = "with the fault cleared the read answered false";
+    return why;
+}
+
 #if DW1000_WITH_TEMP_COMPENSATION
 /* Both pulse generator calibrations leave the chip as they found it:
  * TC_PGDELAY and TC_PG_CTRL, which every trial writes, read the same
@@ -14664,6 +14705,8 @@ main(void)
 #endif
     step("a temperature read reports that it read",
 	 step_temp_read_reports(&sdw, sf));
+    step("a SAR read the bus failed is refused",
+	 step_temp_read_failed_sar(&sdw, sf));
     step("tx power octets at the ends of the coarse field",
 	 step_tx_power_octets(&sdw, sf));
 #if DW1000_WITH_TEMP_COMPENSATION

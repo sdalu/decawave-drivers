@@ -1139,6 +1139,10 @@ changes since 1.8.1 a host may have to act on.
   `RXOVRR` follows it in the same `dw1000_process_events()` call; polled,
   when `dw1000_rx_clear_status_done()` reports it (UM §4.3.5). No change
   to the driver.
+- `dw1000_read_temp_vbat()` answers false, `temp` and `vbat` left as
+  they were, when both `TC_SARL` bytes read 0x00 (a failed read per the
+  OSAL) or 0xFF (a bus returning all ones). It answered true with a
+  temperature and voltage computed from them.
 
 ### 1.8.1
 
