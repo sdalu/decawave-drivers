@@ -781,6 +781,28 @@ h_pass(void)
 	o.known = "W4";
 }
 
+/* Spank's send on the nodes (spank, driver.h, _spank_driver_tx_prepare()):
+ * the transceiver idled, the completion acknowledged as a polling host
+ * does, then the send. Offered in the nodes' configuration only, and
+ * with no send pending and every completion accounted for: Spank waits
+ * for tx_done, or for its abort's TRXOFF, before the next one. */
+static bool
+spank_due(void)
+{
+    return cfg.dblbuff && !cfg.rxauto && cfg.keep && !cfg.poll &&
+	   !o.send_on_air && !_dw1000_tx_pending(&dw) &&
+	   (o.completed == o.reported + o.dropped + o.limbo +
+			   (dw.tx_consumed - o.consumed0));
+}
+
+static void
+h_spank_send(void)
+{
+    dw1000_txrx_idle(&dw);
+    dw1000_tx_clear_status_done(&dw);
+    tx_send_mode(DW1000_TX_IMMEDIATE);
+}
+
 static const char *inv_want(void);
 
 static void
@@ -845,6 +867,7 @@ static const struct host {
     { "pass",        pass_due,    h_pass        }, /* event-driven host */
     { "poll_tx",     poll_tx_due, h_poll_tx     }, /* polling host */
     { "poll_rx",     poll_rx_due, h_poll_rx     },
+    { "spank_send",  spank_due,   h_spank_send  }, /* idle, ack, send */
 };
 #define N_HOSTS (sizeof(hosts) / sizeof(hosts[0]))
 
