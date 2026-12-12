@@ -502,6 +502,49 @@ arrival             + preamble + SFD      + PHY header        + data
 Tests: `tests/emulation/timing.c`, `step_airtime_phases_and_cut`,
 `step_owed_reset_cuts_response_in_progress`.
 
+**Frame filtering** (UM §5.2, p. 48-50), with `SYS_CFG.FFEN` set. The
+rules of UM §5.2.1, in its order, on the frame control field (UM §11.2)
+and the address fields it lays out:
+
+| Rule                                   | Rejected when                                              |
+|----------------------------------------|------------------------------------------------------------|
+| frame type                             | its bit clear: `FFAB FFAD FFAA FFAM`; 4, 5: `FFAR` nor `FFA4`/`FFA5`; 6, 7: `FFAR` |
+| length (every type, the NB)            | shorter than the header the frame control lays out, plus the FCS |
+| types 4 to 7, allowed                  | never: "that is the end of the frame filtering"            |
+| frame version                          | above 1                                                    |
+| destination PAN ID, if present         | neither `0xFFFF` nor `PANADR.PAN_ID`                       |
+| destination address, if present        | short: neither `0xFFFF` nor `SHORT_ADDR`; extended: not `EUI` |
+| a beacon's source PAN ID, if present   | neither `0xFFFF` nor `PAN_ID`                              |
+| data or MAC command, source address only | `FFBC` clear, or source PAN ID not `PAN_ID`              |
+
+- **The rejection** (UM §5.2.2, p. 50: "the reception is aborted
+  immediately"; UM §7.2.14, p. 79: "neither RXDFR or RXFCG are set) so
+  the receiver and the receive frame wait timeout just continues its
+  countdown"): `AFFREJ` with `RXPRD RXSFDD RXPHD`, nothing written
+  (`RX_BUFFER`, `RX_FINFO`, the stamps), `ICRBP` unmoved (UM §4.3.2),
+  the receiver left on whatever `RXAUTR` says, `RXRFTO` counting on
+  from the turn-on. `RXPTO`, stopped by the preamble detection, is not
+  armed again: the manual does not say whether it restarts.
+- **The order**: a PHY header failure, then the overrun (decided at the
+  first data octet, UM §4.3.5), then the filter, then the LDE not
+  loaded. The FCS rule is `RXFCE`'s, as without filtering (UM §4.3.2
+  tells "rejected by frame filtering" from "bad CRC"): a frame the
+  address rules pass with a bad FCS is not `AFFREJ`.
+- **When**, for a frame over its airtime: "after the first two octets
+  of data are decoded, and at the end of reception of the address
+  fields" (UM §5.2.2). The type, length and version rules end the frame
+  2 data octets in, the address rules at the header's end, each as
+  `e_rx_data_ticks()` counts those octets; at once otherwise.
+- `AFFREJ` is cleared by the next receiver enable, `RXAUTR`'s included
+  (UM §7.2.17, p. 91), as well as by a write of 1.
+- Not in the rules, so accepted: a data or MAC command frame with no
+  address, a beacon with no source PAN ID. The reserved addressing mode
+  (1, UM tables 63, 64) is taken as no field; the Security Enabled bit
+  is ignored (UM §5.2.2).
+
+Tests: `tests/emulation/timing.c`, `step_frame_filtering_rules`,
+`step_frame_filtered_out_pass`.
+
 **The double buffer** (UM table 7). `HSRBP`, `ICRBP`, `HRBPT`, per-buffer
 `LDEDONE RXDFR RXFCG RXFCE`, a good CRC moving `ICRBP` and a bad one not,
 `RXOVRR` when both buffers are held. `DIS_DRXB` selects it.
@@ -615,9 +658,9 @@ frame arrives                                   + lde_delay
 - **Frame over `DW1000_FRAME_MAXSIZE`** (`TFLEN` above it, within
   `TX_BUFFER`): it does not fit the wire packet's frame; the start is
   dropped with a warning.
-- **Frame filtering**: `FFEN`, `FF*`, `EUI`, `PANADR` stored and read
-  back only; no frame rejected, no `AFFREJ`. The largest gap (UM
-  §5.2.2: timeouts, `ICRBP`).
+- **Frame filtering, beyond its rules** (above, "Frame filtering"):
+  `RXPTO` after a rejection, what a rejection leaves in `RX_BUFFER`,
+  the reserved addressing mode, `EVC_FFR`.
 - **Auto-acknowledgement** (`AUTOACK`, `AAT`, `ACK_RESP_T`, `W4R_TIM`):
   a `WAIT4RESP` receiver comes on at once.
 - **Timeouts after a turn-on the model makes**: for the `WAIT4RESP`

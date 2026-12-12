@@ -49,6 +49,7 @@
 #define E_RXPHASE_SFD		0	/* RXSFDD                       */
 #define E_RXPHASE_PHR		1	/* RXPHD, or the PHY header error */
 #define E_RXPHASE_END		2	/* RXDFR and the rest           */
+#define E_RXPHASE_REJECT	3	/* AFFREJ: frame filtering's no  */
 
 struct e_deadline {
     bool	armed;

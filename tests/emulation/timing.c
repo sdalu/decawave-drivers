@@ -13812,6 +13812,250 @@ step_kept_completion_consumed(dw1000_t *dw, struct fx *f)
     return frozen(kept_completion_consumed_frozen, dw, f);
 }
 
+
+/*----------------------------------------------------------------------*/
+/* Frame filtering (UM 5.2)                                             */
+/*----------------------------------------------------------------------*/
+
+/* The node's addresses for the filtering steps (PANADR). */
+#define FF_PAN          0x1234
+#define FF_SHORT        0x0001
+#define FF_FRAME_MAX    16
+
+/* An IEEE 802.15.4 frame (UM 11.2) of @p type, FCS included: for an
+ * acknowledgement (2) the frame control, the sequence number @p seq and
+ * the FCS; for any other type also the destination PAN ID @p pan, the
+ * short destination @p dst, PAN ID compression, the short source 0x0002
+ * and one payload octet. @p ack_req sets the ACK request bit. Its
+ * length. */
+static size_t
+ff_frame(uint8_t frame[FF_FRAME_MAX], unsigned type, bool ack_req,
+	 uint16_t pan, uint16_t dst, uint8_t seq)
+{
+    uint16_t fc = (uint16_t)(type | (ack_req ? 0x20 : 0));
+    size_t   n  = 0;
+
+    if (type != 2)
+	fc |= 0x40 | (2u << 10) | (2u << 14);
+    frame[n++] = (uint8_t)fc;
+    frame[n++] = (uint8_t)(fc >> 8);
+    frame[n++] = seq;
+    if (type != 2) {
+	frame[n++] = (uint8_t)pan;  frame[n++] = (uint8_t)(pan >> 8);
+	frame[n++] = (uint8_t)dst;  frame[n++] = (uint8_t)(dst >> 8);
+	frame[n++] = 0x02;          frame[n++] = 0x00;
+	frame[n++] = 0x5A;
+    }
+    const uint16_t fcs = crc16_ccitt(frame, n);
+    frame[n++] = (uint8_t)fcs;
+    frame[n++] = (uint8_t)(fcs >> 8);
+    return n;
+}
+
+/* The receiver on, @p frame delivered, its pass run: whether rx_ok
+ * took it (1), rx_error reported it filtered out, AFFREJ in its word
+ * (0), or neither (-1). */
+static int
+ff_offer(dw1000_t *dw, struct fx *f, const uint8_t *frame, size_t len)
+{
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return -1;
+    fx_deliver(f, 0, frame, len, false);
+    (void)sim_wait_irq(dw, f);
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+
+    if (evt.rx_ok && !evt.rx_error)
+	return 1;
+    if (!evt.rx_ok && evt.rx_error &&
+	(evt.rx_error_status & DW1000_FLG_SYS_STATUS_AFFREJ))
+	return 0;
+    return -1;
+}
+
+/* The node's addresses and the policy the filtering steps run under;
+ * ff_end() puts back the addresses and turns filtering off. */
+static uint16_t ff_saved_pan, ff_saved_short;
+
+static void
+ff_begin(dw1000_t *dw, struct fx *f, bool keep_on)
+{
+    struct fx_policy *p = fx_lock(f);
+
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    sim_cfgp->rx_keep_on = keep_on;
+    rearm = false;
+    dw1000_txrx_off(dw);
+    ff_saved_pan   = dw1000_get_pan_id(dw);
+    ff_saved_short = dw1000_get_short_address(dw);
+    dw1000_set_pan_id(dw, FF_PAN);
+    dw1000_set_short_address(dw, FF_SHORT);
+    evt_reset();
+}
+
+static void
+ff_end(dw1000_t *dw, struct fx *f)
+{
+    sim_cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    dw1000_rx_set_frame_filtering(dw, DW1000_FF_DISABLED);
+    dw1000_set_pan_id(dw, ff_saved_pan);
+    dw1000_set_short_address(dw, ff_saved_short);
+    evt_reset();
+}
+
+/* dw1000_rx_set_frame_filtering(): the bits it sets are the ones the
+ * chip filters with (UM 5.2.1). Each frame goes to rx_ok or, filtered
+ * out, to rx_error with AFFREJ: the frame type against FFAD, FFAA,
+ * FFAM, FFAB, the destination PAN ID against PAN_ID or 0xFFFF, the
+ * short destination against SHORT_ADDR or 0xFFFF, and nothing filtered
+ * once DW1000_FF_DISABLED clears FFEN.
+ */
+static const char *
+step_frame_filtering_rules(dw1000_t *dw, struct fx *f)
+{
+    static const struct {
+	const char *what;
+	uint16_t    ff;
+	unsigned    type;
+	uint16_t    pan, dst;
+	int         want;
+    } cases[] = {
+	{ "a data frame to SHORT_ADDR",	     DW1000_FF_DATA,
+	  1, FF_PAN, FF_SHORT, 1 },
+	{ "a data frame to another short address", DW1000_FF_DATA,
+	  1, FF_PAN, 0x0002,   0 },
+	{ "a data frame to the broadcast address", DW1000_FF_DATA,
+	  1, FF_PAN, 0xFFFF,   1 },
+	{ "a data frame to another PAN",     DW1000_FF_DATA,
+	  1, 0x4321, FF_SHORT, 0 },
+	{ "a data frame to the broadcast PAN", DW1000_FF_DATA,
+	  1, 0xFFFF, FF_SHORT, 1 },
+	{ "an acknowledgement, FFAA clear",  DW1000_FF_DATA,
+	  2, 0,      0,        0 },
+	{ "an acknowledgement, FFAA set",    DW1000_FF_DATA | DW1000_FF_ACK,
+	  2, 0,      0,        1 },
+	{ "a MAC command frame, FFAM set",   DW1000_FF_MAC,
+	  3, FF_PAN, FF_SHORT, 1 },
+	{ "a data frame, FFAB alone",	     DW1000_FF_BEACON,
+	  1, FF_PAN, FF_SHORT, 0 },
+	{ "a data frame to another short address, filtering disabled",
+					     DW1000_FF_DISABLED,
+	  1, FF_PAN, 0x0002,   1 },
+    };
+    const char *why = NULL;
+
+    ff_begin(dw, f, false);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+	uint8_t frame[FF_FRAME_MAX];
+	size_t  len = ff_frame(frame, cases[i].type, false,
+			       cases[i].pan, cases[i].dst, (uint8_t)i);
+
+	dw1000_rx_set_frame_filtering(dw, cases[i].ff);
+	const int got = ff_offer(dw, f, frame, len);
+	if (got != cases[i].want) {
+	    why = REASON("%s: %s, want %s", cases[i].what,
+			 got == 1 ? "rx_ok" : got == 0 ? "rx_error with AFFREJ"
+			 : "neither rx_ok nor rx_error with AFFREJ alone",
+			 cases[i].want ? "rx_ok" : "rx_error with AFFREJ");
+	    break;
+	}
+    }
+    ff_end(dw, f);
+    return why;
+}
+
+/* The pass over AFFREJ. A frame filtered out leaves the chip's receiver
+ * on (UM 7.2.14, p. 79): the pass reports it through rx_error and takes
+ * the receiver down, AFFREJ cleared; under rx_keep_on it puts the
+ * receiver back, and the next frame, one the filter lets through, is
+ * heard.
+ */
+static const char *
+step_frame_filtered_out_pass(dw1000_t *dw, struct fx *f)
+{
+    uint8_t     out[FF_FRAME_MAX], in[FF_FRAME_MAX];
+    size_t      out_len = ff_frame(out, 1, false, FF_PAN, 0x0002, 1);
+    size_t      in_len  = ff_frame(in,  1, false, FF_PAN, FF_SHORT, 2);
+    const char *why = NULL;
+    uint32_t    status;
+
+    for (int keep_on = 0; (keep_on < 2) && (why == NULL); keep_on++) {
+	ff_begin(dw, f, keep_on);
+	dw1000_rx_set_frame_filtering(dw, DW1000_FF_DATA);
+
+	if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	    why = "dw1000_rx_start did not start the reception";
+	    break;
+	}
+	fx_deliver(f, 0, out, out_len, false);
+	if (!sim_wait_line(f)) {
+	    why = "no interrupt for the frame filtered out";
+	    break;
+	}
+	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+				    DW1000_OFF_NONE);
+	if (!(status & DW1000_FLG_SYS_STATUS_AFFREJ) ||
+	    (status & (DW1000_FLG_SYS_STATUS_RXDFR |
+		       DW1000_FLG_SYS_STATUS_RXFCG))) {
+	    why = REASON("status 0x%08" PRIx32 " for the frame filtered"
+			 " out: not AFFREJ without RXDFR and RXFCG", status);
+	    break;
+	}
+	if (!receiver_is_up(dw)) {
+	    why = REASON("PMSC %u after the frame filtered out: the chip's"
+			 " receiver is not left on", sys_state_pmsc(dw));
+	    break;
+	}
+
+	dw1000_process_events(dw);
+	(void)sim_wait_line(f);
+	if (evt.rx_ok || !evt.rx_error ||
+	    !(evt.rx_error_status & DW1000_FLG_SYS_STATUS_AFFREJ)) {
+	    why = REASON("rx_ok %d, rx_error %d (0x%08" PRIx32 "): the frame"
+			 " filtered out not reported through rx_error with"
+			 " AFFREJ", evt.rx_ok, evt.rx_error,
+			 evt.rx_error_status);
+	    break;
+	}
+	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+				    DW1000_OFF_NONE);
+	if (status & DW1000_FLG_SYS_STATUS_AFFREJ) {
+	    why = REASON("AFFREJ still set after the pass (0x%08" PRIx32 ")",
+			 status);
+	    break;
+	}
+
+	if (!keep_on) {
+	    if ((dw->state != DW1000_STATE_IDLE) || receiver_is_up(dw))
+		why = REASON("state %u, PMSC %u after the pass: the receiver"
+			     " the filtered frame left on is not taken down",
+			     (unsigned)dw->state, sys_state_pmsc(dw));
+	    ff_end(dw, f);
+	    continue;
+	}
+
+	if ((dw->state != DW1000_STATE_RX) || !receiver_is_up(dw)) {
+	    why = REASON("state %u, PMSC %u after the pass: rx_keep_on did"
+			 " not put the receiver back", (unsigned)dw->state,
+			 sys_state_pmsc(dw));
+	    break;
+	}
+	evt_reset();
+	fx_deliver(f, 0, in, in_len, false);
+	if (!sim_wait_for(dw, f, &evt.rx_ok))
+	    why = "the frame after the one filtered out was not heard";
+	ff_end(dw, f);
+    }
+    if (why != NULL)
+	ff_end(dw, f);
+    return why;
+}
+
 int
 main(void)
 {
@@ -14334,6 +14578,11 @@ main(void)
 	step("double buffered, a reset owed to a completion with nothing held"
 	     " is written before the enable",
 	     frozen(step_owed_rx_reset_nothing_held, &sdw, sf));
+	step("frame filtering passes and rejects by type, PAN ID and"
+	     " address", step_frame_filtering_rules(&sdw, sf));
+	step("a frame filtered out reaches rx_error with AFFREJ, the"
+	     " receiver taken down or put back",
+	     step_frame_filtered_out_pass(&sdw, sf));
     }
 
     dw1000_txrx_off(&dw);

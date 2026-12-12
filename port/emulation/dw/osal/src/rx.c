@@ -272,6 +272,15 @@ void e_rx_arm_timeouts_locked(struct emu_core *c, uint64_t from_full) {
     e_rx_live_clear_locked(c);
     e_status_enable_set_locked(c);
 
+    /* AFFREJ "is also automatically cleared by the next receiver enable,
+     * including those caused by the RXAUTR auto-re-enable" (UM 7.2.17,
+     * p. 91). */
+    uint32_t enable_status = E_REG_IC_READ32_KEY(c, SYS_STATUS);
+    if (enable_status & DW1000_FLG_SYS_STATUS_AFFREJ) {
+	DW1000_CLR_FLG(enable_status, SYS_STATUS_AFFREJ);
+	E_REG_IC_WRITE32_KEY(c, enable_status, SYS_STATUS);
+    }
+
     uint32_t sys_cfg  = E_REG_IC_READ32_KEY(c, SYS_CFG);
     uint16_t pretoc   = E_REG_IC_READ16_KEY(c, DRX_CONF, DRX_PRETOC);
     uint16_t fwto     = E_REG_IC_READ16_KEY(c, RX_FWTO);
@@ -528,6 +537,195 @@ static bool e_rx_lde_pending_locked(const struct emu_core *c) {
     return c->deadline[E_DEADLINE_LDE].armed;
 }
 
+
+/*-- Frame filtering ---------------------------------------------------*/
+
+static void e_rx_arm_rfto_locked(struct emu_core *c);
+
+/* The MAC header of a frame as frame filtering reads it: the frame
+ * control field (UM 11.2, figure 35) and where each address field sits.
+ * A field the addressing modes leave out has offset 0.
+ */
+struct e_mac_hdr {
+    unsigned	type;		/* FC bits 0-2                   */
+    bool	ack_req;	/* FC bit 5                      */
+    unsigned	version;	/* FC bits 12-13                 */
+    unsigned	dst_mode;	/* FC bits 10-11 (UM table 63)   */
+    unsigned	src_mode;	/* FC bits 14-15 (UM table 64)   */
+    size_t	dst_pan;	/* offsets into the frame        */
+    size_t	dst_addr;
+    size_t	src_pan;
+    size_t	src_addr;
+    size_t	len;		/* the header's octets, the
+				 * sequence number included      */
+};
+
+/* An address field's length for a mode of UM tables 63 and 64: short
+ * (2) or extended (8). Mode 1, "Reserved", is taken as no field: what
+ * the chip makes of it is not documented. */
+static size_t e_mac_addr_len(unsigned mode) {
+    return (mode == 2) ? 2 : (mode == 3) ? 8 : 0;
+}
+
+/* Lay out the header from the frame control field. UM 11.2.5: with PAN
+ * ID compression set and both addresses present, only the destination
+ * PAN ID is in the frame; otherwise a PAN ID is present "if and only if
+ * the corresponding address is present". The sequence number follows
+ * the frame control (UM 11.3).
+ */
+static void e_mac_hdr_parse(const uint8_t *frame, struct e_mac_hdr *h) {
+    const uint16_t fc       = (uint16_t)(frame[0] | (frame[1] << 8));
+    const bool     compress = (fc >> 6) & 1;
+
+    *h = (struct e_mac_hdr){
+	.type     =  fc        & 0x7,
+	.ack_req  = (fc >>  5) & 1,
+	.dst_mode = (fc >> 10) & 0x3,
+	.version  = (fc >> 12) & 0x3,
+	.src_mode = (fc >> 14) & 0x3,
+    };
+
+    size_t off = 3;
+    const size_t dlen = e_mac_addr_len(h->dst_mode);
+    const size_t slen = e_mac_addr_len(h->src_mode);
+    if (dlen) {
+	h->dst_pan  = off;  off += 2;
+	h->dst_addr = off;  off += dlen;
+    }
+    if (slen) {
+	if (!(compress && dlen)) { h->src_pan = off;  off += 2; }
+	h->src_addr = off;  off += slen;
+    }
+    h->len = off;
+}
+
+static uint16_t e_get16(const uint8_t *p) {
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+/* Whether frame filtering (FFEN) rejects the frame, and if so after how
+ * many of its octets: UM 5.2.2, the decision on "illegal frame control
+ * octets is made after the first two octets of data are decoded, and at
+ * the end of reception of the address fields ... for the relevant
+ * addressing rules". The rules are UM 5.2.1's, in its order; the bits
+ * are SYS_CFG's (UM 7.2.6), the addresses PANADR's and EUI's.
+ *
+ * What the rules do not cover is accepted: a data or MAC command frame
+ * with no address at all, a beacon with no source PAN ID. The FCS rule
+ * ("The FCS (CRC) must be correct") is RXFCE's, as without filtering
+ * (UM 4.3.2 tells "rejected by frame filtering" from "bad CRC"), so a
+ * frame that passes the address rules with a bad FCS is not AFFREJ.
+ */
+static bool e_rx_filter_rejects(struct emu_core *c, const uint8_t *frame,
+				size_t len, size_t *at) {
+    const uint32_t sys_cfg = E_REG_IC_READ32_KEY(c, SYS_CFG);
+    struct e_mac_hdr h;
+
+    if (!DW1000_GET_FLG(sys_cfg, SYS_CFG_FFEN))
+	return false;
+
+    *at = 2;
+
+    /* A frame too short for its frame control and an FCS has no header
+     * to read. */
+    if (len < 2 + 2)
+	return true;
+    e_mac_hdr_parse(frame, &h);
+
+    /* The frame type must be allowed (UM 5.2.1, FFAB to FFA5). */
+    static const uint32_t allow[8] = {
+	DW1000_FLG_SYS_CFG_FFAB, DW1000_FLG_SYS_CFG_FFAD,
+	DW1000_FLG_SYS_CFG_FFAA, DW1000_FLG_SYS_CFG_FFAM,
+	DW1000_FLG_SYS_CFG_FFAR | DW1000_FLG_SYS_CFG_FFA4,
+	DW1000_FLG_SYS_CFG_FFAR | DW1000_FLG_SYS_CFG_FFA5,
+	DW1000_FLG_SYS_CFG_FFAR, DW1000_FLG_SYS_CFG_FFAR,
+    };
+    if (!(sys_cfg & allow[h.type]))
+	return true;
+
+    /* UM 5.2.1, the NB: the header is interpreted as for types 0 to 3
+     * "to determine the size of the received frame and reject it if it
+     * is shorter than expected", for every type. Expected: the header
+     * and the FCS, the frame's "final two octets" (UM 5.1). */
+    if (len < h.len + 2)
+	return true;
+
+    /* Types 4 to 7 allowed: "that is the end of the frame filtering". */
+    if (h.type >= 4)
+	return false;
+
+    /* "The frame version field must be 0x00 or 0x01". */
+    if (h.version > 1)
+	return true;
+
+    *at = h.len;
+
+    const uint16_t pan_id = E_REG_IC_READ16_KEY(c, PANADR, PANADR_PAN_ID);
+    const uint16_t short_addr =
+	E_REG_IC_READ16_KEY(c, PANADR, PANADR_SHORT_ADDR);
+
+    /* "The Destination PAN ID if present must" be 0xFFFF or PAN_ID. */
+    if (h.dst_pan) {
+	const uint16_t pan = e_get16(&frame[h.dst_pan]);
+	if ((pan != 0xFFFF) && (pan != pan_id))
+	    return true;
+    }
+
+    /* "The Destination Address if present must" be the short broadcast,
+     * SHORT_ADDR, or (extended) the EUI. */
+    if (h.dst_addr && (h.dst_mode == 2)) {
+	const uint16_t a = e_get16(&frame[h.dst_addr]);
+	if ((a != 0xFFFF) && (a != short_addr))
+	    return true;
+    } else if (h.dst_addr) {
+	if (memcmp(&frame[h.dst_addr], E_REG_DATA_KEY(c, EUI), 8) != 0)
+	    return true;
+    }
+
+    /* A beacon's source PAN ID must be PAN_ID or 0xFFFF. */
+    if ((h.type == 0) && h.src_pan) {
+	const uint16_t pan = e_get16(&frame[h.src_pan]);
+	if ((pan != 0xFFFF) && (pan != pan_id))
+	    return true;
+    }
+
+    /* "If only the source address is present, in a data or MAC command
+     * frame", accepted only by a coordinator (FFBC) and with a source
+     * PAN ID that is PAN_ID. */
+    if (((h.type == 1) || (h.type == 3)) && !h.dst_addr && h.src_addr) {
+	if (!DW1000_GET_FLG(sys_cfg, SYS_CFG_FFBC) ||
+	    (e_get16(&frame[h.src_pan]) != pan_id))
+	    return true;
+    }
+
+    return false;
+}
+
+/* A frame rejected by frame filtering. UM 5.2.2: "the reception is
+ * aborted immediately and the rejection is reported by the AFFREJ event
+ * bit"; UM 7.2.14 (p. 79): a rejected frame is not a valid frame,
+ * "(neither RXDFR or RXFCG are set) so the receiver and the receive
+ * frame wait timeout just continues its countdown". So the receiver
+ * stays on whatever RXAUTR says, RXRFTO is armed again from the turn-on,
+ * the detect bits raised so far stand (the PHY header was decoded: the
+ * filter reads the data), and nothing is written: RX_BUFFER, RX_FINFO,
+ * the stamps and ICRBP keep what they held (UM 4.3.2: the ICRBP "will
+ * not move on and the buffer will be reused"). RXPTO, which the
+ * preamble detection stopped, is not armed again: whether the chip
+ * restarts it is not documented.
+ */
+static void e_rx_reject_locked(struct emu_core *c, emu_time_t now) {
+    EMU_DEBUG("rx: frame rejected by frame filtering (AFFREJ)");
+
+    uint32_t sys_status = E_REG_IC_READ32_KEY(c, SYS_STATUS);
+    sys_status |= DW1000_FLG_SYS_STATUS_RXPRD  | DW1000_FLG_SYS_STATUS_RXSFDD |
+		  DW1000_FLG_SYS_STATUS_RXPHD  | DW1000_FLG_SYS_STATUS_AFFREJ;
+    E_REG_IC_WRITE32_KEY(c, sys_status, SYS_STATUS);
+
+    e_rx_arm_rfto_locked(c);
+    e_irq_update_locked(c, now);
+}
+
 /* A frame's end: its PHY header failed (the plan's phy_fail), an
  * overrun, a lone RXDFR, or the frame written to the registers. Reached
  * at the arrival for a frame received at once, at the last phase for one
@@ -641,7 +839,18 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 	e_irq_update_locked(c, now);
 	return false;
     }
-    
+
+    /* Frame filtering (UM 5.2), after the overrun: that is decided
+     * where the first data octet is to be written (UM 4.3.5), the
+     * filter later, on the header those octets carry (UM 5.2.2). A
+     * frame over its airtime was filtered at its PHY header
+     * (e_fire_rxphase()); one that got here passed. */
+    size_t reject_at;
+    if (e_rx_filter_rejects(c, rx->frame, rx->len, &reject_at)) {
+	e_rx_reject_locked(c, now);
+	return false;
+    }
+
     /* LDERUNE set with no LDE microcode loaded. UM 7.2.17 (p. 88, the
      * NOTE under RXDFR): "If the RXDFR is set, but neither RXFCG nor
      * RXFCE events have been flagged and also neither LDEDONE nor LDEERR
@@ -671,7 +880,7 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 	return false;
     }
 
-    // Not handled: AFFREJ AAT RXOVRR RXRSCS RXPREJ
+    // Not handled: AAT RXRSCS RXPREJ (AFFREJ, RXOVRR: above)
     uint32_t sys_status = E_REG_IC_READ32_KEY(c, SYS_STATUS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_RXPRD);
     DW1000_CLR_FLG(sys_status, SYS_STATUS_RXPTO);   // Not emulated
@@ -946,9 +1155,25 @@ void e_fire_rxphase(struct emu_core *c, emu_time_t now,
 	}
 	DW1000_SET_FLG(sys_status, SYS_STATUS_RXPHD);
 	E_REG_IC_WRITE32_KEY(c, sys_status, SYS_STATUS);
-	e_deadline_arm_locked(c, E_DEADLINE_RXPHASE,
-			      at + e_rx_data_ticks(c, rx.len), E_RXPHASE_END);
+	/* Frame filtering decides on the octets it has read (UM 5.2.2):
+	 * a frame it rejects ends that far into its data, as
+	 * e_rx_data_ticks() counts them. Not over an overrun, which comes
+	 * first, at the first data octet (UM 4.3.5), and is the end's. */
+	size_t reject_at;
+	if (!(c->dblbuff && (c->pending >= 2)) &&
+	    e_rx_filter_rejects(c, rx.frame, rx.len, &reject_at))
+	    e_deadline_arm_locked(c, E_DEADLINE_RXPHASE,
+				  at + e_rx_data_ticks(c, reject_at),
+				  E_RXPHASE_REJECT);
+	else
+	    e_deadline_arm_locked(c, E_DEADLINE_RXPHASE,
+				  at + e_rx_data_ticks(c, rx.len),
+				  E_RXPHASE_END);
 	e_irq_update_locked(c, now);
+	return;
+
+    case E_RXPHASE_REJECT:
+	e_rx_reject_locked(c, now);
 	return;
 
     default:
