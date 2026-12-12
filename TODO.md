@@ -364,3 +364,74 @@ driver clears it at a call's start and refuses a reading it covers.
 **Cost**: a hook in the ports that can report one (cf2, ChibiOS,
 MyNewt, the emulation, the probe's posix port, and the nodes'
 bitters and Zephyr glue).
+
+
+## A host's TXFRS unmask made during a woken send
+
+**Status**: designed, not built.
+
+### Problem
+
+`_dw1000_tx_wake()` unmasks TXFRS for a send whose completion owes a
+pass (a receiver restart under `rx_keep_on`, a start recorded over the
+send, a double buffered WAIT4RESP), and records it in `dw->tx_wake`.
+The completion masks TXFRS again (`_dw1000_tx_wake_release()`). A host
+that unmasks TXFRS itself (`dw1000_interrupt()`) while that send is
+pending loses its unmask at the completion: the driver's copy and the
+chip's SYS_MASK both drop MTXFRS, and a host waiting for its next
+`tx_done` interrupt waits for good. An unmask made before the send is
+kept: `_dw1000_tx_wake()` does not arm over it (pinned by the step "TXFRS
+unmasked for an owed restart is masked again", `tests/emulation/timing.c`).
+
+| Host unmasks TXFRS              | After the completion |
+|---------------------------------|----------------------|
+| before the send                 | unmasked (kept)      |
+| while the woken send is pending | masked (lost)        |
+
+### Design
+
+`dw1000_interrupt()` clears `dw->tx_wake` when its bitmask holds MTXFRS,
+enable or not: the host's word on TXFRS replaces the driver's loan, and
+the release then has nothing to put back. A host masking TXFRS during
+the send masks the wake as well, which is what it asked for.
+
+### Cost
+
+One test and one flag clear in `dw1000_interrupt()`; no SPI. Risk: a
+host that masks TXFRS during a woken send loses the pass the wake was
+for, and the receiver restart it owed waits for the next pass.
+
+
+## The model's SYS_TIME with its nine low bits clear
+
+**Status**: designed, not built.
+
+### Problem
+
+UM §7.2.8: SYS_TIME counts in units of 512, "the nine low-order bits of
+this register are thus always zero". The model reads them set: it returns
+its clock masked to 40 bits only (`port/emulation/README.md`, The clock;
+`port/emulation/dw/osal/src/core.c`, the SYS_TIME refresh). A driver
+check that a reading has them clear, the one way to refuse any
+impossible SYS_TIME read and not only all ones, fails against the model:
+`dw1000_tx_measure_lead()` refuses all ones alone for that reason.
+
+### Design
+
+The SYS_TIME refresh writes the clock masked with `~0x1FF`, and the
+README says so. Three timing steps assert tick-exact times read through
+SYS_TIME and are reworked to the 512-tick grain:
+
+| Step (`tests/emulation/timing.c`) | Fails masked with                            |
+|-----------------------------------|----------------------------------------------|
+| rx delayed                        | the receiver on a tick before its time       |
+| rx frame beats timeout            | no interrupt for the frame                   |
+| rx preamble timeout               | RXPTO raising the line one tick late         |
+
+Then `dw1000_tx_measure_lead()` refuses a t1 or t2 with any low bit set.
+
+### Cost
+
+One line in the model and its README entry, three steps reworked, one
+test in the lead measurement. Measured: with the mask alone, those three
+steps fail and the rest of `timing` passes.
