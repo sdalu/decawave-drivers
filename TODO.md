@@ -446,3 +446,15 @@ Each fix is designed when its path is first used.
 
 **Cost**: one design each; the explorer checks the fix by losing its
 `expected[]` entry.
+
+### Review findings, deferred
+
+**Status**: deferred. Found by a review of the driver's receive start
+and restore; none is reproduced by a test yet.
+
+| Id | Where | Case |
+| :-- | :-- | :-- |
+| RB | `_dw1000_rx_reset_up()` | books `RX_W4R` after a start that recorded and returned without enabling |
+| RC | the pass's hold after a CRC error, `_dw1000_rx_irq_holdable()` | the swinging group's hold decided over an `RXFCE` the pass has just handled |
+| RD | `_dw1000_rx_down()`, `_dw1000_trxoff_tail()` | two more status reads per error pass, and `rx_exposed` stays 1 |
+| RE | the `RX_W4R` branch of the good-frame pass, `_dw1000_trxoff_tail()` | `rx_off_status` is not read when `rx_irq_held` is set already (`WAIT4RESP`, double buffered) |

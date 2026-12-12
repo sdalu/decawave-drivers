@@ -4552,6 +4552,88 @@ step_fm1_error_reported_once(dw1000_t *dw, struct fx *f, bool spank)
 }
 
 
+
+/* F-M2: double buffered, RXAUTR clear, rx_keep_on. Frame A lands and
+ * stands unreported; Spank's idle and acknowledgement enable over it,
+ * sampling its DRX_CAR_INT and DRX_RXPACC_NOSAT for its pass
+ * (dw->rx_live_kept), and a damaged frame lands on that enable. A
+ * second enable over A before its pass, a second idle and
+ * acknowledgement (@p refused false) or the restore of a delayed send
+ * refused as too late (@p refused true), keeps A's sample: A's pass
+ * hands A its own integrator and NOSAT, not the damaged frame's.
+ */
+static const char *
+fm2_run(dw1000_t *dw, struct fx *f, bool refused)
+{
+    static const struct dw1000_emulation_rx_plan pa = {
+	.carrier_integrator = -1000,
+	.diag = { .rxpacc = 0x101, .rxpacc_nosat = 0x101, .fp_index = 0x1103,
+		  .fp_ampl1 = 0x1104, .fp_ampl2 = 0x1105, .fp_ampl3 = 0x1106,
+		  .std_noise = 0x1107, .cir_pwr = 0x1108 } };
+    static const struct dw1000_emulation_rx_plan pb = {
+	.carrier_integrator = 2000,
+	.diag = { .rxpacc = 0x201, .rxpacc_nosat = 0x2ff, .fp_index = 0x2203,
+		  .fp_ampl1 = 0x2204, .fp_ampl2 = 0x2205, .fp_ampl3 = 0x2206,
+		  .std_noise = 0x2207, .cir_pwr = 0x2208 } };
+    uint8_t     payload[10] = { 0 };
+    const char *why;
+    int         rc = 0;
+
+    g_config->rxauto     = 0;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&held_probe, 0, sizeof(held_probe));
+    dw1000_emulation_rx_next(g_emulation, &pa);
+    dw1000_emulation_rx_next(g_emulation, &pb);
+    if ((why = deliver(dw, f)) != NULL)         /* frame A, unreported */
+	return why;
+
+    fm_policy(f, 1, 0, false);                  /* a damaged frame next */
+    dw1000_txrx_idle(dw);
+    dw1000_tx_clear_status_done(dw);
+    (void)frames_landed(f);
+
+    if (refused) {
+	dw1000_txrx_set_time(dw, (dw1000_get_system_time(dw) - 0x100000ull) &
+			     ((1ull << DW1000_TIME_CLOCK_BITS) - 1));
+	rc = dw1000_tx_send(dw, payload, sizeof(payload),
+			    DW1000_TX_DELAYED_START);
+	if (rc != DW1000_TX_ERR_TOO_LATE)
+	    return REASON("the delayed send was not refused as too late"
+			  " (%d)", rc);
+    } else {
+	dw1000_txrx_idle(dw);
+	dw1000_tx_clear_status_done(dw);
+    }
+
+    held_probe.active = true;
+    dw1000_process_events(dw);
+    held_probe.active = false;
+    if (held_probe.rx_ok < 1)
+	return "frame A was not reported";
+    if ((held_probe.got[0].cint != pa.carrier_integrator) ||
+	(held_probe.got[0].diag.rxpacc_nosat != pa.diag.rxpacc_nosat))
+	return REASON("frame A was handed integrator %" PRId32 " and NOSAT"
+		      " 0x%x, want %d and 0x%x", held_probe.got[0].cint,
+		      (unsigned)held_probe.got[0].diag.rxpacc_nosat,
+		      (int)pa.carrier_integrator,
+		      (unsigned)pa.diag.rxpacc_nosat);
+    return NULL;
+}
+
+static const char *
+step_fm2_sample_kept(dw1000_t *dw, struct fx *f, bool refused)
+{
+    const char *why = fm2_run(dw, f, refused);
+
+    fm_policy(f, 0, -1, false);
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 0;
+    held_probe.active    = false;
+    return why;
+}
+
 int
 main(void)
 {
@@ -4766,6 +4848,10 @@ main(void)
 	 " is reported once", step_fm1_error_reported_once(&dw, f, true));
     step("F-M1: a CRC error handed over a send is reported once, not again"
 	 " from the chip's record", step_fm1_error_reported_once(&dw, f, false));
+    step("F-M2: a second enable over a frame kept keeps its sample",
+                                    step_fm2_sample_kept(&dw, f, false));
+    step("F-M2: a refused delayed send's restore keeps the sample",
+                                    step_fm2_sample_kept(&dw, f, true));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

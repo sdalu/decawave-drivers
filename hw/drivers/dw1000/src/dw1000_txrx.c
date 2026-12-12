@@ -2433,14 +2433,16 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     // are: that pass reports them lost (dw->rx_enabled_over). With the
     // pointers on one buffer both are held, and that pass reports the
     // older frame's lost as it is. Not inside rx_ok (rx_held), whose
-    // frame is sampled already. No status read of its own: only a word
-    // read already is asked.
+    // frame is sampled already, nor over a frame sampled by an earlier
+    // enable (rx_live_kept): the registers may hold a reception taken
+    // since. No status read of its own: only a word read already is
+    // asked.
     if (dw->config->dblbuff && ! dw->rx_held && _dw1000_rx_frame_due(dw, seen) &&
 	(((seen & DW1000_FLG_SYS_STATUS_HSRBP) != 0) !=
 	 ((seen & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
 	if (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) {
 	    dw->rx_enabled_over = 1;
-	} else {
+	} else if (! dw->rx_live_kept) {
 	    _dw1000_rx_sample_live(dw, false);
 	    dw->rx_live_kept = 1;
 	}

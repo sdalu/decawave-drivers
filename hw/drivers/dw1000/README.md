@@ -1240,6 +1240,12 @@ changes since 1.8.1 a host may have to act on.
   failed reception (`RXFCE` with the buffer pointers on one buffer and
   no detect bit) as a second CRC error after the pass that reported it.
   No SPI access more.
+- Double buffered, RXAUTR clear, a second enable over the same
+  unreported frame before its pass (a second idle and
+  `dw1000_tx_clear_status_done()`, a refused send's restore) keeps the
+  `DRX_CAR_INT` and `DRX_RXPACC_NOSAT` sampled at the first: that frame
+  was handed another reception's. Three SPI reads less on that second
+  enable.
 
 ### 1.8.1
 
