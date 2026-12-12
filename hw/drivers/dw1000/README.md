@@ -860,6 +860,12 @@ changes since 1.8.1 a host may have to act on.
   the pass that follows the toggle reports it through `rx_error`. A
   pass with no start between its frame landing and the pass writes
   the same SPI sequence as before.
+- Double buffered, `dw1000_configure()` over a CRC error left standing
+  while a send held the swinging interrupts out of the mask (its
+  completion taken by no pass yet) unmasks them: the error's pass
+  comes, and the receiver it puts back waits for it instead of being
+  enabled over it, the error lost. One `SYS_MASK` write more, there
+  only.
 - Double buffered, a send longer than 128 octets tests Errata RX-1
   again once its idle has taken the receiver down: a frame landed
   between the first test's `SYS_STATUS` read and that `TRXOFF` is now

@@ -408,7 +408,7 @@ Each fix is designed when its path is first used.
 | :-- | :-- | :-- |
 | W4 | a frame landed during a pass that sends from `rx_ok` is left with the swinging interrupts held (`double-noauto-keep-event-send rx,~good,idle,pass@good#2`, no configure needed) | a send from `rx_ok` after the host's idle or configure while listening |
 | L1 | the TRXOFF clear in a late delayed start wipes an unreported frame | a delayed receive |
-| E4 | a host `dw1000_rx_start()` that takes over a response-expected send's completion no pass has taken enables over a bad-FCS error landed beside it, never reported (`double-noauto-keep-event-none off,tx_resp,~tx_done,rx@bad_fcs#1`, found by `explore-deep`; not in `expected[]`) | needs a response-expected send and a host start before its completion's pass; not checked against the nodes' sequences |
+| E4 | a host `dw1000_rx_start()` that takes over a response-expected send's completion no pass has taken enables over a bad-FCS error landed beside it, never reported (`double-noauto-keep-event-none off,tx_resp,~tx_done,rx@bad_fcs#1`, found by `explore-deep`; not in `expected[]`). The send's hold of the swinging group stands over `WAIT4RESP`'s receiver until the completion's pass, and the start's takeover (`_dw1000_tx_release()`) does not lift it, so `RXFCE` reads masked; `dw1000_configure()` lifts it for a standing CRC error | needs a response-expected send and a host start before its completion's pass; not checked against the nodes' sequences |
 | W3D | a host's delayed start writes its enable over a timeout that landed during it, then found late its TRXOFF wipes the unreported frame (L1) (`double-noauto-nokeep-event-none rx,~good,rx,rx_dly@fwto#2`) | a delayed receive |
 | T1 | single buffered, a response-expected send over an unreported frame: WAIT4RESP's receiver overwrites it | the bench's two-way exchanges have one frame in flight |
 | O1 | `dw1000_txrx_off()` with both buffers held leaves `RXFCG` standing (the clear does not take, `DW1000.md`) | no double buffered host stops the receiver with both held |
@@ -419,7 +419,6 @@ Each fix is designed when its path is first used.
 | W1 | after W1a, a frame received and never reported when a delayed receive (`DW1000_RX_DELAYED`) times out around a landing | a delayed receive (and, in one case, a reconfigure while listening) |
 | W2P | a `SYS_STATUS` clear or an HRBPT outside a pass wipes an event landed after the read | the polled receive API |
 | E1P | the polled acknowledgement's restore enables over the chip's stale RXFCE record | the polled receive API |
-| L1E | a receive error or timeout cleared, or left standing, and never reported, in a sequence with a `dw1000_configure()` while listening (`inv_errors()`) | a reconfigure while listening; reachable in the nodes' configuration (`rx,configure@good#1,~bad_fcs`), which configures once |
 | T1E | a response-expected send started over a receive error or timeout not reported: `WAIT4RESP`'s enable clears it (UM 7.2.17) | not met in the nodes' configuration; the probe sends no response-expected frame |
 
 **Cost**: one design each; the explorer checks the fix by losing its

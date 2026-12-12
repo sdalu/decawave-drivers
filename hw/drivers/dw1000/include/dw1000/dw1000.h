@@ -2765,6 +2765,11 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own);
  *          drops them. None inside a pass, whose frame is the host's
  *          to read. One status read, outside a pass.
  *
+ *          A CRC error left standing instead, double buffered under
+ *          the swinging group held out of the mask, has the group
+ *          unmasked, so that its pass comes and the restore after the
+ *          TRXOFF waits for it rather than enabling over it.
+ *
  * @param[in]  dw       driver context
  *
  * @return the status bits for _dw1000_trxoff_tail() to clear, or 0

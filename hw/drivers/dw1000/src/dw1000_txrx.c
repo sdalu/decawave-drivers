@@ -822,23 +822,35 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own) {
 	dw->config->cb.rx_error(dw, DW1000_FLG_SYS_STATUS_HPDWARN);
 }
 
+static bool _dw1000_rx_error_due(uint32_t status, uint32_t mask);
+
 uint32_t _dw1000_rx_configure_drops(dw1000_t *dw) {
     if (dw->rx_pass)
 	return 0;
     const uint32_t status =
 	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-    if (! _dw1000_rx_frame_due(dw, status))
-	return 0;
     // Double buffered with both buffers held (the pointers on one
     // buffer), the clear leaves the host's buffer's bits standing and
     // wipes the newer frame's (DW1000.md, "With both buffers held, a
     // status clear of the swinging bits wipes the newer frame's"): both
     // kept for their passes
-    if (dw->config->dblbuff &&
-	(((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
-	 ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0)))
-	return 0;
-    return DW1000_MSK_SYS_STATUS_ALL_RX;
+    if (_dw1000_rx_frame_due(dw, status) &&
+	! (dw->config->dblbuff &&
+	   (((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+	    ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0))))
+	return DW1000_MSK_SYS_STATUS_ALL_RX;
+    // A CRC error kept standing for its pass, double buffered with the
+    // swinging group held out of the mask (a send's hold, its
+    // completion taken by no pass yet, WAIT4RESP's receiver having
+    // taken the error): RXFCE raises no line, and the restore that
+    // follows the TRXOFF would find it masked and enable over it,
+    // unreported (_dw1000_rx_start()). The group is unmasked for it,
+    // so that its pass comes and the start waits for it. One SYS_MASK
+    // write, only there; no read of its own.
+    if (dw->config->dblbuff && dw->rx_irq_held &&
+	_dw1000_rx_error_due(status, DW1000_FLG_SYS_STATUS_RXFCE))
+	_dw1000_rx_irq_release(dw);
+    return 0;
 }
 
 

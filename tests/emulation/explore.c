@@ -474,14 +474,17 @@ __wrap__dw1000_spi_send(dw1000_spi_driver_t *s, uint8_t *hdr,
 	((status_of(true) | status_of(false)) & DW1000_FLG_SYS_STATUS_RXOVRR))
 	o.resets_overrun++;
     /* dw1000_configure() drops a frame not reported with its TRXOFF, as
-     * it documents: the clear before its first enable. */
+     * it documents, and every receive event standing with it, an error
+     * or a timeout among them: the clear before its first enable. */
     if ((emu != NULL) && (reg == DW1000_REG_SYS_CTRL) && o.in_configure &&
 	(w & DW1000_FLG_SYS_CTRL_RXENAB))
 	o.configure_enabled = true;
     if ((emu != NULL) && (reg == DW1000_REG_SYS_STATUS) &&
 	o.in_configure && !o.configure_enabled &&
-	((w & DW1000_MSK_SYS_STATUS_ALL_RX) == DW1000_MSK_SYS_STATUS_ALL_RX))
+	((w & DW1000_MSK_SYS_STATUS_ALL_RX) == DW1000_MSK_SYS_STATUS_ALL_RX)) {
 	frames_lost(F_LOST_OFF);
+	o.err_owed = false;
+    }
     /* A TRXOFF's clear of every receive event, outside the host's
      * txrx_off and an overrun's recovery, over a frame not reported. */
     if ((emu != NULL) && (reg == DW1000_REG_SYS_STATUS) && !o.in_off &&
@@ -1400,10 +1403,6 @@ static const struct {
     { "R1", "R1: dw1000_rx_clear_status_done() writes the receiver reset"
 	    " with the receiver up (dw1000_emulation_rx_resets_exposed())",
       "single-noauto-keep-poll-none rx,rx@bad_fcs#4,tx_resp,~tx_done" },
-    { "L1E", "L1E: in a sequence with a dw1000_configure(), a receive"
-	     " error or timeout cleared, or left standing, and never"
-	     " reported (inv_errors())",
-      "double-noauto-keep-event-none rx,configure@good#1,~bad_fcs" },
     { "T1E", "T1E: a response-expected send started over a receive error"
 	     " or timeout not reported: WAIT4RESP's enable clears it",
       "double-noauto-nokeep-event-none rx,rx@bad_fcs#4,tx_resp,~tx_done" },
