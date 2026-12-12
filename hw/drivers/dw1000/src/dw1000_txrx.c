@@ -2153,6 +2153,19 @@ static bool _dw1000_rx_start_held(const dw1000_t *dw, uint32_t status) {
 	 ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0));
 }
 
+/* Whether a start's second status read (@p now) shows a receive event
+ * the first (@p first) did not: a frame (RXFCG, RXDFR, or double
+ * buffered ICRBP moved on, the host's buffer showing the older one), an
+ * error or a timeout landed in between. An enable written over it would
+ * clear its flags (UM 7.2.17). */
+static bool _dw1000_rx_start_landed(uint32_t first, uint32_t now) {
+    return ((now & ~first) & (DW1000_FLG_SYS_STATUS_RXFCG     |
+			      DW1000_FLG_SYS_STATUS_RXDFR     |
+			      DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+			      DW1000_MSK_SYS_STATUS_ALL_RX_TO)) ||
+	   ((now ^ first) & DW1000_FLG_SYS_STATUS_ICRBP);
+}
+
 /* The start itself. A host's call (host true) speaks for the host: it
  * clears a start recorded over a send, and under rx_keep_on it says
  * the host wants to listen, on the paths that leave the receiver up. The
@@ -2207,6 +2220,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	((_dw1000_rx_start_waits_for(dw) != 0) || _dw1000_rx_up(dw))) {
 	uint32_t status =
 	    _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+	const uint32_t first = status;
 	listening = _dw1000_rx_listening(dw, &status);
 	if (listening &&
 	    ((rx_mode & DW1000_RX_DELAYED_START) || dw->rx_delayed ||
@@ -2217,7 +2231,13 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 					DW1000_OFF_NONE);
 	    listening = false;
 	}
-	if (_dw1000_rx_start_held(dw, status)) {
+	// Read again, the receiver down: an event landed since the first
+	// read (_dw1000_rx_start_landed()) is left to its pass, or to a
+	// polling host's read, as well, in both modes and whatever its
+	// mask: it landed after the start was asked, and the enable would
+	// clear it. No read of its own: the one already made.
+	if (_dw1000_rx_start_held(dw, status) ||
+	    _dw1000_rx_start_landed(first, status)) {
 	    _dw1000_rx_record(dw, rx_mode, wanted);
 	    return 0;
 	}

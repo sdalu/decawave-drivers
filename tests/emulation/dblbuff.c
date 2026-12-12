@@ -3702,12 +3702,15 @@ done:
 /* A good frame landed in the kth gap of the driver call under way, as
  * the explorer counts gaps: after each SPI write (the gap hook) and
  * after each SPI read (the read hook). The explorer's "call@good#k".
- * The frame is a burst frame whose first payload octet is @p id.
+ * The frame is a burst frame whose first payload octet is @p id, or
+ * the one @p frame names (a spoiled FCS, say), reset by each arm.
  */
 static struct {
-    unsigned countdown;
-    unsigned id;
-    bool     landed;
+    unsigned       countdown;
+    unsigned       id;
+    bool           landed;
+    const uint8_t *frame;
+    size_t         len;
 } gap_land;
 
 static void
@@ -3718,8 +3721,12 @@ gap_land_now(void)
 
     if ((gap_land.countdown == 0) || (--gap_land.countdown != 0))
 	return;
-    len = fx_burst_frame(frame, gap_land.id);
-    fx_deliver(g_fx, 0, frame, len, false);
+    if (gap_land.frame != NULL)
+	fx_deliver(g_fx, 0, gap_land.frame, gap_land.len, false);
+    else {
+	len = fx_burst_frame(frame, gap_land.id);
+	fx_deliver(g_fx, 0, frame, len, false);
+    }
     gap_land.landed = true;
 }
 
@@ -3751,6 +3758,7 @@ static void
 gap_land_disarm(void)
 {
     gap_land.countdown = 0;
+    gap_land.frame     = NULL;
     dw1000_emulation_gap_hook(g_emulation, NULL, NULL);
     dw1000_emulation_read_hook(g_emulation, NULL, NULL);
 }
@@ -3783,6 +3791,9 @@ seq_until(dw1000_t *dw, uint32_t bits, unsigned ms)
 
 /* The explorer's preamble timeout, PACs (dw1000_rx_set_timeout_preamble()) */
 #define SEQ_PRETOC_PACS 2000
+
+/* The explorer's frame wait timeout, microseconds (dw1000_rx_set_timeout()) */
+#define SEQ_FWTO_US     1000
 
 /* Puts the node back as restart() leaves it for the other steps. */
 static void
@@ -3843,6 +3854,64 @@ static const char *
 step_w2_clear_spares_frame(dw1000_t *dw, struct fx *f)
 {
     const char *why = w2_run(dw, f);
+    seq_end(dw);
+    return why;
+}
+
+/* W3, the explorer's double-auto-keep-event 'rx,rx@good#1': RXAUTR,
+ * rx_keep_on and both receive timeouts programmed, the receiver up, then
+ * dw1000_rx_start() again, a good frame landing right after its status
+ * read. The frame wait timeout has the start take the listening
+ * receiver down and read the status again: the frame found there is
+ * left to its pass, and no enable is written over it (UM 7.2.17: an
+ * enable clears what lands, the error bits in both modes). Each host
+ * enable asks the medium for frames (an RX_CONFIG), which the step
+ * counts. The frame is reported, the receiver up after its pass.
+ */
+static const char *
+w3_run(dw1000_t *dw, struct fx *f)
+{
+    unsigned    rx_config;
+    const char *why;
+
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    dw1000_rx_set_timeout(dw, SEQ_FWTO_US);
+    dw1000_rx_set_timeout_preamble(dw, SEQ_PRETOC_PACS);
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    fx_quiet(f);
+    rx_config = fx_counts(f).rx_config;
+    gap_land_arm(1, 1);
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    gap_land_disarm();
+    fx_quiet(f);
+    if (! gap_land.landed)
+	return "the frame never landed in the start: the step proves nothing";
+    if (fx_counts(f).rx_config != rx_config)
+	return REASON("the start enabled the receiver over the frame landed"
+		      " at its status read (status 0x%08" PRIx32 ")",
+		      sys_status(dw));
+    seq_drain(dw);
+
+    if ((seq_probe.rx_ok != 1) || (seq_probe.ids[0] != 1))
+	return REASON("rx_ok ran %u times (first id %d) for the frame landed"
+		      " at the start's status read", seq_probe.rx_ok,
+		      seq_probe.ids[0]);
+    if ((pmsc_state(dw) != 5) && (pmsc_state(dw) != 3))
+	return REASON("the receiver is not up after the pass (PMSC %u)",
+		      pmsc_state(dw));
+    return NULL;
+}
+
+static const char *
+step_w3_start_leaves_frame(dw1000_t *dw, struct fx *f)
+{
+    const char *why = w3_run(dw, f);
     seq_end(dw);
     return why;
 }
@@ -4038,6 +4107,8 @@ main(void)
                                     step_bad_frame_diagnostics_are_the_frames(&dw, f));
     step("W2: a frame landed after a timeout's read survives its clear",
                                     step_w2_clear_spares_frame(&dw, f));
+    step("W3: a frame landed at a start's status read is left to its pass",
+                                    step_w3_start_leaves_frame(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

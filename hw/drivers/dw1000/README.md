@@ -1154,6 +1154,10 @@ changes since 1.8.1 a host may have to act on.
   before, `RXWTOE` set or a reset owed take that receiver down first,
   cutting a reception in progress, and read the status again: one
   `TRXOFF` and one `SYS_STATUS` read more.
+- A receive event that second read shows and the first did not (a
+  frame, an error, a timeout landed during the start) is left to its
+  pass, the start recorded as over an unreported event: the enable
+  that followed cleared it (UM 7.2.17). No SPI access more.
 - A delayed send refused as `DW1000_TX_ERR_TOO_LATE` clears `TXFRB`,
   `TXPRS` and `TXPHS` with it, as `dw1000_txrx_off()` does over a send:
   refused on `TXPUTE`, its preamble may have begun before the `TRXOFF`,

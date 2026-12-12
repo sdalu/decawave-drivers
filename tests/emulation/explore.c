@@ -1271,9 +1271,6 @@ static const struct {
 	    " interrupt owed (the swinging group held), never reported",
       "double-auto-keep-event-send"
       " tx_resp,configure,rx@good#2,~pto,pass@good#7" },
-    { "W3", "W3: dw1000_rx_start() writes RXENAB over a receive event"
-	    " that landed during the call, read or not",
-      "double-auto-keep-event-none rx,rx@good#1" },
     { "D1", "D1: a call other than dw1000_process_events() (a start, a"
 	    " configure, a refused send's restore) writes RXENAB with both"
 	    " buffers held and RXAUTR clear",
