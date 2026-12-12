@@ -242,7 +242,8 @@ struct dw1000_probe_rxoffstep_receive_result {
  * Emits `SETUP`, an `RXOFFSTEP` banner (`side=receive`, the driver's
  * version, @p p->app and @p p->firmware; the rest of @p p is the
  * sender's and unused here), then one `ROSTEPRX` line per frame of the
- * role's heard, with its RX_STAMP. Single buffered, the receiver is
+ * role's heard, with its RX_STAMP and its raw DRX_CAR_INT (`carint`,
+ * `-` when the driver reports it lost). Single buffered, the receiver is
  * re-armed after each frame from the role's loop, as the rx role does.
  */
 struct dw1000_probe_rxoffstep_receive_result

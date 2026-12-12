@@ -47,6 +47,9 @@ struct rx_capture {
     int32_t  ttck_offset;        /* dw1000_rx_get_time_tracking(), RXTOFS     */
     uint32_t ttck_interval;      /* ... and RXTTCKI, 0 when there is none     */
     double   carrier_drift;      /* dw1000_rx_get_carrier_drift()             */
+    int32_t  carrier_integrator; /* dw1000_rx_get_carrier_integrator(), raw,
+                                  * DRX_CAR_INT; read only while the switch
+                                  * below is on, stale otherwise             */
     dw1000_rxdiag_t diag;        /* dw1000_rx_get_diagnostics(), raw          */
     dw1000_time_t host_at;       /* dw1000_now() as rx_ok took the frame,
                                   * before its first read: a host clock,
@@ -76,6 +79,12 @@ void _dw1000_probe_rearm_set(bool on);
 void _dw1000_probe_rx_ok_hook_set(void (*hook)(bool begin));
 void _dw1000_probe_tx_done_hook_set(void (*hook)(bool begin));
 void _dw1000_probe_capture_minimal_set(bool minimal);
+
+/* rxoffstep's receiver, for its run alone: while @p on, rx_ok reads the
+ * raw carrier integrator into each slot. Single buffered that is one
+ * register read more per frame (DRX_CAR_INT, 3 octets); double buffered
+ * the driver's own sample, no read. */
+void _dw1000_probe_capture_carrier_integrator_set(bool on);
 
 /* How many of the frames delivered after sequence number @p upto the
  * ring has already overwritten, for a reader that has examined

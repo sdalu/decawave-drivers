@@ -18,6 +18,7 @@
  */
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -684,18 +685,27 @@ ros_frame_line(const struct receiver *v, const struct rx_capture *c)
 {
     const uint8_t *f = c->data;
     char line[DW1000_PROBE_RECORD_MAX];
+    char b_ci[16];
 
     if (c->length < DW1000_PROBE_RXOFFSTEP_FRAME_LEN + DW1000_CRC_LENGTH ||
         memcmp(f, "adv", 3) != 0 || f[3] == '\0' ||
         strchr(ros_kinds, f[3]) == NULL)
         return false;
 
+    /* An integrator the driver reports lost reads 0, which would pass
+     * for no offset; its drift is NAN then (double buffered: under
+     * RXAUTR, or a frame reported with both buffers held). */
+    if (isnan(c->carrier_drift))
+        snprintf(b_ci, sizeof(b_ci), "-");
+    else
+        snprintf(b_ci, sizeof(b_ci), "%" PRId32, c->carrier_integrator);
+
     snprintf(line, sizeof(line),
              "ROSTEPRX kind=%c seq=%" PRIu32 " cycle=%" PRIu32 " index=%u"
-             " lead_us=%" PRIu32 " rx=%" PRIu64 " node=%s"
+             " lead_us=%" PRIu32 " rx=%" PRIu64 " carint=%s node=%s"
              " role=" DW1000_PROBE_ROLE_FMT " run=-",
              (char)f[3], get_u32le(&f[4]), get_u32le(&f[8]), (unsigned)f[12],
-             get_u32le(&f[13]), (uint64_t)(c->rx_time & ROS_CLOCK_MASK),
+             get_u32le(&f[13]), (uint64_t)(c->rx_time & ROS_CLOCK_MASK), b_ci,
              fmt_str(v->origin.node), DW1000_PROBE_ROLE_ARGS(v->origin.role));
     v->emit_line(line);
     return true;
@@ -747,7 +757,12 @@ dw1000_probe_rxoffstep_receive_run(dw1000_t *dw, uint32_t seconds,
     v.seen = _dw1000_probe_rx_count();
     dw1000_txrx_off(dw);
     dw1000_rx_set_timeout(dw, 0);
+    /* Each frame's DRX_CAR_INT, read in rx_ok: single buffered it stands
+     * only until the next enable (dw1000_rx_get_carrier_drift()). Off
+     * again on every way out. */
+    _dw1000_probe_capture_carrier_integrator_set(true);
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) < 0) {
+        _dw1000_probe_capture_carrier_integrator_set(false);
         result.failed = true;
         return result;
     }
@@ -771,6 +786,7 @@ dw1000_probe_rxoffstep_receive_run(dw1000_t *dw, uint32_t seconds,
     _dw1000_probe_events_poll(dw);
     dw1000_txrx_off(dw);
     (void)ros_take(&v);
+    _dw1000_probe_capture_carrier_integrator_set(false);
 
     result.rejected   = _dw1000_probe_rx_error_count() - err_before;
     result.elapsed_ds = (uint32_t)((dw1000_now() - from) / 100000u);

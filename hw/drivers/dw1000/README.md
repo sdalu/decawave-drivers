@@ -839,6 +839,12 @@ were never tagged and are folded into 1.4.0.
 The number is the maintainer's to give; until then these are the
 changes since 1.8.1 a host may have to act on.
 
+- The probe's `ROSTEPRX` line gains `carint=`, the frame's raw
+  `DRX_CAR_INT`, after `rx=`; `-` when the driver reports it lost. The
+  rxoffstep receiver reads it in `rx_ok`: one register read more per
+  frame, single buffered. `rxoffstep-analyse.rb` reads lines by key and
+  skips it.
+
 - The event pass's timeout and error branches clear only the receive
   bits of the status word the pass read. A frame, an error or a
   timeout landing after that read stands for the next pass, where it

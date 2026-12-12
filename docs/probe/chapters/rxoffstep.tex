@@ -111,7 +111,7 @@ The sender waits for each completion before writing the next frame (Errata TX-2)
 \section{The receiver}\label{sec:rxoffstep-receiver}
 
 The receiver is the role's own, not \texttt{rx}: \texttt{rx} counts frames and logs none.
-It reads each frame from the capture ring with its \texttt{RX\_STAMP}, 40 bits, and writes one \texttt{ROSTEPRX} line per frame of the role's.
+It reads each frame from the capture ring with its \texttt{RX\_STAMP}, 40 bits, and its carrier integrator, \texttt{DRX\_CAR\_INT}, which \texttt{rx\_ok} reads for this role alone, and writes one \texttt{ROSTEPRX} line per frame of the role's.
 Single buffered, it re-arms the receiver after each frame from the role's loop, as \texttt{rx} does.
 
 \section{What the emulation proves}\label{sec:rxoffstep-emulation}

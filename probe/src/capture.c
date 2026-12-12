@@ -205,6 +205,17 @@ _dw1000_probe_rearm_get(struct dw1000_probe_rearm *out)
 				   (((uint64_t)rearm_n * 99) / 100)) : 0;
 }
 
+/* rxoffstep's receiver: the raw carrier integrator in each slot, one
+ * register read more per frame single buffered (capture.h). Defined
+ * here, above its one reader. */
+static bool capture_carrier_integrator;
+
+void
+_dw1000_probe_capture_carrier_integrator_set(bool on)
+{
+    capture_carrier_integrator = on;
+}
+
 /* Called from rx_ok, before the receiver is re-armed: single buffered,
  * a restart is free to disturb the frame data, its RMARKER time and its
  * power estimate, all three read here. */
@@ -227,6 +238,8 @@ capture_rx_frame(dw1000_t *dw, size_t length)
      * frame's by the time a wait looks at the ring. */
     dw1000_rx_get_time_tracking(dw, &slot->ttck_offset, &slot->ttck_interval);
     slot->carrier_drift = dw1000_rx_get_carrier_drift(dw);
+    if (capture_carrier_integrator)
+        slot->carrier_integrator = dw1000_rx_get_carrier_integrator(dw);
     /* Here for the same reason: DRX_RXPACC_NOSAT is the driver's
      * sample of this frame only until rx_ok returns. */
     dw1000_rx_get_diagnostics(dw, &slot->diag);

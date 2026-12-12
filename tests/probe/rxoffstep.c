@@ -24,7 +24,7 @@
  *
  *  - THE RECEIVER. The frames the sender put on the air, delivered to a
  *    receiver run, each give one ROSTEPRX line with the stamp the medium
- *    gave it.
+ *    gave it and the carrier integrator the model wrote for it.
  *
  * The medium is a thread in this process, the stub of the other probe
  * tests' kind, so one model plays the sender, then the receiver. It
@@ -75,6 +75,11 @@
 
 /* The receiver's clock against the sender's, parts per million. */
 #define RX_PPM       5
+
+/* DRX_CAR_INT for that offset: positive for a receiver clock faster than
+ * the sender's, 5 ppm over 0.5731e-3 ppm a step (UM table 35, channel 5,
+ * 6.8 Mb/s). */
+#define RX_CARINT    8725
 
 /* The cycle the run sends, every kind in it. */
 static const char cycle_kinds[] = "IDIXIDIYIWICIDIDIWIWIVII";
@@ -282,6 +287,23 @@ field_u64(const char *line, const char *key, uint64_t *v)
     return end != p && (*end == ' ' || *end == '\0');
 }
 
+/* The value of " key=" in @p line, as a signed number; false when absent
+ * or not a number. */
+static bool
+field_i64(const char *line, const char *key, int64_t *v)
+{
+    char pat[32];
+    const char *p;
+    char *end;
+
+    snprintf(pat, sizeof(pat), " %s=", key);
+    if ((p = strstr(line, pat)) == NULL)
+	return false;
+    p += strlen(pat);
+    *v = strtoll(p, &end, 10);
+    return end != p && (*end == ' ' || *end == '\0');
+}
+
 static char
 field_kind(const char *line)
 {
@@ -310,6 +332,7 @@ write_lines(const char *dir, const char *name)
 /*----------------------------------------------------------------------*/
 
 static dw1000_t dw;
+static struct dw1000_emulation *g_emulation;  /* the model, for its plans */
 
 static struct dw1000_probe_rxoffstep_params
 params(uint32_t cycles, bool rxon, bool everything)
@@ -531,9 +554,12 @@ step_receive(const char *dir)
     pthread_mutex_lock(&stub.lock);
     stub.replay = true;
     pthread_mutex_unlock(&stub.lock);
+    dw1000_emulation_rx_default(g_emulation,
+	&(struct dw1000_emulation_rx_plan){ .carrier_integrator = RX_CARINT });
     nlines = 0;
     const struct dw1000_probe_rxoffstep_receive_result r =
 	dw1000_probe_rxoffstep_receive_run(&dw, 2, &p, "receiver", collect);
+    dw1000_emulation_rx_default(g_emulation, NULL);
     if (dir != NULL && !write_lines(dir, "rx.log"))
 	return REASON("cannot write %s/rx.log", dir);
 
@@ -544,11 +570,13 @@ step_receive(const char *dir)
 	return "an ROSTEPRX line short";
     for (unsigned i = 0; i < n; i++) {
 	uint64_t seq, want, ts;
+	int64_t  ci;
 
 	if (!field_u64(rx[i], "seq", &seq) ||
 	    !field_u64(tx[i], "seq", &want) || seq != want ||
 	    field_kind(rx[i]) != field_kind(tx[i]) ||
-	    !field_u64(rx[i], "rx", &ts) || ts != stub.frames[i].rx)
+	    !field_u64(rx[i], "rx", &ts) || ts != stub.frames[i].rx ||
+	    !field_i64(rx[i], "carint", &ci) || ci != RX_CARINT)
 	    return REASON("line %u: %s", i, rx[i]);
     }
     return NULL;
@@ -705,6 +733,7 @@ main(int argc, char *argv[])
 	return 1;
     }
     emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
+    g_emulation = emulation;
     ioline_irq.emulation   = emulation;
     ioline_reset.emulation = emulation;
     spi.emulation          = emulation;
@@ -723,7 +752,7 @@ main(int argc, char *argv[])
 	 step_cycle_frames());
     step("sender: a swept D within the airtime refused",
 	 step_dsweep_airtime());
-    step("receiver: one ROSTEPRX line per frame, its stamp",
+    step("receiver: one ROSTEPRX line per frame, its stamp and carint",
 	 step_receive(out));
 
     dw1000_txrx_off(&dw);

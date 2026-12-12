@@ -835,11 +835,25 @@ where the application has one, `-` otherwise. The receiver's banner is
 line per frame of the role's it heard:
 
 ```text
-ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=rxoffstep run=-
+ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=… node=rpi-d role=rxoffstep run=-
 ```
 
-`rx` is `RX_STAMP`, 40-bit ticks. Other frames are counted, not logged;
-both ends end with a summary line (`rxoffstep: N frames, …`).
+`rx` is `RX_STAMP`, 40-bit ticks. `carint` is the frame's carrier
+recovery integrator, `DRX_CAR_INT` (UM §7.2.40.11), raw from
+`dw1000_rx_get_carrier_integrator()`:
+
+| Aspect | `carint`                                                       |
+|--------|----------------------------------------------------------------|
+| unit   | integrator steps, signed, 21 bits; positive when the receiver's clock runs faster than the sender's |
+| scale  | about 5.7e-4 ppm a step on channel 5, 9.3e-4 on channel 2, eight times less at 110 kb/s (`dw1000_rx_get_carrier_drift()` converts it) |
+| read   | in `rx_ok`, before the receiver is enabled again              |
+| cost   | single buffered, one register read more per frame (`DRX_CAR_INT`, 3 octets); double buffered none, the driver's own sample |
+| `-`    | the driver reports it lost: double buffered with `--rxauto` (the chip clears it, `DW1000.md`, "RXAUTR clears the carrier integrator"), or a frame reported with both buffers held |
+
+Run the receiver with `RXAUTR` clear (`--no-rxauto`, the default) for
+the integrator. The analyser does not read `carint`. Other frames are
+counted, not logged; both ends end with a summary line
+(`rxoffstep: N frames, …`).
 
 The analyser reads the two logs (any other line is skipped), and also
 the `TX`/`RX` logs of the older Pi harness (lead in ms, stamp fourth).

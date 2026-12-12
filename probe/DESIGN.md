@@ -1017,8 +1017,10 @@ interrupt asks for.
 
 **The receiver** is the role's own, not `rx`: `rx` counts frames and
 logs none. It reads each frame from the capture ring with its
-`RX_STAMP`, 40 bits, and writes one `ROSTEPRX` line per frame of the
-role's.
+`RX_STAMP`, 40 bits, and its carrier integrator, `DRX_CAR_INT`, and
+writes one `ROSTEPRX` line per frame of the role's. `rx_ok` reads the
+integrator for this role alone (a switch in `capture.c`), so the other
+roles' read-out keeps its cost.
 
 **What the emulation proves.** Its clock has no receiver-state effect,
 so with a medium stamping each arrival from the sender's `TX_STAMP` on

@@ -453,11 +453,14 @@ The banner repeats the cycle's values in microseconds (\texttt{first\_us} the lo
 The receiver's banner is \texttt{RXOFFSTEP side=receive seconds=...} with the same three identities, then one \texttt{ROSTEPRX} line per frame of the role's it heard:
 
 \begin{lstlisting}[style=out]
-ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 node=rpi-d role=rxoffstep run=-
+ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=... node=rpi-d role=rxoffstep run=-
 \end{lstlisting}
 
 \texttt{kind}, \texttt{seq}, \texttt{cycle}, \texttt{index} and \texttt{lead\_us} are the frame's, as the sender sent them.
 \texttt{rx} is \texttt{RX\_STAMP}, 40-bit ticks.
+\texttt{carint} is the frame's carrier recovery integrator, \texttt{DRX\_CAR\_INT} (UM~\S7.2.40.11), raw: signed integrator steps, 21 bits, positive when the receiver's clock runs faster than the sender's, about \qty{5.7e-4}{ppm} a step on channel 5.
+It is read in \texttt{rx\_ok}, one register read more per frame single buffered, none double buffered; \texttt{-} when the driver reports it lost (double buffered with \texttt{--rxauto}, or a frame reported with both buffers held).
+The analyser does not read it.
 Other frames are counted, not logged.
 
 \paragraph{The off time.}

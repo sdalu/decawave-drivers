@@ -131,9 +131,13 @@ after a reception, not the off-state frames this entry is about.
 **Next** for it: a receiver of the probe's rxoffstep role reading
 `DRX_CAR_INT` on the off-state and on-state frames, with its `RXAUTR`
 clear, which the integrator needs (`DW1000.md`, "RXAUTR clears the
-carrier integrator"); the role's receiver does not read it yet. The
-Ruby harness that could is removed (its last state: ruby-dw1000
-a03bcae, `measurements/delayed-send/`).
+carrier integrator"). The role's receiver logs it, raw, as `carint=` on
+each `ROSTEPRX` line (`probe/README.md`, "The rxoffstep role"): run
+`probe --node=rpi-d rxoffstep receive 60 > rx.log` (`--no-rxauto`, the
+default) against `probe --node=rpi-b --rxon --idleoff rxoffstep send
+150 > tx.log`, and compare `carint` on the off-state frames (D, X, Y,
+W) with the on-state ones (I, V), by `kind` and `lead_us`; the analyser
+does not read it yet.
 The same day's pair baseline (every pair of four
 modules, both ways, twice) adds a role dependence worth
 keeping beside this entry: the timestamps' clock ratio over POLL to
