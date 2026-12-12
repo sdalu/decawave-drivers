@@ -644,6 +644,23 @@ pointers, issues `HRBPT` (which is the only thing that clears `RXOVRR`,
 UM §4.3.5) and calls `rx_error` with `RXOVRR` in the status. Re-arm as
 you would for any other error.
 
+An overrun also corrupts the good frames received before it: their
+`RX_FINFO`, `RX_TIME` and `RX_FQUAL` are to be discarded (UM §4.3.5).
+A frame handed to `rx_ok` is void when `rx_error` with `RXOVRR` follows
+it in the same `dw1000_process_events()` call: its length, timestamp
+and quality values may be corrupted, and so may what the host read from
+it inside `rx_ok`. The two are tied by the order of the pass:
+
+| When `RXOVRR` is seen | Frames reported first | `rx_error` with `RXOVRR` |
+|---|---|---|
+| at the pass's entry | none | before any `rx_ok` |
+| after `rx_ok`, before the toggle (UM fig. 14) | the one frame of that `rx_ok` | after it, same call |
+
+Polled, the equivalent is `dw1000_rx_clear_status_done()`: a frame the
+host read out before that call is void when the call reports `rx_error`
+with `RXOVRR`, found either in its first status read or after its
+status clear, before the toggle.
+
 The recovery works, and a node that takes an overrun goes on receiving.
 A test that reported otherwise was measuring itself: its flood finished
 before the receiver's stall ended, and it outran the
@@ -1118,6 +1135,10 @@ changes since 1.8.1 a host may have to act on.
   and a later start the chip drops inherited the standing `TXFRB`,
   taken for that send on the air: every send after it answered
   `DW1000_TX_ERR_BUSY`. One `SYS_STATUS` write more per refusal.
+- Documented: a frame handed to `rx_ok` is void when `rx_error` with
+  `RXOVRR` follows it in the same `dw1000_process_events()` call; polled,
+  when `dw1000_rx_clear_status_done()` reports it (UM §4.3.5). No change
+  to the driver.
 
 ### 1.8.1
 
