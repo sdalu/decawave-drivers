@@ -100,6 +100,12 @@ main(int argc, char **argv)
 	f.meta.max_noise       = 0x5678;
 	f.meta.carrier_integrator = -1745;
 	f.meta.carrier_drift      = 1000098;
+	/* A frame whose carrier drift the driver could not give (both
+	 * receive buffers held): the drift sentinel on the wire. */
+	if (strcmp(which, "driftnone") == 0) {
+	    f.meta.carrier_integrator = 0;
+	    f.meta.carrier_drift      = CAPTURE_DRIFT_NONE;
+	}
     }
 
     f.lost_chip = lost_chip;

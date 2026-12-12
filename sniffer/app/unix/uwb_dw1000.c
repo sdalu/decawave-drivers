@@ -316,20 +316,25 @@ _read_meta(struct capture_meta *meta)
     double carrier = dw1000_rx_get_carrier_drift(drv);
     meta->carrier_integrator = dw1000_rx_get_carrier_integrator(drv);
 
-    /* dw1000_rx_get_carrier_drift() returns NAN only with rxauto and
-     * dblbuff both set (dw1000.h), and rxauto is 0 here. A NAN is the
-     * driver breaking that contract: the frame goes out with no reading
-     * (capture.h), and the reader's loop ends the run on
-     * capture_failed(). Logged once: capture_failed() turns true at the
-     * publish that follows this frame's read-out.
+    /* dw1000_rx_get_carrier_drift() returns NAN for a frame reported
+     * with both receive buffers held, its integrator lost to the newer
+     * frame (dw1000.h); rxauto, the other NAN, is 0 here. That frame
+     * goes out with its drift unknown, CAPTURE_DRIFT_NONE, beside the
+     * driver's other unknowns for it: an integrator and a max_noise of
+     * 0, both power estimates CAPTURE_POWER_NONE. A reading is clamped
+     * away from the sentinel, as _milli_dbm() clamps the powers.
      */
     if (isnan(carrier)) {
-	if (!capture_failed())
-	    WARN("the driver returned NAN for the carrier drift with"
-		 " RXAUTR off: ending the run");
-	return -1;
+	meta->carrier_drift = CAPTURE_DRIFT_NONE;
+    } else {
+	double pp12 = 1e12 * carrier;
+	if (pp12 >= (double)INT32_MAX)
+	    meta->carrier_drift = INT32_MAX;
+	else if (pp12 <= (double)(CAPTURE_DRIFT_NONE + 1))
+	    meta->carrier_drift = CAPTURE_DRIFT_NONE + 1;
+	else
+	    meta->carrier_drift = (int32_t)llround(pp12);
     }
-    meta->carrier_drift = (int32_t)llround(1e12 * carrier);
 
     dw1000_rx_get_info(drv, &rxinfo);
     meta->first_path = rxinfo.first_path;

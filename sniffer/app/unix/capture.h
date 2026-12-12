@@ -56,6 +56,14 @@
  */
 #define CAPTURE_POWER_NONE	INT32_MIN
 
+/**
+ * No carrier drift for the frame: the driver reports NAN for it when the
+ * frame came with both receive buffers held, its carrier integrator lost
+ * to the newer frame (dw1000_rx_get_carrier_drift()), and with rxauto
+ * double buffered. A reading is clamped away from it, as for the powers.
+ */
+#define CAPTURE_DRIFT_NONE	INT32_MIN
+
 struct capture_meta {
     uint64_t rx_time;		/**< RMARKER, 40-bit chip clock          */
     int32_t  clock_offset;	/**< RX_TTCKO's RXTOFS: positive when THIS
@@ -70,7 +78,8 @@ struct capture_meta {
 				     receiver's clock runs fast          */
     int32_t  carrier_drift;	/**< dw1000_rx_get_carrier_drift(), in
 				     parts per 10^12: positive when the
-				     TRANSMITTER's clock runs fast       */
+				     TRANSMITTER's clock runs fast; or
+				     CAPTURE_DRIFT_NONE                  */
 };
 
 /**

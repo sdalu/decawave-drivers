@@ -618,7 +618,10 @@ expected_comment(char *buf, size_t bufsz, const struct capture_meta *m)
 	snprintf(drift, sizeof(drift), "%.3f",
 		 -1e6 * (double)m->clock_offset / (double)m->clock_interval);
 
-    snprintf(carrier, sizeof(carrier), "%.3f", m->carrier_drift / 1e6);
+    if (m->carrier_drift == CAPTURE_DRIFT_NONE)
+	snprintf(carrier, sizeof(carrier), "n/a");
+    else
+	snprintf(carrier, sizeof(carrier), "%.3f", m->carrier_drift / 1e6);
 
     snprintf(buf, bufsz,
 	     "rx_time=%" PRIu64 " signal=%s firstpath=%s drift_ppm=%s"
@@ -869,6 +872,38 @@ case_comment_sentinels(void)
     if (strstr(expected, "carrier_ppm=2.009") == NULL)
 	return "sentinel fixture: carrier_ppm=2.009 not in the expected string";
 
+    return NULL;
+}
+
+/* A carrier drift of CAPTURE_DRIFT_NONE (the driver's NAN: a frame
+ * reported with both buffers held) prints "carrier_ppm=n/a", not the
+ * sentinel divided as a reading. */
+static const char *
+case_comment_drift_none(void)
+{
+    const char          *why;
+    char                 path[256];
+    struct capture_frame fr;
+    const char          *err;
+    char                 expected[192];
+
+    test_path(path, sizeof(path), "epb-drift-none.pcapng");
+    frame_init(&fr, 4, 4);
+    fr.flags = CAPTURE_F_METADATA;
+    fr.meta.rx_time         = 1;
+    fr.meta.clock_interval  = 0x1000;
+    fr.meta.carrier_drift   = CAPTURE_DRIFT_NONE;   /* -> carrier_ppm=n/a */
+    fr.meta.power_signal    = CAPTURE_POWER_NONE;
+    fr.meta.power_firstpath = CAPTURE_POWER_NONE;
+
+    if ((why = write_one(path, 2000, &fr, NULL)) != NULL)
+	return why;
+    err = check_metadata_file(path, &fr, 1);
+    if (err != NULL)
+	return err;
+    expected_comment(expected, sizeof(expected), &fr.meta);
+    if (strstr(expected, "carrier_ppm=n/a") == NULL)
+	return "drift fixture: carrier_ppm=n/a not in the expected string";
     return NULL;
 }
 
@@ -1515,6 +1550,8 @@ main(void)
 					       case_epb_bad_fcs());
     step("comment sentinels: n/a for power and drift",
 					     case_comment_sentinels());
+    step("comment sentinel: n/a for an unknown carrier drift",
+	 case_comment_drift_none());
     step("EPB timestamp: one 64-bit ns count, not two 32-bit halves",
 					     case_epb_timestamp());
     step("EPB timestamp of a frame with metadata: the chip's time",

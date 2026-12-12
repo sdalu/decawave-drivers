@@ -79,6 +79,11 @@
  */
 #define DISSECT_POWER_NONE	INT32_MIN
 
+/* DISSECT_DRIFT_NONE: no carrier drift for this frame (one reported with
+ * both receive buffers held). capture.h's CAPTURE_DRIFT_NONE, restated.
+ */
+#define DISSECT_DRIFT_NONE	INT32_MIN
+
 /**
  * One captured frame, as a dissector sees it.
  *
@@ -104,7 +109,7 @@ struct dissect_frame {
     int32_t         clock_offset;
     uint32_t        clock_interval;
     int32_t         carrier_integrator;
-    int32_t         carrier_drift;
+    int32_t         carrier_drift;	/* or DISSECT_DRIFT_NONE */
     int32_t         power_signal;	/* or DISSECT_POWER_NONE */
     int32_t         power_firstpath;	/* or DISSECT_POWER_NONE */
     uint16_t        first_path;

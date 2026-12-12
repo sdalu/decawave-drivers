@@ -258,11 +258,12 @@ write_idb(uint32_t snaplen)
  * are the driver's quality figures (dw1000_rxinfo_t::first_path,
  * std_noise, max_noise; see capture.h).
  *
- * Two fields carry a sentinel rather than every value it can hold. A
+ * Three fields carry a sentinel rather than every value it can hold. A
  * power of CAPTURE_POWER_NONE (an estimate off a zero preamble
  * accumulation count) prints "n/a" instead of a number, for signal and
  * for firstpath alike, since capture.h documents the very same sentinel
- * for both fields; and a clock_interval of zero (RX_TTCKI not
+ * for both fields; a carrier_drift of CAPTURE_DRIFT_NONE prints
+ * "carrier_ppm=n/a"; and a clock_interval of zero (RX_TTCKI not
  * available) prints "drift_ppm=n/a" rather than divide by it. The
  * time tracking's offset is negated on the way: RXTOFS is positive when
  * this receiver's clock runs fast (capture.h).
@@ -299,7 +300,10 @@ format_meta_comment(char *buf, size_t bufsz, const struct capture_meta *meta)
 		 -1e6 * (double)meta->clock_offset
 		      / (double)meta->clock_interval);
 
-    snprintf(carrier, sizeof(carrier), "%.3f", meta->carrier_drift / 1e6);
+    if (meta->carrier_drift == CAPTURE_DRIFT_NONE)
+	snprintf(carrier, sizeof(carrier), "n/a");
+    else
+	snprintf(carrier, sizeof(carrier), "%.3f", meta->carrier_drift / 1e6);
 
     snprintf(buf, bufsz,
 	     "rx_time=%" PRIu64 " signal=%s firstpath=%s drift_ppm=%s"

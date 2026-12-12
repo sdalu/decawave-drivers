@@ -439,6 +439,32 @@ local function case_truncated()
     return nil
 end
 
+-- A carrier drift of the sentinel (WIRE_DRIFT_NONE, the driver had none
+-- for the frame): the field keeps the raw value, and the text beside it
+-- says n/a rather than a number of ppm.
+local function case_drift_none()
+    local t = emit("driftnone")
+    local tree = run(t)
+
+    if num(t, "carrier_drift") ~= -2147483648 then
+        return "the driftnone fixture does not carry the drift sentinel"
+    end
+    local e = want(tree, "uwbs.carrier_drift", num(t, "carrier_drift"),
+                   "driftnone")
+    if e then return e end
+    local cd = tree.by_abbr["uwbs.carrier_drift"]
+    if (cd.text == nil) or (not cd.text:find("n/a", 1, true)) then
+        return string.format("carrier drift text is %q, want it to say n/a",
+                             tostring(cd.text))
+    end
+    local ok = run(emit("meta")).by_abbr["uwbs.carrier_drift"]
+    if (ok.text == nil) or (not ok.text:find("ppm", 1, true)) then
+        return string.format("a reading's drift text is %q, want ppm",
+                             tostring(ok.text))
+    end
+    return nil
+end
+
 -- A frame that failed its CRC: the flag bit is a field of its own, the
 -- other bits are undisturbed, the expert info says so, and a good frame
 -- (the meta fixture) raises none of it.
@@ -657,6 +683,7 @@ step("metadata set, ranging clear: the bits apart",
 step("a header with no metadata block",        case_no_metadata())
 step("a truncated frame, flag and expert",     case_truncated())
 step("a bad-FCS frame, flag and expert",       case_bad_fcs())
+step("an unknown carrier drift reads n/a",     case_drift_none())
 step("the frame reaches the 802.15.4 dissector", case_payload())
 step("ethernet padding is not handed on",      case_padding())
 step("declines what is not its own",           case_declines())

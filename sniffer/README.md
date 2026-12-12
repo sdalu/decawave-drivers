@@ -179,8 +179,10 @@ positive when this receiver's clock runs fast (`wire.h`).
 
 A field of the first comment reads `n/a` when it has no reading:
 `signal` and `firstpath` when the chip gave no usable power estimate,
-`drift_ppm` when the time tracking interval (`RX_TTCKI`) is 0.
-`carrier_ppm` always carries a reading. On the `-v` line, `signal=n/a`
+`drift_ppm` when the time tracking interval (`RX_TTCKI`) is 0,
+`carrier_ppm` when the driver had no carrier drift for the frame (one
+reported with both receive buffers held; `WIRE_DRIFT_NONE` on the wire,
+the integrator then 0). On the `-v` line, `signal=n/a`
 means the same as in the comment.
 
 The chip's receiver re-enable (RXAUTR) is always off, with no option;
@@ -331,7 +333,7 @@ first-path and noise figures) are readings only when the frame has
 `DISSECT_F_METADATA`, which is set exactly when the capture ran with the
 metadata read-out. Without it they are all 0 and a dissector must not
 read them. `DISSECT_POWER_NONE` remains as a value inside a reading: no
-usable power estimate. `clock_interval` is 0 when there is no interval to
+usable power estimate. So does `DISSECT_DRIFT_NONE`: no carrier drift. `clock_interval` is 0 when there is no interval to
 measure a drift over.
 
 A frame that failed its CRC has `DISSECT_F_BAD_FCS`. It reaches the

@@ -55,6 +55,7 @@ local WIRE_VERSION      = 3
 local WIRE_HDR_SIZE     = 32
 local WIRE_META_SIZE    = 40
 local WIRE_POWER_NONE   = -2147483648   -- INT32_MIN
+local WIRE_DRIFT_NONE   = -2147483648   -- INT32_MIN, wire.h
 
 local DEFAULT_ETHERTYPE = 9999          -- 0x270f, the sniffer's default
 
@@ -273,8 +274,11 @@ function p_uwbs.dissector(tvb, pinfo, tree)
 
         m:add_le(f.car_int, tvb(o + 32, 4))
         local cd = tvb(o + 36, 4):le_int()
+        -- The sentinel: the driver had no carrier drift for the frame
+        -- (both receive buffers held), said rather than shown as ppm
         m:add_le(f.car_drift, tvb(o + 36, 4))
-            :append_text(string.format(" (%.3f ppm)", cd / 1e6))
+            :append_text((cd == WIRE_DRIFT_NONE) and " (n/a)"
+                         or string.format(" (%.3f ppm)", cd / 1e6))
 
         t:append_text(string.format(", signal %s", power_text(psig)))
     end

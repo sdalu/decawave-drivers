@@ -252,11 +252,13 @@ frame not received is a counted receive error: measured, the gaps in the
 sequence numbers equal the `RXRFSL` count. `DW1000.md` holds
 both chip facts ("RXAUTR loses frames the host never sees fail", "RXAUTR
 clears the carrier integrator before a host can read it"). With it off
-the driver always converts the integrator, so the carrier drift always
-carries a reading. A NAN from the driver breaks that contract:
-`_read_meta` (`uwb_dw1000.c`) logs it and returns -1, the frame goes
-out with no reading rather than a false one, and the reader's loop
-ends the run on `capture_failed()`. It is sent
+the driver converts the integrator, except for a frame reported with
+both receive buffers held, whose integrator the newer frame overwrote:
+the driver then gives NAN. `_read_meta` (`uwb_dw1000.c`) records that
+frame's drift as unknown, `CAPTURE_DRIFT_NONE` (`WIRE_DRIFT_NONE` on
+the wire, INT32_MIN, as for the powers), and the run goes on. The
+driver's other values for that frame are unknown too: an integrator
+and a `max_noise` of 0, both powers `CAPTURE_POWER_NONE`. It is sent
 converted as well as raw because the conversion needs the channel and
 the bitrate, which a reader of the capture does not have.
 
