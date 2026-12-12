@@ -8975,8 +8975,12 @@ step_polled_response_ends_expectation(dw1000_t *dw, struct fx *f)
  * the pass cannot tell it from the response, and RX_W4R is kept.
  * W4R_AUTOACK: AUTOACK set, UM 5.4 (p. 53) re-enabling the receiver
  * after the ACK: RX_W4R is kept.
+ * W4R_POLLED: the polled twin of the control, RXAUTR clear, the frame
+ * acknowledged by dw1000_rx_clear_status_done(): WAIT4RESP's receiver
+ * is up behind the frame that stood, and the state keeps RX_W4R, the
+ * chip's.
  */
-enum w4r_taken_kind { W4R_CLEAN, W4R_STANDING, W4R_AUTOACK };
+enum w4r_taken_kind { W4R_CLEAN, W4R_STANDING, W4R_AUTOACK, W4R_POLLED };
 
 static const char *
 w4r_taken_frame(dw1000_t *dw, struct fx *f, enum w4r_taken_kind kind)
@@ -8985,7 +8989,7 @@ w4r_taken_frame(dw1000_t *dw, struct fx *f, enum w4r_taken_kind kind)
     struct fx_policy *p;
     const char	  *why = NULL;
     uint32_t	   status;
-    const bool	   standing = kind == W4R_STANDING;
+    const bool	   standing = (kind == W4R_STANDING) || (kind == W4R_POLLED);
     const bool	   kept     = kind != W4R_CLEAN;
 
     if (TIMING_DBLBUFF)
@@ -9046,11 +9050,15 @@ w4r_taken_frame(dw1000_t *dw, struct fx *f, enum w4r_taken_kind kind)
 		     " arose", status);
 	goto done;
     }
-    (void)sim_wait_line(f);
-    dw1000_process_events(dw);
-    if (!evt.rx_ok) {
-	why = "no rx_ok for the frame";
-	goto done;
+    if (kind == W4R_POLLED) {
+	dw1000_rx_clear_status_done(dw);        /* the polling host's ack */
+    } else {
+	(void)sim_wait_line(f);
+	dw1000_process_events(dw);
+	if (!evt.rx_ok) {
+	    why = "no rx_ok for the frame";
+	    goto done;
+	}
     }
 
     if (kept) {
@@ -9059,6 +9067,10 @@ w4r_taken_frame(dw1000_t *dw, struct fx *f, enum w4r_taken_kind kind)
 	    why = REASON("state %u, PMSC %u: RX_W4R not kept over a frame"
 			 " that may be from before the send",
 			 (unsigned)dw->state, sys_state_pmsc(dw));
+	else if ((kind == W4R_POLLED) && !receiver_is_up(dw))
+	    why = REASON("PMSC %u after the polled acknowledgement: no"
+			 " WAIT4RESP receiver up behind the standing frame",
+			 sys_state_pmsc(dw));
 	goto done;
     }
 
@@ -9105,6 +9117,10 @@ step_w4r_taken_standing_frame(dw1000_t *dw, struct fx *f)
 static const char *
 step_w4r_taken_autoack(dw1000_t *dw, struct fx *f)
 { return w4r_taken_frame(dw, f, W4R_AUTOACK); }
+
+static const char *
+step_w4r_taken_polled_standing_frame(dw1000_t *dw, struct fx *f)
+{ return w4r_taken_frame(dw, f, W4R_POLLED); }
 
 /* rx_keep_on, a host that polls, single buffered: the chip is idle once
  * a good frame is in, and the acknowledgement of that frame
@@ -13551,6 +13567,9 @@ main(void)
 	     step_w4r_taken_standing_frame(&sdw, sf));
 	step("under AUTOACK a response after a polled completion keeps RX_W4R",
 	     step_w4r_taken_autoack(&sdw, sf));
+	step("a polled acknowledgement of a frame standing before a polled"
+	     " completion keeps RX_W4R",
+	     step_w4r_taken_polled_standing_frame(&sdw, sf));
 	step("a polled host reads frames in a row under rxauto",
 	     step_polled_frames_rxauto(&sdw, sf));
 	step("a polled host reads frames in a row under rx_keep_on and rxauto",

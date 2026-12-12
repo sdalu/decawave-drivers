@@ -565,7 +565,9 @@ by a completion taken outside a pass) and `rx_w4r_alone` (that send
 was made with no receiver up since the flags were known clear,
 `RXAUTR` and `AUTOACK` off: a frame found after it came through
 `WAIT4RESP`'s receiver, and the pass books it as any frame rather than
-keep RX_W4R) ride alongside; none of them says
+keep RX_W4R; a polling host's `dw1000_rx_clear_status_done()` keeps
+RX_W4R the same way, but under `RXAUTR`, where every send idles first)
+ride alongside; none of them says
 what the transceiver is doing.
 
 | Event or call            | IDLE                | RX / RX_W4R                    | TX / TX_W4R                            |

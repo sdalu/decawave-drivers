@@ -3541,10 +3541,24 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
     // lists RXPTO among the "events indicating failure". The state then
     // keeps the receiver up. Nothing over a send on the air, whose
     // events these are not.
+    //
+    // A good frame after a completion taken outside a pass (RX_W4R,
+    // rx_w4r_taken) may have stood from before the send, WAIT4RESP's
+    // receiver up behind it: RX_W4R is kept, as the pass keeps it,
+    // unless that receiver was the only one enabled since the flags
+    // were known clear (rx_w4r_alone), or under rxauto, where every send
+    // idles the transceiver first and a single buffered good frame
+    // leaves the chip idle. The next frame is the response.
     if (status & DW1000_FLG_SYS_STATUS_RXFCG) {
-	_dw1000_state_rx_answered(dw, false);
-	if (! (dw->config->dblbuff && rxautr))
-	    _dw1000_state_rx_frame_in(dw, false);
+	const bool w4r_kept = dw->rx_w4r_taken &&
+	    (dw->state == DW1000_STATE_RX_W4R) &&
+	    ! dw->rx_w4r_alone && ! dw->config->rxauto;
+	dw->rx_w4r_taken = 0;
+	if (! w4r_kept) {
+	    _dw1000_state_rx_answered(dw, false);
+	    if (! (dw->config->dblbuff && rxautr))
+		_dw1000_state_rx_frame_in(dw, false);
+	}
     } else if ((status & (DW1000_MSK_SYS_STATUS_ALL_RX_TO |
 			  DW1000_MSK_SYS_STATUS_ALL_RX_ERR)) &&
 	       ! _dw1000_tx_pending(dw) &&

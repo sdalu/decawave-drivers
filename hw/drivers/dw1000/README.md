@@ -976,6 +976,11 @@ changes since 1.8.1 a host may have to act on.
   send was made with no receiver up since the receive flags were last
   known clear (after `dw1000_txrx_off()`), `rxauto` and `AUTOACK` off:
   the frame is then the response, and the state is idle.
+- A polling host's `dw1000_rx_clear_status_done()` after such a
+  completion keeps that state the same way, `rxauto` off, where it
+  booked idle over the `WAIT4RESP` receiver still up behind a frame
+  from before the send, and the next send was dropped into it. Under
+  `rxauto` it books idle as before.
 - A send abandoned on the air (`dw1000_txrx_idle()`, or any `TRXOFF`
   the driver writes over a send in progress) has `TXFRB`, `TXPRS` and
   `TXPHS` cleared with it; `TXFRS` is kept. One `SYS_STATUS` write
