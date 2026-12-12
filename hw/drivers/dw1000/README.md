@@ -851,6 +851,15 @@ changes since 1.8.1 a host may have to act on.
   it at its start and answers `false` when a transfer failed during it;
   `dw1000_tx_measure_lead()` answers `DW1000_TX_ERR_SPI`. `port/unix`
   defines it over its `spi->error`, `port/emulation` too.
+- Double buffered, `RXAUTR` clear: a frame's pass writes no early
+  `RXENAB` when a start was written over that frame since it landed,
+  the receiver still up and the start not delayed. That start's
+  receiver is on the other buffer already; a bad-FCS frame it took
+  there, invisible to the pass, was cleared by the enable and never
+  reported. Its `RXPRD`, `RXSFDD` and `RXPHD` are left standing, and
+  the pass that follows the toggle reports it through `rx_error`. A
+  pass with no start between its frame landing and the pass writes
+  the same SPI sequence as before.
 - Double buffered, a send longer than 128 octets tests Errata RX-1
   again once its idle has taken the receiver down: a frame landed
   between the first test's `SYS_STATUS` read and that `TRXOFF` is now

@@ -893,6 +893,10 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     // Whether the pass enabled the receiver again for the next frame
     bool rearmed = false;
 
+    // Whether a start's enable over this frame stands for that
+    // re-enable (rx_live_kept), the receiver still booked up
+    bool enabled_over = false;
+
     // Double buffered, a frame shown with the two buffer pointers on one
     // buffer: the chip has wrapped back onto the buffer the host is on,
     // a second frame in the other, both held (DW1000.md, "With both
@@ -996,7 +1000,21 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    // after the status read (UM 7.2.14, 7.2.17). Booked as the chip
 	    // has it, RX; no re-arm stamp, there being no write to date. A
 	    // receiver a call took down since (IDLE) is enabled as before.
-	    if (! (cfg->rxauto && _dw1000_rx_up(dw))) {
+	    //
+	    // RXAUTR clear, a start written over this frame since it
+	    // landed (rx_live_kept), the receiver still booked up: that
+	    // enable already put the receiver on the other buffer, the
+	    // early enable's job. No RXENAB is written either: an error or
+	    // a timeout that receiver has taken since stands in the other
+	    // buffer, where this word does not show it, and an enable would
+	    // clear it unreported (UM 7.2.17). The toggle below hands that
+	    // buffer to the host and its own pass reports it. Not after a
+	    // delayed start (rx_delayed), which may still wait for its
+	    // time, the other buffer's record of an earlier reception
+	    // standing until it is taken: enabled as before.
+	    enabled_over = dw->rx_live_kept && ! dw->rx_delayed &&
+			   _dw1000_rx_up(dw);
+	    if (! (cfg->rxauto && _dw1000_rx_up(dw)) && ! enabled_over) {
 		_dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 				    DW1000_FLG_SYS_CTRL_RXENAB);
 		// For the probe: dated right after the write, never before
@@ -1082,7 +1100,15 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	// The receiver is up when re-enabled above, RXAUTR clear leaving
 	// the chip idle once a next frame is in; both buffers held on
 	// entry, the receiver was left down beside a completion or over a
-	// send
+	// send. After a start's enable over it, the detect bits are left
+	// standing: that receiver may have taken a failed frame since, its
+	// RXFCE in the other buffer, and those bits are what tells it from
+	// the chip's record of a reported one once the toggle lands the
+	// host there (_dw1000_rx_error_due())
+	if (enabled_over)
+	    clear &= ~(DW1000_FLG_SYS_STATUS_RXPRD  |
+		       DW1000_FLG_SYS_STATUS_RXSFDD |
+		       DW1000_FLG_SYS_STATUS_RXPHD);
 	_dw1000_rx_frame_clear(dw, clear, rearmed, both_held);
 #if DW1000_WITH_DEBUG
 	dw->dbg_pass[1] = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
@@ -1366,8 +1392,10 @@ bool dw1000_process_events(dw1000_t *dw) {
 	    if (dw->rx_want != DW1000_RX_WANT_KEEP)
 		dw->rx_want = DW1000_RX_WANT_ONCE;
 	}
-    } else if (cfg->dblbuff) {
-	// No stale record: any delayed start written has been taken
+    } else if (cfg->dblbuff && ! dw->rx_live_kept) {
+	// No stale record: any delayed start written has been taken. Not
+	// one written over the frame this word shows (rx_live_kept): that
+	// start is the other buffer's, and its frame's branch decides
 	dw->rx_delayed = 0;
     }
 

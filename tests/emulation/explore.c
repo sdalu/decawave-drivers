@@ -1378,10 +1378,6 @@ static const struct {
     { "W3D", "W3D: a host's delayed dw1000_rx_start() writes its enable over"
 	     " a receive event that landed during it, after its status read",
       "double-noauto-nokeep-event-none rx,~good,rx,rx_dly@fwto#2" },
-    { "E3", "E3: double buffered, RXAUTR clear, a pass's early enable over"
-	    " a receive error in the chip's buffer, unseen in the host's:"
-	    " the error is never reported",
-      "double-noauto-nokeep-event-none rx,~good,rx,~bad_fcs" },
     { "L1", "L1: a TRXOFF's clear of every receive event, not the host's"
 	    " txrx_off nor an overrun's recovery nor dw1000_configure()'s"
 	    " documented drop, over a frame received and not reported (a"
