@@ -3283,6 +3283,16 @@ void dw1000_rx_set_frame_filtering(dw1000_t *dw, uint16_t bitmask);
  *                   One SYS_STATUS read there, paid while the receiver
  *                   has been up since the last frame reported
  *                   (single buffered) or the last dw1000_txrx_off().
+ *                   Over a receiver already listening (that read
+ *                   clean, then PMSC_STATE RX or RX WAIT, one SYS_STATE
+ *                   read) nothing is written: an RXENAB would clear a
+ *                   frame, an error or a timeout landing after the
+ *                   read. Unless the start must turn it on afresh (a
+ *                   delayed start, one written before, RXWTOE set, a
+ *                   receiver reset owed): then it is taken down first,
+ *                   which cuts a reception in progress, the status read
+ *                   again, and an event found is left to its pass as
+ *                   above.
  * @retval <0        Refused, one of @ref RxError:
  *                   @p DW1000_RX_ERR_TOO_LATE when
  *                   @p DW1000_RX_DELAYED_START and

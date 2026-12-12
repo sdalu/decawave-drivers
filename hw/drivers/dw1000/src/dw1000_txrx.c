@@ -341,18 +341,21 @@ void _dw1000_rx_overrun_recover(dw1000_t *dw, uint32_t status) {
 }
 
 
-/* PMSC_STATE, SYS_STATE bits 16..20. User Manual 2.12 documents none
- * of this: register file 0x19 is "reserved" there (7.2.27), and no
- * table of its fields exists in the manual, the errata or the API
- * guide. The values are measured on the bench: 1 idle, 2 while a delayed
- * send waits for DX_TIME, 3 for the first microseconds after an enable
- * (the receiver's 16 us start-up, UM 7.2.15), 4 while a frame goes out
- * (TX_STATE 1, preamble), 5 with the receiver enabled, traffic or none
- * (RX_STATE 5). A delayed send is asked of DX_TIME as well, the two
- * agreeing. */
+/* PMSC_STATE, SYS_STATE bits 23..16. Register file 0x19 is "reserved"
+ * in User Manual 2.12 (7.2.27); APS022 v1.4 §4.3-4.4 (pp. 11-12) and
+ * UM 2.18 §7.2.27 tabulate the field: 0 INIT, 1 IDLE, 2 TX WAIT, 3 RX
+ * WAIT, 4 TX, 5 RX. The bench agrees (DW1000.md, "SYS_STATE (0x19)"):
+ * 1 idle, 2 while a delayed send waits for DX_TIME, 3 for the first
+ * microseconds after an enable (the receiver's 16 us start-up, UM
+ * 7.2.15), 4 while a frame goes out (TX_STATE 1, preamble), 5 with the
+ * receiver enabled, traffic or none (RX_STATE 5). Five bits are masked,
+ * which every value fits. A delayed send is asked of DX_TIME as well,
+ * the two agreeing. */
 #define _PMSC_STATE(state)      (((state) >> 16) & 0x1F)
 #define _PMSC_STATE_TX_WAIT     2
+#define _PMSC_STATE_RX_WAIT     3
 #define _PMSC_STATE_TX          4
+#define _PMSC_STATE_RX          5
 
 /* One millisecond of device ticks, the margin past a frame's airtime
  * before an absent send is called dropped. The transceiver is seen IDLE
@@ -2049,6 +2052,64 @@ static bool _dw1000_rx_waits(uint32_t waits, uint32_t status) {
 	   _dw1000_rx_frame_due(status);
 }
 
+/* Whether the receiver the state has up is listening, by the status
+ * word a start has just read, then by the chip's own state.
+ *
+ * Stopped when the word shows one of the events that stop it (UM 7.2.6,
+ * RXAUTR clear): a frame (RXDFR, RXFCG), an error or a timeout, or
+ * double buffered the chip's stale record, which says no enable was
+ * taken since (_dw1000_rx_stale()). Double buffered inside rx_ok
+ * (rx_held) the frame bits are the host's buffer's, read out under the
+ * receiver the pass enabled into the other one, and say nothing of it.
+ * Under RXAUTR the chip may be listening again behind any of these:
+ * taken as stopped, the start then writes its enable as before.
+ *
+ * A clean word leaves one case open: an enable the chip never took
+ * (lost on the bus, or a node whose server dropped it) leaves the state
+ * up over an idle chip and no flag at all. PMSC_STATE settles it, one
+ * SYS_STATE read: RX or RX WAIT is listening, anything else is down,
+ * where an enable is safe, no frame landing on a receiver that is off
+ * (APS022 §4.3-4.4; DW1000.md, "SYS_STATE (0x19)"). Down may also be a
+ * receiver stopped by a frame, an error or a timeout landed since the
+ * status read: @p status is read again, the chip idle and nothing more
+ * landing, for the caller to leave that event to its pass. */
+static bool _dw1000_rx_listening(dw1000_t *dw, uint32_t *status) {
+    if (! _dw1000_rx_up(dw))
+	return false;
+    uint32_t stops = DW1000_FLG_SYS_STATUS_RXDFR |
+		     DW1000_MSK_SYS_STATUS_ALL_RX_DONE;
+    if (dw->config->dblbuff) {
+	if (_dw1000_rx_stale(*status))
+	    return false;
+	if (dw->rx_held)
+	    stops &= ~(uint32_t)(DW1000_FLG_SYS_STATUS_RXDFR |
+				 DW1000_FLG_SYS_STATUS_RXFCG |
+				 DW1000_FLG_SYS_STATUS_RXFCE);
+    }
+    if (*status & stops)
+	return false;
+    const unsigned pmsc = _PMSC_STATE(_dw1000_reg_read32(dw,
+		DW1000_REG_SYS_STATE, DW1000_OFF_NONE));
+    if ((pmsc == _PMSC_STATE_RX) || (pmsc == _PMSC_STATE_RX_WAIT))
+	return true;
+    *status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    return false;
+}
+
+/* Whether a host's start over the receiver @p status shows: an event its
+ * pass is still due for (_dw1000_rx_start_waits_for()), or double
+ * buffered inside rx_ok a newer frame held: the pointers on one buffer,
+ * ICRBP back on the one rx_ok reads, where an enable would put the
+ * receiver. */
+static bool _dw1000_rx_start_held(const dw1000_t *dw, uint32_t status) {
+    const uint32_t waits = _dw1000_rx_start_waits_for(dw);
+    if ((waits != 0) && _dw1000_rx_waits(waits, status))
+	return true;
+    return dw->config->dblbuff && dw->rx_held &&
+	(((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+	 ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0));
+}
+
 /* The start itself. A host's call (host true) speaks for the host: it
  * clears a start recorded over a send, and under rx_keep_on it says
  * the host wants to listen, on the paths that leave the receiver up. The
@@ -2076,18 +2137,43 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 
     // Not over a receive event its pass has still to report
     // (_dw1000_rx_start_waits_for()): a frame single buffered, an error
-    // or a timeout in both modes. Recorded as over a send, and made by
-    // that pass once the event is handled (_dw1000_rx_reconcile()). One
-    // status read, paid only while the receiver has been up since the
-    // flags were last known clear (dw->rx_exposed): not by the first
-    // start after dw1000_txrx_off(), nor single buffered by one made from
-    // rx_ok.
-    if (host && dw->rx_exposed) {
-	const uint32_t waits = _dw1000_rx_start_waits_for(dw);
-	if ((waits != 0) &&
-	    _dw1000_rx_waits(waits,
-			     _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
-						DW1000_OFF_NONE))) {
+    // or a timeout in both modes; nor, double buffered inside rx_ok,
+    // over a newer frame held (_dw1000_rx_start_held()). Recorded as
+    // over a send, and made by that pass once the event is handled
+    // (_dw1000_rx_reconcile()). One status read, paid only while the
+    // receiver has been up since the flags were last known clear
+    // (dw->rx_exposed): not by the first start after dw1000_txrx_off(),
+    // nor single buffered by one made from rx_ok.
+    //
+    // Over a receiver the state has up the same read says whether it
+    // listens (_dw1000_rx_listening()). Listening, no enable is written:
+    // an RXENAB clears the flags of a frame, an error or a timeout that
+    // lands between the read and the write (UM 7.2.17), which would then
+    // be lost unreported and the error's UM 4.1.6 reset skipped. Unless
+    // the start has to turn it on afresh: a delayed start, a delayed
+    // start written before (rx_delayed) that may still be waiting, the
+    // frame wait timeout (RXWTOE), which counts from the enable, or an
+    // owed receiver reset. That receiver is taken down first, the events
+    // kept, and the status read again, as _dw1000_rx_reset_up() does:
+    // with the receiver off nothing more lands. A reception in progress
+    // is cut, in those cases only. Stopped, the receiver takes the
+    // enable as before: nothing can land on it.
+    bool listening = false;
+    if (host && dw->rx_exposed &&
+	((_dw1000_rx_start_waits_for(dw) != 0) || _dw1000_rx_up(dw))) {
+	uint32_t status =
+	    _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+	listening = _dw1000_rx_listening(dw, &status);
+	if (listening &&
+	    ((rx_mode & DW1000_RX_DELAYED_START) || dw->rx_delayed ||
+	     (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXWTOE) ||
+	     dw->rx_reset_due)) {
+	    _dw1000_txrx_off(dw, 0);
+	    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+					DW1000_OFF_NONE);
+	    listening = false;
+	}
+	if (_dw1000_rx_start_held(dw, status)) {
 	    _dw1000_rx_record(dw, rx_mode, wanted);
 	    return 0;
 	}
@@ -2099,6 +2185,15 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	dw->rx_want = (wanted && (dw->rx_want == DW1000_RX_WANT_KEEP))
 	    ? DW1000_RX_WANT_KEEP : DW1000_RX_WANT_NONE;
 	dw->rx_want_mode = DW1000_RX_IMMEDIATE;
+    }
+
+    // Listening already: booked as started, nothing written
+    if (listening) {
+	_dw1000_rx_irq_release(dw);
+	_dw1000_state_rx_started(dw);
+	if (wanted)
+	    dw->rx_want = DW1000_RX_WANT_KEEP;
+	return 0;
     }
 
     // A receiver reset owed from an error or timeout handled while a

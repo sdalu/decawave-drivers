@@ -1006,6 +1006,10 @@ rx_start_beside_completion_frozen(dw1000_t *dw, struct fx *f)
     p->tx_done_delay = 0;
     fx_unlock(f);
 
+    /* From the receiver off: the medium hands its frame over at an
+     * enable, and a start over a receiver left listening writes none. */
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
     evt_reset();
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
@@ -6624,10 +6628,12 @@ late_frame_pass(dw1000_t *dw, struct fx_wire *w, bool round_trip,
     p->deliver           = false;
     p->rx_frame_delay_ms = 0;
     fx_wire_unlock(w);
-    if (round_trip && (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)) {
-	why = "the round trip's dw1000_rx_start was refused";
-	goto done;
-    }
+    /* The round trip: an RXENAB written raw, whose RX_CONFIG the server
+     * answers. dw1000_rx_start() over the listening receiver writes
+     * none. */
+    if (round_trip)
+	_dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+			    DW1000_FLG_SYS_CTRL_RXENAB);
     dw1000_txrx_off(dw);
 
     evt_reset();
@@ -14695,6 +14701,431 @@ step_enable_clears_frame_flags(dw1000_t *dw, struct fx *f)
     return frozen(enable_clears_frame_flags_frozen, dw, f);
 }
 
+/* dw1000_rx_start() over a receiver the state has up. The start reads
+ * SYS_STATUS before it decides; a frame, an error or a timeout landing
+ * between that read and an RXENAB written after it is cleared by the
+ * enable (UM 7.2.17: RXDFR, RXFCG, RXFCE "automatically cleared by the
+ * RX enable", the error bits "by the next receiver enable"), so it is
+ * never reported and an error's UM 4.1.6 reset is skipped. Each case
+ * lands frame A right after the start's first SYS_STATUS read
+ * (land_at_read) and asserts it is reported:
+ *
+ *   OVER_UP_PLAIN    nothing lands: no turn-on is written, the
+ *                    receiver listening since the first start
+ *   OVER_UP_FRAME    a good frame lands: rx_ok for it
+ *   OVER_UP_ERROR    a frame failing its FCS lands: rx_error with RXFCE
+ *   OVER_UP_DELAYED  a delayed start, a good frame landing: rx_ok for
+ *                    it, then the receiver waits for its DX_TIME
+ *
+ * Then frame B, delivered once the passes have run, is reported when the
+ * receiver is up: double buffered, the frame's pass has enabled it
+ * again; single buffered, A has stopped it, as any frame does.
+ */
+enum over_up_kind {
+    OVER_UP_PLAIN, OVER_UP_FRAME, OVER_UP_ERROR, OVER_UP_DELAYED
+};
+
+/* What the rx_ok callback of these steps saw: how many frames, and the
+ * first octet of each of the first two. */
+static struct {
+    unsigned n_ok;
+    uint8_t  tag[2];
+} over_up;
+
+static void
+cb_rx_ok_over_up(dw1000_t *dw, uint32_t status, size_t length, bool rng)
+{
+    uint8_t b = 0;
+
+    (void)status; (void)length; (void)rng;
+    dw1000_rx_read_frame_data(dw, &b, 1, 0);
+    if (over_up.n_ok < 2)
+	over_up.tag[over_up.n_ok] = b;
+    over_up.n_ok++;
+    evt.rx_ok = true;
+}
+
+/* The payload as a frame, its first octet xored with @p tag, with its
+ * FCS, which @p bad spoils. */
+static void
+over_up_frame(uint8_t *frame, uint8_t tag, bool bad)
+{
+    uint16_t fcs;
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    frame[0] ^= tag;
+    fcs = crc16_ccitt(frame, PAYLOAD_LEN);
+    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    frame[PAYLOAD_LEN + 1] = (uint8_t)((fcs >> 8) ^ (bad ? 0xFF : 0));
+}
+
+/* Every edge due now, processed. */
+static void
+over_up_drain(dw1000_t *dw, struct fx *f)
+{
+    while (sim_wait_irq(dw, f))
+	;
+}
+
+static const char *
+rx_start_over_up(dw1000_t *dw, struct fx *f, enum over_up_kind kind)
+{
+    const uint64_t   mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    const uint8_t    tag_a = 0x00, tag_b = 0x5A;
+    struct emu_core *core = &fx_emulation(f)->core;
+    uint8_t          a[FRAME_LEN], b[FRAME_LEN];
+    const char      *why = NULL;
+    uint64_t         on_at;
+    int              rc;
+
+    over_up_frame(a, tag_a, kind == OVER_UP_ERROR);
+    over_up_frame(b, tag_b, false);
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    sim_cfgp->cb.rx_ok = cb_rx_ok_over_up;
+    memset(&over_up, 0, sizeof(over_up));
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    evt_reset();
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "the first dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    advance(f, MSEC(1));
+    on_at = core->rx_on_at;
+    if (kind == OVER_UP_DELAYED)
+	dw1000_txrx_set_time(dw, (dw1000_get_system_time(dw) + MSEC(2)) &
+			     mask);
+
+    land_at_read.f         = f;
+    land_at_read.frame     = a;
+    land_at_read.len       = sizeof(a);
+    land_at_read.landed    = false;
+    land_at_read.in_rx     = false;
+    land_at_read.countdown = (kind == OVER_UP_PLAIN) ? 0 : 1;
+    dw1000_emulation_read_hook(fx_emulation(f), land_at_read_hook, NULL);
+    rc = dw1000_rx_start(dw, (kind == OVER_UP_DELAYED)
+			 ? DW1000_RX_DELAYED_START : DW1000_RX_IMMEDIATE);
+    dw1000_emulation_read_hook(fx_emulation(f), NULL, NULL);
+    land_at_read.countdown = 0;
+
+    if (rc != 0) {
+	why = REASON("dw1000_rx_start over the listening receiver answered"
+		     " %d, not 0", rc);
+	goto done;
+    }
+    if (kind == OVER_UP_PLAIN) {
+	if (core->rx_on_at != on_at) {
+	    why = "dw1000_rx_start over a listening receiver turned it on"
+		  " again: an enable written over it";
+	    goto done;
+	}
+	if (!receiver_is_up(dw) || (dw->state != DW1000_STATE_RX)) {
+	    why = REASON("state %u, PMSC %u after dw1000_rx_start over a"
+			 " listening receiver: not RX and listening",
+			 (unsigned)dw->state, sys_state_pmsc(dw));
+	    goto done;
+	}
+    } else if (!land_at_read.landed || !land_at_read.in_rx) {
+	why = REASON("frame A landed %d, receiver on %d at the start's"
+		     " status read: the case under test never arose",
+		     (int)land_at_read.landed, (int)land_at_read.in_rx);
+	goto done;
+    }
+
+    over_up_drain(dw, f);
+    if (kind == OVER_UP_ERROR) {
+	if (!evt.rx_error ||
+	    !(evt.rx_error_status & DW1000_FLG_SYS_STATUS_RXFCE)) {
+	    why = REASON("rx_error %s (status 0x%08" PRIx32 ") for a frame"
+			 " failing its FCS at the start's status read: the"
+			 " error was cleared by an enable, unreported",
+			 evt.rx_error ? "called" : "not called",
+			 evt.rx_error_status);
+	    goto done;
+	}
+    } else if (kind != OVER_UP_PLAIN) {
+	if ((over_up.n_ok != 1) || (over_up.tag[0] != payload[0])) {
+	    why = REASON("%u frame(s) reported, the first 0x%02x, for frame"
+			 " A (0x%02x) landed at the start's status read: A"
+			 " was cleared by an enable, unreported",
+			 over_up.n_ok, over_up.tag[0], payload[0]);
+	    goto done;
+	}
+    }
+
+    /* Frame B: heard when the receiver is up after A's pass. */
+    if (kind == OVER_UP_DELAYED)
+	advance(f, MSEC(3));
+    if (receiver_is_up(dw)) {
+	const unsigned before = over_up.n_ok;
+
+	fx_deliver(f, 0, b, sizeof(b), false);
+	over_up_drain(dw, f);
+	if ((over_up.n_ok != before + 1) ||
+	    (over_up.tag[before < 2 ? before : 1] !=
+	     (uint8_t)(payload[0] ^ tag_b)))
+	    why = REASON("frame B, delivered with the receiver up (PMSC"
+			 " %u), was not reported", sys_state_pmsc(dw));
+    } else if (TIMING_DBLBUFF && (kind != OVER_UP_ERROR)) {
+	why = REASON("double buffered, the receiver is down (PMSC %u,"
+		     " state %u) after the frame's pass", sys_state_pmsc(dw),
+		     (unsigned)dw->state);
+    }
+
+done:
+    sim_cfgp->cb.rx_ok = cb_rx_ok;
+    dw1000_emulation_read_hook(fx_emulation(f), NULL, NULL);
+    land_at_read.countdown = 0;
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    evt_reset();
+    return why;
+}
+
+static const char *
+rx_start_over_up_frozen(dw1000_t *dw, struct fx *f)
+{
+    static const struct {
+	enum over_up_kind kind;
+	const char       *name;
+    } kinds[] = {
+	{ OVER_UP_PLAIN,   "nothing landing"            },
+	{ OVER_UP_FRAME,   "a frame at the status read" },
+	{ OVER_UP_ERROR,   "an error at the status read" },
+	{ OVER_UP_DELAYED, "a delayed start, a frame at the status read" },
+    };
+
+    static char first[sizeof(reason)];
+    bool        failed = false;
+
+    /* Every case runs, each failure printed, the first one returned. */
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+	const char *why = rx_start_over_up(dw, f, kinds[i].kind);
+	char        line[sizeof(reason)];
+
+	if (why == NULL)
+	    continue;
+	snprintf(line, sizeof(line), "%s: %s", kinds[i].name, why);
+	printf("    %s\n", line);
+	if (!failed)
+	    memcpy(first, line, sizeof(first));
+	failed = true;
+    }
+    return failed ? first : NULL;
+}
+
+static const char *
+step_rx_start_over_up(dw1000_t *dw, struct fx *f)
+{
+    return frozen(rx_start_over_up_frozen, dw, f);
+}
+
+/* dw1000_rx_start() from inside rx_error, a frame or an error landing
+ * right after the start's first SYS_STATUS read (land_at_read), as a
+ * host that re-arms from rx_error does:
+ *
+ *   IN_ERROR_LATE   the rx_error HPDWARN alone the end of a pass raises
+ *                   for a delayed start recorded over a send and found
+ *                   late, the receiver already listening at once
+ *   IN_ERROR_ERROR  the rx_error of a frame failing its FCS, rx_keep_on
+ *                   set: the pass has put the receiver back (double
+ *                   buffered, onto the other buffer) before the
+ *                   callback
+ *
+ * What lands is reported, rx_ok for a good frame, rx_error with RXFCE
+ * for a bad one, and the receiver ends where the state says.
+ */
+enum in_error_kind { IN_ERROR_LATE, IN_ERROR_ERROR };
+
+static struct {
+    bool     arm;               /* the next rx_error starts, armed      */
+    uint32_t arm_on;            /* ... when its word carries these bits */
+    int      rc;                /* what that start answered             */
+    uint32_t after;             /* the words rx_error got after it      */
+} in_error;
+
+static void
+cb_rx_error_in_error(dw1000_t *dw, uint32_t status)
+{
+    evt.rx_error = true;
+    evt.rx_error_status = status;
+    if (!in_error.arm) {
+	in_error.after |= status;
+	return;
+    }
+    if ((status & in_error.arm_on) != in_error.arm_on)
+	return;
+    in_error.arm           = false;
+    land_at_read.countdown = 1;
+    dw1000_emulation_read_hook(fx_emulation(land_at_read.f),
+			       land_at_read_hook, NULL);
+    in_error.rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    dw1000_emulation_read_hook(fx_emulation(land_at_read.f), NULL, NULL);
+    land_at_read.countdown = 0;
+}
+
+static const char *
+start_in_error_run(dw1000_t *dw, struct fx *f, enum in_error_kind kind,
+		   bool bad)
+{
+    const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
+    uint8_t        a[FRAME_LEN], e[FRAME_LEN];
+    const char    *why = NULL;
+
+    over_up_frame(a, 0x00, bad);
+    over_up_frame(e, 0x33, true);
+    rearm = false;
+    sim_cfgp->rx_keep_on = (kind == IN_ERROR_ERROR);
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    sim_cfgp->cb.rx_ok    = cb_rx_ok_over_up;
+    sim_cfgp->cb.rx_error = cb_rx_error_in_error;
+    memset(&over_up, 0, sizeof(over_up));
+    memset(&in_error, 0, sizeof(in_error));
+    land_at_read.f      = f;
+    land_at_read.frame  = a;
+    land_at_read.len    = sizeof(a);
+    land_at_read.landed = false;
+    land_at_read.in_rx  = false;
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    evt_reset();
+
+    if (kind == IN_ERROR_LATE) {
+	fx_lock(f)->tx_done_delay = MSEC(100);
+	fx_unlock(f);
+	if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			   DW1000_TX_IMMEDIATE) != 0) {
+	    why = "the send was refused";
+	    goto done;
+	}
+	dw1000_txrx_set_time(dw, (dw1000_get_system_time(dw) + MSEC(10)) &
+			     mask);
+	if (dw1000_rx_start(dw, DW1000_RX_DELAYED_START) != 0) {
+	    why = "the delayed start over the send was not recorded";
+	    goto done;
+	}
+	in_error.arm    = true;
+	in_error.arm_on = DW1000_FLG_SYS_STATUS_HPDWARN;
+	advance(f, MSEC(100));
+	if (!sim_wait_for(dw, f, &evt.tx_done)) {
+	    why = "no completion for the send";
+	    goto done;
+	}
+    } else {
+	if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	    why = "dw1000_rx_start did not start the reception";
+	    goto done;
+	}
+	advance(f, MSEC(1));
+	in_error.arm    = true;
+	in_error.arm_on = DW1000_FLG_SYS_STATUS_RXFCE;
+	fx_deliver(f, 0, e, sizeof(e), false);
+	(void)sim_wait_irq(dw, f);
+    }
+
+    if (in_error.arm) {
+	why = REASON("no rx_error carrying 0x%08" PRIx32 " (last 0x%08"
+		     PRIx32 "): the case under test never arose",
+		     in_error.arm_on, evt.rx_error_status);
+	goto done;
+    }
+    if (in_error.rc != 0) {
+	why = REASON("dw1000_rx_start from rx_error answered %d",
+		     in_error.rc);
+	goto done;
+    }
+    if (!land_at_read.landed || !land_at_read.in_rx) {
+	why = REASON("the frame landed %d, receiver on %d at the start's"
+		     " status read: the case under test never arose",
+		     (int)land_at_read.landed, (int)land_at_read.in_rx);
+	goto done;
+    }
+
+    over_up_drain(dw, f);
+    if (bad) {
+	if (!(in_error.after & DW1000_FLG_SYS_STATUS_RXFCE))
+	    why = REASON("no rx_error with RXFCE (0x%08" PRIx32 ") for the"
+			 " bad frame landed at the start's status read:"
+			 " cleared by an enable, unreported",
+			 in_error.after);
+    } else if ((over_up.n_ok != 1) || (over_up.tag[0] != payload[0])) {
+	why = REASON("%u frame(s) reported, the first 0x%02x, for the"
+		     " frame landed at the start's status read: cleared"
+		     " by an enable, unreported", over_up.n_ok,
+		     over_up.tag[0]);
+    }
+    if (why == NULL)
+	why = state_follows_chip(dw, "after the frame's pass");
+
+done:
+    sim_cfgp->rx_keep_on  = 0;
+    sim_cfgp->cb.rx_ok    = cb_rx_ok;
+    sim_cfgp->cb.rx_error = cb_rx_error;
+    fx_lock(f)->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_emulation_read_hook(fx_emulation(f), NULL, NULL);
+    land_at_read.countdown = 0;
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    evt_reset();
+    return why;
+}
+
+static const char *
+start_in_error_frozen(dw1000_t *dw, struct fx *f, enum in_error_kind kind)
+{
+    static char first[sizeof(reason)];
+    bool        failed = false;
+
+    for (int bad = 0; bad <= 1; bad++) {
+	const char *why = start_in_error_run(dw, f, kind, bad);
+	char        line[sizeof(reason)];
+
+	if (why == NULL)
+	    continue;
+	snprintf(line, sizeof(line), "%s frame: %s", bad ? "bad" : "good",
+		 why);
+	printf("    %s\n", line);
+	if (!failed)
+	    memcpy(first, line, sizeof(first));
+	failed = true;
+    }
+    return failed ? first : NULL;
+}
+
+static const char *
+start_in_late_error_frozen(dw1000_t *dw, struct fx *f)
+{
+    return start_in_error_frozen(dw, f, IN_ERROR_LATE);
+}
+
+static const char *
+start_in_rx_error_frozen(dw1000_t *dw, struct fx *f)
+{
+    return start_in_error_frozen(dw, f, IN_ERROR_ERROR);
+}
+
+static const char *
+step_rx_start_in_late_error(dw1000_t *dw, struct fx *f)
+{
+    return frozen(start_in_late_error_frozen, dw, f);
+}
+
+static const char *
+step_rx_start_in_rx_error(dw1000_t *dw, struct fx *f)
+{
+    return frozen(start_in_rx_error_frozen, dw, f);
+}
+
 int
 main(void)
 {
@@ -15239,6 +15670,14 @@ main(void)
 	     step_w4r_tim_delays_receiver(&sdw, sf));
 	step("single buffered, a receiver enable clears the frame's flags",
 	     step_enable_clears_frame_flags(&sdw, sf));
+	step("a start over a listening receiver loses nothing landing at its"
+	     " status read", step_rx_start_over_up(&sdw, sf));
+	step("a start from the rx_error of a late delayed start loses nothing"
+	     " landing at its status read",
+	     step_rx_start_in_late_error(&sdw, sf));
+	step("a start from rx_error, the receiver put back, loses nothing"
+	     " landing at its status read",
+	     step_rx_start_in_rx_error(&sdw, sf));
     }
 
     dw1000_txrx_off(&dw);

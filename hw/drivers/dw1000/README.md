@@ -1130,6 +1130,16 @@ changes since 1.8.1 a host may have to act on.
   `dw1000_rx_get_carrier_drift()` NAN, both power estimates
   `-INFINITY`. They were the newer frame's values. Three register reads
   fewer for that frame.
+- `dw1000_rx_start()` over a receiver the state has up writes no
+  `RXENAB` when the receiver is listening: its `SYS_STATUS` read shows
+  no frame, error or timeout, and one `SYS_STATE` read, only then, has
+  `PMSC_STATE` RX or RX WAIT. An enable written there cleared a frame
+  or an error landing after the read, never reported, the error's UM
+  4.1.6 reset skipped. Idle (an enable the chip never took), the status is
+  read again and the enable written. A delayed start, one written
+  before, `RXWTOE` set or a reset owed take that receiver down first,
+  cutting a reception in progress, and read the status again: one
+  `TRXOFF` and one `SYS_STATUS` read more.
 - A delayed send refused as `DW1000_TX_ERR_TOO_LATE` clears `TXFRB`,
   `TXPRS` and `TXPHS` with it, as `dw1000_txrx_off()` does over a send:
   refused on `TXPUTE`, its preamble may have begun before the `TRXOFF`,
