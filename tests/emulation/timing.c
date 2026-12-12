@@ -13463,7 +13463,8 @@ step_polled_rxauto_rxpto_reset_down(dw1000_t *dw, struct fx *f)
  * @p rxauto: RXAUTR takes the three frames in by itself. Without it the
  * chip idles after each frame, and the host reaches both buffers held
  * only by starting the receiver over frames it has not read: a
- * dw1000_rx_start() after each of the first two.
+ * dw1000_rx_start() after the first, then a raw RXENAB after the
+ * second, which no start writes with both buffers held.
  */
 static const char *
 polled_overrun(dw1000_t *dw, struct fx *f, bool rxauto)
@@ -13494,8 +13495,11 @@ polled_overrun(dw1000_t *dw, struct fx *f, bool rxauto)
 	fx_burst_frame(frame, 0x50 + i);
 	fx_deliver(f, 0, frame, sizeof(frame), false);
 	fx_quiet(f);
-	if (!rxauto && (i < 2))
+	if (!rxauto && (i == 0))
 	    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+	else if (!rxauto && (i == 1))
+	    _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+				DW1000_FLG_SYS_CTRL_RXENAB);
     }
     status = sim_wait_status(dw, f);
     if (!(status & DW1000_FLG_SYS_STATUS_RXOVRR) ||

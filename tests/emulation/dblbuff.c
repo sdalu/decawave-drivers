@@ -3916,6 +3916,71 @@ step_w3_start_leaves_frame(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* A good frame, first payload octet @p id, landed now: the explorer's
+ * "~good". */
+static void
+land_now(unsigned id)
+{
+    uint8_t frame[FX_BURST_FRAME_LEN];
+    size_t  len = fx_burst_frame(frame, id);
+
+    fx_deliver(g_fx, 0, frame, len, false);
+    fx_quiet(g_fx);
+}
+
+/* D1, the explorer's double-noauto-nokeep-event 'rx,~good,rx,~good,rx':
+ * RXAUTR clear, a start over each frame not reported, until both
+ * buffers are held. The third start must not enable the receiver: ICRBP
+ * is back on the host's buffer, and a third frame would overrun both
+ * (UM 4.3.5). It is recorded, made by the frames' pass; both frames are
+ * reported, no overrun, and the receiver is up after.
+ */
+static const char *
+d1_run(dw1000_t *dw, struct fx *f)
+{
+    const char *why;
+
+    g_config->rxauto     = 0;
+    g_config->rx_keep_on = 0;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(1);
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(2);
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    fx_quiet(f);
+    printf("    after the third start: PMSC %u, status 0x%08" PRIx32 "\n",
+	   pmsc_state(dw), sys_status(dw));
+    land_now(3);
+    seq_drain(dw);
+
+    if (seq_probe.rx_error != 0)
+	return REASON("rx_error ran %u times (status 0x%08" PRIx32 "): the"
+		      " third start enabled the receiver with both buffers"
+		      " held, and a third frame overran them",
+		      seq_probe.rx_error, seq_probe.st_error);
+    if ((seq_probe.rx_ok != 2) || (seq_probe.ids[0] != 1) ||
+	(seq_probe.ids[1] != 2))
+	return REASON("rx_ok ran %u times (ids %d, %d), want frames 1 and 2",
+		      seq_probe.rx_ok, seq_probe.ids[0], seq_probe.ids[1]);
+    if ((pmsc_state(dw) != 5) && (pmsc_state(dw) != 3))
+	return REASON("the receiver is not up after the frames' pass (PMSC"
+		      " %u)", pmsc_state(dw));
+    return NULL;
+}
+
+static const char *
+step_d1_start_both_held(dw1000_t *dw, struct fx *f)
+{
+    const char *why = d1_run(dw, f);
+    seq_end(dw);
+    return why;
+}
+
 
 int
 main(void)
@@ -4109,6 +4174,8 @@ main(void)
                                     step_w2_clear_spares_frame(&dw, f));
     step("W3: a frame landed at a start's status read is left to its pass",
                                     step_w3_start_leaves_frame(&dw, f));
+    step("D1: a start with both buffers held is recorded",
+                                    step_d1_start_both_held(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

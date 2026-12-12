@@ -2292,6 +2292,26 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	    seen = synced;
     }
 
+    // Double buffered with RXAUTR clear, not over both buffers held: the
+    // pointers on one buffer and a frame due in the word read (the
+    // status read of a host's start, or the sync's), ICRBP is back on
+    // the host's buffer and a frame the receiver took there would
+    // overrun both (UM 4.3.5). The start is recorded as over an
+    // unreported frame, made at the end of that frame's pass, after the
+    // toggle. A start of the driver's own (the reconcile's) is recorded
+    // the same way, the ask it had spent kept. Under RXAUTR the chip
+    // enables the receiver itself (UM 7.2.6). Inside rx_ok (rx_held)
+    // _dw1000_rx_restore() has asked already. No read of its own.
+    if (dw->config->dblbuff && ! dw->rx_held &&
+	! (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) &&
+	_dw1000_rx_frame_due(seen) &&
+	(((seen & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+	 ((seen & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
+	_dw1000_rx_record(dw, rx_mode,
+			  host ? wanted : (dw->rx_want == DW1000_RX_WANT_KEEP));
+	return 0;
+    }
+
     // Double buffered, a good frame the status read shows standing, not
     // yet reported: the enable below comes before its pass samples
     // DRX_RXPACC_NOSAT, DRX_CAR_INT and LDE_THRESH (UM table 7), and the

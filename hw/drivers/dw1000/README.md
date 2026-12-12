@@ -1158,6 +1158,12 @@ changes since 1.8.1 a host may have to act on.
   frame, an error, a timeout landed during the start) is left to its
   pass, the start recorded as over an unreported event: the enable
   that followed cleared it (UM 7.2.17). No SPI access more.
+- Double buffered with `RXAUTR` clear, no call enables the receiver
+  with both buffers held (a `dw1000_rx_start()` over two frames not
+  reported, `dw1000_configure()`'s or a refused send's restore): a
+  third frame would overrun both (UM 4.3.5). The start is recorded,
+  and made at the end of the frames' pass. No SPI access more: the
+  status word the start reads already tells.
 - A delayed send refused as `DW1000_TX_ERR_TOO_LATE` clears `TXFRB`,
   `TXPRS` and `TXPHS` with it, as `dw1000_txrx_off()` does over a send:
   refused on `TXPUTE`, its preamble may have begun before the `TRXOFF`,
