@@ -209,6 +209,23 @@ _dw1000_tx_frame_check(dw1000_t *dw, size_t length, int tx_mode)
     return 0;
 }
 
+/* Errata 1.4 §3.2 (RX-1) again, once _dw1000_tx_idle() has taken the
+ * receiver down: a frame landing between _dw1000_tx_frame_check()'s
+ * status read and that TRXOFF passed the first test. With the receiver
+ * off nothing more lands, so this read is the last word. The first test
+ * stays where it is, before the idle: a frame already standing is
+ * refused with the receiver left up. Only where the idle wrote a TRXOFF
+ * (a receiver the state had up, or RXAUTR): otherwise nothing could
+ * land. One status read, paid by a long send, double buffered. */
+static inline int
+_dw1000_tx_rx1_after_idle(dw1000_t *dw, size_t length, bool idled)
+{
+    if (dw->config->dblbuff && (length > 128) &&
+	(idled || dw->config->rxauto) && _dw1000_rx_unread(dw))
+	return DW1000_TX_ERR_BUFFER_HELD;
+    return 0;
+}
+
 /* TX_FCTRL for a frame _dw1000_tx_frame_check() has accepted */
 static inline int
 _dw1000_tx_write_fctrl(dw1000_t *dw, size_t length, int tx_mode)
@@ -480,6 +497,9 @@ _dw1000_tx_sendv(
     bool idled;
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
+    rc = _dw1000_tx_rx1_after_idle(dw, length, idled);
+    if (rc < 0)
+	return _dw1000_tx_refused(dw, idled, rc);
 
     // Frame control, then data
     rc = _dw1000_tx_write_fctrl(dw, length, tx_mode);
@@ -505,6 +525,9 @@ _dw1000_tx_send(
     bool idled;
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
+    rc = _dw1000_tx_rx1_after_idle(dw, length, idled);
+    if (rc < 0)
+	return _dw1000_tx_refused(dw, idled, rc);
 
     // Frame control, then data
     rc = _dw1000_tx_write_fctrl(dw, length, tx_mode);
@@ -563,6 +586,9 @@ _dw1000_tx_extended_vsendv(
 	// Nothing is written until the transmitter is known free (TX-2)
 	if (! _dw1000_tx_idle(dw, &idled))
 	    return DW1000_TX_ERR_BUSY;
+	prep = _dw1000_tx_rx1_after_idle(dw, length, idled);
+	if (prep < 0)
+	    return _dw1000_tx_refused(dw, idled, prep);
 	prep = _dw1000_tx_write_fctrl(dw, length, tx_mode);
 	if (prep < 0)
 	    return _dw1000_tx_refused(dw, idled, prep);

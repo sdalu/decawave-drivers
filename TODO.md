@@ -316,18 +316,6 @@ needed.
 
 **Cost**: an hour on the bench first.
 
-### Errata RX-1 tested before the TRXOFF
-
-**Problem**: the send functions test Errata RX-1 (a TX write past
-index 127 with a frame held) before their TRXOFF, so a frame landing
-in between passes the test. Only builds with
-`DW1000_WITH_PROPRIETARY_LONG_FRAME` can write past 127, and no
-measured build sets it.
-
-**Design**: test again after the TRXOFF, or move the test after it.
-
-**Cost**: one `SYS_STATUS` read per long send.
-
 ### The posix port's unpin without a pin
 
 **Problem**: `probe/port/posix` restores an empty cpuset when

@@ -4051,6 +4051,57 @@ step_e1_restore_leaves_timeout(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+#if DW1000_WITH_PROPRIETARY_LONG_FRAME
+/* Errata 1.4 3.2 (RX-1), a frame landing between the send's status read
+ * and its TRXOFF (the explorer's "call@good#1"): double buffered, RXAUTR,
+ * the receiver listening, a 200 octet send. The frame stands once the
+ * receiver is off, unread: the send is refused (DW1000_TX_ERR_BUFFER_HELD)
+ * and the frame is reported by its pass.
+ */
+static const char *
+rx1_after_trxoff_run(dw1000_t *dw, struct fx *f)
+{
+    static uint8_t big[200];
+    const char *why;
+    int         rc;
+
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    fx_quiet(f);
+
+    memset(big, 0x33, sizeof(big));
+    gap_land_arm(1, 1);
+    rc = dw1000_tx_send(dw, big, sizeof(big), DW1000_TX_IMMEDIATE);
+    gap_land_disarm();
+    fx_quiet(f);
+    if (! gap_land.landed || ! gap_land.in_rx)
+	return "the frame never landed on the receiver: the step proves"
+	       " nothing";
+    if (rc != DW1000_TX_ERR_BUFFER_HELD)
+	return REASON("a 200 byte payload over a frame landed before the"
+		      " send's TRXOFF answered %d, not"
+		      " DW1000_TX_ERR_BUFFER_HELD (%d)", rc,
+		      DW1000_TX_ERR_BUFFER_HELD);
+    seq_drain(dw);
+    if ((seq_probe.rx_ok != 1) || (seq_probe.ids[0] != 1))
+	return REASON("rx_ok ran %u times (first id %d) for the frame landed"
+		      " before the send's TRXOFF", seq_probe.rx_ok,
+		      seq_probe.ids[0]);
+    return NULL;
+}
+
+static const char *
+step_errata_rx1_after_trxoff(dw1000_t *dw, struct fx *f)
+{
+    const char *why = rx1_after_trxoff_run(dw, f);
+    seq_end(dw);
+    return why;
+}
+#endif
+
 /* A frame received and not reported, then dw1000_configure(): the
  * frame is dropped with the configure's TRXOFF (dw1000.h), its power
  * and carrier constants being the old configuration's. RXAUTR clear,
@@ -4848,6 +4899,8 @@ main(void)
                                     step_errata_rx1_unreported(&dw, f));
     step("errata RX-1 in the model: octet 128 of the second buffer",
                                     step_errata_rx1_model(&dw, f));
+    step("errata RX-1: a frame landed before the send's TRXOFF",
+                                    step_errata_rx1_after_trxoff(&dw, f));
 #endif
 #if DW1000_WITH_SPI_COUNT && DW1000_WITH_EXTENDED_SEND
     step("a refused extended send writes none of its frame",

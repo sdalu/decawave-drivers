@@ -845,6 +845,13 @@ changes since 1.8.1 a host may have to act on.
   frame, single buffered. `rxoffstep-analyse.rb` reads lines by key and
   skips it.
 
+- Double buffered, a send longer than 128 octets tests Errata RX-1
+  again once its idle has taken the receiver down: a frame landed
+  between the first test's `SYS_STATUS` read and that `TRXOFF` is now
+  refused (`DW1000_TX_ERR_BUFFER_HELD`), the receiver put back as for
+  any refusal. One `SYS_STATUS` read more per such send where the idle
+  wrote a `TRXOFF`; builds with `DW1000_WITH_PROPRIETARY_LONG_FRAME`
+  only.
 - `dw1000_rx_set_autoack()` sets or clears `SYS_CFG`'s `AUTOACK` in the
   chip and in the driver's copy. `SYS_CFG` is the driver's, as
   `SYS_MASK` is: an `AUTOACK` a host writes to the chip itself is

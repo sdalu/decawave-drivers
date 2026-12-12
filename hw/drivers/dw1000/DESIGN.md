@@ -559,6 +559,12 @@ would write past TX index 127 while a received frame is being read out
 or stands unread on the chip. It is unreachable without
 proprietary long frames, and `dw1000_tx_write_frame_data()` does not
 enforce it, because it returns void and cannot know a send will follow.
+The test is made twice. Before the idle, with the refusals the
+arguments decide: a frame standing already is refused, the receiver
+left up. After the idle's `TRXOFF`, which ends what may land: a frame
+that landed between the first `SYS_STATUS` read and the `TRXOFF` is
+refused there, the receiver restored as for any refusal
+(`_dw1000_tx_rx1_after_idle()`).
 
 ## One state, one table
 
