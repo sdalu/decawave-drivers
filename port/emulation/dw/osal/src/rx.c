@@ -405,6 +405,7 @@ void e_rx_enable_locked(struct emu_core *c, emu_time_t now) {
 
     // Mark as RX state
     E_SET_STATE(c, RX);
+    e_status_host_enable_locked(c);
     e_rx_arm_timeouts_locked(c, now);
     e_rx_queue_on_locked(c);
 }
@@ -445,6 +446,7 @@ void e_fire_rx(struct emu_core *c, emu_time_t now,
      * the first period.
      */
     E_SET_STATE(c, RX);
+    e_status_host_enable_locked(c);
     e_rx_arm_timeouts_locked(c, at);
     e_rx_queue_on_locked(c);
 }

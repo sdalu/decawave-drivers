@@ -376,6 +376,7 @@ void e_status_live_view_locked(struct emu_core *c, size_t offset,
 void e_status_write_both_held_locked(struct emu_core *c, size_t offset,
                                      uint8_t *data, size_t length);
 void e_status_enable_set_locked(struct emu_core *c);
+void e_status_host_enable_locked(struct emu_core *c);
 void e_status_derived_locked(struct emu_core *c, emu_time_t now);
 
 /*-- rx.c --------------------------------------------------------------*/

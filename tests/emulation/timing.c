@@ -14616,6 +14616,85 @@ step_w4r_tim_delays_receiver(dw1000_t *dw, struct fx *f)
     return frozen(w4r_tim_delays_receiver_frozen, dw, f);
 }
 
+/* Single buffered: a receiver enable clears the frame's flags. RXDFR,
+ * RXFCG, RXFCE and LDEDONE are each "automatically cleared by the RX
+ * enable" (UM 7.2.17, pp. 82-83). A frame lands and stands unreported,
+ * the chip idle (RXAUTR clear); an RXENAB written raw over it leaves
+ * none of the four standing. Once for a good frame, once for one that
+ * fails its FCS. Double buffered the enable drops the bits of the
+ * buffer it is into, which dblbuff.c covers.
+ */
+static const char *
+enable_clears_frame_flags_frozen(dw1000_t *dw, struct fx *f)
+{
+    const uint32_t swing = DW1000_FLG_SYS_STATUS_RXDFR |
+			   DW1000_FLG_SYS_STATUS_RXFCG |
+			   DW1000_FLG_SYS_STATUS_RXFCE |
+			   DW1000_FLG_SYS_STATUS_LDEDONE;
+    const uint16_t fcs   = crc16_ccitt(payload, PAYLOAD_LEN);
+    uint8_t        frame[FRAME_LEN];
+    const char    *why = NULL;
+    uint32_t       status;
+
+    if (TIMING_DBLBUFF)
+	return NULL;                 /* single buffered only */
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+
+    for (int bad = 0; bad <= 1; bad++) {
+	const uint32_t want = bad
+	    ? DW1000_FLG_SYS_STATUS_RXFCE
+	    : (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_LDEDONE);
+
+	memcpy(frame, payload, PAYLOAD_LEN);
+	frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+	frame[PAYLOAD_LEN + 1] = (uint8_t)((fcs >> 8) ^ (bad ? 0xFF : 0));
+
+	dw1000_txrx_off(dw);
+	(void)sim_wait_line(f);
+	evt_reset();
+	if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	    why = "dw1000_rx_start did not start the reception";
+	    goto done;
+	}
+	fx_deliver(f, 0, frame, sizeof(frame), false);
+	status = sim_wait_status(dw, f);
+	if ((status & (want | DW1000_FLG_SYS_STATUS_RXDFR)) !=
+	    (want | DW1000_FLG_SYS_STATUS_RXDFR)) {
+	    why = REASON("SYS_STATUS 0x%08" PRIx32 " once the %s frame"
+			 " landed: its flags are not standing", status,
+			 bad ? "bad" : "good");
+	    goto done;
+	}
+
+	_dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+			    DW1000_FLG_SYS_CTRL_RXENAB);
+	status = sim_wait_status(dw, f);
+	if (status & swing) {
+	    why = REASON("SYS_STATUS 0x%08" PRIx32 " after an RXENAB over"
+			 " the %s frame: the enable left 0x%08" PRIx32
+			 " of RXDFR RXFCG RXFCE LDEDONE standing", status,
+			 bad ? "bad" : "good", status & swing);
+	    goto done;
+	}
+    }
+
+done:
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    evt_reset();
+    return why;
+}
+
+static const char *
+step_enable_clears_frame_flags(dw1000_t *dw, struct fx *f)
+{
+    return frozen(enable_clears_frame_flags_frozen, dw, f);
+}
+
 int
 main(void)
 {
@@ -15158,6 +15237,8 @@ main(void)
 	     step_autoack_completion_pass(&sdw, sf));
 	step("W4R_TIM delays the WAIT4RESP receiver",
 	     step_w4r_tim_delays_receiver(&sdw, sf));
+	step("single buffered, a receiver enable clears the frame's flags",
+	     step_enable_clears_frame_flags(&sdw, sf));
     }
 
     dw1000_txrx_off(&dw);

@@ -613,6 +613,13 @@ expiry.
   `tests/probe/smoke.c` the sender step, which runs every `rx_clear`
   part against what the bench read
   (`tests/emulation/timing.c`).
+- **Single buffered, cleared by the host's enable** (UM §7.2.17, pp.
+  82-83: "automatically cleared by the RX enable"): the host's `RXENAB`,
+  immediate or delayed, clears `LDEDONE RXDFR RXFCG RXFCE` when it turns
+  the receiver on. The chip's own turn-ons (`WAIT4RESP`, `RXAUTR`, the
+  one after an automatic ACK) leave them: for these four bits the manual
+  does not say which turn-ons "the RX enable" covers. Test:
+  `step_enable_clears_frame_flags`.
 - **A dropped receiver enable** (`dw1000_emulation_drop_next_rx_enable()`):
   the next `RXENAB` is taken and nothing follows, the receiver left as
   it was. It stands for an enable lost on the bus or ignored by the

@@ -150,7 +150,8 @@ void e_status_write_both_held_locked(struct emu_core *c, size_t offset,
  * Two cases are left alone, neither measured: both buffers held, where
  * the IC's buffer still carries a frame the host has not read, and
  * RXAUTR set. In both the next frame into the buffer overwrites them.
- * Called at a receiver turn-on (e_rx_arm_timeouts_locked()).
+ * Called at a receiver turn-on (e_rx_arm_timeouts_locked()). Single
+ * buffered, the host's enable is e_status_host_enable_locked()'s.
  */
 void e_status_enable_set_locked(struct emu_core *c) {
     if (!c->dblbuff || (c->pending >= 2))
@@ -162,6 +163,29 @@ void e_status_enable_set_locked(struct emu_core *c) {
 				   (8 * E_SYS_STATUS_SWING_BYTE));
 
     E_REG_KEY(c, SYS_STATUS)->data[c->rbp_ic][E_SYS_STATUS_SWING_BYTE] &=
+	(uint8_t)~mask;
+}
+
+/* Single buffered, the host's receiver enable drops the frame's flags
+ * from the one set: RXDFR, RXFCG, RXFCE and LDEDONE are each
+ * "automatically cleared by the RX enable" (UM 7.2.17, pp. 82-83). The
+ * host's RXENAB, immediate or delayed, when it turns the receiver on.
+ *
+ * The chip's own turn-ons are left alone: WAIT4RESP's, the RXAUTR
+ * re-enable, the one after an automatic ACK. For these four bits the
+ * manual says "the RX enable", where for RXPRD, RXPHE and the other
+ * single bits it says "the next receiver enable, including those caused
+ * by the RXAUTR auto-re-enable"; which turn-ons "the RX enable" covers
+ * it does not say. Double buffered, e_status_enable_set_locked().
+ */
+void e_status_host_enable_locked(struct emu_core *c) {
+    if (c->dblbuff)
+	return;
+
+    const uint8_t mask = (uint8_t)(E_MSK_SYS_STATUS_SWING >>
+				   (8 * E_SYS_STATUS_SWING_BYTE));
+
+    E_REG_KEY(c, SYS_STATUS)->data[0][E_SYS_STATUS_SWING_BYTE] &=
 	(uint8_t)~mask;
 }
 
