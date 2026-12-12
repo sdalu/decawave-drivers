@@ -980,7 +980,11 @@ changes since 1.8.1 a host may have to act on.
   completion keeps that state the same way, `rxauto` off, where it
   booked idle over the `WAIT4RESP` receiver still up behind a frame
   from before the send, and the next send was dropped into it. Under
-  `rxauto` it books idle as before.
+  `rxauto` it books idle as before. With the receiver wanted
+  (`rx_keep_on`, or a `dw1000_rx_start()` recorded over the send) it
+  turns the transceiver off instead, keeping the events, and enables
+  the receiver, where it was left down: the `TRXOFF`'s three SPI
+  writes more.
 - A send abandoned on the air (`dw1000_txrx_idle()`, or any `TRXOFF`
   the driver writes over a send in progress) has `TXFRB`, `TXPRS` and
   `TXPHS` cleared with it; `TXFRS` is kept. One `SYS_STATUS` write

@@ -3548,7 +3548,11 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
     // unless that receiver was the only one enabled since the flags
     // were known clear (rx_w4r_alone), or under rxauto, where every send
     // idles the transceiver first and a single buffered good frame
-    // leaves the chip idle. The next frame is the response.
+    // leaves the chip idle. The next frame is the response. With the
+    // receiver wanted (rx_want), kept it would never come back: the
+    // transceiver is taken down instead, the events kept, which leaves
+    // the chip idle whichever frame it was, and the restore below
+    // enables it.
     if (status & DW1000_FLG_SYS_STATUS_RXFCG) {
 	const bool w4r_kept = dw->rx_w4r_taken &&
 	    (dw->state == DW1000_STATE_RX_W4R) &&
@@ -3558,6 +3562,8 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
 	    _dw1000_state_rx_answered(dw, false);
 	    if (! (dw->config->dblbuff && rxautr))
 		_dw1000_state_rx_frame_in(dw, false);
+	} else if (dw->rx_want != DW1000_RX_WANT_NONE) {
+	    _dw1000_txrx_off(dw, 0);
 	}
     } else if ((status & (DW1000_MSK_SYS_STATUS_ALL_RX_TO |
 			  DW1000_MSK_SYS_STATUS_ALL_RX_ERR)) &&

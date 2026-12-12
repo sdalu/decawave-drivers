@@ -9122,6 +9122,124 @@ static const char *
 step_w4r_taken_polled_standing_frame(dw1000_t *dw, struct fx *f)
 { return w4r_taken_frame(dw, f, W4R_POLLED); }
 
+/* The polled twin with a receiver wanted: rx_keep_on (@p once false) or
+ * a dw1000_rx_start() recorded over the send (@p once true). A frame
+ * stands from before a response-expected send, the completion and then
+ * the response are acknowledged by a polling host. The acknowledgement
+ * cannot tell the standing frame from the response; with the receiver
+ * wanted it takes the transceiver down (TRXOFF, events kept), which
+ * leaves the chip idle whichever it was, and the restore enables the
+ * receiver: RX, PMSC 5, and the next frame is received. */
+static const char *
+w4r_taken_polled_wanted(dw1000_t *dw, struct fx *f, bool once)
+{
+    uint8_t	   frame[FX_BURST_FRAME_LEN];
+    struct fx_policy *p;
+    const char	  *why = NULL;
+    uint32_t	   status;
+    unsigned	   pmsc;
+
+    if (TIMING_DBLBUFF)
+	return NULL;		     /* single buffered only */
+
+    sim_cfgp->rx_keep_on = once ? 0 : 1;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver	     = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    /* A frame in, left unreported. */
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    fx_burst_frame(frame, 0x71);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    (void)sim_wait_line(f);
+
+    /* The send, a start recorded over it for @p once, its completion
+     * acknowledged by the polling host. */
+    if (once) {
+	fx_lock(f)->hold_for_step = true;
+	fx_unlock(f);
+    }
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    if (once) {
+	if (!hold_taken(f)) {
+	    why = "the medium holds no completion for the send";
+	    goto done;
+	}
+	if ((dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) ||
+	    (dw->rx_want != DW1000_RX_WANT_ONCE)) {
+	    why = "dw1000_rx_start over the send was not recorded";
+	    goto done;
+	}
+	fx_release_held(f);
+    }
+    status = sim_wait_status(dw, f);
+    if (!(status & DW1000_FLG_SYS_STATUS_TXFRS)) {
+	why = "no TXFRS to acknowledge";
+	goto done;
+    }
+    dw1000_tx_clear_status_done(dw);
+    if ((dw->state != DW1000_STATE_RX_W4R) || !dw->rx_w4r_taken) {
+	why = REASON("state %u, rx_w4r_taken %u after the polled"
+		     " completion: not RX_W4R taken outside a pass",
+		     (unsigned)dw->state, (unsigned)dw->rx_w4r_taken);
+	goto done;
+    }
+
+    /* The response, then the polled acknowledgement. */
+    fx_burst_frame(frame, 0x72);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    status = sim_wait_status(dw, f);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXFCG)) {
+	why = REASON("no RXFCG (0x%08" PRIx32 "): the case under test never"
+		     " arose", status);
+	goto done;
+    }
+    dw1000_rx_clear_status_done(dw);
+    pmsc = sys_state_pmsc(dw);
+    if ((dw->state != DW1000_STATE_RX) || (pmsc != 5)) {
+	why = REASON("state %u, PMSC %u after the polled acknowledgement,"
+		     " the receiver wanted (%s): not RX and listening",
+		     (unsigned)dw->state, pmsc, once ? "ONCE" : "KEEP");
+	goto done;
+    }
+
+    /* The next frame is received. */
+    fx_burst_frame(frame, 0x73);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    status = sim_wait_status(dw, f);
+    if (!(status & DW1000_FLG_SYS_STATUS_RXFCG))
+	why = REASON("no RXFCG for the next frame (0x%08" PRIx32 ")",
+		     status);
+
+done:
+    fx_lock(f)->hold_for_step = false;
+    fx_unlock(f);
+    sim_cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    evt_reset();
+    return why;
+}
+
+static const char *
+step_w4r_taken_polled_keep_on(dw1000_t *dw, struct fx *f)
+{ return w4r_taken_polled_wanted(dw, f, false); }
+
+static const char *
+step_w4r_taken_polled_once(dw1000_t *dw, struct fx *f)
+{ return w4r_taken_polled_wanted(dw, f, true); }
+
 /* rx_keep_on, a host that polls, single buffered: the chip is idle once
  * a good frame is in, and the acknowledgement of that frame
  * (dw1000_rx_clear_status_done()) is where the receiver the policy
@@ -13570,6 +13688,12 @@ main(void)
 	step("a polled acknowledgement of a frame standing before a polled"
 	     " completion keeps RX_W4R",
 	     step_w4r_taken_polled_standing_frame(&sdw, sf));
+	step("rx_keep_on: a polled acknowledgement after a frame standing"
+	     " before the send puts the receiver back",
+	     step_w4r_taken_polled_keep_on(&sdw, sf));
+	step("a start recorded over the send is made at a polled"
+	     " acknowledgement after a frame standing before it",
+	     step_w4r_taken_polled_once(&sdw, sf));
 	step("a polled host reads frames in a row under rxauto",
 	     step_polled_frames_rxauto(&sdw, sf));
 	step("a polled host reads frames in a row under rx_keep_on and rxauto",

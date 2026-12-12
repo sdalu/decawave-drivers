@@ -1280,7 +1280,8 @@ bool dw1000_process_events(dw1000_t *dw) {
 		    DW1000_FLG_SYS_STATUS_RXFCG   |
 		    DW1000_FLG_SYS_STATUS_RXFCE   |
 		    DW1000_FLG_SYS_STATUS_LDEDONE |
-		    DW1000_FLG_SYS_STATUS_LDEERR)) == DW1000_FLG_SYS_STATUS_RXDFR);
+		    DW1000_FLG_SYS_STATUS_LDEERR)) ==
+	 DW1000_FLG_SYS_STATUS_RXDFR);
     if (lde_absent)
 	processed = true;
 
