@@ -203,6 +203,9 @@ static struct {
 				 * later or not, either is right */
     uint32_t landed;		/* receive events a landing raised in this
 				 * call, the driver not having read them */
+    bool     err_owed;		/* a receive error or timeout the model
+				 * raised, not reported yet */
+    bool     configured;	/* dw1000_configure() ran in the sequence */
     const char *known;		/* a known driver bug's signature fired */
     char     why[192];		/* the first violation the oracle saw */
 } o;
@@ -324,12 +327,16 @@ __wrap_dw1000_now(void)
     return (sim != NULL) ? (sim_now() * 10000u) / 638976u : 0;
 }
 
+#define ERR_TO_BITS	(DW1000_MSK_SYS_STATUS_ALL_RX_TO  |		\
+			 DW1000_MSK_SYS_STATUS_ALL_RX_ERR)
+
 #define RX_EVENT_BITS	(DW1000_FLG_SYS_STATUS_RXFCG      |		\
 			 DW1000_FLG_SYS_STATUS_RXDFR      |		\
 			 DW1000_MSK_SYS_STATUS_ALL_RX_TO  |		\
 			 DW1000_MSK_SYS_STATUS_ALL_RX_ERR)
 
 static bool frames_pending(void);
+static const char *known(void);
 
 /* The SPI header: register file and offset. */
 static uint8_t
@@ -618,6 +625,7 @@ cb_rx_ok(dw1000_t *d, uint32_t status, size_t length, bool ranging)
 static void
 cb_rx_error(dw1000_t *d, uint32_t status)
 {
+    o.err_owed = false;
     if (status & DW1000_FLG_SYS_STATUS_RXOVRR)
 	frames_lost(F_LOST_OVERRUN);
     if (cfg.cb == CB_RXSTART)
@@ -628,6 +636,7 @@ static void
 cb_rx_timeout(dw1000_t *d, uint32_t status)
 {
     (void)d; (void)status;
+    o.err_owed = false;
 }
 
 static void
@@ -744,6 +753,7 @@ h_off(void)
 	o.known = "O1";
     frames_lost(F_LOST_OFF);
     sends_lost();
+    o.err_owed = false;
 }
 
 /* Under rx_keep_on the receiver stays down after it, as documented,
@@ -762,6 +772,7 @@ static void
 h_configure(void)
 {
     o.in_configure = true;
+    o.configured   = true;
     (void)dw1000_configure(&dw, &radio);
     o.in_configure = false;
     if (sends_lost())
@@ -826,6 +837,8 @@ h_poll_rx(void)
 
     if (st == 0)
 	return;
+    if (st & ERR_TO_BITS)
+	o.err_owed = false;
     if (st & DW1000_FLG_SYS_STATUS_RXFCG) {
 	/* Pointers aligned, nothing held: RXFCG is the chip's record of
 	 * its last reception (DW1000.md), no frame. */
@@ -1062,6 +1075,21 @@ inv_resets(void)
 	   " (dw1000_emulation_rx_resets_exposed())";
 }
 
+/* RXAUTR clear, each receive error or timeout the model raised is
+ * reported (rx_error, rx_timeout, a polled read), or dropped by a
+ * documented cause (txrx_off): found once no such event stands any
+ * more, or at the bound. */
+static const char *
+inv_errors(void)
+{
+    if (!o.err_owed ||
+	((status_of(true) | status_of(false)) & ERR_TO_BITS))
+	return NULL;
+    if (o.configured && (known() == NULL))
+	o.known = "L1E";
+    return "a receive error or timeout cleared and never reported";
+}
+
 static const struct invariant {
     const char *(*check)(void);
 } invariants[] = {
@@ -1071,6 +1099,7 @@ static const struct invariant {
     { inv_want         },
     { inv_rxenab       },
     { inv_resets       },
+    { inv_errors       },
 };
 
 /* At the bound: what a host would do next to take what stands
@@ -1080,6 +1109,11 @@ inv_left(void)
 {
     const unsigned consumed = dw.tx_consumed - o.consumed0;
 
+    if (o.err_owed) {
+	if (o.configured && (known() == NULL))
+	    o.known = "L1E";
+	return "a receive error or timeout standing, never reported";
+    }
     for (unsigned id = 0; id < o.frames; id++)
 	if (o.fate[id] == F_PENDING) {
 	    snprintf(why, sizeof(why), "frame %u was received and never"
@@ -1129,6 +1163,19 @@ input_run(unsigned m, bool g)
     const unsigned frames = o.frames;
 
     inputs[m].run(g);
+    /* Under RXAUTR the chip's own re-enable drops a failure the host
+     * may never see (DW1000.md, "RXPHE does not persist to a later
+     * RXFCG under RXAUTR", "RXAUTR loses frames the host never sees
+     * fail"): no error is owed there. */
+    if (!cfg.rxauto &&
+	((status_of(true) | status_of(false)) & ~before & ERR_TO_BITS))
+	o.err_owed = true;
+    /* A completion of a response-expected send: WAIT4RESP's enable
+     * clears a receive error or timeout standing (UM 7.2.17). */
+    if (o.err_owed && (inputs[m].run == m_tx_done) &&
+	!((status_of(true) | status_of(false)) & ERR_TO_BITS) &&
+	(known() == NULL))
+	o.known = "T1E";
     if (g) {
 	o.landed    |= (status_of(true) | status_of(false)) & ~before &
 		       RX_EVENT_BITS;
@@ -1327,6 +1374,13 @@ static const struct {
     { "R1", "R1: dw1000_rx_clear_status_done() writes the receiver reset"
 	    " with the receiver up (dw1000_emulation_rx_resets_exposed())",
       "single-noauto-keep-poll-none rx,rx@bad_fcs#4,tx_resp,~tx_done" },
+    { "L1E", "L1E: in a sequence with a dw1000_configure(), a receive"
+	     " error or timeout cleared, or left standing, and never"
+	     " reported (inv_errors())",
+      "double-noauto-keep-event-none rx,configure@good#1,~bad_fcs" },
+    { "T1E", "T1E: a response-expected send started over a receive error"
+	     " or timeout not reported: WAIT4RESP's enable clears it",
+      "double-noauto-nokeep-event-none rx,rx@bad_fcs#4,tx_resp,~tx_done" },
 };
 
 static const char *

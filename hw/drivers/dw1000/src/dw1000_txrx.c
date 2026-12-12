@@ -1373,6 +1373,22 @@ bool dw1000_process_events(dw1000_t *dw) {
 	dw->rx_delayed = 0;
     }
 
+    // Double buffered, RXFCE with the pointers on one buffer and no
+    // detect bit is the chip's record of a failed reception, as RXFCG is
+    // of a good one (_dw1000_rx_error_due()): the error it stood for was
+    // reported by the pass that read it with its detect bits. Taken out
+    // of the word, with the RXDFR and LDEDONE that went with it, or that
+    // error is reported a second time.
+    if (cfg->dblbuff && (status & DW1000_FLG_SYS_STATUS_RXFCE) &&
+	! (status & (DW1000_FLG_SYS_STATUS_RXFCG  |
+		     DW1000_FLG_SYS_STATUS_RXPRD  |
+		     DW1000_FLG_SYS_STATUS_RXSFDD |
+		     DW1000_FLG_SYS_STATUS_RXPHD)) &&
+	(((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+	 ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0)))
+	status &= ~(DW1000_FLG_SYS_STATUS_RXFCE | DW1000_FLG_SYS_STATUS_RXDFR |
+		    DW1000_FLG_SYS_STATUS_LDEDONE);
+
     // UM §7.2.17 (p. 88, the NOTE under RXDFR): RXDFR with neither RXFCG
     // nor RXFCE, and neither LDEDONE nor LDEERR, means the LDE code is
     // not loaded or not running. No frame to report: taken the errors'
@@ -2198,22 +2214,24 @@ static bool _dw1000_rx_start_held(const dw1000_t *dw, uint32_t status) {
 	 ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0));
 }
 
-/* Whether @p status carries a receive error or timeout standing: RXFCE
- * only beside a detect bit (RXPRD, RXSFDD, RXPHD). Double buffered, with
- * the pointers on one buffer, RXFCE alone is the chip's record of a
- * failed reception, which no status write clears and the next enable
- * resets (DW1000.md, "With the buffer pointers aligned"), as RXFCG is
- * (_dw1000_rx_stale()): a frame reported, the clear takes the detect
- * bits, and the record stays. */
-static bool _dw1000_rx_error_due(uint32_t status) {
+/* Whether @p status carries a receive error or timeout standing whose
+ * interrupt @p mask unmasks: RXFCE only beside a detect bit (RXPRD,
+ * RXSFDD, RXPHD). Double buffered, with the pointers on one buffer,
+ * RXFCE alone is the chip's record of a failed reception, which no
+ * status write clears and the next enable resets (DW1000.md, "With the
+ * buffer pointers aligned"), as RXFCG is (_dw1000_rx_stale()): a frame
+ * reported, the clear takes the detect bits, and the record stays. The
+ * detect bits are read from @p status, not from the mask: SYS_MASK never
+ * carries them, and an error stands whatever their mask. */
+static bool _dw1000_rx_error_due(uint32_t status, uint32_t mask) {
     const uint32_t detect = DW1000_FLG_SYS_STATUS_RXPRD  |
 			    DW1000_FLG_SYS_STATUS_RXSFDD |
 			    DW1000_FLG_SYS_STATUS_RXPHD;
-    if (status & ((DW1000_MSK_SYS_STATUS_ALL_RX_ERR &
-		   ~(uint32_t)DW1000_FLG_SYS_STATUS_RXFCE) |
-		  DW1000_MSK_SYS_STATUS_ALL_RX_TO))
+    if (status & mask & ((DW1000_MSK_SYS_STATUS_ALL_RX_ERR &
+			  ~(uint32_t)DW1000_FLG_SYS_STATUS_RXFCE) |
+			 DW1000_MSK_SYS_STATUS_ALL_RX_TO))
 	return true;
-    return (status & DW1000_FLG_SYS_STATUS_RXFCE) && (status & detect);
+    return (status & mask & DW1000_FLG_SYS_STATUS_RXFCE) && (status & detect);
 }
 
 /* Whether a start's second status read (@p now) shows a receive event
@@ -2377,7 +2395,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	uint32_t mask = dw->sys_mask;
 	if (dw->rx_irq_held)
 	    mask &= ~(uint32_t)_DW1000_MSK_SYS_MASK_SWING;
-	if (_dw1000_rx_error_due(seen & mask)) {
+	if (_dw1000_rx_error_due(seen, mask)) {
 	    _dw1000_rx_record(dw, rx_mode,
 			      dw->rx_want == DW1000_RX_WANT_KEEP);
 	    return 0;

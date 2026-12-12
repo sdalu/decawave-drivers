@@ -441,6 +441,8 @@ Each fix is designed when its path is first used.
 | W1 | after W1a, a frame received and never reported when a delayed receive (`DW1000_RX_DELAYED`) times out around a landing | a delayed receive (and, in one case, a reconfigure while listening) |
 | W2P | a `SYS_STATUS` clear or an HRBPT outside a pass wipes an event landed after the read | the polled receive API |
 | E1P | the polled acknowledgement's restore enables over the chip's stale RXFCE record | the polled receive API |
+| L1E | a receive error or timeout cleared, or left standing, and never reported, in a sequence with a `dw1000_configure()` while listening (`inv_errors()`) | a reconfigure while listening; reachable in the nodes' configuration (`rx,configure@good#1,~bad_fcs`), which configures once |
+| T1E | a response-expected send started over a receive error or timeout not reported: `WAIT4RESP`'s enable clears it (UM 7.2.17) | not met in the nodes' configuration; the probe sends no response-expected frame |
 
 **Cost**: one design each; the explorer checks the fix by losing its
 `expected[]` entry.

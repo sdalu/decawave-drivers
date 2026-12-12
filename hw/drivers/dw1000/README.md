@@ -1227,6 +1227,19 @@ changes since 1.8.1 a host may have to act on.
   read and the read after the `TRXOFF` (zeros, a failed read). It took that read for a sample, which
   could move the lead's 99th percentile. Retry; suspect the bus if it
   repeats.
+- Double buffered, RXAUTR clear, a restore (the polled acknowledgement
+  `dw1000_tx_clear_status_done()`, a refused send, `dw1000_configure()`)
+  or the pass's reconcile no longer enables the receiver over a CRC
+  error standing unreported with its interrupt unmasked: it is recorded
+  and made by that error's pass, which reports it (`rx_error`,
+  `rx_bad_frame`) and resets the receiver (UM §4.1.6). The enable
+  cleared it unreported: `RXFCE` was judged with its detect bits,
+  which `SYS_MASK` never carries, through the mask. A host that idles
+  and acknowledges before each send (Spank) met it. No SPI access more.
+- Double buffered, the pass no longer reports the chip's record of a
+  failed reception (`RXFCE` with the buffer pointers on one buffer and
+  no detect bit) as a second CRC error after the pass that reported it.
+  No SPI access more.
 
 ### 1.8.1
 

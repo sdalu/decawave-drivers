@@ -4471,6 +4471,87 @@ step_w1a_overrun_rxauto_up(dw1000_t *dw, struct fx *f)
 }
 
 
+/* F-M1, the nodes' send: double buffered, RXAUTR clear, rx_keep_on. A
+ * frame fails its CRC and stands unreported; the host idles the
+ * transceiver and acknowledges the last completion, as Spank does before
+ * each send (dw1000_txrx_idle(), dw1000_tx_clear_status_done()), then
+ * sends. The restore in the acknowledgement does not enable over the
+ * error: its interrupt is unmasked, a pass is due for it, and that pass
+ * reports it once (rx_error, rx_bad_frame) and resets the receiver (UM
+ * 4.1.6), though the detect bits beside RXFCE are never in SYS_MASK.
+ * With @p spank false the send alone: the pass over the send reports the
+ * error, and the completion's pass does not report the chip's record of
+ * it (the pointers on one buffer, no detect bit) a second time.
+ */
+static void
+fm_policy(struct fx *f, unsigned burst, int corrupt, bool hold)
+{
+    struct fx_policy *p = fx_lock(f);
+
+    p->burst         = burst;
+    p->corrupt       = corrupt;
+    p->hold_for_step = hold;
+    fx_unlock(f);
+}
+
+static const char *
+fm1_run(dw1000_t *dw, struct fx *f, bool spank)
+{
+    uint8_t     payload[10] = { 0 };
+    uint32_t    st;
+    const char *why;
+    int         rc;
+
+    g_config->rxauto          = 0;
+    g_config->rx_keep_on      = 1;
+    g_config->cb.rx_bad_frame = cb_rx_bad_probe;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&bad_probe, 0, sizeof(bad_probe));
+    fm_policy(f, 0, 0, false);
+    if ((why = deliver(dw, f)) != NULL)         /* one damaged frame */
+	return why;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCE, &st))
+	return REASON("no RXFCE standing (0x%08" PRIx32 ")", st);
+
+    if (spank) {
+	dw1000_txrx_idle(dw);
+	dw1000_tx_clear_status_done(dw);
+    }
+    fm_policy(f, 0, -1, true);
+    rc = dw1000_tx_send(dw, payload, sizeof(payload), DW1000_TX_IMMEDIATE);
+    if (rc != 0)
+	return REASON("send refused (%d)", rc);
+    if (! hold_taken(f))
+	return "the medium did not hold the completion";
+
+    bad_probe.active = true;
+    dw1000_process_events(dw);                  /* the pass over the send */
+    if (! release_tx_done(f))
+	return "no completion released";
+    dw1000_process_events(dw);                  /* the completion's pass */
+    bad_probe.active = false;
+    if ((bad_probe.error_count != 1) || (bad_probe.bad_count != 1))
+	return REASON("one damaged frame: rx_error ran %u times,"
+		      " rx_bad_frame %u, want 1 and 1",
+		      bad_probe.error_count, bad_probe.bad_count);
+    return NULL;
+}
+
+static const char *
+step_fm1_error_reported_once(dw1000_t *dw, struct fx *f, bool spank)
+{
+    const char *why = fm1_run(dw, f, spank);
+
+    fm_policy(f, 0, -1, false);
+    g_config->cb.rx_bad_frame = NULL;
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 0;
+    bad_probe.active     = false;
+    return why;
+}
+
+
 int
 main(void)
 {
@@ -4681,6 +4762,10 @@ main(void)
                                     step_w1a_error_rxauto_up(&dw, f));
     step("W1a: under RXAUTR the receiver is up after an overrun's recovery",
                                     step_w1a_overrun_rxauto_up(&dw, f));
+    step("F-M1: a CRC error standing over Spank's idle and acknowledgement"
+	 " is reported once", step_fm1_error_reported_once(&dw, f, true));
+    step("F-M1: a CRC error handed over a send is reported once, not again"
+	 " from the chip's record", step_fm1_error_reported_once(&dw, f, false));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);
