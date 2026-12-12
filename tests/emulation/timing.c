@@ -13185,6 +13185,14 @@ polled_overrun(dw1000_t *dw, struct fx *f, bool rxauto)
 		     "): the overrun was not recovered", status);
 	goto done;
     }
+    /* UM 4.3.5 (p. 39): both frames are corrupted and "must be
+     * discarded"; the other buffer's is not offered to the poller. */
+    if (status & DW1000_FLG_SYS_STATUS_RXFCG) {
+	why = REASON("RXFCG stands after the acknowledgement (0x%08" PRIx32
+		     "): the frame the overrun corrupted is offered",
+		     status);
+	goto done;
+    }
     if (!evt.rx_error ||
 	!(evt.rx_error_status & DW1000_FLG_SYS_STATUS_RXOVRR)) {
 	why = REASON("rx_error %s (status 0x%08" PRIx32 ") at the"

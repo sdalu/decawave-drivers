@@ -506,6 +506,19 @@ Tests: `tests/emulation/timing.c`, `step_airtime_phases_and_cut`,
 `LDEDONE RXDFR RXFCG RXFCE`, a good CRC moving `ICRBP` and a bad one not,
 `RXOVRR` when both buffers are held. `DIS_DRXB` selects it.
 
+- **Overrun corruption** (UM §4.3.5, p. 39: "The RX_FINFO, RX_TIME and
+  RX_FQUAL registers are affected"; UM §7.2.18, p. 93): at each
+  overrun the model writes every bit of `RX_FINFO`, `RX_TIME` and
+  `RX_FQUAL` to 1 in both sets. The manual gives no value; all ones is
+  one no frame of the model's carries (`RXPSR`, `RXNSPL` read 0), and a
+  test may rely only on the registers no longer being the frame's.
+  `RX_BUFFER`, which the manual does not name, keeps the frames; the
+  status bits and pointers are untouched. The "errored state which may
+  persist" until a receiver-only reset is not modelled: the next frame
+  into a buffer writes it whole. Tests: `step_overrun`,
+  `step_overrun_recovered_in_the_pass` (`tests/emulation/dblbuff.c`),
+  `step_polled_overrun_*` (`tests/emulation/timing.c`).
+
 | `RXAUTR` re-enables after              | Double buffered | Single buffered |
 |----------------------------------------|-----------------|-----------------|
 | a good frame                           | yes             | no              |
@@ -619,8 +632,9 @@ frame arrives                                   + lde_delay
   `TX_POWER`, `OTP_IF` (but `LDELOAD`), `DRX_CONF` (but `DRX_PRETOC`, `DRX_TUNE2`,
   `RXPACC_NOSAT`, `DRX_CAR_INT`).
 - **Errata 1.4**: none of TX-1, RX-1, IRQ-1.
-- **Overrun corruption**: UM §4.3.5 corrupts the buffered frames; here
-  they survive.
+- **The overrun's persisting error state** (UM §4.3.5, figure 14): the
+  receiver-only reset it calls for changes nothing here (above, "The
+  soft reset"); `RX_BUFFER` keeps the frames.
 - **Frames overlapping on the air**: a frame arriving while another
   is in progress over its airtime is dropped with a warning.
 - **A frame during an LDE phase**: dropped with a warning, the pending

@@ -356,6 +356,7 @@ void e_rx_arm_timeouts_locked(struct emu_core *c, uint64_t from_full);
 void e_dblbuff_publish_locked(struct emu_core *c);
 void e_dblbuff_toggle_host_locked(struct emu_core *c);
 void e_dblbuff_advance_ic_locked(struct emu_core *c);
+void e_dblbuff_corrupt_locked(struct emu_core *c);
 void e_rx_phase_cut_locked(struct emu_core *c);
 bool e_rx_arrival_locked(struct emu_core *c, emu_time_t now,
                          const struct emu_rx *rx, bool *taken);

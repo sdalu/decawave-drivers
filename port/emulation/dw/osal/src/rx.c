@@ -124,6 +124,32 @@ void e_dblbuff_advance_ic_locked(struct emu_core *c) {
 	      c->rbp_ic, c->rbp_host, c->pending);
 }
 
+/* An overrun has corrupted the frames both buffers hold.
+ *
+ * UM 4.3.5 (p. 39): "The overrun condition results in the corruption of
+ * the good frames previously received. The RX_FINFO, RX_TIME and
+ * RX_FQUAL registers are affected." Also UM 7.2.18 (p. 93) for RX_FINFO.
+ * The manual names the three registers, both buffers, and no value: the
+ * model writes every bit of the three to 1 in both sets, a value no
+ * frame of the model's carries (RX_FINFO's RXPSR and RXNSPL are 0 for
+ * every one), so that a read tells the frame is no longer there. It
+ * claims nothing more: RX_BUFFER, which the manual does not name, is
+ * left, and so are the status bits and the pointers.
+ */
+void e_dblbuff_corrupt_locked(struct emu_core *c) {
+    static const int corrupted[] = {
+	DW1000_REG_RX_FINFO, DW1000_REG_RX_TIME, DW1000_REG_RX_FQUAL,
+    };
+
+    for (size_t i = 0 ; i < sizeof(corrupted)/sizeof(corrupted[0]) ; i++) {
+	struct e_register *r = E_REG(c, corrupted[i]);
+	memset(r->data[0], 0xff, r->size);
+	memset(r->data[1], 0xff, r->size);
+    }
+    EMU_DEBUG("dblbuff: overrun, RX_FINFO, RX_TIME, RX_FQUAL corrupted"
+	      " in both sets");
+}
+
 
 /* The plan of the frame arriving now: the queue's head, taken off it, or
  * the default. The plan is read before the core is let go of: a popped
@@ -570,6 +596,11 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 
 	EMU_WARNING("receiver overrun: both buffers hold a frame the"
 		    " host has not read out");
+
+	/* UM 4.3.5 (p. 39): "The overrun condition results in the
+	 * corruption of the good frames previously received. The
+	 * RX_FINFO, RX_TIME and RX_FQUAL registers are affected." */
+	e_dblbuff_corrupt_locked(c);
 
 	/* UM 4.3.5: "assuming RX auto-re-enable is enabled (by
 	 * RXAUTR) the receiver will begin looking for preamble

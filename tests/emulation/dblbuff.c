@@ -159,6 +159,17 @@ buffered_frame_id(dw1000_t *dw)
     return byte;
 }
 
+/* RX_FINFO's RXFLEN in the set the host is on (UM 7.2.18): the length
+ * of the frame that buffer holds, while the frame is intact.
+ */
+static unsigned
+buffered_finfo_len(dw1000_t *dw)
+{
+    uint32_t finfo = _dw1000_reg_read32(dw, DW1000_REG_RX_FINFO,
+					DW1000_OFF_NONE);
+    return DW1000_GET_VAL(finfo, RX_FINFO_RXFLEN);
+}
+
 /* What the rx_ok callback of step_hold_survives_txrx_off() records.
  *
  * Inactive for every other step: dw1000_initialise() only unmasks the
@@ -264,6 +275,19 @@ static struct {
     bool     next_taken;        /* the model completed the next frame    */
     int32_t  cint_second;       /* reported for that frame, next pass    */
 } car_probe;
+
+/* What step_overrun_recovered_in_the_pass() records: every rx_ok and
+ * rx_error of its pass, the length and stamp the first rx_ok read, and
+ * the word rx_error was handed.
+ */
+static struct {
+    bool     active;
+    unsigned rx_ok;
+    unsigned rx_error;
+    size_t   len_ok;            /* the length the first rx_ok was handed */
+    uint64_t rmarker_ok;        /* ... and the RX_TIME it read           */
+    uint32_t st_error;          /* the word rx_error was handed          */
+} ovr_probe;
 
 /* What step_rx_diagnostics_are_the_frames() records, as car_probe does
  * for the integrator: what dw1000_rx_get_diagnostics() reported for the
@@ -525,6 +549,12 @@ cb_rx_bad_probe(dw1000_t *dw, uint32_t status, size_t length)
 static void
 cb_rx_error_probe(dw1000_t *dw, uint32_t status)
 {
+    if (ovr_probe.active) {
+	ovr_probe.rx_error++;
+	ovr_probe.st_error = status;
+	return;
+    }
+
     if (bad_probe.active) {
 	bad_probe.error_count++;
 	bad_probe.error_seq    = ++bad_probe.seq;
@@ -590,6 +620,15 @@ static void
 cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 {
     (void)len; (void)rng;
+
+    if (ovr_probe.active) {
+	(void)status;
+	if (ovr_probe.rx_ok++ == 0) {
+	    ovr_probe.len_ok     = len;
+	    ovr_probe.rmarker_ok = dw1000_rx_get_rmarker_time(dw);
+	}
+	return;
+    }
 
     if (rearm_probe.active) {
 	(void)status;
@@ -1006,16 +1045,25 @@ step_overrun(dw1000_t *dw, struct fx *f)
 		      sys_status(dw));
 
     /* The two buffers hold the first two frames of the burst; the third
-     * was abandoned, so neither buffer carries it.
+     * was abandoned, so neither buffer carries it. UM 4.3.5 (p. 39):
+     * the overrun corrupts the good frames previously received, "The
+     * RX_FINFO, RX_TIME and RX_FQUAL registers are affected": in both
+     * buffers, RX_FINFO no longer gives the frame's length.
      */
     if (buffered_frame_id(dw) != (int)before)
 	return REASON("the host's buffer holds frame %d, want %u",
 		      buffered_frame_id(dw), before);
+    if (buffered_finfo_len(dw) == FX_BURST_FRAME_LEN)
+	return REASON("the host's buffer still gives the frame's length"
+		      " (%u) after the overrun", FX_BURST_FRAME_LEN);
     clear_rx_status(dw);
     hrbpt(dw);
     if (buffered_frame_id(dw) != (int)(before + 1))
 	return REASON("the other buffer holds frame %d, want %u",
 		      buffered_frame_id(dw), before + 1);
+    if (buffered_finfo_len(dw) == FX_BURST_FRAME_LEN)
+	return REASON("the other buffer still gives the frame's length"
+		      " (%u) after the overrun", FX_BURST_FRAME_LEN);
 
     /* UM 4.3.5: RXOVRR "will be cleared as soon as the host issues the
      * HRBPT command", and the one just issued did release a buffer, so
@@ -1033,6 +1081,71 @@ step_overrun(dw1000_t *dw, struct fx *f)
 		      after, before + 3);
 
     return NULL;
+}
+
+/* The same overrun, reported by the driver's pass. UM 4.3.5 (p. 39):
+ * "Received frames must be discarded due to corruption if an overrun
+ * (RXOVRR) occurs", and the model has corrupted both (RX_FINFO, RX_TIME,
+ * RX_FQUAL). So the pass (_dw1000_rx_overrun_recover()) hands neither to
+ * rx_ok: one rx_error carrying RXOVRR, RXOVRR gone afterwards, the
+ * pointers together.
+ */
+static const char *
+step_overrun_recovered_in_the_pass_body(dw1000_t *dw, struct fx *f)
+{
+    int host, ic;
+    uint32_t st;
+    const char *why;
+
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+
+    if (! deliver_until(dw, f, 3, DW1000_FLG_SYS_STATUS_RXOVRR, PTRS_ANY))
+	return REASON("a third frame with both buffers full did not set"
+		      " RXOVRR once handled (status 0x%08" PRIx32 ")",
+		      sys_status(dw));
+    if (buffered_finfo_len(dw) == FX_BURST_FRAME_LEN)
+	return "the held frame was not corrupted by the overrun: this"
+	       " step would prove nothing";
+
+    memset(&ovr_probe, 0, sizeof(ovr_probe));
+    ovr_probe.active = true;
+    dw1000_process_events(dw);
+    fx_quiet(f);
+    ovr_probe.active = false;
+
+    printf("    pass: %u rx_ok, %u rx_error (0x%08" PRIx32 ")\n",
+	   ovr_probe.rx_ok, ovr_probe.rx_error, ovr_probe.st_error);
+
+    if (ovr_probe.rx_ok != 0)
+	return REASON("rx_ok was handed a frame corrupted by the overrun"
+		      " (%u calls, the first with length %zu, RX_TIME"
+		      " 0x%010" PRIx64 ")", ovr_probe.rx_ok,
+		      ovr_probe.len_ok, ovr_probe.rmarker_ok);
+    if (ovr_probe.rx_error != 1)
+	return REASON("rx_error ran %u times for the overrun, want 1",
+		      ovr_probe.rx_error);
+    if (!(ovr_probe.st_error & DW1000_FLG_SYS_STATUS_RXOVRR))
+	return REASON("rx_error was handed 0x%08" PRIx32 ", without RXOVRR",
+		      ovr_probe.st_error);
+
+    st = sys_status(dw);
+    if (st & DW1000_FLG_SYS_STATUS_RXOVRR)
+	return REASON("RXOVRR stands after the pass (0x%08" PRIx32 ")", st);
+    buffer_pointers(dw, &host, &ic);
+    if (host != ic)
+	return REASON("after the recovery HSRBP is %d and ICRBP is %d",
+		      host, ic);
+    return NULL;
+}
+
+static const char *
+step_overrun_recovered_in_the_pass(dw1000_t *dw, struct fx *f)
+{
+    const char *why = step_overrun_recovered_in_the_pass_body(dw, f);
+    ovr_probe.active = false;
+    dw1000_txrx_off(dw);
+    return why;
 }
 
 /* With DIS_DRXB set there is one buffer. Neither pointer moves however
@@ -3316,6 +3429,8 @@ main(void)
     step("second frame interrupts", step_second_frame_interrupts(&dw, f));
     step("bad crc keeps buffer",    step_bad_crc_keeps_buffer(&dw, f));
     step("three frames overrun",    step_overrun(&dw, f));
+    step("an overrun is recovered in the pass, no frame to rx_ok",
+                                    step_overrun_recovered_in_the_pass(&dw, f));
     step("single buffered",         step_single_buffered(&dw, f));
     step("dblbuff needs rx_error",  step_dblbuff_needs_rx_error(&dw, f));
     step("xtrim above 0x1f refused", step_xtrim_out_of_range(&dw, f));
