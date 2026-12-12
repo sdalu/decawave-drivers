@@ -266,3 +266,101 @@ emulation that the registers hold the forced values for the whole run.
 The driver's TX-1 workaround read-modify-writes `PMSC_CTRL0` for
 `TXCLKS` alone, so a forced `SYSCLKS`/`RXCLKS` survives it, which that
 test checks.
+
+
+## Minor driver findings, deferred
+
+**Status**: deferred. None of these reaches a value the bench measures
+or can hang the radio or the host; each is a fix to make when its code
+is next touched.
+
+### A frame pending across a reconfiguration
+
+**Problem**: `dw1000_configure()` replaces `dw->radio` and
+`dw->rxpacc_adj` while the TRXOFF tail keeps a received, unprocessed
+frame. That frame is then reported with the new configuration's
+constants: power (the PRF's constant A), the RXPACC adjustment, the
+carrier drift. Only a change of PRF, SFD, channel or bit rate shows it.
+No host reconfigures with a frame pending today: the sniffer and the
+probe configure once, before they receive.
+
+**Design**: at a configure that changes one of those, drop the pending
+receive events with the TRXOFF (the frame cannot be reported right), or
+refuse the configure while a frame stands.
+
+**Cost**: one `SYS_STATUS` read in `dw1000_configure()`.
+
+### Radio combinations checked field by field
+
+**Problem**: `dw1000_radio_is_valid()` checks each field alone, not
+bit rate against preamble length or PAC against preamble length
+(`AUDIT.md`, the 850 kb/s and 64-symbol case). A bad pair fails at
+bring-up, not silently.
+
+**Design**: a table of the pairs UM table 6 recommends, refusing the
+others with the same error as a bad field.
+
+**Cost**: a table and a lookup at configure.
+
+### AUTOACK set behind the driver
+
+**Problem**: AUTOACK is tested on the driver's cached `SYS_CFG`, and
+`dw1000_rx_set_timeout()` writes that copy back, clearing an AUTOACK a
+host wrote to the chip directly.
+
+**Design**: document that `SYS_CFG` is the driver's, as `SYS_MASK` is;
+or give AUTOACK a setter that keeps the copy in step.
+
+**Cost**: a sentence, or one setter.
+
+### The carrier integrator under RXAUTR
+
+**Problem**: under RXAUTR the chip may have re-enabled the receiver
+before the pass samples `DRX_CAR_INT`, `DRX_RXPACC_NOSAT` and
+`LDE_THRESH`, and whether the carrier loop updates them during a new
+preamble is not documented (`DESIGN.md`, the samples' section). The
+values reported may then be the next reception's.
+
+**Design**: none without the chip's answer; a bench reading of
+`DRX_CAR_INT` sampled during a preamble would settle whether one is
+needed.
+
+**Cost**: an hour on the bench first.
+
+### Errata RX-1 tested before the TRXOFF
+
+**Problem**: the send functions test Errata RX-1 (a TX write past
+index 127 with a frame held) before their TRXOFF, so a frame landing
+in between passes the test. Only builds with
+`DW1000_WITH_PROPRIETARY_LONG_FRAME` can write past 127, and no
+measured build sets it.
+
+**Design**: test again after the TRXOFF, or move the test after it.
+
+**Cost**: one `SYS_STATUS` read per long send.
+
+### The posix port's unpin without a pin
+
+**Problem**: `probe/port/posix` restores an empty cpuset when
+`dw1000_unpin()` runs without a successful `dw1000_pin()` on that
+thread; the call fails with `EINVAL`, which is ignored.
+
+**Design**: remember whether the pin took, and restore only then.
+
+**Cost**: a flag per thread.
+
+### An SPI error channel in the OSAL
+
+**Problem**: the OSAL's transfers return nothing, and a failed read
+returns zeros (`dw1000.h`, the OSAL contract). The driver detects the
+two values a failed bus gives (all zeros, all ones) where a reading
+cannot take them (`dw1000_read_temp_vbat()`, the lead trial), and
+nothing else.
+
+**Design**: an optional OSAL hook reporting a failed transfer, its
+absence meaning no error reported, so no port has to change; the
+driver clears it at a call's start and refuses a reading it covers.
+
+**Cost**: a hook in the ports that can report one (cf2, ChibiOS,
+MyNewt, the emulation, the probe's posix port, and the nodes'
+bitters and Zephyr glue).
