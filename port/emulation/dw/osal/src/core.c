@@ -200,6 +200,34 @@ void emu_core_irq_stuck(struct emu_core *c, int level) {
     c->irq_stuck = level < 0 ? 0 : level + 1;
 }
 
+unsigned emu_core_rx_resets_exposed(const struct emu_core *c) {
+    return c->rx_resets_exposed;
+}
+
+/* The receiver reset of UM 4.1.6, PMSC_CTRL0 bit 28 written 0 with the
+ * three bits above it 1 (0xE0 in the SOFTRESET octet), written while a
+ * buffer holds a frame the host has not released or the receiver is
+ * enabled: counted, the register taking the write as any other. What
+ * the chip does then is not documented, and the model claims nothing of
+ * it; the count lets a test say the host never asks. Unreleased frame:
+ * double buffered, a buffer pending; single buffered, RXFCG standing. */
+static void e_rx_reset_exposed_locked(struct emu_core *c, uint8_t reg,
+				      size_t offset, const uint8_t *data,
+				      size_t datalen) {
+    const size_t at = DW1000_OFF_PMSC_CTRL0_SOFTRESET;
+
+    if ((reg != DW1000_REG_PMSC) || (offset > at) ||
+	(offset + datalen <= at) || ((data[at - offset] & 0xF0) != 0xE0))
+	return;
+
+    const bool frame = c->dblbuff
+	? (c->pending > 0)
+	: DW1000_GET_FLG(E_REG_IC_READ32_KEY(c, SYS_STATUS),
+			 SYS_STATUS_RXFCG);
+    if (frame || E_IS_STATE(c, RX) || E_IS_STATE(c, RX_WAIT))
+	c->rx_resets_exposed++;
+}
+
 /* The octets a damaged read hands the host, the model left as it is. */
 static void e_spi_fault_locked(struct emu_core *c, uint8_t reg,
 			       uint8_t *data, size_t datalen) {
@@ -270,6 +298,10 @@ void emu_core_spi_write(struct emu_core *c, emu_time_t now, uint8_t reg,
 	e_status_write_both_held_locked(c, offset, status, datalen);
 	data = status;
     }
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    e_rx_reset_exposed_locked(c, reg, offset, data, datalen);
+#endif
 
     E_REG_HOST_WRITE_IDX(c, reg, offset, data, datalen);
 

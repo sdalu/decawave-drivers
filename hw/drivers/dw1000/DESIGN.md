@@ -364,12 +364,60 @@ A frame whose LDE run was cut is on the other side of that condition
 rather than an exception to it: its `RXFCG` was stripped from the word
 before either branch, no branch reported it as a frame, and the drop is
 what takes its bits away (the section above).
-The `TRXOFF` and the UM 4.1.6 receiver reset are unchanged by that
-condition: they still happen unless a transmission is in flight, in
-which case the status is dropped without the `TRXOFF` and the reset is
-owed to `dw1000_rx_start()`, or to the completion of a send that
-expects a response (`_dw1000_rx_reset_up()`). The reset after an error is a requirement
-of the manual, not a matter of what the pass saw.
+The `TRXOFF` happens whatever that condition, unless a transmission is
+in flight, in which case the status is dropped without it and the UM
+4.1.6 receiver reset is owed to `dw1000_rx_start()`, or to the
+completion of a send that expects a response
+(`_dw1000_rx_reset_up()`). The reset itself follows the condition:
+with no good frame reported it is written at once; with one reported
+it is owed (`rx_reset_due`) to the next start. The reset after an
+error is a requirement of the manual, not a matter of what the pass
+saw; where it is written is.
+
+### Where the receiver reset is written
+
+What the UM 4.1.6 reset does beside a frame held in the double buffer
+is not documented (`INVESTIGATE.md`, entry 8), so the driver never asks
+it there. The reset is written by `_dw1000_rx_start()` alone, the
+receiver off and no frame held; while one is owed no `RXENAB` is
+written. The overrun recovery is the exception: it drops both buffers
+first (UM 4.3.5, figure 14), then resets at once.
+
+| Where the reset comes due                         | What is written                                    |
+| :------------------------------------------------ | :------------------------------------------------- |
+| error or timeout, no frame reported in the pass   | `TRXOFF`, reset                                    |
+| error or timeout beside a frame reported          | `TRXOFF`, reset owed (`_dw1000_rx_down()`)         |
+| the same acknowledged by a polling host           | reset owed (`dw1000_rx_clear_status_done()`)       |
+| over a send in flight                             | status dropped, reset owed                         |
+| overrun                                           | both buffers dropped, `HRBPT`, reset               |
+
+A start with the reset owed takes the receiver down (under `RXAUTR`
+too, the chip enabling it by itself), then reads `SYS_STATUS`: with a
+frame held (`rx_held`, or an `RXFCG` that is not the stale record) it
+waits, `_dw1000_rx_reset_waits()`. A host's start is recorded as over a
+send (`RXFCG` joins `_dw1000_rx_start_waits_for()` in both modes while
+the reset is owed), `_dw1000_rx_reconcile()` makes the same test before
+it spends `rx_want`, so that KEEP and ONCE survive, and
+`_dw1000_rx_reset_up()` always reads the status once the receiver is
+off. The swinging group is unmasked for the held frame, whose pass
+then runs; the double buffered frame branch writes no `RXENAB` while
+the reset is owed or its word carries an error or a timeout, and
+retakes the receiver as beside a completion, so that the end of that
+pass writes the reset, then the buffer pointer sync, then the enable.
+
+```
+word: RXFCG(A) RXPHE, RXAUTR on    pass 1: rx_ok(A), frame C lands in the other buffer
+                                    toggle, TRXOFF, reset owed, start waits (C held)
+                                    pass 2: rx_ok(C), toggle, reset, sync, RXENAB
+```
+
+The model counts every reset written with a buffer pending or the
+receiver on (`dw1000_emulation_rx_resets_exposed()`, test hooks), and
+claims nothing of what the chip does with one. Tests:
+`tests/emulation/timing.c`, `step_owed_rx_reset_frame_and_error`,
+`step_owed_rx_reset_both_held_at_completion`,
+`step_owed_rx_reset_nothing_held`; `tests/emulation/dblbuff.c`,
+`step_reset_waits_for_frame_held`.
 
 A word that carries both is handled once: the receiver is taken down
 and reset (`_dw1000_rx_down()`) before either callback, then
@@ -411,7 +459,7 @@ in the emulation instead: `tests/emulation/dblbuff.c`,
 failed in its PHY header through a queued receive plan
 (`dw1000_emulation_rx_next()` with `phy_fail`),
 then a third from inside `rx_ok`, and asks that the third still be
-reported. A second step, `step_receiver_back_before_rx_error`, runs
+reported. A second step, `step_reset_waits_for_frame_held`, runs
 the same word with the policy on and asks that `rx_error` already
 finds the receiver listening (`PMSC_STATE` 5) with a fourth frame
 complete, and that the two passes after it report the third and the

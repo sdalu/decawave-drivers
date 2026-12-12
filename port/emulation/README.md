@@ -704,6 +704,15 @@ as `_dw1000_ioline_get()` reads it at `level`, 0 or 1, as a stuck pin
 would; -1 follows the model again. `IRQS`, the edges and the line
 callback are untouched. Off until set; a reset leaves it.
 
+`dw1000_emulation_rx_resets_exposed(e)` (test hooks) counts the UM
+4.1.6 receiver resets the host writes (`0xE0` in `PMSC_CTRL0`'s
+`SOFTRESET` octet, bit 28 low) while a buffer holds a frame not
+released (double buffered, a buffer pending `HRBPT`; single buffered,
+`RXFCG` standing) or the receiver is enabled (`RX`, `RX_WAIT`). The
+register takes the write as any other: what the chip does with such a
+reset is not documented, and the count claims nothing of it. It starts
+at 0 with the model and only grows; a reset leaves it.
+
 
 ## Tests
 

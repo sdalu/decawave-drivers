@@ -203,7 +203,7 @@ static struct {
     uint32_t st_cb_entry;       /* SYS_STATUS entering rx_ok          */
     uint32_t st_cb_third;       /* ... once the third frame was in    */
     uint32_t st_error;          /* the word rx_error was handed       */
-    /* step_receiver_back_before_rx_error() only */
+    /* step_reset_waits_for_frame_held() only */
     bool     window;            /* that step is the one running        */
     unsigned pmsc_in_error;     /* PMSC_STATE as rx_error found it     */
     int      ic_third;          /* ICRBP once the third frame was in    */
@@ -459,7 +459,7 @@ err_probe_rx_ok(dw1000_t *dw, uint32_t status)
     err_probe.third_taken = frame_taken(dw, err_probe.ic_in);
     err_probe.st_cb_third = sys_status(dw);
 
-    /* step_receiver_back_before_rx_error(): a fourth frame, asked of
+    /* step_reset_waits_for_frame_held(): a fourth frame, asked of
      * the medium now and delivered on the next RXENAB the driver itself
      * writes -- the model asks the medium only on a host enable, never
      * when RXAUTR brings the receiver back -- so where that enable sits
@@ -757,7 +757,7 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
  * registers, and re-running initialise and configure afterwards is what
  * any host would do.
  */
-/* Not const: step_receiver_back_before_rx_error() flips rx_keep_on for
+/* Not const: step_reset_waits_for_frame_held() flips rx_keep_on for
  * its own run, the way timing.c's keep-on steps do, and clears it before
  * every return.
  */
@@ -1574,17 +1574,20 @@ step_error_beside_a_good_frame(dw1000_t *dw, struct fx *f)
 }
 
 /* The same word, RXPHE beside RXFCG, and the same third frame during
- * rx_ok; then what the error branch does once it has dropped the status
- * and applied the UM 4.1.6 receiver reset. With the receiver wanted
- * (rx_keep_on), it is put back before the rx_error callback runs, not
- * at the end of the pass: PMSC_STATE reads RX inside the callback, and a
- * fourth frame asked for on that enable is complete before the callback
- * returns. The two passes after it hand frames 3 and 4 to rx_ok, in
- * order. The step names the window it closes: a preamble starting
- * between the reset and the end of the pass.
+ * rx_ok; then what the error branch does with the receiver wanted
+ * (rx_keep_on). The third frame is held in the other buffer, and the
+ * UM 4.1.6 receiver reset is written only with no frame held: what it
+ * does beside an unread frame is not documented (INVESTIGATE.md, entry
+ * 8). So the reset is owed to the third frame's pass, and no receiver is
+ * enabled before it: PMSC_STATE reads IDLE inside rx_error, the reset
+ * owed, and the model counts no reset written beside a frame held or
+ * with the receiver on (dw1000_emulation_rx_resets_exposed()). The
+ * third frame's pass writes the reset, then the enable, on which the
+ * fourth frame asked for in rx_ok lands: the two passes after it hand
+ * frames 3 and 4 to rx_ok, in order.
  */
 static const char *
-step_receiver_back_before_rx_error_body(dw1000_t *dw, struct fx *f)
+step_reset_waits_for_frame_held_body(dw1000_t *dw, struct fx *f)
 {
     unsigned    first;
     int         host, ic;
@@ -1618,6 +1621,7 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct fx *f)
     if (st_two & DW1000_FLG_SYS_STATUS_RXOVRR)
 	return REASON("an overrun stands in 0x%08" PRIx32, st_two);
 
+    const unsigned exposed = dw1000_emulation_rx_resets_exposed(g_emulation);
     err_probe.active = true;
     err_probe.window = true;
     dw1000_process_events(dw);
@@ -1636,15 +1640,17 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct fx *f)
 		      err_probe.st_cb_third);
     if (err_probe.rx_error == 0)
 	return "the rx_error callback never ran for RXPHE";
-    if (err_probe.pmsc_in_error != 5)
-	return REASON("the receiver was still down inside rx_error"
-		      " (PMSC_STATE %u, want 5): the pass puts it back only"
-		      " at its end, and a preamble starting before then is"
-		      " missed", err_probe.pmsc_in_error);
-    if (! err_probe.fourth_taken)
-	return REASON("the receiver read RX inside rx_error but the fourth"
-		      " frame did not complete (status 0x%08"
-		      PRIx32 ")", err_probe.st_error_fourth);
+    if ((err_probe.pmsc_in_error != 1) || err_probe.fourth_taken)
+	return REASON("the receiver was up inside rx_error (PMSC_STATE %u,"
+		      " fourth frame %s) with the third frame held: enabled"
+		      " before the owed reset, or reset beside that frame",
+		      err_probe.pmsc_in_error,
+		      err_probe.fourth_taken ? "complete" : "not taken");
+    if (! dw->rx_reset_due)
+	return "the receiver reset was not owed to the third frame's pass";
+    if (dw1000_emulation_rx_resets_exposed(g_emulation) != exposed)
+	return "the pass wrote the receiver reset with the third frame held"
+	       " or the receiver on";
 
     err_probe.pass2 = true;
     dw1000_process_events(dw);
@@ -1663,16 +1669,21 @@ step_receiver_back_before_rx_error_body(dw1000_t *dw, struct fx *f)
 	return REASON("the passes after it reported frames %d and %d, want"
 		      " %u then %u", err_probe.later_id[0],
 		      err_probe.later_id[1], first + 2, first + 3);
+    if (dw->rx_reset_due)
+	return "the owed receiver reset was never written";
+    if (dw1000_emulation_rx_resets_exposed(g_emulation) != exposed)
+	return "a receiver reset was written with a frame held or the"
+	       " receiver on";
     return NULL;
 }
 
 static const char *
-step_receiver_back_before_rx_error(dw1000_t *dw, struct fx *f)
+step_reset_waits_for_frame_held(dw1000_t *dw, struct fx *f)
 {
     /* The receiver is the driver's to keep on for this step only; the
      * host's dw1000_rx_start() in deliver() records the wish. */
     g_config->rx_keep_on = 1;
-    const char *why = step_receiver_back_before_rx_error_body(dw, f);
+    const char *why = step_reset_waits_for_frame_held_body(dw, f);
     g_config->rx_keep_on = 0;
 
     /* As in step_error_beside_a_good_frame(): the probe is put down on
@@ -3322,8 +3333,8 @@ main(void)
                                     step_rx_start_keeps_a_queued_frame(&dw, f));
     step("an error beside a good frame",
                                     step_error_beside_a_good_frame(&dw, f));
-    step("the receiver is back before rx_error",
-                                    step_receiver_back_before_rx_error(&dw, f));
+    step("the receiver reset waits for a frame held before rx_error",
+                                    step_reset_waits_for_frame_held(&dw, f));
     step("a stale frame is told apart",
                                     step_stale_frame_told_apart(&dw, f));
     step("a cut LDE run is an error",

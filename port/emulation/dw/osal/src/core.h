@@ -78,6 +78,9 @@ void emu_core_spi_fault(struct emu_core *c,
 /* dw1000_emulation_irq_stuck(): the line held at @p level, or -1 for
  * the model's. */
 void emu_core_irq_stuck(struct emu_core *c, int level);
+
+/* dw1000_emulation_rx_resets_exposed(): the count. */
+unsigned emu_core_rx_resets_exposed(const struct emu_core *c);
 #endif
 
 /* A host SPI write of @p datalen bytes at @p offset in register file

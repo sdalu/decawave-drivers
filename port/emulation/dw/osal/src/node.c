@@ -254,6 +254,13 @@ void dw1000_emulation_irq_stuck(struct dw1000_emulation *e, int level) {
     e->rt->leave(e);
 }
 
+unsigned dw1000_emulation_rx_resets_exposed(struct dw1000_emulation *e) {
+    e->rt->enter(e);
+    unsigned count = emu_core_rx_resets_exposed(&e->core);
+    e->rt->leave(e);
+    return count;
+}
+
 void dw1000_emulation_spi_fault(struct dw1000_emulation *e,
 				const struct dw1000_emulation_spi_fault *f) {
     e->rt->enter(e);

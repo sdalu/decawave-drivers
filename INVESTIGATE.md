@@ -181,9 +181,9 @@ temperature or supply, which the supply test would bear on.
 
 **Seen.** Nothing yet: the question comes from the code. The driver
 applies the receiver-only reset (`PMSC_CTRL0` `SOFTRESET` bit 28) the
-manual asks for after an error, sometimes while the other buffer of
-the double buffer holds a frame not yet read
-(`_dw1000_rx_start()`, an owed reset). The manual says what the reset is
+manual asks for after an error. Written while the other buffer of the
+double buffer holds a frame not yet read, the manual says nothing of
+it. The manual says what the reset is
 for (UM 4.1.6), not what it leaves of `RX_BUFFER`, `RX_FINFO`, the
 time stamps or the swinging status bits of the held buffer, nor whether
 `HSRBP` and `ICRBP` survive it. The chip model keeps them all.
@@ -191,7 +191,12 @@ time stamps or the swinging status bits of the held buffer, nor whether
 **Why it matters.** If the reset clears the held buffer or moves a
 pointer, the frame is lost or read from the wrong buffer, and the
 pass that follows reports it from registers that no longer describe
-it.
+it. The driver does not ask it: the reset is written only by a
+start, the receiver off and no frame held (`hw/drivers/dw1000/DESIGN.md`,
+"Where the receiver reset is written"), the overrun recovery's after
+both buffers are dropped. The entry is optional now: its answer would
+let the reset be written sooner, before a held frame's pass, not fix a
+loss.
 
 **Next.** On one node, double buffered: receive two frames without
 reading them, apply the reset as `_dw1000_rx_reset()` does, then read

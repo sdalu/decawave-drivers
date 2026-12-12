@@ -1078,6 +1078,19 @@ changes since 1.8.1 a host may have to act on.
   overran both buffers. The same masked clear, `RXOVRR` test and
   `HRBPT` as the pass; one `SYS_STATUS` read, two `SYS_MASK` writes and
   the `HRBPT` write more per acknowledged frame.
+- The UM 4.1.6 receiver reset is written only by a start, the receiver
+  off and no frame held, the overrun recovery's excepted. An error or a
+  timeout reported beside a frame (by the pass, or acknowledged by
+  `dw1000_rx_clear_status_done()`) turns the receiver off and owes the
+  reset to the next start. A start with the reset owed and a frame
+  held waits for that frame's pass, and its end writes the reset, then
+  the enable: a `dw1000_rx_start()` returns 0, recorded as over a send.
+  Double buffered, a frame reported while the reset is owed, or beside
+  an error or a timeout, no longer has the receiver enabled before
+  `rx_ok`: the end of the pass enables it. Under `rx_keep_on` the
+  receiver is no longer back before `rx_error` when a frame landed in
+  the other buffer during `rx_ok`; it is back after that frame's pass.
+  One `SYS_STATUS` read per start or reconcile with the reset owed.
 
 ### 1.8.1
 

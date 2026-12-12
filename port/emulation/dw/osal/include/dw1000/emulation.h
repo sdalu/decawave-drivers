@@ -361,6 +361,23 @@ void dw1000_emulation_spi_fault(struct dw1000_emulation *e,
 void dw1000_emulation_irq_stuck(struct dw1000_emulation *e, int level);
 
 /**
+ * Count the receiver resets of UM 4.1.6 (PMSC_CTRL0 bit 28 pulsed low,
+ * 0xE0 written to its SOFTRESET octet) the host writes while a receive
+ * buffer holds a frame it has not released (double buffered, a buffer
+ * pending HRBPT; single buffered, RXFCG standing) or while the receiver
+ * is enabled. The model takes the write as any other: what the chip
+ * does with such a reset is not documented, and the count claims
+ * nothing of it, only lets a test say the host never asks. Compiled
+ * only with DW1000_EMULATION_TEST_HOOKS; starts at 0 when the model is
+ * created and only grows, a reset not clearing it.
+ *
+ * @param e		the emulation
+ *
+ * @return the number of such writes since the model was created
+ */
+unsigned dw1000_emulation_rx_resets_exposed(struct dw1000_emulation *e);
+
+/**
  * Wait for the model's thread to be holding at a deadline it found due
  * (dw1000_emulation_timer_hold()).
  *

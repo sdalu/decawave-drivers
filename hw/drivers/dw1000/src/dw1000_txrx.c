@@ -238,6 +238,15 @@ static void _dw1000_tx_wake(dw1000_t *dw);
  *          dropped without it, and the reset is owed to
  *          dw1000_rx_start().
  *
+ *          Nor when the pass has reported a frame beside the event
+ *          (@p clear without ALL_RX_GOOD): double buffered, the toggle
+ *          after rx_ok may have put the host on a newer frame, and what
+ *          the reset does beside an unread frame is not documented
+ *          (INVESTIGATE.md, entry 8). The receiver is turned off and the
+ *          reset owed to the next start, which writes it with no frame
+ *          held (_dw1000_rx_reset_waits()). The overrun recovery drops
+ *          both buffers first (UM §4.3.5) and resets at once.
+ *
  *          A send expecting a response brings the receiver up without
  *          dw1000_rx_start(): the reset owed is then applied by that
  *          send's completion pass (_dw1000_rx_reset_up()), before the
@@ -258,7 +267,11 @@ static void _dw1000_rx_down(dw1000_t *dw, uint32_t clear) {
 	    _dw1000_tx_wake(dw);
     } else {
 	_dw1000_txrx_off(dw, clear);
-	_dw1000_rx_reset(dw);
+	if ((clear & DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) ==
+	    DW1000_MSK_SYS_STATUS_ALL_RX_GOOD)
+	    _dw1000_rx_reset(dw);
+	else
+	    dw->rx_reset_due = 1;
     }
 }
 
@@ -557,7 +570,26 @@ static inline bool _dw1000_rx_stale(uint32_t status) {
 // enable clears it. A start made over either is not written over a frame
 // to report.
 static inline bool _dw1000_rx_frame_due(uint32_t status) {
-    return (status & DW1000_FLG_SYS_STATUS_RXFCG) && ! _dw1000_rx_stale(status);
+    return (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
+	   ! _dw1000_rx_stale(status);
+}
+
+
+// An owed receiver reset (rx_reset_due) is written by a start only with
+// no frame held: what the UM §4.1.6 reset does beside an unread frame
+// is not documented (INVESTIGATE.md, entry 8). Held: the frame being
+// read out (rx_held), or one whose pass is due in the buffer the host
+// is on. The start then waits for that pass, whose end makes it, and
+// the swinging group is unmasked for it, or no line calls for it. One
+// status read, outside rx_ok, the receiver off.
+static bool _dw1000_rx_reset_waits(dw1000_t *dw) {
+    if (dw->rx_held)
+	return true;
+    if (! _dw1000_rx_frame_due(_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+						  DW1000_OFF_NONE)))
+	return false;
+    _dw1000_rx_irq_release(dw);
+    return true;
 }
 
 
@@ -586,8 +618,10 @@ static inline void _dw1000_rx_want_spent(dw1000_t *dw) {
  *          receiver is that receiver's.
  *
  *          Called at the end of the pass, and in the timeout and error
- *          branches once the UM 4.1.6 reset is applied and before the
- *          callback, where the receiver being down costs preambles. One
+ *          branches once the UM 4.1.6 reset is applied or owed and
+ *          before the callback, where the receiver being down costs
+ *          preambles. An owed reset beside a frame held leaves the ask
+ *          standing for that frame's pass (_dw1000_rx_reset_waits()). One
  *          difference follows from that second use: a start recorded
  *          over a send (ONCE) with the policy off is honoured
  *          in those two branches, rather than at the end of the
@@ -611,6 +645,10 @@ static int _dw1000_rx_reconcile(dw1000_t *dw) {
 	_dw1000_rx_want_spent(dw);
     if ((dw->state == DW1000_STATE_IDLE) &&
 	(dw->rx_want != DW1000_RX_WANT_NONE)) {
+	// An owed reset waits for a held frame's pass, the ask kept for
+	// the end of that pass (_dw1000_rx_reset_waits())
+	if (dw->rx_reset_due && _dw1000_rx_reset_waits(dw))
+	    return 0;
 	const int8_t mode = dw->rx_want_mode;
 	dw->rx_want_mode = DW1000_RX_IMMEDIATE;  // the first enable only
 	if (dw->rx_want == DW1000_RX_WANT_ONCE)
@@ -771,12 +809,18 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 #endif
 	// Nor with both buffers held, RXAUTR clear: ICRBP is back on the
 	// buffer the read-out below and rx_ok read, and a frame the
-	// receiver took there would overrun both (UM §4.3.5). Taken as
-	// beside a completion, the receiver enabled at the end of the
-	// pass, after the toggle. Not under RXAUTR, which enables the
-	// receiver by itself (UM §7.2.6).
-	const bool held_off = both_held && ! cfg->rxauto &&
-			      ! _dw1000_tx_pending(dw);
+	// receiver took there would overrun both (UM §4.3.5). Not under
+	// RXAUTR, which enables the receiver by itself (UM §7.2.6). Nor
+	// while a receiver reset is owed, or with an error or a timeout in
+	// this word, whose branch below owes one: the reset is written
+	// before the enable, by a start, with no frame held
+	// (_dw1000_rx_reset_waits()). Each is taken as beside a
+	// completion, the receiver enabled at the end of the pass, after
+	// the toggle: the reset, then the buffer pointer sync.
+	const bool held_off = ! _dw1000_tx_pending(dw) &&
+	    ((both_held && ! cfg->rxauto) || dw->rx_reset_due ||
+	     (status & (DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+			DW1000_MSK_SYS_STATUS_ALL_RX_TO)));
 	if ((tx_completed && enable_late) || held_off) {
 	    // Beside the send's own completion the frame is taken for
 	    // the response the send may have expected (a frame from
@@ -1055,7 +1099,7 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
     // dw1000_tx_clear_status_done() pays it.
     if (dw->rx_reset_due && (dw->state == DW1000_STATE_RX_W4R) &&
 	! (status & DW1000_FLG_SYS_STATUS_RXFCG))
-	(void)_dw1000_rx_reset_up(dw, true);
+	(void)_dw1000_rx_reset_up(dw);
 
     // Call the corresponding callback if present
     if (cfg->cb.tx_done) {
@@ -1905,7 +1949,9 @@ static void _dw1000_rx_record(dw1000_t *dw, int8_t rx_mode, bool wanted) {
  * that books the chip idle once its frame is in, the next send's start
  * then dropped into it. RXFCG, the chip's stale record excepted
  * (_dw1000_rx_waits()): RXDFR alone is no frame to report, and the
- * enable clears it (UM 7.2.17, p. 88).
+ * enable clears it (UM 7.2.17, p. 88). Double buffered as well while a
+ * receiver reset is owed: the start writes it with no frame held
+ * (_dw1000_rx_reset_waits()).
  *
  * In both modes, a receive error or timeout: its pass takes the receiver
  * down and resets it (_dw1000_rx_down(), UM §4.1.6), and an enable
@@ -1924,7 +1970,7 @@ static uint32_t _dw1000_rx_start_waits_for(const dw1000_t *dw) {
 
     uint32_t bits = (DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
 		     DW1000_MSK_SYS_STATUS_ALL_RX_TO) & mask;
-    if (! dw->config->dblbuff)
+    if (! dw->config->dblbuff || dw->rx_reset_due)
 	bits |= DW1000_FLG_SYS_STATUS_RXFCG;
     return bits;
 }
@@ -1998,11 +2044,20 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     // above or the one a double buffered pass enabled, is taken down
     // first, the events kept, as _dw1000_rx_reset_up() does. The manual
     // asks for the reset after the error, the receiver then being off,
-    // and says nothing of one applied to a receiver that listens.
+    // and says nothing of one applied to a receiver that listens. Under
+    // RXAUTR the chip may have the receiver up by itself (UM §7.2.6),
+    // whatever the state: taken down as well. Nor beside a frame held
+    // (_dw1000_rx_reset_waits()): the start waits for that frame's pass,
+    // a host's recorded as over a send.
     if (dw->rx_reset_due) {
-	dw->rx_reset_due = 0;
-	if (_dw1000_rx_up(dw))
+	if (_dw1000_rx_up(dw) || dw->config->rxauto)
 	    _dw1000_txrx_off(dw, 0);
+	if (_dw1000_rx_reset_waits(dw)) {
+	    if (host)
+		_dw1000_rx_record(dw, rx_mode, wanted);
+	    return 0;
+	}
+	dw->rx_reset_due = 0;
 	_dw1000_rx_reset(dw);
     }
 
@@ -2063,7 +2118,7 @@ int dw1000_rx_start(dw1000_t *dw, int8_t rx_mode) {
     return _dw1000_rx_start(dw, rx_mode, true);
 }
 
-bool _dw1000_rx_reset_up(dw1000_t *dw, bool spare) {
+bool _dw1000_rx_reset_up(dw1000_t *dw) {
     const bool w4r = (dw->state == DW1000_STATE_RX_W4R);
 
     // Down first, the events kept, as dw1000_rx_start() takes down a
@@ -2078,13 +2133,14 @@ bool _dw1000_rx_reset_up(dw1000_t *dw, bool spare) {
     // receiver off nothing more lands, and the enable below would be
     // written over what did: left down, the reset owed to the next
     // start. One status read.
-    if (spare &&
-	(_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
-	 (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
-	  DW1000_MSK_SYS_STATUS_ALL_RX_TO)))
+    if (_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
+	(DW1000_FLG_SYS_STATUS_RXFCG | DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+	 DW1000_MSK_SYS_STATUS_ALL_RX_TO))
 	return false;
 
     _dw1000_rx_start(dw, DW1000_RX_IMMEDIATE, false);   // applies the reset
+    if (dw->rx_reset_due)
+	return false;                   // a frame held: left down
     if (w4r)
 	_dw1000_state_rx_expects(dw);   // still the chip's own receive
     return true;

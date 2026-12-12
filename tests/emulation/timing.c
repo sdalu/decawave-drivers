@@ -11973,6 +11973,332 @@ step_polled_w4r_in_a_row(dw1000_t *dw, struct fx *f)
 static const char *
 step_polled_ack_over_send_rxauto(dw1000_t *dw, struct fx *f)
 { return polled_w4r_in_a_row(dw, f, true); }
+
+/* Double buffered: the UM 4.1.6 receiver reset is written only by a
+ * start, the receiver off and no frame held: what the chip does with a
+ * reset beside an unread frame is not documented (INVESTIGATE.md, entry
+ * 8). The model counts the resets written while a buffer holds a frame
+ * not released or the receiver is on (dw1000_emulation_rx_resets_exposed()),
+ * claiming nothing of their effect; each step asks that the count does
+ * not move. SOFTRESET is set to 0x70, which is no reset, before the pass
+ * that must not reset, and reads the 0xF0 of the reset's release once
+ * one is written.
+ *
+ * owed_rx_reset_frame_and_error: a frame and RXPHE in one word, RXAUTR
+ * set, a frame delivered from inside rx_ok into the other buffer. The
+ * error's reset is owed while that frame is held; it is reported by the
+ * next pass, after which the reset is written, the receiver up.
+ */
+static uint8_t
+softreset_octet(dw1000_t *dw)
+{
+    return _dw1000_reg_read8(dw, DW1000_REG_PMSC,
+			     DW1000_OFF_PMSC_CTRL0_SOFTRESET);
+}
+
+static void
+softreset_mark(dw1000_t *dw)
+{
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0x70);
+}
+
+static void
+owed_rx_reset_cleanup(dw1000_t *dw, struct fx *f)
+{
+    unsigned i;
+
+    both_held_inject_due = false;
+    sim_cfgp->cb.rx_ok   = cb_rx_ok;
+    fx_lock(f)->hold_for_step = false;
+    fx_unlock(f);
+    fx_release_held(f);
+    for (i = 0 ; i < 3 ; i++) {
+	(void)sim_wait_line(f);
+	dw1000_process_events(dw);
+    }
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, false);
+    rx_unstick(dw);
+    if (dw->rx_reset_due) {          /* paid, not carried to later steps */
+	dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+	dw1000_txrx_off(dw);
+    }
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xF0);
+    (void)sim_wait_line(f);
+    evt_reset();
+}
+
+static const char *
+step_owed_rx_reset_frame_and_error(dw1000_t *dw, struct fx *f)
+{
+    uint8_t	   a[FX_BURST_FRAME_LEN], b[FX_BURST_FRAME_LEN];
+    const char	  *why = NULL;
+    uint32_t	   status;
+    unsigned	   exposed, i;
+
+    if (!TIMING_DBLBUFF)
+	return NULL;		     /* double buffered only */
+
+    fx_burst_frame(a, 0x11);
+    fx_burst_frame(b, 0x22);
+    fx_burst_frame(both_held_inject, 0x33);
+    both_held_inject_f   = f;
+    both_held_inject_due = false;
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, true);
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    evt_reset();
+    both_held_ok_count = 0;
+    sim_cfgp->cb.rx_ok = cb_rx_ok_inject;
+
+    /* A frame in, then one failing its PHY header, RXAUTR listening on
+     * after each. */
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    fx_deliver(f, 0, a, sizeof(a), false);
+    settle(f);
+    dw1000_emulation_rx_next(fx_emulation(f),
+	&(struct dw1000_emulation_rx_plan){ .phy_fail = true });
+    fx_deliver(f, 0, b, sizeof(b), false);
+    settle(f);
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if ((status & (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXPHE))
+	!= (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXPHE)) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 " does not carry RXFCG and"
+		     " RXPHE: the case under test never arose", status);
+	goto done;
+    }
+
+    /* The pass, the third frame delivered from inside its rx_ok. */
+    exposed = dw1000_emulation_rx_resets_exposed(fx_emulation(f));
+    softreset_mark(dw);
+    both_held_inject_due = true;
+    (void)sim_wait_line(f);
+    dw1000_process_events(dw);
+    if (!evt.rx_error || (both_held_ok_count != 1) ||
+	(both_held_ok_first[0] != 0x11)) {
+	why = REASON("rx_error %d, rx_ok %u time(s) in the pass over the"
+		     " frame and the error", (int)evt.rx_error,
+		     both_held_ok_count);
+	goto done;
+    }
+    if (dw1000_emulation_rx_resets_exposed(fx_emulation(f)) != exposed) {
+	why = "the pass wrote the receiver reset with the frame delivered"
+	      " during rx_ok held in the other buffer";
+	goto done;
+    }
+    if ((softreset_octet(dw) != 0x70) || !dw->rx_reset_due) {
+	why = REASON("SOFTRESET 0x%02x, rx_reset_due %u after the pass: the"
+		     " reset was not left owed to the held frame's pass",
+		     (unsigned)softreset_octet(dw), (unsigned)dw->rx_reset_due);
+	goto done;
+    }
+
+    /* The held frame's pass, and every pass a host would run after. */
+    for (i = 0 ; i < 3 ; i++) {
+	(void)sim_wait_line(f);
+	dw1000_process_events(dw);
+    }
+    if ((both_held_ok_count != 2) || (both_held_ok_first[1] != 0x33))
+	why = REASON("rx_ok %u time(s), second first octet 0x%02x: the"
+		     " frame delivered during rx_ok was not reported",
+		     both_held_ok_count,
+		     both_held_ok_count > 1 ? both_held_ok_first[1] : 0);
+    else if (dw1000_emulation_rx_resets_exposed(fx_emulation(f)) != exposed)
+	why = "a receiver reset was written with a frame held or the"
+	      " receiver on";
+    else if ((softreset_octet(dw) != 0xF0) || dw->rx_reset_due)
+	why = REASON("SOFTRESET 0x%02x, rx_reset_due %u: the owed reset was"
+		     " not written", (unsigned)softreset_octet(dw),
+		     (unsigned)dw->rx_reset_due);
+    else if (!receiver_is_up(dw))
+	why = REASON("PMSC %u: the receiver is not up after the reset",
+		     sys_state_pmsc(dw));
+
+done:
+    owed_rx_reset_cleanup(dw, f);
+    return why;
+}
+
+/* RXAUTR set, a frame that fails its PHY header, then a response-expected
+ * send held on the air, and the pass over it: the reset is owed to the
+ * send's completion (rx_reset_due). */
+static const char *
+owed_rx_reset_over_w4r(dw1000_t *dw, struct fx *f)
+{
+    uint8_t	   bad[FX_BURST_FRAME_LEN];
+
+    fx_burst_frame(bad, 0x0B);
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, true);
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    evt_reset();
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "dw1000_rx_start did not start the reception";
+    dw1000_emulation_rx_next(fx_emulation(f),
+	&(struct dw1000_emulation_rx_plan){ .phy_fail = true });
+    fx_deliver(f, 0, bad, sizeof(bad), false);
+    settle(f);
+
+    fx_lock(f)->hold_for_step = true;
+    fx_unlock(f);
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0)
+	return "the response-expected send was refused";
+    if (!hold_taken(f))
+	return "the medium holds no completion for the send";
+    (void)sim_wait_line(f);
+    dw1000_process_events(dw);
+    if (!evt.rx_error || !dw->rx_reset_due)
+	return REASON("rx_error %d, rx_reset_due %u after the pass over the"
+		      " send: the reset was not owed", (int)evt.rx_error,
+		      (unsigned)dw->rx_reset_due);
+    evt_reset();
+    return NULL;
+}
+
+/* The reset owed to a response-expected send's completion, and at that
+ * completion's pass both buffers held: the response and the frame
+ * RXAUTR took in after it. The reset waits for the second frame's pass,
+ * then is written once before the enable. */
+static const char *
+step_owed_rx_reset_both_held_at_completion(dw1000_t *dw, struct fx *f)
+{
+    uint8_t	   one[FX_BURST_FRAME_LEN], two[FX_BURST_FRAME_LEN];
+    const char	  *why;
+    uint32_t	   status;
+    unsigned	   exposed, i;
+
+    if (!TIMING_DBLBUFF)
+	return NULL;		     /* double buffered only */
+
+    if ((why = owed_rx_reset_over_w4r(dw, f)) != NULL)
+	goto done;
+
+    fx_burst_frame(one, 0x11);
+    fx_burst_frame(two, 0x22);
+    both_held_ok_count = 0;
+    sim_cfgp->cb.rx_ok = cb_rx_ok_first_octet;
+
+    /* The completion, the response through WAIT4RESP's receiver, and a
+     * second frame through RXAUTR's. */
+    fx_release_held(f);
+    settle(f);
+    fx_deliver(f, 0, one, sizeof(one), false);
+    settle(f);
+    fx_deliver(f, 0, two, sizeof(two), false);
+    settle(f);
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(status & DW1000_FLG_SYS_STATUS_TXFRS) ||
+	!(status & DW1000_FLG_SYS_STATUS_RXFCG) ||
+	(((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) !=
+	 ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
+	why = REASON("SYS_STATUS 0x%08" PRIx32 ": not the completion with"
+		     " both buffers held, the case under test never arose",
+		     status);
+	goto done;
+    }
+
+    /* The completion's pass: the first frame reported, the reset owed. */
+    exposed = dw1000_emulation_rx_resets_exposed(fx_emulation(f));
+    softreset_mark(dw);
+    (void)sim_wait_line(f);
+    dw1000_process_events(dw);
+    if ((both_held_ok_count != 1) || (both_held_ok_first[0] != 0x11)) {
+	why = REASON("rx_ok %u time(s) in the completion's pass",
+		     both_held_ok_count);
+	goto done;
+    }
+    if (dw1000_emulation_rx_resets_exposed(fx_emulation(f)) != exposed) {
+	why = "the completion's pass wrote the owed reset with the second"
+	      " frame held";
+	goto done;
+    }
+    if ((softreset_octet(dw) != 0x70) || !dw->rx_reset_due) {
+	why = REASON("SOFTRESET 0x%02x, rx_reset_due %u after the"
+		     " completion's pass: the reset was not left owed to the"
+		     " held frame's pass", (unsigned)softreset_octet(dw),
+		     (unsigned)dw->rx_reset_due);
+	goto done;
+    }
+
+    /* The second frame's pass, then the reset and the enable. */
+    for (i = 0 ; i < 3 ; i++) {
+	(void)sim_wait_line(f);
+	dw1000_process_events(dw);
+    }
+    if ((both_held_ok_count != 2) || (both_held_ok_first[1] != 0x22))
+	why = REASON("rx_ok %u time(s): the second frame was not reported",
+		     both_held_ok_count);
+    else if (dw1000_emulation_rx_resets_exposed(fx_emulation(f)) != exposed)
+	why = "a receiver reset was written with a frame held or the"
+	      " receiver on";
+    else if ((softreset_octet(dw) != 0xF0) || dw->rx_reset_due)
+	why = REASON("SOFTRESET 0x%02x, rx_reset_due %u: the owed reset was"
+		     " not written", (unsigned)softreset_octet(dw),
+		     (unsigned)dw->rx_reset_due);
+    else if (!receiver_is_up(dw))
+	why = REASON("PMSC %u: the receiver is not up after the reset",
+		     sys_state_pmsc(dw));
+
+done:
+    owed_rx_reset_cleanup(dw, f);
+    return why;
+}
+
+/* The control: the reset owed to the completion, nothing held at its
+ * pass: written there, once, before the WAIT4RESP receiver's enable. */
+static const char *
+step_owed_rx_reset_nothing_held(dw1000_t *dw, struct fx *f)
+{
+    const char	  *why;
+    unsigned	   exposed;
+
+    if (!TIMING_DBLBUFF)
+	return NULL;		     /* double buffered only */
+
+    if ((why = owed_rx_reset_over_w4r(dw, f)) != NULL)
+	goto done;
+
+    exposed = dw1000_emulation_rx_resets_exposed(fx_emulation(f));
+    softreset_mark(dw);
+    fx_release_held(f);
+    (void)sim_wait_line(f);
+    dw1000_process_events(dw);
+    if (!evt.tx_done)
+	why = "no tx_done for the completion";
+    else if (dw1000_emulation_rx_resets_exposed(fx_emulation(f)) != exposed)
+	why = "the owed reset was written with a frame held or the receiver"
+	      " on";
+    else if ((softreset_octet(dw) != 0xF0) || dw->rx_reset_due)
+	why = REASON("SOFTRESET 0x%02x, rx_reset_due %u after the"
+		     " completion's pass: the owed reset was not written",
+		     (unsigned)softreset_octet(dw), (unsigned)dw->rx_reset_due);
+    else if (!receiver_is_up(dw) || !dw1000_tx_is_expecting_response(dw))
+	why = REASON("PMSC %u, expecting %d: the WAIT4RESP receiver is not"
+		     " up after the reset", sys_state_pmsc(dw),
+		     (int)dw1000_tx_is_expecting_response(dw));
+
+done:
+    owed_rx_reset_cleanup(dw, f);
+    return why;
+}
 /* RXAUTR set, a polling host: a reception failure acknowledged with
  * dw1000_rx_clear_status_done(). @p kind is the failure: a frame that
  * fails its PHY header (RXPHE; a bad FCS is no use here, double buffered
@@ -13272,6 +13598,15 @@ main(void)
 	     step_refused_send_keeps_w4r(&sdw, sf));
 	step("a completion kept by dw1000_txrx_idle is consumed by the next"
 	     " send", step_kept_completion_consumed(&sdw, sf));
+	step("double buffered, a frame and an error in one word owe the"
+	     " receiver reset to the frame held after rx_ok",
+	     frozen(step_owed_rx_reset_frame_and_error, &sdw, sf));
+	step("double buffered, a reset owed to a completion with both buffers"
+	     " held waits for the second frame",
+	     frozen(step_owed_rx_reset_both_held_at_completion, &sdw, sf));
+	step("double buffered, a reset owed to a completion with nothing held"
+	     " is written before the enable",
+	     frozen(step_owed_rx_reset_nothing_held, &sdw, sf));
     }
 
     dw1000_txrx_off(&dw);

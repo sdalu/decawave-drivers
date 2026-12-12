@@ -96,6 +96,7 @@ struct emu_core {
     unsigned spi_fault_reads;           /* reads of spi_fault.reg seen */
     int irq_stuck;                      /* dw1000_emulation_irq_stuck(), 0 for
                                            none: the level plus one */
+    unsigned rx_resets_exposed;         /* dw1000_emulation_rx_resets_exposed() */
 #endif
     unsigned rf_writes_in_send;         /* dw1000_emulation_rf_writes_in_send() */
 
