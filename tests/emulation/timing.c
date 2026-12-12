@@ -10329,6 +10329,155 @@ done:
     return why;
 }
 
+/* LDE loading asked for and not done: the node is initialised with
+ * lde_loading off, so no LDELOAD is written, then LDERUNE is set again
+ * and lde_loading turned on, as a driver whose load was skipped. The
+ * frame ends with RXDFR alone (UM 7.2.17, p. 88, the NOTE under RXDFR).
+ * Shared by the two steps below; @p lone_status gets the word.
+ */
+static const char *
+lde_absent_setup(dw1000_t *dw, struct fx *f, uint32_t *lone_status)
+{
+    struct fx_policy *p;
+    uint32_t          status, ctrl1;
+
+    sim_cfgp->lde_loading = 0;
+    rearm = false;
+
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+
+    dw1000_hardreset(dw);
+    if ((dw1000_initialise(dw) != 0) || (dw1000_configure(dw, &radio) != 0))
+	return "dw1000_initialise or dw1000_configure failed with LDE"
+	       " loading off";
+    ctrl1 = _dw1000_reg_read32(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL1);
+    _dw1000_reg_write32(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL1,
+			ctrl1 | DW1000_FLG_PMSC_CTRL1_LDERUNE);
+    sim_cfgp->lde_loading = 1;
+
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0)
+	return "the frame was refused";
+    if (!sim_wait_irq(dw, f) || !evt.tx_done)
+	return "the frame did not complete";
+
+    fx_lock(f)->deliver = true;
+    fx_unlock(f);
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "dw1000_rx_start did not start the reception";
+    settle(f);
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    *lone_status = status;
+    if ((status & (DW1000_FLG_SYS_STATUS_RXDFR   | DW1000_FLG_SYS_STATUS_RXFCG |
+		   DW1000_FLG_SYS_STATUS_RXFCE   |
+		   DW1000_FLG_SYS_STATUS_LDEDONE |
+		   DW1000_FLG_SYS_STATUS_LDEERR)) != DW1000_FLG_SYS_STATUS_RXDFR)
+	return REASON("SYS_STATUS 0x%08" PRIx32 " after the frame, not RXDFR"
+		      " alone of RXDFR, RXFCG, RXFCE, LDEDONE and LDEERR: the"
+		      " case under test never arose", status);
+    if (sys_state_pmsc(dw) != 1)
+	return REASON("PMSC %u after the lone RXDFR, not 1 (IDLE): the case"
+		      " under test never arose", sys_state_pmsc(dw));
+    return NULL;
+}
+
+static const char *
+lde_absent_restore(dw1000_t *dw, struct fx *f, const char *why)
+{
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    sim_cfgp->rx_keep_on  = 0;
+    sim_cfgp->lde_loading = 1;
+    dw1000_hardreset(dw);
+    if ((dw1000_initialise(dw) != 0 || dw1000_configure(dw, &radio) != 0)
+	&& (why == NULL))
+	why = "the node could not be set up again with LDE loading on";
+    evt_reset();
+    return why;
+}
+
+/* The lone RXDFR with the LDE asked for: the pass takes the errors'
+ * route. rx_error gets the word with RXDFR in it, rx_ok is not called,
+ * the receiver is reset (UM 4.1.6: SOFTRESET, written 0xE0 by the step
+ * first, reads 0xF0 once the driver's reset has run) and, under
+ * rx_keep_on, up again. */
+static const char *
+step_lde_absent_is_an_error(dw1000_t *dw, struct fx *f)
+{
+    const char *why;
+    uint32_t    lone = 0;
+    uint8_t     softreset;
+
+    sim_cfgp->rx_keep_on = 1;
+    if ((why = lde_absent_setup(dw, f, &lone)) != NULL)
+	goto done;
+
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xE0);
+    evt_reset();
+    dw1000_process_events(dw);
+    softreset = _dw1000_reg_read8(dw, DW1000_REG_PMSC,
+				  DW1000_OFF_PMSC_CTRL0_SOFTRESET);
+    if (!evt.rx_error || evt.rx_ok ||
+	!(evt.rx_error_status & DW1000_FLG_SYS_STATUS_RXDFR)) {
+	why = REASON("rx_error %d (status 0x%08" PRIx32 "), rx_ok %d for a"
+		     " lone RXDFR (0x%08" PRIx32 "): want rx_error with RXDFR"
+		     " and no rx_ok", (int)evt.rx_error, evt.rx_error_status,
+		     (int)evt.rx_ok, lone);
+	goto done;
+    }
+    if (softreset != 0xF0) {
+	why = REASON("SOFTRESET reads 0x%02x after the pass: the receiver"
+		     " was not reset", (unsigned)softreset);
+	goto done;
+    }
+    if (!receiver_is_up(dw))
+	why = REASON("PMSC %u after the pass under rx_keep_on: the receiver"
+		     " was not started again", sys_state_pmsc(dw));
+
+done:
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xF0);
+    return lde_absent_restore(dw, f, why);
+}
+
+/* A dw1000_rx_start() over a lone RXDFR, no pass run: no frame is due
+ * (RXFCG is not set), so the start is made at once and not recorded
+ * for a pass, the enable clearing RXDFR (UM 7.2.17, p. 88). */
+static const char *
+step_rx_start_over_lde_absent(dw1000_t *dw, struct fx *f)
+{
+    const char *why;
+    uint32_t    lone = 0;
+    unsigned    pmsc;
+
+    sim_cfgp->rx_keep_on = 0;
+    if ((why = lde_absent_setup(dw, f, &lone)) != NULL)
+	goto done;
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start over the lone RXDFR failed";
+	goto done;
+    }
+    pmsc = sys_state_pmsc(dw);
+    if ((pmsc != 5) || (dw->rx_want != DW1000_RX_WANT_NONE))
+	why = REASON("PMSC %u and rx_want %u after a start over a lone RXDFR"
+		     " (0x%08" PRIx32 "), not 5 (RX) and 0: the start was not"
+		     " made at once", pmsc, dw->rx_want, lone);
+
+done:
+    return lde_absent_restore(dw, f, why);
+}
+
 /* The late completion of an abandoned send does not complete the next.
  *
  * Send A reaches the medium and its completion is held there; the host
@@ -13698,6 +13847,11 @@ main(void)
 	     step_pg_calstart_self_clears(&sdw, sf));
 	step("with LDE loading off a good frame reaches rx_ok",
 	     step_lde_off_good_frame(&sdw, sf));
+	step("with the LDE not loaded a lone RXDFR is an error, the"
+	     " receiver reset and restarted",
+	     step_lde_absent_is_an_error(&sdw, sf));
+	step("a start over a lone RXDFR is made at once",
+	     step_rx_start_over_lde_absent(&sdw, sf));
 	step("a read crossing into the next register segment stays in bounds",
 	     step_reg_read_crosses_segment(&sdw, sf));
 	step("a late completion does not complete the next send",

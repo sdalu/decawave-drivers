@@ -521,6 +521,18 @@ frame arrives                                   + lde_delay
   LDEDONE leaves the frame without its timestamp"). Whether the chip's
   run ends before or after `RXFCG` is not measured; the delay only gives
   a `TRXOFF` somewhere to fall. Test: `step_lde_cut_frame_is_an_error`.
+- **The LDE not loaded.** `LDELOAD` (`OTP_CTRL` bit 15, UM 7.2.46.3,
+  p. 193) loads the microcode at once and clears itself; the RSTn
+  reset empties the LDE RAM ("After powering up ... the LDE RAM is
+  empty"), the soft reset leaves it. A frame received with `LDERUNE`
+  set and nothing loaded ends with `RXDFR` and the three detect bits
+  alone, none of `RXFCG RXFCE LDEDONE LDEERR` (UM 7.2.17, p. 88, the
+  NOTE under `RXDFR`). Nothing else is written (`RX_BUFFER`,
+  `RX_FINFO`, `RX_TIME`, `ICRBP` keep what they held) and the receiver
+  goes idle, `RXAUTR` or not: the manual says neither. The PMSC_CTRL0
+  value of table 4 (UM 2.5.5.10) is not checked. Tests:
+  `step_lde_absent_is_an_error`, `step_rx_start_over_lde_absent`
+  (`tests/emulation/timing.c`).
 - A re-enable by `RXAUTR` sends no `RX_CONFIG`; a host enable does, even
   when the receiver was on. Sound because the reference server applies
   no behaviour to `RX_CONFIG`.
@@ -561,7 +573,7 @@ frame arrives                                   + lde_delay
   `DIG_DIAG` (the `EVC_*` counters count nothing and read 0).
 - **Stored, driving nothing**: `CHAN_CTRL` (but `RXPRF`), `USR_SFD`,
   `AGC_CTRL`, `EXT_SYNC`, `RF_CONF`, `FS_CTRL`, `AON`, `PMSC`,
-  `TX_POWER`, `OTP_IF`, `DRX_CONF` (but `DRX_PRETOC`, `DRX_TUNE2`,
+  `TX_POWER`, `OTP_IF` (but `LDELOAD`), `DRX_CONF` (but `DRX_PRETOC`, `DRX_TUNE2`,
   `RXPACC_NOSAT`, `DRX_CAR_INT`).
 - **Errata 1.4**: none of TX-1, RX-1, IRQ-1.
 - **Overrun corruption**: UM §4.3.5 corrupts the buffered frames; here

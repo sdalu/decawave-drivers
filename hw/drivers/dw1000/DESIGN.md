@@ -328,8 +328,11 @@ and report the next frame normally with its own stamp.
 `RXDFR` alone, with neither `RXFCG` nor `RXFCE` and neither `LDEDONE`
 nor `LDEERR`, takes the errors' route too when the LDE is loaded: UM
 7.2.17 (p. 88) reads it as the LDE code not loaded or not running. No
-frame is reported; `rx_error` is handed the word. The model raises no
-such word, so no step covers it.
+frame is reported; `rx_error` is handed the word. The model raises it
+for a frame received with `LDERUNE` set and no `LDELOAD` written:
+`tests/emulation/timing.c`, `step_lde_absent_is_an_error` (the pass:
+`rx_error`, the receiver reset and restarted) and
+`step_rx_start_over_lde_absent` (a start over it is made at once).
 
 ### The registers that do not swing
 

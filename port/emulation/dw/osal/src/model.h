@@ -123,6 +123,14 @@ struct emu_core {
 			lde_rx_diag;    /* RX_TIME's and RX_FQUAL's rest   */
     bool		lde_crc_ok;     /* only a good CRC moves ICRBP     */
 
+    /* The LDE microcode is in its RAM: OTP_CTRL's LDELOAD written (UM
+     * 2.5.5.10, table 4; UM 7.2.46.3). "After powering up the DW1000 ...
+     * the LDE RAM is empty" (UM 7.2.46.3, p. 193): cleared by the RSTn
+     * reset, which the model takes as a power-on, and left by the soft
+     * reset, of which the manual says nothing here.
+     */
+    bool		lde_loaded;
+
     int 		state;
     bool                irq;		/* IRQS as last computed */
     struct emu_out	out;

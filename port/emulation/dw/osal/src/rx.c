@@ -609,6 +609,35 @@ bool e_rx_arrival_locked(struct emu_core *c, emu_time_t now,
 	return false;
     }
     
+    /* LDERUNE set with no LDE microcode loaded. UM 7.2.17 (p. 88, the
+     * NOTE under RXDFR): "If the RXDFR is set, but neither RXFCG nor
+     * RXFCE events have been flagged and also neither LDEDONE nor LDEERR
+     * have been flagged then the LDE code has not been loaded". So the
+     * frame ends with RXDFR and the three detect bits, and nothing else:
+     * what the chip writes of the frame then (RX_BUFFER, RX_FINFO,
+     * RX_TIME, the pointers) is not documented, and the model writes
+     * none of it. Whether RXAUTR re-enables after such a frame is not
+     * documented either: the receiver goes idle.
+     */
+    if (!c->lde_loaded &&
+	(E_REG_IC_READ32_KEY(c, PMSC, PMSC_CTRL1) &
+	 DW1000_FLG_PMSC_CTRL1_LDERUNE)) {
+	EMU_WARNING("frame ended with RXDFR alone: LDERUNE set and the"
+		    " LDE microcode not loaded");
+
+	uint32_t lone = E_REG_IC_READ32_KEY(c, SYS_STATUS);
+	lone |=  (DW1000_FLG_SYS_STATUS_RXPRD  | DW1000_FLG_SYS_STATUS_RXSFDD |
+		  DW1000_FLG_SYS_STATUS_RXPHD  | DW1000_FLG_SYS_STATUS_RXDFR);
+	lone &= ~(DW1000_FLG_SYS_STATUS_RXFCG  | DW1000_FLG_SYS_STATUS_RXFCE  |
+		  DW1000_FLG_SYS_STATUS_LDEDONE | DW1000_FLG_SYS_STATUS_LDEERR);
+	E_REG_IC_WRITE32_KEY(c, lone, SYS_STATUS);
+	e_rx_live_set_locked(c, lone);
+
+	E_SET_STATE(c, IDLE);
+	e_irq_update_locked(c, now);
+	return false;
+    }
+
     // Not handled: AFFREJ AAT RXOVRR RXRSCS RXPREJ
     uint32_t sys_status = E_REG_IC_READ32_KEY(c, SYS_STATUS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_RXPRD);

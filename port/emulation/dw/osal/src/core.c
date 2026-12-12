@@ -162,6 +162,7 @@ void emu_core_reset(struct emu_core *c, emu_time_t now) {
     (void)now;
 
     e_digital_reset_locked(c);
+    c->lde_loaded = false;
 
     /* No receive plan survives the reset, queued or standing: a plan a
      * step forgot to take back must not follow the chip through a hard
@@ -344,6 +345,24 @@ void emu_core_spi_write(struct emu_core *c, emu_time_t now, uint8_t reg,
     E_REG_HOST_WRITE_IDX(c, reg, offset, data, datalen);
 
     e_soft_reset_locked(c, reg, offset, data, datalen);
+
+    /* LDELOAD, OTP_CTRL bit 15 (UM 7.2.46.3, p. 193): "Set LDELOAD to 1
+     * to initiate the loading, it will automatically clear when the load
+     * is done". The model loads at once. Table 4 of UM 2.5.5.10 has the
+     * host set PMSC_CTRL0 to 0x0301 first; the manual does not say what a
+     * load without it does, and the model does not check it.
+     */
+    if ((reg == DW1000_REG_OTP_IF) &&
+	(offset <= DW1000_OFF_OTP_CTRL + 1) &&
+	(offset + datalen > DW1000_OFF_OTP_CTRL + 1)) {
+	uint16_t otp_ctrl = E_REG_IC_READ16_KEY(c, OTP_IF, OTP_CTRL);
+	if (otp_ctrl & DW1000_FLG_OTP_CTRL_LDELOAD) {
+	    otp_ctrl &= (uint16_t)~DW1000_FLG_OTP_CTRL_LDELOAD;
+	    E_REG_IC_WRITE16_KEY(c, otp_ctrl, OTP_IF, OTP_CTRL);
+	    c->lde_loaded = true;
+	    EMU_DEBUG("lde: microcode loaded");
+	}
+    }
 
     /* CALSTART starts a pulse generator measurement and the chip clears
      * it when that is done; the model measures nothing, so the
