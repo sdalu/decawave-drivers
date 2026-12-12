@@ -124,6 +124,11 @@ struct dw1000_emulation {
      */
     void		       (*gap_hook)(void *arg, bool frame);
     void			*gap_hook_arg;
+    /* dw1000_emulation_read_hook(), guarded by the lock: read by an SPI
+     * read in its hold, called after it (emu_node_spi_read()).
+     */
+    void		       (*read_hook)(void *arg, uint8_t reg);
+    void			*read_hook_arg;
 #endif
 };
 

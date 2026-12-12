@@ -252,8 +252,10 @@ Tests: `tests/emulation/timing.c`, `step_off_onto_released_buffer`,
 `step_dropped_w4r_send_line`,
 `step_response_after_polled_completion`,
 `step_owed_reset_from_plain_send_wakes_w4r`,
-`step_owed_reset_spares_response_in_pass` and
-`step_owed_reset_spares_response_at_polled_completion`.
+`step_owed_reset_spares_response_in_pass`,
+`step_owed_reset_spares_response_at_polled_completion`,
+`step_owed_reset_spares_response_at_pass_read` and
+`step_owed_reset_spares_response_at_polled_read`.
 
 ### The frame whose LDE run was cut
 

@@ -118,9 +118,23 @@ void emu_node_spi_write(struct dw1000_emulation *e, uint8_t reg,
 
 void emu_node_spi_read(struct dw1000_emulation *e, uint8_t reg,
 		       size_t offset, uint8_t *data, size_t datalen) {
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    void (*hook)(void *arg, uint8_t reg);
+    void  *hook_arg;
+#endif
+
     e->rt->enter(e);
     emu_core_spi_read(&e->core, e->rt->now(e), reg, offset, data, datalen);
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    hook     = e->read_hook;
+    hook_arg = e->read_hook_arg;
+#endif
     e->rt->leave(e);
+
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    if (hook != NULL)
+	hook(hook_arg, reg);
+#endif
 }
 
 /* A host can drive the reset line at any moment, the rsvc reader or the
@@ -273,6 +287,14 @@ void dw1000_emulation_gap_hook(struct dw1000_emulation *e,
     e->rt->enter(e);
     e->gap_hook     = fn;
     e->gap_hook_arg = arg;
+    e->rt->leave(e);
+}
+
+void dw1000_emulation_read_hook(struct dw1000_emulation *e,
+				void (*fn)(void *arg, uint8_t reg), void *arg) {
+    e->rt->enter(e);
+    e->read_hook     = fn;
+    e->read_hook_arg = arg;
     e->rt->leave(e);
 }
 #endif

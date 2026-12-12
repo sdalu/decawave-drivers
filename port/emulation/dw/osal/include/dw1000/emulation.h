@@ -442,6 +442,25 @@ bool dw1000_emulation_timer_wait_actions(struct dw1000_emulation *e,
  */
 void dw1000_emulation_gap_hook(struct dw1000_emulation *e,
 			       void (*fn)(void *arg, bool frame), void *arg);
+
+/**
+ * Call @p fn(@p arg, reg) after every host SPI read of the model, @p reg
+ * the register file read: on the host's thread, after the node's lock
+ * is released and before the read returns to the driver. The gap hook
+ * above runs after writes only; this one lets a test land an input
+ * between a status read and the write that acts on it. @p fn runs with
+ * no lock held and may not call into this node's driver. A read that
+ * took the hook before it was cleared may still call it after, so
+ * @p arg outlives the clear. Compiled only with
+ * DW1000_EMULATION_TEST_HOOKS; set until cleared, not touched by a
+ * reset.
+ *
+ * @param e		the emulation
+ * @param fn		the function, or NULL for none
+ * @param arg		opaque argument for @p fn
+ */
+void dw1000_emulation_read_hook(struct dw1000_emulation *e,
+				void (*fn)(void *arg, uint8_t reg), void *arg);
 #endif
 
 /**

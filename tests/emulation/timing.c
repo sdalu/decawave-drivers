@@ -11914,6 +11914,151 @@ land_at_write_hook(void *arg, bool frame)
     land_at_write.landed = true;
 }
 
+/* The response lands right after the kth SYS_STATUS read once armed
+ * (dw1000_emulation_read_hook()): between a status read and the write
+ * that acts on it. `in_rx` records whether the receiver was on to take
+ * it. */
+static struct {
+    unsigned       countdown;
+    bool           landed;
+    bool           in_rx;
+    struct fx     *f;
+    const uint8_t *frame;
+    size_t         len;
+} land_at_read;
+
+static void
+land_at_read_hook(void *arg, uint8_t reg)
+{
+    (void)arg;
+    if ((reg != DW1000_REG_SYS_STATUS) || (land_at_read.countdown == 0) ||
+	(--land_at_read.countdown != 0))
+	return;
+    land_at_read.in_rx = E_IS_STATE(&fx_emulation(land_at_read.f)->core, RX);
+    fx_deliver(land_at_read.f, 0, land_at_read.frame, land_at_read.len,
+	       false);
+    land_at_read.landed = true;
+}
+
+/* A receiver reset owed from an error handled over a response-expected
+ * send (UM 4.1.6), and the response landing right after the kth
+ * SYS_STATUS read of the completion's handling, k from 1 until a read
+ * no longer comes: in the pass (@p polled false, _dw1000_event_tx_done())
+ * or at a polling host's acknowledgement (dw1000_tx_clear_status_done()).
+ * Wherever it lands with the receiver on, the reset (TRXOFF, SOFTRESET,
+ * RXENAB) must not be applied over it: SOFTRESET still reads the 0xE0
+ * the step wrote, the reset stays owed, and the response is reported
+ * (the pass) or standing whole (polled). Landed with the receiver off,
+ * after the TRXOFF, the frame is not received and nothing is asked. The
+ * first read must find the receiver on, or the case never arose.
+ */
+static const char *
+owed_reset_spares_response_at_read(dw1000_t *dw, struct fx *f, bool polled)
+{
+    const uint16_t fcs = crc16_ccitt(payload, PAYLOAD_LEN);
+    uint8_t        frame[FRAME_LEN], got[FRAME_LEN];
+    const char    *why = NULL;
+    uint8_t        softreset;
+    uint32_t       status;
+
+    if (!polled && TIMING_DBLBUFF)
+	return NULL;                 /* single buffered only, as in the pass */
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    frame[PAYLOAD_LEN + 1] = (uint8_t)(fcs >> 8);
+
+    bool over = false;
+
+    for (unsigned k = 1; (why == NULL) && !over && (k <= 8); k++) {
+	if ((why = owed_reset_over_w4r_send(dw, f, false)) != NULL)
+	    goto next;
+	evt_reset();
+	advance(f, MSEC(100));
+	if (!dw1000_tx_is_status_done(dw)) {
+	    why = "TXFRS is not up 100 ms after the send: the case under"
+		  " test never arose";
+	    goto next;
+	}
+	if (!polled && !sim_wait_line(f)) {
+	    why = "no interrupt for the completion";
+	    goto next;
+	}
+	_dw1000_reg_write8(dw, DW1000_REG_PMSC,
+			   DW1000_OFF_PMSC_CTRL0_SOFTRESET, 0xE0);
+
+	land_at_read.f         = f;
+	land_at_read.frame     = frame;
+	land_at_read.len       = sizeof(frame);
+	land_at_read.landed    = false;
+	land_at_read.in_rx     = false;
+	land_at_read.countdown = k;
+	dw1000_emulation_read_hook(fx_emulation(f), land_at_read_hook, NULL);
+	if (polled)
+	    dw1000_tx_clear_status_done(dw);
+	else
+	    dw1000_process_events(dw);
+	dw1000_emulation_read_hook(fx_emulation(f), NULL, NULL);
+	land_at_read.countdown = 0;
+
+	if (!land_at_read.landed || !land_at_read.in_rx) {
+	    if (k == 1)
+		why = REASON("the first status read %s: the case under test"
+			     " never arose", land_at_read.landed
+			     ? "found the receiver off" : "never came");
+	    if (!land_at_read.landed)
+		over = true;             /* no kth read: the sweep is over */
+	    goto next;
+	}
+	softreset = _dw1000_reg_read8(dw, DW1000_REG_PMSC,
+				      DW1000_OFF_PMSC_CTRL0_SOFTRESET);
+	if ((softreset != 0xE0) || !dw->rx_reset_due) {
+	    why = REASON("read %u: SOFTRESET reads 0x%02x and rx_reset_due"
+			 " %u: the owed receiver reset was applied over a"
+			 " response that had landed", k, (unsigned)softreset,
+			 dw->rx_reset_due);
+	    goto next;
+	}
+	if (!polled) {
+	    if (!sim_wait_for(dw, f, &evt.rx_ok))
+		why = REASON("read %u: the response that landed was never"
+			     " reported", k);
+	    goto next;
+	}
+	fx_quiet(f);
+	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+				    DW1000_OFF_NONE);
+	memset(got, 0, sizeof(got));
+	if (dw1000_rx_get_frame_length(dw) == FRAME_LEN)
+	    dw1000_rx_read_frame_data(dw, got, PAYLOAD_LEN, 0);
+	if (!(status & DW1000_FLG_SYS_STATUS_RXFCG) ||
+	    (memcmp(got, payload, PAYLOAD_LEN) != 0))
+	    why = REASON("read %u: the response is not standing whole after"
+			 " the acknowledgement (0x%08" PRIx32 ")", k, status);
+	dw1000_rx_clear_status_done(dw);
+
+    next:
+	dw1000_emulation_read_hook(fx_emulation(f), NULL, NULL);
+	land_at_read.countdown = 0;
+	fx_lock(f)->tx_done_delay = 0;
+	fx_unlock(f);
+	_dw1000_reg_write8(dw, DW1000_REG_PMSC,
+			   DW1000_OFF_PMSC_CTRL0_SOFTRESET, 0xF0);
+	owed_reset_paid(dw);
+	fx_quiet(f);
+	evt_reset();
+    }
+    return why;
+}
+
+static const char *
+step_owed_reset_spares_response_at_pass_read(dw1000_t *dw, struct fx *f)
+{ return owed_reset_spares_response_at_read(dw, f, false); }
+
+static const char *
+step_owed_reset_spares_response_at_polled_read(dw1000_t *dw, struct fx *f)
+{ return owed_reset_spares_response_at_read(dw, f, true); }
+
 /* A polling host acknowledges the completion of a response-expected
  * send that owes a receiver reset (UM 4.1.6), and the response lands
  * after the status read that guards the reset and before the TRXOFF
@@ -13902,6 +14047,12 @@ main(void)
 	step("an owed reset at a polled completion spares a response landed"
 	     " after its status read",
 	     step_owed_reset_spares_response_at_polled_completion(&sdw, sf));
+	step("an owed reset in the completion's pass spares a response"
+	     " landed after a status read",
+	     step_owed_reset_spares_response_at_pass_read(&sdw, sf));
+	step("an owed reset at a polled completion spares a response landed"
+	     " after a status read",
+	     step_owed_reset_spares_response_at_polled_read(&sdw, sf));
 	step("a polled host reads frames in a row under rx_keep_on",
 	     step_polled_frames_keep_on(&sdw, sf));
 	step("a response after a polled completion, nothing up before the"

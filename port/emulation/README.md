@@ -215,6 +215,13 @@ IRQ thread ◄──────────────────────
   every input that runs a transition, on its thread, between its hold
   and its send, with whether that send carries a frame; set until
   cleared.
+- `dw1000_emulation_read_hook(e, fn, arg)` (test hooks) is called by
+  every host SPI read, after its hold and before the read returns, with
+  the register file read; set until cleared. A test lands an input
+  between a status read and the write that acts on it. Tests:
+  `step_owed_reset_spares_response_at_pass_read`,
+  `step_owed_reset_spares_response_at_polled_read`
+  (`tests/emulation/timing.c`).
 - The IRQ thread calls the line callback once per edge, in order, never
   twice at once, with no lock held.
 - **The callback may call the driver**, `dw1000_process_events()`
