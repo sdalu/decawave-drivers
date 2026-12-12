@@ -121,7 +121,7 @@ static void _dw1000_irq_mask_write(dw1000_t *dw) {
  *
  * @param dw        driver context
  */
-static void _dw1000_rx_irq_release(dw1000_t *dw) {
+void _dw1000_rx_irq_release(dw1000_t *dw) {
     if (! dw->rx_irq_held)
 	return;
     dw->rx_irq_held = 0;
@@ -1345,22 +1345,41 @@ _dw1000_tx_arm(dw1000_t *dw, const dw1000_tx_dated_t *armed)
 #endif
 }
 
+/* TXFRS unmasked for the send in progress, so that its completion
+ * raises the line and runs a pass; SYS_MASK raises the line for an
+ * event already set as for one to come (UM §7.2.16). Masked again where
+ * the send is over (_dw1000_tx_wake_release()). */
+static void _dw1000_tx_wake(dw1000_t *dw) {
+    // Only a mask the driver changes is the driver's to put back: one
+    // the host unmasked itself stays unmasked after the completion
+    if (dw->tx_wake || (dw->sys_mask & DW1000_FLG_SYS_MASK_MTXFRS))
+	return;
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
+    dw->tx_wake = 1;
+}
+
 /* A receiver restart owed at a send's completion (rx_keep_on's standing
  * ask, or a start recorded over the send) is made by the pass that
  * completion runs, and without a tx_done callback TXFRS is masked by
  * default, so no interrupt would run that pass and the receiver would
- * stay down. Unmasked here instead; SYS_MASK raises the line for an
- * event already set as for one to come (UM §7.2.16). */
+ * stay down. Unmasked here instead. */
 static void _dw1000_tx_wake_owed(dw1000_t *dw) {
     if ((dw->rx_want == DW1000_RX_WANT_NONE) ||
-	(dw->config->cb.tx_done != NULL) || dw->tx_wake)
+	(dw->config->cb.tx_done != NULL))
 	return;
-    // Only a mask the driver changes is the driver's to put back: one
-    // the host unmasked itself stays unmasked after the completion
-    if (dw->sys_mask & DW1000_FLG_SYS_MASK_MTXFRS)
-	return;
-    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
-    dw->tx_wake = 1;
+    _dw1000_tx_wake(dw);
+}
+
+/* Double buffered, the receiver WAIT4RESP puts up is the chip's own
+ * enable, and the swinging group held out of SYS_MASK comes back with
+ * the pass the send's completion runs (dw1000_process_events(), state
+ * RX_W4R): any pass run over the send holds it again, so no earlier
+ * point would do. With TXFRS masked no interrupt would run that pass
+ * and the response would raise no line, so TXFRS is unmasked for an
+ * accepted response-expected send, whatever the callbacks. */
+static void _dw1000_tx_wake_response(dw1000_t *dw, int tx_mode) {
+    if ((tx_mode & DW1000_TX_RESPONSE_EXPECTED) && dw->config->dblbuff)
+	_dw1000_tx_wake(dw);
 }
 
 void _dw1000_tx_wake_release(dw1000_t *dw) {
@@ -1445,12 +1464,6 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 #endif
     _dw1000_state_tx_started(dw,
 			     (tx_mode & DW1000_TX_RESPONSE_EXPECTED) != 0);
-    // A response is expected and no completion pass will run to
-    // unmask its RXFCG (TXFRS masked): unmasked here, the line then up
-    // on a released buffer's bits until WAIT4RESP's enable drops them
-    if ((tx_mode & DW1000_TX_RESPONSE_EXPECTED) &&
-	! (dw->sys_mask & DW1000_FLG_SYS_MASK_MTXFRS))
-	_dw1000_rx_irq_release(dw);
     dw->tx_suspect = 0;
     dw->tx_delayed = (tx_mode & DW1000_TX_DELAYED_START) ? 1 : 0;
     // A bound, not a timestamp: dropped-send detection adds a
@@ -1474,6 +1487,7 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
         if ((tx_ok & msk) == 0) {
 	    // The wait, for _dw1000_tx_dropped()
 	    _dw1000_tx_arm(dw, armed);
+	    _dw1000_tx_wake_response(dw, tx_mode);
             return 0;
 	}
 #if DW1000_WITH_DEBUG
@@ -1501,11 +1515,23 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 	// Nothing is pending anymore: let the TX clock be sequenced again
 	// (Errata 1.4 §3.1)
 	_dw1000_tx_clock_release(dw);
-	_dw1000_tx_wake_release(dw);
+
+	// The TRXOFF took down any receiver that was up. Double buffered,
+	// the swinging group leaves the mask with it: a released buffer's
+	// bits would hold the line up (_dw1000_irq_mask_write()). One
+	// SYS_MASK write at most, the wake release's when there is one.
+	const bool hold = dw->config->dblbuff && ! dw->rx_irq_held;
+	if (hold)
+	    dw->rx_irq_held = 1;
+	if (dw->tx_wake)
+	    _dw1000_tx_wake_release(dw);
+	else if (hold)
+	    _dw1000_irq_mask_write(dw);
 
 	return DW1000_TX_ERR_TOO_LATE;
     }
 
+    _dw1000_tx_wake_response(dw, tx_mode);
     return 0;
 }
 

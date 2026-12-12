@@ -204,15 +204,30 @@ receiver off.
 | receive status dropped over a send in flight      | set           | none                          |
 | `_dw1000_rx_start()`, after `RXENAB`              | cleared       | one `SYS_MASK` write, if set  |
 | end of the pass, state `RX_W4R`                   | cleared       | one `SYS_MASK` write, if set  |
-| a response-expected send with `MTXFRS` masked     | cleared       | one `SYS_MASK` write, if set  |
+| `dw1000_tx_clear_status_done()`, state `RX_W4R`   | cleared       | one `SYS_MASK` write, if set  |
+| a delayed send refused as too late                | set           | one `SYS_MASK` write, if clear and no transmit wake is released |
 
 The unmask follows the enable, which is what drops the bits; a frame
-already in raises the line at the write (UM §7.2.16). Two cases unmask
+already in raises the line at the write (UM §7.2.16). One case unmasks
 before the chip's enable and may raise one edge with nothing to report:
-a delayed receive, until `DX_TIME`, and the response-expected send with
-`MTXFRS` masked, until `WAIT4RESP`'s receiver. Tests:
-`tests/emulation/timing.c`, `step_off_onto_released_buffer` and
-`step_response_after_off`.
+a delayed receive, until `DX_TIME`.
+
+A send does not touch `rx_irq_held`. The receiver `WAIT4RESP` puts up is
+the chip's own enable, and the group comes back where the driver takes
+the send's completion: the end of that pass, or
+`dw1000_tx_clear_status_done()`. A pass run over the send holds the
+group again, so the completion's pass has to run. With `MTXFRS` masked
+no interrupt would run it, so an accepted response-expected send unmasks
+`TXFRS` for itself (`_dw1000_tx_wake_response()`, the transmit wake
+mask), one `SYS_MASK` write at the send and one at its completion. A
+send that is refused as too late or found dropped puts no receiver up
+and leaves the group held.
+
+Tests: `tests/emulation/timing.c`, `step_off_onto_released_buffer`,
+`step_response_after_off`, `step_response_after_frame_over_send`,
+`step_response_after_error_over_send`, `step_refused_w4r_send_line`,
+`step_dropped_w4r_send_line` and
+`step_response_after_polled_completion`.
 
 ### The frame whose LDE run was cut
 
@@ -432,8 +447,8 @@ consumed by the next send, a send found dropped, `dw1000_txrx_off()`, the
 late refusal of `dw1000_tx_start()`, and the SFD hotfix that
 `dw1000_configure()` ends with (it aborts whatever was armed). Each of
 those also releases the transmit wake mask (`_dw1000_tx_wake_release()`),
-the `TXFRS` unmask a receiver restart owed at the completion may have
-made. Without the clock force a send whose programmed time falls just
+the `TXFRS` unmask made for a receiver restart owed at the completion,
+or for a double-buffered response-expected send. Without the clock force a send whose programmed time falls just
 after the TXPUTE window is dropped with no flag raised and no TX-done
 event, and the driver reports success for a frame that never left.
 

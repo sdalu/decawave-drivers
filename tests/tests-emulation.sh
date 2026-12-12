@@ -120,7 +120,7 @@ for t in $tests; do
 		       extra="-DDW1000_WITH_ACCUMULATOR=1
 			      -DDW1000_EMULATION_TEST_HOOKS=1" ;;
     dblbuff_longframe) file=dblbuff
-		       extra=-DDW1000_WITH_PROPRIETARY_LONG_FRAME=1 ;;
+		       extra="-DDW1000_WITH_PROPRIETARY_LONG_FRAME=1 -DDW1000_WITH_SPI_COUNT=1" ;;
     timing_dblbuff)    file=timing
 		       extra=-DTIMING_DBLBUFF=1 ;;
     timing_profiling)  file=timing

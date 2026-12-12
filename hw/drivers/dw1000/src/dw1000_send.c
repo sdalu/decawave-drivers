@@ -136,6 +136,24 @@ _dw1000_tx_prepare_data_sendv(
 }
 
 
+/* The frame's length as _dw1000_tx_prepare_data_sendv() would write it,
+ * one past what the frame can carry at the first segment that does not
+ * fit, and nothing written: the checks run before any octet reaches
+ * TX_BUFFER (Errata RX-1 is a write past index 127, whatever follows). */
+static inline size_t
+_dw1000_tx_iovec_length(dw1000_t *dw, const struct iovec *iovec, int iovcnt)
+{
+    const size_t capacity = dw1000_tx_get_frame_maxsize(dw);
+    size_t       length   = 0;
+
+    for ( ; iovcnt > 0 ; iovec++, iovcnt--) {
+	if (iovec->iov_len > capacity - length)
+	    return capacity + 1;
+	length += iovec->iov_len;
+    }
+    return length;
+}
+
 static inline size_t
 _dw1000_tx_prepare_data_send(
 	dw1000_t *dw, uint8_t *data, size_t length)
@@ -442,13 +460,13 @@ _dw1000_tx_sendv(
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
-    // Prepare data and frame control
-    //   The payload is written to the chip before the length is checked;
-    //   a refusal leaves it there, unsent, as an unusable tx_mode does.
-    size_t length = _dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
+    // Frame control, then data: the checks run before any octet is
+    // written, so a refusal leaves TX_BUFFER as it was
+    size_t length = _dw1000_tx_iovec_length(dw, iovec, iovcnt);
     int    rc     = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
     if (rc < 0)
 	return _dw1000_tx_refused(dw, idled, rc);
+    (void)_dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
     // Start trasmit
     return _dw1000_tx_refused(dw, idled, dw1000_tx_start(dw, tx_mode));
 }
@@ -462,11 +480,12 @@ _dw1000_tx_send(
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
-    // Prepare data and frame control
-    _dw1000_tx_prepare_data_send(dw, data, length);
+    // Frame control, then data: the checks run before any octet is
+    // written, so a refusal leaves TX_BUFFER as it was
     int rc = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
     if (rc < 0)
 	return _dw1000_tx_refused(dw, idled, rc);
+    _dw1000_tx_prepare_data_send(dw, data, length);
     // Start trasmit
     return _dw1000_tx_refused(dw, idled, dw1000_tx_start(dw, tx_mode));
 }
@@ -507,11 +526,13 @@ _dw1000_tx_extended_vsendv(
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
-    // Prepare data and frame control
-    size_t length = _dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
+    // Frame control, then data: the checks run before any octet is
+    // written, so a refusal leaves TX_BUFFER as it was
+    size_t length = _dw1000_tx_iovec_length(dw, iovec, iovcnt);
     int    prep   = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
     if (prep < 0)
 	return _dw1000_tx_refused(dw, idled, prep);
+    (void)_dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
 
     // If not embedding timestamp, send it now
     if (! (tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP)) {

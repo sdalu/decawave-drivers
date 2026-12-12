@@ -2436,6 +2436,20 @@ void _dw1000_tx_wake_release(dw1000_t *dw);
 
 /**
  * @internal
+ * @brief  Double buffered: unmask the swinging group, the receiver up
+ *
+ * @details Nothing unless the group is held out of SYS_MASK
+ *          (dw->rx_irq_held); one SYS_MASK write otherwise. Called after
+ *          a receiver enable: the driver's own RXENAB, or WAIT4RESP's,
+ *          where the send's completion is taken (the pass of
+ *          dw1000_process_events(), dw1000_tx_clear_status_done()).
+ *
+ * @param[in]  dw       driver context
+ */
+void _dw1000_rx_irq_release(dw1000_t *dw);
+
+/**
+ * @internal
  * @brief Force the transmitter clock on, or return it to sequencing
  *        (Errata 1.4 3.1, TX-1; the definition says why)
  *
@@ -2823,6 +2837,12 @@ dw1000_tx_clear_status_done(dw1000_t *dw)
     // or a polling host keeps it forced on after the send is over.
     _dw1000_tx_clock_release(dw);
     _dw1000_tx_wake_release(dw);
+
+    // The receiver WAIT4RESP put up is the chip's own enable, and no
+    // pass has taken this completion: the swinging group held out of
+    // the mask is unmasked here, or the response raises no line
+    if (dw->state == DW1000_STATE_RX_W4R)
+	_dw1000_rx_irq_release(dw);
 }
 
 

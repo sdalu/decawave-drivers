@@ -174,6 +174,7 @@ static struct {
 #if DW1000_WITH_PROPRIETARY_LONG_FRAME
     bool   rx1_mode;            /* run the errata RX-1 sends instead */
     int    rx1_long_rc;         /* 129 bytes: past TX index 127 */
+    uint32_t rx1_long_octets;   /* what that refused send put on the bus */
     int    rx1_short_rc;        /* 128 bytes: the last safe length */
 #endif
 } rx_probe;
@@ -689,8 +690,16 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	 * reading the received frame". 129 bytes from offset 0 touches
 	 * TX index 128; 128 bytes stops at 127.
 	 */
+#if DW1000_WITH_SPI_COUNT
+	uint32_t o0, o1;
+	dw1000_spi_count_get(dw, &o0, NULL);
+#endif
 	rx_probe.rx1_long_rc  = dw1000_tx_send(dw, big, 129,
 					       DW1000_TX_IMMEDIATE);
+#if DW1000_WITH_SPI_COUNT
+	dw1000_spi_count_get(dw, &o1, NULL);
+	rx_probe.rx1_long_octets = o1 - o0;
+#endif
 
 	/* Back to IDLE before the second one. When the guard is in place
 	 * the first send was refused and the chip never left IDLE, but
@@ -2364,6 +2373,15 @@ step_errata_rx1(dw1000_t *dw, struct fx *f)
 	return REASON("a 128 byte payload was refused while a frame was"
 		      " held (%d): the guard is one byte too eager",
 		      rx_probe.rx1_short_rc);
+#if DW1000_WITH_SPI_COUNT
+    /* Refused before any of its octets reach TX_BUFFER: the erratum is a
+     * write past index 127, and a refusal after the write leaves it
+     * there for the next accepted send to complete. */
+    if (rx_probe.rx1_long_octets >= 129)
+	return REASON("the refused 129 byte send put %" PRIu32 " octets on"
+		      " the bus: its payload was written before the"
+		      " refusal", rx_probe.rx1_long_octets);
+#endif
     return NULL;
 }
 

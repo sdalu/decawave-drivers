@@ -259,7 +259,9 @@ record ends when the driver next sights the send (on a send, a
 `dw1000_rx_start()` or a `dw1000_process_events()`), or when the host
 stops the transmitter. A dropped send raises no interrupt, and a
 completion raises one only when a `tx_done` callback is registered
-(`TXFRS` is masked otherwise), so a host that polls the query with no
+(`TXFRS` is masked otherwise, but for a send whose completion owes a
+receiver restart and, double buffered, a response-expected send, which
+unmask it for themselves), so a host that polls the query with no
 other traffic calls `dw1000_process_events()` to have the send sighted.
 
 What the transmitter raised for an earlier send is gone once the next
@@ -791,6 +793,11 @@ changes since 1.8.1 a host may have to act on.
   they are written back when the receiver is up again; the driver's
   copy keeps them. A host reading `SYS_MASK` from the chip sees the
   reduced mask; `dw1000_interrupt_get_mask()` does not.
+- Double buffered, a response-expected send made with `MTXFRS` masked
+  unmasks `TXFRS` until its completion: the completion raises the
+  interrupt, and the host calls `dw1000_process_events()` for it (or
+  `dw1000_tx_clear_status_done()`) before the response can raise its
+  own. Without `tx_done` registered no callback runs for it.
 - `dw1000_t` gains fields (`sys_mask`, `rx_rearm_time`, `rx_delayed`,
   `rx_irq_held`): a host that sizes or copies it rebuilds.
 
