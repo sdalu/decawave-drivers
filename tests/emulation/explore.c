@@ -1287,9 +1287,6 @@ static const struct {
     { "O1", "O1: dw1000_txrx_off() with both buffers held leaves RXFCG"
 	    " standing over a frame (the status clear does not take)",
       "double-auto-nokeep-event-none rx,~good,tx@good#1,off" },
-    { "V1", "V1: after an overrun's recovery a buffered frame is reported,"
-	    " its records corrupted by the overrun",
-      "double-auto-keep-event-none rx@good#1,rx@good#3,tx@good#1" },
     { "B1", "B1: an HRBPT hands back the host's buffer with a frame in it"
 	    " never reported (both buffers held, two toggles in one pass)",
       "double-auto-keep-event-none"

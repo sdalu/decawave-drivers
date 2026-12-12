@@ -4127,6 +4127,67 @@ step_e2_pass_spares_frame(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* V1, the explorer's double-auto-keep-event
+ * 'rx@good#1,rx@good#3,tx@good#1': RXAUTR, rx_keep_on, a frame after
+ * each of two starts, both buffers held, then a send, a third frame
+ * landing at its first SPI transfer, before its TRXOFF: an overrun (UM
+ * 4.3.5), "the receiver will be in an errored state ... and its data
+ * must be discarded". The pass recovers it and reports rx_error with
+ * RXOVRR; no frame of either buffer is reported after that recovery,
+ * their records (RX_FINFO among them) corrupted.
+ */
+static const char *
+v1_run(dw1000_t *dw, struct fx *f)
+{
+    static uint8_t payload[20];
+    const char    *why;
+
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(1);
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(2);
+    fx_lock(f)->hold_for_step = true;
+    fx_unlock(f);
+    gap_land_arm(1, 3);
+    (void)dw1000_tx_send(dw, payload, sizeof(payload), DW1000_TX_IMMEDIATE);
+    gap_land_disarm();
+    fx_quiet(f);
+    if (! gap_land.landed || ! (sys_status(dw) & DW1000_FLG_SYS_STATUS_RXOVRR))
+	return REASON("no overrun (status 0x%08" PRIx32 "): the step proves"
+		      " nothing", sys_status(dw));
+    seq_drain(dw);
+    (void)release_tx_done(f);
+    seq_drain(dw);
+
+    if ((seq_probe.rx_error == 0) ||
+	! (seq_probe.st_error & DW1000_FLG_SYS_STATUS_RXOVRR))
+	return REASON("rx_error ran %u times (status 0x%08" PRIx32 "): the"
+		      " overrun was not reported", seq_probe.rx_error,
+		      seq_probe.st_error);
+    if (seq_probe.rx_ok != 0)
+	return REASON("rx_ok ran %u times (first id %d) after the overrun's"
+		      " recovery: a frame the overrun corrupted was reported",
+		      seq_probe.rx_ok, seq_probe.ids[0]);
+    return NULL;
+}
+
+static const char *
+step_v1_overrun_reports_no_frame(dw1000_t *dw, struct fx *f)
+{
+    const char *why = v1_run(dw, f);
+    fx_lock(f)->hold_for_step = false;
+    fx_unlock(f);
+    seq_end(dw);
+    return why;
+}
+
 
 int
 main(void)
@@ -4326,6 +4387,8 @@ main(void)
                                     step_e1_restore_leaves_timeout(&dw, f));
     step("E2: single buffered, a frame landed in an error's pass is reported",
                                     step_e2_pass_spares_frame(&dw, f));
+    step("V1: no frame is reported after an overrun's recovery",
+                                    step_v1_overrun_reports_no_frame(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

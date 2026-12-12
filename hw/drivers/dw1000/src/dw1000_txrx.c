@@ -342,10 +342,23 @@ void _dw1000_rx_overrun_recover(dw1000_t *dw, uint32_t status) {
     // moved ICRBP. Without this the flag stays set and every later call
     // re-enters this path, tearing the receiver down again each time
     // the rx_error callback re-arms it.
+    //
+    // The re-align toggles whatever the buffer the host lands on shows:
+    // its swinging bits are a frame's the overrun corrupted (§4.3.5,
+    // "must be discarded"), never one to report, which
+    // _dw1000_rx_sync_dblbuff() would keep the host on. Aligned, with
+    // the detect bits dropped above, what stands of them is the chip's
+    // record (_dw1000_rx_stale()), which the next enable resets. One
+    // status read and at most one toggle, as the sync.
     // UM §7.2.15: only the last byte of SYS_CTRL, where HRBPT lives.
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
 		       (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
-    _dw1000_rx_sync_dblbuff(dw);
+    const uint32_t ptrs =
+	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (((ptrs & DW1000_FLG_SYS_STATUS_ICRBP) != 0) !=
+	((ptrs & DW1000_FLG_SYS_STATUS_HSRBP) != 0))
+	_dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
+			   (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
 
     if (cfg->cb.rx_error) {
 	cfg->cb.rx_error(dw, status);

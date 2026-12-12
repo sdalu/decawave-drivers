@@ -1178,6 +1178,10 @@ changes since 1.8.1 a host may have to act on.
   The start is recorded and made by that frame's pass. Single
   buffered, `RXFCG` standing is always a frame: the chip's stale record
   is a double buffered thing. No SPI access more.
+- After an overrun's recovery no frame of either buffer is reported:
+  the recovery aligns the buffer pointers whatever the host's buffer
+  shows, where a frame the overrun corrupted (UM 4.3.5) kept the host
+  on it and the next pass reported it. No SPI access more.
 - A delayed send refused as `DW1000_TX_ERR_TOO_LATE` clears `TXFRB`,
   `TXPRS` and `TXPHS` with it, as `dw1000_txrx_off()` does over a send:
   refused on `TXPUTE`, its preamble may have begun before the `TRXOFF`,
