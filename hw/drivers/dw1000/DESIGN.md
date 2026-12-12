@@ -390,6 +390,7 @@ first (UM 4.3.5, figure 14), then resets at once.
 | the same acknowledged by a polling host           | reset owed (`dw1000_rx_clear_status_done()`)       |
 | over a send in flight                             | status dropped, reset owed                         |
 | overrun                                           | both buffers dropped, `HRBPT`, reset               |
+| `AUTOACK` hotfix at a completion (UM 5.4)         | `TRXOFF`, reset, or owed beside a frame held       |
 
 A start with the reset owed takes the receiver down (under `RXAUTR`
 too, the chip enabling it by itself), then reads `SYS_STATUS`: with a
@@ -413,7 +414,8 @@ word: RXFCG(A) RXPHE, RXAUTR on    pass 1: rx_ok(A), frame C lands in the other 
 
 The model counts every reset written with a buffer pending or the
 receiver on (`dw1000_emulation_rx_resets_exposed()`, test hooks), and
-claims nothing of what the chip does with one. Tests:
+claims nothing of what the chip does with one; the model has no
+`AUTOACK`, so the hotfix row has no step. Tests:
 `tests/emulation/timing.c`, `step_owed_rx_reset_frame_and_error`,
 `step_owed_rx_reset_both_held_at_completion`,
 `step_owed_rx_reset_nothing_held`; `tests/emulation/dblbuff.c`,

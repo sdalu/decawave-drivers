@@ -1096,6 +1096,9 @@ changes since 1.8.1 a host may have to act on.
   receiver is no longer back before `rx_error` when a frame landed in
   the other buffer during `rx_ok`; it is back after that frame's pass.
   One `SYS_STATUS` read per start or reconcile with the reset owed.
+  So does the `AUTOACK` turn-off at a response-expected send's
+  completion: beside a frame held the reset is owed, not written; one
+  `SYS_STATUS` read there.
 
 ### 1.8.1
 

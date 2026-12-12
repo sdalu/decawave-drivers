@@ -1080,8 +1080,13 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
 			     DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
 			     DW1000_MSK_SYS_STATUS_ALL_RX_TO  |
 			     DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
-	// Reset in case a frame was already being received
-	_dw1000_rx_reset(dw);
+	// Reset in case a frame was already being received, the receiver
+	// off; not beside a frame held, whose pass is owed it
+	// (_dw1000_rx_reset_waits())
+	if (_dw1000_rx_reset_waits(dw))
+	    dw->rx_reset_due = 1;
+	else
+	    _dw1000_rx_reset(dw);
     }
 
     // A receiver reset owed from an error handled while this send was
