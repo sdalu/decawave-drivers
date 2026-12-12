@@ -435,3 +435,16 @@ Then `dw1000_tx_measure_lead()` refuses a t1 or t2 with any low bit set.
 One line in the model and its README entry, three steps reworked, one
 test in the lead measurement. Measured: with the mask alone, those three
 steps fail and the rest of `timing` passes.
+
+### The single buffered start's buffer sync
+
+**Problem**: `_dw1000_rx_sync_dblbuff()` runs on every start, single
+buffered too, where it has no buffer pointers to align: one
+`SYS_STATUS` read per start for nothing, and a longer window between
+the start's status read and its enable.
+
+**Design**: skip the sync when double buffering is off, after checking
+that no caller relies on its status read there.
+
+**Cost**: one `SYS_STATUS` read less per single buffered start, which
+changes the SPI counts tabulated for a reception.
