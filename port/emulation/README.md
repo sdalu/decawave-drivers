@@ -967,6 +967,10 @@ server away as an exiting process does.
   on `fx_wire` in real time (a TRXOFF landing on an LDE run or a frame
   wait timeout the deadline thread holds, `timer_hold()`); covers the
   swinging set, overrun, the LDE cut.
+- `refusal.c`: on `fx_create_sim()`, delivery off; covers a send
+  refused for its arguments: no SPI transfer and `dw1000_t` unchanged
+  from IDLE, RX, RX_W4R and `rx_ok`, and under `rx_keep_on` outside a
+  pass no transmit register touched, the receiver left up.
 
 | Build               | Source          | Adds                                                |
 |---------------------|-----------------|-----------------------------------------------------|
@@ -981,13 +985,16 @@ server away as an exiting process does.
 | `dblbuff`           | `dblbuff.c`     | —                                                   |
 | `dblbuff_longframe` | `dblbuff.c`     | `DW1000_WITH_PROPRIETARY_LONG_FRAME`                |
 | `spi_profile`       | `spi_profile.c` | `DW1000_WITH_PROFILING_SPI`, every transfer wrapped |
+| `refusal`           | `refusal.c`     | `DW1000_WITH_SPI_COUNT`, every transfer wrapped     |
+| `refusal_longframe` | `refusal.c`     | `REFUSAL_LONGFRAME`, double buffered, long frames   |
 
 Every `timing` build also takes the test hooks and
 `-Wl,--wrap=dw1000_now`; every `dblbuff` build the test hooks.
 `timing_profiling`'s three are `DW1000_WITH_PROFILING`,
 `DW1000_WITH_PROFILING_TXSTRT` and `DW1000_WITH_TEMP_COMPENSATION`.
 `dblbuff_longframe` exists because errata RX-1 needs a TX write past
-byte 127, which a 127-byte frame cannot reach.
+byte 127, which a 127-byte frame cannot reach; `refusal_longframe` for
+the same erratum's buffer held refusal.
 
 After the builds, the script compiles `dw1000.c` at `-Os` with
 `-fstack-usage` and holds the three frames under

@@ -7,7 +7,7 @@
 # the core, the port, the fixture and each test into a temporary
 # directory, and run it.
 #
-# Four tests, each saying in its own header comment what it covers:
+# Five tests, each saying in its own header comment what it covers:
 #   smoke   a frame out and a frame back, the four callbacks, a bad FCS,
 #           the teardown of a connection (its descriptor, the model
 #           destroyed before the connection is closed), and in its
@@ -31,6 +31,11 @@
 #           falls after the model's thread has found the run due; its
 #           steps run in a sim, but for the two that hold a live node's
 #           deadline thread, which run on the wire
+#   refusal a send refused for its arguments makes no SPI transfer and
+#           leaves dw1000_t as it was, from IDLE, RX, RX_W4R and rx_ok;
+#           under rx_keep_on outside a pass it touches no transmit
+#           register and leaves the receiver up; built with
+#           DW1000_WITH_SPI_COUNT, in a sim
 #
 # smoke is built twice: the second build turns on the driver's
 # accumulator read and the model's test hooks, whose fill knob gives the
@@ -59,6 +64,10 @@
 # calibration puts its registers back. A fourth is built with
 # DW1000_HOST_CLOCK=0, so the driver runs as on a port without a
 # host clock: the dropped-send check then dates on the chip's clock.
+#
+# refusal is built twice: the second build, double buffered with
+# proprietary long frames, reaches Errata 1.4 RX-1's buffer held refusal
+# from inside rx_ok.
 #
 # Then one measure, not a run: the stack of the SPI line's functions.
 #
@@ -104,7 +113,7 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # here should be added here deliberately.
 tests="smoke smoke_accumulator smoke_asan smoke_tsan timing timing_dblbuff
        timing_profiling timing_chipclock dblbuff dblbuff_longframe
-       spi_profile"
+       spi_profile refusal refusal_longframe"
 
 status=0
 for t in $tests; do
@@ -122,6 +131,9 @@ for t in $tests; do
 			      -DDW1000_EMULATION_TEST_HOOKS=1" ;;
     dblbuff_longframe) file=dblbuff
 		       extra="-DDW1000_WITH_PROPRIETARY_LONG_FRAME=1 -DDW1000_WITH_SPI_COUNT=1" ;;
+    refusal_longframe) file=refusal
+		       extra="-DREFUSAL_LONGFRAME=1
+			      -DDW1000_WITH_PROPRIETARY_LONG_FRAME=1" ;;
     timing_dblbuff)    file=timing
 		       extra=-DTIMING_DBLBUFF=1 ;;
     timing_profiling)  file=timing
@@ -150,6 +162,12 @@ for t in $tests; do
     # spi_profile.c counts every SPI transfer through the link's --wrap
     # of the port's two transfer functions, against what the driver
     # booked; it is built with the option alone
+    # refusal.c reads the driver's own SPI counts around each refused
+    # send, and sees the transmit side through the link's --wrap of the
+    # port's two transfer functions
+    refusal) extra="$extra -DDW1000_WITH_SPI_COUNT=1
+		    -Wl,--wrap=_dw1000_spi_send
+		    -Wl,--wrap=_dw1000_spi_recv" ;;
     spi_profile) extra="$extra -DDW1000_WITH_PROFILING_SPI=1
 			-Wl,--wrap=_dw1000_spi_send
 			-Wl,--wrap=_dw1000_spi_recv" ;;
