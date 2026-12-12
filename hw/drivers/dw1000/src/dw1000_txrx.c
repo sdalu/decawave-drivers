@@ -242,13 +242,18 @@ static void _dw1000_tx_wake(dw1000_t *dw);
  *          dw1000_rx_start().
  *
  *          Nor when the pass has reported a frame beside the event
- *          (@p clear without ALL_RX_GOOD): double buffered, the toggle
+ *          (@p frames false): double buffered, the toggle
  *          after rx_ok may have put the host on a newer frame, and what
  *          the reset does beside an unread frame is not documented
  *          (INVESTIGATE.md, entry 8). The receiver is turned off and the
  *          reset owed to the next start, which writes it with no frame
  *          held (_dw1000_rx_reset_waits()). The overrun recovery drops
  *          both buffers first (UM §4.3.5) and resets at once.
+ *
+ *          Nor over a frame landed since the caller's status read: a
+ *          @p clear short of ALL_RX_GOOD leaves it standing, and once
+ *          the receiver is off one status read says whether one stands
+ *          (_dw1000_rx_reset_waits()), the reset owed if it does.
  *
  *          A send expecting a response brings the receiver up without
  *          dw1000_rx_start(): the reset owed is then applied by that
@@ -261,8 +266,11 @@ static void _dw1000_tx_wake(dw1000_t *dw);
  *
  * @param[in]  dw       driver context
  * @param[in]  clear    receive status bits to drop
+ * @param[in]  frames   whether the caller drops the frames, none reported
  */
-static void _dw1000_rx_down(dw1000_t *dw, uint32_t clear) {
+static bool _dw1000_rx_reset_waits(dw1000_t *dw);
+
+static void _dw1000_rx_down(dw1000_t *dw, uint32_t clear, bool frames) {
     if (_dw1000_tx_pending(dw)) {
 	_dw1000_rx_drop_status(dw, clear);
 	dw->rx_reset_due = 1;
@@ -270,8 +278,9 @@ static void _dw1000_rx_down(dw1000_t *dw, uint32_t clear) {
 	    _dw1000_tx_wake(dw);
     } else {
 	_dw1000_txrx_off(dw, clear);
-	if ((clear & DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) ==
-	    DW1000_MSK_SYS_STATUS_ALL_RX_GOOD)
+	if (frames &&
+	    (((clear & DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) ==
+	      DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) || ! _dw1000_rx_reset_waits(dw)))
 	    _dw1000_rx_reset(dw);
 	else
 	    dw->rx_reset_due = 1;
@@ -320,7 +329,7 @@ void _dw1000_rx_overrun_recover(dw1000_t *dw, uint32_t status) {
     // no TX bit and leaves the transmitter looking free.
     _dw1000_rx_down(dw, DW1000_MSK_SYS_STATUS_ALL_RX_GOOD |
 			DW1000_MSK_SYS_STATUS_ALL_RX_ERR  |
-			DW1000_MSK_SYS_STATUS_ALL_RX_TO);
+			DW1000_MSK_SYS_STATUS_ALL_RX_TO, true);
 
     // UM §4.3.5: "The overrun condition and the RXOVRR status bit will
     // be cleared as soon as the host issues the HRBPT command". That is
@@ -1204,7 +1213,11 @@ bool dw1000_process_events(dw1000_t *dw) {
     // It's a 5 bytes register, the last byte contain low-status information
     // ( TXPUTE | RXPREJ | RXRSCS ) we won't read it.
     uint32_t status =
-	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE); 
+	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+
+    // The word as read: the timeout and error branches clear no bit it
+    // does not carry, an event landed since being the next pass's
+    const uint32_t status_read = status;
 #if DW1000_WITH_DEBUG
     dw->dbg_pass[0] = status;
     dw->dbg_pass[1] = dw->dbg_pass[2] = 0;
@@ -1364,10 +1377,17 @@ bool dw1000_process_events(dw1000_t *dw) {
     // frame no branch has seen: written over, it is lost unreported
     // (tests/emulation/dblbuff.c, step_error_beside_a_good_frame). The
     // cut frame's RXFCG was stripped above, so its bits are dropped.
-    const uint32_t rx_drop = DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
-			     DW1000_MSK_SYS_STATUS_ALL_RX_TO  |
-			     ((status & DW1000_FLG_SYS_STATUS_RXFCG)
-			      ? 0 : DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
+    //
+    // Only the bits of the word read (status_read): a frame, an error
+    // or a timeout landed since that read is no branch's, and a clear of
+    // its bits would lose it unreported. Left standing, it raises the
+    // line for the next pass; a reset owed meanwhile waits for a frame
+    // held (_dw1000_rx_reset_waits()).
+    const uint32_t rx_drop = status_read &
+	(DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+	 DW1000_MSK_SYS_STATUS_ALL_RX_TO  |
+	 ((status & DW1000_FLG_SYS_STATUS_RXFCG)
+	  ? 0 : DW1000_MSK_SYS_STATUS_ALL_RX_GOOD));
 
     // Timeouts, receive errors, and the cut frame and the absent LDE,
     // which take the errors' route
@@ -1403,7 +1423,8 @@ bool dw1000_process_events(dw1000_t *dw) {
 	lde_absent;
 
     if (rx_timed_out || rx_failed) {
-	_dw1000_rx_down(dw, rx_drop);
+	_dw1000_rx_down(dw, rx_drop,
+			! (status & DW1000_FLG_SYS_STATUS_RXFCG));
 	delay_dropped |= _dw1000_rx_reconcile(dw) != 0;
     }
 

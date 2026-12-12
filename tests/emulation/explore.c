@@ -431,7 +431,7 @@ __wrap__dw1000_spi_send(dw1000_spi_driver_t *s, uint8_t *hdr,
 	(o.in_buffer[core()->rbp_host] >= 0) &&
 	(o.fate[o.in_buffer[core()->rbp_host]] == F_PENDING) &&
 	(o.known == NULL))
-	o.known = (o.landed & RX_EVENT_BITS) ? "W2" : "B1";
+	o.known = (o.landed & RX_EVENT_BITS) ? (o.in_pass ? "W2" : "W2P") : "B1";
     /* A response-expected start puts WAIT4RESP's receiver up as well. */
     if ((emu != NULL) && (reg == DW1000_REG_SYS_CTRL) &&
 	((w & (DW1000_FLG_SYS_CTRL_TXSTRT | DW1000_FLG_SYS_CTRL_WAIT4RESP)) ==
@@ -446,7 +446,7 @@ __wrap__dw1000_spi_send(dw1000_spi_driver_t *s, uint8_t *hdr,
     }
     if ((emu != NULL) && (reg == DW1000_REG_SYS_STATUS) && !o.in_off &&
 	(o.landed & w & RX_EVENT_BITS) && (o.known == NULL))
-	o.known = "W2";
+	o.known = o.in_pass ? "W2" : "W2P";
     /* UM 4.3.5's overrun recovery is a receiver reset over the frames
      * held: not counted against the driver. */
     if ((emu != NULL) && (reg == DW1000_REG_PMSC) &&
@@ -1263,9 +1263,10 @@ static const struct {
 	    " receive event that landed after the driver's last SYS_STATUS"
 	    " read",
       "double-noauto-keep-event-none rx,configure@good#1,rx@good#4" },
-    { "W2", "W2: a SYS_STATUS clear (not txrx_off's) over a receive event"
-	    " that landed after the driver's last SYS_STATUS read",
-      "double-auto-keep-event-none rx,~pto,pass@good#2" },
+    { "W2P", "W2P: outside a pass (a polled acknowledgement), a SYS_STATUS"
+	     " clear or an HRBPT over a receive event that landed after the"
+	     " driver's last SYS_STATUS read",
+      "single-auto-nokeep-poll-none rx_dly,~time,~pto,poll_rx@good#2" },
     { "W4", "W4: a frame that landed during a pass is left with no"
 	    " interrupt owed (the swinging group held), never reported",
       "double-auto-keep-event-send"

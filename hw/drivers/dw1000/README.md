@@ -838,6 +838,12 @@ were never tagged and are folded into 1.4.0.
 The number is the maintainer's to give; until then these are the
 changes since 1.8.1 a host may have to act on.
 
+- The event pass's timeout and error branches clear only the receive
+  bits of the status word the pass read. A frame, an error or a
+  timeout landing after that read stands for the next pass, where it
+  was cleared unreported; the receiver reset is then owed to the start
+  that follows that frame's pass. One `SYS_STATUS` read more on those
+  branches, with the receiver off, to tell (none over a send in flight).
 - `dw1000_interrupt_get_mask()` returns the driver's copy of the mask
   and makes no SPI access; the driver never reads `SYS_MASK` back. A
   host that writes `SYS_MASK` itself, not through

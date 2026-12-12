@@ -547,6 +547,18 @@ static struct {
     int      ic;
 } bad_probe;
 
+/* What the explorer's sequences record (seq_*() below): the frames
+ * reported, by id in their order, and the receive errors. Inactive for
+ * every other step.
+ */
+static struct {
+    bool     active;
+    unsigned rx_ok;
+    unsigned rx_error;
+    uint32_t st_error;
+    int      ids[8];
+} seq_probe;
+
 static void
 cb_rx_bad_probe(dw1000_t *dw, uint32_t status, size_t length)
 {
@@ -566,6 +578,12 @@ cb_rx_bad_probe(dw1000_t *dw, uint32_t status, size_t length)
 static void
 cb_rx_error_probe(dw1000_t *dw, uint32_t status)
 {
+    if (seq_probe.active) {
+	seq_probe.rx_error++;
+	seq_probe.st_error = status;
+	return;
+    }
+
     if (ovr_probe.active) {
 	ovr_probe.rx_error++;
 	ovr_probe.st_error = status;
@@ -637,6 +655,14 @@ static void
 cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 {
     (void)len; (void)rng;
+
+    if (seq_probe.active) {
+	(void)status;
+	if (seq_probe.rx_ok < 8)
+	    seq_probe.ids[seq_probe.rx_ok] = buffered_frame_id(dw);
+	seq_probe.rx_ok++;
+	return;
+    }
 
     if (ovr_probe.active) {
 	(void)status;
@@ -3669,6 +3695,159 @@ done:
     return why;
 }
 
+/*----------------------------------------------------------------------*/
+/* Sequences from the explorer (tests/emulation/explore.c)              */
+/*----------------------------------------------------------------------*/
+
+/* A good frame landed in the kth gap of the driver call under way, as
+ * the explorer counts gaps: after each SPI write (the gap hook) and
+ * after each SPI read (the read hook). The explorer's "call@good#k".
+ * The frame is a burst frame whose first payload octet is @p id.
+ */
+static struct {
+    unsigned countdown;
+    unsigned id;
+    bool     landed;
+} gap_land;
+
+static void
+gap_land_now(void)
+{
+    uint8_t frame[FX_BURST_FRAME_LEN];
+    size_t  len;
+
+    if ((gap_land.countdown == 0) || (--gap_land.countdown != 0))
+	return;
+    len = fx_burst_frame(frame, gap_land.id);
+    fx_deliver(g_fx, 0, frame, len, false);
+    gap_land.landed = true;
+}
+
+static void
+gap_land_gap(void *arg, bool frame)
+{
+    (void)arg; (void)frame;
+    gap_land_now();
+}
+
+static void
+gap_land_read(void *arg, uint8_t reg)
+{
+    (void)arg; (void)reg;
+    gap_land_now();
+}
+
+static void
+gap_land_arm(unsigned k, unsigned id)
+{
+    gap_land.countdown = k;
+    gap_land.id        = id;
+    gap_land.landed    = false;
+    dw1000_emulation_gap_hook(g_emulation, gap_land_gap, NULL);
+    dw1000_emulation_read_hook(g_emulation, gap_land_read, NULL);
+}
+
+static void
+gap_land_disarm(void)
+{
+    gap_land.countdown = 0;
+    dw1000_emulation_gap_hook(g_emulation, NULL, NULL);
+    dw1000_emulation_read_hook(g_emulation, NULL, NULL);
+}
+
+/* The passes an event-driven host runs while the line is up (IRQS), at
+ * most eight. */
+static void
+seq_drain(dw1000_t *dw)
+{
+    for (unsigned n = 0; (n < 8) &&
+	 (sys_status(dw) & DW1000_FLG_SYS_STATUS_IRQS); n++) {
+	dw1000_process_events(dw);
+	fx_quiet(g_fx);
+    }
+}
+
+/* The clock moved on until @p bits stand, a millisecond at a time, at
+ * most @p ms of them. */
+static bool
+seq_until(dw1000_t *dw, uint32_t bits, unsigned ms)
+{
+    for (unsigned n = 0; n < ms; n++) {
+	if (sys_status(dw) & bits)
+	    return true;
+	advance(g_fx, DW1000_USEC_TO_CLOCK(1000));
+	fx_quiet(g_fx);
+    }
+    return (sys_status(dw) & bits) != 0;
+}
+
+/* The explorer's preamble timeout, PACs (dw1000_rx_set_timeout_preamble()) */
+#define SEQ_PRETOC_PACS 2000
+
+/* Puts the node back as restart() leaves it for the other steps. */
+static void
+seq_end(dw1000_t *dw)
+{
+    gap_land_disarm();
+    seq_probe.active     = false;
+    g_config->rx_keep_on = 0;
+    g_config->rxauto     = 1;
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    dw1000_txrx_off(dw);
+    fx_quiet(g_fx);
+}
+
+/* W2, the explorer's double-auto-keep-event 'rx,~pto,pass@good#2':
+ * RXAUTR and rx_keep_on, a preamble timeout, and a good frame landing in
+ * its pass after the status read, before the error branch's clear. The
+ * clear must drop only what the pass read: the frame stands and the
+ * next pass reports it.
+ */
+static const char *
+w2_run(dw1000_t *dw, struct fx *f)
+{
+    const char *why;
+
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    dw1000_rx_set_timeout_preamble(dw, SEQ_PRETOC_PACS);
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    fx_quiet(f);
+    if (! seq_until(dw, DW1000_FLG_SYS_STATUS_RXPTO, 100))
+	return REASON("no preamble timeout (status 0x%08" PRIx32 ")",
+		      sys_status(dw));
+
+    gap_land_arm(2, 1);
+    dw1000_process_events(dw);
+    gap_land_disarm();
+    fx_quiet(f);
+    if (! gap_land.landed)
+	return "the frame never landed in the pass: the step proves nothing";
+    seq_drain(dw);
+
+    if ((seq_probe.rx_ok != 1) || (seq_probe.ids[0] != 1))
+	return REASON("rx_ok ran %u times (first id %d) for the frame landed"
+		      " in the timeout's pass: the error branch's clear wiped"
+		      " it (status 0x%08" PRIx32 ")", seq_probe.rx_ok,
+		      seq_probe.ids[0], sys_status(dw));
+    return NULL;
+}
+
+static const char *
+step_w2_clear_spares_frame(dw1000_t *dw, struct fx *f)
+{
+    const char *why = w2_run(dw, f);
+    seq_end(dw);
+    return why;
+}
+
+
 int
 main(void)
 {
@@ -3857,6 +4036,8 @@ main(void)
                                     step_rx_bad_frame(&dw, f));
     step("double buffered, a bad frame's diagnostics are the frame's",
                                     step_bad_frame_diagnostics_are_the_frames(&dw, f));
+    step("W2: a frame landed after a timeout's read survives its clear",
+                                    step_w2_clear_spares_frame(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

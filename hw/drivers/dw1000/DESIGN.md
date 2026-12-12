@@ -393,7 +393,7 @@ first (UM 4.3.5, figure 14), then resets at once.
 
 | Where the reset comes due                         | What is written                                    |
 | :------------------------------------------------ | :------------------------------------------------- |
-| error or timeout, no frame reported in the pass   | `TRXOFF`, reset                                    |
+| error or timeout, no frame reported in the pass   | `TRXOFF`, reset; owed over a frame landed since the pass's read |
 | error or timeout beside a frame reported          | `TRXOFF`, reset owed (`_dw1000_rx_down()`)         |
 | the same acknowledged by a polling host           | reset owed (`dw1000_rx_clear_status_done()`)       |
 | over a send in flight                             | status dropped, reset owed                         |
@@ -618,7 +618,7 @@ after it read IDLE or RX_W4R where the pass found TX or TX_W4R.
 | the same, beside a completion | —              | single buffered, an RX_W4R taken outside a pass, not alone: kept through `rx_ok`, then IDLE with `rx_want` set | the TXFRS in the word: double buffered, the RX_W4R taken down (TRXOFF keeping events), IDLE, ONCE unless KEEP, enabled at the end of the pass; single buffered, RX_W4R kept for `tx_done` and the owed reset, then IDLE with `rx_want` set | `_dw1000_event_rx_frame()`, `_dw1000_event_tx_done()` |
 | the same, double buffered, held off: both buffers held (`RXAUTR` clear), a reset owed, or an error or timeout in the word | — | no RXENAB: IDLE, ONCE unless KEEP, enabled at the end of the pass | (the send's own: no RXENAB) | `_dw1000_event_rx_frame()` |
 | `RXDFR` alone (no `RXFCG`, `RXFCE`, `LDEDONE`, `LDEERR`) | LDE loaded: as an error; not loaded: nothing, the next enable clears it | the same | the same | `dw1000_process_events()` |
-| error, timeout           | kept by `dw1000_txrx_idle()`: TRXOFF, reset (owed beside a frame reported), the reconcile, report; IDLE | TRXOFF, reset, report; IDLE; reset owed beside a frame reported; the reconcile before the callback | drop status, owe reset, report; stay | `_dw1000_rx_down()`, `dw1000_process_events()` |
+| error, timeout           | kept by `dw1000_txrx_idle()`: TRXOFF, reset (owed beside a frame reported), the reconcile, report; IDLE | TRXOFF clearing only the bits of the word read, reset, report; IDLE; reset owed beside a frame reported or over one landed since the read; the reconcile before the callback | drop status, owe reset, report; stay | `_dw1000_rx_down()`, `dw1000_process_events()` |
 | overrun at pass entry (double buffered) | TRXOFF, reset, `HRBPT`, sync, `rx_error`; IDLE; the rest of the receive side dropped from the word | the same | status dropped, reset owed, `HRBPT`, sync, `rx_error`; stay | `_dw1000_rx_overrun_recover()` |
 | overrun found after `rx_ok` (double buffered) | — | in place of the toggle, as at pass entry | the same, as at pass entry | `_dw1000_rx_release()` |
 | end of the pass          | `rx_want` is ONCE or KEEP: RXENAB, RX; ONCE spent; a reset owed: written first, or a frame held waited for | nothing | nothing                    | `_dw1000_rx_reconcile()` |
