@@ -189,6 +189,9 @@ bool dw1000_pin(void);
 /**
  * @brief Give the caller back the processors it had before
  *        dw1000_pin().
+ *
+ * Nothing when no dw1000_pin() that returned true precedes it on this
+ * thread since its last dw1000_unpin().
  */
 void dw1000_unpin(void);
 

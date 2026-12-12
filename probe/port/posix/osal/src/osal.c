@@ -239,8 +239,10 @@ typedef cpuset_t  os_cpuset_t;
 #endif
 
 /* The caller's own set, kept per thread: a pin of one thread must not
- * restore another's. */
+ * restore another's. Restored only after a pin that took (os_pinned):
+ * without one there is no set to put back. */
 static _Thread_local os_cpuset_t os_unpinned;
+static _Thread_local bool        os_pinned;
 
 bool
 dw1000_pin(void)
@@ -254,12 +256,17 @@ dw1000_pin(void)
 	return false;
     CPU_ZERO(&one);
     CPU_SET(cpu, &one);
-    return pthread_setaffinity_np(pthread_self(), sizeof(one), &one) == 0;
+    os_pinned =
+	pthread_setaffinity_np(pthread_self(), sizeof(one), &one) == 0;
+    return os_pinned;
 }
 
 void
 dw1000_unpin(void)
 {
+    if (!os_pinned)
+	return;
+    os_pinned = false;
     pthread_setaffinity_np(pthread_self(), sizeof(os_unpinned), &os_unpinned);
 }
 

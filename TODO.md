@@ -316,16 +316,6 @@ needed.
 
 **Cost**: an hour on the bench first.
 
-### The posix port's unpin without a pin
-
-**Problem**: `probe/port/posix` restores an empty cpuset when
-`dw1000_unpin()` runs without a successful `dw1000_pin()` on that
-thread; the call fails with `EINVAL`, which is ignored.
-
-**Design**: remember whether the pin took, and restore only then.
-
-**Cost**: a flag per thread.
-
 ### An SPI error channel in the OSAL
 
 **Problem**: the OSAL's transfers return nothing, and a failed read

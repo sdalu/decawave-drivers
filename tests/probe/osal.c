@@ -28,7 +28,8 @@
  *    to a privileged caller alone;
  *  - pinning leaves the caller on exactly the processor it was on, a
  *    thread started then has the caller's pinned set, and unpinning
- *    gives the caller back the set it had.
+ *    gives the caller back the set it had; an unpin with no pin since
+ *    the last one leaves the caller's set alone.
  */
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -381,6 +382,42 @@ restore:
     pthread_setaffinity_np(pthread_self(), sizeof(original), &original);
     return why;
 }
+
+/* An unpin with no pin before it on this thread, after one that took
+ * and was undone: the caller's set is left as it is, not put back to
+ * the set the earlier pin saved. Needs two processors to tell. */
+static const char *
+case_unpin_without_pin(void)
+{
+    cpus_t      original, one, after;
+    const char *why = NULL;
+
+    CPU_ZERO(&original);
+    pthread_getaffinity_np(pthread_self(), sizeof(original), &original);
+    if (CPU_COUNT(&original) < 2)
+	return NULL;
+    if (!dw1000_pin())
+	return "pinning was refused";
+    dw1000_unpin();
+
+    CPU_ZERO(&one);
+    for (int i = 0; i < CPU_SETSIZE; i++)
+	if (CPU_ISSET(i, &original)) {
+	    CPU_SET(i, &one);
+	    break;
+	}
+    if (pthread_setaffinity_np(pthread_self(), sizeof(one), &one) != 0)
+	return "cannot set the caller's processors";
+    dw1000_unpin();
+    CPU_ZERO(&after);
+    pthread_getaffinity_np(pthread_self(), sizeof(after), &after);
+    if (!CPU_EQUAL(&one, &after))
+	why = REASON("an unpin with no pin left %d processor(s), the caller"
+		     " had set %d", CPU_COUNT(&after), CPU_COUNT(&one));
+
+    pthread_setaffinity_np(pthread_self(), sizeof(original), &original);
+    return why;
+}
 #else
 /* A system with neither spelling: pinning must be refused. */
 static const char *
@@ -388,6 +425,14 @@ case_pin(void)
 {
     return dw1000_pin() ? "pinning was accepted with no way to do it"
 			: NULL;
+}
+
+/* Nothing to restore: an unpin with no pin does nothing. */
+static const char *
+case_unpin_without_pin(void)
+{
+    dw1000_unpin();
+    return NULL;
 }
 #endif
 
@@ -407,5 +452,6 @@ main(void)
     step("two starts racing for one thread", case_thread_race());
     step("a thread above the caller",      case_thread_above());
     step("pin, a thread beside, unpin",    case_pin());
+    step("an unpin with no pin",           case_unpin_without_pin());
     return failures == 0 ? 0 : 1;
 }
