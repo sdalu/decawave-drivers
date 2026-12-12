@@ -3981,6 +3981,59 @@ step_d1_start_both_held(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* E1, as the explorer meets it event-driven (double-noauto-keep-event
+ * 'rx,configure@pto#16'): RXAUTR clear, rx_keep_on, a preamble timeout
+ * standing, its pass not yet run, then dw1000_configure(), whose closing
+ * TRXOFF is followed by the restore of the receiver rx_keep_on wants.
+ * The restore reads the timeout: it records the start, as a host's
+ * start over it does, and writes no enable over it. Each host enable
+ * asks the medium for frames (an RX_CONFIG), which the step counts. The
+ * timeout's pass then reports it, and the receiver is up after it.
+ */
+static const char *
+e1_run(dw1000_t *dw, struct fx *f)
+{
+    unsigned    rx_config;
+    const char *why;
+
+    g_config->rxauto     = 0;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    dw1000_rx_set_timeout_preamble(dw, SEQ_PRETOC_PACS);
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    fx_quiet(f);
+    if (! seq_until(dw, DW1000_FLG_SYS_STATUS_RXPTO, 100))
+	return REASON("no preamble timeout (status 0x%08" PRIx32 ")",
+		      sys_status(dw));
+
+    rx_config = fx_counts(f).rx_config;
+    if (dw1000_configure(dw, &g_radio) != 0)
+	return "dw1000_configure refused the radio";
+    fx_quiet(f);
+    if (fx_counts(f).rx_config != rx_config)
+	return REASON("dw1000_configure() enabled the receiver over the"
+		      " preamble timeout not reported (status 0x%08" PRIx32
+		      ")", sys_status(dw));
+    seq_drain(dw);
+    if ((pmsc_state(dw) != 5) && (pmsc_state(dw) != 3))
+	return REASON("the receiver is not up after the timeout's pass (PMSC"
+		      " %u, status 0x%08" PRIx32 ")", pmsc_state(dw),
+		      sys_status(dw));
+    return NULL;
+}
+
+static const char *
+step_e1_restore_leaves_timeout(dw1000_t *dw, struct fx *f)
+{
+    const char *why = e1_run(dw, f);
+    seq_end(dw);
+    return why;
+}
+
 
 int
 main(void)
@@ -4176,6 +4229,8 @@ main(void)
                                     step_w3_start_leaves_frame(&dw, f));
     step("D1: a start with both buffers held is recorded",
                                     step_d1_start_both_held(&dw, f));
+    step("E1: a restore over a timeout not reported records the start",
+                                    step_e1_restore_leaves_timeout(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

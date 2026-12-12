@@ -420,7 +420,7 @@ __wrap__dw1000_spi_send(dw1000_spi_driver_t *s, uint8_t *hdr,
 	    ((status_of(true) | status_of(false)) &
 	     (DW1000_MSK_SYS_STATUS_ALL_RX_TO |
 	      DW1000_MSK_SYS_STATUS_ALL_RX_ERR)) && (o.known == NULL))
-	    o.known = "E1";
+	    o.known = cfg.poll ? "E1P" : "E1";
     }
     /* HRBPT hands the host's buffer back: its frame must be reported. */
     if ((emu != NULL) && (reg == DW1000_REG_SYS_CTRL) &&
@@ -1252,7 +1252,7 @@ static const struct xp_alphabet alphabet = {
  * h_poll_rx(), frame_reported()): a branch where one fired is counted
  * as expected and not walked further, whatever it would break next.
  * Each with a sequence that shows it (EXPLORE_CONFIG, EXPLORE_REPLAY);
- * D1, L1, P1, P4 and T1 need no landing.
+ * L1, P1, P4 and T1 need no landing.
  */
 static const struct {
     const char *sig;
@@ -1271,10 +1271,9 @@ static const struct {
 	    " interrupt owed (the swinging group held), never reported",
       "double-auto-keep-event-send"
       " tx_resp,configure,rx@good#2,~pto,pass@good#7" },
-    { "E1", "E1: a call other than dw1000_process_events() (a start's"
-	    " own enable, a configure's or a refused send's restore)"
-	    " writes RXENAB over a receive error or timeout it has read and"
-	    " not reported",
+    { "E1P", "E1P: a polling host, a call other than dw1000_process_events()"
+	     " writes RXENAB over a receive error or timeout standing (after"
+	     " an acknowledgement, the chip's RXFCE record among them)",
       "double-noauto-keep-poll-none rx,rx@bad_fcs#4" },
     { "E2", "E2: single buffered, RXENAB written over a frame the driver"
 	    " has read and not reported (the enable clears its flags)",

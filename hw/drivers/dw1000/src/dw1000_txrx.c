@@ -2153,6 +2153,24 @@ static bool _dw1000_rx_start_held(const dw1000_t *dw, uint32_t status) {
 	 ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0));
 }
 
+/* Whether @p status carries a receive error or timeout standing: RXFCE
+ * only beside a detect bit (RXPRD, RXSFDD, RXPHD). Double buffered, with
+ * the pointers on one buffer, RXFCE alone is the chip's record of a
+ * failed reception, which no status write clears and the next enable
+ * resets (DW1000.md, "With the buffer pointers aligned"), as RXFCG is
+ * (_dw1000_rx_stale()): a frame reported, the clear takes the detect
+ * bits, and the record stays. */
+static bool _dw1000_rx_error_due(uint32_t status) {
+    const uint32_t detect = DW1000_FLG_SYS_STATUS_RXPRD  |
+			    DW1000_FLG_SYS_STATUS_RXSFDD |
+			    DW1000_FLG_SYS_STATUS_RXPHD;
+    if (status & ((DW1000_MSK_SYS_STATUS_ALL_RX_ERR &
+		   ~(uint32_t)DW1000_FLG_SYS_STATUS_RXFCE) |
+		  DW1000_MSK_SYS_STATUS_ALL_RX_TO))
+	return true;
+    return (status & DW1000_FLG_SYS_STATUS_RXFCE) && (status & detect);
+}
+
 /* Whether a start's second status read (@p now) shows a receive event
  * the first (@p first) did not: a frame (RXFCG, RXDFR, or double
  * buffered ICRBP moved on, the host's buffer showing the older one), an
@@ -2290,6 +2308,23 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	const uint32_t synced = _dw1000_rx_sync_dblbuff(dw);
 	if (synced != 0)
 	    seen = synced;
+    }
+
+    // A start of the driver's own (a restore, the reconcile) over a
+    // receive error or timeout the word read shows standing
+    // (_dw1000_rx_error_due()) with its interrupt unmasked: recorded, as
+    // a host's start over it is, and made by that event's pass, which
+    // takes the receiver down and resets it (UM 4.1.6). Masked, no pass
+    // may come: enabled as before. No read of its own.
+    if (! host) {
+	uint32_t mask = dw->sys_mask;
+	if (dw->rx_irq_held)
+	    mask &= ~(uint32_t)_DW1000_MSK_SYS_MASK_SWING;
+	if (_dw1000_rx_error_due(seen & mask)) {
+	    _dw1000_rx_record(dw, rx_mode,
+			      dw->rx_want == DW1000_RX_WANT_KEEP);
+	    return 0;
+	}
     }
 
     // Double buffered with RXAUTR clear, not over both buffers held: the

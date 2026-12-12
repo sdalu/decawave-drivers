@@ -1164,6 +1164,13 @@ changes since 1.8.1 a host may have to act on.
   third frame would overrun both (UM 4.3.5). The start is recorded,
   and made at the end of the frames' pass. No SPI access more: the
   status word the start reads already tells.
+- The receiver put back by the driver itself (`dw1000_configure()`, a
+  refused send, a polled acknowledgement, the end of a pass) is not
+  enabled over a receive error or timeout standing with its interrupt
+  unmasked: the start is recorded and made by that event's pass, as a
+  `dw1000_rx_start()` over it already was. Double buffered, `RXFCE`
+  without a detect bit is the chip's record of a failed reception and
+  does not count. No SPI access more.
 - A delayed send refused as `DW1000_TX_ERR_TOO_LATE` clears `TXFRB`,
   `TXPRS` and `TXPHS` with it, as `dw1000_txrx_off()` does over a send:
   refused on `TXPUTE`, its preamble may have begun before the `TRXOFF`,
