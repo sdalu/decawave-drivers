@@ -845,6 +845,12 @@ changes since 1.8.1 a host may have to act on.
   frame, single buffered. `rxoffstep-analyse.rb` reads lines by key and
   skips it.
 
+- `dw1000_configure()` drops a frame received and not yet reported,
+  with every receive event standing, at the `TRXOFF` that ends its
+  tuning: no `rx_ok` runs for it, its report using the new radio's
+  constants. Not inside a pass, nor double buffered with both buffers
+  held. One `SYS_STATUS` read more per configure. A host that
+  reconfigures while receiving loses that frame.
 - The event pass's timeout and error branches clear only the receive
   bits of the status word the pass read. A frame, an error or a
   timeout landing after that read stands for the next pass, where it

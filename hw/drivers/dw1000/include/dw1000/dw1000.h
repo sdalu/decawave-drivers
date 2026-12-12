@@ -2130,6 +2130,17 @@ bool dw1000_radio_is_valid(dw1000_radio_t radio);
  *        would make the natural spelling (a local in a setup function)
  *        a use after return.
  *
+ * @note  The configuration ends on a TRXOFF. A frame received and not
+ *        yet reported is dropped with it, with every receive event
+ *        standing, as @p dw1000_txrx_off() drops them, and no callback
+ *        runs for it: its report would use the new configuration's
+ *        constants (the power estimate, the RXPACC adjustment, the
+ *        carrier drift). Not from inside a callback, whose pass keeps
+ *        its frames, nor double buffered with both buffers held, whose
+ *        status clear does not take: those frames are still reported.
+ *        A receive error or timeout standing alone is kept for its pass.
+ *        One status read.
+ *
  * @pre   @p dw1000_initialise() has been called: this function builds on
  *        the SYS_CFG shadow and on DIS_STXP that initialisation set up,
  *        and it caches the TX_FCTRL base that @p dw1000_tx_fctrl()
@@ -2723,6 +2734,25 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own);
 
 /**
  * @internal
+ * @brief The receive events a TRXOFF of dw1000_configure() drops
+ *
+ * @details Called right after the TRXOFF, the receiver off and nothing
+ *          more landing. A frame received and not yet reported
+ *          (RXFCG, not the double buffer's stale record) would be
+ *          reported with the new configuration's constants (the PRF's
+ *          constant A, the RXPACC adjustment, the carrier drift): every
+ *          receive event is then dropped with it, as dw1000_txrx_off()
+ *          drops them. None inside a pass, whose frame is the host's
+ *          to read. One status read, outside a pass.
+ *
+ * @param[in]  dw       driver context
+ *
+ * @return the status bits for _dw1000_trxoff_tail() to clear, or 0
+ */
+uint32_t _dw1000_rx_configure_drops(dw1000_t *dw);
+
+/**
+ * @internal
  * @brief dw1000_tx_start(), with the start of a delayed send's wait
  *
  * @details For a caller that computed DX_TIME from a system time it read
@@ -3278,6 +3308,7 @@ void dw1000_rx_set_timeout(dw1000_t *dw, uint16_t timeout);
  *      DW1000_FF_TYPE_5         type-5 frames
  */
 void dw1000_rx_set_frame_filtering(dw1000_t *dw, uint16_t bitmask);
+
 
 
 /**

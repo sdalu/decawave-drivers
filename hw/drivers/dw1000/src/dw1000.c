@@ -976,8 +976,11 @@ void _dw1000_radio_tuning(dw1000_t *dw) {
     // it cancels with no TXFRS ever raised (UM §7.2.15): a state still
     // reading TX would refuse the next send until the dropped-send
     // check gave up on it and reported it through tx_dropped, the TX
-    // clock forced on for it (Errata 1.4 §3.1) all that while.
-    _dw1000_trxoff_tail(dw, 0, 0);
+    // clock forced on for it (Errata 1.4 §3.1) all that while. A frame
+    // received and not yet reported is dropped with every receive
+    // event: its report would use the new configuration's constants
+    // (_dw1000_rx_configure_drops()).
+    _dw1000_trxoff_tail(dw, _dw1000_rx_configure_drops(dw), 0);
 }
 
 

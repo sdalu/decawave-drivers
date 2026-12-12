@@ -274,21 +274,21 @@ test checks.
 or can hang the radio or the host; each is a fix to make when its code
 is next touched.
 
-### A frame pending across a reconfiguration
+### A frame pending across a reconfiguration, both buffers held
 
-**Problem**: `dw1000_configure()` replaces `dw->radio` and
-`dw->rxpacc_adj` while the TRXOFF tail keeps a received, unprocessed
-frame. That frame is then reported with the new configuration's
+**Problem**: `dw1000_configure()` drops a frame received and not
+reported (`_dw1000_rx_configure_drops()`), but not double buffered with
+both buffers held, where the status clear leaves the host's buffer's
+bits and wipes the newer frame's (`DW1000.md`), nor from inside a
+callback. Those frames are reported with the new configuration's
 constants: power (the PRF's constant A), the RXPACC adjustment, the
-carrier drift. Only a change of PRF, SFD, channel or bit rate shows it.
-No host reconfigures with a frame pending today: the sniffer and the
-probe configure once, before they receive.
+carrier drift.
 
-**Design**: at a configure that changes one of those, drop the pending
-receive events with the TRXOFF (the frame cannot be reported right), or
-refuse the configure while a frame stands.
+**Design**: release the two buffers as the overrun recovery does, or
+refuse the configure there; the board probe's run-time configure
+(`probe_apply()`) expects no refusal but a bad radio's.
 
-**Cost**: one `SYS_STATUS` read in `dw1000_configure()`.
+**Cost**: a design first.
 
 ### Radio combinations checked field by field
 
@@ -434,8 +434,10 @@ Each fix is designed when its path is first used.
 
 | Id | Case | Why off the paths |
 | :-- | :-- | :-- |
-| W4 | a frame landed during a pass that sends from `rx_ok` is left with the swinging interrupts held | needs a `dw1000_configure()` while listening |
-| L1 | the TRXOFF clear in `_dw1000_radio_tuning()` and in a late delayed start wipes an unreported frame | a reconfigure while listening, or a delayed receive |
+| W4 | a frame landed during a pass that sends from `rx_ok` is left with the swinging interrupts held (`double-noauto-keep-event-send rx,~good,idle,pass@good#2`, no configure needed) | a send from `rx_ok` after the host's idle or configure while listening |
+| L1 | the TRXOFF clear in a late delayed start wipes an unreported frame | a delayed receive |
+| E3 | double buffered, `RXAUTR` clear, a host's start over an unreported frame enables the other buffer; an error landing there is invisible to the frame's pass, whose early `RXENAB` clears it, never reported (`double-noauto-nokeep-event-none rx,~good,rx,~bad_fcs`) | reachable in the nodes' configuration (`double-noauto-keep-event-send rx,~good,rx,~bad_fcs`): it needs a host `dw1000_rx_start()` between a frame landing and its pass |
+| W3D | a host's delayed start writes its enable over a timeout that landed during it, then found late its TRXOFF wipes the unreported frame (L1) (`double-noauto-nokeep-event-none rx,~good,rx,rx_dly@fwto#2`) | a delayed receive |
 | T1 | single buffered, a response-expected send over an unreported frame: WAIT4RESP's receiver overwrites it | the bench's two-way exchanges have one frame in flight |
 | O1 | `dw1000_txrx_off()` with both buffers held leaves `RXFCG` standing (the clear does not take, `DW1000.md`) | no double buffered host stops the receiver with both held |
 | P1 | the polled acknowledgement's release ignores RXRFTO and a host enable when deciding the receiver is up | the polled receive API |

@@ -4051,6 +4051,76 @@ step_e1_restore_leaves_timeout(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* A frame received and not reported, then dw1000_configure(): the
+ * frame is dropped with the configure's TRXOFF (dw1000.h), its power
+ * and carrier constants being the old configuration's. RXAUTR clear,
+ * rx_keep_on, single and double buffered: no rx_ok after it, no event
+ * standing, the receiver up again for the next frame, which is
+ * reported.
+ */
+static const char *
+cfg_drop_run(dw1000_t *dw, struct fx *f, bool dblbuff)
+{
+    uint8_t     frame[FX_BURST_FRAME_LEN];
+    size_t      len;
+    const char *why;
+
+    g_config->dblbuff    = dblbuff;
+    g_config->rxauto     = 0;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    fx_quiet(f);
+    len = fx_burst_frame(frame, 1);
+    fx_deliver(f, 0, frame, len, false);
+    fx_quiet(f);
+    if (! (sys_status(dw) & DW1000_FLG_SYS_STATUS_RXFCG))
+	return REASON("the frame did not land (status 0x%08" PRIx32 ")",
+		      sys_status(dw));
+
+    if (dw1000_configure(dw, &g_radio) != 0)
+	return "dw1000_configure refused the radio";
+    fx_quiet(f);
+    seq_drain(dw);
+    if (seq_probe.rx_ok != 0)
+	return REASON("rx_ok ran %u times for the frame received before"
+		      " dw1000_configure() (status 0x%08" PRIx32 ")",
+		      seq_probe.rx_ok, sys_status(dw));
+    if (sys_status(dw) & DW1000_MSK_SYS_STATUS_ALL_RX_DONE)
+	return REASON("a receive event stands after dw1000_configure()"
+		      " (status 0x%08" PRIx32 ")", sys_status(dw));
+    if ((pmsc_state(dw) != 5) && (pmsc_state(dw) != 3))
+	return REASON("the receiver is not up after dw1000_configure() (PMSC"
+		      " %u, status 0x%08" PRIx32 ")", pmsc_state(dw),
+		      sys_status(dw));
+
+    len = fx_burst_frame(frame, 2);
+    fx_deliver(f, 0, frame, len, false);
+    fx_quiet(f);
+    seq_drain(dw);
+    if ((seq_probe.rx_ok != 1) || (seq_probe.ids[0] != 2))
+	return REASON("rx_ok ran %u times (first id %d) for the frame after"
+		      " dw1000_configure()", seq_probe.rx_ok,
+		      seq_probe.ids[0]);
+    return NULL;
+}
+
+static const char *
+step_cfg_drops_frame(dw1000_t *dw, struct fx *f)
+{
+    const char *why = cfg_drop_run(dw, f, false);
+    seq_end(dw);
+    if (why != NULL)
+	return why;
+    why = cfg_drop_run(dw, f, true);
+    seq_end(dw);
+    return why;
+}
+
 /* E2, the explorer's single-auto-keep-event-rxstart
  * 'rx_dly,~time,~phy_err,pass@good#6': single buffered, RXAUTR,
  * rx_keep_on, rx_ok and rx_error starting the receiver. A delayed start
@@ -4830,6 +4900,8 @@ main(void)
                                     step_d1_start_both_held(&dw, f));
     step("E1: a restore over a timeout not reported records the start",
                                     step_e1_restore_leaves_timeout(&dw, f));
+    step("a configure drops a frame not reported",
+                                    step_cfg_drops_frame(&dw, f));
     step("E2: single buffered, a frame landed in an error's pass is reported",
                                     step_e2_pass_spares_frame(&dw, f));
     step("V1: no frame is reported after an overrun's recovery",

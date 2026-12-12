@@ -192,6 +192,7 @@ static struct {
     bool     in_off;		/* inside the host's txrx_off */
     bool     in_rx_start;	/* inside a dw1000_rx_start() */
     bool     in_configure;	/* inside the host's dw1000_configure() */
+    bool     configure_enabled;	/* an RXENAB written in it */
     bool     in_pass;		/* inside dw1000_process_events() */
     bool     overrun_read;	/* a status read in this call showed RXOVRR:
 				 * its recovery drops both buffers */
@@ -337,6 +338,7 @@ __wrap_dw1000_now(void)
 
 static bool frames_pending(void);
 static const char *known(void);
+static void frames_lost(enum frame_fate why);
 
 /* The SPI header: register file and offset. */
 static uint8_t
@@ -413,7 +415,18 @@ __wrap__dw1000_spi_send(dw1000_spi_driver_t *s, uint8_t *hdr,
 	if ((o.landed & RX_EVENT_BITS) && (o.known == NULL))
 	    o.known = "W1";
 	if (o.in_rx_start && o.landed_rx && (o.known == NULL))
-	    o.known = "W3";
+	    o.known = (w & DW1000_FLG_SYS_CTRL_RXDLYE) ? "W3D" : "W3";
+	/* Double buffered, RXAUTR clear, a pass's enable over a receive
+	 * error or timeout in the chip's buffer that the host's buffer,
+	 * which the pass reads, does not show: the enable clears it. */
+	if (core()->dblbuff && o.in_pass &&
+	    !(reg32(DW1000_REG_SYS_CFG, 0) & DW1000_FLG_SYS_CFG_RXAUTR) &&
+	    (status_of(true) & (DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+				DW1000_MSK_SYS_STATUS_ALL_RX_TO)) &&
+	    !(status_of(false) & (DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+				  DW1000_MSK_SYS_STATUS_ALL_RX_TO)) &&
+	    (o.known == NULL))
+	    o.known = "E3";
 	/* Single buffered, an enable over a frame the driver has read and
 	 * not reported: the chip clears its flags (UM 7.2.17), the frame
 	 * is lost. */
@@ -460,6 +473,15 @@ __wrap__dw1000_spi_send(dw1000_spi_driver_t *s, uint8_t *hdr,
 	(off <= 3) && (3 < off + datalen) && (data[3 - off] == 0xE0) &&
 	((status_of(true) | status_of(false)) & DW1000_FLG_SYS_STATUS_RXOVRR))
 	o.resets_overrun++;
+    /* dw1000_configure() drops a frame not reported with its TRXOFF, as
+     * it documents: the clear before its first enable. */
+    if ((emu != NULL) && (reg == DW1000_REG_SYS_CTRL) && o.in_configure &&
+	(w & DW1000_FLG_SYS_CTRL_RXENAB))
+	o.configure_enabled = true;
+    if ((emu != NULL) && (reg == DW1000_REG_SYS_STATUS) &&
+	o.in_configure && !o.configure_enabled &&
+	((w & DW1000_MSK_SYS_STATUS_ALL_RX) == DW1000_MSK_SYS_STATUS_ALL_RX))
+	frames_lost(F_LOST_OFF);
     /* A TRXOFF's clear of every receive event, outside the host's
      * txrx_off and an overrun's recovery, over a frame not reported. */
     if ((emu != NULL) && (reg == DW1000_REG_SYS_STATUS) && !o.in_off &&
@@ -767,12 +789,14 @@ h_idle(void)
 
 /* Its tuning ends on a TRXOFF that "cancels a pending send, raising no
  * event" (dw1000_configure(), dw1000.c): a completion not yet reported
- * goes with it. */
+ * goes with it. A frame not reported is dropped with every receive event
+ * (dw1000.h), counted at that clear (__wrap__dw1000_spi_send()). */
 static void
 h_configure(void)
 {
     o.in_configure = true;
     o.configured   = true;
+    o.configure_enabled = false;
     (void)dw1000_configure(&dw, &radio);
     o.in_configure = false;
     if (sends_lost())
@@ -1324,7 +1348,7 @@ static const struct xp_alphabet alphabet = {
  * h_poll_rx(), frame_reported()): a branch where one fired is counted
  * as expected and not walked further, whatever it would break next.
  * Each with a sequence that shows it (EXPLORE_CONFIG, EXPLORE_REPLAY);
- * L1, P1, P4 and T1 need no landing.
+ * P1, P4 and T1 need no landing.
  */
 static const struct {
     const char *sig;
@@ -1351,11 +1375,19 @@ static const struct {
 	    " frame received and not reported: WAIT4RESP's receiver comes"
 	    " up over it and the next frame overwrites it",
       "single-noauto-nokeep-event-none rx,~good,tx_resp,~tx_done,~good" },
+    { "W3D", "W3D: a host's delayed dw1000_rx_start() writes its enable over"
+	     " a receive event that landed during it, after its status read",
+      "double-noauto-nokeep-event-none rx,~good,rx,rx_dly@fwto#2" },
+    { "E3", "E3: double buffered, RXAUTR clear, a pass's early enable over"
+	    " a receive error in the chip's buffer, unseen in the host's:"
+	    " the error is never reported",
+      "double-noauto-nokeep-event-none rx,~good,rx,~bad_fcs" },
     { "L1", "L1: a TRXOFF's clear of every receive event, not the host's"
-	    " txrx_off nor an overrun's recovery, over a frame received and"
-	    " not reported (dw1000_configure()'s tuning, a delayed start"
-	    " found late)",
-      "double-auto-keep-event-none rx,rx_dly@pto#1,~good,configure" },
+	    " txrx_off nor an overrun's recovery nor dw1000_configure()'s"
+	    " documented drop, over a frame received and not reported (a"
+	    " delayed start found late)",
+      "double-auto-keep-event-none rx,~good,rx,rx_dly@pto#2"
+      " (W3D, its enable, is met first)" },
     { "O1", "O1: dw1000_txrx_off() with both buffers held leaves RXFCG"
 	    " standing over a frame (the status clear does not take)",
       "double-auto-nokeep-event-none rx,~good,tx@good#1,off" },

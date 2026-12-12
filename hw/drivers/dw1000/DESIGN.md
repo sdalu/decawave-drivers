@@ -604,6 +604,7 @@ status read), and IDLE runs the reconcile, RXENAB and RX.
 | a restore (`dw1000_configure()`, a refused send, a polled acknowledgement) or the reconcile, over a receive error or timeout standing, unmasked (`_dw1000_rx_error_due()`) | recorded (`rx_want`), IDLE; made by that event's pass | the same | — | `_dw1000_rx_start()` |
 | the same, a receiver reset owed | reset, RXENAB, RX; a frame held: recorded, stay (`_dw1000_rx_reset_waits()`) | TRXOFF keeping events, then as IDLE | recorded (`rx_want`), stay | `_dw1000_rx_start()`, `_dw1000_rx_reset_waits()` |
 | `dw1000_configure()`     | registers, tuning, TRXOFF: IDLE; restored | the same, the receiver taken down | the same, the send cancelled: no TXFRS, no `tx_dropped` | `dw1000_configure()`, `_dw1000_radio_tuning()` |
+| the same, a frame received and not reported, outside a pass, not both buffers held | registers, tuning, TRXOFF clearing every receive event (the frame dropped): IDLE; restored | — | — | `_dw1000_rx_configure_drops()` |
 | the same, refused (invalid radio) | nothing written | nothing written | nothing written | `dw1000_configure()`, `dw1000_radio_is_valid()` |
 | `dw1000_txrx_stop()`     | IDLE                | IDLE                           | abort; IDLE                            | `dw1000_txrx_stop()`, `_dw1000_txrx_off()` |
 
