@@ -892,6 +892,13 @@ Test: `tests/emulation/timing.c`, `step_softreset_in_listen`; and
 `step_softreset_resets_bookkeeping`, where the invariant check
 (`tests/emulation/invariant.h`) vouches for `dw1000_initialise()`'s exit.
 
+The port's SPI driver (`dw1000_spi_driver_t`) reports a failed
+transfer through the driver's SPI error hook (`DW1000_SPI_ERROR()`,
+`<dw1000/dw1000.h>`): `error` holds the first failure since the
+driver's last clear. Its `fail` field fails one transfer, the
+`fail`-th from when it is set: a write is not delivered, a read
+returns zeros. 0 fails none.
+
 `dw1000_emulation_spi_fault(e, f)` (test hooks) damages the host's SPI
 reads, as a faulty bus would. The model is read as usual; the octets
 the host gets are then changed. Writes are not damaged.

@@ -190,12 +190,25 @@ _dw1000_ioline_get(dw1000_ioline_t line) {
 }
 
 
+/* The test hook's transfer failure (dw1000_spi_driver_t::fail): true
+ * for the transfer it names, which is then recorded as the error. */
+static bool _dw1000_spi_fails(dw1000_spi_driver_t *spi) {
+    if ((spi->fail == 0) || (--spi->fail != 0))
+	return false;
+    if (spi->error == 0)
+	spi->error = -1;
+    return true;
+}
+
 void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 		      uint8_t *hdr,  size_t hdrlen,
 		      uint8_t *data, size_t datalen) {
     uint8_t reg;
     size_t  offset;
     bool    write;
+
+    if (_dw1000_spi_fails(spi))
+	return;
 
     _dw1000_spi_header_decode(hdr, hdrlen, &reg, &offset, &write);
 
@@ -210,6 +223,11 @@ void _dw1000_spi_recv(dw1000_spi_driver_t *spi,
     uint8_t reg;
     size_t  offset;
     bool    write;
+
+    if (_dw1000_spi_fails(spi)) {
+	memset(data, 0, datalen);
+	return;
+    }
 
     _dw1000_spi_header_decode(hdr, hdrlen, &reg, &offset, &write);
 

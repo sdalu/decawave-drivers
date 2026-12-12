@@ -154,9 +154,19 @@ int  _dw1000_ioline_get(dw1000_ioline_t line);
 /* SPI                                                                  */
 /*----------------------------------------------------------------------*/
 
+/* @p error: the first transfer failed since the driver last cleared it,
+ * read through the driver's SPI error hook below. @p fail, a test hook:
+ * when not 0, the @p fail-th transfer from now fails, as a bus does: a
+ * write not delivered, a read returning zeros (the OSAL contract). */
 typedef struct dw1000_spi_driver {
     struct dw1000_emulation *emulation;
+    int                      error;
+    unsigned                 fail;
 } dw1000_spi_driver_t;
+
+/* The driver's optional SPI error hook (<dw1000/dw1000.h>) */
+#define DW1000_SPI_ERROR(spi)        ((spi)->error != 0)
+#define DW1000_SPI_ERROR_CLEAR(spi)  ((void)((spi)->error = 0))
 
 void _dw1000_spi_send(dw1000_spi_driver_t *spi,
               uint8_t *hdr, size_t hdrlen, uint8_t *data, size_t datalen);

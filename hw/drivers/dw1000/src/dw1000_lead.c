@@ -111,6 +111,7 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
     // samples their latency
     dw->tx_trials = 1;
     int rc = 0;
+    DW1000_SPI_ERROR_CLEAR(dw->config->spi);
 
     for (size_t i = 0 ; i < trials ; i++) {
 	uint8_t frame[8] = { 0 };  // room for a 64-bit timestamp
@@ -185,6 +186,10 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
     }
 
     dw->tx_trials = 0;
+    // A transfer the port reports failed (DW1000_SPI_ERROR) during the
+    // trials: whatever they measured or refused rests on it
+    if (DW1000_SPI_ERROR(dw->config->spi))
+	return DW1000_TX_ERR_SPI;
     if (rc < 0)
 	return rc;
 

@@ -292,15 +292,24 @@ refuse the configure there; the board probe's run-time configure
 
 ### Radio combinations checked field by field
 
-**Problem**: `dw1000_radio_is_valid()` checks each field alone, not
-bit rate against preamble length or PAC against preamble length
-(`AUDIT.md`, the 850 kb/s and 64-symbol case). A bad pair fails at
+**Problem**: `dw1000_radio_is_valid()` checks each field alone. Three
+tables of UM 2.12 pair the fields, each differently:
+
+| Table | Pairs | Set |
+| :-- | :-- | :-- |
+| 6 | PAC against preamble length | 64, 128: 8; 256, 512: 16; 1024: 32; 1536, 2048, 4096: 64 |
+| 57 | bit rate against preamble length | 6.8 Mb/s: 64, 128, 256; 850 kb/s: 256, 512, 1024; 110 kb/s: 2048, 4096 |
+| 32 | bit rate against preamble length, through DRX_TUNE1b | 110 kb/s: above 1024; 850 kb/s: 128 to 1024; 6.8 Mb/s: 64 to 1024; no value for 850 kb/s with 64 (`AUDIT.md`) |
+
+Tables 6 and 57 are recommendations, not limits. A bad pair fails at
 bring-up, not silently.
 
-**Design**: a table of the pairs UM table 6 recommends, refusing the
-others with the same error as a bad field.
+**Design**: undecided: which table or tables make a refusal. A refusal
+also needs `tests/validate/values.c` redesigned: it asserts that the
+per-field validate API accepts exactly what `dw1000_radio_is_valid()`
+does, field by field.
 
-**Cost**: a table and a lookup at configure.
+**Cost**: a table and a lookup at configure, and the validate test.
 
 ### The carrier integrator under RXAUTR
 
@@ -316,21 +325,17 @@ needed.
 
 **Cost**: an hour on the bench first.
 
-### An SPI error channel in the OSAL
+### An SPI error channel in the other ports
 
-**Problem**: the OSAL's transfers return nothing, and a failed read
-returns zeros (`dw1000.h`, the OSAL contract). The driver detects the
-two values a failed bus gives (all zeros, all ones) where a reading
-cannot take them (`dw1000_read_temp_vbat()`, the lead trial), and
-nothing else.
+**Problem**: the OSAL's SPI error hook (`DW1000_SPI_ERROR()`,
+`dw1000.h`) is defined by `port/unix` and `port/emulation` only. The
+other ports' failed transfers stay unreported, read as zeros.
 
-**Design**: an optional OSAL hook reporting a failed transfer, its
-absence meaning no error reported, so no port has to change; the
-driver clears it at a call's start and refuses a reading it covers.
+**Design**: each port that can see a failure defines the two macros in
+its `<dw1000/osal.h>`: cf2, ChibiOS, MyNewt, and the nodes' bitters and
+Zephyr glue (their owners).
 
-**Cost**: a hook in the ports that can report one (cf2, ChibiOS,
-MyNewt, the emulation, the probe's posix port, and the nodes'
-bitters and Zephyr glue).
+**Cost**: a field and two macros per port.
 
 ### The single buffered start's buffer sync
 

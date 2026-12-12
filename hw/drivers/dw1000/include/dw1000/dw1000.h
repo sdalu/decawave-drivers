@@ -59,6 +59,24 @@
 #include "dw1000/dw1000_version.h"
 
 
+/**
+ * @name SPI error hook
+ *
+ * Optional, defined by the port's <dw1000/osal.h> beside its transfers,
+ * which return nothing: DW1000_SPI_ERROR(spi) true when a transfer
+ * failed since the last DW1000_SPI_ERROR_CLEAR(spi). A port without
+ * them reports no error, as before. The driver clears it at the start
+ * of dw1000_read_temp_vbat() and dw1000_tx_measure_lead(), and refuses
+ * the reading when it is set at their end.
+ * @{
+ */
+#ifndef DW1000_SPI_ERROR
+#define DW1000_SPI_ERROR(spi)        ((void)(spi), false)
+#define DW1000_SPI_ERROR_CLEAR(spi)  ((void)(spi))
+#endif
+/** @} */
+
+
 
 /*===========================================================================*/
 /* Compile time options                                                      */
@@ -2211,7 +2229,9 @@ dw1000_get_system_time(dw1000_t *dw)
  * @retval false  a send is pending: nothing written to the chip; or the
  *                SAR read failed: both TC_SARL bytes 0x00 (a failed
  *                read per the OSAL) or 0xFF (a bus returning all
- *                ones). @p temp and @p vbat are left as they were.
+ *                ones); or a transfer the port reports failed
+ *                (DW1000_SPI_ERROR). @p temp and @p vbat are left as
+ *                they were.
  */
 bool dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat);
 

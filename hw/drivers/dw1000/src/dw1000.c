@@ -1777,6 +1777,7 @@ bool dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat) {
     // host reading then is not in error
     if (_dw1000_tx_pending(dw))
 	return false;
+    DW1000_SPI_ERROR_CLEAR(dw->config->spi);
 
     // From official deca_device.c (undocummented, part of RF_RES2)
     //   These writes should be single writes and in sequence
@@ -1806,9 +1807,13 @@ bool dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat) {
     // Mark as read, terminate SAR
     _dw1000_reg_write16(dw, DW1000_REG_TX_CAL, DW1000_OFF_TC_SARC, 0);
 
+    // A transfer the port reports failed (DW1000_SPI_ERROR), whichever:
+    // a write lost before the read leaves a reading that looks sound.
     // Both octets 0x00 is what the port returns for a failed read (the
     // OSAL contract), both 0xFF a bus returning all ones: either would
     // read as an ordinary temperature and voltage
+    if (DW1000_SPI_ERROR(dw->config->spi))
+	return false;
     if ((tempvbat[0] == tempvbat[1]) &&
 	((tempvbat[0] == 0x00) || (tempvbat[0] == 0xFF)))
 	return false;

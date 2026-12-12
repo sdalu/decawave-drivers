@@ -2607,6 +2607,37 @@ step_temp_read_failed_sar(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* A transfer the bus failed inside the read, reported by the port's SPI
+ * error hook (dw1000.h): the read answers false and leaves both outputs
+ * as they were, whichever transfer failed, a write before the SAR read
+ * included, whose reading looks sound. An error standing from before the
+ * call is cleared at its start: the next read answers true.
+ */
+static const char *
+step_temp_read_spi_error(dw1000_t *dw, struct fx *f)
+{
+    dw1000_spi_driver_t *spi = dw->config->spi;
+    const char *why = NULL;
+
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_txrx_idle(dw);
+    for (unsigned k = 1; (why == NULL) && (k <= 3); k++) {
+	int16_t  temp = INT16_MIN;
+	uint16_t vbat = 0;
+	spi->fail = k;
+	bool ok = dw1000_read_temp_vbat(dw, &temp, &vbat);
+	spi->fail = 0;
+	if (ok || (temp != INT16_MIN) || (vbat != 0))
+	    why = REASON("transfer %u failed: the read answered %s, temp %d"
+			 " vbat %u", k, ok ? "true" : "false", (int)temp,
+			 (unsigned)vbat);
+    }
+    if ((why == NULL) && !dw1000_read_temp_vbat(dw, NULL, NULL))
+	why = "the next read, no transfer failing, answered false";
+    return why;
+}
+
 #if DW1000_WITH_TEMP_COMPENSATION
 /* Both pulse generator calibrations leave the chip as they found it:
  * TC_PGDELAY and TC_PG_CTRL, which every trial writes, read the same
@@ -5462,6 +5493,31 @@ step_tx_lead_measure_failed_read(dw1000_t *dw, struct fx *f)
 	    why = REASON("a trial whose %s read 0x%02x octets (mask 0x%02"
 			 PRIx32 ") answered %d, not DW1000_TX_ERR_SPI", which,
 			 cases[i].fill, cases[i].octets, rc);
+    }
+    return why;
+}
+
+/* A transfer the bus failed inside the lead measurement, reported by the
+ * port's SPI error hook: DW1000_TX_ERR_SPI, whichever transfer it was. */
+static const char *
+step_tx_lead_measure_spi_error(dw1000_t *dw, struct fx *f)
+{
+    const int        mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
+			    DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN;
+    dw1000_spi_driver_t *spi = dw->config->spi;
+    uint32_t         samples[4];
+    dw1000_tx_lead_t lead;
+    unsigned         before;
+    const char      *why = NULL;
+
+    for (unsigned k = 1; (why == NULL) && (k <= 6); k++) {
+	spi->fail = k;
+	int rc = dw1000_tx_measure_lead(dw, samples, 4, mode, &lead);
+	spi->fail = 0;
+	lead_run_settle(dw, f, &before);
+	if (rc != DW1000_TX_ERR_SPI)
+	    why = REASON("transfer %u failed: the measurement answered %d,"
+			 " not DW1000_TX_ERR_SPI", k, rc);
     }
     return why;
 }
@@ -15272,6 +15328,8 @@ main(void)
     step("tx lead measure, busy",step_tx_lead_measure_busy(&sdw, sf));
     step("tx lead measure, a SYS_TIME read the bus failed",
 	 step_tx_lead_measure_failed_read(&sdw, sf));
+    step("tx lead measure, a transfer the bus failed",
+	 step_tx_lead_measure_spi_error(&sdw, sf));
 #if DW1000_HOST_CLOCK
     step("tx lead measure, a whole period held up",
 	 step_tx_lead_measure_whole_period(&sdw, sf));
@@ -15340,6 +15398,8 @@ main(void)
 	 step_temp_read_reports(&sdw, sf));
     step("a SAR read the bus failed is refused",
 	 step_temp_read_failed_sar(&sdw, sf));
+    step("a temperature read with a failed transfer is refused",
+	 step_temp_read_spi_error(&sdw, sf));
     step("tx power octets at the ends of the coarse field",
 	 step_tx_power_octets(&sdw, sf));
 #if DW1000_WITH_TEMP_COMPENSATION

@@ -845,6 +845,12 @@ changes since 1.8.1 a host may have to act on.
   frame, single buffered. `rxoffstep-analyse.rb` reads lines by key and
   skips it.
 
+- An optional SPI error hook: a port's `<dw1000/osal.h>` may define
+  `DW1000_SPI_ERROR(spi)` and `DW1000_SPI_ERROR_CLEAR(spi)`; without
+  them no error is reported, as before. `dw1000_read_temp_vbat()` clears
+  it at its start and answers `false` when a transfer failed during it;
+  `dw1000_tx_measure_lead()` answers `DW1000_TX_ERR_SPI`. `port/unix`
+  defines it over its `spi->error`, `port/emulation` too.
 - Double buffered, a send longer than 128 octets tests Errata RX-1
   again once its idle has taken the receiver down: a frame landed
   between the first test's `SYS_STATUS` read and that `TRXOFF` is now

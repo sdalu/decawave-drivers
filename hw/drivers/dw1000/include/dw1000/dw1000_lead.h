@@ -135,12 +135,13 @@ void dw1000_tx_lead_stats(uint32_t *samples, size_t n,
  *               free, @p DW1000_TX_ERR_TOO_LATE for a host held up past
  *               the guard during a trial (run it again; held up after
  *               TXSTRT, the trial may have started transmitting);
- *               @p DW1000_TX_ERR_SPI for a trial's SYS_TIME reading
- *               that cannot be one: any of its nine low-order bits
- *               set, all ones among them (UM §7.2.8: they are always
- *               zero), or the read after the send not between the
- *               dating read and the read after the TRXOFF (zeros, a
- *               failed read per the OSAL);
+ *               @p DW1000_TX_ERR_SPI for a transfer the port reports
+ *               failed during the trials (DW1000_SPI_ERROR), or a
+ *               trial's SYS_TIME reading that cannot be one: any of its
+ *               nine low-order bits set, all ones among them (UM §7.2.8:
+ *               they are always zero), or the read after the send not
+ *               between the dating read and the read after the TRXOFF
+ *               (zeros, a failed read per the OSAL);
  *               @p DW1000_TX_ERR_LEAD for no trial asked for, no room
  *               for the samples, or a sum that would not fit a lead,
  *               the first two before anything reaches the chip.
