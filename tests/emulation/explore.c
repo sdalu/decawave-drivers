@@ -1275,9 +1275,6 @@ static const struct {
 	     " writes RXENAB over a receive error or timeout standing (after"
 	     " an acknowledgement, the chip's RXFCE record among them)",
       "double-noauto-keep-poll-none rx,rx@bad_fcs#4" },
-    { "E2", "E2: single buffered, RXENAB written over a frame the driver"
-	    " has read and not reported (the enable clears its flags)",
-      "single-auto-keep-event-rxstart rx_dly,~time,~phy_err,pass@good#6" },
     { "T1", "T1: single buffered, a response-expected send started over a"
 	    " frame received and not reported: WAIT4RESP's receiver comes"
 	    " up over it and the next frame overwrites it",

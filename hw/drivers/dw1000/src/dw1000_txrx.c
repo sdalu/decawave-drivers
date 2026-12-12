@@ -578,14 +578,18 @@ static inline bool _dw1000_rx_stale(uint32_t status) {
 }
 
 
-// A frame whose pass is due: RXFCG, the chip's stale record excepted.
+// A frame whose pass is due: RXFCG, double buffered the chip's stale
+// record excepted. Single buffered there is no such record: the pass's
+// status write clears RXFCG (UM 7.2.17), so RXFCG standing is a frame,
+// its detect bits possibly cleared by an error's clear after it landed.
 // Not RXDFR: UM 7.2.17 (p. 88) raises it for a frame that failed its FCS
 // too, beside RXFCE, and alone when the LDE is not running; the receiver
 // enable clears it. A start made over either is not written over a frame
 // to report.
-static inline bool _dw1000_rx_frame_due(uint32_t status) {
+static inline bool _dw1000_rx_frame_due(const dw1000_t *dw,
+					 uint32_t status) {
     return (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
-	   ! _dw1000_rx_stale(status);
+	   ! (dw->config->dblbuff && _dw1000_rx_stale(status));
 }
 
 
@@ -655,7 +659,7 @@ static bool _dw1000_rx_release(dw1000_t *dw, bool both_held,
     if (both_held && dw->rx_irq_held) {
 	const uint32_t next =
 	    _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-	if (_dw1000_rx_frame_due(next))
+	if (_dw1000_rx_frame_due(dw, next))
 	    _dw1000_rx_irq_release(dw);
     }
     return false;
@@ -672,7 +676,7 @@ static bool _dw1000_rx_release(dw1000_t *dw, bool both_held,
 static bool _dw1000_rx_reset_waits(dw1000_t *dw) {
     if (dw->rx_held)
 	return true;
-    if (! _dw1000_rx_frame_due(_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+    if (! _dw1000_rx_frame_due(dw, _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
 						  DW1000_OFF_NONE)))
 	return false;
     _dw1000_rx_irq_release(dw);
@@ -807,7 +811,7 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own) {
 			 (dw->rx_want == DW1000_RX_WANT_KEEP)))
 	return;
     if (! dw->config->dblbuff &&
-	_dw1000_rx_frame_due(_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+	_dw1000_rx_frame_due(dw, _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
 						DW1000_OFF_NONE)))
 	return;
     if (dw->rx_pass) {
@@ -2088,11 +2092,12 @@ static uint32_t _dw1000_rx_start_waits_for(const dw1000_t *dw) {
 /* Whether @p status carries one of the events in @p waits
  * (_dw1000_rx_start_waits_for()) whose pass is still due: RXFCG only for
  * a frame (_dw1000_rx_frame_due()). */
-static bool _dw1000_rx_waits(uint32_t waits, uint32_t status) {
+static bool _dw1000_rx_waits(const dw1000_t *dw, uint32_t waits,
+			     uint32_t status) {
     if (status & waits & ~(uint32_t)DW1000_FLG_SYS_STATUS_RXFCG)
 	return true;
     return (waits & DW1000_FLG_SYS_STATUS_RXFCG) &&
-	   _dw1000_rx_frame_due(status);
+	   _dw1000_rx_frame_due(dw, status);
 }
 
 /* Whether the receiver the state has up is listening, by the status
@@ -2146,7 +2151,7 @@ static bool _dw1000_rx_listening(dw1000_t *dw, uint32_t *status) {
  * receiver. */
 static bool _dw1000_rx_start_held(const dw1000_t *dw, uint32_t status) {
     const uint32_t waits = _dw1000_rx_start_waits_for(dw);
-    if ((waits != 0) && _dw1000_rx_waits(waits, status))
+    if ((waits != 0) && _dw1000_rx_waits(dw, waits, status))
 	return true;
     return dw->config->dblbuff && dw->rx_held &&
 	(((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
@@ -2310,6 +2315,18 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	    seen = synced;
     }
 
+    // Single buffered, a frame the word read shows standing, not yet
+    // reported (the sync's read, or a host's start's): an enable would
+    // clear its flags (UM 7.2.17) and receive over it. Recorded as over
+    // an unreported frame, made by that frame's pass once it is read:
+    // the closing reconcile of a pass that found it landed included. No
+    // read of its own.
+    if (! dw->config->dblbuff && _dw1000_rx_frame_due(dw, seen)) {
+	_dw1000_rx_record(dw, rx_mode,
+			  host ? wanted : (dw->rx_want == DW1000_RX_WANT_KEEP));
+	return 0;
+    }
+
     // A start of the driver's own (a restore, the reconcile) over a
     // receive error or timeout the word read shows standing
     // (_dw1000_rx_error_due()) with its interrupt unmasked: recorded, as
@@ -2339,7 +2356,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     // _dw1000_rx_restore() has asked already. No read of its own.
     if (dw->config->dblbuff && ! dw->rx_held &&
 	! (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) &&
-	_dw1000_rx_frame_due(seen) &&
+	_dw1000_rx_frame_due(dw, seen) &&
 	(((seen & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
 	 ((seen & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
 	_dw1000_rx_record(dw, rx_mode,
@@ -2360,7 +2377,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     // older frame's lost as it is. Not inside rx_ok (rx_held), whose
     // frame is sampled already. No status read of its own: only a word
     // read already is asked.
-    if (dw->config->dblbuff && ! dw->rx_held && _dw1000_rx_frame_due(seen) &&
+    if (dw->config->dblbuff && ! dw->rx_held && _dw1000_rx_frame_due(dw, seen) &&
 	(((seen & DW1000_FLG_SYS_STATUS_HSRBP) != 0) !=
 	 ((seen & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
 	if (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) {

@@ -557,6 +557,7 @@ static struct {
     unsigned rx_error;
     uint32_t st_error;
     int      ids[8];
+    bool     rxstart;           /* rx_ok and rx_error start the receiver */
 } seq_probe;
 
 static void
@@ -581,6 +582,8 @@ cb_rx_error_probe(dw1000_t *dw, uint32_t status)
     if (seq_probe.active) {
 	seq_probe.rx_error++;
 	seq_probe.st_error = status;
+	if (seq_probe.rxstart)
+	    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 	return;
     }
 
@@ -661,6 +664,8 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	if (seq_probe.rx_ok < 8)
 	    seq_probe.ids[seq_probe.rx_ok] = buffered_frame_id(dw);
 	seq_probe.rx_ok++;
+	if (seq_probe.rxstart)
+	    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 	return;
     }
 
@@ -3709,6 +3714,7 @@ static struct {
     unsigned       countdown;
     unsigned       id;
     bool           landed;
+    bool           in_rx;      /* the receiver was on to take it */
     const uint8_t *frame;
     size_t         len;
 } gap_land;
@@ -3721,6 +3727,7 @@ gap_land_now(void)
 
     if ((gap_land.countdown == 0) || (--gap_land.countdown != 0))
 	return;
+    gap_land.in_rx = E_IS_STATE(&g_emulation->core, RX);
     if (gap_land.frame != NULL)
 	fx_deliver(g_fx, 0, gap_land.frame, gap_land.len, false);
     else {
@@ -3801,8 +3808,10 @@ seq_end(dw1000_t *dw)
 {
     gap_land_disarm();
     seq_probe.active     = false;
+    seq_probe.rxstart    = false;
     g_config->rx_keep_on = 0;
     g_config->rxauto     = 1;
+    g_config->dblbuff    = 1;
     dw1000_rx_set_timeout(dw, 0);
     dw1000_rx_set_timeout_preamble(dw, 0);
     dw1000_txrx_off(dw);
@@ -4034,6 +4043,90 @@ step_e1_restore_leaves_timeout(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* E2, the explorer's single-auto-keep-event-rxstart
+ * 'rx_dly,~time,~phy_err,pass@good#6': single buffered, RXAUTR,
+ * rx_keep_on, rx_ok and rx_error starting the receiver. A delayed start
+ * comes due, a frame fails in its PHY header, and its pass runs, a good
+ * frame landing in it. Wherever it lands (every gap of the pass, as the
+ * explorer counts them, one run each), the frame is reported once: no
+ * enable of the pass is written over it, which would clear its flags
+ * single buffered (UM 7.2.17).
+ */
+#define SEQ_RX_LEAD_US  500
+
+static const char *
+e2_run(dw1000_t *dw, struct fx *f, unsigned k, bool *landed)
+{
+    static const struct dw1000_emulation_rx_plan phy = { .phy_fail = true };
+    uint8_t     frame[FX_BURST_FRAME_LEN];
+    size_t      len;
+    const char *why;
+
+    g_config->dblbuff    = 0;
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    dw1000_rx_set_timeout(dw, SEQ_FWTO_US);
+    dw1000_rx_set_timeout_preamble(dw, SEQ_PRETOC_PACS);
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active  = true;
+    seq_probe.rxstart = true;
+
+    dw1000_txrx_set_time(dw, (dw1000_get_system_time(dw) +
+			      DW1000_USEC_TO_CLOCK(SEQ_RX_LEAD_US)) &
+			 ((1ull << DW1000_TIME_CLOCK_BITS) - 1));
+    (void)dw1000_rx_start(dw, DW1000_RX_DELAYED_START);
+    fx_quiet(f);
+    advance(f, DW1000_USEC_TO_CLOCK(SEQ_RX_LEAD_US + 50));
+    fx_quiet(f);
+
+    dw1000_emulation_rx_next(g_emulation, &phy);
+    len = fx_burst_frame(frame, 1);
+    fx_deliver(f, 0, frame, len, false);
+    fx_quiet(f);
+    if (! (sys_status(dw) & DW1000_FLG_SYS_STATUS_RXPHE))
+	return REASON("no PHY header error (status 0x%08" PRIx32 ")",
+		      sys_status(dw));
+
+    gap_land_arm(k, 2);
+    dw1000_process_events(dw);
+    gap_land_disarm();
+    fx_quiet(f);
+    *landed = gap_land.landed;
+    if (! *landed || ! gap_land.in_rx)
+	return NULL;              /* no landing, or nothing heard */
+    seq_drain(dw);
+
+    if ((seq_probe.rx_ok != 1) || (seq_probe.ids[0] != 2))
+	return REASON("rx_ok ran %u times (first id %d) for the frame landed"
+		      " in gap %u of the error's pass (status 0x%08" PRIx32
+		      ")", seq_probe.rx_ok, seq_probe.ids[0], k,
+		      sys_status(dw));
+    return NULL;
+}
+
+static const char *
+step_e2_pass_spares_frame(dw1000_t *dw, struct fx *f)
+{
+    const char *why = NULL;
+    bool        landed = true;
+    unsigned    k;
+
+    unsigned    heard = 0;
+
+    for (k = 1; (why == NULL) && landed; k++) {
+	why = e2_run(dw, f, k, &landed);
+	if (landed && gap_land.in_rx)
+	    heard++;
+	seq_end(dw);
+    }
+    if ((why == NULL) && (heard == 0))
+	why = "the frame landed in no gap of the pass: the step proves"
+	      " nothing";
+    return why;
+}
+
 
 int
 main(void)
@@ -4231,6 +4324,8 @@ main(void)
                                     step_d1_start_both_held(&dw, f));
     step("E1: a restore over a timeout not reported records the start",
                                     step_e1_restore_leaves_timeout(&dw, f));
+    step("E2: single buffered, a frame landed in an error's pass is reported",
+                                    step_e2_pass_spares_frame(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

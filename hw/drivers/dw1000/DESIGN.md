@@ -624,7 +624,7 @@ after it read IDLE or RX_W4R where the pass found TX or TX_W4R.
 | error, timeout           | kept by `dw1000_txrx_idle()`: TRXOFF, reset (owed beside a frame reported), the reconcile, report; IDLE | TRXOFF clearing only the bits of the word read, reset, report; IDLE; reset owed beside a frame reported or over one landed since the read; the reconcile before the callback | drop status, owe reset, report; stay | `_dw1000_rx_down()`, `dw1000_process_events()` |
 | overrun at pass entry (double buffered) | TRXOFF, reset, `HRBPT`, sync, `rx_error`; IDLE; the rest of the receive side dropped from the word | the same | status dropped, reset owed, `HRBPT`, sync, `rx_error`; stay | `_dw1000_rx_overrun_recover()` |
 | overrun found after `rx_ok` (double buffered) | — | in place of the toggle, as at pass entry | the same, as at pass entry | `_dw1000_rx_release()` |
-| end of the pass          | `rx_want` is ONCE or KEEP: RXENAB, RX; ONCE spent; a reset owed: written first, or a frame held waited for | nothing | nothing                    | `_dw1000_rx_reconcile()` |
+| end of the pass          | `rx_want` is ONCE or KEEP: RXENAB, RX; ONCE spent; a reset owed: written first, or a frame held waited for; single buffered, a frame standing in the word the start reads: recorded, made by that frame's pass | nothing | nothing                    | `_dw1000_rx_reconcile()` |
 
 What a cell cannot hold:
 

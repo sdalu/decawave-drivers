@@ -1171,6 +1171,13 @@ changes since 1.8.1 a host may have to act on.
   `dw1000_rx_start()` over it already was. Double buffered, `RXFCE`
   without a detect bit is the chip's record of a failed reception and
   does not count. No SPI access more.
+- Single buffered, no start enables the receiver over a frame the
+  status word it reads shows standing, the driver's own included (the
+  end of a pass that found a frame landed during it): the enable
+  cleared the frame's flags (UM 7.2.17), and it was never reported.
+  The start is recorded and made by that frame's pass. Single
+  buffered, `RXFCG` standing is always a frame: the chip's stale record
+  is a double buffered thing. No SPI access more.
 - A delayed send refused as `DW1000_TX_ERR_TOO_LATE` clears `TXFRB`,
   `TXPRS` and `TXPHS` with it, as `dw1000_txrx_off()` does over a send:
   refused on `TXPUTE`, its preamble may have begun before the `TRXOFF`,
