@@ -485,7 +485,8 @@ hand therefore idles the transceiver again before it retries a
 receiver is dropped. Single buffered, over a frame landed and not yet
 reported, the restart is left to the pass due for that frame. From a
 callback the pass does it, after every callback; only a send that took
-down itself a receiver that was up puts it back from inside one.
+down itself a receiver that was up, under `rx_keep_on` and double
+buffered, with a buffer free, puts it back from inside one.
 
 `dw1000_txrx_idle()` is not one of those calls: it is how a host stops
 the receiver before a send, so it leaves the receiver down. With no
@@ -824,9 +825,11 @@ changes since 1.8.1 a host may have to act on.
   costs one `SYS_STATUS` read (single buffered) and the `RXENAB`.
 - So does a polling host's `dw1000_tx_clear_status_done()`, the send
   being over for it there with no pass to follow.
-- Single buffered, under `rx_keep_on`, a send refused from `rx_ok`
-  beside a response-expected send's completion no longer starts the
-  receiver over the frame being read; the end of the pass does.
+- Single buffered, under `rx_keep_on`, a send refused from inside a
+  callback (`rx_ok`, `rx_timeout`, `rx_error`, `tx_done`) no longer
+  starts the receiver at once: the end of the pass does, after every
+  callback. From `rx_ok` beside a response-expected send's completion,
+  that enable would have been written over the frame being read.
 - A send found never to have begun ends with a `TRXOFF` that keeps the
   pending events, before `tx_dropped` runs: a receiver the start was
   written into is turned off, where it was left listening under a
@@ -839,6 +842,14 @@ changes since 1.8.1 a host may have to act on.
   applies the UM 4.1.6 receiver reset to the `WAIT4RESP` receiver.
   Without `tx_done` registered no callback runs for it. One `SYS_MASK`
   write there and one at the completion.
+- So does a response-expected send made while that reset is still owed
+  from an error or timeout handled over an earlier send, no
+  `dw1000_rx_start()` between.
+- The completion's pass that applies that owed reset reads
+  `SYS_STATUS` once more first, and leaves the reset owed to the next
+  `dw1000_rx_start()` when the `WAIT4RESP` receiver has stopped on a
+  frame, an error or a timeout since the pass began: that frame is
+  reported by the next pass, not discarded by the reset.
 - `dw1000_tx_clear_status_done()` applies that owed reset too, where
   the response-expected send's receiver was left listening without it:
   one `SYS_STATUS` read, then the receiver is taken down, reset and
@@ -849,11 +860,17 @@ changes since 1.8.1 a host may have to act on.
   `dw1000_tx_is_expecting_response()` answers false, and the state is
   idle (not double buffered with `rxauto`, where the chip enables the
   receiver again by itself). After an error or a timeout with no send
-  on the air the state is idle (after an error under `rxauto` it stays
-  receiving). A receiver `rx_keep_on` keeps on, or a
+  on the air the state is idle (after an error or an `RXPTO` under
+  `rxauto` it stays receiving). A receiver `rx_keep_on` keeps on, or a
   `dw1000_rx_start()` recorded over a send, is then enabled: one
   `SYS_STATUS` read (single buffered) and the `RXENAB`, as for
   `dw1000_tx_clear_status_done()`.
+- Under `rxauto`, a preamble detection timeout (`RXPTO`) acknowledged
+  by `dw1000_rx_clear_status_done()` leaves the state receiving: UM
+  §7.2.6 (p. 73) has `RXAUTR` re-enable the receiver after every
+  reception failure but the frame wait timeout (`RXRFTO`), and UM
+  §4.1.5 (p. 34) counts `RXPTO` as one. After `RXRFTO` the state is
+  idle.
 - A `dw1000_rx_start()` recorded over a send is made by a refused send
   that took that send's completion over, and by a `dw1000_configure()`
   that cancelled the send, where it was left unmade. A delayed one
@@ -875,10 +892,15 @@ changes since 1.8.1 a host may have to act on.
   Errata RX-1 (`DW1000_TX_ERR_BUFFER_HELD`) writes nothing to
   `TX_BUFFER`: those checks run before the payload is written. So do
   the extended send's own refusals of an embedded timestamp, which
-  write neither `TX_FCTRL` nor `TX_BUFFER`: the first attempt's lead
+  write neither `TX_FCTRL` nor `TX_BUFFER`: the lead of either attempt
   (`DW1000_TX_ERR_LEAD`), the mode (`DW1000_TX_ERR_MODE`) and the
-  offset (`DW1000_TX_ERR_TIMESTAMP`). A retry's lead is still refused
-  after the frame is written.
+  offset (`DW1000_TX_ERR_TIMESTAMP`).
+- An extended send whose retry lead is not longer than the preamble
+  and SFD airtime is refused with `DW1000_TX_ERR_LEAD` before its
+  first attempt, even when that attempt would have been in time. The
+  retry lead is the one given with `DW1000_TX_DELAYED_RETRY_DELAY`,
+  or the configured one left over from a shorter preamble. A retry
+  lead of `0` still disables the retry.
 - A fixed lead given in microseconds (`dw1000_tx_lead_fixed()`) is
   rounded up to ticks, no longer truncated: one tick more for four
   values in five, and the lines read back the microseconds given.
@@ -939,6 +961,26 @@ changes since 1.8.1 a host may have to act on.
   `rx_timeout` and `rx_error`, not once before each: a receiver
   started from `rx_timeout`, or by a start recorded over a send, is
   left up.
+- Double buffered, under `rx_keep_on`, a send refused from `rx_ok`
+  once a second frame has landed during it (both buffers held) no
+  longer enables the receiver over the buffer being read, where a third
+  frame overran both; the end of the pass enables it, and the next pass
+  reports the second frame. One `SYS_STATUS` read per send refused from
+  `rx_ok` after taking down that receiver.
+- Double buffered, a delayed send refused as too late
+  (`DW1000_TX_ERR_TOO_LATE`) keeps `MRXDFR`, `MRXFCG`, `MRXFCE` and
+  `MLDEDONE` in `SYS_MASK` while a good frame or a CRC error stands
+  unreported, as a `TRXOFF` that keeps the events does: the next pass
+  reports it, where the line fell until the next `dw1000_rx_start()`.
+  One `SYS_STATUS` read per such refusal with the group unmasked.
+- A polling host's `dw1000_tx_clear_status_done()` that leaves the
+  `WAIT4RESP` receiver listening spends a `dw1000_rx_start()` recorded
+  over that send, as the completion's pass does: the acknowledgement of
+  the response (`dw1000_rx_clear_status_done()`) no longer enables a
+  second receiver. A start recorded over the send stands when that
+  receiver has already stopped on a frame, an error or a timeout. One
+  `SYS_STATUS` read per polled acknowledgement that finds the receiver
+  up, with a start recorded or `rx_keep_on` set.
 - `dw1000_t` gains fields (`sys_mask`, `rx_rearm_time`, `rx_delayed`,
   `rx_irq_held`, `rx_pass`, `rx_exposed`, `rx_w4r_taken`): a host that
   sizes or copies it rebuilds.

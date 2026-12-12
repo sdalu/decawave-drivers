@@ -73,9 +73,10 @@ _dw1000_tx_idle(dw1000_t *dw, bool *idled)
  * completion this send took over (_dw1000_tx_idle()). Outside a pass
  * nothing else would, so it is put back here, whoever took it down:
  * this send, the host's own dw1000_txrx_idle(), or the send before.
- * Inside a pass only a receiver this send took down itself (@p idled)
- * is: one it found down is the pass holding it down until its end,
- * after every callback (_dw1000_rx_restore()). Nothing on a refusal for
+ * Inside a pass only a receiver this send took down itself (@p idled),
+ * under rx_keep_on and double buffered with a buffer free, is: any
+ * other the pass holds down until its end, after every callback
+ * (_dw1000_rx_restore()). Nothing on a refusal for
  * being busy, which never gets here, nor when the host has asked for no
  * receiver, nor single buffered over an unread frame, whose pass is
  * due. Returns @p rc. */
@@ -620,9 +621,11 @@ _dw1000_tx_extended_vsendv(
 	retry_delay = va_arg(ap, uint32_t);
     }
 
-    // The first attempt's lead (the check is the one below, which says
-    // why), the mode and the offset: refused here, the chip untouched
-    if ((delay == 0) || (delay <= dw->tx_ton))
+    // Both attempts' leads (the check is the one below, which says why),
+    // the mode and the offset: refused here, the chip untouched. A
+    // retry lead of 0 is a retry disabled, not a lead.
+    if ((delay == 0) || (delay <= dw->tx_ton) ||
+	((retry_delay != 0) && (retry_delay <= dw->tx_ton)))
 	return _dw1000_tx_refused(dw, idled, DW1000_TX_ERR_LEAD);
     const int size = _dw1000_tx_embed_check(tx_mode, offset, length);
     if (size < 0)

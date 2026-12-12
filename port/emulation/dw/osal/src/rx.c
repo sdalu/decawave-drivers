@@ -96,7 +96,7 @@ static bool e_rx_auto_reenable(struct emu_core *c, bool good) {
      * which is the whole reason double buffering exists.
      *
      * The frame wait timeout is excluded in both, and needs no code
-     * here: a timeout returns to idle without asking.
+     * here: e_fire_rxto() takes RXRFTO to idle without asking.
      */
     return c->dblbuff ? true : !good;
 }
@@ -357,14 +357,18 @@ void e_fire_rx(struct emu_core *c, emu_time_t now,
 
 /* A receive timeout has expired: raise its bit and stop receiving.
  *
- * UM 7.2.14: the timeout "disables the receiver", and the receiver will
- * not re-enable by itself afterwards whatever the double buffer and
- * auto-re-enable settings say.
+ * RXRFTO: UM 7.2.14, the timeout "disables the receiver", and UM 7.2.6
+ * (p. 73) excepts "a frame wait timeout" from RXAUTR's re-enable in
+ * both buffer modes, so the chip goes idle whatever RXAUTR says.
+ *
+ * RXPTO: UM 4.1.5 (p. 34) lists it among the "events indicating
+ * failure", and UM 7.2.6 (p. 73) has RXAUTR re-enable the receiver
+ * after a reception failure in both buffer modes: with RXAUTR set the
+ * receiver hunts for preamble again, its timeouts counting afresh from
+ * the expiry; without it the chip goes idle.
  */
 void e_fire_rxto(struct emu_core *c, emu_time_t now,
 		 emu_time_t at, uint64_t flag) {
-    (void)at;
-
     if (!E_IS_STATE(c, RX)) {
 	EMU_DEBUG("rx: timeout no longer current, dropped");
 	return;
@@ -377,7 +381,12 @@ void e_fire_rxto(struct emu_core *c, emu_time_t now,
     EMU_DEBUG("rx: timeout reached (%s)",
 	      (flag == DW1000_FLG_SYS_STATUS_RXPTO) ? "RXPTO" : "RXRFTO");
 
-    E_SET_STATE(c, IDLE);
+    if ((flag == DW1000_FLG_SYS_STATUS_RXPTO) &&
+	e_rx_auto_reenable(c, false)) {
+	e_rx_arm_timeouts_locked(c, at);
+    } else {
+	E_SET_STATE(c, IDLE);
+    }
     e_irq_update_locked(c, now);
 }
 

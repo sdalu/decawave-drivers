@@ -2420,7 +2420,7 @@ step_errata_rx1(dw1000_t *dw, struct fx *f)
 
 #if DW1000_WITH_SPI_COUNT && DW1000_WITH_EXTENDED_SEND
 /* An extended send its arguments alone refuse writes none of its frame:
- * the lead of the first attempt (DW1000_TX_ERR_LEAD) and the offset of
+ * the lead of either attempt (DW1000_TX_ERR_LEAD) and the offset of
  * the embedded timestamp (DW1000_TX_ERR_TIMESTAMP) are known before
  * TX_FCTRL and TX_BUFFER, and a refusal after them costs the host the
  * whole frame on the bus for nothing. Counted in octets: a refused send
@@ -2469,6 +2469,24 @@ step_extended_refusal_writes_nothing(dw1000_t *dw, struct fx *f)
 		      rc, DW1000_TX_ERR_TIMESTAMP);
     if ((o1 - o0) >= sizeof(frame))
 	return REASON("the extended send refused for its offset put %"
+		      PRIu32 " octets on the bus: its frame was written"
+		      " before the refusal", o1 - o0);
+
+    /* A good lead and a retry lead the chip could never honour: the
+     * retry's lead is as much an argument as the first attempt's */
+    dw1000_spi_count_get(dw, &o0, NULL);
+    rc = dw1000_tx_extended_send(dw, frame, sizeof(frame),
+				 mode | DW1000_TX_DELAYED_RETRY_DELAY,
+				 (size_t)4,
+				 2 * dw1000_tx_get_preamble_airtime(dw),
+				 (uint32_t)1);
+    dw1000_spi_count_get(dw, &o1, NULL);
+    if (rc != DW1000_TX_ERR_LEAD)
+	return REASON("an extended send with a retry lead of 1 tick"
+		      " answered %d, not DW1000_TX_ERR_LEAD (%d)",
+		      rc, DW1000_TX_ERR_LEAD);
+    if ((o1 - o0) >= sizeof(frame))
+	return REASON("the extended send refused for its retry lead put %"
 		      PRIu32 " octets on the bus: its frame was written"
 		      " before the refusal", o1 - o0);
     return NULL;

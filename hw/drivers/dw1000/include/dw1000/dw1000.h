@@ -2564,12 +2564,15 @@ typedef struct dw1000_tx_dated {
  *          completion to come: a refused send, a delayed start
  *          cancelled as too late, dw1000_configure(), a polling host's
  *          dw1000_tx_clear_status_done() and
- *          dw1000_rx_clear_status_done(). Nothing unless
- *          the state is IDLE with dw->rx_want set; nothing inside a
- *          pass, which makes the enable itself after its callbacks,
- *          unless @p own double buffered; nothing single buffered
- *          over a frame not yet
- *          reported. One status read single buffered, then the enable.
+ *          dw1000_rx_clear_status_done(). Outside a pass, with the
+ *          receiver the state has up still listening (WAIT4RESP's),
+ *          a recorded start is spent, as the completion's pass spends
+ *          it. Then nothing unless the state is IDLE with dw->rx_want
+ *          set; nothing inside a pass, which makes the enable itself
+ *          after its callbacks, unless @p own double buffered, and not
+ *          then with both buffers held; nothing single buffered over a
+ *          frame not yet reported. One status read where one of those
+ *          tests needs it, then the enable.
  *          A delayed start recorded over a send and found late is
  *          reported through rx_error, HPDWARN alone.
  *
@@ -3397,10 +3400,13 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
     // No pass books this reception, so the state follows the status
     // here, or it says a receiver is up, or a response waited for, over
     // a chip that is idle. Under RXAUTR the chip enables the receiver
-    // again by itself, after a good frame double buffered and after an
-    // error in both modes, never after a timeout: the state then keeps
-    // the receiver up. Nothing over a send on the air, whose events
-    // these are not.
+    // again by itself, after a good frame double buffered and after a
+    // failure in both modes, the preamble detection timeout (RXPTO)
+    // included, never after the frame wait timeout (RXRFTO): UM §7.2.6
+    // (p. 73) excepts "a frame wait timeout" alone, and UM §4.1.5 (p. 34)
+    // lists RXPTO among the "events indicating failure". The state then
+    // keeps the receiver up. Nothing over a send on the air, whose
+    // events these are not.
     const bool rxautr = (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) != 0;
     if (status & DW1000_FLG_SYS_STATUS_RXFCG) {
 	_dw1000_state_rx_answered(dw, false);
@@ -3409,7 +3415,7 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
     } else if ((status & (DW1000_MSK_SYS_STATUS_ALL_RX_TO |
 			  DW1000_MSK_SYS_STATUS_ALL_RX_ERR)) &&
 	       ! _dw1000_tx_pending(dw) &&
-	       (! rxautr || (status & DW1000_MSK_SYS_STATUS_ALL_RX_TO))) {
+	       (! rxautr || (status & DW1000_FLG_SYS_STATUS_RXRFTO))) {
 	_dw1000_state_off(dw);
     }
 

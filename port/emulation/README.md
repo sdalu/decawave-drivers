@@ -462,11 +462,17 @@ suspended by a preamble detection.
 `LDEDONE RXDFR RXFCG RXFCE`, a good CRC moving `ICRBP` and a bad one not,
 `RXOVRR` when both buffers are held. `DIS_DRXB` selects it.
 
-| `RXAUTR` re-enables after | Double buffered | Single buffered |
-|---------------------------|-----------------|-----------------|
-| a good frame              | yes             | no              |
-| a failed frame            | yes             | yes             |
-| a frame wait timeout      | no              | no              |
+| `RXAUTR` re-enables after              | Double buffered | Single buffered |
+|----------------------------------------|-----------------|-----------------|
+| a good frame                           | yes             | no              |
+| a failed frame                         | yes             | yes             |
+| a preamble detection timeout (`RXPTO`) | yes             | yes             |
+| a frame wait timeout (`RXRFTO`)        | no              | no              |
+
+UM §7.2.6 (p. 73) excepts only "a frame wait timeout" from the re-enable,
+and UM §4.1.5 (p. 34) lists `RXPTO` among the "events indicating
+failure". An `RXPTO` re-enable counts its timeouts afresh from the
+expiry.
 
 - **Aligned pointers** (DW1000.md, "With the buffer pointers aligned,
   the swinging status bits are the chip's flags"): with double buffering

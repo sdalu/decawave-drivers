@@ -206,7 +206,7 @@ receiver off.
 | `_dw1000_rx_start()`, after `RXENAB`              | cleared       | one `SYS_MASK` write, if set  |
 | end of the pass, state `RX_W4R`                   | cleared       | one `SYS_MASK` write, if set  |
 | `dw1000_tx_clear_status_done()`, state `RX_W4R`   | cleared       | one `SYS_MASK` write, if set  |
-| a delayed send refused as too late                | set           | one `SYS_MASK` write, if clear and no transmit wake is released |
+| a delayed send refused as too late                | set, unless it was clear and a kept `RXFCG` (not the chip's stale record) or `RXFCE` stands | one `SYS_STATUS` read, if clear; one `SYS_MASK` write, if set here and no transmit wake is released |
 
 The unmask follows the enable, which is what drops the bits; a frame
 already in raises the line at the write (UM §7.2.16). One case unmasks
@@ -222,20 +222,34 @@ no interrupt would run it, so an accepted response-expected send unmasks
 `TXFRS` for itself (`_dw1000_tx_wake_response()`, the transmit wake
 mask), one `SYS_MASK` write at the send and one at its completion. A
 send that is refused as too late or found dropped puts no receiver up
-and leaves the group held.
+and leaves the group held; refused as too late, not over a frame or a
+CRC error standing unreported, whose pass is due.
 
-Single buffered, the same pass is owed for one case only: a receive
-error or timeout handled over a response-expected send puts the UM
-4.1.6 reset off (`rx_reset_due`), and `WAIT4RESP` brings the receiver up
-without `dw1000_rx_start()`, which applies it. The completion's pass
-applies it instead, so `_dw1000_rx_down()` unmasks `TXFRS` for that
-send, through the same transmit wake mask.
+Single buffered, the same pass is owed where a UM 4.1.6 reset is put
+off (`rx_reset_due`, a receive error or timeout handled over a send) and
+a response-expected send then brings the receiver up through
+`WAIT4RESP`, without `dw1000_rx_start()`, which applies it. The
+completion's pass applies it instead, through the same transmit wake
+mask:
+
+| The reset is owed                                | `TXFRS` unmasked by                      |
+| :----------------------------------------------- | :--------------------------------------- |
+| over the response-expected send itself           | `_dw1000_rx_down()`                      |
+| over an earlier send, as this one is accepted    | `_dw1000_tx_wake_response()`             |
+
+The pass reads `SYS_STATUS` once more before it applies the reset: a
+frame, an error or a timeout the receiver stopped on after the pass's
+first read would otherwise have the `TRXOFF` and the enable written over
+it. The reset then stays owed to the next start, and the next pass
+reports what landed. `dw1000_tx_clear_status_done()` makes the same test.
 
 Tests: `tests/emulation/timing.c`, `step_off_onto_released_buffer`,
 `step_response_after_off`, `step_response_after_frame_over_send`,
 `step_response_after_error_over_send`, `step_refused_w4r_send_line`,
-`step_dropped_w4r_send_line` and
-`step_response_after_polled_completion`.
+`step_dropped_w4r_send_line`,
+`step_response_after_polled_completion`,
+`step_owed_reset_from_plain_send_wakes_w4r` and
+`step_owed_reset_spares_response_in_pass`.
 
 ### The frame whose LDE run was cut
 
@@ -347,9 +361,13 @@ owed to `dw1000_rx_start()`, or to the completion of a send that
 expects a response (`_dw1000_rx_reset_w4r()`). The reset after an error is a requirement
 of the manual, not a matter of what the pass saw.
 
-Once the reset is applied, and before the callback, both branches run
-`_dw1000_rx_reconcile()`, the same helper that closes the pass: the end
-of the pass is only a few register accesses later, but every microsecond
+A word that carries both is handled once: the receiver is taken down
+and reset (`_dw1000_rx_down()`) before either callback, then
+`_dw1000_rx_reconcile()`, the same helper that closes the pass, runs
+once, still before either callback. A second `TRXOFF` would take down
+the receiver the first reconcile had just put back. The reconcile does
+not wait for the end of the pass, only a few register accesses later:
+every microsecond
 the receiver is down after an error is a preamble missed, and the sync
 inside the start keeps whatever was completed into the other buffer
 meanwhile. Not over a send in flight, which leaves the state in TX or
@@ -593,9 +611,19 @@ it itself, through `_dw1000_rx_restore()`:
 `dw->rx_pass` tells the two apart. `dw1000_process_events()` sets it on
 entry and clears it after its last reconcile; while it is set
 `_dw1000_rx_restore()` writes nothing, except, double buffered, for a
-send that took down itself a receiver the policy keeps on. Single
-buffered the pass's last reconcile restarts it: a receiver the state
-calls up there may be one a frame stopped, its buffer being read.
+send that took down itself a receiver the policy keeps on. Not from
+`rx_ok` with both buffers held (`rx_held`, `ICRBP` equal to `HSRBP`):
+the chip is back on the buffer being read, and a frame taken there
+overruns both (UM §4.3.5); the pass's last reconcile enables it after
+the toggle. Single buffered the pass's last reconcile restarts it: a
+receiver the state calls up there may be one a frame stopped, its
+buffer being read.
+
+A polling host's `dw1000_tx_clear_status_done()` that leaves the
+`WAIT4RESP` receiver up spends a start recorded over the send there, as
+the completion's pass does, unless `SYS_STATUS` shows that receiver
+stopped on a frame, an error or a timeout: the start then brings it
+back at the acknowledgement of the reception.
 
 ```
             rx_pass  IDLE, rx_want set, left by a call

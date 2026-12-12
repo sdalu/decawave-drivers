@@ -242,7 +242,10 @@ static void _dw1000_tx_wake(dw1000_t *dw);
  *          dw1000_rx_start(): the reset owed is then applied by that
  *          send's completion pass (_dw1000_rx_reset_w4r()), before the
  *          response, and with TXFRS masked no interrupt would run that
- *          pass. TXFRS is unmasked for the send, one SYS_MASK write.
+ *          pass. TXFRS is unmasked for the send, one SYS_MASK write:
+ *          here, for a send already expecting one; by
+ *          _dw1000_tx_wake_response(), for one made while the reset is
+ *          owed.
  *
  * @param[in]  dw       driver context
  * @param[in]  clear    receive status bits to drop
@@ -526,6 +529,15 @@ static inline bool _dw1000_rx_lde_pending(uint32_t status) {
 }
 
 
+// Up already, WAIT4RESP's doing: a recorded start is spent, and its
+// delay with it, or a later enable would wait for a stale time
+static inline void _dw1000_rx_want_spent(dw1000_t *dw) {
+    dw->rx_want_mode = DW1000_RX_IMMEDIATE;
+    if (dw->rx_want == DW1000_RX_WANT_ONCE)
+	dw->rx_want = DW1000_RX_WANT_NONE;
+}
+
+
 /**
  * @internal
  * @brief Put the receiver back where the policy and the host want it
@@ -563,13 +575,8 @@ static inline bool _dw1000_rx_lde_pending(uint32_t status) {
  *         that start's delay dropped.
  */
 static int _dw1000_rx_reconcile(dw1000_t *dw) {
-    if ((dw->rx_want != DW1000_RX_WANT_NONE) && _dw1000_rx_up(dw)) {
-	// Up already, WAIT4RESP's doing: a recorded start is spent, and
-	// its delay with it, or a later enable would wait for a stale time
-	dw->rx_want_mode = DW1000_RX_IMMEDIATE;
-	if (dw->rx_want == DW1000_RX_WANT_ONCE)
-	    dw->rx_want = DW1000_RX_WANT_NONE;
-    }
+    if ((dw->rx_want != DW1000_RX_WANT_NONE) && _dw1000_rx_up(dw))
+	_dw1000_rx_want_spent(dw);
     if ((dw->state == DW1000_STATE_IDLE) &&
 	(dw->rx_want != DW1000_RX_WANT_NONE)) {
 	const int8_t mode = dw->rx_want_mode;
@@ -605,14 +612,34 @@ static int _dw1000_rx_reconcile(dw1000_t *dw) {
  * down itself (@p own) a receiver the policy keeps on puts it back
  * there.
  *
+ * Double buffered, that receiver is not put back while both buffers are
+ * held: ICRBP is then back on the buffer rx_ok reads, and a frame the
+ * receiver took there would overrun both (UM §4.3.5). The end of the
+ * pass enables it, after the toggle. One status read, paid inside rx_ok
+ * only.
+ *
  * Single buffered, a frame landed and not yet reported sits in the one
  * buffer and its pass is due: the restart is left to that pass, after
  * the frame is read, an enable now being written over it. One status
  * read, paid only where a restart is owed.
+ *
+ * Outside a pass, a receiver the state has up (a polling host's
+ * dw1000_tx_clear_status_done() leaving WAIT4RESP's) spends a start
+ * recorded over the send, as the completion's pass does: left recorded,
+ * the acknowledgement of the response would enable a second receiver.
+ * Not once that receiver has stopped on a frame, an error or a timeout:
+ * the start then brings the receiver back, as the pass does for a
+ * frame beside the completion. One status read, paid only there.
  */
 void _dw1000_rx_restore(dw1000_t *dw, bool own) {
-    if ((dw->state != DW1000_STATE_IDLE) ||
-	(dw->rx_want == DW1000_RX_WANT_NONE))
+    if (dw->rx_want == DW1000_RX_WANT_NONE)
+	return;
+    if (! dw->rx_pass && _dw1000_rx_up(dw) &&
+	! (_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
+	   (DW1000_FLG_SYS_STATUS_RXFCG     | DW1000_FLG_SYS_STATUS_RXDFR |
+	    DW1000_MSK_SYS_STATUS_ALL_RX_ERR | DW1000_MSK_SYS_STATUS_ALL_RX_TO)))
+	_dw1000_rx_want_spent(dw);
+    if (dw->state != DW1000_STATE_IDLE)
 	return;
     // Inside a pass only a double buffered receiver the send took down
     // is put back here, its frame being in the other buffer. Single
@@ -627,6 +654,14 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own) {
 	 (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXDFR)))
 	return;
     if (dw->rx_pass) {
+	// Inside rx_ok, the pointers on one buffer: both are held
+	if (dw->rx_held) {
+	    const uint32_t status =
+		_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+	    if (((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0) ==
+		((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0))
+		return;
+	}
 	(void)_dw1000_rx_start(dw, DW1000_RX_IMMEDIATE, true);
 	return;
     }
@@ -987,9 +1022,16 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
     // when this pass has already reported a frame beside the
     // completion: the response is in, the exchange over, and
     // re-enabling would leave the receiver listening after it; the
-    // reset stays owed to the next start.
+    // reset stays owed to the next start. Nor once the receiver has
+    // stopped on a frame, an error or a timeout since @p status was
+    // read: the TRXOFF and the enable would be written over it, and
+    // the next pass reports it. One status read, paid only where the
+    // reset is owed, as dw1000_tx_clear_status_done() pays it.
     if (dw->rx_reset_due && (dw->state == DW1000_STATE_RX_W4R) &&
-	! (status & DW1000_FLG_SYS_STATUS_RXFCG))
+	! (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
+	! (_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
+	   (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+	    DW1000_MSK_SYS_STATUS_ALL_RX_TO)))
 	_dw1000_rx_reset_w4r(dw);
 
     // Call the corresponding callback if present
@@ -1288,6 +1330,21 @@ void dw1000_txrx_set_time(dw1000_t *dw, uint64_t time) {
 }
 
 
+// Double buffered, after a TRXOFF: whether the swinging group may be held
+// out of the mask, no good frame (RXFCG, not the chip's stale record)
+// nor CRC error (RXFCE) standing unreported beside the bits in @p clear.
+// Masked over one, IRQS and the line would fall with nothing to raise
+// them again. One status read, unless @p clear drops both.
+static bool _dw1000_rx_irq_holdable(dw1000_t *dw, uint32_t clear) {
+    const uint32_t dropped = DW1000_FLG_SYS_STATUS_RXFCG |
+			     DW1000_FLG_SYS_STATUS_RXFCE;
+    uint32_t kept = 0;
+    if ((clear & dropped) != dropped)
+	kept = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    return ! (kept & DW1000_FLG_SYS_STATUS_RXFCE) &&
+	   (! (kept & DW1000_FLG_SYS_STATUS_RXFCG) || _dw1000_rx_stale(kept));
+}
+
 void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
     // A send this TRXOFF may abort on the air leaves the flags it had
     // raised: UM §7.2.17 has TXFRB, TXPRS and TXPHS cleared "at the next
@@ -1357,17 +1414,9 @@ void _dw1000_txrx_off(dw1000_t *dw, uint32_t clear) {
     // buffer's bits carry no detect bit (_dw1000_rx_stale()) and stay
     // held, as does a group held already. One status read, paid by a
     // TRXOFF that keeps the receive events with the group unmasked.
-    if (dw->config->dblbuff && ! dw->rx_irq_held) {
-	const uint32_t dropped = DW1000_FLG_SYS_STATUS_RXFCG |
-				 DW1000_FLG_SYS_STATUS_RXFCE;
-	uint32_t kept = 0;
-	if ((clear & dropped) != dropped)
-	    kept = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
-				      DW1000_OFF_NONE);
-	if (! (kept & DW1000_FLG_SYS_STATUS_RXFCE) &&
-	    (! (kept & DW1000_FLG_SYS_STATUS_RXFCG) || _dw1000_rx_stale(kept)))
-	    dw->rx_irq_held = 1;
-    }
+    if (dw->config->dblbuff && ! dw->rx_irq_held &&
+	_dw1000_rx_irq_holdable(dw, clear))
+	dw->rx_irq_held = 1;
     _dw1000_irq_mask_write(dw);
 
     // After the restore, which would otherwise put it back: nothing is
@@ -1556,9 +1605,16 @@ static void _dw1000_tx_wake_owed(dw1000_t *dw) {
  * RX_W4R): any pass run over the send holds it again, so no earlier
  * point would do. With TXFRS masked no interrupt would run that pass
  * and the response would raise no line, so TXFRS is unmasked for an
- * accepted response-expected send, whatever the callbacks. */
+ * accepted response-expected send, whatever the callbacks.
+ *
+ * Single buffered, the same pass is owed when a receiver reset is owed
+ * as the send is accepted (rx_reset_due, from an error handled over an
+ * earlier send or over this one): WAIT4RESP brings the receiver up
+ * without dw1000_rx_start(), so that pass applies the reset
+ * (_dw1000_rx_reset_w4r()), before the response. */
 static void _dw1000_tx_wake_response(dw1000_t *dw, int tx_mode) {
-    if ((tx_mode & DW1000_TX_RESPONSE_EXPECTED) && dw->config->dblbuff)
+    if ((tx_mode & DW1000_TX_RESPONSE_EXPECTED) &&
+	(dw->config->dblbuff || dw->rx_reset_due))
 	_dw1000_tx_wake(dw);
 }
 
@@ -1698,9 +1754,13 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 
 	// The TRXOFF took down any receiver that was up. Double buffered,
 	// the swinging group leaves the mask with it: a released buffer's
-	// bits would hold the line up (_dw1000_irq_mask_write()). One
+	// bits would hold the line up (_dw1000_irq_mask_write()). Not over
+	// a frame or a CRC error standing unreported, which the TRXOFF
+	// keeps: its pass is due, and the masked group would drop the line
+	// under it. One SYS_STATUS read with the group unmasked, and one
 	// SYS_MASK write at most, the wake release's when there is one.
-	const bool hold = dw->config->dblbuff && ! dw->rx_irq_held;
+	const bool hold = dw->config->dblbuff && ! dw->rx_irq_held &&
+			  _dw1000_rx_irq_holdable(dw, 0);
 	if (hold)
 	    dw->rx_irq_held = 1;
 	if (dw->tx_wake)
