@@ -433,7 +433,8 @@ queue [ a ]─────[ b ]               default [ d ]
 - A frame arriving with the receiver on takes the queue's head, else the
   default, once, under the lock; its LDE phase uses the same plan. A
   frame arriving with the receiver off takes none.
-- A reset empties the queue and zeroes the default.
+- An RSTn reset empties the queue and zeroes the default; a soft reset
+  leaves both.
 
 **A bad FCS.** The model checks the frame's FCS. A failing frame is
 written whole, `RXFLEN` its full length, stamp and diagnostics as any
@@ -675,6 +676,31 @@ The RESET line, as the chip answers it:
 
 `dw1000_emulation_reset_ignore_hold(e, ignore)` (test hooks) makes the
 model answer while held, as a chip whose reset line is not wired.
+
+The soft reset (UM 7.2.50.1, p. 196), `PMSC_CTRL0`'s `SOFTRESET`,
+bits 31-28:
+
+| Write to the `SOFTRESET` octet | The model                                          |
+|--------------------------------|----------------------------------------------------|
+| high nibble `0x0`              | RSTn's reset, `AON` kept; receive plans kept       |
+| `0xE` (bit 28 alone low)       | stored; counted by `rx_resets_exposed` (below)     |
+| any other                      | stored, nothing else                               |
+
+- The reset is taken at the write that clears the four bits: registers
+  at their reset values, state IDLE, every deadline disarmed (a
+  delayed send or receive, a timeout, an LDE phase), no flags of a
+  last reception. The write that sets them back is stored.
+- "The AON block is not reset by this activity" (UM 7.2.50.1): `AON`
+  keeps what it held. What it then does on `AON_WCFG` is not modelled
+  (`AON` is storage).
+- The receiver-only reset (bit 28 alone): the manual says what it is
+  for (UM 4.1.6, p. 34), not what it does to the receiver's state, its
+  buffers, `RX_FINFO`, the stamps, the swinging bits or the pointers
+  (INVESTIGATE.md, entry 8). The model changes none of them.
+
+Test: `tests/emulation/timing.c`, `step_softreset_in_listen`; and
+`step_softreset_resets_bookkeeping`, where the invariant check
+(`tests/emulation/invariant.h`) vouches for `dw1000_initialise()`'s exit.
 
 `dw1000_emulation_spi_fault(e, f)` (test hooks) damages the host's SPI
 reads, as a faulty bus would. The model is read as usual; the octets

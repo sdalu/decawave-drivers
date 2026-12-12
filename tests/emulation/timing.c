@@ -13107,6 +13107,77 @@ step_softreset_resets_bookkeeping(dw1000_t *dw, struct fx *f)
     return frozen(softreset_resets_bookkeeping_frozen, dw, f);
 }
 
+/* A full soft reset (UM 7.2.50.1, p. 196: SOFTRESET cleared to all
+ * zeros, then set to all ones) taken during a listen: the receiver is
+ * off, SYS_CFG and SYS_MASK read their reset values (UM 7.2.6, p. 69:
+ * 0x00001200; UM 7.2.16, p. 83: 0), and the AON block, which "is not
+ * reset by this activity", keeps what it held. The reset is written
+ * raw, as _dw1000_softreset() writes it; the node is set up again
+ * after.
+ */
+static const char *
+softreset_in_listen_frozen(dw1000_t *dw, struct fx *f)
+{
+    struct fx_policy *p;
+    const char *why = NULL;
+    uint32_t    sys_cfg, sys_mask;
+    uint8_t     aon;
+    unsigned    pmsc;
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    evt_reset();
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "the receive was refused";
+	goto done;
+    }
+    if ((pmsc = sys_state_pmsc(dw)) != 5) {
+	why = REASON("PMSC_STATE %u after the start, want 5 (RX): the case"
+		     " under test never arose", pmsc);
+	goto done;
+    }
+    if (_dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE) == 0) {
+	why = "SYS_MASK 0 before the reset: the case under test never arose";
+	goto done;
+    }
+    _dw1000_reg_write8(dw, DW1000_REG_AON, DW1000_OFF_AON_ADDR, 0x5A);
+
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0x00);
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0_SOFTRESET,
+		       0xF0);
+
+    pmsc     = sys_state_pmsc(dw);
+    sys_cfg  = _dw1000_reg_read32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE);
+    sys_mask = _dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
+    aon      = _dw1000_reg_read8(dw, DW1000_REG_AON, DW1000_OFF_AON_ADDR);
+    if ((pmsc != 1) || (sys_cfg != 0x00001200) || (sys_mask != 0) ||
+	(aon != 0x5A))
+	why = REASON("after the soft reset: PMSC_STATE %u, SYS_CFG 0x%08"
+		     PRIx32 ", SYS_MASK 0x%08" PRIx32 ", AON_ADDR 0x%02x;"
+		     " want 1 (IDLE), 0x00001200, 0, 0x5a", pmsc, sys_cfg,
+		     sys_mask, (unsigned)aon);
+
+done:
+    if ((dw1000_initialise(dw) != 0 || dw1000_configure(dw, &radio) != 0)
+	&& (why == NULL))
+	why = "the node could not be set up again";
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_softreset_in_listen(dw1000_t *dw, struct fx *f)
+{
+    return frozen(softreset_in_listen_frozen, dw, f);
+}
+
 /* A send refused for its arguments changes nothing: made while the
  * receiver WAIT4RESP put up waits for the response, with no receiver
  * wanted (no rx_keep_on, no start recorded), it leaves that receiver up
@@ -13738,6 +13809,9 @@ main(void)
 	     step_send_after_found_drop(&sdw, sf));
 	step("a soft reset resets the driver's bookkeeping of the chip",
 	     step_softreset_resets_bookkeeping(&sdw, sf));
+	step("a full soft reset during a listen leaves the chip idle, its"
+	     " registers at their reset values",
+	     step_softreset_in_listen(&sdw, sf));
 	step("a send refused for its size leaves the WAIT4RESP receiver up",
 	     step_refused_send_keeps_w4r(&sdw, sf));
 	step("a completion kept by dw1000_txrx_idle is consumed by the next"

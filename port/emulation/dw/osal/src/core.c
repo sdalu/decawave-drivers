@@ -57,12 +57,11 @@ e_crc16_ccitt(const uint8_t *src, size_t len)
 
 /*-- Reset -------------------------------------------------------------*/
 
-/* The chip as RSTn's release leaves it. The reset reads no clock: @p now
- * is the input's instant, which nothing here depends on.
+/* The chip's digital part back to its reset state: registers at their
+ * reset values, the transceiver idle, nothing programmed. Shared by the
+ * RSTn reset and the soft reset (e_soft_reset_locked()).
  */
-void emu_core_reset(struct emu_core *c, emu_time_t now) {
-    (void)now;
-
+static void e_digital_reset_locked(struct emu_core *c) {
     E_SET_STATE(c, IDLE);
 
     /* Whatever was programmed is gone with the rest. Without this a
@@ -95,13 +94,6 @@ void emu_core_reset(struct emu_core *c, emu_time_t now) {
     // Nothing has been received, so there are no flags of a last one
     e_rx_live_clear_locked(c);
 
-    /* No receive plan survives the reset, queued or standing: a plan a
-     * step forgot to take back must not follow the chip through a hard
-     * reset.
-     */
-    memset(&c->rx_default, 0, sizeof(c->rx_default));
-    c->rx_queue_head = 0;
-    c->rx_queue_len  = 0;
     memset(&c->lde_rx_diag, 0, sizeof(c->lde_rx_diag));
     c->lde_rx_stamp = 0;
     c->lde_rx_rawst = 0;
@@ -161,6 +153,52 @@ void emu_core_reset(struct emu_core *c, emu_time_t now) {
     DW1000_SET_FLG(sys_status, SYS_STATUS_CPLOCK);
 
     E_REG_IC_WRITE32_KEY(c, sys_status, SYS_STATUS);
+}
+
+/* The chip as RSTn's release leaves it. The reset reads no clock: @p now
+ * is the input's instant, which nothing here depends on.
+ */
+void emu_core_reset(struct emu_core *c, emu_time_t now) {
+    (void)now;
+
+    e_digital_reset_locked(c);
+
+    /* No receive plan survives the reset, queued or standing: a plan a
+     * step forgot to take back must not follow the chip through a hard
+     * reset.
+     */
+    memset(&c->rx_default, 0, sizeof(c->rx_default));
+    c->rx_queue_head = 0;
+    c->rx_queue_len  = 0;
+}
+
+/* The soft reset of UM 7.2.50.1 (p. 196): PMSC_CTRL0's SOFTRESET, bits
+ * 31-28, "cleared to zero to force a reset". "These four bits reset the
+ * IC TX, RX, Host Interface and the PMSC itself", and "The AON block is
+ * not reset by this activity". So the digital reset of RSTn, AON left
+ * as it was. Taken at the write that clears all four; the write that
+ * sets them back is stored as any other. What the AON then does on
+ * AON_WCFG's configuration is not modelled (AON is storage), nor is any
+ * other pattern of the four bits but the receiver-only one, which is
+ * counted (e_rx_reset_exposed_locked()) and changes nothing. The
+ * receive plans are the test's, not the chip's, and stay.
+ */
+static void e_soft_reset_locked(struct emu_core *c, uint8_t reg,
+				size_t offset, const uint8_t *data,
+				size_t datalen) {
+    const size_t at = DW1000_OFF_PMSC_CTRL0_SOFTRESET;
+
+    if ((reg != DW1000_REG_PMSC) || (offset > at) ||
+	(offset + datalen <= at) || ((data[at - offset] & 0xF0) != 0x00))
+	return;
+
+    uint8_t aon[sizeof(c->reg_AON)];
+    memcpy(aon, c->reg_AON, sizeof(aon));
+
+    EMU_DEBUG("soft reset");
+    e_digital_reset_locked(c);
+
+    memcpy(c->reg_AON, aon, sizeof(aon));
 }
 
 void emu_core_init(struct emu_core *c) {
@@ -304,6 +342,8 @@ void emu_core_spi_write(struct emu_core *c, emu_time_t now, uint8_t reg,
 #endif
 
     E_REG_HOST_WRITE_IDX(c, reg, offset, data, datalen);
+
+    e_soft_reset_locked(c, reg, offset, data, datalen);
 
     /* CALSTART starts a pulse generator measurement and the chip clears
      * it when that is done; the model measures nothing, so the

@@ -94,10 +94,6 @@ static const struct {
     { "rxauto: a polled PHY header error's reset finds the receiver down",
       INV_II },
     { "rxauto: a polled RXPTO's reset finds the receiver down", INV_II },
-    /* The model does not take the soft reset dw1000_initialise()
-     * runs: the delayed receive the step armed before it is still
-     * waiting in the model. */
-    { "a soft reset resets the driver's bookkeeping of the chip", INV_I },
 };
 
 static uint32_t
