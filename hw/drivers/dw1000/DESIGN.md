@@ -563,7 +563,8 @@ enforce it, because it returns void and cannot know a send will follow.
 ## One state, one table
 
 The transceiver is one field, `dw->state`, and every public operation
-and every event branch is a cell of the table below.
+and every event branch is a cell of one of the two tables below: the
+host's calls, then the chip's events as a pass finds them.
 `rx_held` (a frame being read out of the double buffer),
 `rx_irq_held` (the swinging group out of `SYS_MASK`, the receiver down),
 `rx_reset_due` (a receiver reset owed, UM 4.1.6), `rx_want` (what the
@@ -581,17 +582,69 @@ RX_W4R the same way, but under `RXAUTR`, where every send idles first)
 ride alongside; none of them says
 what the transceiver is doing.
 
-| Event or call            | IDLE                | RX / RX_W4R                    | TX / TX_W4R                            |
-| :----------------------- | :------------------ | :----------------------------- | :------------------------------------- |
-| `dw1000_tx_send()`       | start, TX or TX_W4R | TRXOFF keeping events, start   | busy; over or dropped: consume, start  |
-| `dw1000_rx_start()`      | RXENAB, RX          | RXENAB again, RX               | recorded (`rx_want`), stay             |
-| the same, single buffered, a frame unreported | recorded (`rx_want`), stay | recorded (`rx_want`), stay | recorded (`rx_want`), stay |
-| the same, an error or timeout unreported, unmasked or inside a pass | recorded (`rx_want`), stay | recorded (`rx_want`), stay | recorded (`rx_want`), stay |
-| good frame               | (cannot happen)     | report; RX (dblbuff RXENAB) or IDLE | report, stay; no RXENAB; beside TXFRS: enable at the end of the pass |
-| error, timeout, overrun  | (cannot happen)     | TRXOFF, reset, report; IDLE    | drop status, owe reset, report; stay   |
-| TXFRS                    | stale, cleared      | (cannot happen)                | report; IDLE, or RX_W4R from TX_W4R    |
-| `dw1000_txrx_stop()`     | IDLE                | IDLE                           | abort; IDLE                            |
-| end of the pass          | `rx_want` is ONCE or KEEP: RXENAB, RX; ONCE spent | nothing | nothing                    |
+The host's calls, by the state the call finds. "Restored" is
+`_dw1000_rx_restore()`: nothing with `rx_want` NONE; outside a pass, a
+receiver the state has up spends ONCE while it still listens (one
+status read), and IDLE runs the reconcile, RXENAB and RX.
+
+| Call                     | IDLE                | RX / RX_W4R                    | TX / TX_W4R                            | Code |
+| :----------------------- | :------------------ | :----------------------------- | :------------------------------------- | :--- |
+| `dw1000_tx_send()`, `dw1000_tx_sendv()`, `dw1000_tx_extended_sendv()` | start, TX or TX_W4R | TRXOFF keeping events, start   | busy; over or dropped: consume, start  | `_dw1000_tx_idle()`, `_dw1000_tx_start()` |
+| the same, refused before the idle: frame size, lead, mode, timestamp, buffer held | nothing written; restored | nothing written; restored | nothing written, no busy test; restored: nothing | `_dw1000_tx_frame_check()`, `_dw1000_tx_embed_check()`, `_dw1000_tx_refused()` |
+| the same, a delayed send refused too late | TXSTRT, status read, TRXOFF: IDLE, `DW1000_TX_ERR_TOO_LATE`; the extended send retries once first; restored | TRXOFF keeping events, then as IDLE | busy; over or dropped: consume, then as IDLE | `_dw1000_tx_start()`, `dw1000_tx_start()`, `_dw1000_tx_extended_vsendv()` |
+| `dw1000_tx_clear_status_done()` | TX group cleared, TX clock and wake released; restored | the same           | TX: IDLE; TX_W4R: RX_W4R taken, an owed reset paid (`_dw1000_rx_reset_up()`) unless a receive event stands, swinging group unmasked; restored | `dw1000_tx_clear_status_done()` |
+| `dw1000_rx_clear_status_done()`, good frame | flags cleared, double buffered by `_dw1000_rx_release_polled()`; IDLE; restored | the same; RX_W4R to RX, then IDLE unless double buffered under `RXAUTR`; an RX_W4R taken, not alone, `rxauto` off: kept, or TRXOFF keeping events to IDLE with `rx_want` set | flags cleared, the double buffer released, state kept | `dw1000_rx_clear_status_done()`, `_dw1000_rx_release_polled()` |
+| `dw1000_rx_clear_status_done()`, error or timeout | flags cleared, reset (owed beside a good frame); IDLE; restored | `RXAUTR` and no `RXRFTO`: `_dw1000_rx_reset_up()`, state kept; else reset (owed beside a good frame), IDLE; restored | flags cleared, reset owed, state kept | `dw1000_rx_clear_status_done()`, `_dw1000_rx_reset_up()` |
+| `dw1000_rx_clear_status_done()`, overrun (double buffered) | `_dw1000_rx_overrun_recover()`, as at pass entry; restored | the same | the same, the status dropped, reset owed | `dw1000_rx_clear_status_done()`, `_dw1000_rx_overrun_recover()` |
+| `dw1000_rx_start()`      | RXENAB, RX          | RXENAB again, RX               | recorded (`rx_want`), stay             | `_dw1000_rx_start()` |
+| the same, single buffered, a frame unreported | recorded (`rx_want`), stay | recorded (`rx_want`), stay | recorded (`rx_want`), stay | `_dw1000_rx_start()`, `_dw1000_rx_waits()` |
+| the same, an error or timeout unreported, unmasked or inside a pass | recorded (`rx_want`), stay | recorded (`rx_want`), stay | recorded (`rx_want`), stay | `_dw1000_rx_start_waits_for()` |
+| the same, a receiver reset owed | reset, RXENAB, RX; a frame held: recorded, stay (`_dw1000_rx_reset_waits()`) | TRXOFF keeping events, then as IDLE | recorded (`rx_want`), stay | `_dw1000_rx_start()`, `_dw1000_rx_reset_waits()` |
+| `dw1000_configure()`     | registers, tuning, TRXOFF: IDLE; restored | the same, the receiver taken down | the same, the send cancelled: no TXFRS, no `tx_dropped` | `dw1000_configure()`, `_dw1000_radio_tuning()` |
+| the same, refused (invalid radio) | nothing written | nothing written | nothing written | `dw1000_configure()`, `dw1000_radio_is_valid()` |
+| `dw1000_txrx_stop()`     | IDLE                | IDLE                           | abort; IDLE                            | `dw1000_txrx_stop()`, `_dw1000_txrx_off()` |
+
+The chip's events, by the state the pass finds. A completion in the
+word is booked first (`_dw1000_state_tx_done()`), so the branches
+after it read IDLE or RX_W4R where the pass found TX or TX_W4R.
+
+| Event                    | IDLE                | RX / RX_W4R                    | TX / TX_W4R                            | Code |
+| :----------------------- | :------------------ | :----------------------------- | :------------------------------------- | :--- |
+| no TX flag past the airtime (a dropped send) | (not looked for) | (not looked for) | first look: suspected, stay; past the airtime and 1 ms: TRXOFF keeping events, IDLE, `tx_dropped` | `_dw1000_tx_dropped()` |
+| TXFRS                    | stale, kept by `dw1000_txrx_idle()`: TX group cleared, TX clock and wake released, `tx_done` called; stay | RX, kept by `dw1000_txrx_idle()` before a start: stale, TX group cleared, TX clock and wake released, `tx_done` called; stay | report; IDLE, or RX_W4R from TX_W4R    | `dw1000_process_events()`, `_dw1000_tx_complete()`, `_dw1000_event_tx_done()` |
+| TXFRS, `AUTOACK` on, `AAT` | —                 | —                              | from TX_W4R: TRXOFF dropping the TX and RX events, IDLE; reset, owed beside a frame held; report | `_dw1000_event_tx_done()` |
+| TXFRS, a receiver reset owed, no `RXFCG` in the word | — | —                     | from TX_W4R: `_dw1000_rx_reset_up()`: TRXOFF, status read, reset, RXENAB, RX_W4R; a receive event landed: left down, IDLE, still owed; report | `_dw1000_event_tx_done()`, `_dw1000_rx_reset_up()` |
+| good frame               | kept by `dw1000_txrx_idle()`: report; double buffered RXENAB, RX; single buffered IDLE | report; RX (dblbuff RXENAB) or IDLE | report, stay; no RXENAB          | `_dw1000_event_rx_frame()` |
+| the same, beside a completion | —              | single buffered, an RX_W4R taken outside a pass, not alone: kept through `rx_ok`, then IDLE with `rx_want` set | the TXFRS in the word: double buffered, the RX_W4R taken down (TRXOFF keeping events), IDLE, ONCE unless KEEP, enabled at the end of the pass; single buffered, RX_W4R kept for `tx_done` and the owed reset, then IDLE with `rx_want` set | `_dw1000_event_rx_frame()`, `_dw1000_event_tx_done()` |
+| the same, double buffered, held off: both buffers held (`RXAUTR` clear), a reset owed, or an error or timeout in the word | — | no RXENAB: IDLE, ONCE unless KEEP, enabled at the end of the pass | (the send's own: no RXENAB) | `_dw1000_event_rx_frame()` |
+| `RXDFR` alone (no `RXFCG`, `RXFCE`, `LDEDONE`, `LDEERR`) | LDE loaded: as an error; not loaded: nothing, the next enable clears it | the same | the same | `dw1000_process_events()` |
+| error, timeout           | kept by `dw1000_txrx_idle()`: TRXOFF, reset (owed beside a frame reported), the reconcile, report; IDLE | TRXOFF, reset, report; IDLE; reset owed beside a frame reported; the reconcile before the callback | drop status, owe reset, report; stay | `_dw1000_rx_down()`, `dw1000_process_events()` |
+| overrun at pass entry (double buffered) | TRXOFF, reset, `HRBPT`, sync, `rx_error`; IDLE; the rest of the receive side dropped from the word | the same | status dropped, reset owed, `HRBPT`, sync, `rx_error`; stay | `_dw1000_rx_overrun_recover()` |
+| overrun found after `rx_ok` (double buffered) | — | in place of the toggle, as at pass entry | the same, as at pass entry | `_dw1000_rx_release()` |
+| end of the pass          | `rx_want` is ONCE or KEEP: RXENAB, RX; ONCE spent; a reset owed: written first, or a frame held waited for | nothing | nothing                    | `_dw1000_rx_reconcile()` |
+
+What a cell cannot hold:
+
+- `dw1000_tx_clear_status_done()` books the completion on the host's
+  word: it reads no `TXFRS` before `_dw1000_state_tx_taken()`, so a call over a send still on the air ends the
+  state all the same.
+- The refusals before the idle restore the receiver with
+  `_dw1000_rx_restore(dw, false)`: inside a pass that does nothing, and
+  single buffered over an unread frame it leaves the start to that
+  frame's pass. A late refusal restores with `idled` set, which inside
+  a pass puts back a double buffered receiver the send itself took down
+  under KEEP (`_dw1000_tx_refused()`, `_dw1000_rx_restore()`). The buffer held
+  refusal is decided by `rx_held`, else by one status read
+  (`_dw1000_rx_unread()`).
+- `rxauto` (the configuration) and `RXAUTR` (the bit in `SYS_CFG`) are
+  both read by `dw1000_rx_clear_status_done()`, for the ambiguous
+  response and for the state after a frame or a failure respectively.
+- The owed reset is paid in four places, each with the receiver off
+  and no frame held: a start (`_dw1000_rx_start()`), the reconcile's
+  start at the end of a pass, the completion of a TX_W4R send in a pass
+  (`_dw1000_event_tx_done()`) and at a polling host's acknowledgement
+  (`dw1000_tx_clear_status_done()`), and the overrun recovery, which resets at once.
+  The soft reset clears it unpaid (`_dw1000_softreset()`).
 
 The table is in the code as well. Nothing writes `dw->state` but the
 transitions beside its definition in `dw1000.h`, one function per
