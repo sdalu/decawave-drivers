@@ -66,6 +66,7 @@
 #include "../common/check.h"
 #include "fixture.h"
 #include "stub.h"
+#include "invariant.h"
 
 #if defined(__FreeBSD__)
 #include <sys/sysctl.h>

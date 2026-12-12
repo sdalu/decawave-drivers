@@ -57,6 +57,7 @@
 #include "../common/check.h"
 #include "fixture.h"
 #include "stub.h"
+#include "invariant.h"
 
 
 /*----------------------------------------------------------------------*/
