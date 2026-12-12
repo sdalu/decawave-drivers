@@ -1915,6 +1915,67 @@ done:
     return why;
 }
 
+/* dw1000_configure()'s SFD hotfix (UM §5.3.1.2) writes TXSTRT and
+ * TRXOFF together and runs the TRXOFF tail with nothing cleared. A
+ * transmit flag left by it would be read by the next send's checks: a
+ * TXFRB, TXPRS or TXPHS as that send on the air whatever became of it,
+ * a TXFRS as its completion. Configured with the standard SFD, then the
+ * proprietary one, then back: no transmit flag stands, and a send after
+ * each goes out with one tx_done, no tx_dropped. The manual does not say
+ * which flags the chip raises for the paired write; the model raises
+ * none, so this pins the driver against the model only.
+ */
+static const char *
+step_sfd_hotfix_leaves_no_tx_flag(dw1000_t *dw, struct fx *f)
+{
+    const uint32_t tx = DW1000_FLG_SYS_STATUS_TXFRB |
+			DW1000_FLG_SYS_STATUS_TXPRS |
+			DW1000_FLG_SYS_STATUS_TXPHS |
+			DW1000_FLG_SYS_STATUS_TXFRS;
+    struct dw1000_radio r = radio;
+    struct fx_policy *p;
+    const char *why = NULL;
+    uint32_t    status;
+
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+
+    for (unsigned i = 0; (why == NULL) && (i < 3); i++) {
+	r.proprietary.sfd = (i == 1);
+	if (dw1000_configure(dw, (i == 2) ? &radio : &r) != 0) {
+	    why = REASON("configuration %u refused", i + 1);
+	    break;
+	}
+	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+				    DW1000_OFF_NONE);
+	if (status & tx) {
+	    why = REASON("configuration %u left status 0x%08" PRIx32 ","
+			 " a transmit flag standing", i + 1, status);
+	    break;
+	}
+	evt_reset();
+	int rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+				DW1000_TX_IMMEDIATE);
+	if (rc != 0) {
+	    why = REASON("the send after configuration %u answered %d",
+			 i + 1, rc);
+	    break;
+	}
+	if (!sim_wait_irq(dw, f) || !evt.tx_done || evt.tx_dropped)
+	    why = REASON("the send after configuration %u: tx_done %d,"
+			 " tx_dropped %d", i + 1, (int)evt.tx_done,
+			 (int)evt.tx_dropped);
+    }
+
+    dw1000_txrx_off(dw);
+    dw1000_process_events(dw);
+    if ((dw1000_configure(dw, &radio) != 0) && (why == NULL))
+	why = "the radio could not be configured back";
+    return why;
+}
+
 /* rx_keep_on: a dw1000_rx_start() issued over a send on the air is
  * recorded rather than refused, nothing written to the chip until the
  * send completes. On the previous driver the rx_start below answers
@@ -14579,6 +14640,8 @@ main(void)
     step("keep-on after a single buffered good frame",
 	 step_rx_keep_on_after_good_frame(&sdw, sf));
     step("keep-on after a completion", step_rx_keep_on_after_completion(&sdw, sf));
+    step("the SFD hotfix of a configuration leaves no transmit flag",
+	 step_sfd_hotfix_leaves_no_tx_flag(&sdw, sf));
     step("deferred receive start", step_rx_keep_on_deferred_receive_start(&sdw, sf));
     step("keep-on stops at txrx_off", step_rx_keep_on_stops_at_txrx_off(&sdw, sf));
     step("dropped send is found out", step_dropped_send_found_out(&sdw, sf));
