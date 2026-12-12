@@ -972,7 +972,10 @@ changes since 1.8.1 a host may have to act on.
   start made over it), the next good frame leaves the state at
   "expecting a response" (`dw1000_tx_is_expecting_response()` true)
   unless the receiver is wanted, the frame being possibly one from
-  before the send. The next send then pays its `TRXOFF`.
+  before the send. The next send then pays its `TRXOFF`. Not when the
+  send was made with no receiver up since the receive flags were last
+  known clear (after `dw1000_txrx_off()`), `rxauto` and `AUTOACK` off:
+  the frame is then the response, and the state is idle.
 - A send abandoned on the air (`dw1000_txrx_idle()`, or any `TRXOFF`
   the driver writes over a send in progress) has `TXFRB`, `TXPRS` and
   `TXPHS` cleared with it; `TXFRS` is kept. One `SYS_STATUS` write
@@ -1042,7 +1045,8 @@ changes since 1.8.1 a host may have to act on.
   status word, then a receiver `rx_keep_on` keeps on put back. The
   host was left with `RXOVRR` standing and no frame reported again.
 - `dw1000_t` gains fields (`sys_mask`, `rx_rearm_time`, `rx_delayed`,
-  `rx_irq_held`, `rx_pass`, `rx_exposed`, `rx_w4r_taken`): a host that
+  `rx_irq_held`, `rx_pass`, `rx_exposed`, `rx_w4r_taken`,
+  `rx_w4r_alone`): a host that
   sizes or copies it rebuilds.
 - A send made while the receiver is owed a restart at its completion
   (`rx_keep_on`, or a `dw1000_rx_start()` recorded over a send) unmasks

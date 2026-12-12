@@ -1172,6 +1172,14 @@ struct dw1000 {
                             //  a start made over it): an RXFCG the next
                             //  pass reports may be a frame from before
                             //  the send, WAIT4RESP's receiver still up
+    uint8_t  rx_w4r_alone;  // The response-expected send in hand was made
+                            //  with no receiver up since the receive
+                            //  flags were last known clear (rx_exposed
+                            //  clear), RXAUTR and AUTOACK off: a frame
+                            //  found after its completion came through
+                            //  WAIT4RESP's receiver, the only one enabled
+                            //  since (UM 5.4: AUTOACK re-enables it after
+                            //  the ACK)
 
     // The frame being reported
     uint16_t rxpacc_nosat;  // Sampled for the frame being reported:
@@ -1354,6 +1362,8 @@ static inline void _dw1000_state_tx_started(dw1000_t *dw, bool w4r) {
     DW1000_ASSERT(! _dw1000_tx_pending(dw), "send over a send");
     dw->state = w4r ? DW1000_STATE_TX_W4R : DW1000_STATE_TX;
     dw->rx_w4r_taken = 0;
+    dw->rx_w4r_alone = w4r && ! dw->rx_exposed && ! dw->config->rxauto &&
+	! (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_AUTOACK);
     if (w4r)
 	dw->rx_exposed = 1;             // WAIT4RESP's receiver, to come
 }

@@ -512,8 +512,12 @@ host has asked of the receiver: NONE, ONCE for a start that came over a
 send, over an unreported receive error or timeout or, single buffered,
 over an unreported frame, KEEP for the standing ask of `rx_keep_on`),
 `rx_exposed` (a receive event may stand unreported: `dw1000_rx_start()`
-reads `SYS_STATUS` before it enables) and `rx_w4r_taken` (RX_W4R booked
-by a completion taken outside a pass) ride alongside; none of them says
+reads `SYS_STATUS` before it enables), `rx_w4r_taken` (RX_W4R booked
+by a completion taken outside a pass) and `rx_w4r_alone` (that send
+was made with no receiver up since the flags were known clear,
+`RXAUTR` and `AUTOACK` off: a frame found after it came through
+`WAIT4RESP`'s receiver, and the pass books it as any frame rather than
+keep RX_W4R) ride alongside; none of them says
 what the transceiver is doing.
 
 | Event or call            | IDLE                | RX / RX_W4R                    | TX / TX_W4R                            |

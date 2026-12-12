@@ -871,8 +871,13 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     // it, and nothing in the status word tells that frame from the
     // response. A state that calls the chip idle over a receiver that
     // listens has the next send's start dropped; one that calls the
-    // receiver up over an idle chip costs that send its idle.
+    // receiver up over an idle chip costs that send its idle. Unless no
+    // receiver had been up since the flags were known clear when the
+    // send was made, RXAUTR and AUTOACK off (dw->rx_w4r_alone): the
+    // frame then came through WAIT4RESP's receiver, the only one enabled
+    // since, and is booked as any frame.
     const bool w4r_kept = ! cfg->dblbuff && dw->rx_w4r_taken &&
+			  ! dw->rx_w4r_alone &&
 			  (dw->state == DW1000_STATE_RX_W4R);
     const bool beside   = tx_completed || w4r_kept;
     dw->rx_w4r_taken = 0;               // the next frame is the response
