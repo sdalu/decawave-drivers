@@ -1598,12 +1598,14 @@ static void _dw1000_tx_wake(dw1000_t *dw) {
 
 /* A receiver restart owed at a send's completion (rx_keep_on's standing
  * ask, or a start recorded over the send) is made by the pass that
- * completion runs, and without a tx_done callback TXFRS is masked by
- * default, so no interrupt would run that pass and the receiver would
- * stay down. Unmasked here instead. */
+ * completion runs, and with TXFRS masked no interrupt would run that
+ * pass and the receiver would stay down. Unmasked here instead. The
+ * mask decides, not the tx_done callback: without one TXFRS is masked
+ * by default, and with one the host may mask it all the same
+ * (dw1000_interrupt()); _dw1000_tx_wake() leaves an unmasked TXFRS
+ * alone. */
 static void _dw1000_tx_wake_owed(dw1000_t *dw) {
-    if ((dw->rx_want == DW1000_RX_WANT_NONE) ||
-	(dw->config->cb.tx_done != NULL))
+    if (dw->rx_want == DW1000_RX_WANT_NONE)
 	return;
     _dw1000_tx_wake(dw);
 }

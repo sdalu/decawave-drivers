@@ -1044,6 +1044,13 @@ changes since 1.8.1 a host may have to act on.
 - `dw1000_t` gains fields (`sys_mask`, `rx_rearm_time`, `rx_delayed`,
   `rx_irq_held`, `rx_pass`, `rx_exposed`, `rx_w4r_taken`): a host that
   sizes or copies it rebuilds.
+- A send made while the receiver is owed a restart at its completion
+  (`rx_keep_on`, or a `dw1000_rx_start()` recorded over a send) unmasks
+  `TXFRS` until that completion whenever `MTXFRS` is masked, `tx_done`
+  registered or not: with `tx_done` registered and `TXFRS` masked by
+  the host (`dw1000_interrupt()`), no pass ran at the completion and
+  the receiver stayed down. One `SYS_MASK` write at the send and one
+  at the completion.
 
 ### 1.8.1
 

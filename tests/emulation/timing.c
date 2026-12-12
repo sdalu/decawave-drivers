@@ -8633,6 +8633,58 @@ done:
     return why;
 }
 
+/* rx_keep_on with tx_done registered and TXFRS masked by the host: the
+ * restart owed at the send's completion needs a pass all the same, so
+ * the send unmasks TXFRS for it, as it does with no tx_done: what
+ * decides is the mask, not the callback. Left masked, no pass runs at
+ * the completion and the receiver stays down. */
+static const char *
+step_keep_on_masked_tx_done_wakes(dw1000_t *dw, struct fx *f)
+{
+    struct fx_policy *p;
+    const char *why = NULL;
+    unsigned    pmsc;
+
+    sim_cfgp->rx_keep_on = 1;
+    rearm = false;
+
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, false);
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the send was refused";
+	goto done;
+    }
+    if (!sim_wait_irq(dw, f)) {
+	why = "no interrupt for the send's completion under rx_keep_on"
+	      " with tx_done registered and TXFRS masked by the host:"
+	      " nothing restarts the receiver";
+	goto done;
+    }
+    pmsc = sys_state_pmsc(dw);
+    if (pmsc != 5) {
+	why = REASON("PMSC reads %u after the completion, not 5 (RX)", pmsc);
+	goto done;
+    }
+    if (dw->sys_mask & DW1000_FLG_SYS_MASK_MTXFRS)
+	why = "TXFRS left unmasked after the completion the send woke for";
+
+done:
+    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
+    sim_cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 /* Turns the transceiver off and pays a receiver reset still owed (a
  * start applies it), so that no step leaves rx_reset_due to the next:
  * left set, the next step's first start or response-expected send
@@ -12495,6 +12547,9 @@ main(void)
     {
 	step("keep-on without tx_done is woken by the completion",
 	     step_keep_on_without_tx_done_wakes(&sdw, sf));
+	step("keep-on with tx_done and TXFRS masked is woken by the"
+	     " completion",
+	     step_keep_on_masked_tx_done_wakes(&sdw, sf));
     }
     {
 	step("an owed receiver reset has a masked completion raise the line",

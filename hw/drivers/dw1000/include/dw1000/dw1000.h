@@ -904,11 +904,12 @@ typedef struct dw1000_config {
      * a response. It stays off only while a send is on the air, and
      * after dw1000_txrx_off(). The callbacks then re-arm nothing, and a
      * dw1000_rx_start() issued over a send is recorded and honoured at
-     * its completion rather than refused. Without a tx_done callback,
-     * TXFRS is unmasked (DW1000_FLG_SYS_MASK_MTXFRS) at a send made
-     * while the receiver is owed a restart, so that its completion
-     * still raises the interrupt whose pass makes it, and masked again
-     * once that send is over; a mask the host set itself is left alone.
+     * its completion rather than refused. With TXFRS masked (no tx_done
+     * callback, or the host's own dw1000_interrupt()), TXFRS is
+     * unmasked (DW1000_FLG_SYS_MASK_MTXFRS) at a send made while the
+     * receiver is owed a restart, so that its completion still raises
+     * the interrupt whose pass makes it, and masked again once that
+     * send is over; an unmask the host set itself is left alone.
      */
     uint8_t    rx_keep_on:1;
     /**
