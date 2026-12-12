@@ -378,6 +378,11 @@ that no caller relies on its status read there.
 **Cost**: one `SYS_STATUS` read less per single buffered start, which
 changes the SPI counts tabulated for a reception.
 
+**Kept**: the Pi probe runs single buffered and re-arms with
+`dw1000_rx_start()` after every frame (`probe/src/solo.c`, the receive
+loop): one start per frame, so the read removed is one per frame on a
+thesis path, whose SPI sequence per frame stays as it is.
+
 
 ## A host's TXFRS unmask made during a woken send
 
