@@ -29,9 +29,11 @@
  * @brief Ensure RX buffers pointers are the same.
  *
  * @param dw        driver context
+ *
+ * @return the SYS_STATUS word read, 0 when none was
  */
 static
-void _dw1000_rx_sync_dblbuff(dw1000_t *dw) {
+uint32_t _dw1000_rx_sync_dblbuff(dw1000_t *dw) {
     // Never while the host still holds a reported frame. Between the
     // RXENAB of the double buffered RXFCG branch and the HRBPT that
     // follows the rx_ok callback the two pointers are misaligned on
@@ -44,7 +46,7 @@ void _dw1000_rx_sync_dblbuff(dw1000_t *dw) {
     // send functions ask of it, dw1000_txrx_off() before a transmit, so
     // the guard belongs here rather than in each caller.
     if (dw->rx_held)
-	return;
+	return 0;
 
     // UM §7.2.17: System Event Status Register
     //  => Status is a 5 bytes register (DW1000_REG_SYS_STATUS), the
@@ -57,7 +59,7 @@ void _dw1000_rx_sync_dblbuff(dw1000_t *dw) {
     const bool ic   = sys_stat & DW1000_FLG_SYS_STATUS_ICRBP;
     const bool host = sys_stat & DW1000_FLG_SYS_STATUS_HSRBP;
     if (ic == host)
-	return;
+	return sys_stat;
 
     // Nor while the chip has reported a frame the host has not been told
     // about. With the pointers apart the swinging bits are the host
@@ -70,13 +72,14 @@ void _dw1000_rx_sync_dblbuff(dw1000_t *dw) {
     // the frame back to the chip unread, its RXFCG swinging out with it.
     if (sys_stat & (DW1000_FLG_SYS_STATUS_RXFCG |
 		    DW1000_FLG_SYS_STATUS_RXDFR))
-	return;
+	return sys_stat;
 
     // UM §7.2.15: System Control Register
     //  => Only accessing last byte of SYS_CTRL (where is HRBPT flag)
     //     Trigger buffer toggle by writting 1 to HRBPT
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3 ,
 		       (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
+    return sys_stat;
 }
 
 
@@ -820,15 +823,20 @@ void _dw1000_rx_restore(dw1000_t *dw, bool own) {
  * one live instance each, overwritten by the next reception. Taken for
  * a frame, good or failed, before the receiver is enabled again.
  *
- * With @p both_held the frame is the older of two: the live registers
- * are already the newer frame's, and this one's are lost. Nothing is
- * read; the getters report them unknown (dw1000.h).
+ * With @p lost they are not the frame's: it is the older of two, both
+ * buffers held, the live registers already the newer frame's, or the
+ * driver enabled the receiver over it under RXAUTR before its pass
+ * (dw->rx_enabled_over), and what an enable does to the three the
+ * manual does not say (RXAUTR's re-enable clears the integrator,
+ * DW1000.md). Nothing is read; the getters report them unknown
+ * (dw1000.h). Also taken by _dw1000_rx_start() for the frame it
+ * enables over (dw->rx_live_kept).
  */
 static void
-_dw1000_rx_sample_live(dw1000_t *dw, bool both_held)
+_dw1000_rx_sample_live(dw1000_t *dw, bool lost)
 {
-    dw->rx_live_lost = both_held;
-    if (both_held) {
+    dw->rx_live_lost = lost;
+    if (lost) {
 	dw->rxpacc_nosat = 0;
 	dw->car_int      = 0;
 	dw->lde_thresh   = 0;
@@ -881,8 +889,13 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     // therefore NOT re-enable the receiver.
     if (cfg->dblbuff) {
 	// Sampled while they belong to this frame, before the receiver
-	// is re-enabled; with both held they belong to the newer one
-	_dw1000_rx_sample_live(dw, both_held);
+	// is re-enabled; with both held they belong to the newer one,
+	// and after an enable over this frame to no one known. Kept
+	// from the enable over it, they are its own (_dw1000_rx_start()).
+	if (dw->rx_live_kept)
+	    dw->rx_live_lost = 0;
+	else
+	    _dw1000_rx_sample_live(dw, both_held || dw->rx_enabled_over);
 
 	// Not over a transmission: this frame arrived before the send
 	// and the chip is in TX, so the receiver is not enabled on top
@@ -1326,6 +1339,12 @@ bool dw1000_process_events(dw1000_t *dw) {
     if (status & DW1000_FLG_SYS_STATUS_RXFCG)
 	status = _dw1000_event_rx_frame(dw, status, tx_completed, &processed);
 
+    // An enable written over a frame standing marks that frame, which
+    // this word has reported, or which is gone: the cut run, the
+    // overrun. A start from a callback below marks the frame it finds.
+    dw->rx_enabled_over = 0;
+    dw->rx_live_kept    = 0;
+
     
     // Handle TX confirmation event (TXFRS: everything is done)
     if (status & DW1000_FLG_SYS_STATUS_TXFRS) {
@@ -1530,8 +1549,11 @@ void _dw1000_trxoff_tail(dw1000_t *dw, uint32_t clear, unsigned how) {
     // The receiver is down and no frame stands once the frame-ready
     // flags are dropped with it
     if ((clear & DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) ==
-	DW1000_MSK_SYS_STATUS_ALL_RX_GOOD)
-	dw->rx_exposed = 0;
+	DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) {
+	dw->rx_exposed      = 0;
+	dw->rx_enabled_over = 0;
+	dw->rx_live_kept    = 0;
+    }
 
     // Reset internal flags
     //   The transceiver is off, so whatever was being transmitted is
@@ -2158,7 +2180,8 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     // with the receiver off nothing more lands. A reception in progress
     // is cut, in those cases only. Stopped, the receiver takes the
     // enable as before: nothing can land on it.
-    bool listening = false;
+    bool     listening = false;
+    uint32_t seen      = 0;     // the status word read before the enable
     if (host && dw->rx_exposed &&
 	((_dw1000_rx_start_waits_for(dw) != 0) || _dw1000_rx_up(dw))) {
 	uint32_t status =
@@ -2177,6 +2200,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	    _dw1000_rx_record(dw, rx_mode, wanted);
 	    return 0;
 	}
+	seen = status;
     }
     // A start the host makes now supersedes one it recorded over a send.
     // The policy's standing ask is not a recorded start and survives it,
@@ -2222,7 +2246,33 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 
     // Sync double buffer unless explicitely disabled
     if (! (rx_mode & DW1000_RX_NO_DBLBUFF_SYNC)) {
-        _dw1000_rx_sync_dblbuff(dw);
+	const uint32_t synced = _dw1000_rx_sync_dblbuff(dw);
+	if (synced != 0)
+	    seen = synced;
+    }
+
+    // Double buffered, a good frame the status read shows standing, not
+    // yet reported: the enable below comes before its pass samples
+    // DRX_RXPACC_NOSAT, DRX_CAR_INT and LDE_THRESH (UM table 7), and the
+    // manual does not say what an enable does to them. With the pointers
+    // apart and RXAUTR clear it is the last frame to land, the chip idle
+    // since, and the three are its own: sampled now, kept for its pass
+    // (dw->rx_live_kept), three reads. Under RXAUTR the chip may have
+    // taken a failed frame since, which leaves the pointers where they
+    // are: that pass reports them lost (dw->rx_enabled_over). With the
+    // pointers on one buffer both are held, and that pass reports the
+    // older frame's lost as it is. Not inside rx_ok (rx_held), whose
+    // frame is sampled already. No status read of its own: only a word
+    // read already is asked.
+    if (dw->config->dblbuff && ! dw->rx_held && _dw1000_rx_frame_due(seen) &&
+	(((seen & DW1000_FLG_SYS_STATUS_HSRBP) != 0) !=
+	 ((seen & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
+	if (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) {
+	    dw->rx_enabled_over = 1;
+	} else {
+	    _dw1000_rx_sample_live(dw, false);
+	    dw->rx_live_kept = 1;
+	}
     }
 
     // Trigger receiving by writting to SYS_CTRL
@@ -2331,4 +2381,8 @@ void _dw1000_rx_release_polled(dw1000_t *dw, uint32_t status) {
     // read is recovered, as the pass recovers it
     _dw1000_rx_frame_clear(dw, DW1000_MSK_SYS_STATUS_ALL_RX, up, both_held);
     (void)_dw1000_rx_release(dw, both_held, NULL);
+
+    // No pass samples a polled frame: the mark is spent with it
+    dw->rx_enabled_over = 0;
+    dw->rx_live_kept    = 0;
 }

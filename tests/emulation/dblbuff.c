@@ -3218,7 +3218,10 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct fx *f)
  * -INFINITY), and its swinging values are its own. The newer frame,
  * reported after the toggle, gets its own. Two ways in: RXAUTR set and
  * a burst of two before the pass; RXAUTR clear and dw1000_rx_start()
- * over the frame not yet reported, a second frame landing on it.
+ * over the frame not yet reported, a second frame landing on it. There
+ * the older frame was the last to land when the start enabled over it,
+ * which sampled its values then: it gets its own too
+ * (step_enable_over_frame_samples).
  */
 static const char *
 held_samples_run(dw1000_t *dw, struct fx *f, bool rxauto)
@@ -3279,17 +3282,27 @@ held_samples_run(dw1000_t *dw, struct fx *f, bool rxauto)
     if (o->diag.rxpacc != p1.diag.rxpacc ||
 	o->diag.fp_index != p1.diag.fp_index)
 	return "the older frame's swinging values are not its own";
-    if (o->diag.rxpacc_nosat != 0 || o->info.max_noise != 0 || o->cint != 0)
+    if (! rxauto) {
+	if (o->diag.rxpacc_nosat != p1.diag.rxpacc_nosat ||
+	    o->cint != p1.carrier_integrator || isnan(o->drift) ||
+	    ! (o->signal > -INFINITY))
+	    return REASON("the older frame, sampled at the start over it,"
+			  " was handed rxpacc_nosat 0x%x, integrator %"
+			  PRId32 ", drift %g, signal %g: not its own",
+			  (unsigned)o->diag.rxpacc_nosat, o->cint, o->drift,
+			  o->signal);
+    } else if (o->diag.rxpacc_nosat != 0 || o->info.max_noise != 0 ||
+	       o->cint != 0)
 	return REASON("the older frame was handed rxpacc_nosat %u, max_noise"
 		      " %u, integrator %" PRId32 ", not the unknown 0s: the"
 		      " newer frame's live registers",
 		      (unsigned)o->diag.rxpacc_nosat,
 		      (unsigned)o->info.max_noise, o->cint);
-    if (! isnan(o->drift))
+    if (rxauto && ! isnan(o->drift))
 	return REASON("the older frame's carrier drift is %g, not NAN",
 		      o->drift);
-    if (! (isinf(o->signal) && o->signal < 0 &&
-	   isinf(o->firstpath) && o->firstpath < 0))
+    if (rxauto && ! (isinf(o->signal) && o->signal < 0 &&
+		     isinf(o->firstpath) && o->firstpath < 0))
 	return REASON("the older frame's power estimates are %g and %g, not"
 		      " -INFINITY", o->signal, o->firstpath);
     if (n->diag.rxpacc_nosat != p2.diag.rxpacc_nosat ||
@@ -3317,6 +3330,122 @@ static const char *
 step_held_samples_start(dw1000_t *dw, struct fx *f)
 {
     const char *why = held_samples_run(dw, f, false);
+    g_config->rxauto = 1;
+    held_probe.active = false;
+    return why;
+}
+
+/* RXAUTR clear, one frame landed and not yet reported, then
+ * dw1000_rx_start(): the receiver is enabled before that frame's pass
+ * samples DRX_RXPACC_NOSAT, DRX_CAR_INT and LDE_THRESH, one live
+ * instance each (UM table 7). What a host's RXENAB does to them the
+ * manual does not say; RXAUTR's re-enable clears the integrator
+ * (DW1000.md). The frame is the last to land, so the three are its own
+ * before the enable: the driver samples them there and its pass reports
+ * them. The model keeps them at an enable; the step overwrites them
+ * right after it, standing for an enable that resets them, and the
+ * frame must still get its own. The next frame, no enable written
+ * between its landing and its pass, gets its own too.
+ */
+static const char *
+enable_over_frame_samples_run(dw1000_t *dw, struct fx *f)
+{
+    static const struct dw1000_emulation_rx_plan p1 = {
+	.carrier_integrator = -1000,
+	.diag = { .rxpacc = 0x101, .rxpacc_nosat = 0x101, .fp_index = 0x1103,
+		  .fp_ampl1 = 0x1104, .fp_ampl2 = 0x1105, .fp_ampl3 = 0x1106,
+		  .std_noise = 0x1107, .cir_pwr = 0x1108 } };
+    static const struct dw1000_emulation_rx_plan p2 = {
+	.carrier_integrator = 2000,
+	.diag = { .rxpacc = 0x201, .rxpacc_nosat = 0x2ff, .fp_index = 0x2203,
+		  .fp_ampl1 = 0x2204, .fp_ampl2 = 0x2205, .fp_ampl3 = 0x2206,
+		  .std_noise = 0x2207, .cir_pwr = 0x2208 } };
+    int         host, ic, rc;
+    uint32_t    st;
+    const char *why;
+
+    g_config->rxauto = 0;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&held_probe, 0, sizeof(held_probe));
+    dw1000_emulation_rx_next(g_emulation, &p1);
+    dw1000_emulation_rx_next(g_emulation, &p2);
+    if ((why = deliver(dw, f)) != NULL)
+	return why;
+    buffer_pointers(dw, &host, &ic);
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st) ||
+	(host == ic))
+	return REASON("status 0x%08" PRIx32 ", HSRBP %d, ICRBP %d: no frame"
+		      " standing unreported", st, host, ic);
+
+    rc = dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    if (rc != 0)
+	return REASON("dw1000_rx_start over the frame answered %d", rc);
+
+    /* The live registers spoiled after the enable, the chip's side. */
+    {
+	uint8_t car[DW1000_LEN_DRX_CAR_INT] = { 0x09, 0x03, 0x00 };
+	uint8_t nosat[2] = { 0xee, 0x03 }, thresh[2] = { 0x55, 0x05 };
+
+	e_reg_write(&g_emulation->core, DW1000_REG_DRX_CONF,
+		    DW1000_OFF_DRX_CAR_INT, car, sizeof(car), true);
+	e_reg_write(&g_emulation->core, DW1000_REG_DRX_CONF,
+		    DW1000_OFF_DRX_RXPACC_NOSAT, nosat, sizeof(nosat), true);
+	e_reg_write(&g_emulation->core, DW1000_REG_LDE_IF,
+		    DW1000_OFF_LDE_THRESH, thresh, sizeof(thresh), true);
+    }
+
+    held_probe.active = true;
+    dw1000_process_events(dw);
+    /* The medium hands a frame over at an enable, which a start over
+     * the receiver the pass left listening does not write. */
+    dw1000_txrx_off(dw);
+    if ((why = deliver(dw, f)) != NULL) {
+	held_probe.active = false;
+	return why;
+    }
+    dw1000_process_events(dw);
+    held_probe.active = false;
+
+    for (unsigned i = 0; i < 2; i++)
+	printf("    frame %u: " DIAG_FMT ", max_noise %u, cint %" PRId32
+	       ", drift %g, signal %g, firstpath %g\n", i + 1,
+	       DIAG_ARGS(held_probe.got[i].diag),
+	       (unsigned)held_probe.got[i].info.max_noise,
+	       held_probe.got[i].cint, held_probe.got[i].drift,
+	       held_probe.got[i].signal, held_probe.got[i].firstpath);
+
+    if (held_probe.rx_ok != 2)
+	return REASON("rx_ok ran %u times, want 2", held_probe.rx_ok);
+    const struct held_got *o = &held_probe.got[0];
+    const struct held_got *n = &held_probe.got[1];
+    if (o->diag.rxpacc != p1.diag.rxpacc ||
+	o->diag.fp_index != p1.diag.fp_index)
+	return "the first frame's swinging values are not its own";
+    if (o->diag.rxpacc_nosat != p1.diag.rxpacc_nosat ||
+	o->cint != p1.carrier_integrator || o->info.max_noise == 0x555)
+	return REASON("the first frame was handed rxpacc_nosat 0x%x,"
+		      " max_noise 0x%x, integrator %" PRId32 ", not its own:"
+		      " sampled after the enable over it",
+		      (unsigned)o->diag.rxpacc_nosat,
+		      (unsigned)o->info.max_noise, o->cint);
+    if (isnan(o->drift) || ! (o->signal > -INFINITY))
+	return REASON("the first frame's carrier drift %g, signal %g: lost",
+		      o->drift, o->signal);
+    if (n->diag.rxpacc_nosat != p2.diag.rxpacc_nosat ||
+	n->cint != p2.carrier_integrator)
+	return REASON("the next frame was handed rxpacc_nosat 0x%x,"
+		      " integrator %" PRId32 ", not its own",
+		      (unsigned)n->diag.rxpacc_nosat, n->cint);
+    if (! (n->signal > -INFINITY) || isnan(n->drift))
+	return "the next frame has no power estimate or no carrier drift";
+    return NULL;
+}
+
+static const char *
+step_enable_over_frame_samples(dw1000_t *dw, struct fx *f)
+{
+    const char *why = enable_over_frame_samples_run(dw, f);
     g_config->rxauto = 1;
     held_probe.active = false;
     return why;
@@ -3713,8 +3842,10 @@ main(void)
                                     step_rx_diagnostics_are_the_frames(&dw, f));
     step("both held at entry, RXAUTR: the older frame's samples unknown",
                                     step_held_samples_rxauto(&dw, f));
-    step("both held at entry, rx_start over a frame: samples unknown",
+    step("both held at entry, rx_start over a frame: samples kept",
                                     step_held_samples_start(&dw, f));
+    step("an enable over a frame not reported: its samples kept",
+                                    step_enable_over_frame_samples(&dw, f));
     step("the re-arm stamp, for the probe",
                                     step_rx_rearm_stamp(&dw, f));
     step("a lost receiver enable is started again",

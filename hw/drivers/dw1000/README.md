@@ -1122,14 +1122,22 @@ changes since 1.8.1 a host may have to act on.
   completion: beside a frame held the reset is owed, not written; one
   `SYS_STATUS` read there.
 - Double buffered, a frame reported with both buffers held (a burst of
-  two under `rxauto`, or a `dw1000_rx_start()` or `WAIT4RESP` receiver
-  enabled over a frame not yet reported) reports its single-instance
-  values as unknown: `DRX_RXPACC_NOSAT`, `DRX_CAR_INT` and
+  two under `rxauto`, or a `WAIT4RESP` receiver enabled over a frame
+  not yet reported) reports its single-instance values as unknown:
+  `DRX_RXPACC_NOSAT`, `DRX_CAR_INT` and
   `LDE_THRESH` already hold the newer frame's. `rxpacc_nosat`,
   `max_noise` and `dw1000_rx_get_carrier_integrator()` read 0,
   `dw1000_rx_get_carrier_drift()` NAN, both power estimates
   `-INFINITY`. They were the newer frame's values. Three register reads
   fewer for that frame.
+- Double buffered, a good frame standing unreported when the driver
+  enables the receiver over it (a `dw1000_rx_start()`, or the end of a
+  pass, as after both buffers held) keeps its own `DRX_RXPACC_NOSAT`,
+  `DRX_CAR_INT` and `LDE_THRESH` with `RXAUTR` clear: the frame is the
+  last to land, and the driver samples the three just before the
+  enable, whose effect on them the manual does not say. Three register
+  reads, only on such an enable, both buffers held after it or not.
+  Under `RXAUTR` that frame reports them unknown.
 - `dw1000_rx_start()` over a receiver the state has up writes no
   `RXENAB` when the receiver is listening: its `SYS_STATUS` read shows
   no frame, error or timeout, and one `SYS_STATE` read, only then, has
