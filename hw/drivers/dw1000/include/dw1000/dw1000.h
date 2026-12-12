@@ -1363,6 +1363,25 @@ static inline bool _dw1000_rx_up(const dw1000_t *dw) {
 static inline bool _dw1000_w4r(const dw1000_t *dw) {
     return (dw->state == DW1000_STATE_TX_W4R) || (dw->state == DW1000_STATE_RX_W4R);
 }
+/** @internal Double buffered, RXFCG shown with the two buffer pointers
+ *  on the same buffer and none of the detect bits set is not a frame:
+ *  the swinging bits then read as the chip's record of its last
+ *  reception, which no status write clears and the next receiver enable
+ *  resets (DW1000.md, "With the buffer pointers aligned"). A frame read
+ *  out with the receiver off leaves exactly that, and reported it would
+ *  be the previous frame a second time. RXPRD, RXSFDD and RXPHD are
+ *  single instances, cleared with every frame reported and set by any
+ *  reception since, so their absence beside RXFCG is the mark. Nothing
+ *  is cleared or toggled for it: the enable that ends the pass resets
+ *  the flags. */
+static inline bool _dw1000_rx_stale(uint32_t status) {
+    return (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
+	   (((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+	    ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0)) &&
+	   ! (status & (DW1000_FLG_SYS_STATUS_RXPRD  |
+			DW1000_FLG_SYS_STATUS_RXSFDD |
+			DW1000_FLG_SYS_STATUS_RXPHD));
+}
 
 /*
  * The transitions: the only code that writes dw->state, one function
@@ -3500,7 +3519,16 @@ dw1000_rx_is_status_done(dw1000_t *dw)
     // We don't use the DW1000_MSK_SYS_STATUS_ALL_RX_GOOD,
     //  as it includes flags indicating the *good* intermediate states
     //  we will directly used the final good state: DW1000_FLG_SYS_STATUS_RXFCG
-    return _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE) &
+    uint32_t status =
+	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+
+    // Double buffered, RXFCG with the pointers on one buffer and no
+    // detect bit is the chip's record of its last reception, no frame
+    // (_dw1000_rx_stale()): not shown, or the host reads a frame that is
+    // not there. The next receiver enable resets it.
+    if (dw->config->dblbuff && _dw1000_rx_stale(status))
+	status &= ~DW1000_FLG_SYS_STATUS_RXFCG;
+    return status &
 	(DW1000_FLG_SYS_STATUS_RXFCG     |
 	 DW1000_MSK_SYS_STATUS_ALL_RX_TO |
 	 DW1000_MSK_SYS_STATUS_ALL_RX_ERR);

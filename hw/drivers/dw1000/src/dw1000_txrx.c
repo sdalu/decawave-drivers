@@ -570,27 +570,6 @@ static inline bool _dw1000_rx_lde_pending(uint32_t status) {
 }
 
 
-// Double buffered, RXFCG shown with the two buffer pointers on the same
-// buffer and none of the detect bits set is not a frame: the swinging
-// bits then read as the chip's record of its last reception, which no
-// status write clears and the next receiver enable resets (DW1000.md,
-// "With the buffer pointers aligned"). A frame read out with the
-// receiver off leaves exactly that, and reported it would be the
-// previous frame a second time. RXPRD, RXSFDD and RXPHD are single
-// instances, cleared with every frame reported and set by any
-// reception since, so their absence beside RXFCG is the mark. Nothing
-// is cleared or toggled for it: the enable that ends the pass resets
-// the flags.
-static inline bool _dw1000_rx_stale(uint32_t status) {
-    return (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
-	   (((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
-	    ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0)) &&
-	   ! (status & (DW1000_FLG_SYS_STATUS_RXPRD  |
-			DW1000_FLG_SYS_STATUS_RXSFDD |
-			DW1000_FLG_SYS_STATUS_RXPHD));
-}
-
-
 // A frame whose pass is due: RXFCG, double buffered the chip's stale
 // record excepted. Single buffered there is no such record: the pass's
 // status write clears RXFCG (UM 7.2.17), so RXFCG standing is a frame,

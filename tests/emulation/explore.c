@@ -845,6 +845,8 @@ h_poll_rx(void)
 	if (c->dblbuff && (c->rbp_host == c->rbp_ic) && (c->pending == 0)) {
 	    if (o.known == NULL)
 		o.known = "P2";
+	    violation("dw1000_rx_is_status_done() shows RXFCG with the"
+		      " pointers aligned and no frame held");
 	    return;
 	}
 	frame_reported("a polled read");
@@ -1360,10 +1362,6 @@ static const struct {
     { "P1", "P1: dw1000_rx_clear_status_done() books a state the chip is"
 	    " not in (invariant.h (i) or (ii) at its exit)",
       "double-auto-nokeep-poll-none rx,~good,~fwto" },
-    { "P2", "P2: dw1000_rx_is_status_done() shows RXFCG from the chip's"
-	    " record, pointers aligned and no frame held: a polling host"
-	    " reads a frame that is not there",
-      "double-noauto-nokeep-poll-none rx@good#1,rx@good#1" },
     { "P3", "P3: dw1000_rx_clear_status_done() acknowledges an event that"
 	    " landed after the host's own dw1000_rx_is_status_done()",
       "double-auto-keep-poll-none rx,configure@good#1,poll_rx@phy_err#1" },

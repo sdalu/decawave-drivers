@@ -1246,6 +1246,10 @@ changes since 1.8.1 a host may have to act on.
   `DRX_CAR_INT` and `DRX_RXPACC_NOSAT` sampled at the first: that frame
   was handed another reception's. Three SPI reads less on that second
   enable.
+- Double buffered, `dw1000_rx_is_status_done()` no longer shows `RXFCG`
+  for the chip's record of its last reception (the buffer pointers on
+  one buffer, no detect bit): a polling host read a frame that was not
+  there. No SPI access more.
 
 ### 1.8.1
 
