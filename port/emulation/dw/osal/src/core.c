@@ -291,7 +291,8 @@ static void e_spi_fault_locked(struct emu_core *c, uint8_t reg,
     if (f->every > 1 && (c->spi_fault_reads++ % f->every) != 0)
 	return;
     for (size_t i = 0; i < datalen; i++)
-	data[i] = (uint8_t)((data[i] | f->set) & ~f->clear);
+	if ((f->octets == 0) || ((i < 32) && (f->octets & (1ul << i))))
+	    data[i] = (uint8_t)((data[i] | f->set) & ~f->clear);
 }
 #endif
 
@@ -514,10 +515,11 @@ void emu_core_spi_read(struct emu_core *c, emu_time_t now, uint8_t reg,
     /* SYS_TIME free-runs on the chip, so it is not storage the host wrote
      * and the model happens to keep: it is whatever the clock says at the
      * instant of the read. Sample it here rather than on a tick, which
-     * the model has no way to generate.
+     * the model has no way to generate. UM 7.2.8: it counts in units of
+     * 512, its nine low-order bits always zero.
      */
     if (reg == DW1000_REG_SYS_TIME)
-	E_REG_IC_WRITE40_KEY(c, now & E_CLOCK_MASK, SYS_TIME);
+	E_REG_IC_WRITE40_KEY(c, now & E_CLOCK_MASK & ~0x1FFull, SYS_TIME);
 
     /* Same reasoning for HPDWARN and TXPUTE: they are conditions the
      * chip evaluates, not events it remembers, so they are worked out at

@@ -148,14 +148,15 @@ dw1000_tx_measure_lead(dw1000_t *dw, uint32_t *samples, size_t trials,
 	    (stamp - dw->config->tx_antenna_delay - delay) & mask;
 
 	// UM §7.2.8: SYS_TIME counts in units of 512, "the nine low-order
-	// bits of this register are thus always zero": all ones, a bus
-	// returning all ones, cannot be a counter value. And t1 was read
-	// between the dating read and t2, modulo the wrap: one that is not
-	// (zeros, a failed read per the OSAL) is no reading either. Tested
-	// before the late test, which an all-ones t2 would otherwise fail.
-	// A t2 read as zeros beside a sound t1 is not caught here, 0 being a
-	// counter value: it fails the late test, run again.
-	if ((t1 == mask) || (t2 == mask) ||
+	// bits of this register are thus always zero": a read with any of
+	// them set, all ones from a bus returning all ones among them,
+	// cannot be a counter value. And t1 was read between the dating
+	// read and t2, modulo the wrap: one that is not (zeros, a failed
+	// read per the OSAL) is no reading either. Tested before the late
+	// test, which an all-ones t2 would otherwise fail. A t2 read as
+	// zeros beside a sound t1 is not caught here, 0 being a counter
+	// value: it fails the late test, run again.
+	if ((t1 & 0x1FF) || (t2 & 0x1FF) ||
 	    (((t1 - t0) & mask) > ((t2 - t0) & mask))) {
 	    rc = DW1000_TX_ERR_SPI;
 	    break;

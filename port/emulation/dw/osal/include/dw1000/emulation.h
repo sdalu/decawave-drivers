@@ -339,6 +339,8 @@ struct dw1000_emulation_spi_fault {
                           -1 for every one                              */
     uint8_t  set;    /**< bits forced to 1 in each octet               */
     uint8_t  clear;  /**< bits forced to 0 in each octet               */
+    uint32_t octets; /**< the octets damaged, bit i the read's i-th
+                          octet; 0: every one                          */
     unsigned every;  /**< the first read of @p reg and one in every
                           @p every after it; 0 or 1: every read         */
     enum dw1000_emulation_spi_fault_when

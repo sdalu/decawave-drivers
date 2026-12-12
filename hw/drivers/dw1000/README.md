@@ -1221,10 +1221,10 @@ changes since 1.8.1 a host may have to act on.
   OSAL) or 0xFF (a bus returning all ones). It answered true with a
   temperature and voltage computed from them.
 - `DW1000_TX_ERR_SPI` (-8), new: `dw1000_tx_measure_lead()` answers it
-  when a trial's `SYS_TIME` read cannot be a counter value (all ones:
-  UM §7.2.8 has its nine low-order bits always zero) or the read after
-  the send is not between the dating read and the read after the
-  `TRXOFF` (zeros, a failed read). It took that read for a sample, which
+  when a trial's `SYS_TIME` read cannot be a counter value (any of its
+  nine low-order bits set, all ones among them: UM §7.2.8 has them
+  always zero) or the read after the send is not between the dating
+  read and the read after the `TRXOFF` (zeros, a failed read). It took that read for a sample, which
   could move the lead's 99th percentile. Retry; suspect the bus if it
   repeats.
 

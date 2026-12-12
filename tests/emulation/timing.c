@@ -5352,10 +5352,14 @@ lead_run_settle(dw1000_t *dw, struct fx *f, unsigned *before)
 }
 
 /* A trial's SYS_TIME read the bus failed: t1, the read right after the
- * send returns, as all zeros (the port's failed read) or all ones, and
- * t2, the read after the TRXOFF, as all ones. All ones cannot be a
- * counter value (UM 7.2.8: the nine low-order bits read 0), and a zero
- * t1 lies outside the dating read and t2. The measurement answers
+ * send returns, as all zeros (the port's failed read), all ones, or with
+ * one low bit set in its first octet, and t2, the read after the
+ * TRXOFF, as all ones or with that one low bit set. A low bit set
+ * cannot be a counter value (UM 7.2.8: the nine low-order bits read 0),
+ * and a zero t1 lies outside the dating read and t2. A t1 with the low
+ * bit set is also refused by the order check, t2 reading the same unit
+ * of 512 ticks on the sim's clock; t2 with it is refused by the low-bit
+ * check alone. The measurement answers
  * DW1000_TX_ERR_SPI rather than take the read for a sample, an all-ones
  * t2 included, which the late test would otherwise call late. A t1 is
  * damaged from the first read made with the transmitter waiting (after
@@ -5365,6 +5369,7 @@ lead_run_settle(dw1000_t *dw, struct fx *f, unsigned *before)
 static struct {
     struct fx *f;
     uint8_t    fill;
+    uint32_t   octets;          /* the octets damaged; 0: every one     */
     bool       t2;              /* damage t2, not t1                    */
     bool       waited;          /* the transmitter was seen waiting     */
     bool       armed;
@@ -5375,10 +5380,11 @@ static void
 lead_rd_arm(void)
 {
     const struct dw1000_emulation_spi_fault fault = {
-	.reg   = DW1000_REG_SYS_TIME,
-	.set   = lead_rd.fill,
-	.clear = (uint8_t)~lead_rd.fill,
-	.every = 1000,
+	.reg    = DW1000_REG_SYS_TIME,
+	.set    = lead_rd.fill,
+	.clear  = (uint8_t)~lead_rd.fill,
+	.octets = lead_rd.octets,
+	.every  = 1000,
     };
     dw1000_emulation_spi_fault(fx_emulation(lead_rd.f), &fault);
     lead_rd.armed = true;
@@ -5418,8 +5424,11 @@ lead_rd_gap_hook(void *arg, bool frame)
 static const char *
 step_tx_lead_measure_failed_read(dw1000_t *dw, struct fx *f)
 {
-    static const struct { uint8_t fill; bool t2; } cases[3] = {
-	{ 0x00, false }, { 0xff, false }, { 0xff, true },
+    static const struct {
+	uint8_t fill; uint32_t octets; bool t2;
+    } cases[5] = {
+	{ 0x00, 0, false }, { 0xff, 0, false }, { 0xff, 0, true },
+	{ 0x01, 0x01, false }, { 0x01, 0x01, true },
     };
     const int        mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT |
 			    DW1000_TX_DELAYED_EMBED_TIMESTAMP_BIG_ENDIAN;
@@ -5429,12 +5438,13 @@ step_tx_lead_measure_failed_read(dw1000_t *dw, struct fx *f)
     unsigned         before;
     const char      *why = NULL;
 
-    for (unsigned i = 0; (why == NULL) && (i < 3); i++) {
+    for (unsigned i = 0; (why == NULL) && (i < 5); i++) {
 	const char *which = cases[i].t2 ? "t2" : "t1";
 	memset(&lead_rd, 0, sizeof(lead_rd));
-	lead_rd.f    = f;
-	lead_rd.fill = cases[i].fill;
-	lead_rd.t2   = cases[i].t2;
+	lead_rd.f      = f;
+	lead_rd.fill   = cases[i].fill;
+	lead_rd.octets = cases[i].octets;
+	lead_rd.t2     = cases[i].t2;
 	dw1000_emulation_read_hook(e, lead_rd_read_hook, NULL);
 	dw1000_emulation_gap_hook(e, lead_rd_gap_hook, NULL);
 	int rc = dw1000_tx_measure_lead(dw, samples, 4, mode, &lead);
@@ -5442,15 +5452,16 @@ step_tx_lead_measure_failed_read(dw1000_t *dw, struct fx *f)
 	dw1000_emulation_gap_hook(e, NULL, NULL);
 	dw1000_emulation_spi_fault(e, NULL);
 	lead_run_settle(dw, f, &before);
-	printf("    %s read as 0x%02x octets: rc %d\n", which,
-	       cases[i].fill, rc);
+	printf("    %s read as 0x%02x octets (mask 0x%02" PRIx32 "): rc %d\n",
+	       which, cases[i].fill, cases[i].octets, rc);
 	if (!lead_rd.done)
-	    why = REASON("no SYS_TIME read was damaged (%s, 0x%02x): the"
-			 " case under test never arose", which,
-			 cases[i].fill);
+	    why = REASON("no SYS_TIME read was damaged (%s, 0x%02x, mask"
+			 " 0x%02" PRIx32 "): the case under test never arose",
+			 which, cases[i].fill, cases[i].octets);
 	else if (rc != DW1000_TX_ERR_SPI)
-	    why = REASON("a trial whose %s read 0x%02x octets answered %d,"
-			 " not DW1000_TX_ERR_SPI", which, cases[i].fill, rc);
+	    why = REASON("a trial whose %s read 0x%02x octets (mask 0x%02"
+			 PRIx32 ") answered %d, not DW1000_TX_ERR_SPI", which,
+			 cases[i].fill, cases[i].octets, rc);
     }
     return why;
 }
@@ -6460,7 +6471,8 @@ step_rx_frame_wait_timeout(dw1000_t *dw, struct fx *f)
  * programmed value raw, or took the PAC as 16 symbols, would still raise
  * RXPTO and would still pass an untimed check. On the frozen clock it is
  * timed to the tick: nothing one tick short of the period, RXPTO and the
- * line at it.
+ * line at it. The start is the sim's clock, read to the tick: SYS_TIME
+ * reads it with its nine low bits clear (UM 7.2.8).
  */
 #define RXPTO_PRETOC    2456
 #define RXPTO_TICKS     ((uint64_t)(RXPTO_PRETOC + 1) * 8 * 508 * 128)
@@ -6478,7 +6490,7 @@ rx_preamble_timeout_frozen(dw1000_t *dw, struct fx *f)
     dw1000_rx_set_timeout(dw, 0);               /* RXRFTO out of the way */
     dw1000_rx_set_timeout_preamble(dw, RXPTO_PRETOC);
 
-    started = dw1000_get_system_time(dw);
+    started = fx_now(f);
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
 	return "dw1000_rx_start did not start the reception";
 
@@ -6728,7 +6740,8 @@ step_rx_delayed_late(dw1000_t *dw, struct fx *f)
  * before the programmed moment. On the frozen clock it turns on at the
  * programmed time with its low nine bits cleared, to the tick: one tick
  * short of it the medium has been asked for nothing, at it for one
- * reception.
+ * reception. Counted from the sim's clock, read to the tick: SYS_TIME
+ * reads it with its nine low bits clear (UM 7.2.8).
  */
 static const char *
 rx_delayed_frozen(dw1000_t *dw, struct fx *f)
@@ -6747,7 +6760,7 @@ rx_delayed_frozen(dw1000_t *dw, struct fx *f)
     dw1000_rx_set_timeout(dw, 0);
     dw1000_rx_set_timeout_preamble(dw, 0);
 
-    now   = dw1000_get_system_time(dw);
+    now   = fx_now(f);
     dx    = (now + MSEC(5)) & ((1ull << DW1000_TIME_CLOCK_BITS) - 1);
     ahead = delta(now, dx & ~0x1FFull);
     dw1000_txrx_set_time(dw, dx);

@@ -312,8 +312,8 @@ uint64_t ticks = ((uint64_t)ts.tv_sec * DW1000_TIME_CLOCK_HZ)
 return ticks & ((1ull << 40) - 1);
 ```
 
-- `SYS_TIME` reads it on each host read, low 9 bits included (the chip
-  reads them as 0).
+- `SYS_TIME` reads it on each host read, its low 9 bits clear (UM
+  7.2.8: the register counts in units of 512).
 - A per-node clock drift exists only in the server: a node with a drift
   has a `SYS_TIME` running at a different rate from its stamps, and
   nothing on the wire tells it.
@@ -326,7 +326,7 @@ holds and `dw1000_now()` stay on real time.
 
 **The virtual clock** (sim nodes): one timeline for every node of a
 sim, in device ticks, 64 bits, unmasked; `SYS_TIME` is it masked to 40
-bits. It starts at `dw1000_emulation_sim_create(start)` and moves only
+bits, its low 9 clear. It starts at `dw1000_emulation_sim_create(start)` and moves only
 in `dw1000_emulation_sim_run_until(t)`:
 
 1. Pop the earliest event while its instant is `<= t`, set now to it,
@@ -353,7 +353,7 @@ the clock itself.
 | Entry point                          | Reads `now`                   | `now` sets                                               |
 |--------------------------------------|-------------------------------|----------------------------------------------------------|
 | SPI write (`emu_node_spi_write`)     | on taking the lock            | a delayed start's lap, receive timeouts                  |
-| SPI read (`emu_node_spi_read`)       | on taking the lock            | `SYS_TIME` (`now` masked to 40 bits), HPDWARN and TXPUTE |
+| SPI read (`emu_node_spi_read`)       | on taking the lock            | `SYS_TIME` (`now`, 40 bits, low 9 zero), HPDWARN, TXPUTE |
 | `emu_node_rx`, `emu_node_tx_done`    | on taking the lock            | receive timeouts, the LDE and phase deadlines, IRQS      |
 | deadline thread                      | once per pass                 | which slots are due, and the advance that fires them     |
 
@@ -896,13 +896,14 @@ Test: `tests/emulation/timing.c`, `step_softreset_in_listen`; and
 reads, as a faulty bus would. The model is read as usual; the octets
 the host gets are then changed. Writes are not damaged.
 
-| Field   | Meaning                                                         |
-|---------|-----------------------------------------------------------------|
-| `reg`   | the register file whose reads are damaged; `-1`: every one      |
-| `set`   | bits forced to 1 in each octet (`0xff`: the bus reads all ones) |
-| `clear` | bits forced to 0 in each octet (`0xff`: all zeros)              |
-| `every` | the first matching read, then one in every `every`; 0 or 1: all |
-| `when`  | the state a read is damaged in (below); `0`: always             |
+| Field    | Meaning                                                         |
+|----------|-----------------------------------------------------------------|
+| `reg`    | the register file whose reads are damaged; `-1`: every one      |
+| `set`    | bits forced to 1 in each octet (`0xff`: the bus reads all ones) |
+| `clear`  | bits forced to 0 in each octet (`0xff`: all zeros)              |
+| `octets` | the octets damaged, bit i the read's i-th; 0: every one         |
+| `every`  | the first matching read, then one in every `every`; 0 or 1: all |
+| `when`   | the state a read is damaged in (below); `0`: always             |
 
 | `when`                              | A read is damaged in                     |
 |-------------------------------------|------------------------------------------|

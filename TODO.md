@@ -365,6 +365,19 @@ driver clears it at a call's start and refuses a reading it covers.
 MyNewt, the emulation, the probe's posix port, and the nodes'
 bitters and Zephyr glue).
 
+### The single buffered start's buffer sync
+
+**Problem**: `_dw1000_rx_sync_dblbuff()` runs on every start, single
+buffered too, where it has no buffer pointers to align: one
+`SYS_STATUS` read per start for nothing, and a longer window between
+the start's status read and its enable.
+
+**Design**: skip the sync when double buffering is off, after checking
+that no caller relies on its status read there.
+
+**Cost**: one `SYS_STATUS` read less per single buffered start, which
+changes the SPI counts tabulated for a reception.
+
 
 ## A host's TXFRS unmask made during a woken send
 
@@ -401,53 +414,6 @@ One test and one flag clear in `dw1000_interrupt()`; no SPI. Risk: a
 host that masks TXFRS during a woken send loses the pass the wake was
 for, and the receiver restart it owed waits for the next pass.
 
-
-## The model's SYS_TIME with its nine low bits clear
-
-**Status**: designed, not built.
-
-### Problem
-
-UM §7.2.8: SYS_TIME counts in units of 512, "the nine low-order bits of
-this register are thus always zero". The model reads them set: it returns
-its clock masked to 40 bits only (`port/emulation/README.md`, The clock;
-`port/emulation/dw/osal/src/core.c`, the SYS_TIME refresh). A driver
-check that a reading has them clear, the one way to refuse any
-impossible SYS_TIME read and not only all ones, fails against the model:
-`dw1000_tx_measure_lead()` refuses all ones alone for that reason.
-
-### Design
-
-The SYS_TIME refresh writes the clock masked with `~0x1FF`, and the
-README says so. Three timing steps assert tick-exact times read through
-SYS_TIME and are reworked to the 512-tick grain:
-
-| Step (`tests/emulation/timing.c`) | Fails masked with                            |
-|-----------------------------------|----------------------------------------------|
-| rx delayed                        | the receiver on a tick before its time       |
-| rx frame beats timeout            | no interrupt for the frame                   |
-| rx preamble timeout               | RXPTO raising the line one tick late         |
-
-Then `dw1000_tx_measure_lead()` refuses a t1 or t2 with any low bit set.
-
-### Cost
-
-One line in the model and its README entry, three steps reworked, one
-test in the lead measurement. Measured: with the mask alone, those three
-steps fail and the rest of `timing` passes.
-
-### The single buffered start's buffer sync
-
-**Problem**: `_dw1000_rx_sync_dblbuff()` runs on every start, single
-buffered too, where it has no buffer pointers to align: one
-`SYS_STATUS` read per start for nothing, and a longer window between
-the start's status read and its enable.
-
-**Design**: skip the sync when double buffering is off, after checking
-that no caller relies on its status read there.
-
-**Cost**: one `SYS_STATUS` read less per single buffered start, which
-changes the SPI counts tabulated for a reception.
 
 ## Explorer findings off the thesis paths
 
