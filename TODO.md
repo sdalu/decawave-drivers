@@ -453,7 +453,7 @@ changes the SPI counts tabulated for a reception.
 
 **Status**: deferred. The bounded exhaustive explorer
 (`tests/emulation/explore.c`) finds these at the commit that adds this
-entry; each is listed in its `expected[]` with a replayable sequence
+entry and after the fixes that followed it; each is listed in its `expected[]` with a replayable sequence
 (`EXPLORE_CONFIG=<config> EXPLORE_REPLAY=<sequence>`). None is on a
 path the bench uses: the nodes run double buffered, RXAUTR clear,
 `rx_keep_on`, event-driven, configured once, with no delayed receive;
@@ -472,6 +472,9 @@ Each fix is designed when its path is first used.
 | P3 | `dw1000_rx_clear_status_done()` releases an event the host never read | the polled receive API, an inherent race of its shape |
 | P4 | `dw1000_tx_clear_status_done()` after a response leaves the `rx_keep_on` receiver down | the polled API with `rx_keep_on` and RXAUTR |
 | R1 | `dw1000_rx_clear_status_done()` writes the receiver reset with the receiver up | the polled receive API |
+| W1 | after W1a, a frame received and never reported when a delayed receive (`DW1000_RX_DELAYED`) times out around a landing | a delayed receive (and, in one case, a reconfigure while listening) |
+| W2P | a `SYS_STATUS` clear or an HRBPT outside a pass wipes an event landed after the read | the polled receive API |
+| E1P | the polled acknowledgement's restore enables over the chip's stale RXFCE record | the polled receive API |
 
 **Cost**: one design each; the explorer checks the fix by losing its
 `expected[]` entry.
