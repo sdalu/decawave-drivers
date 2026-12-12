@@ -761,7 +761,6 @@ Absences worth knowing before you design around them:
   `AON_WCFG`, `AON_CFG1` is cleared but never uploaded with `UPL_CFG`,
   and `TX_ANTD` is not preserved across a sleep (UM §7.2.26). Adding an
   entry point means finishing all three.
-- **No frame-duration helpers.** Decawave's driver has them.
 - **Two clock drifts, not one.** `dw1000_rx_get_clock_drift()` comes
   from the receiver's timing tracking (`RXTOFS` over `RXTTCKI`), and
   `dw1000_rx_get_carrier_drift()` from its carrier recovery integrator
@@ -845,6 +844,16 @@ changes since 1.8.1 a host may have to act on.
   one `SYS_STATUS` read, then the receiver is taken down, reset and
   enabled again, unless it has already stopped on a frame, an error or
   a timeout.
+- A polling host's `dw1000_rx_clear_status_done()` books the reception
+  it acknowledges. After a good frame
+  `dw1000_tx_is_expecting_response()` answers false, and the state is
+  idle (not double buffered with `rxauto`, where the chip enables the
+  receiver again by itself). After an error or a timeout with no send
+  on the air the state is idle (after an error under `rxauto` it stays
+  receiving). A receiver `rx_keep_on` keeps on, or a
+  `dw1000_rx_start()` recorded over a send, is then enabled: one
+  `SYS_STATUS` read (single buffered) and the `RXENAB`, as for
+  `dw1000_tx_clear_status_done()`.
 - A `dw1000_rx_start()` recorded over a send is made by a refused send
   that took that send's completion over, and by a `dw1000_configure()`
   that cancelled the send, where it was left unmade. A delayed one
@@ -864,7 +873,12 @@ changes since 1.8.1 a host may have to act on.
   cut to its five bits with `dw->xtrim` reporting the value given.
 - A send refused as too long (`DW1000_TX_ERR_FRAME_SIZE`) or under
   Errata RX-1 (`DW1000_TX_ERR_BUFFER_HELD`) writes nothing to
-  `TX_BUFFER`: those checks run before the payload is written.
+  `TX_BUFFER`: those checks run before the payload is written. So do
+  the extended send's own refusals of an embedded timestamp, which
+  write neither `TX_FCTRL` nor `TX_BUFFER`: the first attempt's lead
+  (`DW1000_TX_ERR_LEAD`), the mode (`DW1000_TX_ERR_MODE`) and the
+  offset (`DW1000_TX_ERR_TIMESTAMP`). A retry's lead is still refused
+  after the frame is written.
 - A fixed lead given in microseconds (`dw1000_tx_lead_fixed()`) is
   rounded up to ticks, no longer truncated: one tick more for four
   values in five, and the lines read back the microseconds given.
@@ -873,9 +887,61 @@ changes since 1.8.1 a host may have to act on.
   receiver once the response is in: it stays owed to the next start,
   and the receiver is idle after the exchange.
 - `DW1000_CLR_FLG()` and `DW1000_SET_VAL()` keep the bits above 31 of a
-  64-bit value whatever the type of the flag or mask.
+  64-bit value whatever the type of the flag or mask, and
+  `DW1000_SET_VAL()` shifts its value at the register's width: a
+  `uint8_t` or `int` value reaching bit 31 is no longer undefined.
+- Double buffered, `rx_bad_frame` reads the failed frame's own
+  `RXPACC_NOSAT`, carrier integrator and LDE threshold, where it was
+  handed the last good frame's: three SPI reads before the callback,
+  only when it is registered.
+- MyNewt: the `DW1000_WITH_*` settings in `syscfg.yml` are `1` or `0`.
+  newt writes a value into `syscfg.h` as given, and `TRUE` in an `#if`
+  reads as `0` unless something defines it; a target that sets them
+  `TRUE` sets them `1` instead.
+- A payload too long for any frame is refused `DW1000_TX_ERR_FRAME_SIZE`
+  before the Errata RX-1 test, where a frame held made it
+  `DW1000_TX_ERR_BUFFER_HELD`.
+- Single buffered, a `dw1000_rx_start()` made over a frame landed and
+  not yet reported no longer enables the receiver over it: the start is
+  recorded, as over a send, and made by the pass that reports the
+  frame, after `rx_ok`. It returns 0 at once; a delayed one found late
+  by then is reported by `rx_error` (`HPDWARN` alone). One `SYS_STATUS`
+  read per `dw1000_rx_start()` while the receiver has been up since the
+  last frame reported or the last `dw1000_txrx_off()`; none for a start
+  made from `rx_ok`.
+- Single buffered, after a response-expected send whose completion was
+  taken outside a pass (`dw1000_tx_clear_status_done()`, a send or a
+  start made over it), the next good frame leaves the state at
+  "expecting a response" (`dw1000_tx_is_expecting_response()` true)
+  unless the receiver is wanted, the frame being possibly one from
+  before the send. The next send then pays its `TRXOFF`.
+- A send abandoned on the air (`dw1000_txrx_idle()`, or any `TRXOFF`
+  the driver writes over a send in progress) has `TXFRB`, `TXPRS` and
+  `TXPHS` cleared with it; `TXFRS` is kept. One `SYS_STATUS` write
+  there when nothing else was cleared.
+- Double buffered, a frame reported with both buffers held and the
+  receiver left down (beside a completion, or over a send) keeps
+  `RXDFR`, `RXFCG` and `LDEDONE` out of its status clear, and the
+  second frame is reported by the next pass, where it was lost. One
+  `SYS_STATUS` read and one `SYS_MASK` write more in that pass.
+- Double buffered, a `TRXOFF` that keeps the events
+  (`dw1000_txrx_idle()`, a send from a listening receiver) keeps
+  `MRXDFR`, `MRXFCG`, `MRXFCE` and `MLDEDONE` in `SYS_MASK` while a
+  good frame or a CRC error stands unreported: the line and
+  `dw1000_pending_interrupt()` stay up for it. One `SYS_STATUS` read
+  per such `TRXOFF` written with the receiver up.
+- A `dw1000_rx_start()` that applies an owed UM 4.1.6 receiver reset
+  to a receiver that is up (the `WAIT4RESP` receiver of a completion
+  it takes over) turns it off first, keeping the events. Three SPI
+  writes there.
+- A pass whose status word carries both a receive timeout and a
+  receive error turns the receiver off and resets it once, before
+  `rx_timeout` and `rx_error`, not once before each: a receiver
+  started from `rx_timeout`, or by a start recorded over a send, is
+  left up.
 - `dw1000_t` gains fields (`sys_mask`, `rx_rearm_time`, `rx_delayed`,
-  `rx_irq_held`, `rx_pass`): a host that sizes or copies it rebuilds.
+  `rx_irq_held`, `rx_pass`, `rx_exposed`, `rx_w4r_taken`): a host that
+  sizes or copies it rebuilds.
 
 ### 1.8.1
 

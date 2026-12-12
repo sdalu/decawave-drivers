@@ -198,7 +198,8 @@ receiver off.
 
 | Where                                             | `rx_irq_held` | SPI cost                      |
 | :------------------------------------------------ | :------------ | :---------------------------- |
-| `_dw1000_txrx_off()`, its mask restore            | set           | none, the restore was written |
+| `_dw1000_txrx_off()`, its mask restore            | set, unless it was clear and a kept `RXFCG` (not the chip's stale record) or `RXFCE` stands | one `SYS_STATUS` read, if clear and the receive events are kept |
+| a good frame's toggle, both buffers held on entry, receiver not re-enabled | cleared, if the buffer reached shows a frame | one `SYS_STATUS` read, one `SYS_MASK` write |
 | a good frame's clear, receiver not re-enabled     | set           | none                          |
 | a good frame's clear, receiver re-enabled         | cleared       | none                          |
 | receive status dropped over a send in flight      | set           | none                          |
@@ -472,15 +473,20 @@ The transceiver is one field, `dw->state`, and every public operation
 and every event branch is a cell of the table below.
 `rx_held` (a frame being read out of the double buffer),
 `rx_irq_held` (the swinging group out of `SYS_MASK`, the receiver down),
-`rx_reset_due` (a receiver reset owed, UM 4.1.6) and `rx_want` (what the
+`rx_reset_due` (a receiver reset owed, UM 4.1.6), `rx_want` (what the
 host has asked of the receiver: NONE, ONCE for a start that came over a
-send, KEEP for the standing ask of `rx_keep_on`) ride alongside; none of
-them says what the transceiver is doing.
+send or, single buffered, over an unreported frame, KEEP for the
+standing ask of `rx_keep_on`), `rx_exposed` (single buffered, a frame
+may stand unreported: `dw1000_rx_start()` reads `SYS_STATUS` before it
+enables) and `rx_w4r_taken` (RX_W4R booked by a completion taken
+outside a pass) ride alongside; none of them says what the transceiver
+is doing.
 
 | Event or call            | IDLE                | RX / RX_W4R                    | TX / TX_W4R                            |
 | :----------------------- | :------------------ | :----------------------------- | :------------------------------------- |
 | `dw1000_tx_send()`       | start, TX or TX_W4R | TRXOFF keeping events, start   | busy; over or dropped: consume, start  |
 | `dw1000_rx_start()`      | RXENAB, RX          | RXENAB again, RX               | recorded (`rx_want`), stay             |
+| the same, single buffered, a frame unreported | recorded (`rx_want`), stay | recorded (`rx_want`), stay | recorded (`rx_want`), stay |
 | good frame               | (cannot happen)     | report; RX (dblbuff RXENAB) or IDLE | report, stay; no RXENAB; beside TXFRS: enable at the end of the pass |
 | error, timeout, overrun  | (cannot happen)     | TRXOFF, reset, report; IDLE    | drop status, owe reset, report; stay   |
 | TXFRS                    | stale, cleared      | (cannot happen)                | report; IDLE, or RX_W4R from TX_W4R    |
@@ -491,6 +497,8 @@ The table is in the code as well. Nothing writes `dw->state` but the
 transitions beside its definition in `dw1000.h`, one function per
 cause: `_dw1000_state_off()` (a TRXOFF, a reset, a send that never
 began), `_dw1000_state_tx_started()`, `_dw1000_state_tx_done()`,
+`_dw1000_state_tx_taken()` (the same, the completion taken outside a
+pass's status word),
 `_dw1000_state_rx_started()`, `_dw1000_state_rx_expects()` (a
 WAIT4RESP receiver the driver restarted), and the three a good frame
 causes: `_dw1000_state_rx_answered()` (RX_W4R to RX),
@@ -580,6 +588,7 @@ it itself, through `_dw1000_rx_restore()`:
 | `dw1000_tx_start()`             | `DW1000_TX_ERR_TOO_LATE`                         |
 | `dw1000_configure()`            | after the `TRXOFF` that ends the radio tuning    |
 | `dw1000_tx_clear_status_done()` | a polling host's acknowledgement of a completion |
+| `dw1000_rx_clear_status_done()` | a polling host's acknowledgement of a reception  |
 
 `dw->rx_pass` tells the two apart. `dw1000_process_events()` sets it on
 entry and clears it after its last reconcile; while it is set

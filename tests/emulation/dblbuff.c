@@ -176,6 +176,7 @@ static struct {
     int    rx1_long_rc;         /* 129 bytes: past TX index 127 */
     uint32_t rx1_long_octets;   /* what that refused send put on the bus */
     int      rx1_longv_rc;      /* the same 129 bytes, two segments */
+    int      rx1_huge_rc;       /* a frame no build can carry */
     uint32_t rx1_longv_octets;  /* what that refused sendv put on the bus */
     int    rx1_short_rc;        /* 128 bytes: the last safe length */
 #endif
@@ -711,6 +712,13 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 	dw1000_spi_count_get(dw, &o1, NULL);
 	rx_probe.rx1_longv_octets = o1 - o0;
 #endif
+
+	/* Past the longest frame the chip carries: a permanent refusal,
+	 * whatever is held */
+	static uint8_t huge[DW1000_LEN_TX_BUFFER + 1];
+	dw1000_txrx_idle(dw);
+	rx_probe.rx1_huge_rc = dw1000_tx_send(dw, huge, sizeof(huge),
+					      DW1000_TX_IMMEDIATE);
 
 	/* Back to IDLE before the second one. When the guard is in place
 	 * the first send was refused and the chip never left IDLE, but
@@ -2384,6 +2392,11 @@ step_errata_rx1(dw1000_t *dw, struct fx *f)
 	return REASON("a 128 byte payload was refused while a frame was"
 		      " held (%d): the guard is one byte too eager",
 		      rx_probe.rx1_short_rc);
+    if (rx_probe.rx1_huge_rc != DW1000_TX_ERR_FRAME_SIZE)
+	return REASON("a payload past TX_BUFFER while a frame was held"
+		      " answered %d, not DW1000_TX_ERR_FRAME_SIZE (%d): a"
+		      " frame no build can carry is not a held buffer",
+		      rx_probe.rx1_huge_rc, DW1000_TX_ERR_FRAME_SIZE);
 #if DW1000_WITH_SPI_COUNT
     /* Refused before any of its octets reach TX_BUFFER: the erratum is a
      * write past index 127, and a refusal after the write leaves it
@@ -2403,6 +2416,66 @@ step_errata_rx1(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+#endif
+
+#if DW1000_WITH_SPI_COUNT && DW1000_WITH_EXTENDED_SEND
+/* An extended send its arguments alone refuse writes none of its frame:
+ * the lead of the first attempt (DW1000_TX_ERR_LEAD) and the offset of
+ * the embedded timestamp (DW1000_TX_ERR_TIMESTAMP) are known before
+ * TX_FCTRL and TX_BUFFER, and a refusal after them costs the host the
+ * whole frame on the bus for nothing. Counted in octets: a refused send
+ * of 100 octets puts fewer than 100 on the bus.
+ */
+static const char *
+step_extended_refusal_writes_nothing(dw1000_t *dw, struct fx *f)
+{
+    static uint8_t frame[100];
+    const int	   mode = DW1000_TX_DELAYED_EMBED_TIMESTAMP		   |
+			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_LITTLE_ENDIAN |
+			  DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT	   |
+			  DW1000_TX_DELAYED_DELAY;
+    const char	  *why;
+    uint32_t	   o0, o1;
+    int		   rc;
+
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    dw1000_txrx_off(dw);
+    memset(frame, 0x44, sizeof(frame));
+
+    /* No lead: a delay of 0 is no delay at all */
+    dw1000_spi_count_get(dw, &o0, NULL);
+    rc = dw1000_tx_extended_send(dw, frame, sizeof(frame), mode,
+				 (size_t)4, (uint32_t)0);
+    dw1000_spi_count_get(dw, &o1, NULL);
+    if (rc != DW1000_TX_ERR_LEAD)
+	return REASON("an extended send with a lead of 0 answered %d, not"
+		      " DW1000_TX_ERR_LEAD (%d)", rc, DW1000_TX_ERR_LEAD);
+    if ((o1 - o0) >= sizeof(frame))
+	return REASON("the extended send refused for its lead put %" PRIu32
+		      " octets on the bus: its frame was written before"
+		      " the refusal", o1 - o0);
+
+    /* A timestamp that does not fit inside the frame, the lead a good
+     * one: twice the preamble airtime */
+    dw1000_spi_count_get(dw, &o0, NULL);
+    rc = dw1000_tx_extended_send(dw, frame, sizeof(frame), mode,
+				 sizeof(frame) - 4,
+				 2 * dw1000_tx_get_preamble_airtime(dw));
+    dw1000_spi_count_get(dw, &o1, NULL);
+    if (rc != DW1000_TX_ERR_TIMESTAMP)
+	return REASON("an extended send with its timestamp past the frame's"
+		      " end answered %d, not DW1000_TX_ERR_TIMESTAMP (%d)",
+		      rc, DW1000_TX_ERR_TIMESTAMP);
+    if ((o1 - o0) >= sizeof(frame))
+	return REASON("the extended send refused for its offset put %"
+		      PRIu32 " octets on the bus: its frame was written"
+		      " before the refusal", o1 - o0);
+    return NULL;
+}
+#endif
+
+#if DW1000_WITH_PROPRIETARY_LONG_FRAME
 /* Errata 1.4 3.2 (RX-1), before the pass: a frame has landed and no
  * dw1000_process_events() has reported it, so the driver holds nothing
  * (rx_held is the pass's own) while the chip holds a frame the host has
@@ -2962,6 +3035,124 @@ step_rx_bad_frame(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+/* A frame that failed its CRC, double buffered, read from
+ * rx_bad_frame with dw1000_rx_get_diagnostics() and
+ * dw1000_rx_get_carrier_integrator(), as the callback's contract
+ * allows. A good frame goes first with one set of values, then the
+ * damaged one with another: what the callback is handed must be the
+ * damaged frame's, the chip holding them live at that point.
+ */
+static struct {
+    bool            active;
+    unsigned        count;
+    dw1000_rxdiag_t diag;
+    int32_t         car_int;
+    uint16_t        nosat_live;
+    int32_t         car_int_live;
+} bad_diag_probe;
+
+static void
+cb_rx_bad_diag(dw1000_t *dw, uint32_t status, size_t length)
+{
+    (void)status; (void)length;
+    if (! bad_diag_probe.active)
+	return;
+    bad_diag_probe.count++;
+    dw1000_rx_get_diagnostics(dw, &bad_diag_probe.diag);
+    bad_diag_probe.car_int = dw1000_rx_get_carrier_integrator(dw);
+    bad_diag_probe.nosat_live =
+	_dw1000_reg_read16(dw, DW1000_REG_DRX_CONF,
+			   DW1000_OFF_DRX_RXPACC_NOSAT);
+    bad_diag_probe.car_int_live = _dw1000_rx_read_car_int(dw);
+}
+
+static const char *
+step_bad_frame_diagnostics_are_the_frames(dw1000_t *dw, struct fx *f)
+{
+    static const struct dw1000_emulation_rx_diagnostics first = {
+	.rxpacc   = 0x101, .rxpacc_nosat = 0x102,
+	.fp_index = 0x1103, .fp_ampl1 = 0x1104, .fp_ampl2 = 0x1105,
+	.fp_ampl3 = 0x1106, .std_noise = 0x1107, .cir_pwr = 0x1108,
+    };
+    static const struct dw1000_emulation_rx_diagnostics second = {
+	.rxpacc   = 0x201, .rxpacc_nosat = 0x202,
+	.fp_index = 0x2203, .fp_ampl1 = 0x2204, .fp_ampl2 = 0x2205,
+	.fp_ampl3 = 0x2206, .std_noise = 0x2207, .cir_pwr = 0x2208,
+    };
+    uint32_t    st;
+    const char *why;
+
+    g_config->rxauto = 0;
+    if ((why = restart(dw, f)) != NULL)
+	goto done;
+    memset(&bad_diag_probe, 0, sizeof(bad_diag_probe));
+    g_config->cb.rx_bad_frame = cb_rx_bad_diag;
+
+    /* The good frame, reported and read out. */
+    dw1000_emulation_rx_default(g_emulation,
+	&(struct dw1000_emulation_rx_plan){ .diag = first,
+					    .carrier_integrator = 1111 });
+    if ((why = deliver(dw, f)) != NULL)
+	goto done;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st)) {
+	why = REASON("no RXFCG for the good frame (status 0x%08" PRIx32 ")",
+		     st);
+	goto done;
+    }
+    dw1000_process_events(dw);
+    dw1000_txrx_off(dw);
+
+    /* The damaged one. */
+    dw1000_emulation_rx_default(g_emulation,
+	&(struct dw1000_emulation_rx_plan){ .diag = second,
+					    .carrier_integrator = -2222 });
+    fx_lock(f)->corrupt = 0;
+    fx_unlock(f);
+    if ((why = deliver(dw, f)) != NULL)
+	goto done;
+    if (! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCE, &st)) {
+	why = REASON("no RXFCE for the damaged frame (status 0x%08" PRIx32
+		     ")", st);
+	goto done;
+    }
+    bad_diag_probe.active = true;
+    dw1000_process_events(dw);
+    bad_diag_probe.active = false;
+
+    printf("    rx_bad_frame: " DIAG_FMT ", car_int %ld (live nosat %u,"
+	   " live car_int %ld)\n", DIAG_ARGS(bad_diag_probe.diag),
+	   (long)bad_diag_probe.car_int, (unsigned)bad_diag_probe.nosat_live,
+	   (long)bad_diag_probe.car_int_live);
+
+    if (bad_diag_probe.count != 1) {
+	why = REASON("rx_bad_frame ran %u times, want 1",
+		     bad_diag_probe.count);
+	goto done;
+    }
+    if (bad_diag_probe.nosat_live != second.rxpacc_nosat ||
+	bad_diag_probe.car_int_live != -2222) {
+	why = "the model does not hold the damaged frame's values live:"
+	      " the step proves nothing";
+	goto done;
+    }
+    if (! diag_is(&bad_diag_probe.diag, &second)) {
+	why = REASON("rx_bad_frame was handed " DIAG_FMT ", the damaged"
+		     " frame's are " DIAG_FMT,
+		     DIAG_ARGS(bad_diag_probe.diag), DIAG_ARGS(second));
+	goto done;
+    }
+    if (bad_diag_probe.car_int != -2222)
+	why = REASON("rx_bad_frame was handed carrier integrator %ld, the"
+		     " damaged frame's is -2222",
+		     (long)bad_diag_probe.car_int);
+
+done:
+    dw1000_emulation_rx_default(g_emulation, NULL);
+    g_config->cb.rx_bad_frame = NULL;
+    g_config->rxauto = 1;
+    return why;
+}
+
 int
 main(void)
 {
@@ -3103,6 +3294,10 @@ main(void)
     step("errata RX-1 long send before the pass",
                                     step_errata_rx1_unreported(&dw, f));
 #endif
+#if DW1000_WITH_SPI_COUNT && DW1000_WITH_EXTENDED_SEND
+    step("a refused extended send writes none of its frame",
+                                    step_extended_refusal_writes_nothing(&dw, f));
+#endif
     step("frame held across txrx_off",
                                     step_hold_survives_txrx_off(&dw, f));
     step("a queued frame survives rx_start",
@@ -3134,6 +3329,8 @@ main(void)
 
     step("a bad frame reaches rx_bad_frame before rx_error",
                                     step_rx_bad_frame(&dw, f));
+    step("double buffered, a bad frame's diagnostics are the frame's",
+                                    step_bad_frame_diagnostics_are_the_frames(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

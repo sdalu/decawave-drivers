@@ -156,9 +156,25 @@ _dw1000_tx_prepare_data_send(
     return length;
 }
 
+/* Whether the chip can be handed this frame at all: the refusals a
+ * send makes from the frame's length, with nothing written. */
 static inline int
-_dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
+_dw1000_tx_frame_check(dw1000_t *dw, size_t length, int tx_mode)
 {
+    // Refuse a frame the chip cannot carry, first: a permanent refusal,
+    // whatever buffer is held, and one that costs no SPI access.
+    // dw1000_tx_fctrl() refuses one too; checked here as well because
+    // the length it is handed has the CRC added, and an add that wraps
+    // would hand it a short frame it accepts.
+    // The frame the chip appends the CRC to is the one that must fit, so
+    // the payload is held to the maximum less the CRC, and is compared
+    // before the CRC is added: a length within the CRC of SIZE_MAX would
+    // wrap to a short frame and be accepted.
+    const size_t crc = (tx_mode & DW1000_TX_NO_AUTO_CRC)
+	             ? 0 : DW1000_CRC_LENGTH;
+    if (length > dw1000_tx_get_frame_maxsize(dw) - crc)
+	return DW1000_TX_ERR_FRAME_SIZE;
+
     /* Errata 1.4 §3.2 (RX-1). "The 129th octet (i.e. buffer offset
      * index[128]) of the second RX buffer (i.e. the one accessed when
      * HSRBP = 1) gets corrupted when the user writes TX data at offsets
@@ -189,25 +205,28 @@ _dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
     if (dw->config->dblbuff && (length > 128) &&
 	(dw->rx_held || _dw1000_rx_unread(dw)))
 	return DW1000_TX_ERR_BUFFER_HELD;
+    return 0;
+}
 
-    // Refuse a frame the chip cannot carry. dw1000_tx_fctrl() refuses
-    // one too, and its answer is returned below; checked here as well
-    // because the length it is handed has the CRC added, and an add
-    // that wraps would hand it a short frame it accepts.
-    // The frame the chip appends the CRC to is the one that must fit, so
-    // the payload is held to the maximum less the CRC, and is compared
-    // before the CRC is added: a length within the CRC of SIZE_MAX would
-    // wrap to a short frame and be accepted.
-    const size_t crc = (tx_mode & DW1000_TX_NO_AUTO_CRC)
-	             ? 0 : DW1000_CRC_LENGTH;
-    if (length > dw1000_tx_get_frame_maxsize(dw) - crc)
-	return DW1000_TX_ERR_FRAME_SIZE;
-
+/* TX_FCTRL for a frame _dw1000_tx_frame_check() has accepted */
+static inline int
+_dw1000_tx_write_fctrl(dw1000_t *dw, size_t length, int tx_mode)
+{
     // Adjust data length if CRC is automatically appended
-    length += crc;
+    if (! (tx_mode & DW1000_TX_NO_AUTO_CRC))
+	length += DW1000_CRC_LENGTH;
 
     // Set frame control parameters
     return dw1000_tx_fctrl(dw, length, 0, tx_mode);
+}
+
+static inline int
+_dw1000_tx_prepare_fctrl(dw1000_t *dw, size_t length, int tx_mode)
+{
+    const int rc = _dw1000_tx_frame_check(dw, length, tx_mode);
+    if (rc < 0)
+	return rc;
+    return _dw1000_tx_write_fctrl(dw, length, tx_mode);
 }
 
 #if DW1000_WITH_EXTENDED_SEND
@@ -290,18 +309,18 @@ _dw1000_tx_latency_sample(dw1000_t *dw, bool refused, uint64_t dated)
 }
 #endif
 
+/* What an embedded timestamp asks of the mode and of the frame, for
+ * the extended send to settle before it writes anything to the chip.
+ * Returns the timestamp's size in octets, or the refusal. */
 static inline int
-_dw1000_tx_prepare_delayed_embed_timestamp(
-	dw1000_t *dw, struct iovec *iovec, int iovcnt,
-	size_t offset, size_t length, uint32_t delay, int tx_mode,
-	dw1000_tx_dated_t *dated)
+_dw1000_tx_embed_check(int tx_mode, size_t offset, size_t length)
 {
     /* The mode is the caller's, so both fields are validated with a
-     * return, and before anything is written to the chip: an assertion
-     * would abort the host on a port where DW1000_ASSERT is assert(),
-     * and be compiled out on the others, leaving `size` at 0 or `data`
-     * unfilled and the frame sent without its timestamp, silently,
-     * since the caller's copy would be left unfilled too.
+     * return: an assertion would abort the host on a port where
+     * DW1000_ASSERT is assert(), and be compiled out on the others,
+     * leaving the size at 0 or the timestamp unfilled and the frame
+     * sent without it, silently, since the caller's copy would be left
+     * unfilled too.
      */
     size_t size;
     switch(tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP_SIZE_MASK) {
@@ -324,9 +343,9 @@ _dw1000_tx_prepare_delayed_embed_timestamp(
 	return DW1000_TX_ERR_MODE;
 
     /* The timestamp has to fit inside the frame the caller described.
-     * Neither write below says otherwise if it does not:
+     * Neither write of it says otherwise if it does not:
      * dw1000_tx_write_frame_data() clamps to the 1024 byte transmit
-     * buffer, not to the frame length already in TX_FCTRL, so bytes
+     * buffer, not to the frame length TX_FCTRL holds, so bytes
      * past the end are written where nothing transmits them, and
      * _dw1000_iovec_write() drops the same bytes from the caller's copy
      * by design. The frame would go out carrying a truncated timestamp,
@@ -338,7 +357,17 @@ _dw1000_tx_prepare_delayed_embed_timestamp(
      */
     if ((offset > length) || ((length - offset) < size))
 	return DW1000_TX_ERR_TIMESTAMP;
+    return (int)size;
+}
 
+/* @p size is the one _dw1000_tx_embed_check() answered for this mode,
+ * offset and length. */
+static inline int
+_dw1000_tx_prepare_delayed_embed_timestamp(
+	dw1000_t *dw, struct iovec *iovec, int iovcnt,
+	size_t offset, size_t size, uint32_t delay, int tx_mode,
+	dw1000_tx_dated_t *dated)
+{
     uint8_t  data[8] = { 0 };
     uint64_t time;
 
@@ -521,16 +550,21 @@ _dw1000_tx_extended_vsendv(
     if (! _dw1000_tx_idle(dw, &idled))
 	return DW1000_TX_ERR_BUSY;
 
-    // Frame control, then data: a frame too long, or one Errata RX-1
-    // forbids, is refused before any octet is written
+    // Every refusal the arguments alone decide comes before any octet
+    // is written: a frame too long, one Errata RX-1 forbids and, for an
+    // embedded timestamp, the first attempt's lead, the mode and the
+    // offset. Frame control, then data, follow them.
     size_t length = _dw1000_tx_iovec_length(dw, iovec, iovcnt);
-    int    prep   = _dw1000_tx_prepare_fctrl(dw, length, tx_mode);
+    int    prep   = _dw1000_tx_frame_check(dw, length, tx_mode);
     if (prep < 0)
 	return _dw1000_tx_refused(dw, idled, prep);
-    (void)_dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
 
     // If not embedding timestamp, send it now
     if (! (tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP)) {
+	prep = _dw1000_tx_write_fctrl(dw, length, tx_mode);
+	if (prep < 0)
+	    return _dw1000_tx_refused(dw, idled, prep);
+	(void)_dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
 	return _dw1000_tx_refused(dw, idled,
 				  _dw1000_tx_start(dw, tx_mode, NULL));
     }
@@ -586,6 +620,20 @@ _dw1000_tx_extended_vsendv(
 	retry_delay = va_arg(ap, uint32_t);
     }
 
+    // The first attempt's lead (the check is the one below, which says
+    // why), the mode and the offset: refused here, the chip untouched
+    if ((delay == 0) || (delay <= dw->tx_ton))
+	return _dw1000_tx_refused(dw, idled, DW1000_TX_ERR_LEAD);
+    const int size = _dw1000_tx_embed_check(tx_mode, offset, length);
+    if (size < 0)
+	return _dw1000_tx_refused(dw, idled, size);
+
+    // Frame control, then data
+    prep = _dw1000_tx_write_fctrl(dw, length, tx_mode);
+    if (prep < 0)
+	return _dw1000_tx_refused(dw, idled, prep);
+    (void)_dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
+
  retry:
     // Check the lead time is one the chip can honour.
     //
@@ -594,8 +642,8 @@ _dw1000_tx_extended_vsendv(
     // programming marks the *end* of the SFD, so the chip has to be
     // transmitting dw->tx_ton earlier than that (APS022 §5.4, figure 5).
     // Refuse here rather than leave it to the chip, which would report it
-    // as HPDWARN one layer down; diagnosable, but only after the frame
-    // and its timestamp have been written for nothing.
+    // as HPDWARN one layer down; diagnosable, but only after the
+    // timestamp has been written for nothing.
     //
     // Every lead reaches this the same way, so the test guards them all:
     // the pair set by dw1000_tx_set_default_delay() as much as one the
@@ -606,8 +654,8 @@ _dw1000_tx_extended_vsendv(
 
     // Prepare embedded timestamp and start transmit
     prep = _dw1000_tx_prepare_delayed_embed_timestamp(dw, iovec, iovcnt,
-						      offset, length, delay,
-						      tx_mode, &dated);
+						      offset, (size_t)size,
+						      delay, tx_mode, &dated);
     if (prep < 0)
 	return _dw1000_tx_refused(dw, idled, prep);
     // The dating read stands for the arming, and DX_TIME is the one

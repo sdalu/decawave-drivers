@@ -1158,6 +1158,18 @@ struct dw1000 {
                             //  shown it taken yet, so the chip's stale
                             //  record may stand without the receiver
                             //  being lost (_dw1000_rx_stale())
+    uint8_t  rx_exposed;    // Single buffered: the receiver has been up
+                            //  since the frame-ready flags were last
+                            //  known clear with the chip idle, so a
+                            //  frame may stand unreported in the one
+                            //  buffer: a host's dw1000_rx_start() asks
+                            //  the chip before it enables over it
+    uint8_t  rx_w4r_taken;  // The completion that booked RX_W4R was
+                            //  taken outside the status word of a pass
+                            //  (dw1000_tx_clear_status_done(), a send or
+                            //  a start made over it): an RXFCG the next
+                            //  pass reports may be a frame from before
+                            //  the send, WAIT4RESP's receiver still up
 
     // The frame being reported
     uint16_t rxpacc_nosat;  // Sampled for the frame being reported:
@@ -1327,6 +1339,7 @@ static inline bool _dw1000_w4r(const dw1000_t *dw) {
  *  found never to have begun. IDLE, from anywhere. */
 static inline void _dw1000_state_off(dw1000_t *dw) {
     dw->state = DW1000_STATE_IDLE;
+    dw->rx_w4r_taken = 0;
 }
 /** @internal A send was started: TX, or TX_W4R when it will leave the
  *  receiver up. Never over a send in progress, which its callers have
@@ -1334,6 +1347,9 @@ static inline void _dw1000_state_off(dw1000_t *dw) {
 static inline void _dw1000_state_tx_started(dw1000_t *dw, bool w4r) {
     DW1000_ASSERT(! _dw1000_tx_pending(dw), "send over a send");
     dw->state = w4r ? DW1000_STATE_TX_W4R : DW1000_STATE_TX;
+    dw->rx_w4r_taken = 0;
+    if (w4r)
+	dw->rx_exposed = 1;             // WAIT4RESP's receiver, to come
 }
 /** @internal The send is over: IDLE, or the receiver WAIT4RESP put up.
  *  A state the good-frame branch of the same pass has already moved on
@@ -1344,12 +1360,23 @@ static inline void _dw1000_state_tx_done(dw1000_t *dw) {
     else if (dw->state == DW1000_STATE_TX_W4R)
 	dw->state = DW1000_STATE_RX_W4R;
 }
+/** @internal The send is over, its completion taken outside the status
+ *  word of a pass: as _dw1000_state_tx_done(), and an RX_W4R booked this
+ *  way is marked (dw->rx_w4r_taken). A frame that stood unreported from
+ *  before the send is found by a later pass without the completion
+ *  beside it, and that pass must not take it for the response. */
+static inline void _dw1000_state_tx_taken(dw1000_t *dw) {
+    _dw1000_state_tx_done(dw);
+    dw->rx_w4r_taken = (dw->state == DW1000_STATE_RX_W4R);
+}
 /** @internal The receiver was enabled, by the host or by the driver:
  *  RX. Never over a send in progress: an RXENAB is not written on top
  *  of a frame on the air. */
 static inline void _dw1000_state_rx_started(dw1000_t *dw) {
     DW1000_ASSERT(! _dw1000_tx_pending(dw), "receiver over a send");
     dw->state = DW1000_STATE_RX;
+    dw->rx_exposed   = 1;
+    dw->rx_w4r_taken = 0;
 }
 /** @internal The receiver the driver has just restarted stands in for
  *  the one WAIT4RESP had put up, the response still expected: RX_W4R,
@@ -1375,8 +1402,10 @@ static inline void _dw1000_state_rx_answered(dw1000_t *dw,
 static inline void _dw1000_state_rx_frame_in(dw1000_t *dw,
 					     bool beside_completion) {
     if (! _dw1000_tx_pending(dw) &&
-	! (beside_completion && (dw->state == DW1000_STATE_RX_W4R)))
+	! (beside_completion && (dw->state == DW1000_STATE_RX_W4R))) {
 	dw->state = DW1000_STATE_IDLE;
+	dw->rx_exposed = 0;     // the frame's flags are cleared, the chip idle
+    }
 }
 /** @internal A frame reported beside a send's own completion is taken
  *  for the response that send expected, and the receiver is the
@@ -1384,6 +1413,7 @@ static inline void _dw1000_state_rx_frame_in(dw1000_t *dw,
  *  afresh (_dw1000_rx_reconcile()). */
 static inline void _dw1000_state_rx_retake(dw1000_t *dw) {
     dw->state = DW1000_STATE_IDLE;
+    dw->rx_w4r_taken = 0;
 }
 
 
@@ -2533,7 +2563,8 @@ typedef struct dw1000_tx_dated {
  * @details For a call that leaves the transceiver idle with no
  *          completion to come: a refused send, a delayed start
  *          cancelled as too late, dw1000_configure(), a polling host's
- *          dw1000_tx_clear_status_done(). Nothing unless
+ *          dw1000_tx_clear_status_done() and
+ *          dw1000_rx_clear_status_done(). Nothing unless
  *          the state is IDLE with dw->rx_want set; nothing inside a
  *          pass, which makes the enable itself after its callbacks,
  *          unless @p own double buffered; nothing single buffered
@@ -2882,7 +2913,7 @@ dw1000_tx_clear_status_done(dw1000_t *dw)
     // the next frame, for a host that polls instead of calling
     // dw1000_process_events(). Without this a polling host would see
     // every send after its first refused.
-    _dw1000_state_tx_done(dw);
+    _dw1000_state_tx_taken(dw);
 
     // Trigger clearing of the TX events by setting them to 1
     // UM §7.2.17: System Event Status Register
@@ -3135,7 +3166,12 @@ void dw1000_rx_set_frame_filtering(dw1000_t *dw, uint16_t bitmask);
  *                   the rx_error callback, its status
  *                   @p DW1000_FLG_SYS_STATUS_HPDWARN with no receive
  *                   error bit. Without an rx_error callback nothing
- *                   reports it.
+ *                   reports it. Recorded the same way single buffered
+ *                   over a frame landed and not yet reported, which the
+ *                   enable would receive over: the receiver comes up at
+ *                   the end of the dw1000_process_events() that reports
+ *                   the frame. One SYS_STATUS read there, paid while the
+ *                   receiver has been up since the last frame reported.
  * @retval <0        Refused, one of @ref RxError:
  *                   @p DW1000_RX_ERR_TOO_LATE when
  *                   @p DW1000_RX_DELAYED_START and
@@ -3326,6 +3362,15 @@ dw1000_rx_is_status_done(dw1000_t *dw)
  *          it: at once, or, while a transmission is in flight, owed to
  *          the next dw1000_rx_start().
  *
+ *          The reception is over for a polling host here, no pass
+ *          following, so the state is booked from the status read: a
+ *          good frame ends the wait for a response
+ *          (dw1000_tx_is_expecting_response()), and a receiver the chip
+ *          has stopped is said down. A receiver the host wants
+ *          (rx_keep_on, a dw1000_rx_start() recorded over a send) is
+ *          then put back: one status read more single buffered, and
+ *          the enable.
+ *
  * @param[in]  dw       driver context
  */
 static inline
@@ -3348,6 +3393,29 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
 	else
 	    _dw1000_rx_reset(dw);
     }
+
+    // No pass books this reception, so the state follows the status
+    // here, or it says a receiver is up, or a response waited for, over
+    // a chip that is idle. Under RXAUTR the chip enables the receiver
+    // again by itself, after a good frame double buffered and after an
+    // error in both modes, never after a timeout: the state then keeps
+    // the receiver up. Nothing over a send on the air, whose events
+    // these are not.
+    const bool rxautr = (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) != 0;
+    if (status & DW1000_FLG_SYS_STATUS_RXFCG) {
+	_dw1000_state_rx_answered(dw, false);
+	if (! (dw->config->dblbuff && rxautr))
+	    _dw1000_state_rx_frame_in(dw, false);
+    } else if ((status & (DW1000_MSK_SYS_STATUS_ALL_RX_TO |
+			  DW1000_MSK_SYS_STATUS_ALL_RX_ERR)) &&
+	       ! _dw1000_tx_pending(dw) &&
+	       (! rxautr || (status & DW1000_MSK_SYS_STATUS_ALL_RX_TO))) {
+	_dw1000_state_off(dw);
+    }
+
+    // The receiver the policy keeps on, or a start recorded over a
+    // send, is put back now, as the end of the pass would have
+    _dw1000_rx_restore(dw, false);
 }
 
 

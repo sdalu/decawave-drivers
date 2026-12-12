@@ -15,11 +15,14 @@
  * already there has set. The complement is taken at the width of @p v
  * ((v) & 0u has its type): a mask or flag typed unsigned int, as those
  * reaching bit 31 are, would otherwise zero-extend and clear bits 32 and
- * up of a 64-bit value (SYS_STATUS, TX_FCTRL). */
+ * up of a 64-bit value (SYS_STATUS, TX_FCTRL). @p val is shifted at that
+ * width too: an int, or a promoted uint8_t, shifted into bit 31 is
+ * undefined. */
 #define DW1000_SET_VAL(v, type, val)					\
     do {								\
 	(v) = ((v) & ~(((v) & 0u) | (DW1000_MSK_##type))) |		\
-	      (((val) << (DW1000_SFT_##type)) & (DW1000_MSK_##type));	\
+	      (((((v) & 0u) | (val)) << (DW1000_SFT_##type)) &		\
+	       (DW1000_MSK_##type));					\
     } while(0)
 
 #define DW1000_GET_FLG(v, type)						\

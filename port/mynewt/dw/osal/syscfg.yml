@@ -8,20 +8,20 @@
 # Settings this app defines.
 syscfg.defs:
     DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH:
-        description: 'Add support for DecaWave proprietary preample. Use TRUE to enable, or FALSE to disable'
-        value: 'TRUE'
+        description: 'Add support for DecaWave proprietary preample. 1 to enable, 0 to disable'
+        value: 1
     DW1000_WITH_PROPRIETARY_SFD:
-        description: 'Add support for DecaWave proprietary start of frame delivery. Use TRUE to enable, or FALSE to disable'
-        value: 'FALSE'
+        description: 'Add support for DecaWave proprietary start of frame delivery. 1 to enable, 0 to disable'
+        value: 0
     DW1000_WITH_PROPRIETARY_LONG_FRAME:
-        description: 'Add support for DecaWave proprietary long frame support. Use TRUE to enable, or FALSE to disable'
-        value: 'FALSE'
+        description: 'Add support for DecaWave proprietary long frame support. 1 to enable, 0 to disable'
+        value: 0
     DW1000_WITH_SFD_TIMEOUT:
-        description: 'Add support for user defined SFD timeout. Use TRUE to enable, or FALSE to disable'
-        value: 'FALSE'
+        description: 'Add support for user defined SFD timeout. 1 to enable, 0 to disable'
+        value: 0
     DW1000_WITH_SFD_TIMEOUT_DEFAULT:
-        description: 'Use default SFD timeout value instead of computed one. Use TRUE to enable, or FALSE to disable'
-        value: 'FALSE'
+        description: 'Use default SFD timeout value instead of computed one. 1 to enable, 0 to disable'
+        value: 0
     DW1000_SFD_TIMEOUT_DEFAULT:
         description: 'Value for default SFD timeout. Can be between 1 and 65535, but useful values are usually between 120 and 4161'
         value: 'DW1000_SFD_TIMEOUT_MAX'

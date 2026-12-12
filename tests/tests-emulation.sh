@@ -35,9 +35,10 @@
 # smoke is built twice: the second build turns on the driver's
 # accumulator read and the model's test hooks, whose fill knob gives the
 # accumulator a content, and runs three more steps on it.
-# smoke is built a third time as smoke_asan with -fsanitize=address:
-# the destroy-before-close step fails there, and only there, when the
-# reader calls into the freed model.
+# smoke is built a third time as smoke_asan with -fsanitize=address
+# and undefined: the destroy-before-close step fails there, and only
+# there, when the reader calls into the freed model; undefined behaviour
+# (a shift into the sign bit in the register macros) stops it.
 # smoke is built a fourth time as smoke_tsan with -fsanitize=thread: a
 # data race between the model's threads, or between them and the node,
 # fails it, any ThreadSanitizer report counting even when the steps pass.
@@ -130,7 +131,7 @@ for t in $tests; do
     timing_chipclock)  file=timing
 		       extra=-DDW1000_HOST_CLOCK=0 ;;
     smoke_asan)	       file=smoke
-		       extra="-fsanitize=address -g" ;;
+		       extra="-fsanitize=address,undefined -fno-sanitize-recover=undefined -g" ;;
     smoke_tsan)	       file=smoke
 		       extra="-fsanitize=thread -g" ;;
     *)		       file=$t

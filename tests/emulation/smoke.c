@@ -371,6 +371,15 @@ step_reg_macros_64(void)
     if ((f >> 32) != 0x55)
 	return REASON("SET_VAL(TX_FCTRL_TXBOFFS) on a 40-bit TX_FCTRL lost"
 		      " its top byte: 0x%010" PRIx64, f);
+
+    /* A value of a signed or promoted type shifted to bit 31: the macro
+     * shifts at the register's width, or UBSan (smoke_asan) stops here */
+    uint32_t chan  = 0;
+    uint8_t  pcode = 24;
+    DW1000_SET_VAL(chan, CHAN_CTRL_RX_PCODE, pcode);
+    if (chan != UINT32_C(0xC0000000))
+	return REASON("SET_VAL(CHAN_CTRL_RX_PCODE, 24) gave 0x%08" PRIx32
+		      ", want 0xc0000000", chan);
     return NULL;
 }
 
