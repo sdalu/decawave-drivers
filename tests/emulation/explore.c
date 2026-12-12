@@ -1287,10 +1287,6 @@ static const struct {
     { "O1", "O1: dw1000_txrx_off() with both buffers held leaves RXFCG"
 	    " standing over a frame (the status clear does not take)",
       "double-auto-nokeep-event-none rx,~good,tx@good#1,off" },
-    { "B1", "B1: an HRBPT hands back the host's buffer with a frame in it"
-	    " never reported (both buffers held, two toggles in one pass)",
-      "double-auto-keep-event-none"
-      " rx,tx_resp@good#1,tx_resp@tx_done#1,pass@good#2" },
     { "P1", "P1: dw1000_rx_clear_status_done() books a state the chip is"
 	    " not in (invariant.h (i) or (ii) at its exit)",
       "double-auto-nokeep-poll-none rx,~good,~fwto" },

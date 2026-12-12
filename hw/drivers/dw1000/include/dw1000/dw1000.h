@@ -1205,6 +1205,8 @@ struct dw1000 {
                             //  live registers already the newer frame's,
                             //  or after an enable over it under RXAUTR
                             //  (rx_enabled_over)
+    uint32_t rx_off_status; // SYS_STATUS as the last TRXOFF's mask hold
+                            //  read it, the receiver off (0: no read)
 
     // The send in progress
     uint16_t tx_length;    // Frame length of the send in progress, CRC

@@ -1182,6 +1182,15 @@ changes since 1.8.1 a host may have to act on.
   the recovery aligns the buffer pointers whatever the host's buffer
   shows, where a frame the overrun corrupted (UM 4.3.5) kept the host
   on it and the next pass reported it. No SPI access more.
+- Double buffered, a frame `WAIT4RESP`'s receiver takes during the
+  pass that reports another beside the send's completion is reported
+  by the next pass. The pass took both buffers as held only from its
+  status read, so its clear wiped that frame's flags and two toggles
+  handed it back to the chip unreported. The status read the `TRXOFF`
+  already makes says both are held now; `dw1000_t` gains
+  `rx_off_status`, internal. The older frame's `DRX_RXPACC_NOSAT`,
+  `DRX_CAR_INT` and `LDE_THRESH` are then reported unknown, as with
+  both buffers held. No SPI access more.
 - A delayed send refused as `DW1000_TX_ERR_TOO_LATE` clears `TXFRB`,
   `TXPRS` and `TXPHS` with it, as `dw1000_txrx_off()` does over a send:
   refused on `TXPUTE`, its preamble may have begun before the `TRXOFF`,

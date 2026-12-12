@@ -611,6 +611,7 @@ void _dw1000_softreset(dw1000_t *dw) {
     dw->rx_exposed    = 0;
     dw->rx_enabled_over = 0;
     dw->rx_live_kept    = 0;
+    dw->rx_off_status   = 0;
     dw->rx_delayed    = 0;
     dw->rx_want       = DW1000_RX_WANT_NONE;
     dw->rx_want_mode  = DW1000_RX_IMMEDIATE;

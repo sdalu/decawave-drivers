@@ -902,7 +902,7 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
     // frame's"). The chip's record of an earlier reception reads the
     // same way without the detect bits and never gets here
     // (_dw1000_rx_stale()), nor does the frame whose LDE run was cut.
-    const bool both_held = cfg->dblbuff &&
+    bool both_held = cfg->dblbuff &&
 	(((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
 	 ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0));
 
@@ -970,8 +970,23 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    // this pass's callbacks would find the state IDLE, skip its
 	    // own idle, and write its start into a listening receiver,
 	    // which drops it.
-	    if (dw->state == DW1000_STATE_RX_W4R)
+	    // A frame that receiver took since the status read leaves both
+	    // buffers held: the word the TRXOFF's mask hold read, the
+	    // receiver off, says so (rx_off_status). Taken for both held
+	    // from here, the clear below spares that frame's swinging bits
+	    // and the toggle after rx_ok lands the host on it, one toggle
+	    // for the one frame reported. The samples taken above may be
+	    // that newer frame's: reported lost. No read of its own.
+	    if (dw->state == DW1000_STATE_RX_W4R) {
 		_dw1000_txrx_off(dw, 0);
+		if (! both_held && (dw->rx_off_status != 0) &&
+		    (((dw->rx_off_status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+		     ((dw->rx_off_status & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
+		    both_held = true;
+		    dw->rx_live_kept = 0;
+		    _dw1000_rx_sample_live(dw, true);
+		}
+	    }
 	    _dw1000_state_rx_retake(dw);
 	    if (dw->rx_want != DW1000_RX_WANT_KEEP)
 		dw->rx_want = DW1000_RX_WANT_ONCE;
@@ -1525,8 +1540,10 @@ static bool _dw1000_rx_irq_holdable(dw1000_t *dw, uint32_t clear) {
     const uint32_t dropped = DW1000_FLG_SYS_STATUS_RXFCG |
 			     DW1000_FLG_SYS_STATUS_RXFCE;
     uint32_t kept = 0;
-    if ((clear & dropped) != dropped)
+    if ((clear & dropped) != dropped) {
 	kept = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+	dw->rx_off_status = kept;
+    }
     return ! (kept & DW1000_FLG_SYS_STATUS_RXFCE) &&
 	   (! (kept & DW1000_FLG_SYS_STATUS_RXFCG) || _dw1000_rx_stale(kept));
 }
@@ -1627,6 +1644,7 @@ void _dw1000_trxoff_tail(dw1000_t *dw, uint32_t clear, unsigned how) {
     // Not masked before the TRXOFF, SYS_MASK is written only when the
     // hold changes it, and then once: the wake release writes it, when
     // there is one.
+    dw->rx_off_status = 0;
     const bool hold = (how & _DW1000_TRXOFF_HOLD) && dw->config->dblbuff &&
 		      ! dw->rx_irq_held && _dw1000_rx_irq_holdable(dw, clear);
     if (hold)

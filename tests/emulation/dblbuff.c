@@ -3715,6 +3715,7 @@ static struct {
     unsigned       id;
     bool           landed;
     bool           in_rx;      /* the receiver was on to take it */
+    bool           release;    /* a held completion instead (fx_release_held()) */
     const uint8_t *frame;
     size_t         len;
 } gap_land;
@@ -3728,7 +3729,9 @@ gap_land_now(void)
     if ((gap_land.countdown == 0) || (--gap_land.countdown != 0))
 	return;
     gap_land.in_rx = E_IS_STATE(&g_emulation->core, RX);
-    if (gap_land.frame != NULL)
+    if (gap_land.release)
+	(void)fx_release_held(g_fx);
+    else if (gap_land.frame != NULL)
 	fx_deliver(g_fx, 0, gap_land.frame, gap_land.len, false);
     else {
 	len = fx_burst_frame(frame, gap_land.id);
@@ -3766,6 +3769,7 @@ gap_land_disarm(void)
 {
     gap_land.countdown = 0;
     gap_land.frame     = NULL;
+    gap_land.release   = false;
     dw1000_emulation_gap_hook(g_emulation, NULL, NULL);
     dw1000_emulation_read_hook(g_emulation, NULL, NULL);
 }
@@ -4188,6 +4192,83 @@ step_v1_overrun_reports_no_frame(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* B1, the explorer's double-auto-keep-event
+ * 'rx,tx_resp@good#1,tx_resp@tx_done#1,pass@good#2': RXAUTR, rx_keep_on,
+ * the receiver up, a response-expected send a frame lands in before its
+ * TRXOFF, a second send asked while the first is on the air, its
+ * completion landing in that call, then the pass, a second frame landing
+ * in it after its status read. The pass reports the first frame beside
+ * the completion and takes WAIT4RESP's receiver down: the second frame,
+ * taken by that receiver, leaves both buffers held. One toggle for the
+ * one frame reported: the second frame, its flags kept, is reported by
+ * the next pass, never handed back to the chip unreported.
+ */
+static const char *
+b1_run(dw1000_t *dw, struct fx *f)
+{
+    static uint8_t payload[20];
+    const char    *why;
+
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    fx_quiet(f);
+    fx_lock(f)->hold_for_step = true;
+    fx_unlock(f);
+    gap_land_arm(1, 1);
+    (void)dw1000_tx_send(dw, payload, sizeof(payload),
+			 DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED);
+    gap_land_disarm();
+    fx_quiet(f);
+    if (! gap_land.landed || ! gap_land.in_rx || ! hold_taken(f))
+	return "the first frame or the send never happened: the step"
+	       " proves nothing";
+
+    gap_land_arm(1, 0);
+    gap_land.release = true;
+    (void)dw1000_tx_send(dw, payload, sizeof(payload),
+			 DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED);
+    gap_land_disarm();
+    fx_quiet(f);
+    if (! gap_land.landed)
+	return "the completion never landed in the second send: the step"
+	       " proves nothing";
+
+    gap_land_arm(2, 2);
+    dw1000_process_events(dw);
+    gap_land_disarm();
+    fx_quiet(f);
+    if (! gap_land.landed || ! gap_land.in_rx)
+	return "the second frame never landed in the pass: the step proves"
+	       " nothing";
+    seq_drain(dw);
+
+    if ((seq_probe.rx_ok != 2) || (seq_probe.ids[0] != 1) ||
+	(seq_probe.ids[1] != 2))
+	return REASON("rx_ok ran %u times (ids %d, %d), want frames 1 and 2:"
+		      " the second, landed in the pass, was handed back to the"
+		      " chip unreported (status 0x%08" PRIx32 ")",
+		      seq_probe.rx_ok, seq_probe.ids[0], seq_probe.ids[1],
+		      sys_status(dw));
+    return NULL;
+}
+
+static const char *
+step_b1_one_toggle_per_frame(dw1000_t *dw, struct fx *f)
+{
+    const char *why = b1_run(dw, f);
+    fx_lock(f)->hold_for_step = false;
+    fx_unlock(f);
+    (void)fx_release_held(f);
+    seq_end(dw);
+    return why;
+}
+
 
 int
 main(void)
@@ -4389,6 +4470,8 @@ main(void)
                                     step_e2_pass_spares_frame(&dw, f));
     step("V1: no frame is reported after an overrun's recovery",
                                     step_v1_overrun_reports_no_frame(&dw, f));
+    step("B1: one toggle per frame reported, both buffers held in the pass",
+                                    step_b1_one_toggle_per_frame(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);
