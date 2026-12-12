@@ -14056,6 +14056,241 @@ step_frame_filtered_out_pass(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+
+/*----------------------------------------------------------------------*/
+/* Automatic acknowledgement (UM 5.3) and W4R_TIM (UM 5.4)              */
+/*----------------------------------------------------------------------*/
+
+#define ACK_TIM_SYMBOLS 10      /* ACK_RESP_T.ACK_TIM for these steps */
+
+/* AUTOACK and ACK_TIM on the chip and in the driver's copy, frame
+ * filtering on for data frames: ff_begin() first. */
+static void
+autoack_on(dw1000_t *dw)
+{
+    dw1000_rx_set_frame_filtering(dw, DW1000_FF_DATA);
+    dw->reg.sys_cfg |= DW1000_FLG_SYS_CFG_AUTOACK;
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE,
+			dw->reg.sys_cfg);
+    _dw1000_reg_write32(dw, DW1000_REG_ACK_RESP_T, DW1000_OFF_NONE,
+			(uint32_t)ACK_TIM_SYMBOLS << DW1000_SFT_ACK_RESP_T_ACK_TIM);
+}
+
+/* ff_end() after it. */
+static void
+autoack_off(dw1000_t *dw)
+{
+    dw->reg.sys_cfg &= ~DW1000_FLG_SYS_CFG_AUTOACK;
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE,
+			dw->reg.sys_cfg);
+    _dw1000_reg_write32(dw, DW1000_REG_ACK_RESP_T, DW1000_OFF_NONE, 0);
+}
+
+/* The model's automatic ACK: a data frame to this node with the ACK
+ * request bit, AUTOACK and frame filtering on, raises AAT with RXFCG;
+ * ACK_TIM symbols on the chip sends the 5-octet acknowledgement of its
+ * sequence number, and TXFRS. Single buffered, RXAUTR off: the chip is
+ * idle after it.
+ */
+static const char *
+autoack_sends_ack_frozen(dw1000_t *dw, struct fx *f)
+{
+    uint8_t     req[FF_FRAME_MAX];
+    size_t      len = ff_frame(req, 1, true, FF_PAN, FF_SHORT, 0x5C);
+    const char *why = NULL;
+    uint32_t    status;
+    unsigned    tx0;
+
+    if (TIMING_DBLBUFF)
+	return NULL;                 /* single buffered only */
+
+    ff_begin(dw, f, false);
+    autoack_on(dw);
+    tx0 = fx_counts(f).tx;
+
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    fx_deliver(f, 0, req, len, false);
+    settle(f);
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if ((status & (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_AAT))
+	!= (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_AAT)) {
+	why = REASON("status 0x%08" PRIx32 " for the frame: not RXFCG with"
+		     " AAT", status);
+	goto done;
+    }
+    if (fx_counts(f).tx != tx0) {
+	why = "the ACK left before ACK_TIM";
+	goto done;
+    }
+
+    advance(f, DW1000_USEC_TO_CLOCK(2 * ACK_TIM_SYMBOLS));
+    struct fx_counts c = fx_counts(f);
+    if ((c.tx != tx0 + 1) || (c.framelen != 5) || (c.frame[0] != 0x02) ||
+	(c.frame[1] != 0x00) || (c.frame[2] != 0x5C)) {
+	why = REASON("%u send(s) after ACK_TIM, the last %zu octets (%02x"
+		     " %02x %02x): not the ACK of #0x5c", c.tx - tx0,
+		     c.framelen, c.frame[0], c.frame[1], c.frame[2]);
+	goto done;
+    }
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (!(status & DW1000_FLG_SYS_STATUS_TXFRS) || (sys_state_pmsc(dw) != 1))
+	why = REASON("status 0x%08" PRIx32 ", PMSC %u after the ACK: not"
+		     " TXFRS and idle", status, sys_state_pmsc(dw));
+
+done:
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    autoack_off(dw);
+    ff_end(dw, f);
+    return why;
+}
+
+static const char *
+step_autoack_sends_ack(dw1000_t *dw, struct fx *f)
+{
+    return frozen(autoack_sends_ack_frozen, dw, f);
+}
+
+/* The driver's AUTOACK path in the completion's pass
+ * (_dw1000_event_tx_done(), UM 5.4): a response-expected send, its
+ * completion not yet processed, a response requesting an ACK lands on
+ * WAIT4RESP's receiver, AAT beside RXFCG and TXFRS in one word, the ACK
+ * still ACK_TIM away. The pass reports the response and takes the chip
+ * down with TRXOFF and the receiver reset: the ACK never leaves, and the
+ * receiver UM 5.4 would re-enable after it never comes on.
+ */
+static const char *
+autoack_completion_pass_frozen(dw1000_t *dw, struct fx *f)
+{
+    uint8_t     resp[FF_FRAME_MAX];
+    size_t      len = ff_frame(resp, 1, true, FF_PAN, FF_SHORT, 0x6D);
+    const char *why = NULL;
+    uint32_t    status;
+    unsigned    tx0;
+
+    if (TIMING_DBLBUFF)
+	return NULL;                 /* single buffered only */
+
+    ff_begin(dw, f, false);
+    autoack_on(dw);
+
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    settle(f);
+    tx0 = fx_counts(f).tx;
+    fx_deliver(f, 0, resp, len, false);
+    settle(f);
+    status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if ((status & (DW1000_FLG_SYS_STATUS_TXFRS | DW1000_FLG_SYS_STATUS_RXFCG |
+		   DW1000_FLG_SYS_STATUS_AAT)) !=
+	(DW1000_FLG_SYS_STATUS_TXFRS | DW1000_FLG_SYS_STATUS_RXFCG |
+	 DW1000_FLG_SYS_STATUS_AAT)) {
+	why = REASON("status 0x%08" PRIx32 " before the pass: not TXFRS,"
+		     " RXFCG and AAT, the case under test never arose",
+		     status);
+	goto done;
+    }
+
+    (void)sim_wait_line(f);
+    dw1000_process_events(dw);
+    advance(f, DW1000_USEC_TO_CLOCK(2 * ACK_TIM_SYMBOLS));
+    (void)sim_wait_line(f);
+
+    if (!evt.tx_done || !evt.rx_ok) {
+	why = REASON("tx_done %d, rx_ok %d: the pass did not report the"
+		     " completion and the response", evt.tx_done, evt.rx_ok);
+	goto done;
+    }
+    if (fx_counts(f).tx != tx0)
+	why = REASON("%u send(s) after the pass: the ACK went out, the"
+		     " pass's TRXOFF did not stop it", fx_counts(f).tx - tx0);
+    else if ((sys_state_pmsc(dw) != 1) || (dw->state != DW1000_STATE_IDLE))
+	why = REASON("PMSC %u, state %u after the pass: not idle",
+		     sys_state_pmsc(dw), (unsigned)dw->state);
+
+done:
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    autoack_off(dw);
+    ff_end(dw, f);
+    return why;
+}
+
+static const char *
+step_autoack_completion_pass(dw1000_t *dw, struct fx *f)
+{
+    return frozen(autoack_completion_pass_frozen, dw, f);
+}
+
+/* A response-expected send with W4R_TIM set
+ * (dw1000_tx_set_rx_activation_delay()): the receiver comes on W4R_TIM
+ * units of 65536 ticks after the send completes (UM 7.2.28). A frame
+ * halfway is not heard; one after the delay is.
+ */
+static const char *
+w4r_tim_delays_receiver_frozen(dw1000_t *dw, struct fx *f)
+{
+    const uint32_t    w4r   = 100;
+    const uint64_t    delay = (uint64_t)w4r * 65536;
+    uint8_t           frame[FX_BURST_FRAME_LEN];
+    struct fx_policy *p;
+    const char       *why = NULL;
+
+    fx_burst_frame(frame, 0x71);
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    dw1000_tx_set_rx_activation_delay(dw, w4r);
+    evt_reset();
+
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    if (!sim_wait_for(dw, f, &evt.tx_done)) {
+	why = "no completion for the send";
+	goto done;
+    }
+
+    advance(f, delay / 2);
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    (void)sim_wait_irq(dw, f);
+    if (evt.rx_ok) {
+	why = "a frame W4R_TIM/2 after the completion was heard: the"
+	      " receiver came on before W4R_TIM";
+	goto done;
+    }
+
+    advance(f, delay - delay / 2 + DW1000_USEC_TO_CLOCK(1));
+    fx_deliver(f, 0, frame, sizeof(frame), false);
+    if (!sim_wait_for(dw, f, &evt.rx_ok))
+	why = "a frame after W4R_TIM was not heard";
+
+done:
+    dw1000_tx_set_rx_activation_delay(dw, 0);
+    dw1000_txrx_off(dw);
+    (void)sim_wait_line(f);
+    evt_reset();
+    return why;
+}
+
+static const char *
+step_w4r_tim_delays_receiver(dw1000_t *dw, struct fx *f)
+{
+    return frozen(w4r_tim_delays_receiver_frozen, dw, f);
+}
+
 int
 main(void)
 {
@@ -14583,6 +14818,13 @@ main(void)
 	step("a frame filtered out reaches rx_error with AFFREJ, the"
 	     " receiver taken down or put back",
 	     step_frame_filtered_out_pass(&sdw, sf));
+	step("an automatic ACK goes out ACK_TIM after a frame that asks for"
+	     " one", step_autoack_sends_ack(&sdw, sf));
+	step("AUTOACK: the completion pass beside a response with AAT turns"
+	     " the chip off before its ACK",
+	     step_autoack_completion_pass(&sdw, sf));
+	step("W4R_TIM delays the WAIT4RESP receiver",
+	     step_w4r_tim_delays_receiver(&sdw, sf));
     }
 
     dw1000_txrx_off(&dw);

@@ -274,12 +274,18 @@ void e_rx_arm_timeouts_locked(struct emu_core *c, uint64_t from_full) {
 
     /* AFFREJ "is also automatically cleared by the next receiver enable,
      * including those caused by the RXAUTR auto-re-enable" (UM 7.2.17,
-     * p. 91). */
+     * p. 91), and so is AAT, in the same words (UM 7.2.17, p. 86). */
     uint32_t enable_status = E_REG_IC_READ32_KEY(c, SYS_STATUS);
-    if (enable_status & DW1000_FLG_SYS_STATUS_AFFREJ) {
+    if (enable_status & (DW1000_FLG_SYS_STATUS_AFFREJ |
+			 DW1000_FLG_SYS_STATUS_AAT)) {
 	DW1000_CLR_FLG(enable_status, SYS_STATUS_AFFREJ);
+	DW1000_CLR_FLG(enable_status, SYS_STATUS_AAT);
 	E_REG_IC_WRITE32_KEY(c, enable_status, SYS_STATUS);
     }
+
+    /* Not WAIT4RESP's receiver, unless its turn-on says so after this
+     * (e_rx_w4r_on_locked()). */
+    c->rx_w4r = false;
 
     uint32_t sys_cfg  = E_REG_IC_READ32_KEY(c, SYS_CFG);
     uint16_t pretoc   = E_REG_IC_READ16_KEY(c, DRX_CONF, DRX_PRETOC);
@@ -403,13 +409,34 @@ void e_rx_enable_locked(struct emu_core *c, emu_time_t now) {
     e_rx_queue_on_locked(c);
 }
 
+/* WAIT4RESP's receiver comes on, at @p at: UM 7.2.15, "The WAIT4RESP bit
+ * will clear at the time when DW1000 enables the receiver". A turn-on
+ * like any other, so the timeouts count from it (UM 7.2.14: "each time
+ * the receiver is enabled"). The model's own turn-on: no RX_CONFIG, as
+ * for an RXAUTR re-enable.
+ */
+void e_rx_w4r_on_locked(struct emu_core *c, uint64_t at) {
+    uint32_t sys_ctrl = E_REG_IC_READ32_KEY(c, SYS_CTRL);
+    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_WAIT4RESP);
+    E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
+
+    E_SET_STATE(c, RX);
+    e_rx_arm_timeouts_locked(c, at);
+    c->rx_w4r = true;
+}
+
 /* A delayed receive has come due. */
 void e_fire_rx(struct emu_core *c, emu_time_t now,
 	       emu_time_t at, uint64_t arg) {
-    (void)now; (void)arg;
+    (void)now;
 
     if (!E_IS_STATE(c, RX_WAIT)) {
 	EMU_DEBUG("rx: delayed receive no longer current, dropped");
+	return;
+    }
+    /* WAIT4RESP's receiver, W4R_TIM after the send (e_tx_done_locked()). */
+    if (arg == E_RX_ARG_W4R) {
+	e_rx_w4r_on_locked(c, at);
 	return;
     }
     /* The timeouts count from DX_TIME, the instant the chip turns the
@@ -880,7 +907,7 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 	return false;
     }
 
-    // Not handled: AAT RXRSCS RXPREJ (AFFREJ, RXOVRR: above)
+    // Not handled: RXRSCS RXPREJ (AFFREJ, RXOVRR: above; AAT: below)
     uint32_t sys_status = E_REG_IC_READ32_KEY(c, SYS_STATUS);
     DW1000_SET_FLG(sys_status, SYS_STATUS_RXPRD);
     DW1000_CLR_FLG(sys_status, SYS_STATUS_RXPTO);   // Not emulated
@@ -953,6 +980,23 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 	DW1000_CLR_FLG(sys_status, SYS_STATUS_RXFCG);
 	DW1000_SET_FLG(sys_status, SYS_STATUS_RXFCE);
     }
+
+    /* AAT (UM 7.2.17, p. 86): "set when frame filtering is enabled and
+     * a data frame (or MAC command frame) is received (correctly
+     * addressed and with a good CRC) with the acknowledgement request
+     * bit set", "at the same time as the RXFCG" (UM 5.3.5, p. 53),
+     * AUTOACK or not. Frame filtering has passed it to get here. The
+     * AAT a frame rejected earlier can leave (UM 5.3.5's note) is not
+     * modelled. */
+    bool aat = false;
+    if (crc_ok && DW1000_GET_FLG(E_REG_IC_READ32_KEY(c, SYS_CFG),
+				 SYS_CFG_FFEN)) {
+	struct e_mac_hdr h;
+	e_mac_hdr_parse(rx->frame, &h);
+	aat = ((h.type == 1) || (h.type == 3)) && h.ack_req;
+    }
+    if (aat)
+	DW1000_SET_FLG(sys_status, SYS_STATUS_AAT);
 	
     /* The LDE run. UM 7.2.17 has LDEDONE say "LDE processing done"
      * and UM table 7 swings it with RXDFR, RXFCG and RXFCE; the LDE
@@ -1023,6 +1067,36 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
      * LDE phase outstanding the move belongs to that phase, not here.
      */
     *taken = crc_ok && (!lde_run || (plan->lde_delay == 0));
+
+    /* The automatic acknowledgement (UM 5.3, p. 50): with AUTOACK, the
+     * frame AAT was raised for, at its end, takes the chip "into
+     * transmit mode to send the 5-octet MAC acknowledgement frame",
+     * ACK_TIM preamble symbols on (UM 7.2.28, p. 104), at the RXPRF
+     * symbol length. The receiver comes back once the ACK is sent when
+     * it would have come back for the frame (UM 5.3.2, and the note
+     * under RXAUTR, UM 7.2.6, p. 73: double buffered), or when it was
+     * WAIT4RESP's (UM 5.4, p. 53: "the receiver will re-enable
+     * following the transmission of the ACK"). The ACK leaves from the
+     * deadline slot, never from the input that ended the frame: that
+     * may be the medium's reader, which sends nothing (README.md).
+     */
+    if (aat && DW1000_GET_FLG(E_REG_IC_READ32_KEY(c, SYS_CFG),
+			      SYS_CFG_AUTOACK)) {
+	const uint32_t ack_tim =
+	    (E_REG_IC_READ32_KEY(c, ACK_RESP_T) &
+	     DW1000_MSK_ACK_RESP_T_ACK_TIM) >> DW1000_SFT_ACK_RESP_T_ACK_TIM;
+
+	c->ack_tx       = true;
+	c->ack_seq      = rx->frame[2];
+	c->ack_rx_after = e_rx_auto_reenable(c, true) || c->rx_w4r;
+	c->tx_seq++;			// a late TX_DONE names no ACK
+	E_SET_STATE(c, TX);
+	e_deadline_arm_locked(c, E_DEADLINE_ACK,
+			      now + ack_tim * e_ticks_per_psym(c), 0);
+	EMU_DEBUG("autoack: ACK of #%u in %" PRIu32 " symbols",
+		  c->ack_seq, ack_tim);
+	return true;
+    }
 
     /* UM 5.3.2: with RXAUTR the receiver turns itself back on for
      * the next frame, and UM 7.2.14 restarts the frame wait

@@ -42,13 +42,18 @@
 #define E_DEADLINE_RXTO		2	/* a receive timeout expires    */
 #define E_DEADLINE_LDE		3	/* an LDE run finishes          */
 #define E_DEADLINE_RXPHASE	4	/* a frame in progress moves on */
-#define E_DEADLINE_COUNT	5
+#define E_DEADLINE_ACK		5	/* an automatic ACK goes out   */
+#define E_DEADLINE_COUNT	6
 
 /* The phases of a frame received over its airtime (E_DEADLINE_RXPHASE's
  * argument): the one the slot reaches when it fires. */
 #define E_RXPHASE_SFD		0	/* RXSFDD                       */
 #define E_RXPHASE_PHR		1	/* RXPHD, or the PHY header error */
 #define E_RXPHASE_END		2	/* RXDFR and the rest           */
+/* E_DEADLINE_RX's argument: a delayed receive (0), or WAIT4RESP's
+ * receiver after W4R_TIM. */
+#define E_RX_ARG_W4R		1
+
 #define E_RXPHASE_REJECT	3	/* AFFREJ: frame filtering's no  */
 
 struct e_deadline {
@@ -222,6 +227,18 @@ struct emu_core {
     uint64_t			tx_rmarker;	/* tx_start plus Ton      */
     uint16_t			tx_antd;	/* TX_ANTD, as built      */
 
+    /* Automatic acknowledgement (UM 5.3): `ack_tx` while the send in
+     * progress (state TX) is the ACK of the frame just received, from
+     * that frame's end to the ACK's TX_DONE; `ack_seq` that frame's
+     * sequence number; `ack_rx_after` whether the receiver comes back on
+     * once the ACK is sent (e_tx_done_locked()). `rx_w4r` while the
+     * receiver on is the one WAIT4RESP turned on (UM 5.4).
+     */
+    bool			ack_tx;
+    uint8_t			ack_seq;
+    bool			ack_rx_after;
+    bool			rx_w4r;
+
     struct e_register   reg[DW1000_COUNT_REGISTERS];
 
     E_DEFINE_REGISTER_SINGLE(DEV_ID    );
@@ -276,7 +293,8 @@ struct emu_core {
 #define E_STATE_RX		7
 #define E_STATE_SNOOZE		8
 #define E_STATE_TX_WAIT		9	/* TXDLYS armed, DX_TIME not reached */
-#define E_STATE_RX_WAIT		10	/* RXDLYE armed, DX_TIME not reached */
+#define E_STATE_RX_WAIT		10	/* RXDLYE armed, DX_TIME not reached,
+					   or W4R_TIM not yet run out */
 
 extern char *e_state[];
 
@@ -335,6 +353,8 @@ void e_fire_lde (struct emu_core *c, emu_time_t now,
                  emu_time_t at, uint64_t arg);
 void e_fire_rxphase(struct emu_core *c, emu_time_t now,
                     emu_time_t at, uint64_t arg);
+void e_fire_ack (struct emu_core *c, emu_time_t now,
+                 emu_time_t at, uint64_t arg);
 
 /*-- reg.c -------------------------------------------------------------*/
 
@@ -361,6 +381,7 @@ void e_status_derived_locked(struct emu_core *c, emu_time_t now);
 /*-- rx.c --------------------------------------------------------------*/
 
 void e_rx_enable_locked(struct emu_core *c, emu_time_t now);
+void e_rx_w4r_on_locked(struct emu_core *c, uint64_t at);
 void e_rx_arm_timeouts_locked(struct emu_core *c, uint64_t from_full);
 void e_dblbuff_publish_locked(struct emu_core *c);
 void e_dblbuff_toggle_host_locked(struct emu_core *c);

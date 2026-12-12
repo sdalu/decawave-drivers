@@ -644,9 +644,52 @@ frame arrives                                   + lde_delay
   value of table 4 (UM 2.5.5.10) is not checked. Tests:
   `step_lde_absent_is_an_error`, `step_rx_start_over_lde_absent`
   (`tests/emulation/timing.c`).
-- A re-enable by `RXAUTR` sends no `RX_CONFIG`; a host enable does, even
-  when the receiver was on. Sound because the reference server applies
-  no behaviour to `RX_CONFIG`.
+- A re-enable by `RXAUTR` sends no `RX_CONFIG`, nor does any turn-on the
+  model makes (`WAIT4RESP`'s, the one after an automatic ACK); a host
+  enable does, even when the receiver was on. Sound because the
+  reference server applies no behaviour to `RX_CONFIG`.
+
+**Automatic acknowledgement** (UM §5.3, p. 50-53; `ACK_RESP_T`, UM
+§7.2.28, p. 103-104):
+
+```text
+frame end (RXFCG, AAT)   + ACK_TIM symbols          TX_DONE of the ACK
+   │ state TX               │ TXFRB; TXPRS TXPHS TXFRS  │ TXFRS; receiver on
+   │ nothing sent           │ clear; the ACK to the     │ (see below) or idle
+   │                        │ medium                    │
+   ├────────────────────────┼───────────────────────────┤
+     TRXOFF or reset here: no ACK, idle
+```
+
+- **`AAT`** (UM §7.2.17, p. 86): set with `RXFCG` for a data or MAC
+  command frame with the ACK request bit, frame filtering on (so the
+  frame passed it), `AUTOACK` or not. Cleared, as `AFFREJ` is, by the
+  next receiver enable, `RXAUTR`'s included: under `RXAUTR`, double
+  buffered and without `AUTOACK`, the re-enable after the frame clears
+  it at once.
+- **The ACK**, with `AUTOACK` as well: at the frame's end the chip goes
+  to TX ("automatically transition into transmit mode", UM §5.3); the
+  ACK leaves `ACK_TIM` preamble symbols later, at the `RXPRF` symbol
+  length, from the deadline thread. Its 5 octets: frame control type 2
+  with Frame Pending from `AACKPEND` (UM §5.3.4), the frame's sequence
+  number (UM §11.3), the FCS; the other frame control bits 0 (not
+  given). Its `TX_DONE` raises `TXFRS` and writes the stamps as any
+  send's.
+- **After the ACK** the receiver comes back on when it would have for
+  the frame (UM §5.3.2; UM §7.2.6, p. 73, the note under `RXAUTR`:
+  double buffered with `RXAUTR`), or when the frame came on
+  `WAIT4RESP`'s receiver (UM §5.4, p. 53: "the receiver will re-enable
+  following the transmission of the ACK"); otherwise the chip is idle.
+
+**`W4R_TIM`** (UM §7.2.28, p. 103): `WAIT4RESP`'s receiver comes on
+`W4R_TIM` × 65536 ticks after the `TX_DONE` (units of "128 system clock
+cycles", 124.8 MHz, UM §1.2, p. 8). `WAIT4RESP` stays set until then
+(UM §7.2.15, p. 82). The wait is the delayed receive's state, `RX_WAIT`
+(`SYS_STATE` PMSC 3): what the chip shows meanwhile is not documented.
+With `W4R_TIM` 0 the receiver comes on at the `TX_DONE`.
+
+Tests: `tests/emulation/timing.c`, `step_autoack_sends_ack`,
+`step_autoack_completion_pass`, `step_w4r_tim_delays_receiver`.
 
 ### Not modelled
 
@@ -661,10 +704,14 @@ frame arrives                                   + lde_delay
 - **Frame filtering, beyond its rules** (above, "Frame filtering"):
   `RXPTO` after a rejection, what a rejection leaves in `RX_BUFFER`,
   the reserved addressing mode, `EVC_FFR`.
-- **Auto-acknowledgement** (`AUTOACK`, `AAT`, `ACK_RESP_T`, `W4R_TIM`):
-  a `WAIT4RESP` receiver comes on at once.
+- **Auto-acknowledgement, beyond the above**: the ACK's preamble length
+  (UM tables 8, 9), the SFD initialisation (UM 5.3.1.2), the stale
+  `AAT` of UM 5.3.5's note, the ACK corrupted by a read (UM 5.3.6), a
+  host send or enable during the `ACK_TIM` wait (the model's
+  assertions stop the node).
 - **Timeouts after a turn-on the model makes**: for the `WAIT4RESP`
-  receiver and an `RXAUTR` re-enable, `RXRFTO` and `RXPTO` count from
+  receiver, the receiver back after an automatic ACK and an `RXAUTR`
+  re-enable, `RXRFTO` and `RXPTO` count from
   when the model processes the `TX_DONE` or the frame, not from the
   frame's end, which the model does not compute (a delayed send's
   RMARKER is known, the airtime after it is not; a frame's stamp is its
@@ -680,7 +727,7 @@ frame arrives                                   + lde_delay
   `LDE_THRESH` read, unused.
 - **Derived from the model's state**: `SYS_STATE` (`PMSC_STATE`,
   `TX_STATE`, `RX_STATE`, the values the chip shows on the bench).
-- **Stored, read back, driving nothing**: `RX_SNIFF`, `ACK_RESP_T`,
+- **Stored, read back, driving nothing**: `RX_SNIFF`,
   `DIG_DIAG` (the `EVC_*` counters count nothing and read 0).
 - **Stored, driving nothing**: `CHAN_CTRL` (but `RXPRF`), `USR_SFD`,
   `AGC_CTRL`, `EXT_SYNC`, `RF_CONF`, `FS_CTRL`, `AON`, `PMSC`,

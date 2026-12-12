@@ -89,6 +89,7 @@ static e_fire_fn *const e_fire[E_DEADLINE_COUNT] = {
     [E_DEADLINE_RXTO] = e_fire_rxto,
     [E_DEADLINE_LDE ] = e_fire_lde,
     [E_DEADLINE_RXPHASE] = e_fire_rxphase,
+    [E_DEADLINE_ACK ] = e_fire_ack,
 };
 
 void emu_core_advance(struct emu_core *c, emu_time_t now) {

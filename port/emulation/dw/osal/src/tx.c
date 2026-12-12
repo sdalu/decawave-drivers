@@ -22,6 +22,10 @@
 
 /*-- Transmit ----------------------------------------------------------*/
 
+/* One W4R_TIM unit, in device clock ticks: 128 system clock cycles
+ * (UM 7.2.28), a cycle being 4 chips of 499.2 MHz at 128 ticks each. */
+#define E_TICKS_PER_W4R		(128 * 4 * 128)
+
 /* Airtime of the preamble and the SFD, in device clock ticks: what the
  * chip has to already be transmitting before the RMARKER.
  *
@@ -132,6 +136,9 @@ void e_tx_start_locked(struct emu_core *c, emu_time_t now) {
 
     /* Errata 1.4 3.2 (RX-1): the send command, taken or dropped below. */
     e_rx1_send_locked(c);
+
+    /* A host send is no automatic ACK, whatever one a TRXOFF left. */
+    c->ack_tx = false;
 
     /* Asked for by dw1000_emulation_drop_next_start(): the start is
      * taken and nothing happens, as under Errata TX-1.
@@ -391,28 +398,91 @@ bool e_tx_done_locked(struct emu_core *c, emu_time_t now,
     DW1000_SET_FLG(sys_status, SYS_STATUS_TXFRS);
     E_REG_IC_WRITE32_KEY(c, sys_status, SYS_STATUS);
 
+    /* An automatic ACK sent (UM 5.3): the receiver back on, or the chip
+     * idle, as decided at the frame's end (e_rx_complete_locked()). */
+    if (c->ack_tx) {
+	c->ack_tx = false;
+	if (c->ack_rx_after) {
+	    E_SET_STATE(c, RX);
+	    e_rx_arm_timeouts_locked(c, now);
+	} else {
+	    E_SET_STATE(c, IDLE);
+	}
+	return true;
+    }
+
     // Check if we need to move to RX or IDLE
     uint32_t sys_ctrl = E_REG_IC_READ32_KEY(c, SYS_CTRL);
     bool rx_enable = DW1000_GET_FLG(sys_ctrl, SYS_CTRL_WAIT4RESP);
+    uint32_t w4r_tim = E_REG_IC_READ32_KEY(c, ACK_RESP_T) &
+		       DW1000_MSK_ACK_RESP_T_W4R_TIM;
 
-    if (rx_enable) {
-	DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_WAIT4RESP);
-	E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
-	E_SET_STATE(c, RX);
-
+    if (rx_enable && (w4r_tim != 0)) {
+	/* W4R_TIM, "the turn-around time between TX complete and RX
+	 * enable", in "units of approximately 1 us, or 128 system clock
+	 * cycles" (UM 7.2.28, p. 103): 128 cycles of 124.8 MHz (UM 1.2,
+	 * p. 8), 512 ticks each. WAIT4RESP stays set until the receiver
+	 * comes on (UM 7.2.15). The wait is the delayed receive's state,
+	 * RX_WAIT: what SYS_STATE reads meanwhile is not documented.
+	 */
+	E_SET_STATE(c, RX_WAIT);
+	e_deadline_arm_locked(c, E_DEADLINE_RX,
+			      now + (uint64_t)w4r_tim * E_TICKS_PER_W4R,
+			      E_RX_ARG_W4R);
+    } else if (rx_enable) {
 	/* This is a receiver turn-on like any other, so the timeouts
 	 * start counting here too: UM 7.2.14 says the frame wait
 	 * timeout starts "each time the receiver is enabled", and
 	 * without this a host that armed RX_FWTO and sent with
 	 * WAIT4RESP would wait for a reply that never times out.
-	 *
-	 * W4R_TIM, the programmable turnaround delay of ACK_RESP_T,
-	 * is not modelled: the receiver comes on immediately.
 	 */
-	e_rx_arm_timeouts_locked(c, now);
+	e_rx_w4r_on_locked(c, now);
     } else {
 	E_SET_STATE(c, IDLE);
     }
 
     return true;
+}
+
+
+/* An automatic ACK goes out (UM 5.3, armed by e_rx_complete_locked()):
+ * "the 5-octet MAC acknowledgement frame as defined by IEEE
+ * 802.15.4-2011": the frame control of an acknowledgement (type 2, UM
+ * table 62), its Frame Pending bit AACKPEND's (UM 5.3.4, p. 53), the
+ * acknowledged frame's sequence number (UM 11.3, p. 223), the FCS. The
+ * other frame control bits, the frame version among them, are left 0:
+ * the manual does not give them. Sent as an immediate send is, its
+ * transmit flags and stamps as any send's; the preamble length of UM
+ * tables 8 and 9 is not modelled (the wire carries no preamble).
+ */
+void e_fire_ack(struct emu_core *c, emu_time_t now,
+		emu_time_t at, uint64_t arg) {
+    (void)at; (void)arg;
+
+    if (!E_IS_STATE(c, TX) || !c->ack_tx) {
+	EMU_DEBUG("autoack: no longer current, dropped");
+	return;
+    }
+
+    const bool pend = DW1000_GET_FLG(E_REG_IC_READ32_KEY(c, SYS_CFG),
+				     SYS_CFG_AACKPEND);
+    uint8_t ack[5] = { (uint8_t)(0x02 | (pend ? 0x10 : 0)), 0x00, c->ack_seq };
+    const uint16_t crc16 = e_crc16_ccitt(ack, 3);
+    ack[3] = (uint8_t)crc16;
+    ack[4] = (uint8_t)(crc16 >> 8);
+
+    struct dw1000_driver_iopkt *iopkt = &c->tx_pkt;
+    memset(iopkt, 0, sizeof(*iopkt));
+    iopkt->type             = DW1000_RSVC_TX;
+    iopkt->tx.antenna_delay = E_REG_IC_READ16_KEY(c, TX_ANTD);
+    c->tx_antd              = iopkt->tx.antenna_delay;
+    iopkt->tx.seq           = c->tx_seq;
+    memcpy(iopkt->tx.frame, ack, sizeof(ack));
+    c->tx_pktlen  = DW1000_DRIVER_PKTLEN_TX(sizeof(ack));
+    c->tx_delayed = false;
+    c->tx_rawst   = 0;
+
+    EMU_DEBUG("autoack: sending the ACK of #%u", c->ack_seq);
+    e_tx_enable_flags_locked(c, now);
+    e_tx_queue_locked(c);
 }
