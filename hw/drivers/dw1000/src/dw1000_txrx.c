@@ -866,8 +866,12 @@ static void _dw1000_event_tx_done(dw1000_t *dw, uint32_t status,
     // on the air is applied by dw1000_rx_start(), which WAIT4RESP
     // bypasses: the chip enabled the receiver by itself, unreset. Take
     // it down, reset and re-enable it here, before a response can
-    // arrive; the state stays RX_W4R for tx_done.
-    if (dw->rx_reset_due && (dw->state == DW1000_STATE_RX_W4R)) {
+    // arrive; the state stays RX_W4R for tx_done. Not when this pass
+    // has already reported a frame beside the completion: the response
+    // is in, the exchange over, and re-enabling would leave the receiver
+    // listening after it; the reset stays owed to the next start.
+    if (dw->rx_reset_due && (dw->state == DW1000_STATE_RX_W4R) &&
+	! (status & DW1000_FLG_SYS_STATUS_RXFCG)) {
 	_dw1000_txrx_off(dw, 0);
 	_dw1000_rx_start(dw, DW1000_RX_IMMEDIATE, false);
 	_dw1000_state_rx_expects(dw);       // still the chip's own receive

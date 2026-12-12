@@ -5,6 +5,8 @@
 #ifndef DW1000_BSWAP_H
 #define DW1000_BSWAP_H
 
+#include <stdint.h>
+
 #if defined(__cplusplus)
 extern "C" {
 #endif

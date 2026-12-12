@@ -807,7 +807,8 @@ typedef struct dw1000_radio {
 #if DW1000_WITH_SFD_TIMEOUT
     /**
      * @brief SFD timeout value (in symbols).
-     * If 0 fallback to DW1000_SFD_TIMEOUT_MAX
+     * If 0, the computed one (1 + preamble + SFD - PAC), or
+     * DW1000_SFD_TIMEOUT_DEFAULT with DW1000_WITH_SFD_TIMEOUT_DEFAULT
      */
     uint16_t   sfd_timeout;
 #endif
@@ -963,7 +964,9 @@ typedef struct dw1000_config {
      */
     dw1000_ioline_t   wakeup;
     /**
-     * @brief Cristal trimming (optional)
+     * @brief Crystal trimming (optional): 0 for the OTP's value, else
+     *        1 to 0x1F (FS_XTALT's 5 bits); above, dw1000_initialise()
+     *        refuses the configuration
      */
     uint8_t    xtrim;
     /**
@@ -1978,7 +1981,8 @@ int dw1000_hardreset_check(dw1000_t *dw, uint32_t *held_id,
  * @retval -1           Chip not identified as DW1000, or @p dblbuff is
  *                      set with no rx_error callback to report a
  *                      receiver overrun to, which would leave the
- *                      receiver off for good on the first one
+ *                      receiver off for good on the first one, or
+ *                      @p xtrim above 0x1F
  */
 int dw1000_initialise(dw1000_t *dw);
 

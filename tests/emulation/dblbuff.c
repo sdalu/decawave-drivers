@@ -1242,6 +1242,31 @@ step_dblbuff_needs_rx_error(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+/* A crystal trim above the 5 bits FS_XTALT holds is refused, not cut to
+ * a trim nobody asked for: 0x20 would write 0, the end of the range, and
+ * dw->xtrim would still read 0x20. 0x1F is the most, and accepted. */
+static const char *
+step_xtrim_out_of_range(dw1000_t *dw, struct fx *f)
+{
+    dw1000_config_t cfg = *g_config;
+    dw1000_t        other;
+
+    (void)dw; (void)f;
+
+    cfg.xtrim = 0x20;
+    dw1000_init(&other, &cfg);
+    if (dw1000_initialise(&other) == 0)
+	return REASON("xtrim 0x20 was accepted (dw->xtrim 0x%02x)",
+		      other.xtrim);
+    cfg.xtrim = 0x1F;
+    dw1000_init(&other, &cfg);
+    if (dw1000_initialise(&other) != 0)
+	return "xtrim 0x1f was refused";
+    if (other.xtrim != 0x1F)
+	return REASON("xtrim 0x1f gave dw->xtrim 0x%02x", other.xtrim);
+    return NULL;
+}
+
 /* A host that turns the transceiver off from inside rx_ok keeps its frame.
  *
  * In double buffered mode the two pointers are misaligned on purpose
@@ -3036,6 +3061,7 @@ main(void)
     step("three frames overrun",    step_overrun(&dw, f));
     step("single buffered",         step_single_buffered(&dw, f));
     step("dblbuff needs rx_error",  step_dblbuff_needs_rx_error(&dw, f));
+    step("xtrim above 0x1f refused", step_xtrim_out_of_range(&dw, f));
 #if DW1000_WITH_PROPRIETARY_LONG_FRAME
     step("errata RX-1 long send",   step_errata_rx1(&dw, f));
     step("errata RX-1 long send before the pass",

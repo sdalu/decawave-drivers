@@ -12,10 +12,13 @@
     (((v) & (DW1000_MSK_##type)) >> (DW1000_SFT_##type))
 
 /* The field is cleared first: OR-ing alone would keep the bits a value
- * already there has set. */
+ * already there has set. The complement is taken at the width of @p v
+ * ((v) & 0u has its type): a mask or flag typed unsigned int, as those
+ * reaching bit 31 are, would otherwise zero-extend and clear bits 32 and
+ * up of a 64-bit value (SYS_STATUS, TX_FCTRL). */
 #define DW1000_SET_VAL(v, type, val)					\
     do {								\
-	(v) = ((v) & ~(DW1000_MSK_##type)) |				\
+	(v) = ((v) & ~(((v) & 0u) | (DW1000_MSK_##type))) |		\
 	      (((val) << (DW1000_SFT_##type)) & (DW1000_MSK_##type));	\
     } while(0)
 
@@ -29,7 +32,7 @@
 
 #define DW1000_CLR_FLG(v, type)						\
     do {								\
-	(v) &= ~(DW1000_FLG_##type);					\
+	(v) &= ~(((v) & 0u) | (DW1000_FLG_##type));			\
     } while(0)
 
 

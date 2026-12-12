@@ -301,7 +301,8 @@ false of deca_device.c 05.01.00 unless it is named.
   precondition (the `@pre` on `dw1000_otp_read()` in `dw1000.h`) rather
   than enforcing it per read.
 
-**Only the vendor has**: frame duration helpers, sleep and wake.
+**Only the vendor has**: sleep and wake. Frame duration helpers both
+have: ours is `dw1000_tx_get_frame_airtime()`.
 **Only ours has**: the delayed-send retry, SFCST, the RXPACC SFD adjustment, the
 antenna-calibration table, the RX power correction curve, the
 configuration validation in every build.

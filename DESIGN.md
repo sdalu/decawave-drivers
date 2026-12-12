@@ -274,8 +274,8 @@ lines that report it, `dw1000_tx_lead_format_terms()` and
 `dw1000_tx_lead_format_summary()`, whose bytes every stack prints the
 same, as it does `dw1000_tx_latency_format()`'s. These are in the send
 component, not in `dw1000_lead.c`: a host with a fixed lead compiles no
-measurement. Their microseconds are truncated ticks both ways, which is
-how those lines have always read.
+measurement. A lead given in microseconds is rounded up to ticks and
+read back truncated, so a line shows the microseconds given.
 
 What it reads on four hosts (channel 5, PRF 64 MHz, 6.8 Mbps,
 128-symbol preamble, so 138 us of airtime; 100 trials a boot, 3 to 5

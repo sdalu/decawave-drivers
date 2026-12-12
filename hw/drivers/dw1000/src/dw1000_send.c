@@ -58,8 +58,11 @@ _dw1000_tx_idle(dw1000_t *dw, bool *idled)
      * WAIT4RESP, or with RXAUTR, which re-enables it behind the driver's
      * back. A host that idled already pays nothing more. */
     if (_dw1000_rx_up(dw) || dw->config->rxauto) {
+	/* Took down only a receiver the state had up: with RXAUTR the
+	 * idle is paid whatever the state says, but a receiver a frame
+	 * left down is the pass's to put back, not the refusal's. */
+	*idled = _dw1000_rx_up(dw);
 	dw1000_txrx_idle(dw);
-	*idled = true;
     }
     return true;
 }
@@ -628,13 +631,17 @@ _dw1000_tx_extended_vsendv(
     return _dw1000_tx_refused(dw, idled, rc);
 }
 
-// Microseconds to ticks, truncated; dw1000_format.c has the way back.
-// Exact in integers: below 2^32 microseconds, times
-// DW1000_TIME_CLOCK_HZ, stays inside 64 bits.
+// Microseconds to ticks, rounded up, so that the way back
+// (dw1000_format.c, truncated) gives the microseconds given: a tick is
+// 1/63.8976 us, so a truncated conversion lost the last microsecond of
+// four values in five. Exact in integers: below 2^32 microseconds,
+// times DW1000_TIME_CLOCK_HZ, stays inside 64 bits; up to
+// DW1000_TX_LEAD_MAX_US the result still fits 32 bits.
 static uint32_t
 _dw1000_tx_lead_usec_to_ticks(uint32_t us)
 {
-    return (uint32_t)(((uint64_t)us * DW1000_TIME_CLOCK_HZ) / 1000000);
+    return (uint32_t)(((uint64_t)us * DW1000_TIME_CLOCK_HZ + 999999) /
+		      1000000);
 }
 
 int

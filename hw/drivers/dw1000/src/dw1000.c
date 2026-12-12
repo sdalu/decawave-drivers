@@ -1329,6 +1329,11 @@ int dw1000_initialise(dw1000_t *dw) {
     if (cfg->dblbuff && (cfg->cb.rx_error == NULL))
 	return -1;
 
+    // A crystal trim the 5 bits of FS_XTALT cannot hold is refused, not
+    // cut to another trim with dw->xtrim reporting the one asked for
+    if (cfg->xtrim > 0x1F)
+	return -1;
+
     // Start SPI at low speed
     _dw1000_spi_low_speed(cfg->spi);
     

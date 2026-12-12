@@ -350,6 +350,30 @@ static const uint8_t payload[PAYLOAD_LEN] = {
     0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
 };
 
+/* The register macros on a 64-bit value: clearing a flag or setting a
+ * field changes that flag or field and nothing above bit 31, whatever
+ * the type of the flag's constant. ICRBP is 1u << 31, an unsigned int,
+ * whose complement would zero-extend; SYS_STATUS has bits 32..34. */
+static const char *
+step_reg_macros_64(void)
+{
+    uint64_t s = UINT64_C(0x7FFFFFFFFF);
+    uint64_t f = UINT64_C(0x5501412345);
+
+    DW1000_CLR_FLG(s, SYS_STATUS_ICRBP);
+    if (s != UINT64_C(0x7F7FFFFFFF))
+	return REASON("CLR_FLG(ICRBP) on 0x7fffffffff gave 0x%010" PRIx64
+		      ", want 0x7f7fffffff", s);
+    DW1000_CLR_FLG(s, SYS_STATUS_HSRBP);
+    if (s != UINT64_C(0x7F3FFFFFFF))
+	return REASON("CLR_FLG(HSRBP) gave 0x%010" PRIx64, s);
+    DW1000_SET_VAL(f, TX_FCTRL_TXBOFFS, 5u);
+    if ((f >> 32) != 0x55)
+	return REASON("SET_VAL(TX_FCTRL_TXBOFFS) on a 40-bit TX_FCTRL lost"
+		      " its top byte: 0x%010" PRIx64, f);
+    return NULL;
+}
+
 static const char *
 step_tx(dw1000_t *dw, struct fx *f)
 {
@@ -1427,6 +1451,7 @@ main(void)
 	!node_start(&wired, wire_emup, "wire"))
 	return 1;
 
+    step("register macros keep the bits above 31", step_reg_macros_64());
     step("tx",          step_tx(&live.dw, f));
     step("rx good",     step_rx_good(&live.dw, f, NULL));
     step("rx bad crc",  step_rx_bad_crc(&live.dw, f));

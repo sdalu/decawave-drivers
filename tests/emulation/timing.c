@@ -3498,6 +3498,115 @@ step_keep_on_refused_in_rx_ok(dw1000_t *dw, struct fx *f)
     return frozen(keep_on_refused_in_rx_ok_frozen, dw, f);
 }
 
+/* The same refusal from rx_ok with RXAUTR set: the chip re-enables the
+ * receiver itself, so the send idles it whatever it finds, but a
+ * receiver the frame left down (single buffered, RXAUTR does not
+ * re-enable after a good frame) is still the pass's to put back, after
+ * every callback: the refusal must not start it inside rx_ok. */
+static unsigned rxauto_pmsc_before, rxauto_pmsc_after;
+static int      rxauto_rc;
+
+static void
+cb_rx_ok_send_refused_rxauto(dw1000_t *dw, uint32_t status, size_t length,
+			     bool rng)
+{
+    static uint8_t big[200];
+
+    (void)status; (void)length; (void)rng;
+    evt.rx_ok = true;
+    memset(big, 0x5a, sizeof(big));
+    rxauto_pmsc_before = sys_state_pmsc(dw);
+    rxauto_rc          = dw1000_tx_send(dw, big, sizeof(big),
+					DW1000_TX_IMMEDIATE);
+    rxauto_pmsc_after  = sys_state_pmsc(dw);
+}
+
+static const char *
+keep_on_refused_in_rx_ok_rxauto_frozen(dw1000_t *dw, struct fx *f)
+{
+    const uint32_t sys_cfg = dw->reg.sys_cfg;
+    const char    *why     = NULL;
+    unsigned       end;
+
+    if (TIMING_DBLBUFF)
+	return NULL;                 /* single buffered only */
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+
+    /* A frame for the receiver to take, sent now and looped back. */
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the frame to receive was refused";
+	goto done;
+    }
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
+	why = "the frame to receive did not complete";
+	goto done;
+    }
+    fx_lock(f)->deliver = true;
+    fx_unlock(f);
+
+    /* RXAUTR on the chip, as dw1000_initialise() sets it for cfg rxauto */
+    sim_cfgp->rxauto = 1;
+    dw->reg.sys_cfg |= DW1000_FLG_SYS_CFG_RXAUTR;
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE,
+			dw->reg.sys_cfg);
+    sim_cfgp->rx_keep_on = 1;
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if (!sim_wait_line(f)) {
+	why = "no interrupt for the frame";
+	goto done;
+    }
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+
+    rxauto_rc = -1000;
+    rxauto_pmsc_before = rxauto_pmsc_after = 0;
+    sim_cfgp->cb.rx_ok = cb_rx_ok_send_refused_rxauto;
+    dw1000_process_events(dw);
+    sim_cfgp->cb.rx_ok = cb_rx_ok;
+    end = sys_state_pmsc(dw);
+    if (!evt.rx_ok || (rxauto_rc != DW1000_TX_ERR_FRAME_SIZE) ||
+	(rxauto_pmsc_before != 1)) {
+	why = REASON("rx_ok=%d, the send answered %d, PMSC %u at the start"
+		     " of rx_ok: the case under test never arose",
+		     (int)evt.rx_ok, rxauto_rc, rxauto_pmsc_before);
+	goto done;
+    }
+    if ((rxauto_pmsc_after == 5) || (rxauto_pmsc_after == 3)) {
+	why = REASON("PMSC read %u after the refused send inside rx_ok:"
+		     " the refusal started the receiver over the buffer being"
+		     " read", rxauto_pmsc_after);
+	goto done;
+    }
+    if ((end != 5) && (end != 3))
+	why = REASON("PMSC reads %u after the pass: the receiver kept on was"
+		     " not put back", end);
+
+done:
+    sim_cfgp->cb.rx_ok   = cb_rx_ok;
+    sim_cfgp->rx_keep_on = 0;
+    sim_cfgp->rxauto     = 0;
+    dw->reg.sys_cfg      = sys_cfg;
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_CFG, DW1000_OFF_NONE, sys_cfg);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+static const char *
+step_keep_on_refused_in_rx_ok_rxauto(dw1000_t *dw, struct fx *f)
+{
+    return frozen(keep_on_refused_in_rx_ok_rxauto_frozen, dw, f);
+}
+
 /* Single buffered under rx_keep_on, a frame landed and not yet reported
  * leaves the state at RX, the chip idle with the frame in its one
  * buffer. A send refused then must not restart the receiver over that
@@ -4877,6 +4986,31 @@ step_tx_lead_fixed(dw1000_t *dw, struct fx *f)
     if (strcmp(line, "Delayed send lead: fixed, initial 400 us"
 	       " (25559040 ticks), retry 600 us (38338560 ticks)") != 0) {
 	why = REASON("summary of a fixed lead: '%s'", line);
+	goto out;
+    }
+    /* Every whole microsecond given reads back as given, not only the
+     * multiples of 5 us that are whole ticks */
+    for (uint32_t us = 101 ; us <= 1100 ; us++) {
+	char want[160];
+
+	if ((rc = dw1000_tx_lead_fixed(dw, us, DW1000_TX_LEAD_RETRY_OFF,
+				       &l)) != 0) {
+	    why = REASON("%" PRIu32 " us, retry off: rc %d", us, rc);
+	    goto out;
+	}
+	dw1000_tx_lead_format_summary(line, sizeof(line), &l);
+	snprintf(want, sizeof(want), "Delayed send lead: fixed, initial %lu"
+		 " us (%lu ticks), retry off", (unsigned long)us,
+		 (unsigned long)l.lead);
+	if (strcmp(line, want) != 0) {
+	    why = REASON("%" PRIu32 " us given reads back '%s'", us, line);
+	    goto out;
+	}
+    }
+    /* The 400 us lead back, for the steps below */
+    if ((rc = dw1000_tx_lead_fixed(dw, 400, DW1000_TX_LEAD_RETRY_DEFAULT,
+				   &l)) != 0) {
+	why = REASON("400 us again: rc %d", rc);
 	goto out;
     }
     if ((rc = dw1000_tx_lead_format_terms(line, sizeof(line), &l)) != 0 ||
@@ -7170,6 +7304,129 @@ done:
 
 static int send_from_rx_ok_rc;
 
+/* Single buffered, no policy: a response reported beside its
+ * send's completion leaves the chip idle (@p owed false, the control).
+ * With a receiver reset owed from an error handled while the send was on
+ * the air (@p owed true) the outcome must be the same.
+ */
+static const char *
+owed_reset_after_response(dw1000_t *dw, struct fx *f, bool owed)
+{
+    const uint16_t fcs  = crc16_ccitt(payload, PAYLOAD_LEN);
+    const uint32_t both = DW1000_FLG_SYS_STATUS_RXFCG |
+			  DW1000_FLG_SYS_STATUS_TXFRS;
+    uint8_t        frame[FRAME_LEN];
+    struct fx_policy *p;
+    const char    *why = NULL;
+    uint32_t       status;
+    unsigned       pmsc;
+
+    if (TIMING_DBLBUFF)
+	return NULL;                 /* single buffered only */
+
+    memcpy(frame, payload, PAYLOAD_LEN);
+    frame[PAYLOAD_LEN]     = (uint8_t)(fcs & 0xFF);
+    frame[PAYLOAD_LEN + 1] = (uint8_t)((fcs >> 8) ^ 0xFF);  /* bad FCS */
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+
+    evt_reset();
+    if (owed) {
+	/* A bad frame in, its error left unprocessed. */
+	if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	    why = "dw1000_rx_start did not start the reception";
+	    goto done;
+	}
+	fx_deliver(f, 0, frame, sizeof(frame), false);
+	if (!sim_wait_line(f)) {
+	    why = "no interrupt for the bad frame";
+	    goto done;
+	}
+	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+				    DW1000_OFF_NONE);
+	if (!(status & DW1000_FLG_SYS_STATUS_RXFCE)) {
+	    why = REASON("RXFCE not in the status (0x%08" PRIx32 ")", status);
+	    goto done;
+	}
+    }
+
+    /* The send, a response expected, held on the air, its own frame the
+     * response once it is released. */
+    p = fx_lock(f);
+    p->hold_for_step = true;
+    p->answer_tx     = true;
+    fx_unlock(f);
+    evt_reset();
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE | DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	why = "the response-expected send was refused";
+	goto done;
+    }
+    if (owed) {
+	dw1000_process_events(dw);
+	if (!evt.rx_error) {
+	    why = "the stale receive error was not reported";
+	    goto done;
+	}
+	if (!dw->rx_reset_due) {
+	    why = "the receiver reset was not put off over the send";
+	    goto done;
+	}
+    }
+    if (!hold_taken(f)) {
+	why = "the medium holds no completion for the send";
+	goto done;
+    }
+    fx_release_held(f);
+    status = sim_wait_status(dw, f);
+    fx_lock(f)->answer_tx = false;
+    fx_unlock(f);
+    if ((status & both) != both) {
+	why = REASON("the status word does not carry both RXFCG and TXFRS"
+		     " (0x%08" PRIx32 "): the case under test never arose",
+		     status);
+	goto done;
+    }
+
+    dw1000_process_events(dw);
+    if (!evt.rx_ok || !evt.tx_done) {
+	why = REASON("rx_ok=%d tx_done=%d after the pass carrying the"
+		     " response and the completion",
+		     (int)evt.rx_ok, (int)evt.tx_done);
+	goto done;
+    }
+    pmsc = sys_state_pmsc(dw);
+    if (pmsc != 1)
+	why = REASON("PMSC reads %u (dw->state %u, rx_reset_due %u) after"
+		     " the response was reported beside its completion, not"
+		     " 1 (IDLE): the receiver is listening again", pmsc,
+		     dw->state, dw->rx_reset_due);
+
+done:
+    fx_release_held(f);
+    fx_lock(f)->answer_tx = false;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+
+static const char *
+step_owed_reset_after_response(dw1000_t *dw, struct fx *f)
+{
+    const char *why = owed_reset_after_response(dw, f, false);
+
+    if (why != NULL)
+	return REASON("control, no reset owed: %s", why);
+    return owed_reset_after_response(dw, f, true);
+}
+
 /* An rx_ok that answers with a delayed send, 20 ms ahead. */
 static void
 cb_rx_ok_send_delayed(dw1000_t *dw, uint32_t status, size_t length, bool rng)
@@ -8304,12 +8561,16 @@ main(void)
     step("a standing completion is consumed", step_standing_completion_is_consumed(&sdw, sf));
     step("state follows a re-arm from rx_ok", step_state_follows_rearm(&sdw, sf));
     step("a frame beside the completion leaves the state up", step_state_beside_completion(&sdw, sf));
+    step("an owed receiver reset leaves the chip idle after the response",
+         step_owed_reset_after_response(&sdw, sf));
     step("a send from rx_ok beside a WAIT4RESP completion goes out",
          step_send_from_rx_ok_beside_w4r(&sdw, sf));
     step("rx_keep_on: a refused send leaves the receiver on",
          step_keep_on_after_refused_send(&sdw, sf));
     step("rx_keep_on: a send refused in rx_ok leaves the restart to the pass",
          step_keep_on_refused_in_rx_ok(&sdw, sf));
+    step("rx_keep_on and RXAUTR: a send refused in rx_ok leaves the restart"
+	 " to the pass", step_keep_on_refused_in_rx_ok_rxauto(&sdw, sf));
     step("rx_keep_on: a send refused over an unread frame keeps the frame",
          step_keep_on_refused_over_unread_frame(&sdw, sf));
     step("a frame beside the completion leaves a single buffered WAIT4RESP up",
