@@ -2519,6 +2519,20 @@ void _dw1000_tx_wake_release(dw1000_t *dw);
 
 /**
  * @internal
+ * @brief What a send's completion owes the chip
+ *
+ * The TX group of SYS_STATUS cleared (one write), the TX clock forced
+ * on for a delayed send released (_dw1000_tx_clock_release()), and the
+ * transmit wake mask (_dw1000_tx_wake_release()). The state is booked
+ * by the caller: the TXFRS branch of dw1000_process_events(), and a
+ * polling host's dw1000_tx_clear_status_done().
+ *
+ * @param dw        driver context
+ */
+void _dw1000_tx_complete(dw1000_t *dw);
+
+/**
+ * @internal
  * @brief  Double buffered: unmask the swinging group, the receiver up
  *
  * @details Nothing unless the group is held out of SYS_MASK
@@ -3007,25 +3021,13 @@ dw1000_tx_clear_status_done(dw1000_t *dw)
     // every send after its first refused.
     _dw1000_state_tx_taken(dw);
 
-    // Trigger clearing of the TX events by setting them to 1
-    // UM §7.2.17: System Event Status Register
-    //
-    // All of them, not TXFRS alone: TXFRB, TXPRS and TXPHS are
-    // "automatically cleared at the next transmitter enable", and a
-    // TXSTRT the chip drops (into a listening receiver, or under Errata
-    // TX-1) is not one. Left standing, any one of them is read by
-    // _dw1000_tx_dropped() as proof the next send is on the air, so the
-    // drop is never found out and every send after it is refused
-    // DW1000_TX_ERR_BUSY. AAT goes with them, as it does in the TXFRS
-    // branch of dw1000_process_events().
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-		       DW1000_MSK_SYS_STATUS_ALL_TX);
-
-    // A delayed send forced the TX clock on (Errata 1.4 §3.1, TX-1):
-    // released here as in the TXFRS branch of dw1000_process_events(),
-    // or a polling host keeps it forced on after the send is over.
-    _dw1000_tx_clock_release(dw);
-    _dw1000_tx_wake_release(dw);
+    // What the completion owes the chip, as the TXFRS branch of
+    // dw1000_process_events() pays it: the TX events cleared, all of
+    // them (a TXFRB left standing would hide the next dropped send, and
+    // every send after it would be refused DW1000_TX_ERR_BUSY), the TX
+    // clock a delayed send forced on released, the transmit wake mask
+    // too, or a polling host keeps them after the send is over.
+    _dw1000_tx_complete(dw);
 
     // A receiver reset owed from an error handled over this send (UM
     // §4.1.6): the receiver WAIT4RESP put up listens without it, and no

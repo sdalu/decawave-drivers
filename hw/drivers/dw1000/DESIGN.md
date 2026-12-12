@@ -613,7 +613,9 @@ pass does, after the dropped-send check, is apply that send's state
 transition (`_dw1000_state_tx_done()`, and the suspicion it carried
 dropped). What the completion owes the chip and the host stays in the
 `TXFRS` branch, in this order: the `TX` status group
-cleared, the forced TX clock and the transmit wake mask released, the two hotfixes, the receiver
+cleared, the forced TX clock and the transmit wake mask released
+(`_dw1000_tx_complete()`, which a polling host's
+`dw1000_tx_clear_status_done()` calls too), the two hotfixes, the receiver
 reset owed under UM 4.1.6, and `tx_done`. What the booking buys is that
 "is a send on the air" is a question about the state alone
 (`_dw1000_tx_pending()`), asked seven times a pass, instead of a

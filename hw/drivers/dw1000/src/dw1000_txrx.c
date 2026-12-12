@@ -1180,11 +1180,8 @@ bool dw1000_process_events(dw1000_t *dw) {
     // clock released after it that send's Errata 1.4 §3.1 workaround.
     // (4 bytes of the 5 are written, UM §7.2.17.)
     if (status & DW1000_FLG_SYS_STATUS_TXFRS) {
-        _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-			   DW1000_MSK_SYS_STATUS_ALL_TX);
+	_dw1000_tx_complete(dw);
 	dw->tx_kept = 0;                // reported below, through tx_done
-	_dw1000_tx_clock_release(dw);
-	_dw1000_tx_wake_release(dw);
     }
 
     // RX overrun (double buffered only), UM §4.3.3: a frame arrived
@@ -1731,6 +1728,22 @@ static void _dw1000_tx_wake_response(dw1000_t *dw, int tx_mode) {
     if ((tx_mode & DW1000_TX_RESPONSE_EXPECTED) &&
 	(dw->config->dblbuff || dw->rx_reset_due))
 	_dw1000_tx_wake(dw);
+}
+
+void _dw1000_tx_complete(dw1000_t *dw) {
+    // All of the TX group, not TXFRS alone: TXFRB, TXPRS and TXPHS are
+    // "automatically cleared at the next transmitter enable" (UM
+    // §7.2.17), and a TXSTRT the chip drops (into a listening receiver,
+    // or under Errata TX-1) is not one. Left standing, any one of them
+    // is read by _dw1000_tx_dropped() as proof the next send is on the
+    // air. AAT goes with them. (4 bytes of the 5 are written.)
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+			DW1000_MSK_SYS_STATUS_ALL_TX);
+
+    // The TX clock a delayed send forced on (Errata 1.4 §3.1, TX-1),
+    // and the TXFRS unmask made for the send, both over with it
+    _dw1000_tx_clock_release(dw);
+    _dw1000_tx_wake_release(dw);
 }
 
 void _dw1000_tx_wake_release(dw1000_t *dw) {
