@@ -2085,20 +2085,40 @@ bool _dw1000_rx_reset_up(dw1000_t *dw, bool spare) {
     return true;
 }
 
-void _dw1000_rx_release_polled(dw1000_t *dw) {
-    // The chip is on the other buffer already: the pointers apart, the
-    // swinging bits of the host's buffer do not take a clear under a
-    // live receiver, and the toggle below moves the host off them
-    // (DW1000.md, "With the buffer pointers aligned"). The pointers
-    // together, both buffers are held, and the same clear wipes the
-    // newer frame's (DW1000.md, "With both buffers held"). Either way
-    // they are left out, as the good-frame branch of the pass leaves
-    // them out.
-    const uint32_t clear = DW1000_MSK_SYS_STATUS_ALL_RX &
-	~(DW1000_FLG_SYS_STATUS_RXDFR | DW1000_FLG_SYS_STATUS_RXFCG |
-	  DW1000_FLG_SYS_STATUS_LDEDONE);
+void _dw1000_rx_release_polled(dw1000_t *dw, uint32_t status) {
+    // The chip's record of an earlier reception is no frame
+    // (_dw1000_rx_stale()): nothing to release, the flags cleared
+    if (_dw1000_rx_stale(status)) {
+	_dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+			    DW1000_MSK_SYS_STATUS_ALL_RX);
+	return;
+    }
 
-    dw->rx_irq_held = 0;                // the receiver is up
+    // The receiver is up when RXAUTR has enabled it again, and not over
+    // a send on the air, which took it down; RXAUTR clear, the chip is
+    // idle once the frame is in (UM §7.2.6).
+    const bool up = (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_RXAUTR) &&
+		    ! _dw1000_tx_pending(dw);
+
+    // Both buffers held: the pointers on one buffer, a newer frame in
+    // the other (the pass's both_held)
+    const bool both_held =
+	((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+	((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0);
+
+    // As the good-frame branch of the pass clears them. The receiver up
+    // on the other buffer, the swinging bits of the host's buffer do not
+    // take a clear, and the toggle below moves the host off them
+    // (DW1000.md, "With the buffer pointers aligned"). Both buffers
+    // held, the same clear wipes the newer frame's (DW1000.md, "With
+    // both buffers held"). Either way they are left out; otherwise
+    // they are cleared, the receiver down, its swinging group held out
+    // of the mask (_dw1000_irq_mask_write()).
+    uint32_t clear = DW1000_MSK_SYS_STATUS_ALL_RX;
+    if (up || both_held)
+	clear &= ~(DW1000_FLG_SYS_STATUS_RXDFR | DW1000_FLG_SYS_STATUS_RXFCG |
+		   DW1000_FLG_SYS_STATUS_LDEDONE);
+    dw->rx_irq_held = up ? 0 : 1;
     _dw1000_rx_clear_status_dblbuff(dw, clear);
 
     // UM §4.3.3 (figure 14): RXOVRR is tested before the toggle, which
@@ -2106,16 +2126,26 @@ void _dw1000_rx_release_polled(dw1000_t *dw) {
     // left in the errored state §4.3.5 warns of, with nothing to show
     // for it. A third frame that landed since the caller's read is
     // recovered here, as the pass recovers it.
-    const uint32_t status =
+    const uint32_t ovrr =
 	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-    if (status & DW1000_FLG_SYS_STATUS_RXOVRR) {
-	_dw1000_rx_overrun_recover(dw, status);
+    if (ovrr & DW1000_FLG_SYS_STATUS_RXOVRR) {
+	_dw1000_rx_overrun_recover(dw, ovrr);
 	return;
     }
 
     // UM §7.2.15: only the last byte of SYS_CTRL, where HRBPT lives
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
 		       (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
+
+    // Both buffers were held and the receiver is down: the host is now
+    // on the newer frame, its swinging group unmasked for it as the pass
+    // unmasks it, so that the line calls for it
+    if (both_held && dw->rx_irq_held) {
+	const uint32_t next =
+	    _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+	if (_dw1000_rx_frame_due(next))
+	    _dw1000_rx_irq_release(dw);
+    }
 }
 
 void _dw1000_rx_overrun_polled(dw1000_t *dw, uint32_t status) {

@@ -1066,6 +1066,14 @@ changes since 1.8.1 a host may have to act on.
   has the receiver enabled before `rx_ok`, where a third frame landing
   during `rx_ok` overran both: the end of the pass enables it, after
   the toggle. A frame on the air during `rx_ok` is lost there instead.
+- Double buffered, `dw1000_rx_clear_status_done()` after a good frame
+  toggles the host onto the other buffer (`HRBPT`) with `rxauto` clear,
+  and under `rxauto` over a send on the air, as it does under `rxauto`
+  otherwise: a polling host's second response-expected exchange in a
+  row read the first response again, or nothing, and the frame after
+  overran both buffers. The same masked clear, `RXOVRR` test and
+  `HRBPT` as the pass; one `SYS_STATUS` read, two `SYS_MASK` writes and
+  the `HRBPT` write more per acknowledged frame.
 
 ### 1.8.1
 

@@ -2546,20 +2546,23 @@ bool _dw1000_rx_reset_up(dw1000_t *dw, bool spare);
 
 /**
  * @internal
- * @brief Double buffered, RXAUTR set: release the buffer a polling host
- *        has read
+ * @brief Double buffered: release the buffer a polling host has read
  *
- * @details For dw1000_rx_clear_status_done() after a good frame: RXAUTR
- *          has the receiver up on the other buffer, and no pass follows
- *          to toggle the host onto it. The receive events are cleared
- *          inside the masked window UM §4.3.4 asks for, but RXDFR, RXFCG
- *          and LDEDONE, as the pass leaves them, then HRBPT is issued,
- *          unless RXOVRR stands: the toggle would clear it, and the
- *          overrun is recovered instead (_dw1000_rx_overrun_polled()).
+ * @details For dw1000_rx_clear_status_done() after a good frame: no pass
+ *          follows to toggle the host onto the other buffer. The receive
+ *          events are cleared inside the masked window UM §4.3.4 asks
+ *          for, RXDFR, RXFCG and LDEDONE left out where the pass leaves
+ *          them out (the receiver up under RXAUTR, or both buffers
+ *          held), then HRBPT is issued, unless RXOVRR stands: the toggle
+ *          would clear it, and the overrun is recovered instead
+ *          (_dw1000_rx_overrun_polled()). The chip's stale record
+ *          (RXFCG with the pointers aligned and no detect bit) is no
+ *          frame: its flags are cleared, nothing toggled.
  *
  * @param[in]  dw       driver context
+ * @param[in]  status   the SYS_STATUS word read, RXFCG set
  */
-void _dw1000_rx_release_polled(dw1000_t *dw);
+void _dw1000_rx_release_polled(dw1000_t *dw, uint32_t status);
 
 /**
  * @internal
@@ -3434,11 +3437,12 @@ dw1000_rx_is_status_done(dw1000_t *dw)
  *          chip has enabled again after the failure is turned off first,
  *          the events kept, then reset and enabled again.
  *
- *          Double buffered under @p rxauto, a good frame's buffer is
- *          handed back to the chip, which has the receiver up on the
- *          other one: the host is toggled onto it (HRBPT), as the pass
- *          toggles it after rx_ok, so that the frame landed there is the
- *          next one reported.
+ *          Double buffered, a good frame's buffer is handed back to the
+ *          chip: the host is toggled onto the other one (HRBPT), as the
+ *          pass toggles it after rx_ok, so that the frame landed there,
+ *          by @p rxauto's receiver, a start or a WAIT4RESP receiver, is
+ *          the next one reported. Whatever @p rxauto, and over a send on
+ *          the air too.
  *
  *          Double buffered, RXOVRR standing (a third frame landed with
  *          both buffers held) is recovered as dw1000_process_events()
@@ -3474,15 +3478,15 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
 	_dw1000_rx_overrun_polled(dw, status);
 	status &= ~(DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
 		    DW1000_MSK_SYS_STATUS_ALL_RX_TO);
-    } else if (dw->config->dblbuff && rxautr &&
-	       (status & DW1000_FLG_SYS_STATUS_RXFCG) &&
-	       ! _dw1000_tx_pending(dw)) {
-	// Double buffered under RXAUTR, a good frame leaves the receiver
-	// up on the other buffer, and nothing but a toggle moves the host
-	// onto it: without one the frame landed there is never seen, and
-	// the next one overruns both. Not over a send on the air, which
-	// took the receiver down.
-	_dw1000_rx_release_polled(dw);
+    } else if (dw->config->dblbuff &&
+	       (status & DW1000_FLG_SYS_STATUS_RXFCG)) {
+	// Double buffered, a good frame's buffer is the host's until a
+	// toggle hands it back, as the pass toggles after rx_ok: without
+	// one the host stays on it, the next frame lands in the other,
+	// ICRBP comes back, and the registers read the old frame again,
+	// both buffers held, the frame after that an overrun. Whatever
+	// RXAUTR, and over a send on the air too.
+	_dw1000_rx_release_polled(dw, status);
     } else {
 	// Trigger clearing of RX frame received event by setting them to 1
 	// UM §7.2.17: System Event Status Register

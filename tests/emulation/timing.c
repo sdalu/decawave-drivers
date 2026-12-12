@@ -11689,6 +11689,146 @@ static const char *
 step_polled_frames_keep_on_rxauto(dw1000_t *dw, struct fx *f)
 { return polled_frames_in_a_row(dw, f, true, true); }
 
+
+/* Double buffered, a polling host: the acknowledgement of a good frame
+ * (dw1000_rx_clear_status_done()) toggles the host onto the other buffer
+ * (HRBPT), as the pass does after rx_ok, whatever RXAUTR and whether a
+ * send is on the air: without it the host stays on the buffer it has
+ * read, the next frame lands in the other, ICRBP comes back, and the
+ * registers read the old frame again, both buffers held.
+ *
+ * @p rxauto false: RXAUTR clear, response-expected exchanges in a row,
+ * no dw1000_rx_start() nor dw1000_txrx_off() between, each response
+ * read and acknowledged. @p rxauto true: RXAUTR set, a frame read and
+ * acknowledged while a response-expected send is on the air, then that
+ * send's response.
+ */
+#define POLLED_W4R_EXCHANGES 3
+
+static const char *
+polled_w4r_in_a_row(dw1000_t *dw, struct fx *f, bool rxauto)
+{
+    uint8_t     frame[FX_BURST_FRAME_LEN], got[FX_BURST_FRAME_LEN];
+    const unsigned n = rxauto ? 1 : POLLED_W4R_EXCHANGES;
+    struct fx_policy *p;
+    const char *why = NULL;
+    uint32_t    status;
+    size_t      len;
+    unsigned    i;
+
+    if (!TIMING_DBLBUFF)
+	return NULL;		     /* double buffered only */
+
+    sim_cfgp->rx_keep_on = 0;
+    rearm = false;
+    p = fx_lock(f);
+    p->deliver	     = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, rxauto);
+    dw1000_rx_set_timeout(dw, 0);
+    dw1000_rx_set_timeout_preamble(dw, 0);
+    evt_reset();
+
+    if (rxauto) {
+	/* A frame in under RXAUTR, read out, the receiver up again on the
+	 * other buffer. */
+	if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	    why = "dw1000_rx_start did not start the reception";
+	    goto done;
+	}
+	fx_burst_frame(frame, 0x4F);
+	fx_deliver(f, 0, frame, sizeof(frame), false);
+	status = sim_wait_status(dw, f);
+	if (!(status & DW1000_FLG_SYS_STATUS_RXFCG)) {
+	    why = REASON("no RXFCG for the first frame (0x%08" PRIx32 ")",
+			 status);
+	    goto done;
+	}
+	memset(got, 0, sizeof(got));
+	dw1000_rx_read_frame_data(dw, got, 1, 0);
+	if (got[0] != 0x4F) {
+	    why = REASON("the first frame reads 0x%02x, not 0x4f", got[0]);
+	    goto done;
+	}
+    }
+
+    for (i = 0 ; i < n ; i++) {
+	if (rxauto) {
+	    fx_lock(f)->hold_for_step = true;
+	    fx_unlock(f);
+	}
+	if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			   DW1000_TX_IMMEDIATE |
+			   DW1000_TX_RESPONSE_EXPECTED) != 0) {
+	    why = REASON("exchange %u: the response-expected send was"
+			 " refused", i);
+	    goto done;
+	}
+	if (rxauto) {
+	    /* The first frame acknowledged with the send on the air. */
+	    if (!hold_taken(f)) {
+		why = "the medium holds no completion for the send";
+		goto done;
+	    }
+	    dw1000_rx_clear_status_done(dw);
+	    fx_release_held(f);
+	}
+	status = sim_wait_status(dw, f);
+	if (!(status & DW1000_FLG_SYS_STATUS_TXFRS)) {
+	    why = REASON("exchange %u: no TXFRS to acknowledge", i);
+	    goto done;
+	}
+	dw1000_tx_clear_status_done(dw);
+	fx_burst_frame(frame, 0x50 + i);
+	fx_deliver(f, 0, frame, sizeof(frame), false);
+	status = sim_wait_status(dw, f);
+	if (!(status & DW1000_FLG_SYS_STATUS_RXFCG) ||
+	    (status & DW1000_FLG_SYS_STATUS_RXOVRR) ||
+	    !dw1000_rx_is_status_done(dw)) {
+	    why = REASON("exchange %u: no RXFCG for the response, or RXOVRR"
+			 " (0x%08" PRIx32 ")", i, status);
+	    goto done;
+	}
+	len = dw1000_rx_get_frame_length(dw);
+	memset(got, 0, sizeof(got));
+	if (len == FX_BURST_FRAME_LEN)
+	    dw1000_rx_read_frame_data(dw, got, sizeof(got), 0);
+	if ((len != FX_BURST_FRAME_LEN) || (got[0] != 0x50 + i)) {
+	    why = REASON("exchange %u: the response reads %zu octets, first"
+			 " 0x%02x, not 0x%02x: the host is on the buffer of"
+			 " an earlier frame", i, len, (unsigned)got[0],
+			 0x50 + i);
+	    goto done;
+	}
+	dw1000_rx_clear_status_done(dw);        /* the polling host's ack */
+    }
+
+done:
+    fx_lock(f)->hold_for_step = false;
+    fx_unlock(f);
+    /* Buffers a failure left held are handed back, two HRBPTs leaving
+     * the host where it was, so that the next step does not start with
+     * both held; the off then realigns the pointers. */
+    dw1000_txrx_off(dw);
+    for (i = 0 ; i < 2 ; i++)
+	_dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
+			   (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
+    dw1000_txrx_off(dw);
+    rxauto_set(dw, false);
+    rx_unstick(dw);
+    evt_reset();
+    return why;
+}
+
+static const char *
+step_polled_w4r_in_a_row(dw1000_t *dw, struct fx *f)
+{ return polled_w4r_in_a_row(dw, f, false); }
+
+static const char *
+step_polled_ack_over_send_rxauto(dw1000_t *dw, struct fx *f)
+{ return polled_w4r_in_a_row(dw, f, true); }
 /* RXAUTR set, a polling host: a reception failure acknowledged with
  * dw1000_rx_clear_status_done(). @p kind is the failure: a frame that
  * fails its PHY header (RXPHE; a bad FCS is no use here, double buffered
@@ -12938,6 +13078,12 @@ main(void)
 	     step_polled_frames_rxauto(&sdw, sf));
 	step("a polled host reads frames in a row under rx_keep_on and rxauto",
 	     step_polled_frames_keep_on_rxauto(&sdw, sf));
+	step("double buffered, a polled host's response-expected exchanges in"
+	     " a row each read their own response",
+	     step_polled_w4r_in_a_row(&sdw, sf));
+	step("double buffered under rxauto, a polled frame acknowledged over"
+	     " a send leaves the response readable",
+	     step_polled_ack_over_send_rxauto(&sdw, sf));
 	step("rxauto: a polled PHY header error is reset and heard after",
 	     step_polled_rxauto_phe(&sdw, sf));
 	step("rxauto: a polled RXPTO is reset and heard after",

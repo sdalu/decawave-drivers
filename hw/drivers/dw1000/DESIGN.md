@@ -649,13 +649,19 @@ back at the acknowledgement of the reception.
 
 A polling host reads a frame out before `dw1000_rx_clear_status_done()`,
 as `rx_ok` reads it inside the pass: the acknowledgement is where the
-receiver comes back. Under `RXAUTR` it also does what the pass does for
-the receiver the chip enabled again:
+receiver comes back. Double buffered, whatever `RXAUTR` and over a send
+on the air too, a good frame's acknowledgement releases its buffer as
+the pass's good-frame branch does (`_dw1000_rx_release_polled()`): the
+masked clear, without `RXDFR RXFCG LDEDONE` when the receiver is up
+(`RXAUTR`, no send on the air) or both buffers are held, the `RXOVRR`
+test, then `HRBPT`. Without it the host stays on the buffer it read,
+and the next response-expected exchange reads the old frame. Under
+`RXAUTR` the acknowledgement also does what the pass does for the
+receiver the chip enabled again:
 
 | Status acknowledged              | Under `RXAUTR`                                          |
 |----------------------------------|---------------------------------------------------------|
 | an error, a timeout but `RXRFTO` | `TRXOFF`, events kept, reset, `RXENAB` (`_dw1000_rx_reset_up()`) |
-| a good frame, double buffered    | masked clear without `RXDFR RXFCG LDEDONE`, then `HRBPT` (`_dw1000_rx_release_polled()`) |
 
 Double buffered, with or without `RXAUTR`, an `RXOVRR` standing at the
 acknowledgement, or found before that toggle, is recovered by the pass's
@@ -666,7 +672,8 @@ read.
 
 Tests: `tests/emulation/timing.c`, `step_polled_frames_keep_on`,
 `step_polled_frames_rxauto`, `step_polled_frames_keep_on_rxauto`, the
-`step_polled_rxauto_*` and `step_polled_overrun_*` steps.
+`step_polled_rxauto_*` and `step_polled_overrun_*` steps,
+`step_polled_w4r_in_a_row` and `step_polled_ack_over_send_rxauto`.
 
 ```
             rx_pass  IDLE, rx_want set, left by a call
