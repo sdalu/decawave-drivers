@@ -991,11 +991,20 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    if (dw->rx_want != DW1000_RX_WANT_KEEP)
 		dw->rx_want = DW1000_RX_WANT_ONCE;
 	} else if (! _dw1000_tx_pending(dw)) {
-	    _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-				DW1000_FLG_SYS_CTRL_RXENAB);
-	    // For the probe: dated right after the write, never before
-	    if (cfg->rx_rearm_stamp)
-		dw->rx_rearm_time = dw1000_get_system_time(dw);
+	    // Under RXAUTR, the receiver up through the frame (the state
+	    // says so: no TRXOFF since), the chip has enabled it again by
+	    // itself (UM 7.2.6 (a), double buffered): no RXENAB is written,
+	    // which would cut a reception begun since and clear what landed
+	    // after the status read (UM 7.2.14, 7.2.17). Booked as the chip
+	    // has it, RX; no re-arm stamp, there being no write to date. A
+	    // receiver a call took down since (IDLE) is enabled as before.
+	    if (! (cfg->rxauto && _dw1000_rx_up(dw))) {
+		_dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+				    DW1000_FLG_SYS_CTRL_RXENAB);
+		// For the probe: dated right after the write, never before
+		if (cfg->rx_rearm_stamp)
+		    dw->rx_rearm_time = dw1000_get_system_time(dw);
+	    }
 	    _dw1000_state_rx_started(dw);
 	    dw->rx_delayed = 0;
 	    rearmed = true;

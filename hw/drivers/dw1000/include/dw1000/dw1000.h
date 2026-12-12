@@ -921,7 +921,8 @@ typedef struct dw1000_config {
      * Double buffered, the event pass enables the receiver again as
      * soon as it has sampled a good frame's single-instance registers,
      * before the read-out and rx_ok. Set, it reads SYS_TIME right after
-     * that RXENAB write and keeps it for rx_ok
+     * that RXENAB write (none under RXAUTR, the chip's re-enable
+     * its own) and keeps it for rx_ok
      * (dw1000_rx_get_rearm_time()), so that the probe can date the
      * re-arm against the frame's end. One SYS_TIME read more per such
      * frame, after the enable: it delays the read-out and rx_ok by one
@@ -3673,7 +3674,8 @@ void dw1000_rx_clear_status_done(dw1000_t *dw) {
  * @return system time (40-bit clock), or @p DW1000_RX_REARM_NONE when
  *         the setting is clear, the driver is single buffered, or the
  *         pass wrote no RXENAB for this frame (a frame beside the
- *         host's own completion, or a send pending)
+ *         host's own completion, a send pending, or under RXAUTR, whose
+ *         re-enable is the chip's own)
  */
 static inline
 uint64_t dw1000_rx_get_rearm_time(dw1000_t *dw) {

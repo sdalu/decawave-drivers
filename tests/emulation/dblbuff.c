@@ -3716,6 +3716,7 @@ static struct {
     bool           landed;
     bool           in_rx;      /* the receiver was on to take it */
     bool           release;    /* a held completion instead (fx_release_held()) */
+    const struct dw1000_emulation_rx_plan *plan; /* the frame's, if any */
     const uint8_t *frame;
     size_t         len;
 } gap_land;
@@ -3729,6 +3730,8 @@ gap_land_now(void)
     if ((gap_land.countdown == 0) || (--gap_land.countdown != 0))
 	return;
     gap_land.in_rx = E_IS_STATE(&g_emulation->core, RX);
+    if (gap_land.plan != NULL)
+	dw1000_emulation_rx_next(g_emulation, gap_land.plan);
     if (gap_land.release)
 	(void)fx_release_held(g_fx);
     else if (gap_land.frame != NULL)
@@ -3770,6 +3773,7 @@ gap_land_disarm(void)
     gap_land.countdown = 0;
     gap_land.frame     = NULL;
     gap_land.release   = false;
+    gap_land.plan      = NULL;
     dw1000_emulation_gap_hook(g_emulation, NULL, NULL);
     dw1000_emulation_read_hook(g_emulation, NULL, NULL);
 }
@@ -4269,6 +4273,203 @@ step_b1_one_toggle_per_frame(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* W1a: double buffered under RXAUTR the chip enables the receiver again
+ * by itself after a frame (UM 7.2.6 (a)), and the pass writes no RXENAB
+ * of its own. A frame, then its pass, a second frame arriving in a gap
+ * of that pass (each gap up to the toggle, one run each, as the
+ * explorer counts gaps), the receiver on to take it, received over its
+ * airtime (a plan's `airtime`): an enable written after the pass's
+ * status read cut its reception (UM 7.2.14: the enable has the receiver
+ * hunt for a preamble afresh), and the frame was never reported. Both
+ * are reported, the receiver up after.
+ */
+static const char *
+w1a_frame_run(dw1000_t *dw, struct fx *f, unsigned k, bool *landed)
+{
+    static const struct dw1000_emulation_rx_plan plan = { .airtime = true };
+    const char *why;
+
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(1);
+    gap_land_arm(k, 2);
+    gap_land.plan = &plan;
+    dw1000_process_events(dw);
+    gap_land_disarm();
+    fx_quiet(f);
+    *landed = gap_land.landed;
+    if (! gap_land.landed || ! gap_land.in_rx)
+	return NULL;              /* past the pass, or nothing heard */
+    advance(f, 2 * dw1000_tx_get_frame_airtime(dw, FX_BURST_FRAME_LEN));
+    fx_quiet(f);
+    seq_drain(dw);
+
+    if ((seq_probe.rx_ok != 2) || (seq_probe.ids[1] != 2))
+	return REASON("a second frame arriving in gap %u of the frame's"
+		      " pass: rx_ok ran %u times (ids %d, %d), its reception"
+		      " cut (status 0x%08" PRIx32 ")", k, seq_probe.rx_ok,
+		      seq_probe.ids[0], seq_probe.ids[1], sys_status(dw));
+    if ((pmsc_state(dw) != 5) && (pmsc_state(dw) != 3))
+	return REASON("the receiver is not up after the passes (PMSC %u)",
+		      pmsc_state(dw));
+    return NULL;
+}
+
+static const char *
+step_w1a_no_enable_under_rxauto(dw1000_t *dw, struct fx *f)
+{
+    const char *why = NULL;
+    bool        landed = true;
+
+    for (unsigned k = 1; (why == NULL) && landed && (k < 64); k++) {
+	why = w1a_frame_run(dw, f, k, &landed);
+	seq_end(dw);
+    }
+    return why;
+}
+
+/* W1a, no reliance on RXAUTR where UM 7.2.6 (b) says it does nothing:
+ * single buffered under RXAUTR the chip is idle after a good frame. The
+ * receiver comes back as asked: by rx_keep_on (@p keep), or by the host's
+ * start from rx_ok. A second frame is then heard and reported.
+ */
+static const char *
+w1a_single_run(dw1000_t *dw, struct fx *f, bool keep)
+{
+    const char *why;
+
+    g_config->dblbuff    = 0;
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = keep;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active  = true;
+    seq_probe.rxstart = ! keep;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(1);
+    seq_drain(dw);
+    if ((pmsc_state(dw) != 5) && (pmsc_state(dw) != 3))
+	return REASON("single buffered under RXAUTR, %s: the receiver is"
+		      " down after the frame's pass (PMSC %u)",
+		      keep ? "rx_keep_on" : "a start from rx_ok",
+		      pmsc_state(dw));
+    land_now(2);
+    seq_drain(dw);
+    if ((seq_probe.rx_ok != 2) || (seq_probe.ids[1] != 2))
+	return REASON("rx_ok ran %u times (second id %d), want frames 1 and"
+		      " 2", seq_probe.rx_ok, seq_probe.ids[1]);
+    return NULL;
+}
+
+static const char *
+step_w1a_single_rxauto_comes_back(dw1000_t *dw, struct fx *f)
+{
+    const char *why = w1a_single_run(dw, f, true);
+    seq_end(dw);
+    if (why == NULL) {
+	why = w1a_single_run(dw, f, false);
+	seq_end(dw);
+    }
+    return why;
+}
+
+/* W1a, no reliance: double buffered under RXAUTR, a frame failing in
+ * its PHY header (RXPHE, outside the swinging set: a failed FCS shows
+ * only in the chip's record, which the RXAUTR re-enable resets, with
+ * the pointers on one buffer). Its pass reports it through rx_error,
+ * and the receiver is up after that pass.
+ */
+static const char *
+w1a_error_run(dw1000_t *dw, struct fx *f)
+{
+    static const struct dw1000_emulation_rx_plan phy = { .phy_fail = true };
+    uint8_t     frame[FX_BURST_FRAME_LEN];
+    size_t      len;
+    const char *why;
+
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    fx_quiet(f);
+    dw1000_emulation_rx_next(g_emulation, &phy);
+    len = fx_burst_frame(frame, 1);
+    fx_deliver(f, 0, frame, len, false);
+    fx_quiet(f);
+    seq_drain(dw);
+    if ((seq_probe.rx_error != 1) ||
+	! (seq_probe.st_error & DW1000_FLG_SYS_STATUS_RXPHE))
+	return REASON("rx_error ran %u times (status 0x%08" PRIx32 ") for a"
+		      " frame failing in its PHY header", seq_probe.rx_error,
+		      seq_probe.st_error);
+    if ((pmsc_state(dw) != 5) && (pmsc_state(dw) != 3))
+	return REASON("the receiver is down after the error's pass (PMSC"
+		      " %u)", pmsc_state(dw));
+    return NULL;
+}
+
+static const char *
+step_w1a_error_rxauto_up(dw1000_t *dw, struct fx *f)
+{
+    const char *why = w1a_error_run(dw, f);
+    seq_end(dw);
+    return why;
+}
+
+/* W1a, no reliance: double buffered under RXAUTR, three frames with none
+ * reported, an overrun (UM 4.3.5). Its recovery reports rx_error with
+ * RXOVRR, and the receiver is up after it.
+ */
+static const char *
+w1a_overrun_run(dw1000_t *dw, struct fx *f)
+{
+    const char *why;
+
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 1;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(1);
+    land_now(2);
+    land_now(3);
+    if (! (sys_status(dw) & DW1000_FLG_SYS_STATUS_RXOVRR))
+	return REASON("no overrun (status 0x%08" PRIx32 "): the step proves"
+		      " nothing", sys_status(dw));
+    seq_drain(dw);
+    if (! (seq_probe.st_error & DW1000_FLG_SYS_STATUS_RXOVRR))
+	return REASON("rx_error ran %u times (status 0x%08" PRIx32 "): the"
+		      " overrun was not reported", seq_probe.rx_error,
+		      seq_probe.st_error);
+    if ((pmsc_state(dw) != 5) && (pmsc_state(dw) != 3))
+	return REASON("the receiver is down after the overrun's recovery"
+		      " (PMSC %u)", pmsc_state(dw));
+    return NULL;
+}
+
+static const char *
+step_w1a_overrun_rxauto_up(dw1000_t *dw, struct fx *f)
+{
+    const char *why = w1a_overrun_run(dw, f);
+    seq_end(dw);
+    return why;
+}
+
 
 int
 main(void)
@@ -4472,6 +4673,14 @@ main(void)
                                     step_v1_overrun_reports_no_frame(&dw, f));
     step("B1: one toggle per frame reported, both buffers held in the pass",
                                     step_b1_one_toggle_per_frame(&dw, f));
+    step("W1a: under RXAUTR the pass writes no enable over a frame landed"
+	 " after its read", step_w1a_no_enable_under_rxauto(&dw, f));
+    step("W1a: single buffered under RXAUTR the receiver comes back as"
+	 " asked", step_w1a_single_rxauto_comes_back(&dw, f));
+    step("W1a: under RXAUTR the receiver is up after an error's pass",
+                                    step_w1a_error_rxauto_up(&dw, f));
+    step("W1a: under RXAUTR the receiver is up after an overrun's recovery",
+                                    step_w1a_overrun_rxauto_up(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

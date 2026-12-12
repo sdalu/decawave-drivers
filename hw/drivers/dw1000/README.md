@@ -633,7 +633,8 @@ read-out. With `rx_rearm_stamp` set in `dw1000_config_t`, it reads
 `dw1000_rx_get_rearm_time()`: one SPI access more per good frame,
 after the enable. The read follows the write, so the stamp is an upper
 bound on the re-arm. A frame for which the pass wrote no `RXENAB` (one
-beside the host's own completion, or with a send pending) has
+beside the host's own completion, with a send pending, or under
+`RXAUTR`, whose re-enable is the chip's own) has
 `DW1000_RX_REARM_NONE`. Its purpose is the probe's measurement of how
 long the receiver stays off after a frame; leave it clear otherwise.
 
@@ -1191,6 +1192,14 @@ changes since 1.8.1 a host may have to act on.
   `rx_off_status`, internal. The older frame's `DRX_RXPACC_NOSAT`,
   `DRX_CAR_INT` and `LDE_THRESH` are then reported unknown, as with
   both buffers held. No SPI access more.
+- Double buffered under `RXAUTR`, the event pass writes no `RXENAB`
+  for a good frame when the receiver was up through it: the chip has
+  enabled it again itself (UM 7.2.6 (a)). The write cut a reception
+  begun after the pass's status read (UM 7.2.14), that frame lost. One
+  SPI write less per frame; `dw1000_rx_get_rearm_time()` answers
+  `DW1000_RX_REARM_NONE` there, no write to date. Single buffered,
+  where `RXAUTR` leaves the chip idle after a good frame (UM 7.2.6
+  (b)), nothing changes.
 - A delayed send refused as `DW1000_TX_ERR_TOO_LATE` clears `TXFRB`,
   `TXPRS` and `TXPHS` with it, as `dw1000_txrx_off()` does over a send:
   refused on `TXPUTE`, its preamble may have begun before the `TRXOFF`,
