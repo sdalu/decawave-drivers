@@ -21,7 +21,7 @@
  * event-driven host runs dw1000_process_events() as a host call of its
  * own ("pass"), offered while an edge is owed or the line is high.
  *
- * Configurations, one walk each (32):
+ * Configurations, one walk each (32, and the masked ones):
  *
  *   buffer    single, double             config.dblbuff
  *   rxauto    off, on                    config.rxauto
@@ -29,6 +29,12 @@
  *   host      event: the pass            poll: the two polled acks
  *   callback  event only: none; send     (rx_ok sends); rxstart (rx_ok,
  *             single buffered only, and rx_error start the receiver)
+ *
+ * An event configuration is also walked masked (EXPLORE_MASKED, below),
+ * named with "-masked" after it: each pass runs inside the host's
+ * dw1000_interrupt(mask, false) ... (mask, true), the mask the node
+ * started with, as the nodes run theirs. Inside the pass dw->sys_mask
+ * reads 0.
  *
  * The callback behaviours are a dimension of the configuration rather
  * than symbols: a callback runs inside a pass, not between two calls.
@@ -62,7 +68,12 @@
  *                    a hash of its sequence and EXPLORE_SEED; 1/1 keeps
  *                    all, explore-deep 1/64, the gate 1/32
  *   EXPLORE_SEED     the sample's seed (default 1)
- *   EXPLORE_CONFIG   one configuration by name, else every one
+ *   EXPLORE_CONFIG   one configuration by name, else every one; a
+ *                    "-masked" name whatever EXPLORE_MASKED says
+ *   EXPLORE_MASKED   a name prefix: each event configuration it begins
+ *                    is walked masked too; unset or empty, none. The
+ *                    gate and explore-deep: double-noauto-keep-event-,
+ *                    the nodes'
  *   EXPLORE_REPLAY   a sequence as a failure prints it: run it alone in
  *                    EXPLORE_CONFIG, saying what each symbol did
  *
@@ -140,6 +151,7 @@ enum cb_mode { CB_NONE, CB_SEND, CB_RXSTART };
 static struct {
     bool         dblbuff, rxauto, keep, poll;
     enum cb_mode cb;
+    bool         masked;	/* each pass inside the host's mask */
     char         name[64];
 } cfg;
 
@@ -148,10 +160,10 @@ cfg_name(void)
 {
     static const char *const cb[] = { "none", "send", "rxstart" };
 
-    snprintf(cfg.name, sizeof(cfg.name), "%s-%s-%s-%s-%s",
+    snprintf(cfg.name, sizeof(cfg.name), "%s-%s-%s-%s-%s%s",
 	     cfg.dblbuff ? "double" : "single", cfg.rxauto ? "auto" : "noauto",
 	     cfg.keep ? "keep" : "nokeep", cfg.poll ? "poll" : "event",
-	     cb[cfg.cb]);
+	     cb[cfg.cb], cfg.masked ? "-masked" : "");
 }
 
 
@@ -166,6 +178,7 @@ static dw1000_config_t              config;
 static struct dw1000_ioline         irq_line   = { .line = DW1000_IOLINE_IRQ };
 static struct dw1000_ioline         reset_line = { .line = DW1000_IOLINE_RESET };
 static dw1000_spi_driver_t          spi;
+static uint32_t                     host_mask;	/* SYS_MASK once started */
 
 /* What the medium and the oracle know. Plain data: a fork copies it. */
 enum frame_fate {
@@ -811,13 +824,20 @@ h_configure(void)
 	o.limbo++;
 }
 
+/* Masked (cfg.masked), the pass runs inside the host's mask as the
+ * nodes' event loops run it: the node's starting mask (host_mask)
+ * masked before, unmasked after. */
 static void
 h_pass(void)
 {
     o.edge         = false;
     o.overrun_read = false;
     o.in_pass      = true;
+    if (cfg.masked)
+	dw1000_interrupt(&dw, host_mask, false);
     (void)dw1000_process_events(&dw);
+    if (cfg.masked)
+	dw1000_interrupt(&dw, host_mask, true);
     o.in_pass = false;
     if ((o.landed_frame >= 0) && (o.fate[o.landed_frame] == F_PENDING) &&
 	!o.edge && !core()->irq && (o.known == NULL))
@@ -1433,6 +1453,8 @@ static const struct {
       "off,tx_resp,~tx_done,~good,pass@good#1" },
     { "SF", "double-noauto-keep-event-none",
       "rx@good#1,spank_send@bad_fcs#2,~tx_done,pass" },
+    { "SFM", "double-noauto-keep-event-none-masked",
+      "rx@good#1,spank_send@bad_fcs#2,~tx_done,pass" },
 };
 
 
@@ -1481,6 +1503,7 @@ node_start(void)
     }
     dw1000_rx_set_timeout(&dw, FWTO_US);
     dw1000_rx_set_timeout_preamble(&dw, PRETOC_PACS);
+    host_mask = dw.sys_mask;
     settle();
     o.consumed0  = dw.tx_consumed;
     o.rx_resets0 = dw1000_emulation_rx_resets_exposed(emu);
@@ -1507,6 +1530,7 @@ main(void)
     const char     *only   = getenv("EXPLORE_CONFIG");
     const char     *replay = getenv("EXPLORE_REPLAY");
     const char     *sample = getenv("EXPLORE_SAMPLE");
+    const char     *masked = getenv("EXPLORE_MASKED");
     struct xp_bound bound  = {
 	.depth        = env("EXPLORE_DEPTH", 4),
 	.max_failures = env("EXPLORE_MAX_FAILURES", 3),
@@ -1531,9 +1555,9 @@ main(void)
     own[2] = (uint8_t)MAGIC_OWN;
     own[3] = (uint8_t)(MAGIC_OWN >> 8);
 
-    /* n: bit 0 double, 1 rxauto, 2 keep; n / 8: event none, send,
-     * rxstart, then poll. */
-    for (unsigned n = 0; n < 32; n++) {
+    /* n: bit 0 double, 1 rxauto, 2 keep; n / 8 % 4: event none, send,
+     * rxstart, then poll; n / 32: masked, event configurations only. */
+    for (unsigned n = 0; n < 64; n++) {
 	struct xp_result r;
 	char             what[256];
 	int              x;
@@ -1541,10 +1565,17 @@ main(void)
 	cfg.dblbuff = (n & 1) != 0;
 	cfg.rxauto  = (n & 2) != 0;
 	cfg.keep    = (n & 4) != 0;
-	cfg.poll    = (n / 8) == 3;
-	cfg.cb      = cfg.poll ? CB_NONE : (enum cb_mode)(n / 8);
+	cfg.poll    = (n / 8 % 4) == 3;
+	cfg.cb      = cfg.poll ? CB_NONE : (enum cb_mode)(n / 8 % 4);
+	cfg.masked  = (n / 32) != 0;
+	if (cfg.masked && cfg.poll)
+	    continue;
 	cfg_name();
 	if ((only != NULL) && (strcmp(only, cfg.name) != 0))
+	    continue;
+	if ((only == NULL) && cfg.masked &&
+	    ((masked == NULL) || (*masked == '\0') ||
+	     (strncmp(cfg.name, masked, strlen(masked)) != 0)))
 	    continue;
 	if (!node_start())
 	    return 1;

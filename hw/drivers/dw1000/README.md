@@ -861,6 +861,13 @@ changes since 1.8.1 a host may have to act on.
   error standing; it unmasks the swinging interrupts for it if held.
   One `SYS_MASK` write and no `RXENAB` there; a pass with no such error
   writes the same SPI sequence as before.
+- The same CRC error under a host that masks its interrupts through
+  each pass (`dw1000_interrupt(mask, false)` before
+  `dw1000_process_events()`, `true` after, as the nodes do) is
+  reported too. Inside the pass `dw->sys_mask` read the `RXFCE` as
+  masked, and the closing start enabled over it. The reconcile now
+  takes the whole mask as unmasked inside a pass, as a host's start
+  does. No SPI access changes for a host that does not mask there.
 - Double buffered, `RXAUTR` clear: a frame's pass writes no early
   `RXENAB` when a start was written over that frame since it landed,
   the receiver still up and the start not delayed. That start's

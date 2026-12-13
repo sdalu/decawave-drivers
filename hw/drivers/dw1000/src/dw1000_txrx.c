@@ -2606,12 +2606,19 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     // interrupt stands even with the swinging group held out of the
     // mask (the clear beside that completion): the group is released
     // for it, one SYS_MASK write, so that its pass comes.
+    //
+    // Inside a pass (the reconcile) the whole mask is taken as unmasked,
+    // as a host's start takes it (_dw1000_rx_start_waits_for()): a host
+    // may hold its interrupts masked through the pass
+    // (dw1000_interrupt()) and unmask them at its end, and dw->sys_mask
+    // then reads an RXFCE standing as masked.
     if (! host) {
-	uint32_t mask = dw->sys_mask;
+	const uint32_t unmasked = dw->rx_pass ? UINT32_MAX : dw->sys_mask;
+	uint32_t mask = unmasked;
 	if (dw->rx_irq_held)
 	    mask &= ~(uint32_t)_DW1000_MSK_SYS_MASK_SWING;
 	const bool fce_unreported =
-	    (dw->sys_mask & DW1000_FLG_SYS_STATUS_RXFCE) &&
+	    (unmasked & DW1000_FLG_SYS_STATUS_RXFCE) &&
 	    _dw1000_rx_fce_unreported(dw, seen);
 	if (fce_unreported)
 	    _dw1000_rx_irq_release(dw);

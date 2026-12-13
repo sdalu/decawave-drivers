@@ -996,8 +996,10 @@ server away as an exiting process does.
   inputs to a bound, each input also landed in every SPI gap of a call
   (the gap and read hooks, `dw1000_emulation_sim_jump()` for a timeout
   or a deadline), invariants checked after each; the gate runs depth 4,
-  `make explore-deep` deeper. The file's header says how to replay a
-  sequence it prints.
+  `make explore-deep` deeper, both walking the nodes' configurations a
+  second time with each pass inside the host's interrupt mask
+  (`EXPLORE_MASKED`). The file's header says how to replay a sequence
+  it prints.
 
 | Build               | Source          | Adds                                                |
 |---------------------|-----------------|-----------------------------------------------------|

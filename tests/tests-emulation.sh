@@ -41,7 +41,10 @@
 #           in every SPI gap of a call, invariants checked after each
 #           (tests/emulation/explore.c says how, and how to replay);
 #           here the gate's slice, EXPLORE_DEPTH 4 and one landing in
-#           32, `make explore-deep` the deeper walk
+#           32, `make explore-deep` the deeper walk; the nodes'
+#           configurations (double-noauto-keep-event-*) walked twice,
+#           plain and with each pass inside the host's interrupt mask,
+#           as the nodes run it (EXPLORE_MASKED)
 #
 # smoke is built twice: the second build turns on the driver's
 # accumulator read and the model's test hooks, whose fill knob gives the
@@ -122,6 +125,9 @@ tests="smoke smoke_accumulator smoke_asan smoke_tsan timing timing_dblbuff
        spi_profile refusal refusal_longframe explore"
 # EMULATION_TESTS names a subset (`make explore-deep`: explore alone)
 tests=${EMULATION_TESTS:-$tests}
+# The explorer's masked walks: set and empty, none
+EXPLORE_MASKED=${EXPLORE_MASKED-double-noauto-keep-event-}
+export EXPLORE_MASKED
 
 status=0
 for t in $tests; do
