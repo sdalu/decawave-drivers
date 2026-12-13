@@ -394,7 +394,7 @@ and restore; none is reproduced by a test yet.
 
 | Id | Where | Case |
 | :-- | :-- | :-- |
-| RB | `_dw1000_rx_reset_up()` | books `RX_W4R` after a start that recorded and returned without enabling |
+| RB | `_dw1000_rx_reset_up()` | books `RX_W4R` after a start that recorded and returned without enabling. Not reproduced: the start runs after the TRXOFF and a status read that returns early on `RXFCG`, a receive error or a timeout, and with the receiver off nothing lands after it; every record exit past the reset (a frame due single buffered, an error due under a driver start, both buffers held) needs one of those bits in the start's own read, and an exit before the reset leaves `rx_reset_due` set, which returns first. A record exit added there later would hit `_dw1000_state_rx_expects()`'s assertion (state RX), which the explorer counts as a crash |
 | RC | the pass's hold after a CRC error, `_dw1000_rx_irq_holdable()` | the swinging group's hold decided over an `RXFCE` the pass has just handled |
 | RD | `_dw1000_rx_down()`, `_dw1000_trxoff_tail()` | two more status reads per error pass, and `rx_exposed` stays 1 |
 | RE | the `RX_W4R` branch of the good-frame pass, `_dw1000_trxoff_tail()` | `rx_off_status` is not read when `rx_irq_held` is set already (`WAIT4RESP`, double buffered) |
