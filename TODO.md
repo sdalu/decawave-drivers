@@ -435,3 +435,35 @@ and restore; none is reproduced by a test yet.
 | RC | the pass's hold after a CRC error, `_dw1000_rx_irq_holdable()` | the swinging group's hold decided over an `RXFCE` the pass has just handled |
 | RD | `_dw1000_rx_down()`, `_dw1000_trxoff_tail()` | two more status reads per error pass, and `rx_exposed` stays 1 |
 | RE | the `RX_W4R` branch of the good-frame pass, `_dw1000_trxoff_tail()` | `rx_off_status` is not read when `rx_irq_held` is set already (`WAIT4RESP`, double buffered) |
+| RF | the pass's reported-once guard, double buffered under `RXAUTR` (the probe's rx role) | the window from a frame's end to its pass's clear of `RXPRD`, `RXSFDD` and `RXPHD`: a damaged frame the chip's own re-enable took there reads as `RXFCE` with no detect bit and the pointers on one buffer. The `rx_fce_handled` mark should keep it reported (no enable is written there, so the mark stands as the last enable left it, clear); no test runs it |
+| RG | `_dw1000_rx_error_due()` | it still judges `RXFCE` by its detect bits alone: a driver start (a restore, the reconcile) enables over an `RXFCE` with no detect bit that was never reported (the early-enable window of the pass), and it is lost. A fix reads `rx_fce_handled` there too |
+| RH | `_dw1000_rx_configure_drops()`, `_dw1000_trxoff_tail()` | the drop passes `ALL_RX` to `_dw1000_trxoff_tail(…, 0)`: the swinging bits are cleared with the group unmasked and raise one spurious interrupt. Only for a reconfigure while listening |
+| RI | `probe/port/posix/osal/src/osal.c`, `dw1000_pin()` | a second `dw1000_pin()` before `dw1000_unpin()` saves the one-CPU set of the first, and the unpin restores that set, not the original |
+
+## A CRC error behind a frame standing over Spank's send
+
+**Status**: deferred, found by the explorer with every landing kept
+(`EXPLORE_SAMPLE=1/1`); on the nodes' path (double buffered, RXAUTR
+clear, `rx_keep_on`, event-driven, Spank's idle, acknowledgement and
+send).
+
+**Problem**: `double-noauto-keep-event-none
+rx@good#1,spank_send@bad_fcs#2,~tx_done,pass` ends "a receive error or
+timeout cleared and never reported". Frame A stands unreported; the
+acknowledgement's restore enables over it (`rx_live_kept`), and a
+damaged frame lands in the other buffer; the send takes the receiver
+down. The completion's pass reports A and toggles onto the damaged
+frame's buffer (`RXFCE`, no detect bit, the pointers on one buffer);
+its reconcile's `RXENAB` then clears that `RXFCE`, never reported. The
+early enable is skipped over a start written since the frame
+(`enabled_over`) only with the receiver still booked up, and a send
+lies between here. Read from the SPI trace of the replay; not yet
+reproduced in `dblbuff.c`. At depth 2 the same landing ends the walk
+with the send still on the air ("standing, never reported"), which
+stops a full walk of the configuration there.
+
+**Design**: to be made; the detect bits the pass spares on its
+`enabled_over` path, or the `rx_fce_handled` mark, extended to the
+pass beside a completion.
+
+**Cost**: a design first.
