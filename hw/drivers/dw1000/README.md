@@ -834,10 +834,7 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
-### Unreleased
-
-The number is the maintainer's to give; until then these are the
-changes since 1.8.1 a host may have to act on.
+### 1.9.0
 
 - The probe's `ROSTEPRX` line gains `carint=`, the frame's raw
   `DRX_CAR_INT`, after `rx=`; `-` when the driver reports it lost. The
