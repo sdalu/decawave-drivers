@@ -399,30 +399,23 @@ and restore; none is reproduced by a test yet.
 | RH | `_dw1000_rx_configure_drops()`, `_dw1000_trxoff_tail()` | the drop passes `ALL_RX` to `_dw1000_trxoff_tail(…, 0)`: the swinging bits are cleared with the group unmasked and raise one spurious interrupt. Only for a reconfigure while listening |
 | RI | `probe/port/posix/osal/src/osal.c`, `dw1000_pin()` | a second `dw1000_pin()` before `dw1000_unpin()` saves the one-CPU set of the first, and the unpin restores that set, not the original |
 
-## A CRC error behind a frame standing over Spank's send
+## The explorer's bound over a CRC error behind Spank's send
 
-**Status**: deferred, found by the explorer with every landing kept
-(`EXPLORE_SAMPLE=1/1`); on the nodes' path (double buffered, RXAUTR
-clear, `rx_keep_on`, event-driven, Spank's idle, acknowledgement and
-send).
+**Status**: deferred, an explorer limit, not a driver loss; met with
+every landing kept (`EXPLORE_SAMPLE=1/1`) in
+`double-noauto-keep-event-none`, the nodes' configuration.
 
-**Problem**: `double-noauto-keep-event-none
-rx@good#1,spank_send@bad_fcs#2,~tx_done,pass` ends "a receive error or
-timeout cleared and never reported". Frame A stands unreported; the
-acknowledgement's restore enables over it (`rx_live_kept`), and a
-damaged frame lands in the other buffer; the send takes the receiver
-down. The completion's pass reports A and toggles onto the damaged
-frame's buffer (`RXFCE`, no detect bit, the pointers on one buffer);
-its reconcile's `RXENAB` then clears that `RXFCE`, never reported. The
-early enable is skipped over a start written since the frame
-(`enabled_over`) only with the receiver still booked up, and a send
-lies between here. Read from the SPI trace of the replay; not yet
-reproduced in `dblbuff.c`. At depth 2 the same landing ends the walk
-with the send still on the air ("standing, never reported"), which
-stops a full walk of the configuration there.
+**Problem**: `rx@good#1,spank_send@bad_fcs#1` and
+`rx@good#1,spank_send@bad_fcs#2` end the walk at depth 2 with "a receive
+error or timeout standing, never reported": the damaged frame's `RXFCE`
+is in the other buffer, the send on the air. `final()` runs passes only
+and never completes the send, so nothing reaches the error; on a node
+the completion comes, and its pass reports it (`~tx_done,pass` after
+either landing, and `pass,~tx_done,pass`, end clean). The two failures
+stop a full walk of the configuration at depth 2.
 
-**Design**: to be made; the detect bits the pass spares on its
-`enabled_over` path, or the `rx_fce_handled` mark, extended to the
-pass beside a completion.
+**Design**: to be made; `final()` completing a send on the air
+(`tx_done`) before its passes, or the oracle leaving an error owed
+behind a send on the air to that send's completion.
 
 **Cost**: a design first.

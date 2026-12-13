@@ -651,18 +651,14 @@ static inline bool _dw1000_rx_frame_due(const dw1000_t *dw,
 	   ! (dw->config->dblbuff && _dw1000_rx_stale(status));
 }
 
-// Double buffered, whether the RXFCE @p status shows is the chip's
-// record of a failed reception, not an error to report: the pointers on
-// one buffer, no RXFCG and no detect bit (RXPRD, RXSFDD, RXPHD), and an
-// RXFCE reported by a pass or dropped by a TRXOFF with no receiver
-// enabled since (dw->rx_fce_handled). No status write clears it; the
-// next enable resets it (DW1000.md, "With the buffer pointers
-// aligned"). The bits alone do not say it: a frame that fails its CRC
-// after a pass's early enable and before that pass's clear of the
-// detect bits reads the same, and was never reported.
-static inline bool _dw1000_rx_fce_record(const dw1000_t *dw,
-					  uint32_t status) {
-    return dw->config->dblbuff && dw->rx_fce_handled &&
+// Double buffered, an RXFCE @p status shows bare: the pointers on one
+// buffer, no RXFCG and no detect bit (RXPRD, RXSFDD, RXPHD). Either the
+// chip's record of a failed reception handled already
+// (_dw1000_rx_fce_record()) or one never reported
+// (_dw1000_rx_fce_unreported()): only dw->rx_fce_handled tells them.
+static inline bool _dw1000_rx_fce_bare(const dw1000_t *dw,
+				       uint32_t status) {
+    return dw->config->dblbuff &&
 	   (status & DW1000_FLG_SYS_STATUS_RXFCE) &&
 	   ! (status & (DW1000_FLG_SYS_STATUS_RXFCG  |
 			DW1000_FLG_SYS_STATUS_RXPRD  |
@@ -670,6 +666,30 @@ static inline bool _dw1000_rx_fce_record(const dw1000_t *dw,
 			DW1000_FLG_SYS_STATUS_RXPHD)) &&
 	   (((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
 	    ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0));
+}
+
+// Double buffered, whether the RXFCE @p status shows is the chip's
+// record of a failed reception, not an error to report: bare
+// (_dw1000_rx_fce_bare()), and an RXFCE reported by a pass or dropped by
+// a TRXOFF with no receiver enabled since (dw->rx_fce_handled). No
+// status write clears it; the next enable resets it (DW1000.md, "With
+// the buffer pointers aligned"). The bits alone do not say it: a frame
+// that fails its CRC after a pass's early enable and before that pass's
+// clear of the detect bits reads the same, and was never reported.
+static inline bool _dw1000_rx_fce_record(const dw1000_t *dw,
+					  uint32_t status) {
+    return dw->rx_fce_handled && _dw1000_rx_fce_bare(dw, status);
+}
+
+// Double buffered, whether the RXFCE @p status shows is a failed
+// reception never reported whose detect bits a pass's clear took: bare
+// (_dw1000_rx_fce_bare()), with no RXFCE handled since the last enable
+// (dw->rx_fce_handled clear). A pass reports it; an enable would clear
+// it (UM 7.2.17). _dw1000_rx_error_due() does not see it, judging RXFCE
+// by its detect bits.
+static inline bool _dw1000_rx_fce_unreported(const dw1000_t *dw,
+					     uint32_t status) {
+    return ! dw->rx_fce_handled && _dw1000_rx_fce_bare(dw, status);
 }
 
 
@@ -2578,11 +2598,24 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
     // a host's start over it is, and made by that event's pass, which
     // takes the receiver down and resets it (UM 4.1.6). Masked, no pass
     // may come: enabled as before. No read of its own.
+    //
+    // Double buffered, the same for an RXFCE never reported whose
+    // detect bits a pass's clear took (_dw1000_rx_fce_unreported()): a
+    // pass beside a send's completion, the receiver down, toggles onto a
+    // failed frame the receiver took before the send. Its unmasked
+    // interrupt stands even with the swinging group held out of the
+    // mask (the clear beside that completion): the group is released
+    // for it, one SYS_MASK write, so that its pass comes.
     if (! host) {
 	uint32_t mask = dw->sys_mask;
 	if (dw->rx_irq_held)
 	    mask &= ~(uint32_t)_DW1000_MSK_SYS_MASK_SWING;
-	if (_dw1000_rx_error_due(seen, mask)) {
+	const bool fce_unreported =
+	    (dw->sys_mask & DW1000_FLG_SYS_STATUS_RXFCE) &&
+	    _dw1000_rx_fce_unreported(dw, seen);
+	if (fce_unreported)
+	    _dw1000_rx_irq_release(dw);
+	if (fce_unreported || _dw1000_rx_error_due(seen, mask)) {
 	    _dw1000_rx_record(dw, rx_mode,
 			      dw->rx_want == DW1000_RX_WANT_KEEP);
 	    return 0;

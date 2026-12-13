@@ -851,6 +851,16 @@ changes since 1.8.1 a host may have to act on.
   it at its start and answers `false` when a transfer failed during it;
   `dw1000_tx_measure_lead()` answers `DW1000_TX_ERR_SPI`. `port/unix`
   defines it over its `spi->error`, `port/emulation` too.
+- Double buffered, `RXAUTR` clear: a CRC error that lands in the other
+  buffer while a frame stands unreported, before a send, is reported
+  (`rx_error`) and the receiver reset. The completion's pass toggled
+  onto it after clearing `RXPRD`, `RXSFDD` and `RXPHD`, and its closing
+  start's `RXENAB` cleared the `RXFCE`, never reported. A start of the
+  driver's own (a restore, the reconcile) now waits for an `RXFCE` with
+  no detect bit and no `RXFCE` handled since the last enable, as for any
+  error standing; it unmasks the swinging interrupts for it if held.
+  One `SYS_MASK` write and no `RXENAB` there; a pass with no such error
+  writes the same SPI sequence as before.
 - Double buffered, `RXAUTR` clear: a frame's pass writes no early
   `RXENAB` when a start was written over that frame since it landed,
   the receiver still up and the start not delayed. That start's

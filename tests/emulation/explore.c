@@ -1431,6 +1431,8 @@ static const struct {
       "off,tx_resp,~tx_done,rx@bad_fcs#1" },
     { "RE", "double-auto-nokeep-event-none",
       "off,tx_resp,~tx_done,~good,pass@good#1" },
+    { "SF", "double-noauto-keep-event-none",
+      "rx@good#1,spank_send@bad_fcs#2,~tx_done,pass" },
 };
 
 

@@ -204,6 +204,7 @@ receiver off.
 | a good frame's clear, receiver re-enabled         | cleared       | none                          |
 | receive status dropped over a send in flight      | set           | none                          |
 | `_dw1000_rx_start()`, after `RXENAB`              | cleared       | one `SYS_MASK` write, if set  |
+| `_dw1000_rx_start()` of the driver's own (a restore, the reconcile), over an `RXFCE` never reported (`_dw1000_rx_fce_unreported()`) | cleared, no `RXENAB` | one `SYS_MASK` write, if set |
 | end of the pass, state `RX_W4R`                   | cleared       | one `SYS_MASK` write, if set  |
 | `dw1000_tx_clear_status_done()`, state `RX_W4R`   | cleared       | one `SYS_MASK` write, if set  |
 | a completion a start or a send takes over (`_dw1000_tx_release()`), state `RX_W4R` | cleared | one `SYS_MASK` write, if set, shared with the transmit wake's release |
@@ -610,6 +611,7 @@ status read), and IDLE runs the reconcile, RXENAB and RX.
 | the same, a receive event landed since its first status read, the second read showing it | — | TRXOFF keeping events when taken down, recorded (`rx_want`), IDLE | — | `_dw1000_rx_start_landed()` |
 | the same, double buffered, `RXAUTR` clear, both buffers held (a host's start, a restore's, the reconcile's) | recorded (`rx_want`), stay; made at the end of the frames' pass | recorded (`rx_want`), stay | — | `_dw1000_rx_start()` |
 | a restore (`dw1000_configure()`, a refused send, a polled acknowledgement) or the reconcile, over a receive error or timeout standing, unmasked (`_dw1000_rx_error_due()`) | recorded (`rx_want`), IDLE; made by that event's pass | the same | — | `_dw1000_rx_start()` |
+| the same, double buffered, an `RXFCE` with no detect bit and the pointers on one buffer, no `RXFCE` handled since the last enable, `MRXFCE` in the host's mask (`_dw1000_rx_fce_unreported()`) | swinging group unmasked if held, recorded (`rx_want`), IDLE; made by that error's pass | the same | — | `_dw1000_rx_start()` |
 | the same, a receiver reset owed | reset, RXENAB, RX; a frame held: recorded, stay (`_dw1000_rx_reset_waits()`) | TRXOFF keeping events, then as IDLE | recorded (`rx_want`), stay | `_dw1000_rx_start()`, `_dw1000_rx_reset_waits()` |
 | `dw1000_configure()`     | registers, tuning, TRXOFF: IDLE; restored | the same, the receiver taken down | the same, the send cancelled: no TXFRS, no `tx_dropped` | `dw1000_configure()`, `_dw1000_radio_tuning()` |
 | the same, a frame received and not reported, outside a pass, not both buffers held | registers, tuning, TRXOFF clearing every receive event (the frame dropped): IDLE; restored | — | — | `_dw1000_rx_configure_drops()` |
