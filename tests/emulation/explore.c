@@ -1392,9 +1392,6 @@ static const struct {
 	    " delayed start found late)",
       "double-auto-keep-event-none rx,~good,rx,rx_dly@pto#2"
       " (W3D, its enable, is met first)" },
-    { "O1", "O1: dw1000_txrx_off() with both buffers held leaves RXFCG"
-	    " standing over a frame (the status clear does not take)",
-      "double-auto-nokeep-event-none rx,~good,tx@good#1,off" },
     { "P1", "P1: dw1000_rx_clear_status_done() books a state the chip is"
 	    " not in (invariant.h (i) or (ii) at its exit)",
       "double-auto-nokeep-poll-none rx,~good,~fwto" },

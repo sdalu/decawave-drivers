@@ -4083,6 +4083,71 @@ step_rc_error_pass_holds(dw1000_t *dw, struct fx *f)
     return why;
 }
 
+/* O1, as the explorer meets it ('rx,~good,rx,~good,off'): RXAUTR
+ * clear, a start over each frame not reported until both buffers are
+ * held, then dw1000_txrx_off(). Its clear does not take on the host's
+ * buffer and wipes the newer frame's (DW1000.md, "With both buffers
+ * held"): the off must leave no frame standing, both buffers given
+ * back. The pass after it reports nothing, and a frame after the next
+ * start is reported alone, no overrun.
+ */
+static const char *
+o1_run(dw1000_t *dw, struct fx *f)
+{
+    const char *why;
+
+    g_config->rxauto     = 0;
+    g_config->rx_keep_on = 0;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&seq_probe, 0, sizeof(seq_probe));
+    seq_probe.active = true;
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(1);
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(2);
+    {
+	const uint32_t st = sys_status(dw);
+	if (!(st & DW1000_FLG_SYS_STATUS_RXFCG) ||
+	    !(st & DW1000_FLG_SYS_STATUS_RXPRD) ||
+	    (DW1000_GET_FLG(st, SYS_STATUS_HSRBP) !=
+	     DW1000_GET_FLG(st, SYS_STATUS_ICRBP)))
+	    return REASON("status 0x%08" PRIx32 " after the two frames: not"
+			  " both buffers held, the case under test never"
+			  " arose", st);
+    }
+
+    dw1000_txrx_off(dw);
+    fx_quiet(f);
+    dw1000_process_events(dw);
+    if ((seq_probe.rx_ok != 0) || (seq_probe.rx_error != 0))
+	return REASON("the pass after the off reported %u frames and %u"
+		      " errors (status 0x%08" PRIx32 "), not none",
+		      seq_probe.rx_ok, seq_probe.rx_error, sys_status(dw));
+
+    (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    land_now(3);
+    seq_drain(dw);
+    if (seq_probe.rx_error != 0)
+	return REASON("rx_error ran %u times (status 0x%08" PRIx32 "): the"
+		      " off left both buffers held, and the next frame"
+		      " overran them", seq_probe.rx_error,
+		      seq_probe.st_error);
+    if ((seq_probe.rx_ok != 1) || (seq_probe.ids[0] != 3))
+	return REASON("rx_ok ran %u times (first id %d), want frame 3 alone",
+		      seq_probe.rx_ok, seq_probe.ids[0]);
+    return NULL;
+}
+
+static const char *
+step_o1_off_both_held(dw1000_t *dw, struct fx *f)
+{
+    const char *why = o1_run(dw, f);
+    seq_end(dw);
+    return why;
+}
+
 /* E1, as the explorer meets it event-driven (double-noauto-keep-event
  * 'rx,configure@pto#16'): RXAUTR clear, rx_keep_on, a preamble timeout
  * standing, its pass not yet run, then dw1000_configure(), whose closing
@@ -5106,6 +5171,8 @@ main(void)
                                     step_w3_start_leaves_frame(&dw, f));
     step("D1: a start with both buffers held is recorded",
                                     step_d1_start_both_held(&dw, f));
+    step("O1: an off with both buffers held leaves no frame standing",
+                                    step_o1_off_both_held(&dw, f));
     step("RC: an error's pass leaves no line up over the chip's record",
                                     step_rc_error_pass_holds(&dw, f));
     step("RD: an error's pass leaves the receiver unexposed",

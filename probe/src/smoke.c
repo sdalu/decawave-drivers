@@ -918,11 +918,13 @@ smk_rxclr_decode(dw1000_t *dw, struct smk_rxdec *r)
     }
 }
 
-/* rx_clear's `off` part: whether dw1000_txrx_off() with both buffers held
- * releases them. A trial lets B land, enables again, lets C land (both
- * buffers held), calls dw1000_txrx_off(), enables again and waits for a
- * frame D: an overrun (RXOVRR) says both are still held, a frame landed
- * (ICRBP moved, no RXOVRR) that the off released them. */
+/* rx_clear's `off` part: whether a TRXOFF and a clear of every event with
+ * both buffers held release them. A trial lets B land, enables again,
+ * lets C land (both buffers held), writes the off (smk_rxclr_raw_off()),
+ * enables again and waits for a frame D: an overrun (RXOVRR) says both
+ * are still held, a frame landed (ICRBP moved, no RXOVRR) that the off
+ * released them. A measurement of the chip, not of the driver, whose
+ * dw1000_txrx_off() gives both buffers back there. */
 struct smk_rxoff {
     uint32_t landed, overrun, free, none;
     uint32_t w1, w2;            /* the first landed trial's: after the
@@ -944,13 +946,47 @@ smk_rxclr_next(dw1000_t *dw, uint32_t from, uint32_t *st)
     return false;
 }
 
+/* The register writes of the off the part measures: SYS_MASK 0, TRXOFF,
+ * a clear of every transmit and receive event, the buffer pointers
+ * aligned unless a frame shows (one status read, HRBPT if they are
+ * apart with no RXFCG nor RXDFR), SYS_MASK back without the swinging
+ * group. No HRBPT with the pointers on one buffer: what is measured is
+ * whether the off alone releases both buffers. The driver's own state
+ * is not touched. */
+static void
+smk_rxclr_raw_off(dw1000_t *dw)
+{
+    const uint32_t swing = DW1000_FLG_SYS_MASK_MRXDFR |
+                           DW1000_FLG_SYS_MASK_MRXFCG |
+                           DW1000_FLG_SYS_MASK_MRXFCE |
+                           DW1000_FLG_SYS_MASK_MLDEDONE;
+    uint32_t st;
+
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
+    _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
+                       DW1000_FLG_SYS_CTRL_TRXOFF);
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
+                        DW1000_MSK_SYS_STATUS_ALL_TX     |
+                        DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+                        DW1000_MSK_SYS_STATUS_ALL_RX_TO  |
+                        DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
+    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if ((((st & DW1000_FLG_SYS_STATUS_ICRBP) != 0) !=
+         ((st & DW1000_FLG_SYS_STATUS_HSRBP) != 0)) &&
+        !(st & (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXDFR)))
+        _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
+                           (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
+    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
+                        dw->sys_mask & ~swing);
+}
+
 static void
 smk_rxclr_off(dw1000_t *dw, struct smk_rxoff *r)
 {
     for (uint32_t i = 0; i < DW1000_PROBE_SMOKE_RXCLR_TRIALS; i++) {
         uint32_t st0, stb, stc, off, d;
 
-        dw1000_txrx_off(dw);
+        smk_rxclr_raw_off(dw);
         st0 = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
         _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
                             DW1000_FLG_SYS_CTRL_RXENAB);
@@ -960,7 +996,7 @@ smk_rxclr_off(dw1000_t *dw, struct smk_rxoff *r)
                             DW1000_FLG_SYS_CTRL_RXENAB);
         if (!smk_rxclr_landed(dw, stb, &stc))
             continue;
-        dw1000_txrx_off(dw);
+        smk_rxclr_raw_off(dw);
         off = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
         _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
                             DW1000_FLG_SYS_CTRL_RXENAB);

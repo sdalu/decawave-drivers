@@ -892,6 +892,15 @@ changes since 1.8.1 a host may have to act on.
   it masked again after the completion. A host that masks `TXFRS`
   during such a send now gets no interrupt for its completion: the
   receiver restart waits for the next pass. No SPI access more.
+- Double buffered, `dw1000_txrx_off()` with both buffers held (two
+  frames landed, neither reported) gives both back, as the overrun
+  recovery does: `HRBPT`, a `SYS_STATUS` read, and a second `HRBPT` if
+  the pointers are apart. Its clear does not take on the host's buffer:
+  the older frame stood, and the next frame after an enable overran
+  both. The same three accesses are paid by an off over the chip's
+  record of its last reception (`RXFCG` with the pointers on one
+  buffer and no detect bit), where the two toggles leave the pointers
+  as they were.
 - Double buffered, a pass that reports a CRC error and leaves the
   receiver down holds the swinging interrupts out of the mask: the
   error's `RXFCE` stands on as the chip's record, the pointers on one

@@ -615,6 +615,7 @@ status read), and IDLE runs the reconcile, RXENAB and RX.
 | the same, a frame received and not reported, outside a pass, not both buffers held | registers, tuning, TRXOFF clearing every receive event (the frame dropped): IDLE; restored | — | — | `_dw1000_rx_configure_drops()` |
 | the same, refused (invalid radio) | nothing written | nothing written | nothing written | `dw1000_configure()`, `dw1000_radio_is_valid()` |
 | `dw1000_txrx_stop()`     | IDLE                | IDLE                           | abort; IDLE                            | `dw1000_txrx_stop()`, `_dw1000_txrx_off()` |
+| `dw1000_txrx_off()`, double buffered, `RXFCG` standing with the pointers on one buffer (both held, or the chip's record) | the clear, then both buffers given back: HRBPT, status read, HRBPT if apart | the same | the same | `_dw1000_trxoff_tail()`, `_dw1000_rx_drop_both()` |
 
 The chip's events, by the state the pass finds. A completion in the
 word is booked first (`_dw1000_state_tx_done()`), so the branches

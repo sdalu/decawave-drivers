@@ -82,6 +82,34 @@ uint32_t _dw1000_rx_sync_dblbuff(dw1000_t *dw) {
     return sys_stat;
 }
 
+/**
+ * @internal
+ * @brief Give both receive buffers back, the pointers on one buffer
+ *
+ * @details HRBPT whatever the pointers, then the re-align: one status
+ *          read and a second HRBPT if the pointers are apart, whatever
+ *          the buffer the host lands on shows. For the buffers' content
+ *          dropped as a whole, both held: an overrun (UM §4.3.5, "The
+ *          overrun condition and the RXOVRR status bit will be cleared
+ *          as soon as the host issues the HRBPT command"), or a clear
+ *          written with both held (DW1000.md, "With both buffers held,
+ *          a status clear of the swinging bits wipes the newer
+ *          frame's"). One write, one read, at most one write.
+ *
+ * @param dw        driver context
+ */
+static void _dw1000_rx_drop_both(dw1000_t *dw) {
+    // UM §7.2.15: only the last byte of SYS_CTRL, where HRBPT lives.
+    _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
+		       (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
+    const uint32_t ptrs =
+	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (((ptrs & DW1000_FLG_SYS_STATUS_ICRBP) != 0) !=
+	((ptrs & DW1000_FLG_SYS_STATUS_HSRBP) != 0))
+	_dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
+			   (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
+}
+
 
 // The swinging group of SYS_MASK (UM table 7)
 #define _DW1000_MSK_SYS_MASK_SWING					\
@@ -383,15 +411,7 @@ void _dw1000_rx_overrun_recover(dw1000_t *dw, uint32_t status) {
     // the detect bits dropped above, what stands of them is the chip's
     // record (_dw1000_rx_stale()), which the next enable resets. One
     // status read and at most one toggle, as the sync.
-    // UM §7.2.15: only the last byte of SYS_CTRL, where HRBPT lives.
-    _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
-		       (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
-    const uint32_t ptrs =
-	_dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-    if (((ptrs & DW1000_FLG_SYS_STATUS_ICRBP) != 0) !=
-	((ptrs & DW1000_FLG_SYS_STATUS_HSRBP) != 0))
-	_dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
-			   (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
+    _dw1000_rx_drop_both(dw);
 
     if (cfg->cb.rx_error) {
 	cfg->cb.rx_error(dw, status);
@@ -1755,8 +1775,31 @@ void _dw1000_trxoff_tail(dw1000_t *dw, uint32_t clear, unsigned how) {
     // host side buffer, and syncing the pointers would hand that buffer
     // back to the chip (dw1000_txrx_idle() is used before a transmit
     // for exactly that case).
-    if (clear & DW1000_MSK_SYS_STATUS_ALL_RX_GOOD)
-	_dw1000_rx_sync_dblbuff(dw);
+    //
+    // Double buffered, every good-frame bit cleared and the word the
+    // sync read showing the pointers on one buffer with RXFCG standing:
+    // both buffers held, the clear not taken on the host's and the
+    // newer frame's wiped (DW1000.md, "With both buffers held"), or the
+    // chip's record of its last reception (_dw1000_rx_stale()), which
+    // the clear leaves too. Both are given back as the overrun recovery
+    // gives them (_dw1000_rx_drop_both()): left held, the frame stands
+    // for a pass to report after the host dropped it, and the next
+    // frame after an enable overruns both. Over the record the two
+    // toggles leave the pointers where they were. Not over an overrun,
+    // whose recovery gives them back itself, nor inside rx_ok, whose
+    // buffer the sync leaves alone. One write, one read, at most one
+    // write, there only.
+    if (clear & DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) {
+	const uint32_t synced = _dw1000_rx_sync_dblbuff(dw);
+	if (dw->config->dblbuff &&
+	    ((clear & DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) ==
+	     DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) &&
+	    (synced & DW1000_FLG_SYS_STATUS_RXFCG) &&
+	    ! (synced & DW1000_FLG_SYS_STATUS_RXOVRR) &&
+	    (((synced & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+	     ((synced & DW1000_FLG_SYS_STATUS_ICRBP) != 0)))
+	    _dw1000_rx_drop_both(dw);
+    }
 
     // The receiver is down and no frame stands once the frame-ready
     // flags are dropped with it
