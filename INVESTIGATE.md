@@ -209,6 +209,59 @@ pointers, against the same reads taken just before. Run it 20 times. A
 second run with a receiver listening at the reset answers whether the
 reset alone stops it. Cost: an hour on the two nodes.
 
+## 9. Single buffered, the TWR initiator loses REPORT as RXRFSL
+
+**Seen.** 2026-12-13, the probe's `twr` between node A (responder) and
+node B (initiator), single buffered (`--no-dblbuff`), a 20 ms gap:
+about a quarter of the exchanges fail, every one on REPORT, the
+responder's second frame. B rejects it as `RXRFSL` (RS frame sync
+loss after the PHR); RESPONSE, the first frame, always arrives, and A
+rejects 0 to 1 per run. Double buffered, the same pair is clean down
+to a 1 ms gap.
+
+| Runs of 1000, single buffered, gap 20 | ok, mean | range |
+| :-- | --: | :-- |
+| B on d00f848, A on v1.9.0 | 794 | 781, 807 |
+| B on v1.9.0, A on v1.9.0 | 745 | 676 to 798 |
+| e36faac, receiver up at once after FINAL | 742 | 706 to 779 |
+| e36faac, `--w4r-us=1800` | 746 | 656 to 841 |
+| e36faac, A on bitters 1.3.5 | 737 | 701, 773 |
+| e36faac, A on bitters 1.3.6 | 699 | 685, 713 |
+
+**Ruled out.**
+
+- A regression of the driver or the probe: the initiator's SPI writes
+  for the whole exchange are byte-identical at d00f848 and v1.9.0
+  (emulation trace), and the old build loses as much.
+- The long listen before REPORT: FINAL goes out with `WAIT4RESP` and
+  `W4R_TIM` 0, so B listens 2 ms or more before REPORT's preamble.
+  Bringing its receiver up about 200 µs before REPORT
+  (`--w4r-us=1800`) changes nothing.
+- Bitters 1.3.6 on the sender, the cause of the v1.9.0 pair loss on
+  the nodes: A on 1.3.5 loses as much.
+- The responder's reply time and the initiator's turnaround: the loss
+  tracks neither.
+
+The spread between runs of one configuration (656 to 841) is larger
+than any difference above.
+
+**Open.** Why single buffering loses REPORT and double buffering does
+not. Nothing enables B's receiver during REPORT on either path. What
+differs is what the chip does between FINAL's end and REPORT, and how
+RESPONSE's pass leaves the receiver and the buffer. REPORT is also the
+longest of the four frames (234 µs against 180), and `RXRFSL` is a
+failure in the data part. Whether that failure is what a receiver
+enabled mid-frame reports is undocumented (UM 2.12 §7.2.17 defines the
+bit only).
+
+**Next.**
+
+- The same runs double buffered at a 20 ms gap, alternated with single
+  buffered in one session, to put the two modes inside one spread.
+- REPORT shortened to RESPONSE's length, single buffered: a loss that
+  follows the length points at the data part, not the timing.
+- Cost: an hour on node A and node B.
+
 ## Housekeeping, not investigation
 
 - The shelf in `docs/` is behind Qorvo's current revisions for seven
