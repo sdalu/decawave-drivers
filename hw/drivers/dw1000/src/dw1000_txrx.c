@@ -611,6 +611,27 @@ static inline bool _dw1000_rx_frame_due(const dw1000_t *dw,
 	   ! (dw->config->dblbuff && _dw1000_rx_stale(status));
 }
 
+// Double buffered, whether the RXFCE @p status shows is the chip's
+// record of a failed reception, not an error to report: the pointers on
+// one buffer, no RXFCG and no detect bit (RXPRD, RXSFDD, RXPHD), and an
+// RXFCE reported by a pass or dropped by a TRXOFF with no receiver
+// enabled since (dw->rx_fce_handled). No status write clears it; the
+// next enable resets it (DW1000.md, "With the buffer pointers
+// aligned"). The bits alone do not say it: a frame that fails its CRC
+// after a pass's early enable and before that pass's clear of the
+// detect bits reads the same, and was never reported.
+static inline bool _dw1000_rx_fce_record(const dw1000_t *dw,
+					  uint32_t status) {
+    return dw->config->dblbuff && dw->rx_fce_handled &&
+	   (status & DW1000_FLG_SYS_STATUS_RXFCE) &&
+	   ! (status & (DW1000_FLG_SYS_STATUS_RXFCG  |
+			DW1000_FLG_SYS_STATUS_RXPRD  |
+			DW1000_FLG_SYS_STATUS_RXSFDD |
+			DW1000_FLG_SYS_STATUS_RXPHD)) &&
+	   (((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+	    ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0));
+}
+
 
 // Double buffered, a good frame's receive events cleared, the pass's
 // before rx_ok and a polling host's at its acknowledgement: @p clear
@@ -1443,22 +1464,11 @@ bool dw1000_process_events(dw1000_t *dw) {
     // detect bit may be the chip's record of a failed reception, as RXFCG
     // is of a good one (_dw1000_rx_error_due()). It is that record only
     // when an RXFCE was reported by a pass or dropped by a TRXOFF and no
-    // receiver has been enabled since (dw->rx_fce_handled): taken out of
-    // the word then, with the RXDFR and LDEDONE that went with it, or
-    // that error is reported a second time, or reported after the host
-    // dropped it. The bits alone do not say it: a frame that fails its
-    // CRC after a pass's early enable and before that pass's clear of
-    // the detect bits, which clear as written with the receiver enabled
-    // (DW1000.md, "With the buffer pointers aligned"), reads the same,
-    // and was never reported.
-    if (cfg->dblbuff && dw->rx_fce_handled &&
-	(status & DW1000_FLG_SYS_STATUS_RXFCE) &&
-	! (status & (DW1000_FLG_SYS_STATUS_RXFCG  |
-		     DW1000_FLG_SYS_STATUS_RXPRD  |
-		     DW1000_FLG_SYS_STATUS_RXSFDD |
-		     DW1000_FLG_SYS_STATUS_RXPHD)) &&
-	(((status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
-	 ((status & DW1000_FLG_SYS_STATUS_ICRBP) != 0)))
+    // receiver has been enabled since (_dw1000_rx_fce_record()): taken
+    // out of the word then, with the RXDFR and LDEDONE that went with
+    // it, or that error is reported a second time, or reported after
+    // the host dropped it.
+    if (_dw1000_rx_fce_record(dw, status))
 	status &= ~(DW1000_FLG_SYS_STATUS_RXFCE | DW1000_FLG_SYS_STATUS_RXDFR |
 		    DW1000_FLG_SYS_STATUS_LDEDONE);
 
@@ -1637,9 +1647,12 @@ void dw1000_txrx_set_time(dw1000_t *dw, uint64_t time) {
 
 // Double buffered, after a TRXOFF: whether the swinging group may be held
 // out of the mask, no good frame (RXFCG, not the chip's stale record)
-// nor CRC error (RXFCE) standing unreported beside the bits in @p clear.
-// Masked over one, IRQS and the line would fall with nothing to raise
-// them again. One status read, unless @p clear drops both.
+// nor CRC error (RXFCE, not the chip's record of one handled,
+// _dw1000_rx_fce_record()) standing unreported beside the bits in
+// @p clear. Masked over one, IRQS and the line would fall with nothing
+// to raise them again; unmasked over a record, they would stay up with
+// nothing to report, the record standing until the next enable. One
+// status read, unless @p clear drops both.
 static bool _dw1000_rx_irq_holdable(dw1000_t *dw, uint32_t clear) {
     const uint32_t dropped = DW1000_FLG_SYS_STATUS_RXFCG |
 			     DW1000_FLG_SYS_STATUS_RXFCE;
@@ -1648,7 +1661,8 @@ static bool _dw1000_rx_irq_holdable(dw1000_t *dw, uint32_t clear) {
 	kept = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
 	dw->rx_off_status = kept;
     }
-    return ! (kept & DW1000_FLG_SYS_STATUS_RXFCE) &&
+    return (! (kept & DW1000_FLG_SYS_STATUS_RXFCE) ||
+	    _dw1000_rx_fce_record(dw, kept)) &&
 	   (! (kept & DW1000_FLG_SYS_STATUS_RXFCG) || _dw1000_rx_stale(kept));
 }
 

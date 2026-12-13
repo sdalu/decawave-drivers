@@ -198,7 +198,7 @@ receiver off.
 
 | Where                                             | `rx_irq_held` | SPI cost                      |
 | :------------------------------------------------ | :------------ | :---------------------------- |
-| `_dw1000_txrx_off()`, its mask restore            | set, unless it was clear and a kept `RXFCG` (not the chip's stale record) or `RXFCE` stands | one `SYS_STATUS` read, if clear and the receive events are kept |
+| `_dw1000_txrx_off()`, its mask restore            | set, unless it was clear and a kept `RXFCG` (not the chip's stale record) or `RXFCE` (not the chip's record of one handled, `_dw1000_rx_fce_record()`) stands | one `SYS_STATUS` read, if clear and the receive events are kept |
 | a good frame's toggle, both buffers held on entry, receiver not re-enabled | cleared, if the buffer reached shows a frame | one `SYS_STATUS` read, one `SYS_MASK` write |
 | a good frame's clear, receiver not re-enabled     | set           | none                          |
 | a good frame's clear, receiver re-enabled         | cleared       | none                          |
@@ -207,7 +207,7 @@ receiver off.
 | end of the pass, state `RX_W4R`                   | cleared       | one `SYS_MASK` write, if set  |
 | `dw1000_tx_clear_status_done()`, state `RX_W4R`   | cleared       | one `SYS_MASK` write, if set  |
 | a completion a start or a send takes over (`_dw1000_tx_release()`), state `RX_W4R` | cleared | one `SYS_MASK` write, if set, shared with the transmit wake's release |
-| a delayed send refused as too late                | set, unless it was clear and a kept `RXFCG` (not the chip's stale record) or `RXFCE` stands | one `SYS_STATUS` read, if clear; one `SYS_MASK` write, if set here and no transmit wake is released |
+| a delayed send refused as too late                | set, unless it was clear and a kept `RXFCG` (not the chip's stale record) or `RXFCE` (not the chip's record of one handled, `_dw1000_rx_fce_record()`) stands | one `SYS_STATUS` read, if clear; one `SYS_MASK` write, if set here and no transmit wake is released |
 
 The unmask follows the enable, which is what drops the bits; a frame
 already in raises the line at the write (UM §7.2.16). One case unmasks

@@ -892,6 +892,14 @@ changes since 1.8.1 a host may have to act on.
   it masked again after the completion. A host that masks `TXFRS`
   during such a send now gets no interrupt for its completion: the
   receiver restart waits for the next pass. No SPI access more.
+- Double buffered, a pass that reports a CRC error and leaves the
+  receiver down holds the swinging interrupts out of the mask: the
+  error's `RXFCE` stands on as the chip's record, the pointers on one
+  buffer, which no status clear takes. Unmasked over it, `IRQS` and the
+  line stayed up with nothing to report, every pass after it finding
+  nothing, until the next receiver enable. An error pass that enables
+  the receiver again (`rx_keep_on`, a recorded start) writes `SYS_MASK`
+  once more, at that enable; a good frame's pass is unchanged.
 - Double buffered, a send longer than 128 octets tests Errata RX-1
   again once its idle has taken the receiver down: a frame landed
   between the first test's `SYS_STATUS` read and that `TRXOFF` is now
