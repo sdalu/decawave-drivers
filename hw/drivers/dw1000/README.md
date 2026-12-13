@@ -876,6 +876,13 @@ changes since 1.8.1 a host may have to act on.
   the next enable. That record is now recognised only after an `RXFCE`
   was reported by a pass or cleared by a `TRXOFF`, with no receiver
   enable since. No SPI access more.
+- Double buffered, a `dw1000_rx_start()` or a send that takes over the
+  completion of a response-expected send no pass has taken unmasks the
+  swinging interrupts (`MRXDFR`, `MRXFCG`, `MRXFCE`, `MLDEDONE`):
+  `WAIT4RESP`'s receiver is up. A CRC error landed on that receiver
+  raised no interrupt, and the start's `RXENAB` cleared it, never
+  reported. One `SYS_MASK` write more there, none when the `TXFRS`
+  unmask made for the send is released with it.
 - Double buffered, a send longer than 128 octets tests Errata RX-1
   again once its idle has taken the receiver down: a frame landed
   between the first test's `SYS_STATUS` read and that `TRXOFF` is now

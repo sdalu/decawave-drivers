@@ -2546,7 +2546,8 @@ bool _dw1000_tx_dropped(dw1000_t *dw, uint32_t status);
  * @details What the TXFRS branch of dw1000_process_events() records
  *          about a finished send, minus the callback: the transmitter
  *          is free, the forced TX clock released, and a WAIT4RESP send
- *          has left the receiver up. For a send that is over and
+ *          has left the receiver up, double buffered with the swinging
+ *          group unmasked again. For a send that is over and
  *          unreported when the host sends again, which consumes it.
  *
  * @param[in]  dw       driver context

@@ -206,6 +206,7 @@ receiver off.
 | `_dw1000_rx_start()`, after `RXENAB`              | cleared       | one `SYS_MASK` write, if set  |
 | end of the pass, state `RX_W4R`                   | cleared       | one `SYS_MASK` write, if set  |
 | `dw1000_tx_clear_status_done()`, state `RX_W4R`   | cleared       | one `SYS_MASK` write, if set  |
+| a completion a start or a send takes over (`_dw1000_tx_release()`), state `RX_W4R` | cleared | one `SYS_MASK` write, if set, shared with the transmit wake's release |
 | a delayed send refused as too late                | set, unless it was clear and a kept `RXFCG` (not the chip's stale record) or `RXFCE` stands | one `SYS_STATUS` read, if clear; one `SYS_MASK` write, if set here and no transmit wake is released |
 
 The unmask follows the enable, which is what drops the bits; a frame
@@ -215,8 +216,9 @@ a delayed receive, until `DX_TIME`.
 
 A send does not touch `rx_irq_held`. The receiver `WAIT4RESP` puts up is
 the chip's own enable, and the group comes back where the driver takes
-the send's completion: the end of that pass, or
-`dw1000_tx_clear_status_done()`. A pass run over the send holds the
+the send's completion: the end of that pass,
+`dw1000_tx_clear_status_done()`, or a start or a send that takes the
+completion over (`_dw1000_tx_release()`). A pass run over the send holds the
 group again, so the completion's pass has to run. With `MTXFRS` masked
 no interrupt would run it, so an accepted response-expected send unmasks
 `TXFRS` for itself (`_dw1000_tx_wake_response()`, the transmit wake

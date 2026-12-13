@@ -428,7 +428,21 @@ void _dw1000_tx_release(dw1000_t *dw) {
     dw->tx_suspect = 0;
     dw->tx_consumed++;
     _dw1000_tx_clock_release(dw);
+
+    // Double buffered, the receiver WAIT4RESP put up is the chip's own
+    // enable: the swinging group held out of the mask since the
+    // receiver went down comes back here, as the completion's pass
+    // would bring it back. Held, a receive error landing on that
+    // receiver raises no line, and the caller's enable clears it
+    // unreported. One SYS_MASK write, shared with the wake release
+    // when there is one.
+    const bool lift = dw->rx_irq_held && (dw->state == DW1000_STATE_RX_W4R);
+    const bool woke = dw->tx_wake;
+    if (lift)
+	dw->rx_irq_held = 0;
     _dw1000_tx_wake_release(dw);
+    if (lift && ! woke)
+	_dw1000_irq_mask_write(dw);
 }
 
 uint32_t dw1000_tx_get_consumed(dw1000_t *dw) {

@@ -495,6 +495,7 @@ xp_replay(const struct xp_alphabet *a, const char *seq)
     replaying = true;
     if (parse(a, seq, path, &n) != 0) {
 	fprintf(stderr, "explore: cannot parse the sequence \"%s\"\n", seq);
+	replaying = false;
 	return -1;
     }
     for (unsigned i = 0; i < n; i++) {
@@ -505,6 +506,7 @@ xp_replay(const struct xp_alphabet *a, const char *seq)
 	printf("step %u: %s\n", i + 1, one);
 	if (!apply(&path[i], false)) {
 	    printf("  no such gap\n");
+	    replaying = false;
 	    return -1;
 	}
 	if ((why = a->check()) != NULL) {
@@ -525,5 +527,6 @@ xp_replay(const struct xp_alphabet *a, const char *seq)
 	    printf("at the end: ok\n");
 	}
     }
+    replaying = false;
     return rc;
 }

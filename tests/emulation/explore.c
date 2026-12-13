@@ -68,6 +68,11 @@
  *
  *   EXPLORE_CONFIG=single-noauto-nokeep-event-none \
  *   EXPLORE_REPLAY='rx,~good,pass@good#2' ./explore
+ *
+ * Before its walk, each configuration replays the sequences of the bugs
+ * fixed since the explorer found them (fixed[], below), from a fresh
+ * node, one step each: a sequence that no longer ends clean fails the
+ * gate whatever the sample keeps.
  */
 
 #include <inttypes.h>
@@ -1418,6 +1423,17 @@ known(void)
     return NULL;
 }
 
+/* Bugs fixed since the explorer found them, each replayed in its
+ * configuration before the walk (main()). */
+static const struct {
+    const char *id;
+    const char *config;
+    const char *seq;
+} fixed[] = {
+    { "E4", "double-noauto-keep-event-none",
+      "off,tx_resp,~tx_done,rx@bad_fcs#1" },
+};
+
 
 /*----------------------------------------------------------------------*/
 /* One configuration                                                    */
@@ -1536,6 +1552,20 @@ main(void)
 	if (replay != NULL) {
 	    printf("replay in %s: %s\n", cfg.name, replay);
 	    return xp_replay(&alphabet, replay) == 0 ? 0 : 1;
+	}
+
+	/* The fixed bugs' sequences, each from a fresh node, the walk
+	 * from another */
+	for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+	    if (strcmp(fixed[i].config, cfg.name) != 0)
+		continue;
+	    printf("replay in %s: %s\n", cfg.name, fixed[i].seq);
+	    x = xp_replay(&alphabet, fixed[i].seq);
+	    snprintf(what, sizeof(what), "explore %s, %s replayed (%s)",
+		     cfg.name, fixed[i].id, fixed[i].seq);
+	    step(what, (x == 0) ? NULL : "it does not end clean");
+	    if (!node_start())
+		return 1;
 	}
 
 	/* A branch's output goes to stdout; the model's warnings would
