@@ -1064,12 +1064,19 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    // from here, the clear below spares that frame's swinging bits
 	    // and the toggle after rx_ok lands the host on it, one toggle
 	    // for the one frame reported. The samples taken above may be
-	    // that newer frame's: reported lost. No read of its own.
+	    // that newer frame's: reported lost. No read of its own, but
+	    // with the swinging group held already (a send made after the
+	    // receiver went down), where the TRXOFF reads nothing: one
+	    // status read then.
 	    if (dw->state == DW1000_STATE_RX_W4R) {
 		_dw1000_txrx_off(dw, 0);
-		if (! both_held && (dw->rx_off_status != 0) &&
-		    (((dw->rx_off_status & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
-		     ((dw->rx_off_status & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
+		const uint32_t off = (dw->rx_off_status != 0)
+		    ? dw->rx_off_status
+		    : _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
+					 DW1000_OFF_NONE);
+		if (! both_held &&
+		    (((off & DW1000_FLG_SYS_STATUS_HSRBP) != 0) ==
+		     ((off & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
 		    both_held = true;
 		    dw->rx_live_kept = 0;
 		    _dw1000_rx_sample_live(dw, true);

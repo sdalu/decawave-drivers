@@ -908,6 +908,13 @@ changes since 1.8.1 a host may have to act on.
   `dw1000_rx_start()` from the host reads no `SYS_STATUS` before its
   enable either. The error pass's SPI sequence changes; a good frame's
   pass is unchanged.
+- Double buffered, the pass that reports a response beside its
+  send's completion (`RX_W4R`) reads `SYS_STATUS` once after its
+  `TRXOFF` when the swinging interrupts were held already (the send
+  made after the receiver went down), as it did when they were not. A
+  frame `WAIT4RESP`'s receiver took after the pass's first read, both
+  buffers then held, went undetected: the clear wiped it, never
+  reported. One `SYS_STATUS` read more in that pass only.
 - Double buffered, a send longer than 128 octets tests Errata RX-1
   again once its idle has taken the receiver down: a frame landed
   between the first test's `SYS_STATUS` read and that `TRXOFF` is now

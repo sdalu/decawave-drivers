@@ -1432,6 +1432,8 @@ static const struct {
 } fixed[] = {
     { "E4", "double-noauto-keep-event-none",
       "off,tx_resp,~tx_done,rx@bad_fcs#1" },
+    { "RE", "double-auto-nokeep-event-none",
+      "off,tx_resp,~tx_done,~good,pass@good#1" },
 };
 
 
