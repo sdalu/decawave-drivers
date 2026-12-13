@@ -10441,6 +10441,97 @@ done:
     return why;
 }
 
+/* The nodes' host masks its whole SYS_MASK before every pass and unmasks
+ * it after (dw1000_interrupt()), MTXFRS in it. A send made inside the
+ * pass, from tx_done under rx_keep_on, finds MTXFRS masked and unmasks
+ * it for the receiver restart its completion owes (_dw1000_tx_wake()).
+ * The host's unmask after the pass is its own word on TXFRS: the
+ * completion, taken outside a pass as Spank takes it (idle, then the
+ * acknowledgement), leaves MTXFRS unmasked.
+ */
+static bool wrap_send_once;
+static int  wrap_send_rc;
+
+static void
+cb_tx_done_send_once(dw1000_t *dw, uint32_t status)
+{
+    (void)status;
+    evt.tx_done = true;
+    if (wrap_send_once) {
+	wrap_send_once = false;
+	wrap_send_rc   = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+					DW1000_TX_IMMEDIATE);
+    }
+}
+
+static const char *
+step_wake_host_unmask_around_pass(dw1000_t *dw, struct fx *f)
+{
+    struct fx_policy *p;
+    const uint32_t host = dw->sys_mask;
+    const char    *why  = NULL;
+    uint32_t       mask;
+
+    if (!(host & DW1000_FLG_SYS_MASK_MTXFRS))
+	return "the host's mask holds no MTXFRS: the case under test never"
+	       " arose";
+    sim_cfgp->rx_keep_on = 1;
+    sim_cfgp->cb.tx_done = cb_tx_done_send_once;
+    rearm = false;
+
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    wrap_send_once = true;
+    wrap_send_rc   = -1000;
+    if (dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+		       DW1000_TX_IMMEDIATE) != 0) {
+	why = "the first send was refused";
+	goto done;
+    }
+    if (!sim_wait_line(f)) {
+	why = "no interrupt for the first send's completion";
+	goto done;
+    }
+
+    /* The pass, the whole mask off around it; tx_done sends. */
+    dw1000_interrupt(dw, host, false);
+    dw1000_process_events(dw);
+    dw1000_interrupt(dw, host, true);
+    if (wrap_send_rc != 0) {
+	why = REASON("the send from tx_done answered %d, not 0",
+		     wrap_send_rc);
+	goto done;
+    }
+
+    /* Its completion, taken outside a pass. */
+    (void)sim_wait_line(f);
+    dw1000_txrx_idle(dw);
+    dw1000_tx_clear_status_done(dw);
+    mask = _dw1000_reg_read32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE);
+    if (!(mask & DW1000_FLG_SYS_MASK_MTXFRS) ||
+	!(dw->sys_mask & DW1000_FLG_SYS_MASK_MTXFRS))
+	why = REASON("SYS_MASK is 0x%08" PRIx32 " (the driver's copy 0x%08"
+		     PRIx32 ") after the completion of a send made with"
+		     " MTXFRS masked by the host and unmasked by it after"
+		     " the pass: the driver masked it", mask, dw->sys_mask);
+
+done:
+    wrap_send_once       = false;
+    sim_cfgp->cb.tx_done = cb_tx_done;
+    dw1000_interrupt(dw, host, true);
+    sim_cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
 /* dw1000_tx_fctrl() handed a length past dw1000_tx_get_frame_maxsize()
  * refuses it with DW1000_TX_ERR_FRAME_SIZE and leaves TX_FCTRL as it
  * was: shifted into place, the length would reach the bitrate bits, and
@@ -15559,6 +15650,9 @@ main(void)
     {
 	step("TXFRS unmasked for an owed restart is masked again",
 	     step_wake_masked_after_completion(&sdw, sf));
+	step("a host's TXFRS unmask around a pass that sends stands after"
+	     " the completion",
+	     step_wake_host_unmask_around_pass(&sdw, sf));
     }
     {
 	step("tx_fctrl refuses a frame too long",

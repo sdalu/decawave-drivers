@@ -883,6 +883,15 @@ changes since 1.8.1 a host may have to act on.
   raised no interrupt, and the start's `RXENAB` cleared it, never
   reported. One `SYS_MASK` write more there, none when the `TXFRS`
   unmask made for the send is released with it.
+- `dw1000_interrupt()` with `MTXFRS` in its bitmask, set or cleared,
+  replaces the driver's own unmask of `TXFRS` for a send whose
+  completion owes a pass (a receiver restart under `rx_keep_on`, a
+  start recorded over the send, a double buffered `WAIT4RESP`). A host
+  that unmasked `TXFRS` while such a send was pending, as one that
+  masks and unmasks its whole `SYS_MASK` around every pass does, found
+  it masked again after the completion. A host that masks `TXFRS`
+  during such a send now gets no interrupt for its completion: the
+  receiver restart waits for the next pass. No SPI access more.
 - Double buffered, a send longer than 128 octets tests Errata RX-1
   again once its idle has taken the receiver down: a frame landed
   between the first test's `SYS_STATUS` read and that `TRXOFF` is now

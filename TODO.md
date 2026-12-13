@@ -356,42 +356,6 @@ loop): one start per frame, so the read removed is one per frame on a
 thesis path, whose SPI sequence per frame stays as it is.
 
 
-## A host's TXFRS unmask made during a woken send
-
-**Status**: designed, not built.
-
-### Problem
-
-`_dw1000_tx_wake()` unmasks TXFRS for a send whose completion owes a
-pass (a receiver restart under `rx_keep_on`, a start recorded over the
-send, a double buffered WAIT4RESP), and records it in `dw->tx_wake`.
-The completion masks TXFRS again (`_dw1000_tx_wake_release()`). A host
-that unmasks TXFRS itself (`dw1000_interrupt()`) while that send is
-pending loses its unmask at the completion: the driver's copy and the
-chip's SYS_MASK both drop MTXFRS, and a host waiting for its next
-`tx_done` interrupt waits for good. An unmask made before the send is
-kept: `_dw1000_tx_wake()` does not arm over it (pinned by the step "TXFRS
-unmasked for an owed restart is masked again", `tests/emulation/timing.c`).
-
-| Host unmasks TXFRS              | After the completion |
-|---------------------------------|----------------------|
-| before the send                 | unmasked (kept)      |
-| while the woken send is pending | masked (lost)        |
-
-### Design
-
-`dw1000_interrupt()` clears `dw->tx_wake` when its bitmask holds MTXFRS,
-enable or not: the host's word on TXFRS replaces the driver's loan, and
-the release then has nothing to put back. A host masking TXFRS during
-the send masks the wake as well, which is what it asked for.
-
-### Cost
-
-One test and one flag clear in `dw1000_interrupt()`; no SPI. Risk: a
-host that masks TXFRS during a woken send loses the pass the wake was
-for, and the receiver restart it owed waits for the next pass.
-
-
 ## Explorer findings off the thesis paths
 
 **Status**: deferred. The bounded exhaustive explorer

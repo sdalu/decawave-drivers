@@ -168,7 +168,8 @@ void _dw1000_rx_clear_status_dblbuff(dw1000_t *dw, uint32_t clear) {
 // Interruption handling
 //----------------------------------------------------------------------
 
-void dw1000_interrupt(dw1000_t *dw, uint32_t bitmask, bool enable) {
+static void _dw1000_irq_mask_set(dw1000_t *dw, uint32_t bitmask,
+				 bool enable) {
     // From the driver's copy, not a read of the chip: a read the bus
     // corrupts to all ones would otherwise be written back, unmasking
     // events nothing clears and holding the IRQ line up for good
@@ -180,6 +181,18 @@ void dw1000_interrupt(dw1000_t *dw, uint32_t bitmask, bool enable) {
     sys_mask &= DW1000_MSK_SYS_MASK;
     dw->sys_mask = sys_mask;
     _dw1000_irq_mask_write(dw);
+}
+
+// The host's word on TXFRS, masked or unmasked, replaces the driver's
+// loan of it to a woken send (_dw1000_tx_wake()): the completion then
+// has nothing to put back, and an unmask the host made during the send
+// stands after it. The driver's own wake and release go through
+// _dw1000_irq_mask_set(), which leaves the loan alone.
+
+void dw1000_interrupt(dw1000_t *dw, uint32_t bitmask, bool enable) {
+    if (bitmask & DW1000_FLG_SYS_MASK_MTXFRS)
+	dw->tx_wake = 0;
+    _dw1000_irq_mask_set(dw, bitmask, enable);
 }
 
 
@@ -1913,7 +1926,7 @@ static void _dw1000_tx_wake(dw1000_t *dw) {
     // the host unmasked itself stays unmasked after the completion
     if (dw->tx_wake || (dw->sys_mask & DW1000_FLG_SYS_MASK_MTXFRS))
 	return;
-    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
+    _dw1000_irq_mask_set(dw, DW1000_FLG_SYS_MASK_MTXFRS, true);
     dw->tx_wake = 1;
 }
 
@@ -1970,7 +1983,7 @@ void _dw1000_tx_wake_release(dw1000_t *dw) {
     if (! dw->tx_wake)
 	return;
     dw->tx_wake = 0;
-    dw1000_interrupt(dw, DW1000_FLG_SYS_MASK_MTXFRS, false);
+    _dw1000_irq_mask_set(dw, DW1000_FLG_SYS_MASK_MTXFRS, false);
 }
 
 int _dw1000_tx_start(dw1000_t *dw, int tx_mode,

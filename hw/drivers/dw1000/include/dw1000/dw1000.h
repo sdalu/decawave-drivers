@@ -2398,6 +2398,13 @@ dw1000_pending_interrupt(dw1000_t *dw)
  *        itself, around the driver, is overwritten at the driver's
  *        next change or restore of the mask.
  *
+ * @note  A @p bitmask holding MTXFRS is the host's word on TXFRS: the
+ *        driver's own unmask of it for a send whose completion owes a
+ *        pass (the transmit wake) is dropped, and the completion leaves
+ *        MTXFRS as the host set it. Masked during such a send, the
+ *        completion raises no interrupt, and the receiver restart it
+ *        owed waits for the next pass.
+ *
  * @param dw        driver context
  * @param bitmask   interrupt bitmask
  *                  (from: @p DW1000_FLG_SYS_MASK_*, @p DW1000_MSK_SYS_MASK_*)
