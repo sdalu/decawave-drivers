@@ -236,7 +236,33 @@ struct dw1000_probe_twr_params {
     uint32_t reply_us;    /**< the reply time of `lead` and `wait`, in
                                microseconds; 0 for `immediate`. Its range
                                is dw1000_probe_twr_reply_range()'s      */
+    uint32_t w4r_us;      /**< twr init, four-frame: how long after the end
+                               of FINAL the receiver comes up for REPORT,
+                               in microseconds; 0 leaves ACK_RESP_T alone
+                               (the receiver comes up at once). Written
+                               to W4R_TIM (ACK_TIM kept) before FINAL and
+                               put back to 0 once the exchange is over, so
+                               POLL's WAIT4RESP is not delayed; the
+                               conversion is dw1000_probe_twr_w4r_units().
+                               At most DW1000_PROBE_TWR_W4R_MAX_US, the
+                               20-bit field. Ignored single-sided, which
+                               sends no FINAL; ignored by twr resp        */
 };
+
+/** @brief The longest @p w4r_us: the most microseconds whose W4R_TIM
+ *         (dw1000_probe_twr_w4r_units()) still fits the field's 20 bits
+ *         (1048575 units). */
+#define DW1000_PROBE_TWR_W4R_MAX_US 1075462U
+
+/**
+ * @brief W4R_TIM for @p us microseconds: one unit is 128 system clock
+ *        cycles of 124.8 MHz, 1.0256 us (UM 7.2.28), so
+ *        units = us * 124.8 / 128 = us * 39 / 40, rounded to the nearest,
+ *        halves up. Exact for any @p us up to
+ *        DW1000_PROBE_TWR_W4R_MAX_US; above it the result no longer fits
+ *        the 20-bit field.
+ */
+uint32_t dw1000_probe_twr_w4r_units(uint32_t us);
 
 /** @brief What a twr resp host takes from the rx_ok that took a POLL to
  *         the start of its RESPONSE, the die read and the send
@@ -271,7 +297,8 @@ struct dw1000_probe_twr_params {
       .cir                   = false,                                   \
       .payload               = 0,                                       \
       .reply                 = DW1000_PROBE_REPLY_IMMEDIATE,            \
-      .reply_us              = 0 }
+      .reply_us              = 0,                                       \
+      .w4r_us                = 0 }
 
 /**
  * @brief Whether @p params describe a run that can be made.
@@ -287,7 +314,8 @@ struct dw1000_probe_twr_params {
  * REPORT that the run uses); CIR mode in a build without the
  * driver's accumulator read; and a @p payload other than 0 outside
  * DW1000_PROBE_TWR_PAYLOAD_MIN to DW1000_PROBE_TWR_PAYLOAD_MAX; a
- * @p reply out of range; and a @p reply_us other than 0 for `immediate`,
+ * @p reply out of range; a @p w4r_us above DW1000_PROBE_TWR_W4R_MAX_US;
+ * and a @p reply_us other than 0 for `immediate`,
  * or, for `lead` and `wait`, below DW1000_PROBE_TWR_REPLY_SETUP_US or
  * above @p frame_timeout_us less it (the bounds with no airtime, which
  * dw1000_probe_twr_reply_range() adds once the radio is known). The
