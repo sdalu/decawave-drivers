@@ -4755,6 +4755,76 @@ step_fm2_sample_kept(dw1000_t *dw, struct fx *f, bool refused)
     return why;
 }
 
+
+/* F-M1's guard, the nodes' path: double buffered, RXAUTR clear,
+ * rx_keep_on. Frame A lands; its pass writes the early RXENAB, and a
+ * damaged frame lands on that enable, before the pass's clear takes the
+ * detect bits (DW1000.md, "With the buffer pointers aligned"). RXFCE then
+ * stands with no detect bit and the pointers on one buffer (UM 4.3.2),
+ * which is also how the chip's record of a reported error reads. It was
+ * never reported: the next pass reports it once (rx_error,
+ * rx_bad_frame), the line falls, and the receiver is up again.
+ */
+static const char *
+fm1_guard_run(dw1000_t *dw, struct fx *f)
+{
+    unsigned    passes = 0;
+    uint32_t    st;
+    const char *why;
+
+    g_config->rxauto          = 0;
+    g_config->rx_keep_on      = 1;
+    g_config->cb.rx_bad_frame = cb_rx_bad_probe;
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    memset(&bad_probe, 0, sizeof(bad_probe));
+    dw1000_txrx_off(dw);
+    if ((why = deliver(dw, f)) != NULL)         /* frame A */
+	return why;
+
+    fm_policy(f, 1, 0, false);                  /* on A's early RXENAB */
+    bad_probe.active = true;
+    dw1000_process_events(dw);                  /* A's pass */
+    if (! frames_landed(f))
+	return "the damaged frame did not land in A's pass";
+    st = sys_status(dw);
+    if ((st & (DW1000_FLG_SYS_STATUS_RXFCE  | DW1000_FLG_SYS_STATUS_RXPRD |
+	       DW1000_FLG_SYS_STATUS_RXSFDD | DW1000_FLG_SYS_STATUS_RXPHD)) !=
+	DW1000_FLG_SYS_STATUS_RXFCE)
+	return REASON("not RXFCE alone after A's pass (0x%08" PRIx32 ")", st);
+
+    for (; (passes < 8) && (sys_status(dw) & DW1000_FLG_SYS_STATUS_IRQS);
+	 passes++) {
+	dw1000_process_events(dw);
+	fx_quiet(f);
+    }
+    bad_probe.active = false;
+    if ((bad_probe.error_count != 1) || (bad_probe.bad_count != 1))
+	return REASON("one damaged frame: rx_error ran %u times,"
+		      " rx_bad_frame %u, want 1 and 1",
+		      bad_probe.error_count, bad_probe.bad_count);
+    if (passes != 1)
+	return REASON("%u passes for one error, want 1", passes);
+    if (! E_IS_STATE(&g_emulation->core, RX))
+	return "the receiver is down after the error's pass";
+    return NULL;
+}
+
+static const char *
+step_fm1_guard_spares_a_new_error(dw1000_t *dw, struct fx *f)
+{
+    const char *why = fm1_guard_run(dw, f);
+
+    fm_policy(f, 0, -1, false);
+    g_config->cb.rx_bad_frame = NULL;
+    g_config->rxauto     = 1;
+    g_config->rx_keep_on = 0;
+    bad_probe.active     = false;
+    dw1000_txrx_off(dw);
+    fx_quiet(f);
+    return why;
+}
+
 int
 main(void)
 {
@@ -4977,6 +5047,8 @@ main(void)
                                     step_fm2_sample_kept(&dw, f, false));
     step("F-M2: a refused delayed send's restore keeps the sample",
                                     step_fm2_sample_kept(&dw, f, true));
+    step("F-M1: a CRC error landed on a pass's early enable is reported"
+	 " once", step_fm1_guard_spares_a_new_error(&dw, f));
 
     dw1000_txrx_off(&dw);
     dw1000_txrx_off(&wired);

@@ -1204,6 +1204,13 @@ struct dw1000 {
                             //  WAIT4RESP's receiver, the only one enabled
                             //  since (UM 5.4: AUTOACK re-enables it after
                             //  the ACK)
+    uint8_t  rx_fce_handled; // Double buffered: an RXFCE was reported by
+                            //  a pass or dropped by a TRXOFF's clear, and
+                            //  no receiver has been enabled since, so an
+                            //  RXFCE the chip shows with the pointers on
+                            //  one buffer and no detect bit is its record
+                            //  of that error, not a new one
+                            //  (dw1000_process_events())
 
     // The frame being reported
     uint16_t rxpacc_nosat;  // Sampled for the frame being reported:

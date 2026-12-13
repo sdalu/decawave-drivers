@@ -866,6 +866,16 @@ changes since 1.8.1 a host may have to act on.
   comes, and the receiver it puts back waits for it instead of being
   enabled over it, the error lost. One `SYS_MASK` write more, there
   only.
+- Double buffered, `RXAUTR` clear: a CRC error whose frame lands after
+  a good frame's pass writes its early `RXENAB` and before that pass
+  clears `RXPRD`, `RXSFDD` and `RXPHD` is reported (`rx_error`,
+  `rx_bad_frame`) and the receiver reset. Its `RXFCE`, with no detect
+  bit and the pointers on one buffer, was taken for the chip's record
+  of an error already reported and dropped from the word: no
+  `rx_error`, the interrupt line left high, and the receiver down until
+  the next enable. That record is now recognised only after an `RXFCE`
+  was reported by a pass or cleared by a `TRXOFF`, with no receiver
+  enable since. No SPI access more.
 - Double buffered, a send longer than 128 octets tests Errata RX-1
   again once its idle has taken the receiver down: a frame landed
   between the first test's `SYS_STATUS` read and that `TRXOFF` is now

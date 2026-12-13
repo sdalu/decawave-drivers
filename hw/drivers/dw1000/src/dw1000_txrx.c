@@ -1029,6 +1029,7 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	    if (! (cfg->rxauto && _dw1000_rx_up(dw)) && ! enabled_over) {
 		_dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 				    DW1000_FLG_SYS_CTRL_RXENAB);
+		dw->rx_fce_handled = 0;
 		// For the probe: dated right after the write, never before
 		if (cfg->rx_rearm_stamp)
 		    dw->rx_rearm_time = dw1000_get_system_time(dw);
@@ -1412,12 +1413,19 @@ bool dw1000_process_events(dw1000_t *dw) {
     }
 
     // Double buffered, RXFCE with the pointers on one buffer and no
-    // detect bit is the chip's record of a failed reception, as RXFCG is
-    // of a good one (_dw1000_rx_error_due()): the error it stood for was
-    // reported by the pass that read it with its detect bits. Taken out
-    // of the word, with the RXDFR and LDEDONE that went with it, or that
-    // error is reported a second time.
-    if (cfg->dblbuff && (status & DW1000_FLG_SYS_STATUS_RXFCE) &&
+    // detect bit may be the chip's record of a failed reception, as RXFCG
+    // is of a good one (_dw1000_rx_error_due()). It is that record only
+    // when an RXFCE was reported by a pass or dropped by a TRXOFF and no
+    // receiver has been enabled since (dw->rx_fce_handled): taken out of
+    // the word then, with the RXDFR and LDEDONE that went with it, or
+    // that error is reported a second time, or reported after the host
+    // dropped it. The bits alone do not say it: a frame that fails its
+    // CRC after a pass's early enable and before that pass's clear of
+    // the detect bits, which clear as written with the receiver enabled
+    // (DW1000.md, "With the buffer pointers aligned"), reads the same,
+    // and was never reported.
+    if (cfg->dblbuff && dw->rx_fce_handled &&
+	(status & DW1000_FLG_SYS_STATUS_RXFCE) &&
 	! (status & (DW1000_FLG_SYS_STATUS_RXFCG  |
 		     DW1000_FLG_SYS_STATUS_RXPRD  |
 		     DW1000_FLG_SYS_STATUS_RXSFDD |
@@ -1493,6 +1501,12 @@ bool dw1000_process_events(dw1000_t *dw) {
     // Set when a delayed start recorded over a send found its DX_TIME
     // passed as one of the reconciles below enabled it (UM §3.3)
     bool delay_dropped = false;
+
+    // Double buffered, an RXFCE this pass reports stands on as the chip's
+    // record once the pointers are on one buffer, until a receiver
+    // enable resets it; the enable clears the mark (dw->rx_fce_handled)
+    if (cfg->dblbuff && (status & DW1000_FLG_SYS_STATUS_RXFCE))
+	dw->rx_fce_handled = 1;
 
     // A frame that failed its CRC is still in the buffer the host side
     // designates, whole, with its length and its stamp: handed over
@@ -1654,6 +1668,12 @@ void _dw1000_trxoff_tail(dw1000_t *dw, uint32_t clear, unsigned how) {
     // Clear the requested events bits (done by writting 1 to them)
     if (clear != 0)
 	_dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE, clear);
+
+    // Double buffered, an RXFCE dropped here stands on as the chip's
+    // record once the pointers are on one buffer, until a receiver
+    // enable resets it (dw->rx_fce_handled)
+    if (dw->config->dblbuff && (clear & DW1000_FLG_SYS_STATUS_RXFCE))
+	dw->rx_fce_handled = 1;
 
     // Re-align the double buffer pointers, but only when the received
     // frames are being dropped along with their status: in double
@@ -2020,6 +2040,9 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 
     // Write to SYS_CTRL register, which will trigger transmit
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL, sys_ctrl);
+    // WAIT4RESP's receiver, once up, resets the chip's RXFCE record
+    if (sys_ctrl & DW1000_FLG_SYS_CTRL_WAIT4RESP)
+	dw->rx_fce_handled = 0;
 #if DW1000_WITH_PROFILING_TXSTRT
     // Where the second latency histogram ends: right after the TXSTRT
     // write, never before it.
@@ -2504,6 +2527,10 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
         sys_ctrl |= DW1000_FLG_SYS_CTRL_RXDLYE ;
     }
     _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE, sys_ctrl);
+    // The chip's RXFCE record stands until the receiver is up, which a
+    // delayed start leaves to its time: the mark stays for it
+    if (! (rx_mode & DW1000_RX_DELAYED_START))
+	dw->rx_fce_handled = 0;
     _dw1000_rx_irq_release(dw);
     _dw1000_state_rx_started(dw);
     dw->rx_delayed = (rx_mode & DW1000_RX_DELAYED_START) ? 1 : 0;
@@ -2529,6 +2556,7 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 	    // Fallback to immediate start
 	    _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
 				DW1000_FLG_SYS_CTRL_RXENAB);
+	    dw->rx_fce_handled = 0;
 	    _dw1000_rx_irq_release(dw);
 	    _dw1000_state_rx_started(dw);
 	    dw->rx_delayed = 0;
