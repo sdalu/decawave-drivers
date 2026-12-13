@@ -389,15 +389,20 @@ Each fix is designed when its path is first used.
 ### Review findings, deferred
 
 **Status**: deferred. Found by a review of the driver's receive start
-and restore; none is reproduced by a test yet.
+and restore; none is pinned by a test yet.
 
 | Id | Where | Case |
 | :-- | :-- | :-- |
 | RB | `_dw1000_rx_reset_up()` | books `RX_W4R` after a start that recorded and returned without enabling. Not reproduced: the start runs after the TRXOFF and a status read that returns early on `RXFCG`, a receive error or a timeout, and with the receiver off nothing lands after it; every record exit past the reset (a frame due single buffered, an error due under a driver start, both buffers held) needs one of those bits in the start's own read, and an exit before the reset leaves `rx_reset_due` set, which returns first. A record exit added there later would hit `_dw1000_state_rx_expects()`'s assertion (state RX), which the explorer counts as a crash |
 | RF | the pass's reported-once guard, double buffered under `RXAUTR` (the probe's rx role) | the window from a frame's end to its pass's clear of `RXPRD`, `RXSFDD` and `RXPHD`: a damaged frame the chip's own re-enable took there reads as `RXFCE` with no detect bit and the pointers on one buffer. The `rx_fce_handled` mark should keep it reported (no enable is written there, so the mark stands as the last enable left it, clear); no test runs it |
-| RG | `_dw1000_rx_error_due()` | it still judges `RXFCE` by its detect bits alone: a driver start (a restore, the reconcile) enables over an `RXFCE` with no detect bit that was never reported (the early-enable window of the pass), and it is lost. A fix reads `rx_fce_handled` there too |
 | RH | `_dw1000_rx_configure_drops()`, `_dw1000_trxoff_tail()` | the drop passes `ALL_RX` to `_dw1000_trxoff_tail(…, 0)`: the swinging bits are cleared with the group unmasked and raise one spurious interrupt. Only for a reconfigure while listening |
 | RI | `probe/port/posix/osal/src/osal.c`, `dw1000_pin()` | a second `dw1000_pin()` before `dw1000_unpin()` saves the one-CPU set of the first, and the unpin restores that set, not the original |
+| RJ | `_dw1000_tx_start()`, the `WAIT4RESP` `TXSTRT` | clears `rx_fce_handled` at the write, while the chip's `RXFCE` record stands until that receiver is up: `rx,~bad_fcs,off,tx_resp,pass,~tx_done,pass` reports an `RXFCE` the off had dropped. A regression of the mark; no node trigger: the nodes raise no line there |
+| RK | `_dw1000_tx_start()`, a delayed response-expected send | refused as late, it leaves `rx_fce_handled` clear over a standing `RXFCE` record |
+| RL | `_dw1000_rx_drop_status()` | clears `RXFCE` without setting `rx_fce_handled`: an overrun during a send can give a second `rx_error` |
+| RM | `_dw1000_softreset()` (`dw1000.c`) | does not clear `rx_fce_handled`, whereas the reset clears `SYS_STATUS`. No effect found |
+| RN | `_dw1000_rx_start()`, a delayed start | keeps `rx_fce_handled` over a receiver that is up by then. Off the nodes' path: they make no delayed receive |
+| RO | `_dw1000_rx_start()`, its own double buffer sync | the sync's toggle means the buffer the start lands on is never tested. Suspected, not reproduced |
 
 ## The explorer's bound over a CRC error behind Spank's send
 
