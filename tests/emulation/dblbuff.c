@@ -4049,6 +4049,32 @@ rc_run(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+/* RD, the same pass: once the receiver is off and nothing stands but
+ * the chip's record, the receiver has not been up since the flags were
+ * last known clear (dw->rx_exposed clear), so the next host start reads
+ * no status before its enable. */
+static const char *
+rd_run(dw1000_t *dw, struct fx *f)
+{
+    const char *why = rc_run(dw, f);
+
+    if (why != NULL)
+	return why;
+    if (dw->rx_exposed)
+	return REASON("rx_exposed stands after the error's pass, the receiver"
+		      " off and nothing standing (status 0x%08" PRIx32 ")",
+		      sys_status(dw));
+    return NULL;
+}
+
+static const char *
+step_rd_error_pass_unexposed(dw1000_t *dw, struct fx *f)
+{
+    const char *why = rd_run(dw, f);
+    seq_end(dw);
+    return why;
+}
+
 static const char *
 step_rc_error_pass_holds(dw1000_t *dw, struct fx *f)
 {
@@ -5082,6 +5108,8 @@ main(void)
                                     step_d1_start_both_held(&dw, f));
     step("RC: an error's pass leaves no line up over the chip's record",
                                     step_rc_error_pass_holds(&dw, f));
+    step("RD: an error's pass leaves the receiver unexposed",
+                                    step_rd_error_pass_unexposed(&dw, f));
     step("E1: a restore over a timeout not reported records the start",
                                     step_e1_restore_leaves_timeout(&dw, f));
     step("a configure drops a frame not reported",

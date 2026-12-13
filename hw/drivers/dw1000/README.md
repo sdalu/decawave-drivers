@@ -900,6 +900,14 @@ changes since 1.8.1 a host may have to act on.
   nothing, until the next receiver enable. An error pass that enables
   the receiver again (`rx_keep_on`, a recorded start) writes `SYS_MASK`
   once more, at that enable; a good frame's pass is unchanged.
+- Double buffered, an error or timeout pass that takes the receiver
+  down reads `SYS_STATUS` once less: the receiver reset's wait for a
+  frame held takes the word the `TRXOFF`'s mask hold has read, the
+  receiver off, instead of a read of its own. With nothing standing in
+  that word but the chip's record of a CRC error, the next
+  `dw1000_rx_start()` from the host reads no `SYS_STATUS` before its
+  enable either. The error pass's SPI sequence changes; a good frame's
+  pass is unchanged.
 - Double buffered, a send longer than 128 octets tests Errata RX-1
   again once its idle has taken the receiver down: a frame landed
   between the first test's `SYS_STATUS` read and that `TRXOFF` is now

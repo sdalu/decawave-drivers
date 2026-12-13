@@ -281,7 +281,9 @@ static void _dw1000_tx_wake(dw1000_t *dw);
  * @param[in]  clear    receive status bits to drop
  * @param[in]  frames   whether the caller drops the frames, none reported
  */
-static bool _dw1000_rx_reset_waits(dw1000_t *dw);
+static bool _dw1000_rx_reset_waits_on(dw1000_t *dw, uint32_t status);
+static inline bool _dw1000_rx_frame_due(const dw1000_t *dw, uint32_t status);
+static inline bool _dw1000_rx_fce_record(const dw1000_t *dw, uint32_t status);
 
 static void _dw1000_rx_down(dw1000_t *dw, uint32_t clear, bool frames) {
     if (_dw1000_tx_pending(dw)) {
@@ -291,9 +293,27 @@ static void _dw1000_rx_down(dw1000_t *dw, uint32_t clear, bool frames) {
 	    _dw1000_tx_wake(dw);
     } else {
 	_dw1000_txrx_off(dw, clear);
+
+	// The word the TRXOFF's mask hold read, the receiver off (0: none
+	// read, double buffered with both RXFCG and RXFCE cleared, or
+	// single buffered): nothing lands after it, so it answers for
+	// the reset's wait, no read of its own. Nothing standing in it,
+	// the chip's record of a CRC error aside, the receiver has not
+	// been up since the flags were last known clear (rx_exposed):
+	// the next host start reads no status before its enable.
+	const uint32_t off    = dw->rx_off_status;
+	const uint32_t events = off & (DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
+				       DW1000_MSK_SYS_STATUS_ALL_RX_TO);
+	if ((off != 0) && ! _dw1000_rx_frame_due(dw, off) &&
+	    ((events == 0) ||
+	     ((events == DW1000_FLG_SYS_STATUS_RXFCE) &&
+	      _dw1000_rx_fce_record(dw, off))))
+	    dw->rx_exposed = 0;
+
 	if (frames &&
 	    (((clear & DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) ==
-	      DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) || ! _dw1000_rx_reset_waits(dw)))
+	      DW1000_MSK_SYS_STATUS_ALL_RX_GOOD) ||
+	     ! _dw1000_rx_reset_waits_on(dw, off)))
 	    _dw1000_rx_reset(dw);
 	else
 	    dw->rx_reset_due = 1;
@@ -712,15 +732,21 @@ static bool _dw1000_rx_release(dw1000_t *dw, bool both_held,
 // read out (rx_held), or one whose pass is due in the buffer the host
 // is on. The start then waits for that pass, whose end makes it, and
 // the swinging group is unmasked for it, or no line calls for it. One
-// status read, outside rx_ok, the receiver off.
-static bool _dw1000_rx_reset_waits(dw1000_t *dw) {
+// status read, outside rx_ok, the receiver off; none when @p status is
+// a word read with the receiver off already (not 0).
+static bool _dw1000_rx_reset_waits_on(dw1000_t *dw, uint32_t status) {
     if (dw->rx_held)
 	return true;
-    if (! _dw1000_rx_frame_due(dw, _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
-						  DW1000_OFF_NONE)))
+    if (status == 0)
+	status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
+    if (! _dw1000_rx_frame_due(dw, status))
 	return false;
     _dw1000_rx_irq_release(dw);
     return true;
+}
+
+static bool _dw1000_rx_reset_waits(dw1000_t *dw) {
+    return _dw1000_rx_reset_waits_on(dw, 0);
 }
 
 
