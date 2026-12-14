@@ -290,7 +290,8 @@ preamble has begun misses it. Single-sided, there is no FINAL and the
 option does nothing; the responder refuses it.
 
 `--pre-rx-us=US`, the responder's, separates a sender's idle state from
-the acquisition of its frame (`INVESTIGATE.md`, entry 9): US us before
+the acquisition of its frame (`DW1000.md`, "A long frame sent after the
+radio has idled loses its data"): US us before
 REPORT's `TXSTRT`, inside the 2000 us pause, the probe enables the
 receiver (no timeout), and takes it down (`TRXOFF`) just before it
 writes REPORT, so the chip sends REPORT after listening, as the double

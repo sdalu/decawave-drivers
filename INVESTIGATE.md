@@ -38,7 +38,7 @@ about a claim in `DW1000.md` that rests on one bench and would be
 stronger for a second.
 
 Settled entries move to `DW1000.md`, and entry 4 is part of entry 3,
-which is why the numbering below starts at 3 and skips 4 and 6.
+which is why the numbering below starts at 3 and skips 4, 6 and 9.
 
 ## 3. Antenna delays are owed a re-calibration on channel 5
 
@@ -208,98 +208,6 @@ reading them, apply the reset as `_dw1000_rx_reset()` does, then read
 pointers, against the same reads taken just before. Run it 20 times. A
 second run with a receiver listening at the reset answers whether the
 reset alone stops it. Cost: an hour on the two nodes.
-
-## 9. A single buffered sender's long frames are lost as RXRFSL
-
-**Seen.** 2026-12-13, the probe's `twr` between node A (responder) and
-node B (initiator), single buffered (`--no-dblbuff`), a 20 ms gap:
-about a quarter of the exchanges fail, every one on REPORT, the
-responder's second frame. B rejects it as `RXRFSL` (RS frame sync
-loss after the PHR); RESPONSE, the first frame, always arrives, and A
-rejects 0 to 1 per run. Double buffered, the same pair is clean down
-to a 1 ms gap.
-
-| Runs of 1000, single buffered, gap 20 | ok, mean | range |
-| :-- | --: | :-- |
-| B on d00f848, A on v1.9.0 | 794 | 781, 807 |
-| B on v1.9.0, A on v1.9.0 | 745 | 676 to 798 |
-| e36faac, receiver up at once after FINAL | 742 | 706 to 779 |
-| e36faac, `--w4r-us=1800` | 746 | 656 to 841 |
-| e36faac, A on bitters 1.3.5 | 737 | 701, 773 |
-| e36faac, A on bitters 1.3.6 | 699 | 685, 713 |
-
-**Ruled out.**
-
-- A regression of the driver or the probe: the initiator's SPI writes
-  for the whole exchange are byte-identical at d00f848 and v1.9.0
-  (emulation trace), and the old build loses as much.
-- The long listen before REPORT: FINAL goes out with `WAIT4RESP` and
-  `W4R_TIM` 0, so B listens 2 ms or more before REPORT's preamble.
-  Bringing its receiver up about 200 µs before REPORT
-  (`--w4r-us=1800`) changes nothing.
-- Bitters 1.3.6 on the sender, the cause of the v1.9.0 pair loss on
-  the nodes: A on 1.3.5 loses as much.
-- The responder's reply time and the initiator's turnaround: the loss
-  tracks neither.
-
-The spread between runs of one configuration (656 to 841) is larger
-than any difference above.
-
-**The sender, not the receiver.** 2026-12-14, the two ends crossed,
-runs of 1000 at a 20 ms gap, alternated:
-
-| A (sender of REPORT) | B (initiator) | ok, range | REPORT lost | RESPONSE lost |
-| :-- | :-- | :-- | :-- | :-- |
-| single | double | 589 to 661 | 339 to 411 | 0 to 1 |
-| double | single | 996 to 1000 | 0 to 3 | 0 to 3 |
-| single, RESPONSE padded to 60 octets | double | 391, 450 | 324, 349 | 226, 260 |
-| single, preamble 1024, PAC 32 | double | 989 to 996 | 3 to 11 | 0 to 2 |
-| single, preamble 128, PAC 8 | double | 444 to 516 | 484 to 556 | 0 |
-
-The loss follows A's mode and the frame's length: a 60-octet frame from
-a single buffered A is lost whatever its type, a 14-octet one never.
-The emulated trace of A's exchange has no SPI access between REPORT's
-`TXSTRT` and `TXFRS` in either mode, so no write lands in the frame.
-Before `TXSTRT` the two modes differ in `SYS_CFG.DIS_DRXB` and in A's
-state: single buffered, A has been idle about 2 ms since FINAL was
-received; double buffered, its receiver was listening about 400 µs and
-a `TRXOFF` stops it just before the send. The manual ties `DIS_DRXB`
-to receive buffering only (§4.3).
-
-**Open.** Two readings fit the preamble runs, and the test that would
-separate them has not been run.
-
-- **A sender starting from idle.** The clock rate steps between radio
-  idle and active and settles within about 0.2 ms (entry 7,
-  `DW1000.md`). A frame sent after a long idle would carry that step
-  into its data with a 128-symbol preamble (about 130 µs), and not with
-  a 1024-symbol one (about 1 ms). A sender that has just listened is
-  already active.
-- **Better acquisition.** A longer preamble and PAC 32 also strengthen
-  the receiver's acquisition and carrier estimate, which would rescue
-  a marginal decode whatever the sender's state.
-
-Whether a step of 1 to 3 ppm inside a frame breaks the Reed-Solomon
-decode is not documented.
-
-**The boards are clean.** 2026-12-14, in the same shape (single
-buffered responder, double buffered initiator, preamble 128, PAC 8,
-Decawave SFD, v1.9.0), board pairs lose nothing: 998 to 1000 of 1000,
-no `RXRFSL`, both ways between two DWM1001 and from the nRF52840-MDK.
-So the loss belongs to the Pis' DWM1000 modules, their supply or their
-host, not to the driver's send path, which is the same on both. A
-module fed from the Pi's 3.3 V rail fits entry 7's supply candidate
-(inferred). Both responders wait the same 2000 µs report delay and run
-at the same 20 ms gap (the probe's defaults, which the board's shell
-does not override); their idle before REPORT differs only by each
-host's latency, which the logs do not show.
-
-**Next.** Keep preamble 128 and change only A's state: the single
-buffered responder listens for about 400 µs and stops just before
-REPORT's `TXSTRT`, as the double buffered path does. If the loss
-vanishes, the idle state is the cause. That needs a probe option
-(`twr resp`) that does not exist yet. Cost: half an hour on node A and
-node B.
 
 ## 10. Early reception stamps and the peak path
 
