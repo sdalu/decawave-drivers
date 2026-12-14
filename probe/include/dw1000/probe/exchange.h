@@ -262,6 +262,20 @@ struct dw1000_probe_twr_params {
                                expected: it is dropped and counted in
                                the STATS line's `drop_unwatched`.
                                Ignored by twr init                        */
+    uint32_t pre_rx_gap_us; /**< twr resp, with @p pre_rx_us: the receiver
+                               is taken down this many microseconds
+                               before REPORT's TXSTRT, and the radio
+                               idles for them, so that REPORT goes out
+                               after an idle of this length, not
+                               straight after the listen. The receiver
+                               comes up @p pre_rx_us before that, that
+                               is @p pre_rx_us plus this before
+                               TXSTRT. 0 writes nothing new: the window
+                               then ends in the send's own idle. 0
+                               when @p pre_rx_us is; @p pre_rx_us plus
+                               this at most @p report_delay_us less
+                               DW1000_PROBE_TWR_PRE_RX_MARGIN_US.
+                               Ignored by twr init                        */
 };
 
 /** @brief What @p pre_rx_us leaves of @p report_delay_us at least, in
@@ -319,7 +333,8 @@ uint32_t dw1000_probe_twr_w4r_units(uint32_t us);
       .reply                 = DW1000_PROBE_REPLY_IMMEDIATE,            \
       .reply_us              = 0,                                       \
       .w4r_us                = 0,                                       \
-      .pre_rx_us             = 0 }
+      .pre_rx_us             = 0,                                       \
+      .pre_rx_gap_us         = 0 }
 
 /**
  * @brief Whether @p params describe a run that can be made.
@@ -337,7 +352,8 @@ uint32_t dw1000_probe_twr_w4r_units(uint32_t us);
  * DW1000_PROBE_TWR_PAYLOAD_MIN to DW1000_PROBE_TWR_PAYLOAD_MAX; a
  * @p reply out of range; a @p w4r_us above DW1000_PROBE_TWR_W4R_MAX_US;
  * a @p pre_rx_us above @p report_delay_us less
- * DW1000_PROBE_TWR_PRE_RX_MARGIN_US;
+ * DW1000_PROBE_TWR_PRE_RX_MARGIN_US, and a @p pre_rx_gap_us other than 0
+ * without a @p pre_rx_us, or one that takes the two over that bound;
  * and a @p reply_us other than 0 for `immediate`,
  * or, for `lead` and `wait`, below DW1000_PROBE_TWR_REPLY_SETUP_US or
  * above @p frame_timeout_us less it (the bounds with no airtime, which

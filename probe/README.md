@@ -168,6 +168,10 @@ probe [options] info | config | power
   --pre-rx-us=US    twr resp: the receiver listens for the last US us
                     before REPORT's send, 1..1900 (the report delay
                     less 100 us; default: idle, nothing written)
+  --pre-rx-gap-us=G twr resp, with --pre-rx-us: the receiver is taken
+                    down G us before REPORT's send and the radio idles
+                    for them; US plus G at most 1900 (default 0: taken
+                    down by the send itself)
   --gap=MS          tx: between frames, on an absolute schedule
                     (default 10); twr init: between exchanges, from the
                     end of one to the next (default 20), refused when
@@ -301,6 +305,16 @@ a larger one is refused naming that range, as is the option on twr init.
 A frame the receiver takes in the window is not expected: it is dropped
 and counted in the STATS line's `drop_unwatched`. Without the option
 nothing is written.
+
+`--pre-rx-gap-us=G`, with `--pre-rx-us=US`, ends the window G us before
+REPORT's `TXSTRT` instead of at it: the receiver comes up US + G us
+before `TXSTRT`, is taken down by one `TRXOFF` G us before it, and the
+radio idles for G us before REPORT's frame is written (the send's own
+idle then writes a second `TRXOFF`, to a radio already down). US + G is
+at most 1900 with the defaults, refused naming that range otherwise, and
+the option is refused without `--pre-rx-us` and on twr init. It measures
+how long an idle before a long frame stays clean (`DW1000.md`, "A long
+frame sent after the radio has idled loses its data").
 
 Settling a node needs no peer, since its receiver being on is what heats
 it; a transmitter heats the far end instead:

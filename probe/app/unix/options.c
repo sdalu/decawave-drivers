@@ -137,6 +137,10 @@ usage(FILE *out, const char *prog)
         "  --pre-rx-us=US    twr resp: the receiver listens for the last US\n"
         "                    us before REPORT is sent, 1..1900 (the report\n"
         "                    delay less 100 us; default: idle)\n"
+        "  --pre-rx-gap-us=G twr resp, with --pre-rx-us: the receiver is\n"
+        "                    taken down G us before REPORT is sent, the\n"
+        "                    radio idle until then; US + G at most 1900\n"
+        "                    (default 0: taken down by the send)\n"
         "  --gap=MS          tx: between frames (default 10); twr init:\n"
         "                    between exchanges (default 20), which must\n"
         "                    cover the CIR lines' write at both ends\n"
@@ -263,6 +267,7 @@ static struct {
     { "--reply-wait",       false },
     { "--w4r-us",           false },
     { "--pre-rx-us",        false },
+    { "--pre-rx-gap-us",    false },
     { "--gap",              false },
     { "--jitter",           false },
     { "--lead",             false },
@@ -375,6 +380,16 @@ parse_option(struct probe_options *o, const char *a)
                 "delay less %u us)", a + 12, hi,
                 DW1000_PROBE_TWR_PRE_RX_MARGIN_US);
         o->twr.pre_rx_us = (uint32_t)v;
+    } else if (strncmp(a, "--pre-rx-gap-us=", 16) == 0) {
+        /* The pair's bound is parse_verb()'s. */
+        const uint32_t hi = o->twr.report_delay_us -
+                            DW1000_PROBE_TWR_PRE_RX_MARGIN_US;
+
+        if (!parse_ulong(a + 16, 1, hi, &v))
+            DIE("invalid --pre-rx-gap-us value '%s' (1..%u us, the report "
+                "delay less %u us)", a + 16, hi,
+                DW1000_PROBE_TWR_PRE_RX_MARGIN_US);
+        o->twr.pre_rx_gap_us = (uint32_t)v;
     } else if (strncmp(a, "--gap=", 6) == 0) {
         if (!parse_ulong(a + 6, 0, UINT32_MAX / 1000, &v))
             DIE("invalid --gap value '%s'", a + 6);
@@ -574,7 +589,7 @@ parse_verb(struct probe_options *o, const char *verb, const char *end)
         (o->twr.reply != DW1000_PROBE_REPLY_IMMEDIATE &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TWR_RESP)) ||
         (o->twr.w4r_us != 0 && !is_twr_init) ||
-        (o->twr.pre_rx_us != 0 &&
+        ((o->twr.pre_rx_us != 0 || o->twr.pre_rx_gap_us != 0) &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TWR_RESP)) ||
         (o->warmup_set && !(action == ACTION_ROLE &&
                             role == DW1000_PROBE_ROLE_TWR_INIT)) ||
@@ -594,6 +609,18 @@ parse_verb(struct probe_options *o, const char *verb, const char *end)
                         role == DW1000_PROBE_ROLE_RX))) {
         fprintf(stderr, "%s: an option given does not apply to '%s%s%s'\n",
                 prog, verb, end != NULL ? " " : "", end != NULL ? end : "");
+        return EXIT_USAGE;
+    }
+    if (o->twr.pre_rx_gap_us != 0 && o->twr.pre_rx_us == 0) {
+        fprintf(stderr, "%s: --pre-rx-gap-us needs --pre-rx-us\n", prog);
+        return EXIT_USAGE;
+    }
+    if (o->twr.pre_rx_us + o->twr.pre_rx_gap_us >
+        o->twr.report_delay_us - DW1000_PROBE_TWR_PRE_RX_MARGIN_US) {
+        fprintf(stderr, "%s: --pre-rx-us and --pre-rx-gap-us together are "
+                "at most %u us (the report delay less %u us)\n", prog,
+                o->twr.report_delay_us - DW1000_PROBE_TWR_PRE_RX_MARGIN_US,
+                DW1000_PROBE_TWR_PRE_RX_MARGIN_US);
         return EXIT_USAGE;
     }
     if (o->settle && !dw1000_probe_settle_params_valid(&o->settle_params)) {

@@ -1048,15 +1048,24 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     if (p->pre_rx_us == 0) {
         _dw1000_probe_events_sleep(dw, report_at);
     } else {
-        /* The receiver listens for the last pre_rx_us of the pause, and
-         * is down again, by the send's own idle, before REPORT's frame
-         * is written. A frame it took is dropped and counted unwatched:
-         * none is expected, and none is REPORT's to wait for. */
+        /* The receiver listens for pre_rx_us, ending pre_rx_gap_us
+         * before REPORT's send. With no gap the send's own idle takes
+         * it down before REPORT's frame is written; with one it is taken
+         * down here, by one idle (the events it holds are kept), and the
+         * radio idles until the send, whose own idle then writes one
+         * more TRXOFF, to a radio already down. A frame the receiver
+         * took is dropped and counted unwatched: none is expected, and
+         * none is REPORT's to wait for. */
         const uint32_t rx_before = _dw1000_probe_rx_count();
+        const dw1000_time_t down_at = report_at - p->pre_rx_gap_us;
 
-        _dw1000_probe_events_sleep(dw, report_at - p->pre_rx_us);
+        _dw1000_probe_events_sleep(dw, down_at - p->pre_rx_us);
         rx_arm(dw, 0);
-        _dw1000_probe_events_sleep(dw, report_at);
+        _dw1000_probe_events_sleep(dw, down_at);
+        if (p->pre_rx_gap_us != 0) {
+            dw1000_txrx_idle(dw);
+            _dw1000_probe_events_sleep(dw, report_at);
+        }
         _dw1000_probe_events_pass(dw);
         if (heard_upto == rx_before) {
             const uint32_t took = _dw1000_probe_rx_count() - rx_before;
@@ -1167,8 +1176,9 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
             (params->payload >= DW1000_PROBE_TWR_PAYLOAD_MIN &&
              params->payload <= DW1000_PROBE_TWR_PAYLOAD_MAX)) &&
            params->w4r_us <= DW1000_PROBE_TWR_W4R_MAX_US &&
-           (uint64_t)params->pre_rx_us + DW1000_PROBE_TWR_PRE_RX_MARGIN_US
-               <= params->report_delay_us &&
+           (uint64_t)params->pre_rx_us + params->pre_rx_gap_us +
+               DW1000_PROBE_TWR_PRE_RX_MARGIN_US <= params->report_delay_us &&
+           (params->pre_rx_gap_us == 0 || params->pre_rx_us != 0) &&
            reply_valid(params);
 }
 

@@ -1924,10 +1924,16 @@ step_init_w4r(struct stub *s)
  * enable the receiver by hand are SYS_CTRL's RXENAB ones (a WAIT4RESP
  * start carries TXSTRT, so is not one). Default: none. With the option:
  * one, then a TRXOFF, then REPORT's TX_BUFFER and its TXSTRT, in that
- * order, the first two about pre_rx_us apart on the host's clock. */
+ * order, the first two about pre_rx_us apart on the host's clock. With
+ * pre_rx_gap_us too: the same order, the TRXOFF now the explicit one, and
+ * REPORT's TX_BUFFER about the gap after it. */
 #define WINDOW_US       400u
 #define WINDOW_LOW_US   300u   /* rx_arm()'s own writes come first */
 #define WINDOW_HIGH_US  1000u
+#define GAP_US          500u   /* --pre-rx-gap-us, with WINDOW_US       */
+#define WINDOW_SLACK_US 300u   /* what the sleeps may add to the window */
+#define GAP_LOW_US      400u   /* TRXOFF to TX_BUFFER: the gap, less    */
+#define GAP_HIGH_US     1000u  /* what the host's writes take, and more */
 
 struct pre_rx_trace {
     unsigned n_rxenab;          /* RXENAB-only writes before REPORT's send */
@@ -1937,16 +1943,18 @@ struct pre_rx_trace {
     unsigned at_start;          /* index of REPORT's TXSTRT                */
     unsigned n_start;           /* TXSTRT writes in all                    */
     uint64_t gap_us;            /* RXENAB to that TRXOFF                   */
+    uint64_t idle_us;           /* that TRXOFF to REPORT's TX_BUFFER       */
 };
 
 static const char *
-pre_rx_run(struct stub *s, uint32_t pre_rx_us, struct pre_rx_trace *t,
-	   struct dw1000_probe_twr_resp_result *r)
+pre_rx_run(struct stub *s, uint32_t pre_rx_us, uint32_t gap_us,
+	   struct pre_rx_trace *t, struct dw1000_probe_twr_resp_result *r)
 {
     struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
     unsigned i, last_buffer = 0, first_start = 0;
 
-    p.pre_rx_us = pre_rx_us;
+    p.pre_rx_us     = pre_rx_us;
+    p.pre_rx_gap_us = gap_us;
     pthread_mutex_lock(&spi_log_lock);
     spi_nlog    = 0;
     spi_logging = true;
@@ -1988,6 +1996,7 @@ pre_rx_run(struct stub *s, uint32_t pre_rx_us, struct pre_rx_trace *t,
 		(spi_log[i].low & DW1000_FLG_SYS_CTRL_TRXOFF)) {
 		t->at_trxoff = i;
 		t->gap_us    = spi_log[i].at - spi_log[t->at_rxenab].at;
+		t->idle_us   = spi_log[t->at_buffer].at - spi_log[i].at;
 		break;
 	    }
     }
@@ -2008,14 +2017,14 @@ step_resp_pre_rx(struct stub *s)
     const char *why;
 
     /* Default: nothing enables the receiver between the two sends. */
-    if ((why = pre_rx_run(s, 0, &t, &r)) != NULL)
+    if ((why = pre_rx_run(s, 0, 0, &t, &r)) != NULL)
 	return why;
     if (t.n_rxenab != 0)
 	return REASON("default: %u RXENAB writes before REPORT", t.n_rxenab);
 
     /* 400 us: one RXENAB, a TRXOFF after it and before REPORT's frame
      * is written, REPORT's TXSTRT last, the window as long as asked. */
-    if ((why = pre_rx_run(s, WINDOW_US, &t, &r)) != NULL)
+    if ((why = pre_rx_run(s, WINDOW_US, 0, &t, &r)) != NULL)
 	return why;
     if (t.n_rxenab != 1)
 	return REASON("400 us: %u RXENAB writes, wanted 1", t.n_rxenab);
@@ -2030,6 +2039,30 @@ step_resp_pre_rx(struct stub *s)
 	return REASON("400 us: RXENAB to TRXOFF %" PRIu64 " us, wanted %u "
 		      "to %u", t.gap_us, WINDOW_LOW_US, WINDOW_HIGH_US);
 
+    /* 400 us and a 500 us gap: the receiver up for the 400 us, then one
+     * explicit TRXOFF that ends it, the radio idle for the gap, and only
+     * then REPORT's frame and TXSTRT. The send's own idle follows the
+     * explicit one, a second TRXOFF, to a radio already down. */
+    if ((why = pre_rx_run(s, WINDOW_US, GAP_US, &t, &r)) != NULL)
+	return why;
+    if (t.n_rxenab != 1)
+	return REASON("400+500 us: %u RXENAB writes, wanted 1", t.n_rxenab);
+    if (t.at_trxoff == 0)
+	return REASON("400+500 us: no TRXOFF after the RXENAB");
+    if (!(t.at_rxenab < t.at_trxoff && t.at_trxoff < t.at_buffer &&
+	  t.at_buffer < t.at_start))
+	return REASON("400+500 us: order RXENAB %u, TRXOFF %u, TX_BUFFER %u, "
+		      "TXSTRT %u", t.at_rxenab, t.at_trxoff, t.at_buffer,
+		      t.at_start);
+    if (t.gap_us < WINDOW_LOW_US || t.gap_us > WINDOW_US + WINDOW_SLACK_US)
+	return REASON("400+500 us: RXENAB to TRXOFF %" PRIu64 " us, wanted "
+		      "%u to %u", t.gap_us, WINDOW_LOW_US,
+		      WINDOW_US + WINDOW_SLACK_US);
+    if (t.idle_us < GAP_LOW_US || t.idle_us > GAP_HIGH_US)
+	return REASON("400+500 us: TRXOFF to REPORT's TX_BUFFER %" PRIu64
+		      " us, wanted %u to %u", t.idle_us, GAP_LOW_US,
+		      GAP_HIGH_US);
+
     /* The range's ends are the parameters check's. */
     {
 	struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
@@ -2040,6 +2073,20 @@ step_resp_pre_rx(struct stub *s)
 	p.pre_rx_us++;
 	if (dw1000_probe_twr_params_valid(&p))
 	    return REASON("pre_rx_us past the range was accepted");
+
+	/* The gap shares the range with the window, and needs one. */
+	p.pre_rx_us     = 400;
+	p.pre_rx_gap_us = p.report_delay_us - DW1000_PROBE_TWR_PRE_RX_MARGIN_US -
+			  p.pre_rx_us;
+	if (!dw1000_probe_twr_params_valid(&p))
+	    return REASON("window and gap at the range's end were refused");
+	p.pre_rx_gap_us++;
+	if (dw1000_probe_twr_params_valid(&p))
+	    return REASON("window and gap past the range were accepted");
+	p.pre_rx_us     = 0;
+	p.pre_rx_gap_us = 1;
+	if (dw1000_probe_twr_params_valid(&p))
+	    return REASON("a gap without a window was accepted");
     }
     return NULL;
 }
