@@ -1262,11 +1262,30 @@ check(void)
     return w;
 }
 
+/* A send still on the air at the bound completes first: on a node its
+ * completion always comes, and the pass it runs may be what reports an
+ * event the bound would otherwise judge left standing (an error in the
+ * other buffer behind Spank's send). The input the walk offers as
+ * "tx_done", then the passes below. */
+static void
+final_send(void)
+{
+    for (unsigned m = 0; m < N_INPUTS; m++)
+	if ((inputs[m].run == m_tx_done) && sending(false)) {
+	    input_run(m, false);
+	    settle();
+	    return;
+	}
+}
+
 static const char *
 final(void)
 {
     const char *w;
 
+    final_send();
+    if ((w = check()) != NULL)
+	return w;
     for (unsigned i = 0; i < 4; i++) {
 	if (cfg.poll) {
 	    if (poll_tx_due())

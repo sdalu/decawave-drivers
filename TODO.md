@@ -404,23 +404,19 @@ and restore; none is pinned by a test yet.
 | RN | `_dw1000_rx_start()`, a delayed start | keeps `rx_fce_handled` over a receiver that is up by then. Off the nodes' path: they make no delayed receive |
 | RO | `_dw1000_rx_start()`, its own double buffer sync | the sync's toggle means the buffer the start lands on is never tested. Suspected, not reproduced |
 
-## The explorer's bound over a CRC error behind Spank's send
+## A CRC error behind a delayed send from a listening receiver
 
-**Status**: deferred, an explorer limit, not a driver loss; met with
-every landing kept (`EXPLORE_SAMPLE=1/1`) in
-`double-noauto-keep-event-none`, the nodes' configuration.
+**Status**: found, not designed. Met with every landing kept
+(`EXPLORE_SAMPLE=1/1`) in `double-noauto-keep-event-none`, the nodes'
+configuration; the gate's 1/32 sample does not keep it.
 
-**Problem**: `rx@good#1,spank_send@bad_fcs#1` and
-`rx@good#1,spank_send@bad_fcs#2` end the walk at depth 2 with "a receive
-error or timeout standing, never reported": the damaged frame's `RXFCE`
-is in the other buffer, the send on the air. `final()` runs passes only
-and never completes the send, so nothing reaches the error; on a node
-the completion comes, and its pass reports it (`~tx_done,pass` after
-either landing, and `pass,~tx_done,pass`, end clean). The two failures
-stop a full walk of the configuration at depth 2.
+**Problem**: `rx@good#1,rx,tx_dly@bad_fcs#1`, `…@bad_fcs#2` and
+`rx@good#1,rx,tx_dly_resp@bad_fcs#1` end with "a receive error or timeout
+standing, never reported": a good frame unreported, the receiver
+started again, and a damaged frame landing in the other buffer during
+a delayed send's idle. The walk's end completes the send and runs its
+passes (`final()`), and adding `~time` first ends the same way: the
+error is never reported. The immediate send's case (Spank's send) is
+reported by its completion's pass.
 
-**Design**: to be made; `final()` completing a send on the air
-(`tx_done`) before its passes, or the oracle leaving an error owed
-behind a send on the air to that send's completion.
-
-**Cost**: a design first.
+**Cost**: a reproduction traced first, then a design.
