@@ -262,6 +262,43 @@ bit only).
   follows the length points at the data part, not the timing.
 - Cost: an hour on node A and node B.
 
+## 10. Early reception stamps and the peak path
+
+**Seen.** The boards stamp some receptions 200 to 300 ns early, which
+makes FTM-BC pairs read −20 to −50 m. In about half of them, the first
+path is hundreds of taps before the LDE's peak path. The rest cannot be
+told apart from good receptions by the frame's quality values. The data
+and the method are Spank's (spank `INVESTIGATE.md`, item G).
+
+**What the driver gives.**
+
+| Value | Where | Kept per frame, double buffered? |
+| :-- | :-- | :-- |
+| `FP_INDEX`, `FP_AMPL1`..`3`, `STD_NOISE`, `CIR_PWR` | `dw1000_rx_get_diagnostics()` | yes: 0x12 and 0x15 are in the swinging set (UM Table 7) |
+| `RXPACC_NOSAT`, `LDE_THRESH` | sampled by the driver at the pass start | yes, by the sample |
+| `LDE_PPINDX` 0x2E:1000, `LDE_PPAMPL` 0x2E:1002 (UM §7.2.47.3, .4) | no accessor | no: 0x2E is not in the swinging set |
+
+On the nodes the pass re-enables the receiver before `rx_ok`. A raw
+read of the peak path there can therefore hold the next frame's LDE
+result.
+
+**Sampling rule for a raw read** (used by the study):
+
+1. Read `LDE_PPINDX` and `LDE_PPAMPL` first thing in `rx_ok`.
+2. Read `SYS_STATUS` right after.
+3. Drop the sample when `RXPRD`, `RXSFDD` or `RXPHD` is set. Those bits
+   are single-instance and cleared by the pass before `rx_ok`, so a set
+   one means a new reception had started. Pointer misalignment and
+   `RXDFR` hold on every frame inside `rx_ok`, so they cannot be the
+   test.
+4. A kept sample with `LDE_PPINDX − FP_INDEX/64 < 0` mixes two frames.
+
+**Deferred.** An accessor sampling `LDE_PPINDX` and `LDE_PPAMPL` at the
+pass start, where `LDE_THRESH` is sampled, would make the peak path the
+frame's own on the nodes. Cost: two 16-bit reads per frame in the pass,
+before the early enable. It is not built: with half the early stamps
+indistinguishable, the study gives no screen that would use it.
+
 ## Housekeeping, not investigation
 
 - The shelf in `docs/` is behind Qorvo's current revisions for seven
