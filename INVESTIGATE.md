@@ -289,9 +289,10 @@ no `RXRFSL`, both ways between two DWM1001 and from the nRF52840-MDK.
 So the loss belongs to the Pis' DWM1000 modules, their supply or their
 host, not to the driver's send path, which is the same on both. A
 module fed from the Pi's 3.3 V rail fits entry 7's supply candidate
-(inferred). Caveat: the board's `twr init` takes no `--gap`, so it ran
-at its own spacing, and the responder's idle before REPORT may differ
-from the Pis'.
+(inferred). Both responders wait the same 2000 µs report delay and run
+at the same 20 ms gap (the probe's defaults, which the board's shell
+does not override); their idle before REPORT differs only by each
+host's latency, which the logs do not show.
 
 **Next.** Keep preamble 128 and change only A's state: the single
 buffered responder listens for about 400 µs and stops just before
