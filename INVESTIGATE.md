@@ -209,7 +209,7 @@ pointers, against the same reads taken just before. Run it 20 times. A
 second run with a receiver listening at the reset answers whether the
 reset alone stops it. Cost: an hour on the two nodes.
 
-## 9. Single buffered, the TWR initiator loses REPORT as RXRFSL
+## 9. A single buffered sender's long frames are lost as RXRFSL
 
 **Seen.** 2026-12-13, the probe's `twr` between node A (responder) and
 node B (initiator), single buffered (`--no-dblbuff`), a 20 ms gap:
@@ -245,22 +245,49 @@ to a 1 ms gap.
 The spread between runs of one configuration (656 to 841) is larger
 than any difference above.
 
-**Open.** Why single buffering loses REPORT and double buffering does
-not. Nothing enables B's receiver during REPORT on either path. What
-differs is what the chip does between FINAL's end and REPORT, and how
-RESPONSE's pass leaves the receiver and the buffer. REPORT is also the
-longest of the four frames (234 µs against 180), and `RXRFSL` is a
-failure in the data part. Whether that failure is what a receiver
-enabled mid-frame reports is undocumented (UM 2.12 §7.2.17 defines the
-bit only).
+**The sender, not the receiver.** 2026-12-14, the two ends crossed,
+runs of 1000 at a 20 ms gap, alternated:
 
-**Next.**
+| A (sender of REPORT) | B (initiator) | ok, range | REPORT lost | RESPONSE lost |
+| :-- | :-- | :-- | :-- | :-- |
+| single | double | 589 to 661 | 339 to 411 | 0 to 1 |
+| double | single | 996 to 1000 | 0 to 3 | 0 to 3 |
+| single, RESPONSE padded to 60 octets | double | 391, 450 | 324, 349 | 226, 260 |
+| single, preamble 1024, PAC 32 | double | 989 to 996 | 3 to 11 | 0 to 2 |
+| single, preamble 128, PAC 8 | double | 444 to 516 | 484 to 556 | 0 |
 
-- The same runs double buffered at a 20 ms gap, alternated with single
-  buffered in one session, to put the two modes inside one spread.
-- REPORT shortened to RESPONSE's length, single buffered: a loss that
-  follows the length points at the data part, not the timing.
-- Cost: an hour on node A and node B.
+The loss follows A's mode and the frame's length: a 60-octet frame from
+a single buffered A is lost whatever its type, a 14-octet one never.
+The emulated trace of A's exchange has no SPI access between REPORT's
+`TXSTRT` and `TXFRS` in either mode, so no write lands in the frame.
+Before `TXSTRT` the two modes differ in `SYS_CFG.DIS_DRXB` and in A's
+state: single buffered, A has been idle about 2 ms since FINAL was
+received; double buffered, its receiver was listening about 400 µs and
+a `TRXOFF` stops it just before the send. The manual ties `DIS_DRXB`
+to receive buffering only (§4.3).
+
+**Open.** Two readings fit the preamble runs, and the test that would
+separate them has not been run.
+
+- **A sender starting from idle.** The clock rate steps between radio
+  idle and active and settles within about 0.2 ms (entry 7,
+  `DW1000.md`). A frame sent after a long idle would carry that step
+  into its data with a 128-symbol preamble (about 130 µs), and not with
+  a 1024-symbol one (about 1 ms). A sender that has just listened is
+  already active.
+- **Better acquisition.** A longer preamble and PAC 32 also strengthen
+  the receiver's acquisition and carrier estimate, which would rescue
+  a marginal decode whatever the sender's state.
+
+Whether a step of 1 to 3 ppm inside a frame breaks the Reed-Solomon
+decode is not documented.
+
+**Next.** Keep preamble 128 and change only A's state: the single
+buffered responder listens for about 400 µs and stops just before
+REPORT's `TXSTRT`, as the double buffered path does. If the loss
+vanishes, the idle state is the cause. That needs a probe option
+(`twr resp`) that does not exist yet. Cost: half an hour on node A and
+node B.
 
 ## 10. Early reception stamps and the peak path
 
