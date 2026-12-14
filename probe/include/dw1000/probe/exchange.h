@@ -247,7 +247,27 @@ struct dw1000_probe_twr_params {
                                At most DW1000_PROBE_TWR_W4R_MAX_US, the
                                20-bit field. Ignored single-sided, which
                                sends no FINAL; ignored by twr resp        */
+    uint32_t pre_rx_us;   /**< twr resp: the receiver is enabled this many
+                               microseconds before REPORT's TXSTRT and
+                               taken down just before the send, so that
+                               the chip has been listening, not idle,
+                               when REPORT goes out (the history the
+                               double-buffered path has). The wait for
+                               REPORT's time (@p report_delay_us) is the
+                               same; the receiver comes up at its end
+                               less this. 0 writes nothing new. At most
+                               @p report_delay_us less
+                               DW1000_PROBE_TWR_PRE_RX_MARGIN_US. A frame
+                               the receiver takes in the window is not
+                               expected: it is dropped and counted in
+                               the STATS line's `drop_unwatched`.
+                               Ignored by twr init                        */
 };
+
+/** @brief What @p pre_rx_us leaves of @p report_delay_us at least, in
+ *         microseconds: the host's time to take the receiver down and
+ *         write REPORT's frame and control words after the window. */
+#define DW1000_PROBE_TWR_PRE_RX_MARGIN_US 100U
 
 /** @brief The longest @p w4r_us: the most microseconds whose W4R_TIM
  *         (dw1000_probe_twr_w4r_units()) still fits the field's 20 bits
@@ -298,7 +318,8 @@ uint32_t dw1000_probe_twr_w4r_units(uint32_t us);
       .payload               = 0,                                       \
       .reply                 = DW1000_PROBE_REPLY_IMMEDIATE,            \
       .reply_us              = 0,                                       \
-      .w4r_us                = 0 }
+      .w4r_us                = 0,                                       \
+      .pre_rx_us             = 0 }
 
 /**
  * @brief Whether @p params describe a run that can be made.
@@ -315,6 +336,8 @@ uint32_t dw1000_probe_twr_w4r_units(uint32_t us);
  * driver's accumulator read; and a @p payload other than 0 outside
  * DW1000_PROBE_TWR_PAYLOAD_MIN to DW1000_PROBE_TWR_PAYLOAD_MAX; a
  * @p reply out of range; a @p w4r_us above DW1000_PROBE_TWR_W4R_MAX_US;
+ * a @p pre_rx_us above @p report_delay_us less
+ * DW1000_PROBE_TWR_PRE_RX_MARGIN_US;
  * and a @p reply_us other than 0 for `immediate`,
  * or, for `lead` and `wait`, below DW1000_PROBE_TWR_REPLY_SETUP_US or
  * above @p frame_timeout_us less it (the bounds with no airtime, which

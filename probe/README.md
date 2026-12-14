@@ -165,6 +165,9 @@ probe [options] info | config | power
   --w4r-us=US       twr init: the receiver comes up US us after the end
                     of FINAL, 1..1075462 (default: at once); no effect
                     single-sided, which sends no FINAL (below)
+  --pre-rx-us=US    twr resp: the receiver listens for the last US us
+                    before REPORT's send, 1..1900 (the report delay
+                    less 100 us; default: idle, nothing written)
   --gap=MS          tx: between frames, on an absolute schedule
                     (default 10); twr init: between exchanges, from the
                     end of one to the next (default 20), refused when
@@ -285,6 +288,18 @@ the option nothing is written to the register. Keep US below the
 responder's pause before REPORT: a receiver that comes up after REPORT's
 preamble has begun misses it. Single-sided, there is no FINAL and the
 option does nothing; the responder refuses it.
+
+`--pre-rx-us=US`, the responder's, separates a sender's idle state from
+the acquisition of its frame (`INVESTIGATE.md`, entry 9): US us before
+REPORT's `TXSTRT`, inside the 2000 us pause, the probe enables the
+receiver (no timeout), and takes it down (`TRXOFF`) just before it
+writes REPORT, so the chip sends REPORT after listening, as the double
+buffered path does. US is at most the pause less 100 us, the host's
+time to take the receiver down and write REPORT, 1900 with the defaults;
+a larger one is refused naming that range, as is the option on twr init.
+A frame the receiver takes in the window is not expected: it is dropped
+and counted in the STATS line's `drop_unwatched`. Without the option
+nothing is written.
 
 Settling a node needs no peer, since its receiver being on is what heats
 it; a transmitter heats the far end instead:

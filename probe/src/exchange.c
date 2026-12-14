@@ -1043,7 +1043,28 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     report_encode(report_buf, xseq, poll_src, own_addr, poll, &fields);
 
     /* Not timed: see dw1000_probe_twr_params::report_delay_us. */
-    _dw1000_probe_events_sleep(dw, dw1000_now() + report_delay_of(p));
+    const dw1000_time_t report_at = dw1000_now() + report_delay_of(p);
+
+    if (p->pre_rx_us == 0) {
+        _dw1000_probe_events_sleep(dw, report_at);
+    } else {
+        /* The receiver listens for the last pre_rx_us of the pause, and
+         * is down again, by the send's own idle, before REPORT's frame
+         * is written. A frame it took is dropped and counted unwatched:
+         * none is expected, and none is REPORT's to wait for. */
+        const uint32_t rx_before = _dw1000_probe_rx_count();
+
+        _dw1000_probe_events_sleep(dw, report_at - p->pre_rx_us);
+        rx_arm(dw, 0);
+        _dw1000_probe_events_sleep(dw, report_at);
+        _dw1000_probe_events_pass(dw);
+        if (heard_upto == rx_before) {
+            const uint32_t took = _dw1000_probe_rx_count() - rx_before;
+
+            heard_bump(&heard.unwatched, took);
+            heard_upto += took;
+        }
+    }
 
     /* Tested, so that a REPORT that never left the chip is told
      * apart from one the initiator did not hear: the initiator's
@@ -1146,6 +1167,8 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
             (params->payload >= DW1000_PROBE_TWR_PAYLOAD_MIN &&
              params->payload <= DW1000_PROBE_TWR_PAYLOAD_MAX)) &&
            params->w4r_us <= DW1000_PROBE_TWR_W4R_MAX_US &&
+           (uint64_t)params->pre_rx_us + DW1000_PROBE_TWR_PRE_RX_MARGIN_US
+               <= params->report_delay_us &&
            reply_valid(params);
 }
 

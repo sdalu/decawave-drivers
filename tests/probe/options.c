@@ -25,6 +25,8 @@
  *    twr role and one past each refused;
  *  - --w4r-us's range, 1 to 1075462 us, twr init's alone, one past each
  *    end refused;
+ *  - --pre-rx-us's range, 1 to 1900 us (the report delay less 100 us),
+ *    twr resp's alone, one past each end refused;
  *  - an option given to a role it does not apply to, refused (spitime
  *    takes none of the roles' own);
  *  - the radio options reaching the probe's own parser, and its refusals;
@@ -195,7 +197,7 @@ case_defaults(void)
     WANT_GO_ON();
     CHECK(strcmp(o.prog, "probe") == 0);
     CHECK(o.twr.warmup == 5 && !o.warmup_set && !o.twr.ss && !o.twr.cir);
-    CHECK(o.twr.payload == 0 && o.twr.w4r_us == 0);
+    CHECK(o.twr.payload == 0 && o.twr.w4r_us == 0 && o.twr.pre_rx_us == 0);
     CHECK(o.twr.reply == DW1000_PROBE_REPLY_IMMEDIATE && o.twr.reply_us == 0);
     CHECK(o.gap_us == DW1000_PROBE_TX_GAP_US && !o.gap_set);
     CHECK(o.jitter_us == 0);
@@ -666,6 +668,45 @@ case_options_w4r(void)
     return NULL;
 }
 
+/* --pre-rx-us: both ends of the range taken by twr resp, one past either
+ * end DIEs naming the range, twr init refuses it. */
+static const char *
+case_options_pre_rx(void)
+{
+    static const struct {
+        const char *arg;
+        uint32_t    want;
+    } good[] = {
+        { "--pre-rx-us=1",    1 },
+        { "--pre-rx-us=400",  400 },
+        { "--pre-rx-us=1900", 1900 },
+    };
+    static const char *const bad[] = {
+        "--pre-rx-us=0", "--pre-rx-us=1901", "--pre-rx-us=",
+        "--pre-rx-us=-1", "--pre-rx-us=1e3", "--pre-rx-us=4294967296",
+    };
+
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+        parse(ARGV((char *)good[i].arg, "twr", "resp", "1", "3"), false);
+        WANT_GO_ON();
+        CHECK(o.twr.pre_rx_us == good[i].want);
+    }
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char want[96];
+
+        snprintf(want, sizeof(want),
+                 "invalid --pre-rx-us value '%s' (1..1900 us, the report "
+                 "delay less 100 us)\n", bad[i] + 12);
+        parse(ARGV((char *)bad[i], "twr", "resp", "1", "3"), true);
+        if (p.status != EXIT_ERROR || !starts(p.err, want))
+            return REASON("%s: exit %d, stderr '%.*s'", bad[i], p.status,
+                          LINE(p.err));
+    }
+    parse(ARGV("--pre-rx-us=500", "twr", "init", "1", "2", "3"), false);
+    WANT_USAGE("probe: an option given does not apply to 'twr init'");
+    return NULL;
+}
+
 static const char *
 case_options_tx(void)
 {
@@ -801,6 +842,7 @@ case_options_twice(void)
         { "--warmup=1",         "--warmup=2"         },
         { "--payload=60",       "--payload=61"       },
         { "--w4r-us=1",         "--w4r-us=2"         },
+        { "--pre-rx-us=1",      "--pre-rx-us=2"      },
         { "--reply-lead=3000",  "--reply-lead=4000"  },
         { "--reply-wait=3000",  "--reply-wait=3000"  },
         { "--gap=1",            "--gap=2"            },
@@ -874,6 +916,8 @@ case_options_misplaced(void)
         { "--warmup=3",       "twr",      "resp", "1", "3" },
         { "--w4r-us=500",     "twr",      "resp", "1", "3" },
         { "--w4r-us=500",     "tx",       "1",  NULL, NULL },
+        { "--pre-rx-us=500",  "twr",      "init", "1", "2" },
+        { "--pre-rx-us=500",  "rx",       "5",  NULL, NULL },
         { "--reply-lead=3000", "twr",     "init", "1", "2" },
         { "--reply-wait=3000", "tx",      "1",  NULL, NULL },
         { "--reply-lead=3000", "rx",      "5",  NULL, NULL },
@@ -1045,6 +1089,7 @@ main(void)
     step("options: --reply-lead, --reply-wait", case_options_reply());
     step("options: --payload, its range",  case_options_payload());
     step("options: --w4r-us, its range",   case_options_w4r());
+    step("options: --pre-rx-us, its range", case_options_pre_rx());
     step("options: tx",                    case_options_tx());
     step("options: rx --settle-*",         case_options_rx());
     step("options: every role",            case_options_any());

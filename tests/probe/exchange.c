@@ -1065,6 +1065,7 @@ void __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
 static struct {
     uint8_t  reg;
     uint32_t low;               /* data[0..3], little-endian            */
+    uint64_t at;                /* dw1000_now(), us, when it was made   */
 } spi_log[SPI_LOG_MAX];
 static unsigned        spi_nlog;
 static bool            spi_logging;
@@ -1082,6 +1083,7 @@ __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
 	    low |= (uint32_t)data[i] << (8 * i);
 	spi_log[spi_nlog].reg = hdr[0] & 0x3F;
 	spi_log[spi_nlog].low = low;
+	spi_log[spi_nlog].at  = dw1000_now();
 	spi_nlog++;
     }
     pthread_mutex_unlock(&spi_log_lock);
@@ -1541,10 +1543,11 @@ static const char *const diag_name[8] = {
     "fp_ampl2", "fp_ampl3", "std_noise", "cir_pwr",
 };
 
-/* Run the responder against a POLL (and a FINAL when @p with_final),
- * leaving what it emitted in lines[]. */
+/* Run the responder with @p params against a POLL (and a FINAL when
+ * @p with_final), leaving what it emitted in lines[]. */
 static struct dw1000_probe_twr_resp_result
-resp_twrr_run(struct stub *s, bool ss, bool with_final, uint32_t xseq)
+resp_twrr_run_p(struct stub *s, const struct dw1000_probe_twr_params *params,
+		bool with_final, uint32_t xseq)
 {
     struct dw1000_probe_twr_resp_result r;
 
@@ -1562,8 +1565,7 @@ resp_twrr_run(struct stub *s, bool ss, bool with_final, uint32_t xseq)
     enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
 
     nlines = 0;
-    r = dw1000_probe_twr_resp_run(&dw, twr_params(1, ss, 0),
-				  "T1", collect);
+    r = dw1000_probe_twr_resp_run(&dw, params, "T1", collect);
 
     pthread_mutex_lock(&s->lock);
     s->queued = s->sent = 0;
@@ -1572,6 +1574,13 @@ resp_twrr_run(struct stub *s, bool ss, bool with_final, uint32_t xseq)
     pthread_mutex_unlock(&s->lock);
     dw1000_emulation_rx_default(g_emulation, NULL);
     return r;
+}
+
+/* The same, with the default parameters, single-sided or not. */
+static struct dw1000_probe_twr_resp_result
+resp_twrr_run(struct stub *s, bool ss, bool with_final, uint32_t xseq)
+{
+    return resp_twrr_run_p(s, twr_params(1, ss, 0), with_final, xseq);
 }
 
 /* What the three TWRR steps share: the line, then STATS, the exchange
@@ -1906,6 +1915,132 @@ step_init_w4r(struct stub *s)
 	return REASON("1000 us: order POLL %u, W4R_TIM %u, FINAL %u, "
 		      "back %u", at_start[0], at_ack[0], at_start[1],
 		      at_ack[1]);
+    return NULL;
+}
+
+/* The responder's receiver window before REPORT (--pre-rx-us,
+ * dw1000_probe_twr_params::pre_rx_us), in the SPI writes of a four-frame
+ * exchange. From RESPONSE's TXSTRT to REPORT's TXSTRT, the writes that
+ * enable the receiver by hand are SYS_CTRL's RXENAB ones (a WAIT4RESP
+ * start carries TXSTRT, so is not one). Default: none. With the option:
+ * one, then a TRXOFF, then REPORT's TX_BUFFER and its TXSTRT, in that
+ * order, the first two about pre_rx_us apart on the host's clock. */
+#define WINDOW_US       400u
+#define WINDOW_LOW_US   300u   /* rx_arm()'s own writes come first */
+#define WINDOW_HIGH_US  1000u
+
+struct pre_rx_trace {
+    unsigned n_rxenab;          /* RXENAB-only writes before REPORT's send */
+    unsigned at_rxenab;         /* index of the first                      */
+    unsigned at_trxoff;         /* index of the first TRXOFF after it      */
+    unsigned at_buffer;         /* index of REPORT's TX_BUFFER write       */
+    unsigned at_start;          /* index of REPORT's TXSTRT                */
+    unsigned n_start;           /* TXSTRT writes in all                    */
+    uint64_t gap_us;            /* RXENAB to that TRXOFF                   */
+};
+
+static const char *
+pre_rx_run(struct stub *s, uint32_t pre_rx_us, struct pre_rx_trace *t,
+	   struct dw1000_probe_twr_resp_result *r)
+{
+    struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
+    unsigned i, last_buffer = 0, first_start = 0;
+
+    p.pre_rx_us = pre_rx_us;
+    pthread_mutex_lock(&spi_log_lock);
+    spi_nlog    = 0;
+    spi_logging = true;
+    pthread_mutex_unlock(&spi_log_lock);
+    *r = resp_twrr_run_p(s, &p, true, 0x01020304u);
+    pthread_mutex_lock(&spi_log_lock);
+    spi_logging = false;
+    pthread_mutex_unlock(&spi_log_lock);
+
+    memset(t, 0, sizeof(*t));
+    for (i = 0; i < spi_nlog; i++) {
+	const uint32_t low = spi_log[i].low;
+
+	if (spi_log[i].reg == DW1000_REG_TX_BUFFER)
+	    last_buffer = i;
+	if (spi_log[i].reg != DW1000_REG_SYS_CTRL)
+	    continue;
+	if (low & DW1000_FLG_SYS_CTRL_TXSTRT) {
+	    if (t->n_start == 0)
+		first_start = i;
+	    t->n_start++;
+	    t->at_start = i;
+	}
+    }
+    t->at_buffer = last_buffer;
+    for (i = first_start; i < t->at_start; i++) {
+	const uint32_t low = spi_log[i].low;
+
+	if (spi_log[i].reg != DW1000_REG_SYS_CTRL ||
+	    (low & DW1000_FLG_SYS_CTRL_TXSTRT) ||
+	    !(low & DW1000_FLG_SYS_CTRL_RXENAB))
+	    continue;
+	if (t->n_rxenab++ == 0)
+	    t->at_rxenab = i;
+    }
+    if (t->n_rxenab != 0) {
+	for (i = t->at_rxenab + 1; i < spi_nlog; i++)
+	    if (spi_log[i].reg == DW1000_REG_SYS_CTRL &&
+		(spi_log[i].low & DW1000_FLG_SYS_CTRL_TRXOFF)) {
+		t->at_trxoff = i;
+		t->gap_us    = spi_log[i].at - spi_log[t->at_rxenab].at;
+		break;
+	    }
+    }
+    if (r->polled != 1 || r->answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1",
+		      (unsigned)r->polled, (unsigned)r->answered);
+    if (t->n_start != 2)
+	return REASON("%u TXSTRT writes, wanted RESPONSE's and REPORT's",
+		      t->n_start);
+    return NULL;
+}
+
+static const char *
+step_resp_pre_rx(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result r;
+    struct pre_rx_trace t;
+    const char *why;
+
+    /* Default: nothing enables the receiver between the two sends. */
+    if ((why = pre_rx_run(s, 0, &t, &r)) != NULL)
+	return why;
+    if (t.n_rxenab != 0)
+	return REASON("default: %u RXENAB writes before REPORT", t.n_rxenab);
+
+    /* 400 us: one RXENAB, a TRXOFF after it and before REPORT's frame
+     * is written, REPORT's TXSTRT last, the window as long as asked. */
+    if ((why = pre_rx_run(s, WINDOW_US, &t, &r)) != NULL)
+	return why;
+    if (t.n_rxenab != 1)
+	return REASON("400 us: %u RXENAB writes, wanted 1", t.n_rxenab);
+    if (t.at_trxoff == 0)
+	return REASON("400 us: no TRXOFF after the RXENAB");
+    if (!(t.at_rxenab < t.at_trxoff && t.at_trxoff < t.at_buffer &&
+	  t.at_buffer < t.at_start))
+	return REASON("400 us: order RXENAB %u, TRXOFF %u, TX_BUFFER %u, "
+		      "TXSTRT %u", t.at_rxenab, t.at_trxoff, t.at_buffer,
+		      t.at_start);
+    if (t.gap_us < WINDOW_LOW_US || t.gap_us > WINDOW_HIGH_US)
+	return REASON("400 us: RXENAB to TRXOFF %" PRIu64 " us, wanted %u "
+		      "to %u", t.gap_us, WINDOW_LOW_US, WINDOW_HIGH_US);
+
+    /* The range's ends are the parameters check's. */
+    {
+	struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
+
+	p.pre_rx_us = p.report_delay_us - DW1000_PROBE_TWR_PRE_RX_MARGIN_US;
+	if (!dw1000_probe_twr_params_valid(&p))
+	    return REASON("pre_rx_us at the range's end was refused");
+	p.pre_rx_us++;
+	if (dw1000_probe_twr_params_valid(&p))
+	    return REASON("pre_rx_us past the range was accepted");
+    }
     return NULL;
 }
 #endif
@@ -5075,6 +5210,10 @@ main(void)
     step("responder: TWRR line, single-sided", step_resp_twrr_ss(&stub));
     step("responder: a FINAL from another source",
 	 step_resp_foreign_src(&stub));
+#if defined(DW1000_PROBE_TEST_SPI_LOG)
+    step("responder: the receiver window before REPORT",
+	 step_resp_pre_rx(&stub));
+#endif
     step("responder: the three reply modes", step_resp_reply(&stub));
     step("responder: a lead already past is counted late",
 	 step_resp_reply_late(&stub));
