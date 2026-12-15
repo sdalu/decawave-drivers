@@ -1266,7 +1266,10 @@ check(void)
  * completion always comes, and the pass it runs may be what reports an
  * event the bound would otherwise judge left standing (an error in the
  * other buffer behind Spank's send). The input the walk offers as
- * "tx_done", then the passes below. */
+ * "tx_done", then the passes (final()). A pass may start a send of its
+ * own (rx_ok sends), which holds an error behind it the same way: the
+ * two alternate until no send is on the air, FINAL_ROUNDS at most. */
+#define FINAL_ROUNDS	8
 static void
 final_send(void)
 {
@@ -1283,21 +1286,28 @@ final(void)
 {
     const char *w;
 
-    final_send();
-    if ((w = check()) != NULL)
-	return w;
-    for (unsigned i = 0; i < 4; i++) {
-	if (cfg.poll) {
-	    if (poll_tx_due())
-		h_poll_tx();
-	    if (poll_rx_due())
-		h_poll_rx();
-	} else if (pass_due()) {
-	    h_pass();
-	}
-	settle();
+    for (unsigned r = 0; ; r++) {
+	final_send();
 	if ((w = check()) != NULL)
 	    return w;
+	for (unsigned i = 0; i < 4; i++) {
+	    if (cfg.poll) {
+		if (poll_tx_due())
+		    h_poll_tx();
+		if (poll_rx_due())
+		    h_poll_rx();
+	    } else if (pass_due()) {
+		h_pass();
+	    }
+	    settle();
+	    if ((w = check()) != NULL)
+		return w;
+	}
+	if (!sending(false))
+	    break;
+	if (r + 1 == FINAL_ROUNDS)
+	    return "a send still on the air after the end of walk's"
+		   " completions and passes (FINAL_ROUNDS)";
     }
     return inv_left();
 }
@@ -1478,6 +1488,10 @@ static const struct {
       "rx,~good,spank_send@bad_fcs#1,idle" },
     { "FAM", "double-noauto-keep-event-none-masked",
       "rx,~good,spank_send@bad_fcs#1,idle" },
+    { "FB", "double-noauto-keep-event-send",
+      "rx,~good,spank_send@bad_fcs#1" },
+    { "FBM", "double-noauto-keep-event-send-masked",
+      "rx,~good,spank_send@bad_fcs#1" },
 };
 
 
