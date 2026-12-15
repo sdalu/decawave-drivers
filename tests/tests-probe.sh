@@ -41,9 +41,11 @@
 #             and spi_tx on reads damaged only while receiving or
 #             transmitting), the irq check through the test's own
 #             dw1000_irq_level()
-#   options   the Unix probe's argv (probe/app/unix/options.c, free of
-#             bitters): parse_args() on argv arrays, the options it
-#             stores and the codes and messages it refuses with
+#   options   the grammar: the library's table (probe/src/args.c) row
+#             by row, then the Unix probe's argv (probe/app/unix/
+#             options.c, free of bitters) on it: parse_args() on argv
+#             arrays, the values it stores and the codes and messages
+#             it refuses with
 #   osal      the probe's POSIX OSAL alone: clock, latch, threads and
 #             pinning. The clock is the driver port's dw1000_now(), so
 #             port/emulation is linked in for it, and the test sees only

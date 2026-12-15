@@ -32,6 +32,11 @@ probe/
                                       its receiver
                          spitime.h    the spitime role
                          smoke.h      the smoke role
+                         run.h        a run's values (struct
+                                      dw1000_probe_params), its PARAMS
+                                      and END lines
+                         args.h       the words of a run into those
+                                      values: the grammar, one table
                          callbacks.h  the four radio callbacks, with the
                                       receiver re-arm
                          osal.h       what a host supplies
@@ -55,6 +60,9 @@ probe/
                          rxoffstep.c    the rxoffstep role
                          spitime.c    the spitime role
                          smoke.c      the smoke role
+                         run.c        the run's values and lines
+                         args.c       the grammar's two tables, the
+                                      parser and the usage text
   tools/rxoffstep-analyse.rb  the rxoffstep role's analysis, on the host
   port/{posix,zephyr}/osal/src/osal.c
   app/unix/              the Raspberry Pi application, and build.sh
@@ -64,7 +72,9 @@ The split is the point. `record.c`, `role.c`, `settle.c`, `fmt.h` and
 `random.h` are free of `<dw1000/dw1000.h>`, so the line format and the
 settle rule can be proved with no chip, no driver and no radio at all,
 which is what `make tests` does. `radio.c`, `exchange.c`, `capture.c`,
-`solo.c`, `stress.c`, `rxoffstep.c`, `spitime.c` and `smoke.c` are not free of it: they drive the chip. The
+`solo.c`, `stress.c`, `rxoffstep.c`, `spitime.c`, `smoke.c`, `run.c`
+and `args.c` are not free of it: they drive the chip, or take its
+configuration. The
 probe's OSAL implements `include/dw1000/probe/osal.h` and nothing
 else: sleep, wait and wake, threads and pinning, and the line sink.
 
@@ -95,130 +105,193 @@ Linux, since
 bitters reaches the GPIO and SPI character devices directly.
 
 ```text
-probe [options] twr init <own_addr> <peer_addr> <count>
-probe [options] twr resp <own_addr> <count>
-probe [options] tx <count>
-probe [options] rx <seconds>
-probe [options] --settle rx
-probe [options] temperature [<seconds>]
-probe [options] rxoffstep send <cycles>
-probe [options] rxoffstep receive <seconds>
-probe [options] spitime <count>
-probe [options] smoke
-probe [options] info | config | power
+usage: probe [options] <role> <arguments> [options]
+  options anywhere, -- ends them; a duration takes its unit: us, ms or s
 
-  The options go before the role or after its arguments, the order
-  a board's shell takes (probe rxoffstep send 150 --rxon); a -- before
-  the role ends them.
+roles:
+  twr init <own_addr> <peer_addr> <count>
+                        the exchange's initiator: it records (TWR lines)
+  twr resp <own_addr> <count>
+                        the exchange's responder: it answers whoever polls it
+  tx <count>            send frames, one a slot; with --lead each a delayed
+                        send
+  rx [<duration>]       listen, counting the frames received and rejected
+  temperature [<duration>]
+                        the radio stopped, sample the die
+  rxoffstep send <cycles>
+                        the cycles of frames whose stamps measure the
+                        counter's advance, receiver off against on (ROSTEPTX
+                        lines)
+  rxoffstep receive <duration>
+                        the stamps of the sender's frames (ROSTEPRX lines)
+  spitime <count>       time each driver operation (SPIOP lines)
+  smoke [<count>]       check the wiring and the bus, one SMOKE line a check;
+                        sends nothing without --tx
+  info                  read-back: chip and lot id, OTP references, radio,
+                        power
+  config                read-back: the radio configuration off the chip
+  power                 read-back: the applied transmit power off the chip
 
-  own_addr    this node's address, hex accepted (0xc939)
-  peer_addr   the responder's (twr init only, and not own_addr);
-              twr resp answers whoever polls it and takes none
-  count       exchanges (twr) or frames (tx) to run; spitime:
-              samples per operation, 1 to 100000
-  seconds     how long to listen (rx) or sample (temperature); a
-              temperature run with none takes one reading
+arguments:
+  <own_addr>            twr init, twr resp: this node's address, hex accepted
+                        (0xc939); 0x0001 to 0xffff
+  <peer_addr>           twr init: the responder's address, not own_addr;
+                        0x0001 to 0xffff
+  <count>               twr init: the exchanges counted, after the warm-up; 1
+                        to 9223372036854775807
+  <count>               twr resp: the most POLLs to answer, the initiator's
+                        warm-up included; it stops when the initiator does; 1
+                        to 9223372036854775807
+  <count>               tx: the frames to send; 1 to 9223372036854775807
+  <duration>            rx: how long to listen; none with --settle; 1s to
+                        4294967s
+  <duration>            temperature: how long to sample; 0s, or none, one
+                        reading; 0s to 4294967s; default 0s
+  <cycles>              rxoffstep send: the cycles to send; 1 to 4294967295
+  <duration>            rxoffstep receive: how long to listen; 1s to 4294967s
+  <count>               spitime: the samples of each operation; 1 to 100000
+  <count>               smoke: the DEV_ID reads of spi_read, spi_rx and
+                        spi_tx; speeds makes a tenth at each speed; 1 to
+                        10000000; default 10000
 
-  every role:
-  --power=<dB>|auto transmit power, 0..30.5 on the 0.5 dB grid
-                    (default auto)
-  --node=NAME       the name emitted lines carry (default: hostname)
-  --run=ID          the run's id, run= on every line (default: the
-                    UTC time to the second and the node,
-                    20261215T143201-rpi-a)
-  --dblbuff         double-buffered receive (default)
-  --no-dblbuff      single-buffered, to compare against
-  --rxauto          the chip re-enables the receiver itself after
-                    each frame (RXAUTR); for a receiver only
-  --no-rxauto       the driver re-enables it (default)
-  --rearm-stamp     rx: the driver dates its receiver re-enable,
-                    and the role prints a REARM line (one SPI
-                    access more per frame)
-  --rt              the probe's threads SCHED_FIFO 48, below the
-                    kernel's interrupt threads, its memory locked;
-                    wants root
+options:
+  --channel=N           every role: 1 2 3 4 5 7; default 5
+  --bitrate=KBPS        every role: 110 850 6800; default 6800
+  --prf=MHZ             every role: 16 64; default 64
+  --preamble=SYMBOLS    every role: the preamble's length; default 128
+  --pac=SYMBOLS         every role: 8 16 32 64; default 8
+  --code=N              every role: the preamble code, both ways; default 10
+  --tx-code=N           every role: the preamble code, sending
+  --rx-code=N           every role: the preamble code, receiving
+  --sfd=decawave|standard
+                        every role: the SFD; default standard
+  --antenna-delay=TICKS
+                        every role: both ways, device ticks; the platform's by
+                        default
+  --tx-antenna-delay=TICKS
+                        every role: sending, device ticks
+  --rx-antenna-delay=TICKS
+                        every role: receiving, device ticks
+  --power=DB|auto       every role: the transmit power, dB; 0 to 30.5 on the
+                        0.5 dB grid, or auto; default auto
+  --dblbuff             every role: double-buffered receive
+  --no-dblbuff          every role: single-buffered receive
+  --rxauto              twr init, twr resp, rx, rxoffstep receive: the chip
+                        re-enables the receiver after each frame (RXAUTR)
+  --no-rxauto           twr init, twr resp, rx, rxoffstep receive: the driver
+                        re-enables it
+  --rearm-stamp         twr init, twr resp, rx, rxoffstep receive: the driver
+                        dates each re-enable, one SPI access more a frame; rx
+                        prints them on a REARM line
+  --ss                  twr init, twr resp: single-sided, three frames; both
+                        ends must agree
+  --warmup=N            twr init: the exchanges run first and not counted; 0
+                        to 100000; default 5
+  --cir                 twr init, twr resp: a CIR line for each frame of an
+                        exchange this node receives; slows the replies
+  --payload=OCTETS      twr init, twr resp: each frame this node sends padded
+                        to this PSDU length, CRC included; none by default; 14
+                        to 127
+  --gap=DURATION        twr init: between two exchanges, from the end of one;
+                        covers the CIR lines' write at both ends; 1us to
+                        4294967295us; default 20ms
+  --reply-lead=DURATION
+                        twr resp: RESPONSE a delayed send, its RMARKER this
+                        long after the POLL's RX timestamp; 1us to
+                        4294967295us
+  --reply-wait=DURATION
+                        twr resp: RESPONSE sent at once, once the host has
+                        waited this long from taking the POLL; 1us to
+                        4294967295us
+  --pre-rx=DURATION     twr resp: the receiver listens this long before
+                        REPORT's send; 1us to 1900us
+  --pre-rx-gap=DURATION
+                        twr resp: with --pre-rx: the receiver down this long
+                        before REPORT's send, the radio idle; 1us to 1900us
+  --gap=DURATION        tx: between two frames' slots, on an absolute
+                        schedule; 0us to 4294967295us; default 10ms
+  --jitter=DURATION     tx: each frame a random 0 to this less 1 us late in
+                        its slot; not with --lead; 1us to 4294967295us
+  --lead=DURATION       tx: each frame a delayed send this long after the read
+                        that dates it; above the preamble's airtime; 1us to
+                        40ms
+  --io[=keep|rearm]     tx: with --lead: listen between the sends, kept up by
+                        the driver (keep, alone) or re-armed by the callbacks;
+                        default none
+  --cpu=BUSY/PERIOD     tx: with --lead: a thread above the sender, on its
+                        processor, busy BUSY of every PERIOD; 1us to 1s
+  --settle              rx: listen until the die settles, not for <duration>
+  --settle-window=DURATION
+                        rx: a window's length, whole seconds; implies
+                        --settle; 1s to 4294967295s; default 30s
+  --settle-windows=N    rx: the windows whose means must agree; implies
+                        --settle; 2 to 16; default 4
+  --settle-threshold=DEG
+                        rx: their spread below this, degrees, two decimals at
+                        most; implies --settle; 0.01 to 655.35; default 0.2
+  --settle-give-up=DURATION
+                        rx: stop trying after this long, whole seconds;
+                        implies --settle; 1s to 4294967295s; default 900s
+  --leads=LONG,SHORT    rxoffstep send: the long and the short lead; the short
+                        at least 1ms and below the long; 1us to 40ms; default
+                        17ms,2ms
+  --gap=DURATION        rxoffstep send: after each frame's completion, before
+                        the next frame; 1us to 40ms; default 10ms
+  --rxon                rxoffstep send: the receiver on between the sends
+  --idleoff             rxoffstep send: the Y and W frames too
+  --cancel              rxoffstep send: the C send too, armed and taken back
+  --dsweep=DURATION,...
+                        rxoffstep send: a D frame at each lead; 1us to 40ms
+  --sweep=DURATION,...  rxoffstep send: a W frame after each idle time; 1us to
+                        40ms
+  --onsweep=DURATION,...
+                        rxoffstep send: a V frame after each time the receiver
+                        is on; 1us to 40ms
+  --tx                  smoke: spi_tx sends a frame every 32 reads: frames on
+                        the air
+  --force               smoke: run on past a failed bring-up, to diagnose it
 
-  the radio, every role (defaults in brackets):
-  --channel=N              1 2 3 4 5 7                     [5]
-  --bitrate=KBPS           110 850 6800                    [6800]
-  --prf=MHZ                16 64                           [64]
-  --preamble=SYMBOLS       64 128 256 512 1024 1536 2048 4096  [128]
-  --pac=SYMBOLS            8 16 32 64                      [8]
-  --code=N                 preamble code, both ways        [10]
-  --tx-code=N, --rx-code=N one way only
-  --sfd=decawave|standard                                  [standard]
-  --antenna-delay=TICKS    both ways, device ticks         [16475]
-  --tx-antenna-delay=TICKS, --rx-antenna-delay=TICKS
-
-  one role (refused by the others):
-  --ss              twr: single-sided exchange, three frames
-  --warmup=N        twr init: uncounted exchanges first (default 5)
-  --cir             twr: log the CIR of every frame of an exchange this
-                    node receives, a CIR line each (below)
-  --payload=BYTES   twr: pad each frame this node sends to BYTES
-                    octets on the air, CRC included, 14..127, when it
-                    is shorter (default: no padding); each end pads
-                    what it sends (below)
-  --reply-lead=US   twr resp: RESPONSE a delayed send, its RMARKER US us
-                    after the POLL's RX timestamp (below)
-  --reply-wait=US   twr resp: RESPONSE sent at once, once the host has
-                    waited US us from the rx_ok that took the POLL
-                    (default for both: at once); one of the two, US from
-                    one frame's airtime plus 2000 us to the frame
-                    timeout (20000 us) less both
-  --pre-rx-us=US    twr resp: the receiver listens for the last US us
-                    before REPORT's send, 1..1900 (the report delay
-                    less 100 us; default: idle, nothing written)
-  --pre-rx-gap-us=G twr resp, with --pre-rx-us: the receiver is taken
-                    down G us before REPORT's send and the radio idles
-                    for them; US plus G at most 1900 (default 0: taken
-                    down by the send itself)
-  --gap=MS          tx: between frames, on an absolute schedule
-                    (default 10); twr init: between exchanges, from the
-                    end of one to the next (default 20), refused when
-                    the responder's 2 s wait for the next POLL cannot
-                    cover it
-  --jitter=US       tx, no --lead: each frame 0 to US-1 us late in its
-                    slot; US at most the gap less the frame's airtime
-  --lead=US         tx: each frame a delayed send this far after the
-                    read that dates it, its timestamp embedded, a late
-                    one retried at 1.5 times the lead; above the
-                    preamble airtime, at most 40000
-  --io[=keep|rearm] tx --lead: listen between the sends, so that a
-                    peer's frames load this node: keep (the default)
-                    through the driver's keep-on, rearm from the
-                    callbacks, as the stacks do
-  --cpu=BUSY/PERIOD tx --lead: a thread above the sender, on its
-                    processor, busy BUSY us of every PERIOD us
-  --settle          rx: listen until the die settles, not for <seconds>
-  --settle-window=S       window length (default 30)
-  --settle-windows=N      windows whose means must agree (default 4)
-  --settle-threshold=DEG  the spread of those means below (default 0.2)
-  --settle-give-up=S      stop trying after (default 900)
-                    each --settle-* implies --settle
-  --leads=MS,MS     rxoffstep send: the long and the short lead (17,2)
-  --gap=MS          rxoffstep send: after each frame, whole ms, 1 to 40
-                    (default 10)
-  --rxon            rxoffstep send: the receiver on between the sends
-  --idleoff         rxoffstep send: the Y and W frames too
-  --cancel          rxoffstep send: the C send too, armed and taken
-                    back, never on the air
-  --dsweep=MS,...   rxoffstep send: a D frame at each lead
-  --sweep=MS,...    rxoffstep send: a W frame after each idle time
-  --onsweep=MS,...  rxoffstep send: a V frame after each on time
-                    (the leads and the lists: ms, three decimals at
-                    most, up to 40, eight a list)
-  --count=N         smoke: DEV_ID reads of spi_read, spi_rx and
-                    spi_tx, 1 to 10000000 (default 10000); speeds
-                    makes a tenth at each speed
-  --tx              smoke: spi_tx sends a frame every 32 reads; puts
-                    frames on the air (skipped without)
-  --force           smoke: runs on past a failed bring-up (reset
-                    check, identification), to diagnose it
+this host's options, every role:
+  --node=NAME           the origin node= every line carries;
+                        default: this host's name
+  --run=ID              the run's id, run= on every line; default:
+                        UTC time to the second and the node,
+                        20261215T143201-rpi-a
+  --rt                  the probe's threads SCHED_FIFO, below the
+                        kernel's interrupt threads, its memory
+                        locked; wants root
+  --help                this, and exit
+  --version             the probe's driver and bitters, and exit
+  (--dblbuff is this host's default, --no-rxauto too; the
+  antenna delays default to 16475 ticks each way)
 ```
 
-The options come before the role; `--help` prints them and `--version`
-the driver and bitters releases. The radio options are the sniffer's
+`--help` prints the text above and `--version` the driver and bitters
+releases. The text is made from the table the parser reads
+(`probe/src/args.c`, `<dw1000/probe/args.h>`), the library's, for any
+shell to call: one row per option, its roles, its range and its
+default. An option goes anywhere, before the role, between its
+arguments or after them; `--` ends the options. An option a role does
+not take is refused, not ignored, and so is one given twice; each
+refusal is one line naming the role, the option and what it takes:
+
+```text
+probe: tx: --gap=10: a duration takes its unit, us, ms or s, 0us to 4294967295us
+probe: tx: --rxauto does not apply (only to twr init, twr resp, rx, rxoffstep receive)
+```
+
+| Value    | Typed as                         | Read as                                    |
+| :------- | :------------------------------- | :----------------------------------------- |
+| duration | `10ms`, `1.5ms`, `300us`, `60s`  | a number and its unit, `us`, `ms` or `s`; a whole number of microseconds, of seconds where the field holds seconds (`rx 60s`, `--settle-window=30s`); a bare number is refused |
+| count    | `30`, `0xc939` (an address)      | a whole number; every role's count is its positional argument |
+| list     | `--sweep=100us,0.2ms`            | durations joined by `,`                    |
+| pair     | `--leads=17ms,2ms`, `--cpu=300us/1ms` | two durations                         |
+
+The PARAMS keys keep their unit in their names (`gap_us`, `seconds`,
+`settle_window_s`), whatever unit the command was typed in.
+`--gap` is one name for three values, each its role's: between two
+exchanges (twr init), between two frames' slots (tx), after each
+frame (rxoffstep send). The radio options are the sniffer's
 too, spelt and valued the same (`make check` holds the two together),
 so a radio set up for a probe run is given to the sniffer unchanged.
 `build.sh` compiles the Decawave SFD in, and a run uses it only when
@@ -253,50 +326,50 @@ runs differ in how RESPONSE is timed and in nothing else:
 | Mode        | Option            | RESPONSE leaves                                   |
 | :---------- | :---------------- | :------------------------------------------------ |
 | `immediate` | none              | as soon as the host gets to it                    |
-| `lead`      | `--reply-lead=US` | at DX_TIME = POLL's RX timestamp + US (a delayed send) |
-| `wait`      | `--reply-wait=US` | at once, after the host waits US from the rx_ok that took the POLL |
+| `lead`      | `--reply-lead=T`  | at DX_TIME = POLL's RX timestamp + T (a delayed send) |
+| `wait`      | `--reply-wait=T`  | at once, after the host waits T from the rx_ok that took the POLL |
 
 ```text
 t_rp                   rx_ok (host)
 │◄── POLL tail, IRQ ──►│
-│◄─────────────── US ───────────────►│ lead: RESPONSE RMARKER
-                       │◄─────────────── US ───────────────►│ wait: its send starts
+│◄─────────────── T ────────────────►│ lead: RESPONSE RMARKER
+                       │◄─────────────── T ────────────────►│ wait: its send starts
 ```
 
-`lead` is exact on the chip: `t_sr` is `t_rp` plus US on the 512-tick
+`lead` is exact on the chip: `t_sr` is `t_rp` plus T on the 512-tick
 grid, plus the antenna delay. `wait` is timed on the host, from the
 rx_ok's host time (no SPI read is added), so its reply time is at
-least US, more by the POLL's tail after its RMARKER, the interrupt
-latency and the send. US is refused below one frame's airtime plus the
-host's setup (2000 us, `DW1000_PROBE_TWR_REPLY_SETUP_US`) and above the
+least T, more by the POLL's tail after its RMARKER, the interrupt
+latency and the send. T is refused below one frame's airtime plus the
+host's setup (2ms, `DW1000_PROBE_TWR_REPLY_SETUP_US`) and above the
 frame timeout less both, so that RESPONSE still lands inside the wait
 the initiator gives it; the airtime part is checked once the radio is
 up. A `lead` start the chip finds already past is refused as too late:
 no RESPONSE, the initiator's record `no-response`, the TWRR line
 `sent=none`, and the count printed at the end. The initiator takes no
-option: REPORT carries the mode and US, and its `TWR` line prints them.
+option: REPORT carries the mode and T, and its `TWR` line prints them.
 FINAL, the initiator's, is not affected.
 
-`--pre-rx-us=US`, the responder's, separates a sender's idle state from
+`--pre-rx=T`, the responder's, separates a sender's idle state from
 the acquisition of its frame (`DW1000.md`, "A long frame sent more than
-about 100 µs after a TRXOFF loses its data"): US us before
-REPORT's `TXSTRT`, inside the 2000 us pause, the probe enables the
+about 100 µs after a TRXOFF loses its data"): T before
+REPORT's `TXSTRT`, inside the 2ms pause, the probe enables the
 receiver (no timeout), and takes it down (`TRXOFF`) just before it
 writes REPORT, so the chip sends REPORT after listening, as the double
-buffered path does. US is at most the pause less 100 us, the host's
-time to take the receiver down and write REPORT, 1900 with the defaults;
+buffered path does. T is at most the pause less 100us, the host's
+time to take the receiver down and write REPORT, 1900us with the defaults;
 a larger one is refused naming that range, as is the option on twr init.
 A frame the receiver takes in the window is not expected: it is dropped
 and counted in the STATS line's `drop_unwatched`. Without the option
 nothing is written.
 
-`--pre-rx-gap-us=G`, with `--pre-rx-us=US`, ends the window G us before
-REPORT's `TXSTRT` instead of at it: the receiver comes up US + G us
-before `TXSTRT`, is taken down by one `TRXOFF` G us before it, and the
-radio idles for G us before REPORT's frame is written (the send's own
-idle then writes a second `TRXOFF`, to a radio already down). US + G is
-at most 1900 with the defaults, refused naming that range otherwise, and
-the option is refused without `--pre-rx-us` and on twr init. It measures
+`--pre-rx-gap=G`, with `--pre-rx=T`, ends the window G before
+REPORT's `TXSTRT` instead of at it: the receiver comes up T + G
+before `TXSTRT`, is taken down by one `TRXOFF` G before it, and the
+radio idles for G before REPORT's frame is written (the send's own
+idle then writes a second `TRXOFF`, to a radio already down). T + G is
+at most 1900us with the defaults, refused naming that range otherwise, and
+the option is refused without `--pre-rx` and on twr init. It measures
 how long an idle before a long frame stays clean (`DW1000.md`, "A long
 frame sent more than about 100 µs after a TRXOFF loses its data").
 
@@ -305,8 +378,8 @@ it; a transmitter heats the far end instead:
 
 ```sh
 probe --node=rpi-d --settle rx                 # until settled, or 15 min
-probe --node=rpi-c --gap=10 tx 3000            # 30 s of frames
-probe --node=rpi-c --gap=2 --lead=300 tx 5000  # delayed, 300 us lead
+probe --node=rpi-c --gap=10ms tx 3000              # 30 s of frames
+probe --node=rpi-c --gap=2ms --lead=300us tx 5000  # delayed, 300 us lead
 ```
 
 With `--lead`, `tx` measures the host's share of a delayed send: how
@@ -352,19 +425,19 @@ periods, and a strict flood lands there for the whole run or never: the
 count heard under `--io` then comes in one of two values, chosen by how
 the two runs happened to start (`DW1000.md`, "A node sending on a
 schedule is deaf to the peer frames that land on its own sends").
-`--jitter=US` on the flood, a plain `tx`, sends each frame a random
-0 to US-1 us late in its slot, drawn afresh for every frame: the rate
+`--jitter=J` on the flood, a plain `tx`, sends each frame a random
+0us to J less 1us late in its slot, drawn afresh for every frame: the rate
 stays the one asked, the phase no longer holds, and every run hears
-about the same share. US is at most the gap less the frame's airtime
+about the same share. J is at most the gap less the frame's airtime
 (`dw1000_tx_get_frame_airtime()`, 177 us at the default radio), so that
 a frame late in its slot never overlaps the next one early in its own,
 which the driver would refuse; `--jitter` does not go with `--lead`.
 
 ```sh
-probe --node=rpi-d --gap=1 tx 60000                      # the flood
-probe --node=rpi-d --gap=1 --jitter=900 tx 60000         # without a phase
-probe --node=rpi-c --gap=2 --lead=300 --io tx 5000        # +io
-probe --node=rpi-c --gap=2 --lead=300 --io --cpu=300/1000 tx 5000
+probe --node=rpi-d --gap=1ms tx 60000                          # the flood
+probe --node=rpi-d --gap=1ms --jitter=900us tx 60000           # without a phase
+probe --node=rpi-c --gap=2ms --lead=300us --io tx 5000         # +io
+probe --node=rpi-c --gap=2ms --lead=300us --io --cpu=300us/1ms tx 5000
 ```
 
 The run ends with the role's `END` line, what it heard under `--io`
@@ -923,7 +996,7 @@ a cycle at the defaults, 0.2 s with `--idleoff` and a few sweeps), then the
 sender. Each writes its log; the analysis runs on the host.
 
 ```sh
-probe --node=rpi-d rxoffstep receive 60 > rx.log
+probe --node=rpi-d rxoffstep receive 60s > rx.log
 probe --node=rpi-b --rxon --idleoff rxoffstep send 150 > tx.log
 probe/tools/rxoffstep-analyse.rb tx.log rx.log
 ```
@@ -1174,13 +1247,13 @@ double buffered fewer than two).
 Whether a node is wired and its bus sound, before any measurement. One
 node, no partner. Without `--tx` no frame is sent, and the run disturbs
 no other node's. With `--tx`, `spi_tx` puts some 313 frames on the air
-(`--count=10000`), which other runs on the channel hear: give it a
+(a count of 10000), which other runs on the channel hear: give it a
 channel to itself. Why each check and what it cannot see is in
 [`DESIGN.md`](DESIGN.md#the-smoke-role).
 
 ```sh
 probe --node=rpi-b smoke                 # 10000 DEV_ID reads a check
-probe --node=rpi-b smoke --count=100000
+probe --node=rpi-b smoke 100000
 probe --node=rpi-b smoke --tx            # spi_tx sends: frames on the air
 probe --node=rpi-d smoke --force         # a chip that fails the bring-up
 ```
@@ -1197,12 +1270,12 @@ The checks, in this order:
 | `check`    | Does                                                       | Fails when                                    | Skips when                 |
 |------------|------------------------------------------------------------|-----------------------------------------------|----------------------------|
 | `reset`    | `dw1000_hardreset_check()`, then the chip brought up again | DEV_ID answers held, or not after the release; the bring-up refused | no reset line |
-| `spi_read` | DEV_ID read `--count` times at the high speed              | one read is not `0xDECA0130`                  |                            |
+| `spi_read` | DEV_ID read `<count>` times at the high speed              | one read is not `0xDECA0130`                  |                            |
 | `spi_write`| EUI (8 octets) and DX_TIME (5): save, patterns, restore    | one pattern or the restore reads back otherwise |                          |
 | `spi_long` | USR_SFD (41 octets), the same                              | the same                                      |                            |
-| `speeds`   | the three above at the low speed, then at the high one, DEV_ID a tenth of `--count` | one of the six fails |                   |
-| `spi_rx`   | the receiver on, nothing sent: DEV_ID read `--count` times at the high speed; what the receiver reports meanwhile taken by the probe's callbacks, the receiver put back up | one read is not `0xDECA0130`; the receiver does not start | the chip not initialised |
-| `spi_tx`   | a 12-octet frame (`PROBESMOKE` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `--count` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--tx`; the chip not initialised |
+| `speeds`   | the three above at the low speed, then at the high one, DEV_ID a tenth of `<count>` | one of the six fails |                   |
+| `spi_rx`   | the receiver on, nothing sent: DEV_ID read `<count>` times at the high speed; what the receiver reports meanwhile taken by the probe's callbacks, the receiver put back up | one read is not `0xDECA0130`; the receiver does not start | the chip not initialised |
+| `spi_tx`   | a 12-octet frame (`PROBESMOKE` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `<count>` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--tx`; the chip not initialised |
 | `rx_clear` | double buffered, `RXAUTR` clear, a sender on the air: trials each letting frame B land, enabling the receiver again without reading B, letting frame C land (both buffers held, chip idle), then writing a clear and toggling the host pointer onto C; 10 trials with the event pass's clear of every good-frame bit (`part=full`), 10 with the four that swing with the buffer left out (`part=narrow`: `RXDFR`, `RXFCG`, `LDEDONE`, `RXFCE`); then 10 that toggle off B's buffer with its swinging bits set, clear C's in full with the receiver off and toggle back, and read `IRQS` and the pin with `RXFCG` alone unmasked (`part=release`); 10 the same with B's buffer cleared in full, receiver off, before the first toggle (`part=release_rxoff`); 10 the same as `release`, then a full clear in that state and `IRQS` and the pin read again (`part=clear_up`); 10 that poll `SYS_STATUS` until `RXDFR` and read `SYS_TIME` at once, against the frame's end on the air (`part=decode`); then 10 that write the off `dw1000_txrx_off()` wrote before it gave both buffers back (`SYS_MASK` 0, `TRXOFF`, a clear of every event, the pointers aligned only when apart with no frame), with both buffers held, enable again and wait for a frame D (`part=off`: the chip's answer, not the driver's); a measurement, not a verdict, one line per part | never | single buffered; `RXAUTR` set; no frame within 50 ms; the chip not initialised |
 | `irq`      | SYS_MASK CPLOCK alone: the pin must rise; SYS_MASK 0: fall; then the driver's mask written back | the pin does not, within 10 ms | no pin to read; CPLOCK clear; the chip not initialised |
 | `clock`    | SYS_TIME across a 100 ms host sleep                        | off the nominal rate by more than `limit_ppm` | the chip not initialised   |
@@ -1250,7 +1323,7 @@ With `--tx`, `spi_tx`'s line instead:
 SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 lost=0 result=ok node=node role=smoke run=-
 ```
 
-(From the emulation, `make tests`, `--count=1000`: not a Pi's.)
+(From the emulation, `make tests`, a count of 1000: not a Pi's.)
 
 | Key          | Line         | What it is                                                  |
 |--------------|--------------|-------------------------------------------------------------|
@@ -1316,7 +1389,7 @@ are the probe's.
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
-| role options | before the role or after its arguments | after them; the two addresses are options too; no `--lead`, `--io`, `--cpu` yet |
+| role options | anywhere, the library's parser (`args.h`) | after them, its own parser; the two addresses are options too; no `--lead`, `--io`, `--cpu` yet |
 | a setting lasts | one invocation, defaults every time | until changed: settings stick |
 | run length | unbounded: the line buffer grows | the 64-line buffer: twr counts up to 60, `rx`/`temperature` up to 62 s, the settle give-up up to 62 windows |
 
@@ -1412,10 +1485,16 @@ option of a command line on the `PARAMS` line made from it.
   `spi_tx` alone, `spi_read` and `speeds` passing (the model's SPI
   fault hook, conditioned on its state); that a count of 0 or above
   10000000 is refused, nothing emitted.
-- **options**: the Unix shell's command surface (`parse_args()`, in
-  `app/unix/options.c`): every verb and its arguments, every option's
-  accepted and refused values, a value given twice, and each refusal's
-  message and exit code.
+- **options**: the grammar. The library's table (`src/args.c`), read
+  row by row so that a row added is checked with no line of the test:
+  each default leaves the defaults as they were, each option accepted
+  by the roles its rows name and refused by every other one, each
+  range's ends taken and one past them refused, each duration refused
+  bare, in an unknown unit or below a microsecond. Then the Unix
+  shell's argv (`parse_args()`, in `app/unix/options.c`) on it: every
+  verb and its arguments, the checks across options, a value given
+  twice, this host's own options, and each refusal's message and exit
+  code.
 - **osal**: the probe's POSIX OSAL alone (`port/posix`, which the Pi
   application and the tests both use): the clock, wait and wake, a
   thread at the caller's priority, a `SCHED_FIFO` thread above it

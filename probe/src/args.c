@@ -1,0 +1,1252 @@
+/*
+ * Copyright (c) 2026
+ * Stephane D'Alu, Inria Chroma / Inria Agora, INSA Lyon, CITI Lab.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * A run's words into struct dw1000_probe_params: see
+ * <dw1000/probe/args.h>. The grammar is the two tables below; the code
+ * reads them, so that a new option or command is a row, not a branch.
+ */
+
+#include <inttypes.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <dw1000/dw1000.h>
+#include <dw1000/probe/args.h>
+#include <dw1000/probe/exchange.h>
+#include <dw1000/probe/radio.h>
+#include <dw1000/probe/role.h>
+#include <dw1000/probe/run.h>
+#include <dw1000/probe/rxoffstep.h>
+#include <dw1000/probe/settle.h>
+#include <dw1000/probe/smoke.h>
+#include <dw1000/probe/solo.h>
+#include <dw1000/probe/spitime.h>
+
+
+/*======================================================================*/
+/* The commands                                                         */
+/*======================================================================*/
+
+const struct dw1000_probe_args_cmd
+dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
+    [DW1000_PROBE_CMD_TWR_INIT] = {
+        "twr init", "twr", "init", DW1000_PROBE_ROLE_TWR_INIT, false,
+        "the exchange's initiator: it records (TWR lines)" },
+    [DW1000_PROBE_CMD_TWR_RESP] = {
+        "twr resp", "twr", "resp", DW1000_PROBE_ROLE_TWR_RESP, false,
+        "the exchange's responder: it answers whoever polls it" },
+    [DW1000_PROBE_CMD_TX] = {
+        "tx", "tx", NULL, DW1000_PROBE_ROLE_TX, false,
+        "send frames, one a slot; with --lead each a delayed send" },
+    [DW1000_PROBE_CMD_RX] = {
+        "rx", "rx", NULL, DW1000_PROBE_ROLE_RX, false,
+        "listen, counting the frames received and rejected" },
+    [DW1000_PROBE_CMD_TEMPERATURE] = {
+        "temperature", "temperature", NULL, DW1000_PROBE_ROLE_TEMPERATURE,
+        false, "the radio stopped, sample the die" },
+    [DW1000_PROBE_CMD_RXOFFSTEP_SEND] = {
+        "rxoffstep send", "rxoffstep", "send", DW1000_PROBE_ROLE_RXOFFSTEP,
+        true, "the cycles of frames whose stamps measure the counter's "
+              "advance, receiver off against on (ROSTEPTX lines)" },
+    [DW1000_PROBE_CMD_RXOFFSTEP_RECEIVE] = {
+        "rxoffstep receive", "rxoffstep", "receive",
+        DW1000_PROBE_ROLE_RXOFFSTEP, false,
+        "the stamps of the sender's frames (ROSTEPRX lines)" },
+    [DW1000_PROBE_CMD_SPITIME] = {
+        "spitime", "spitime", NULL, DW1000_PROBE_ROLE_SPITIME, false,
+        "time each driver operation (SPIOP lines)" },
+    [DW1000_PROBE_CMD_SMOKE] = {
+        "smoke", "smoke", NULL, DW1000_PROBE_ROLE_SMOKE, false,
+        "check the wiring and the bus, one SMOKE line a check; sends "
+        "nothing without --tx" },
+    [DW1000_PROBE_CMD_INFO] = {
+        "info", "info", NULL, DW1000_PROBE_ROLE__COUNT, false,
+        "read-back: chip and lot id, OTP references, radio, power" },
+    [DW1000_PROBE_CMD_CONFIG] = {
+        "config", "config", NULL, DW1000_PROBE_ROLE__COUNT, false,
+        "read-back: the radio configuration off the chip" },
+    [DW1000_PROBE_CMD_POWER] = {
+        "power", "power", NULL, DW1000_PROBE_ROLE__COUNT, false,
+        "read-back: the applied transmit power off the chip" },
+};
+
+
+/*======================================================================*/
+/* The table                                                            */
+/*======================================================================*/
+
+#define C(x)    DW1000_PROBE_CMD_BIT(DW1000_PROBE_CMD_##x)
+#define TWR     (C(TWR_INIT) | C(TWR_RESP))
+#define EVERY   DW1000_PROBE_CMDS_ALL
+/* The roles whose run is listening for frames: the receiver's own
+ * switches are theirs. */
+#define LISTEN  (TWR | C(RX) | C(RXOFFSTEP_RECEIVE))
+
+#define F(m)    ((uint16_t)offsetof(struct dw1000_probe_params, m))
+#define Z(m)    ((uint8_t)sizeof(((struct dw1000_probe_params *)0)->m))
+
+#define US      1u
+#define MS      1000u
+#define SEC     1000000u
+
+#define POS     DW1000_PROBE_ARG_POSITIONAL
+#define OPT     DW1000_PROBE_ARG_OPTIONAL
+
+static const char *const io_words[] = { "none", "keep", "rearm", NULL };
+
+const struct dw1000_probe_arg dw1000_probe_args_table[] = {
+    /* --- positionals, in the order they are typed ---------------- */
+    { .name = "own_addr", .metavar = "ADDR", .type = DW1000_PROBE_ARG_ADDRESS,
+      .flags = POS, .cmds = TWR, .offset = F(twr.own_addr),
+      .help = "this node's address, hex accepted (0xc939)" },
+    { .name = "peer_addr", .metavar = "ADDR",
+      .type = DW1000_PROBE_ARG_ADDRESS, .flags = POS, .cmds = C(TWR_INIT),
+      .offset = F(twr.peer_addr),
+      .help = "the responder's address, not own_addr" },
+    { .name = "count", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
+      .cmds = C(TWR_INIT), .offset = F(twr.count), .size = Z(twr.count),
+      .min = 1, .max = LONG_MAX,
+      .help = "the exchanges counted, after the warm-up" },
+    { .name = "count", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
+      .cmds = C(TWR_RESP), .offset = F(twr.count), .size = Z(twr.count),
+      .min = 1, .max = LONG_MAX,
+      .help = "the most POLLs to answer, the initiator's warm-up "
+              "included; it stops when the initiator does" },
+    { .name = "count", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
+      .cmds = C(TX), .offset = F(count), .size = Z(count),
+      .min = 1, .max = LONG_MAX, .help = "the frames to send" },
+    { .name = "duration", .type = DW1000_PROBE_ARG_DURATION,
+      .flags = POS | OPT, .cmds = C(RX), .offset = F(seconds),
+      .size = Z(seconds), .unit_us = SEC,
+      .min = 1ull * SEC, .max = (uint64_t)(UINT32_MAX / 1000u) * SEC,
+      .help = "how long to listen; none with --settle" },
+    { .name = "duration", .type = DW1000_PROBE_ARG_DURATION,
+      .flags = POS | OPT, .cmds = C(TEMPERATURE), .offset = F(seconds),
+      .size = Z(seconds), .unit_us = SEC, .def = "0s",
+      .min = 0, .max = (uint64_t)(UINT32_MAX / 1000u) * SEC,
+      .help = "how long to sample; 0s, or none, one reading" },
+    { .name = "cycles", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
+      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.cycles),
+      .size = Z(rxoffstep.cycles), .min = 1, .max = UINT32_MAX,
+      .help = "the cycles to send" },
+    { .name = "duration", .type = DW1000_PROBE_ARG_DURATION, .flags = POS,
+      .cmds = C(RXOFFSTEP_RECEIVE), .offset = F(seconds),
+      .size = Z(seconds), .unit_us = SEC,
+      .min = 1ull * SEC, .max = (uint64_t)(UINT32_MAX / 1000u) * SEC,
+      .help = "how long to listen" },
+    { .name = "count", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
+      .cmds = C(SPITIME), .offset = F(spitime.count),
+      .size = Z(spitime.count), .min = 1,
+      .max = DW1000_PROBE_SPITIME_COUNT_MAX,
+      .help = "the samples of each operation" },
+    { .name = "count", .type = DW1000_PROBE_ARG_COUNT, .flags = POS | OPT,
+      .cmds = C(SMOKE), .offset = F(smoke.count), .size = Z(smoke.count),
+      .min = 1, .max = DW1000_PROBE_SMOKE_COUNT_MAX, .def = "10000",
+      .help = "the DEV_ID reads of spi_read, spi_rx and spi_tx; speeds "
+              "makes a tenth at each speed" },
+
+    /* --- every command: the radio, the power, the buffering ------- */
+    { .name = "channel", .metavar = "N", .type = DW1000_PROBE_ARG_RADIO,
+      .cmds = EVERY, .def = "5", .help = "1 2 3 4 5 7" },
+    { .name = "bitrate", .metavar = "KBPS", .type = DW1000_PROBE_ARG_RADIO,
+      .cmds = EVERY, .def = "6800", .help = "110 850 6800" },
+    { .name = "prf", .metavar = "MHZ", .type = DW1000_PROBE_ARG_RADIO,
+      .cmds = EVERY, .def = "64", .help = "16 64" },
+    { .name = "preamble", .metavar = "SYMBOLS",
+      .type = DW1000_PROBE_ARG_RADIO, .cmds = EVERY,
+      .def = DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH ? "128" : "64",
+      .help = "the preamble's length" },
+    { .name = "pac", .metavar = "SYMBOLS", .type = DW1000_PROBE_ARG_RADIO,
+      .cmds = EVERY, .def = "8", .help = "8 16 32 64" },
+    { .name = "code", .metavar = "N", .type = DW1000_PROBE_ARG_RADIO,
+      .cmds = EVERY, .def = "10", .help = "the preamble code, both ways" },
+    { .name = "tx-code", .metavar = "N", .type = DW1000_PROBE_ARG_RADIO,
+      .cmds = EVERY, .help = "the preamble code, sending" },
+    { .name = "rx-code", .metavar = "N", .type = DW1000_PROBE_ARG_RADIO,
+      .cmds = EVERY, .help = "the preamble code, receiving" },
+    { .name = "sfd", .metavar = "decawave|standard",
+      .type = DW1000_PROBE_ARG_RADIO, .cmds = EVERY, .def = "standard",
+      .help = "the SFD" },
+    { .name = "antenna-delay", .metavar = "TICKS",
+      .type = DW1000_PROBE_ARG_RADIO, .cmds = EVERY,
+      .help = "both ways, device ticks; the platform's by default" },
+    { .name = "tx-antenna-delay", .metavar = "TICKS",
+      .type = DW1000_PROBE_ARG_RADIO, .cmds = EVERY,
+      .help = "sending, device ticks" },
+    { .name = "rx-antenna-delay", .metavar = "TICKS",
+      .type = DW1000_PROBE_ARG_RADIO, .cmds = EVERY,
+      .help = "receiving, device ticks" },
+    { .name = "power", .metavar = "DB|auto", .type = DW1000_PROBE_ARG_POWER,
+      .cmds = EVERY, .offset = F(power), .size = Z(power), .def = "auto",
+      .help = "the transmit power, dB" },
+    { .name = "dblbuff", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = EVERY, .offset = F(dblbuff), .size = Z(dblbuff),
+      .help = "double-buffered receive" },
+    { .name = "no-dblbuff", .type = DW1000_PROBE_ARG_FLAG, .min = 0,
+      .cmds = EVERY, .offset = F(dblbuff), .size = Z(dblbuff),
+      .help = "single-buffered receive" },
+
+    /* --- the roles that listen: the receiver's switches ------------ */
+    { .name = "rxauto", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = LISTEN, .offset = F(rxauto), .size = Z(rxauto),
+      .help = "the chip re-enables the receiver after each frame (RXAUTR)" },
+    { .name = "no-rxauto", .type = DW1000_PROBE_ARG_FLAG, .min = 0,
+      .cmds = LISTEN, .offset = F(rxauto), .size = Z(rxauto),
+      .help = "the driver re-enables it" },
+    { .name = "rearm-stamp", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = LISTEN, .offset = F(rearm_stamp), .size = Z(rearm_stamp),
+      .help = "the driver dates each re-enable, one SPI access more a "
+              "frame; rx prints them on a REARM line" },
+
+    /* --- twr ------------------------------------------------------- */
+    { .name = "ss", .type = DW1000_PROBE_ARG_FLAG, .min = 1, .cmds = TWR,
+      .offset = F(twr.ss), .size = Z(twr.ss),
+      .help = "single-sided, three frames; both ends must agree" },
+    { .name = "warmup", .metavar = "N", .type = DW1000_PROBE_ARG_COUNT,
+      .cmds = C(TWR_INIT), .offset = F(twr.warmup), .size = Z(twr.warmup),
+      .min = 0, .max = 100000, .def = "5",
+      .help = "the exchanges run first and not counted" },
+    { .name = "cir", .type = DW1000_PROBE_ARG_FLAG, .min = 1, .cmds = TWR,
+      .offset = F(twr.cir), .size = Z(twr.cir),
+      .help = "a CIR line for each frame of an exchange this node "
+              "receives; slows the replies" },
+    { .name = "payload", .metavar = "OCTETS", .type = DW1000_PROBE_ARG_COUNT,
+      .cmds = TWR, .offset = F(twr.payload), .size = Z(twr.payload),
+      .min = DW1000_PROBE_TWR_PAYLOAD_MIN, .max = DW1000_PROBE_TWR_PAYLOAD_MAX,
+      .help = "each frame this node sends padded to this PSDU length, "
+              "CRC included; none by default" },
+    { .name = "gap", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
+      .cmds = C(TWR_INIT), .offset = F(twr.gap_us), .size = Z(twr.gap_us),
+      .unit_us = US, .min = 1, .max = UINT32_MAX, .def = "20ms",
+      .help = "between two exchanges, from the end of one; covers the "
+              "CIR lines' write at both ends" },
+    { .name = "reply-lead", .metavar = "DURATION",
+      .type = DW1000_PROBE_ARG_REPLY, .cmds = C(TWR_RESP),
+      .offset = F(twr.reply_us), .offset2 = F(twr.reply),
+      .size = Z(twr.reply), .unit_us = US, .min = DW1000_PROBE_REPLY_LEAD,
+      .max = UINT32_MAX,
+      .help = "RESPONSE a delayed send, its RMARKER this long after the "
+              "POLL's RX timestamp" },
+    { .name = "reply-wait", .metavar = "DURATION",
+      .type = DW1000_PROBE_ARG_REPLY, .cmds = C(TWR_RESP),
+      .offset = F(twr.reply_us), .offset2 = F(twr.reply),
+      .size = Z(twr.reply), .unit_us = US, .min = DW1000_PROBE_REPLY_WAIT,
+      .max = UINT32_MAX,
+      .help = "RESPONSE sent at once, once the host has waited this long "
+              "from taking the POLL" },
+    { .name = "pre-rx", .metavar = "DURATION",
+      .type = DW1000_PROBE_ARG_DURATION, .cmds = C(TWR_RESP),
+      .offset = F(twr.pre_rx_us), .size = Z(twr.pre_rx_us), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_TWR_REPORT_DELAY_US
+                       - DW1000_PROBE_TWR_PRE_RX_MARGIN_US,
+      .help = "the receiver listens this long before REPORT's send" },
+    { .name = "pre-rx-gap", .metavar = "DURATION",
+      .type = DW1000_PROBE_ARG_DURATION, .cmds = C(TWR_RESP),
+      .offset = F(twr.pre_rx_gap_us), .size = Z(twr.pre_rx_gap_us),
+      .unit_us = US, .min = 1, .max = DW1000_PROBE_TWR_REPORT_DELAY_US
+                                      - DW1000_PROBE_TWR_PRE_RX_MARGIN_US,
+      .help = "with --pre-rx: the receiver down this long before REPORT's "
+              "send, the radio idle" },
+
+    /* --- tx -------------------------------------------------------- */
+    { .name = "gap", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
+      .cmds = C(TX), .offset = F(gap_us), .size = Z(gap_us), .unit_us = US,
+      .min = 0, .max = UINT32_MAX, .def = "10ms",
+      .help = "between two frames' slots, on an absolute schedule" },
+    { .name = "jitter", .metavar = "DURATION",
+      .type = DW1000_PROBE_ARG_DURATION, .cmds = C(TX),
+      .offset = F(jitter_us), .size = Z(jitter_us), .unit_us = US,
+      .min = 1, .max = UINT32_MAX,
+      .help = "each frame a random 0 to this less 1 us late in its slot; "
+              "not with --lead" },
+    { .name = "lead", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
+      .cmds = C(TX), .offset = F(delayed.lead_us), .size = Z(delayed.lead_us),
+      .unit_us = US, .min = 1, .max = DW1000_PROBE_TX_LEAD_MAX_US,
+      .help = "each frame a delayed send this long after the read that "
+              "dates it; above the preamble's airtime" },
+    { .name = "io", .metavar = "keep|rearm", .type = DW1000_PROBE_ARG_ENUM,
+      .flags = OPT, .cmds = C(TX), .words = io_words, .min = DW1000_PROBE_IO_KEEP,
+      .offset = F(delayed.io), .size = Z(delayed.io), .def = "none",
+      .help = "with --lead: listen between the sends, kept up by the "
+              "driver (keep, alone) or re-armed by the callbacks" },
+    { .name = "cpu", .metavar = "BUSY/PERIOD", .type = DW1000_PROBE_ARG_PAIR,
+      .n = '/', .cmds = C(TX), .offset = F(delayed.cpu_busy_us),
+      .offset2 = F(delayed.cpu_period_us), .unit_us = US,
+      .min = 1, .max = 1ull * SEC,
+      .help = "with --lead: a thread above the sender, on its processor, "
+              "busy BUSY of every PERIOD" },
+
+    /* --- rx -------------------------------------------------------- */
+    { .name = "settle", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = C(RX), .offset = F(settle), .size = Z(settle),
+      .help = "listen until the die settles, not for <duration>" },
+    { .name = "settle-window", .metavar = "DURATION",
+      .type = DW1000_PROBE_ARG_DURATION, .flags = DW1000_PROBE_ARG_SETTLE,
+      .cmds = C(RX), .offset = F(settle_params.window_s),
+      .size = Z(settle_params.window_s), .unit_us = SEC,
+      .min = 1ull * SEC, .max = (uint64_t)UINT32_MAX * SEC, .def = "30s",
+      .help = "a window's length, whole seconds; implies --settle" },
+    { .name = "settle-windows", .metavar = "N", .type = DW1000_PROBE_ARG_COUNT,
+      .flags = DW1000_PROBE_ARG_SETTLE, .cmds = C(RX),
+      .offset = F(settle_params.windows), .size = Z(settle_params.windows),
+      .min = 2, .max = DW1000_PROBE_SETTLE_WINDOWS_MAX, .def = "4",
+      .help = "the windows whose means must agree; implies --settle" },
+    { .name = "settle-threshold", .metavar = "DEG",
+      .type = DW1000_PROBE_ARG_DEGREES, .flags = DW1000_PROBE_ARG_SETTLE,
+      .cmds = C(RX), .offset = F(settle_params.threshold_cdeg),
+      .size = Z(settle_params.threshold_cdeg), .def = "0.2",
+      .help = "their spread below this, degrees, two decimals at most; "
+              "implies --settle" },
+    { .name = "settle-give-up", .metavar = "DURATION",
+      .type = DW1000_PROBE_ARG_DURATION, .flags = DW1000_PROBE_ARG_SETTLE,
+      .cmds = C(RX), .offset = F(settle_params.give_up_s),
+      .size = Z(settle_params.give_up_s), .unit_us = SEC,
+      .min = 1ull * SEC, .max = (uint64_t)UINT32_MAX * SEC, .def = "900s",
+      .help = "stop trying after this long, whole seconds; implies "
+              "--settle" },
+
+    /* --- rxoffstep send -------------------------------------------- */
+    { .name = "leads", .metavar = "LONG,SHORT", .type = DW1000_PROBE_ARG_PAIR,
+      .n = ',', .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.first_us),
+      .offset2 = F(rxoffstep.fired_us), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US, .def = "17ms,2ms",
+      .help = "the long and the short lead; the short at least 1ms and "
+              "below the long" },
+    { .name = "gap", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
+      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.gap_us),
+      .size = Z(rxoffstep.gap_us), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US, .def = "10ms",
+      .help = "after each frame's completion, before the next frame" },
+    { .name = "rxon", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.rxon),
+      .size = Z(rxoffstep.rxon),
+      .help = "the receiver on between the sends" },
+    { .name = "idleoff", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.idleoff),
+      .size = Z(rxoffstep.idleoff), .help = "the Y and W frames too" },
+    { .name = "cancel", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.cancel),
+      .size = Z(rxoffstep.cancel),
+      .help = "the C send too, armed and taken back" },
+    { .name = "dsweep", .metavar = "DURATION,...",
+      .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_RXOFFSTEP_SWEEP_MAX,
+      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.dsweep_us),
+      .offset2 = F(rxoffstep.dsweeps), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US,
+      .help = "a D frame at each lead" },
+    { .name = "sweep", .metavar = "DURATION,...",
+      .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_RXOFFSTEP_SWEEP_MAX,
+      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.sweep_us),
+      .offset2 = F(rxoffstep.sweeps), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US,
+      .help = "a W frame after each idle time" },
+    { .name = "onsweep", .metavar = "DURATION,...",
+      .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_RXOFFSTEP_SWEEP_MAX,
+      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.onsweep_us),
+      .offset2 = F(rxoffstep.onsweeps), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US,
+      .help = "a V frame after each time the receiver is on" },
+
+    /* --- smoke ----------------------------------------------------- */
+    { .name = "tx", .type = DW1000_PROBE_ARG_FLAG, .min = 1, .cmds = C(SMOKE),
+      .offset = F(smoke.tx), .size = Z(smoke.tx),
+      .help = "spi_tx sends a frame every 32 reads: frames on the air" },
+    { .name = "force", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = C(SMOKE), .offset = F(force), .size = Z(force),
+      .help = "run on past a failed bring-up, to diagnose it" },
+};
+
+const size_t dw1000_probe_args_rows =
+    sizeof(dw1000_probe_args_table) / sizeof(dw1000_probe_args_table[0]);
+
+_Static_assert(sizeof(dw1000_probe_args_table) /
+               sizeof(dw1000_probe_args_table[0]) <= DW1000_PROBE_ARGS_ROWS_MAX,
+               "dw1000_probe_args::given has a bit for every row");
+_Static_assert(DW1000_PROBE_CMD__COUNT <= 32,
+               "a row's command set is 32 bits");
+
+
+/*======================================================================*/
+/* Messages                                                             */
+/*======================================================================*/
+
+/* `<command>: <what>: ` then @p fmt: every refusal opens on the command
+ * and the option or positional as typed. */
+__attribute__((format(printf, 6, 7))) static int
+refuse(char *err, size_t len, dw1000_probe_cmd_t cmd,
+       const struct dw1000_probe_arg *row, const char *value,
+       const char *fmt, ...)
+{
+    va_list ap;
+    size_t  n = 0;
+    int     w;
+
+    if (err == NULL || len == 0)
+        return -1;
+    err[0] = '\0';
+    if (cmd < DW1000_PROBE_CMD__COUNT)
+        w = snprintf(err, len, "%s: ", dw1000_probe_args_cmds[cmd].name);
+    else
+        w = 0;
+    if (w > 0)
+        n = (size_t)w < len ? (size_t)w : len - 1;
+    if (row != NULL && (row->flags & DW1000_PROBE_ARG_POSITIONAL))
+        w = snprintf(err + n, len - n, "<%s> '%s': ", row->name,
+                     value != NULL ? value : "");
+    else if (row != NULL)
+        w = snprintf(err + n, len - n, "--%s%s%s: ", row->name,
+                     value != NULL ? "=" : "", value != NULL ? value : "");
+    else
+        w = 0;
+    if (w > 0)
+        n += (size_t)w < len - n ? (size_t)w : len - n - 1;
+    va_start(ap, fmt);
+    vsnprintf(err + n, len - n, fmt, ap);
+    va_end(ap);
+    return -1;
+}
+
+/* @p us as typed: in seconds for a field held in seconds, else in the
+ * largest unit it is a whole number of. */
+static const char *
+fmt_dur(char *buf, size_t len, uint64_t us, uint32_t unit_us)
+{
+    if (unit_us == SEC || (us != 0 && us % SEC == 0))
+        snprintf(buf, len, "%" PRIu64 "s", us / SEC);
+    else if (us != 0 && us % MS == 0)
+        snprintf(buf, len, "%" PRIu64 "ms", us / MS);
+    else
+        snprintf(buf, len, "%" PRIu64 "us", us);
+    return buf;
+}
+
+/* A row's range as messages and usage print it, or "" for none. */
+static const char *
+fmt_range(char *buf, size_t len, const struct dw1000_probe_arg *row)
+{
+    char lo[24], hi[24];
+
+    buf[0] = '\0';
+    switch ((dw1000_probe_arg_type_t)row->type) {
+    case DW1000_PROBE_ARG_COUNT:
+        snprintf(buf, len, "%" PRIu64 " to %" PRIu64, row->min, row->max);
+        break;
+    case DW1000_PROBE_ARG_DURATION:
+    case DW1000_PROBE_ARG_DURATIONS:
+    case DW1000_PROBE_ARG_PAIR:
+    case DW1000_PROBE_ARG_REPLY:
+        snprintf(buf, len, "%s to %s",
+                 fmt_dur(lo, sizeof(lo),
+                         row->type == DW1000_PROBE_ARG_REPLY ? 1 : row->min,
+                         row->unit_us),
+                 fmt_dur(hi, sizeof(hi), row->max, row->unit_us));
+        break;
+    case DW1000_PROBE_ARG_ADDRESS:
+        snprintf(buf, len, "0x0001 to 0xffff");
+        break;
+    case DW1000_PROBE_ARG_POWER:
+        snprintf(buf, len, "0 to 30.5 on the 0.5 dB grid, or auto");
+        break;
+    case DW1000_PROBE_ARG_DEGREES:
+        snprintf(buf, len, "0.01 to 655.35");
+        break;
+    case DW1000_PROBE_ARG_ENUM: {
+        size_t n = 0;
+
+        for (const char *const *w = row->words; *w != NULL; w++) {
+            int k = snprintf(buf + n, len - n, "%s%s", w == row->words
+                             ? "" : " ", *w);
+            if (k < 0 || (size_t)k >= len - n)
+                break;
+            n += (size_t)k;
+        }
+        break;
+    }
+    case DW1000_PROBE_ARG_FLAG:
+    case DW1000_PROBE_ARG_RADIO:
+    case DW1000_PROBE_ARG__COUNT:
+        break;
+    }
+    return buf;
+}
+
+
+/*======================================================================*/
+/* Values                                                               */
+/*======================================================================*/
+
+/* A whole number, digits only: "5x", "-1" and "" are not one. */
+static bool
+whole(const char *s, uint64_t *out)
+{
+    uint64_t v = 0;
+
+    if (*s == '\0')
+        return false;
+    for (; *s != '\0'; s++) {
+        if (*s < '0' || *s > '9')
+            return false;
+        if (v > (UINT64_MAX - 9) / 10)
+            return false;
+        v = v * 10 + (uint64_t)(*s - '0');
+    }
+    *out = v;
+    return true;
+}
+
+/* A duration up to @p end: digits, an optional fraction, its unit; in
+ * microseconds. 1 malformed (no unit among them), 2 past every range,
+ * 0 read. */
+static int
+duration(const char *s, const char *end, uint64_t *us)
+{
+    uint64_t whole_part = 0, frac = 0, scale = 1, mult;
+    unsigned digits = 0, decimals = 0;
+
+    for (; s < end && *s >= '0' && *s <= '9'; s++, digits++) {
+        if (whole_part > 1000000000000ull)
+            return 2;
+        whole_part = whole_part * 10 + (uint64_t)(*s - '0');
+    }
+    if (s < end && *s == '.') {
+        for (s++; s < end && *s >= '0' && *s <= '9'; s++, decimals++) {
+            if (decimals == 6)
+                return 1;
+            frac  = frac * 10 + (uint64_t)(*s - '0');
+            scale = scale * 10;
+        }
+        if (decimals == 0)
+            return 1;
+    }
+    if (digits == 0)
+        return 1;
+    if (end - s == 2 && strncmp(s, "us", 2) == 0)
+        mult = US;
+    else if (end - s == 2 && strncmp(s, "ms", 2) == 0)
+        mult = MS;
+    else if (end - s == 1 && *s == 's')
+        mult = SEC;
+    else
+        return 1;
+    /* A fraction of a microsecond is no duration this takes. */
+    if ((frac * mult) % scale != 0)
+        return 1;
+    *us = whole_part * mult + (frac * mult) / scale;
+    return 0;
+}
+
+/* @p us within the row's range and whole in its unit; else refused. */
+static int
+check_dur(char *err, size_t len, dw1000_probe_cmd_t cmd,
+          const struct dw1000_probe_arg *row, const char *value, uint64_t us,
+          int rc)
+{
+    char range[64];
+    uint64_t lo = row->type == DW1000_PROBE_ARG_REPLY ? 1 : row->min;
+
+    fmt_range(range, sizeof(range), row);
+    if (rc == 1)
+        return refuse(err, len, cmd, row, value, "a duration takes its "
+                      "unit, us, ms or s, %s", range);
+    if (rc == 2 || us < lo || us > row->max)
+        return refuse(err, len, cmd, row, value, "out of range, %s", range);
+    if (us % row->unit_us != 0)
+        return refuse(err, len, cmd, row, value, "whole %s only, %s",
+                      row->unit_us == SEC ? "seconds" : "milliseconds",
+                      range);
+    return 0;
+}
+
+static void
+put(struct dw1000_probe_params *p, uint16_t offset, uint8_t size, uint64_t v)
+{
+    unsigned char *f = (unsigned char *)p + offset;
+
+    switch (size) {
+    case 1: { uint8_t  x = (uint8_t)v;  memcpy(f, &x, 1); break; }
+    case 2: { uint16_t x = (uint16_t)v; memcpy(f, &x, 2); break; }
+    case 4: { uint32_t x = (uint32_t)v; memcpy(f, &x, 4); break; }
+    case 8: { uint64_t x = v;           memcpy(f, &x, 8); break; }
+    default: break;
+    }
+}
+
+int
+dw1000_probe_args_apply(const struct dw1000_probe_arg *row,
+                        dw1000_probe_cmd_t cmd, const char *value,
+                        struct dw1000_probe_params *p, char *err,
+                        size_t errlen)
+{
+    char     range[64];
+    uint64_t v, w;
+    int      rc;
+
+    fmt_range(range, sizeof(range), row);
+    if (row->type == DW1000_PROBE_ARG_FLAG) {
+        if (value != NULL)
+            return refuse(err, errlen, cmd, row, value, "takes no value");
+    } else if (value == NULL && !(row->flags & DW1000_PROBE_ARG_OPTIONAL)) {
+        return refuse(err, errlen, cmd, row, NULL, "needs a value: --%s=%s",
+                      row->name, row->metavar != NULL ? row->metavar : "");
+    }
+
+    switch ((dw1000_probe_arg_type_t)row->type) {
+    case DW1000_PROBE_ARG_FLAG:
+        put(p, row->offset, row->size, row->min);
+        break;
+
+    case DW1000_PROBE_ARG_COUNT:
+        if (!whole(value, &v) || v < row->min || v > row->max)
+            return refuse(err, errlen, cmd, row, value,
+                          "a whole number, %s", range);
+        put(p, row->offset, row->size, v);
+        break;
+
+    case DW1000_PROBE_ARG_DURATION:
+    case DW1000_PROBE_ARG_REPLY:
+        v  = 0;
+        rc = duration(value, value + strlen(value), &v);
+        if (check_dur(err, errlen, cmd, row, value, v, rc) < 0)
+            return -1;
+        put(p, row->offset, 4, v / row->unit_us);
+        if (row->type == DW1000_PROBE_ARG_REPLY)
+            put(p, row->offset2, row->size, row->min);
+        break;
+
+    case DW1000_PROBE_ARG_PAIR: {
+        const char *sep = strchr(value, row->n);
+
+        if (sep == NULL)
+            return refuse(err, errlen, cmd, row, value, "two durations "
+                          "joined by '%c', each %s", row->n, range);
+        v = w = 0;
+        rc = duration(value, sep, &v);
+        if (rc == 0)
+            rc = duration(sep + 1, sep + 1 + strlen(sep + 1), &w);
+        if (rc != 0 || v < row->min || v > row->max ||
+            w < row->min || w > row->max)
+            return refuse(err, errlen, cmd, row, value, "two durations "
+                          "joined by '%c', each %s", row->n, range);
+        put(p, row->offset,  4, v / row->unit_us);
+        put(p, row->offset2, 4, w / row->unit_us);
+        break;
+    }
+
+    case DW1000_PROBE_ARG_DURATIONS:
+        /* Read twice: checked whole, then stored, so that a refused
+         * list leaves the field as it was. */
+        for (int store = 0; store < 2; store++) {
+            unsigned    n = 0;
+            const char *s = value;
+
+            for (;;) {
+                const char *end = strchr(s, ',');
+
+                if (end == NULL)
+                    end = s + strlen(s);
+                v = 0;
+                if (n == row->n || duration(s, end, &v) != 0 ||
+                    v < row->min || v > row->max)
+                    return refuse(err, errlen, cmd, row, value, "1 to %u "
+                                  "durations joined by ',', each %s",
+                                  (unsigned)row->n, range);
+                if (store)
+                    put(p, (uint16_t)(row->offset + n * sizeof(uint32_t)),
+                        4, v / row->unit_us);
+                n++;
+                if (*end == '\0')
+                    break;
+                s = end + 1;
+            }
+            if (store)
+                put(p, row->offset2, 1, n);
+        }
+        break;
+
+    case DW1000_PROBE_ARG_ENUM:
+        if (value == NULL) {
+            v = row->min;
+        } else {
+            for (v = 0; row->words[v] != NULL; v++)
+                if (strcmp(row->words[v], value) == 0)
+                    break;
+            if (row->words[v] == NULL)
+                return refuse(err, errlen, cmd, row, value, "one of %s",
+                              range);
+        }
+        put(p, row->offset, row->size, v);
+        break;
+
+    case DW1000_PROBE_ARG_ADDRESS: {
+        uint16_t addr;
+
+        if (!dw1000_probe_parse_addr(value, &addr))
+            return refuse(err, errlen, cmd, row, value, "an address, %s",
+                          range);
+        put(p, row->offset, 2, addr);
+        break;
+    }
+
+    case DW1000_PROBE_ARG_RADIO: {
+        char        arg[96];
+        const char *why = NULL;
+
+        if ((size_t)snprintf(arg, sizeof(arg), "--%s=%s", row->name, value)
+            >= sizeof(arg))
+            return refuse(err, errlen, cmd, row, value, "too long");
+        switch (dw1000_probe_radio_option(&p->radio, arg, &why)) {
+        case DW1000_PROBE_RADIO_OPTION_SET:
+            break;
+        case DW1000_PROBE_RADIO_OPTION_BAD:
+            return refuse(err, errlen, cmd, row, value, "%s",
+                          why != NULL ? why : "refused");
+        case DW1000_PROBE_RADIO_OPTION_NONE:
+            return refuse(err, errlen, cmd, row, value, "not a radio option");
+        }
+        break;
+    }
+
+    case DW1000_PROBE_ARG_POWER: {
+        uint8_t power;
+
+        if (!dw1000_probe_parse_power(value, &power))
+            return refuse(err, errlen, cmd, row, value, "dB, %s", range);
+        put(p, row->offset, 1, power);
+        break;
+    }
+
+    case DW1000_PROBE_ARG_DEGREES: {
+        uint16_t cdeg;
+
+        if (!dw1000_probe_parse_cdeg(value, &cdeg))
+            return refuse(err, errlen, cmd, row, value, "degrees, two "
+                          "decimals at most, %s", range);
+        put(p, row->offset, 2, cdeg);
+        break;
+    }
+
+    case DW1000_PROBE_ARG__COUNT:
+        return refuse(err, errlen, cmd, row, value, "no such type");
+    }
+
+    if (row->flags & DW1000_PROBE_ARG_SETTLE)
+        p->settle = true;
+    return 0;
+}
+
+
+/*======================================================================*/
+/* Lookups                                                              */
+/*======================================================================*/
+
+static bool
+takes(const struct dw1000_probe_arg *row, dw1000_probe_cmd_t cmd)
+{
+    return cmd >= DW1000_PROBE_CMD__COUNT ||
+           (row->cmds & DW1000_PROBE_CMD_BIT(cmd)) != 0;
+}
+
+const struct dw1000_probe_arg *
+dw1000_probe_args_find(const char *name, dw1000_probe_cmd_t cmd)
+{
+    for (size_t i = 0; i < dw1000_probe_args_rows; i++) {
+        const struct dw1000_probe_arg *row = &dw1000_probe_args_table[i];
+
+        if (strcmp(row->name, name) == 0 && takes(row, cmd))
+            return row;
+    }
+    return NULL;
+}
+
+static bool
+given_row(const struct dw1000_probe_args *a, size_t i)
+{
+    return (a->given[i / 32] >> (i % 32)) & 1u;
+}
+
+bool
+dw1000_probe_args_given(const struct dw1000_probe_args *a, const char *name)
+{
+    for (size_t i = 0; i < dw1000_probe_args_rows; i++)
+        if (given_row(a, i) &&
+            strcmp(dw1000_probe_args_table[i].name, name) == 0)
+            return true;
+    return false;
+}
+
+bool
+dw1000_probe_args_given_type(const struct dw1000_probe_args *a,
+                             dw1000_probe_arg_type_t type)
+{
+    for (size_t i = 0; i < dw1000_probe_args_rows; i++)
+        if (given_row(a, i) && dw1000_probe_args_table[i].type == type)
+            return true;
+    return false;
+}
+
+/* The command's @p k-th positional row (from 0), or NULL. */
+static const struct dw1000_probe_arg *
+positional(dw1000_probe_cmd_t cmd, unsigned k)
+{
+    for (size_t i = 0; i < dw1000_probe_args_rows; i++) {
+        const struct dw1000_probe_arg *row = &dw1000_probe_args_table[i];
+
+        if ((row->flags & DW1000_PROBE_ARG_POSITIONAL) && takes(row, cmd) &&
+            k-- == 0)
+            return row;
+    }
+    return NULL;
+}
+
+/* The commands of @p set, by name, joined by ", ", into @p buf. */
+static const char *
+fmt_cmds(char *buf, size_t len, uint32_t set)
+{
+    size_t n = 0;
+
+    buf[0] = '\0';
+    for (unsigned c = 0; c < DW1000_PROBE_CMD__COUNT; c++) {
+        int k;
+
+        if (!(set & DW1000_PROBE_CMD_BIT(c)))
+            continue;
+        k = snprintf(buf + n, len - n, "%s%s", n ? ", " : "",
+                     dw1000_probe_args_cmds[c].name);
+        if (k < 0 || (size_t)k >= len - n)
+            break;
+        n += (size_t)k;
+    }
+    return buf;
+}
+
+
+/*======================================================================*/
+/* The checks across rows                                               */
+/*======================================================================*/
+
+static int
+check_twr(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
+          const struct dw1000_probe_params *p, char *err, size_t len)
+{
+    const struct dw1000_probe_twr_params *t = &p->twr;
+    const uint32_t pre_max = t->report_delay_us >
+                             DW1000_PROBE_TWR_PRE_RX_MARGIN_US
+                             ? t->report_delay_us -
+                               DW1000_PROBE_TWR_PRE_RX_MARGIN_US : 0;
+    char d[24];
+
+#if !DW1000_WITH_ACCUMULATOR
+    if (t->cir)
+        return refuse(err, len, cmd, NULL, NULL, "--cir needs the driver's "
+                      "accumulator read (DW1000_WITH_ACCUMULATOR)");
+#endif
+    if (dw1000_probe_args_given(a, "reply-lead") &&
+        dw1000_probe_args_given(a, "reply-wait"))
+        return refuse(err, len, cmd, NULL, NULL, "--reply-lead and "
+                      "--reply-wait exclude each other");
+    if (t->pre_rx_gap_us != 0 && t->pre_rx_us == 0)
+        return refuse(err, len, cmd, NULL, NULL, "--pre-rx-gap needs "
+                      "--pre-rx");
+    if ((uint64_t)t->pre_rx_us + t->pre_rx_gap_us > pre_max)
+        return refuse(err, len, cmd, NULL, NULL, "--pre-rx and --pre-rx-gap "
+                      "together are at most %s (the report delay less %uus)",
+                      fmt_dur(d, sizeof(d), pre_max, US),
+                      DW1000_PROBE_TWR_PRE_RX_MARGIN_US);
+    if (cmd == DW1000_PROBE_CMD_TWR_INIT && t->own_addr == t->peer_addr)
+        return refuse(err, len, cmd, NULL, NULL, "<own_addr> and "
+                      "<peer_addr> are the same: they must differ");
+    if (dw1000_probe_twr_params_valid(t))
+        return 0;
+
+    /* Why: the reply time when the same values at once would run, the
+     * gap when the shortest one would. */
+    struct dw1000_probe_twr_params at_once  = *t;
+    struct dw1000_probe_twr_params shortest = *t;
+    char lo[24], hi[24];
+
+    at_once.reply    = DW1000_PROBE_REPLY_IMMEDIATE;
+    at_once.reply_us = 0;
+    shortest.gap_us  = 1;
+    if (t->reply != DW1000_PROBE_REPLY_IMMEDIATE &&
+        dw1000_probe_twr_params_valid(&at_once))
+        return refuse(err, len, cmd, NULL, NULL, "--reply-%s=%s is outside "
+                      "%s to %s, the host's setup to the frame timeout "
+                      "less it", t->reply == DW1000_PROBE_REPLY_LEAD
+                      ? "lead" : "wait",
+                      fmt_dur(d, sizeof(d), t->reply_us, US),
+                      fmt_dur(lo, sizeof(lo), DW1000_PROBE_TWR_REPLY_SETUP_US,
+                              US),
+                      fmt_dur(hi, sizeof(hi), t->frame_timeout_us >
+                              DW1000_PROBE_TWR_REPLY_SETUP_US
+                              ? t->frame_timeout_us -
+                                DW1000_PROBE_TWR_REPLY_SETUP_US : 0, US));
+    if (dw1000_probe_twr_params_valid(&shortest))
+        return refuse(err, len, cmd, NULL, NULL, "--gap=%s leaves the "
+                      "responder's wait for the next POLL (%s) too short",
+                      fmt_dur(d, sizeof(d), t->gap_us, US),
+                      fmt_dur(lo, sizeof(lo), t->poll_timeout_us, US));
+    return refuse(err, len, cmd, NULL, NULL, "these twr values cannot run");
+}
+
+static int
+check(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
+      const struct dw1000_probe_params *p, char *err, size_t len)
+{
+    const char *why;
+
+    switch (cmd) {
+    case DW1000_PROBE_CMD_TWR_INIT:
+    case DW1000_PROBE_CMD_TWR_RESP:
+        return check_twr(cmd, a, p, err, len);
+
+    case DW1000_PROBE_CMD_TX:
+#if !DW1000_WITH_EXTENDED_SEND
+        if (p->delayed.lead_us != 0)
+            return refuse(err, len, cmd, NULL, NULL, "--lead needs the "
+                          "driver's extended send (DW1000_WITH_EXTENDED_SEND)");
+#endif
+        if (p->jitter_us != 0 && p->delayed.lead_us != 0)
+            return refuse(err, len, cmd, NULL, NULL, "--jitter does not go "
+                          "with --lead");
+        if (p->delayed.lead_us == 0 &&
+            (p->delayed.io != DW1000_PROBE_IO_NONE ||
+             p->delayed.cpu_busy_us != 0))
+            return refuse(err, len, cmd, NULL, NULL, "--%s needs --lead",
+                          p->delayed.io != DW1000_PROBE_IO_NONE ? "io" : "cpu");
+        if (p->delayed.cpu_busy_us >= p->delayed.cpu_period_us &&
+            p->delayed.cpu_busy_us != 0)
+            return refuse(err, len, cmd, NULL, NULL, "--cpu: BUSY must be "
+                          "below PERIOD");
+        return 0;
+
+    case DW1000_PROBE_CMD_RX:
+        if (!p->settle && !dw1000_probe_args_given(a, "duration"))
+            return refuse(err, len, cmd, NULL, NULL, "needs <duration>, "
+                          "or --settle");
+        if (p->settle && dw1000_probe_args_given(a, "duration"))
+            return refuse(err, len, cmd, NULL, NULL, "<duration> does not "
+                          "go with --settle: it listens until settled");
+        if (p->settle && !dw1000_probe_settle_params_valid(&p->settle_params))
+            return refuse(err, len, cmd, NULL, NULL, "these settle values "
+                          "cannot settle: the give-up must cover the "
+                          "windows, a window one reading");
+        return 0;
+
+    case DW1000_PROBE_CMD_RXOFFSTEP_SEND:
+        if (!dw1000_probe_rxoffstep_params_valid(&p->rxoffstep, &why))
+            return refuse(err, len, cmd, NULL, NULL, "these rxoffstep values "
+                          "cannot run: %s", why);
+        return 0;
+
+    default:
+        return 0;
+    }
+}
+
+
+/*======================================================================*/
+/* Parsing                                                              */
+/*======================================================================*/
+
+static bool
+is_option(const char *w)
+{
+    return w[0] == '-' && w[1] == '-' && w[2] != '\0';
+}
+
+/* The command the words select: the first word that is no option, and
+ * for a verb with words, the second. */
+static int
+select_cmd(int argc, char *const argv[], const struct dw1000_probe_args_cfg *cfg,
+           dw1000_probe_cmd_t *out, char *err, size_t len)
+{
+    const char *w[2] = { NULL, NULL };
+    int         n = 0;
+    bool        ended = false;
+
+    for (int i = 0; i < argc && n < 2; i++) {
+        if (!ended && strcmp(argv[i], "--") == 0) {
+            ended = true;
+            continue;
+        }
+        if (!ended && is_option(argv[i]))
+            continue;
+        w[n++] = argv[i];
+    }
+    if (w[0] == NULL)
+        return refuse(err, len, DW1000_PROBE_CMD__COUNT, NULL, NULL,
+                      "no role given");
+
+    bool verb_known = false;
+    char words[64];
+    size_t wn = 0;
+
+    words[0] = '\0';
+    for (unsigned c = 0; c < DW1000_PROBE_CMD__COUNT; c++) {
+        const struct dw1000_probe_args_cmd *k = &dw1000_probe_args_cmds[c];
+
+        if (!(cfg->cmds & DW1000_PROBE_CMD_BIT(c)) ||
+            strcmp(k->verb, w[0]) != 0)
+            continue;
+        verb_known = true;
+        if (k->word == NULL) {
+            *out = (dw1000_probe_cmd_t)c;
+            return 0;
+        }
+        if (w[1] != NULL && strcmp(k->word, w[1]) == 0) {
+            *out = (dw1000_probe_cmd_t)c;
+            return 0;
+        }
+        int m = snprintf(words + wn, sizeof(words) - wn, "%s%s",
+                         wn ? " or " : "", k->word);
+        if (m > 0 && (size_t)m < sizeof(words) - wn)
+            wn += (size_t)m;
+    }
+    if (!verb_known)
+        return refuse(err, len, DW1000_PROBE_CMD__COUNT, NULL, NULL,
+                      "unknown role '%s'", w[0]);
+    if (w[1] == NULL)
+        return refuse(err, len, DW1000_PROBE_CMD__COUNT, NULL, NULL,
+                      "%s needs %s", w[0], words);
+    return refuse(err, len, DW1000_PROBE_CMD__COUNT, NULL, NULL,
+                  "%s: '%s' is not %s", w[0], w[1], words);
+}
+
+int
+dw1000_probe_args_parse(int argc, char *const argv[],
+                        const struct dw1000_probe_args_cfg *cfg,
+                        struct dw1000_probe_params *p,
+                        struct dw1000_probe_args *a, char *err, size_t len)
+{
+    struct dw1000_probe_args mine;
+    dw1000_probe_cmd_t       cmd;
+    unsigned                 words = 0, k = 0;
+    bool                     ended = false;
+
+    if (a == NULL)
+        a = &mine;
+    memset(a, 0, sizeof(*a));
+    a->cmd = DW1000_PROBE_CMD__COUNT;
+    if (err != NULL && len > 0)
+        err[0] = '\0';
+
+    if (select_cmd(argc, argv, cfg, &cmd, err, len) < 0)
+        return -1;
+    a->cmd           = cmd;
+    p->role          = dw1000_probe_args_cmds[cmd].role;
+    p->rxoffstep_send = dw1000_probe_args_cmds[cmd].send;
+    words            = dw1000_probe_args_cmds[cmd].word != NULL ? 2 : 1;
+
+    for (int i = 0; i < argc; i++) {
+        const char *w = argv[i];
+
+        if (!ended && strcmp(w, "--") == 0) {
+            ended = true;
+            continue;
+        }
+
+        if (ended || !is_option(w)) {
+            const struct dw1000_probe_arg *row;
+
+            if (words > 0) {           /* the verb and its word */
+                words--;
+                continue;
+            }
+            if ((row = positional(cmd, k)) == NULL)
+                return refuse(err, len, cmd, NULL, NULL, "one argument too "
+                              "many: '%s'", w);
+            if (dw1000_probe_args_apply(row, cmd, w, p, err, len) < 0)
+                return -1;
+            a->given[(size_t)(row - dw1000_probe_args_table) / 32] |=
+                1u << ((size_t)(row - dw1000_probe_args_table) % 32);
+            k++;
+            continue;
+        }
+
+        /* An option: --name or --name=value. */
+        const char *eq    = strchr(w, '=');
+        size_t      nlen  = eq != NULL ? (size_t)(eq - w - 2) : strlen(w + 2);
+        const struct dw1000_probe_arg *row = NULL;
+        uint32_t    where = 0;
+        char        name[32];
+
+        if (nlen < sizeof(name)) {
+            memcpy(name, w + 2, nlen);
+            name[nlen] = '\0';
+            for (size_t r = 0; r < dw1000_probe_args_rows; r++) {
+                const struct dw1000_probe_arg *x = &dw1000_probe_args_table[r];
+
+                if ((x->flags & DW1000_PROBE_ARG_POSITIONAL) ||
+                    strcmp(x->name, name) != 0)
+                    continue;
+                where |= x->cmds;
+                if (takes(x, cmd))
+                    row = x;
+            }
+        }
+        if (where == 0) {
+            int rc = DW1000_PROBE_ARGS_NOT_MINE;
+
+            if (cfg->hook != NULL)
+                rc = cfg->hook(cfg->ctx, w, cmd, p, err, len);
+            if (rc == 0)
+                continue;
+            if (rc < 0)
+                return -1;
+            return refuse(err, len, cmd, NULL, NULL, "unknown option %s", w);
+        }
+        if (row == NULL) {
+            char at[160];
+
+            return refuse(err, len, cmd, NULL, NULL, "--%s does not apply "
+                          "(only to %s)", name,
+                          fmt_cmds(at, sizeof(at), where & cfg->cmds));
+        }
+
+        const size_t i_row = (size_t)(row - dw1000_probe_args_table);
+
+        if (given_row(a, i_row))
+            return refuse(err, len, cmd, NULL, NULL, "--%s given twice: one "
+                          "value decides", name);
+        if (dw1000_probe_args_apply(row, cmd, eq != NULL ? eq + 1 : NULL, p,
+                                    err, len) < 0)
+            return -1;
+        a->given[i_row / 32] |= 1u << (i_row % 32);
+    }
+
+    /* The positionals left out: only optional ones may be. */
+    for (const struct dw1000_probe_arg *row; (row = positional(cmd, k)) != NULL;
+         k++)
+        if (!(row->flags & DW1000_PROBE_ARG_OPTIONAL))
+            return refuse(err, len, cmd, NULL, NULL, "needs <%s>",
+                          row->name);
+
+    return check(cmd, a, p, err, len);
+}
+
+
+/*======================================================================*/
+/* Usage                                                                */
+/*======================================================================*/
+
+#define USAGE_WIDTH  78
+#define USAGE_INDENT 24
+
+/* @p label, then @p text wrapped from column USAGE_INDENT. */
+static void
+usage_entry(void (*put_line)(void *, const char *), void *ctx,
+            const char *label, const char *text)
+{
+    char        line[USAGE_WIDTH + 2];
+    size_t      n;
+    const char *s = text;
+
+    n = (size_t)snprintf(line, sizeof(line), "  %s", label);
+    if (n >= sizeof(line))
+        n = sizeof(line) - 1;
+    if (n + 1 >= USAGE_INDENT) {
+        put_line(ctx, line);
+        n = 0;
+    }
+    while (*s != '\0') {
+        while (n < USAGE_INDENT)
+            line[n++] = ' ';
+        size_t room = USAGE_WIDTH - USAGE_INDENT, take = strlen(s);
+
+        if (take > room) {
+            take = room;
+            while (take > 0 && s[take] != ' ')
+                take--;
+            if (take == 0)
+                take = room;
+        }
+        memcpy(line + n, s, take);
+        line[n + take] = '\0';
+        put_line(ctx, line);
+        n = 0;
+        s += take;
+        while (*s == ' ')
+            s++;
+    }
+}
+
+void
+dw1000_probe_args_usage(void (*put_line)(void *ctx, const char *line),
+                        void *ctx, const char *prog, uint32_t cmds)
+{
+    char line[192], text[384], at[160], range[64];
+
+    snprintf(line, sizeof(line), "usage: %s [options] <role> <arguments> "
+             "[options]", prog);
+    put_line(ctx, line);
+    put_line(ctx, "  options anywhere, -- ends them; a duration takes its "
+             "unit: us, ms or s");
+    put_line(ctx, "");
+    put_line(ctx, "roles:");
+    for (unsigned c = 0; c < DW1000_PROBE_CMD__COUNT; c++) {
+        const struct dw1000_probe_args_cmd *k = &dw1000_probe_args_cmds[c];
+        size_t n;
+
+        if (!(cmds & DW1000_PROBE_CMD_BIT(c)))
+            continue;
+        n = (size_t)snprintf(line, sizeof(line), "%s", k->name);
+        for (unsigned i = 0; n < sizeof(line); i++) {
+            const struct dw1000_probe_arg *row =
+                positional((dw1000_probe_cmd_t)c, i);
+
+            if (row == NULL)
+                break;
+            n += (size_t)snprintf(line + n, sizeof(line) - n,
+                                  (row->flags & DW1000_PROBE_ARG_OPTIONAL)
+                                  ? " [<%s>]" : " <%s>", row->name);
+        }
+        usage_entry(put_line, ctx, line, k->help);
+    }
+
+    for (int pass = 0; pass < 2; pass++) {
+        put_line(ctx, "");
+        put_line(ctx, pass == 0 ? "arguments:" : "options:");
+        for (size_t i = 0; i < dw1000_probe_args_rows; i++) {
+            const struct dw1000_probe_arg *row = &dw1000_probe_args_table[i];
+            const bool pos   = (row->flags & DW1000_PROBE_ARG_POSITIONAL) != 0;
+            const uint32_t s = row->cmds & cmds;
+            size_t n;
+
+            if (pos != (pass == 0) || s == 0)
+                continue;
+            if (pos)
+                snprintf(line, sizeof(line), "<%s>", row->name);
+            else if (row->metavar == NULL)
+                snprintf(line, sizeof(line), "--%s", row->name);
+            else
+                snprintf(line, sizeof(line), "--%s%s%s%s", row->name,
+                         (row->flags & DW1000_PROBE_ARG_OPTIONAL) ? "[=" : "=",
+                         row->metavar,
+                         (row->flags & DW1000_PROBE_ARG_OPTIONAL) ? "]" : "");
+            n = (size_t)snprintf(text, sizeof(text), "%s: %s",
+                                 s == cmds ? "every role"
+                                           : fmt_cmds(at, sizeof(at), s),
+                                 row->help);
+            fmt_range(range, sizeof(range), row);
+            if (range[0] != '\0' && n < sizeof(text) &&
+                row->type != DW1000_PROBE_ARG_ENUM)
+                n += (size_t)snprintf(text + n, sizeof(text) - n, "; %s",
+                                      range);
+            if (row->def != NULL && n < sizeof(text))
+                snprintf(text + n, sizeof(text) - n, "; default %s",
+                         row->def);
+            usage_entry(put_line, ctx, line, text);
+        }
+    }
+}

@@ -6,55 +6,56 @@
  */
 
 /*
- * The Unix probe's argv (probe/app/unix/options.c), with no Pi and no
- * bitters: parse_args() on argv arrays, the struct probe_options it
- * fills and the code it returns. It checks:
+ * The probe's grammar, with no Pi and no bitters: the library's parser
+ * (probe/src/args.c, <dw1000/probe/args.h>) row by row, then the Unix
+ * probe's argv (probe/app/unix/options.c) on it. It checks:
  *
+ * THE TABLE, every row, read from the table itself, so that a row added
+ * is checked without a line here:
+ *  - its shape: a name, a help line, commands; no two rows of one name
+ *    for one command; a command's optional positionals last;
+ *  - its default, given as typed, leaves dw1000_probe_params_default()'s
+ *    params as they were;
+ *  - every option on every command: accepted where its rows say, refused
+ *    elsewhere naming the commands that take it;
+ *  - its range ends: the least and the most taken, one past each refused,
+ *    the message naming the command, the option and the range;
+ *  - every duration: a bare number refused, an unknown unit, a fraction
+ *    of a microsecond, a fraction of a second where seconds are whole;
+ *    one value in two units the same;
+ *  - the usage text names every command and every row.
+ *
+ * THE UNIX PROBE'S ARGV, parse_args() on argv arrays:
  *  - the defaults a bare run starts from;
- *  - every verb and role, and the positional arguments each takes,
- *    one too few and one too many refused (twr init 3: own, peer,
- *    count; twr resp 2: own, count);
- *  - twr init refusing own == peer, and a bad address, count or seconds;
- *  - every option's accepted forms with the value stored, and each
- *    refused form: a bad value DIEs, checked in a forked child by its
- *    exit status and the first words of its stderr;
- *  - --reply-lead and --reply-wait: twr resp's alone, one of the two,
- *    a reply time outside the host's setup to the frame timeout less it
- *    refused;
- *  - --payload's range, 14 to 127 octets, both ends taken by either
- *    twr role and one past each refused;
- *  - --pre-rx-us's range, 1 to 1900 us (the report delay less 100 us),
- *    twr resp's alone, one past each end refused;
- *  - --pre-rx-gap-us, twr resp's, with --pre-rx-us, the two together at
- *    most 1900 us;
- *  - an option given to a role it does not apply to, refused (spitime
- *    takes none of the roles' own);
- *  - the radio options reaching the probe's own parser, and its refusals;
- *  - --help and --version, and "--" ending the options;
- *  - an unknown option and an unknown verb, with their exit codes and
- *    their message's first words;
- *  - --run, one word like --node;
- *  - the command as typed (probe_cmd_join()): a word quoted for a shell
- *    only when it needs it, a quote in it escaped, one too long for
- *    PARAMS refused;
- *  - every role's PARAMS line made from a command line through
- *    probe_params_from_options(), the params main() runs the role with:
- *    each value the command gave, by its key, the command as typed, and
- *    the origin with the run's id.
+ *  - every verb and role, and the positionals each takes, one too few and
+ *    one too many refused; a count positional for every role (smoke too);
+ *  - the cross checks: twr init's equal addresses, --reply-lead against
+ *    --reply-wait and the reply time's range, --pre-rx-gap without
+ *    --pre-rx and the two together, --jitter with --lead, --io and --cpu
+ *    without it, rx's duration against --settle, the settle and
+ *    rxoffstep values that cannot run;
+ *  - an option given twice refused; two spellings of one field are not
+ *    a repeat;
+ *  - options after the role's arguments, and "--" ending them;
+ *  - this host's own options: --node, --run, --rt, --help, --version;
+ *  - the command as typed (probe_cmd_join()), its parts on PARAMS lines,
+ *    and every role's PARAMS line made from a command line: each value
+ *    it gave, by its key, and the origin with the run's id.
  *
- * One line per case; a failing case says why on its own line. Run by
- * tests/tests-probe.sh.
+ * Every refusal is EXIT_USAGE and one line on stderr. One line per case;
+ * a failing case says why on its own line. Run by tests/tests-probe.sh.
  */
 
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <dw1000/dw1000.h>
+#include <dw1000/probe/args.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/run.h>
@@ -63,6 +64,7 @@
 
 #include "options.h"
 
+#define CHECK_REASON_MAX 512
 #include "../common/check.h"
 
 /* An argv, "probe" first, and its argc. */
@@ -79,21 +81,529 @@ argc_of(char **v)
     return n;
 }
 
+static bool
+starts(const char *s, const char *prefix)
+{
+    return strncmp(s, prefix, strlen(prefix)) == 0;
+}
 
-/*----------------------------------------------------------------------*/
-/* Running parse_args()                                                 */
-/*----------------------------------------------------------------------*/
+/* A captured text up to its first newline, for a one-line reason:
+ * "%.*s" takes the two. */
+#define LINE(s)  (int)strcspn((s), "\n"), (s)
 
-/* What one parse said: its code, stdout, stderr; and for a run that
- * DIEd, the child's exit status (-1 when it did not exit). */
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        if (!(cond))                                                    \
+            return REASON("%s", #cond);                                 \
+    } while (0)
+
+#define ROWS        dw1000_probe_args_table
+#define NROWS       dw1000_probe_args_rows
+#define CMDS        dw1000_probe_args_cmds
+#define ANTD        16475
+
+
+/*======================================================================*/
+/* The library's table                                                  */
+/*======================================================================*/
+
+static const struct dw1000_probe_args_cfg every = {
+    .cmds = DW1000_PROBE_CMDS_ALL,
+};
+
+/* The params a parse starts from for @p cmd's role. */
+static void
+fresh(struct dw1000_probe_params *p, dw1000_probe_cmd_t cmd)
+{
+    dw1000_probe_params_default(p, CMDS[cmd].role, ANTD, ANTD);
+}
+
+/* The first command a row takes. */
+static dw1000_probe_cmd_t
+first_cmd(const struct dw1000_probe_arg *row)
+{
+    unsigned c = 0;
+
+    while (c < DW1000_PROBE_CMD__COUNT && !(row->cmds & (1u << c)))
+        c++;
+    return (dw1000_probe_cmd_t)c;
+}
+
+/* A value in a row's unit as typed: seconds for a field held in them,
+ * microseconds otherwise. */
+static const char *
+in_unit(char *buf, size_t len, const struct dw1000_probe_arg *row,
+        uint64_t us)
+{
+    if (row->unit_us == 1000000u)
+        snprintf(buf, len, "%" PRIu64 "s", us / 1000000u);
+    else
+        snprintf(buf, len, "%" PRIu64 "us", us);
+    return buf;
+}
+
+/* How a row's value is typed for a sample: its default, or this. */
+static const struct {
+    const char *name;
+    const char *value;
+} sample_of[] = {
+    { "tx-code",          "9"         },
+    { "rx-code",          "9"         },
+    { "antenna-delay",    "16000"     },
+    { "tx-antenna-delay", "16001"     },
+    { "rx-antenna-delay", "16002"     },
+    { "payload",          "60"        },
+    { "reply-lead",       "3ms"       },
+    { "reply-wait",       "3ms"       },
+    { "pre-rx",           "500us"     },
+    { "pre-rx-gap",       "100us"     },
+    { "jitter",           "100us"     },
+    { "lead",             "1ms"       },
+    { "io",               "keep"      },
+    { "cpu",              "100us/1ms" },
+    { "dsweep",           "2ms,7ms"   },
+    { "sweep",            "100us"     },
+    { "onsweep",          "1ms"       },
+};
+
+/* What an option needs beside it to be run: another option. */
+static const struct {
+    const char *name;
+    const char *with;
+} companion_of[] = {
+    { "pre-rx-gap", "--pre-rx=500us" },
+    { "io",         "--lead=1ms"     },
+    { "cpu",        "--lead=1ms"     },
+};
+
+static const char *
+sample(const struct dw1000_probe_arg *row)
+{
+    for (size_t i = 0; i < sizeof(sample_of) / sizeof(sample_of[0]); i++)
+        if (strcmp(sample_of[i].name, row->name) == 0)
+            return sample_of[i].value;
+    return row->def;
+}
+
+static const char *
+companion(const char *name)
+{
+    for (size_t i = 0; i < sizeof(companion_of) / sizeof(companion_of[0]);
+         i++)
+        if (strcmp(companion_of[i].name, name) == 0)
+            return companion_of[i].with;
+    return NULL;
+}
+
+/* The shortest words a command runs with: its verb, its word, its
+ * required positionals; rx's duration left out where @p settles. */
+static int
+words_of(dw1000_probe_cmd_t cmd, bool settles, char **argv)
+{
+    static char *const pos[DW1000_PROBE_CMD__COUNT][3] = {
+        [DW1000_PROBE_CMD_TWR_INIT]          = { "1", "2", "3" },
+        [DW1000_PROBE_CMD_TWR_RESP]          = { "1", "3" },
+        [DW1000_PROBE_CMD_TX]                = { "3" },
+        [DW1000_PROBE_CMD_RX]                = { "5s" },
+        [DW1000_PROBE_CMD_RXOFFSTEP_SEND]    = { "3" },
+        [DW1000_PROBE_CMD_RXOFFSTEP_RECEIVE] = { "60s" },
+        [DW1000_PROBE_CMD_SPITIME]           = { "10" },
+    };
+    int n = 0;
+
+    argv[n++] = (char *)CMDS[cmd].verb;
+    if (CMDS[cmd].word != NULL)
+        argv[n++] = (char *)CMDS[cmd].word;
+    for (int i = 0; i < 3 && pos[cmd][i] != NULL; i++)
+        if (!(cmd == DW1000_PROBE_CMD_RX && settles))
+            argv[n++] = pos[cmd][i];
+    return n;
+}
+
+static const char *
+case_table_shape(void)
+{
+    for (size_t i = 0; i < NROWS; i++) {
+        const struct dw1000_probe_arg *r = &ROWS[i];
+        const bool pos = (r->flags & DW1000_PROBE_ARG_POSITIONAL) != 0;
+
+        if (r->name == NULL || r->help == NULL || r->help[0] == '\0' ||
+            r->cmds == 0 || (r->cmds & ~DW1000_PROBE_CMDS_ALL) != 0 ||
+            r->type >= DW1000_PROBE_ARG__COUNT)
+            return REASON("row %zu (%s): no name, help or commands", i,
+                          r->name != NULL ? r->name : "?");
+        if (!pos && r->type != DW1000_PROBE_ARG_FLAG && r->metavar == NULL)
+            return REASON("--%s: no metavar", r->name);
+        if ((r->type == DW1000_PROBE_ARG_DURATION ||
+             r->type == DW1000_PROBE_ARG_DURATIONS ||
+             r->type == DW1000_PROBE_ARG_PAIR ||
+             r->type == DW1000_PROBE_ARG_REPLY) &&
+            (r->unit_us == 0 || r->max < r->min || r->max % r->unit_us != 0 ||
+             (r->type != DW1000_PROBE_ARG_REPLY && r->min % r->unit_us != 0)))
+            return REASON("--%s: its unit or range", r->name);
+        if (r->type == DW1000_PROBE_ARG_COUNT && r->max < r->min)
+            return REASON("--%s: its range", r->name);
+        /* One row of a name for each command. */
+        for (size_t j = i + 1; j < NROWS; j++)
+            if (strcmp(ROWS[j].name, r->name) == 0 &&
+                !!(ROWS[j].flags & DW1000_PROBE_ARG_POSITIONAL) == pos &&
+                (ROWS[j].cmds & r->cmds) != 0)
+                return REASON("--%s: two rows for one command", r->name);
+    }
+    /* A command's optional positionals come last. */
+    for (unsigned c = 0; c < DW1000_PROBE_CMD__COUNT; c++) {
+        bool optional = false;
+
+        for (size_t i = 0; i < NROWS; i++) {
+            if (!(ROWS[i].flags & DW1000_PROBE_ARG_POSITIONAL) ||
+                !(ROWS[i].cmds & (1u << c)))
+                continue;
+            if (optional && !(ROWS[i].flags & DW1000_PROBE_ARG_OPTIONAL))
+                return REASON("%s: <%s> after an optional one", CMDS[c].name,
+                              ROWS[i].name);
+            optional = (ROWS[i].flags & DW1000_PROBE_ARG_OPTIONAL) != 0;
+        }
+    }
+    return NULL;
+}
+
+/* Each default, given as typed, changes nothing; a settle row still sets
+ * --settle, which it implies. */
+static const char *
+case_table_defaults(void)
+{
+    char err[256];
+
+    for (size_t i = 0; i < NROWS; i++) {
+        const struct dw1000_probe_arg *r = &ROWS[i];
+
+        if (r->def == NULL)
+            continue;
+        for (unsigned c = 0; c < DW1000_PROBE_CMD__COUNT; c++) {
+            struct dw1000_probe_params want, got;
+
+            if (!(r->cmds & (1u << c)))
+                continue;
+            fresh(&want, (dw1000_probe_cmd_t)c);
+            fresh(&got,  (dw1000_probe_cmd_t)c);
+            if (dw1000_probe_args_apply(r, (dw1000_probe_cmd_t)c, r->def,
+                                        &got, err, sizeof(err)) < 0)
+                return REASON("%s --%s=%s: %s", CMDS[c].name, r->name,
+                              r->def, err);
+            if (r->flags & DW1000_PROBE_ARG_SETTLE)
+                want.settle = true;
+            if (memcmp(&want, &got, sizeof(want)) != 0)
+                return REASON("%s --%s=%s is not the default", CMDS[c].name,
+                              r->name, r->def);
+        }
+    }
+    return NULL;
+}
+
+/* Every option on every command: where one of its rows takes the
+ * command the run is accepted, elsewhere refused naming them. */
+static const char *
+case_table_where(void)
+{
+    char err[512];
+
+    for (size_t i = 0; i < NROWS; i++) {
+        const struct dw1000_probe_arg *r = &ROWS[i];
+        char opt[96];
+
+        if (r->flags & DW1000_PROBE_ARG_POSITIONAL)
+            continue;
+        /* The first row of a name speaks for all of them. */
+        if (dw1000_probe_args_find(r->name, DW1000_PROBE_CMD__COUNT) != r)
+            continue;
+        for (unsigned c = 0; c < DW1000_PROBE_CMD__COUNT; c++) {
+            const struct dw1000_probe_arg *row =
+                dw1000_probe_args_find(r->name, (dw1000_probe_cmd_t)c);
+            const struct dw1000_probe_arg *as = row != NULL ? row : r;
+            const bool settles = strcmp(as->name, "settle") == 0 ||
+                                 (as->flags & DW1000_PROBE_ARG_SETTLE);
+            const char *v = sample(as);
+            struct dw1000_probe_params p;
+            char *argv[12];
+            int   n;
+
+            if (v != NULL && as->type != DW1000_PROBE_ARG_FLAG)
+                snprintf(opt, sizeof(opt), "--%s=%s", r->name, v);
+            else
+                snprintf(opt, sizeof(opt), "--%s", r->name);
+            n = words_of((dw1000_probe_cmd_t)c, settles, argv);
+            argv[n++] = opt;
+            if (companion(r->name) != NULL)
+                argv[n++] = (char *)companion(r->name);
+            fresh(&p, (dw1000_probe_cmd_t)c);
+
+            const int rc = dw1000_probe_args_parse(n, argv, &every, &p, NULL,
+                                                   err, sizeof(err));
+#if !DW1000_WITH_ACCUMULATOR
+            if (strcmp(r->name, "cir") == 0 && row != NULL) {
+                if (rc == 0 || strstr(err, "DW1000_WITH_ACCUMULATOR") == NULL)
+                    return REASON("%s --cir: '%s'", CMDS[c].name, err);
+                continue;
+            }
+#endif
+            if (row != NULL && rc != 0)
+                return REASON("%s %s: refused: %s", CMDS[c].name, opt, err);
+            if (row == NULL) {
+                char want[64];
+
+                snprintf(want, sizeof(want), "%s: --%s does not apply (only "
+                         "to ", CMDS[c].name, r->name);
+                if (rc == 0 || !starts(err, want))
+                    return REASON("%s %s: '%s', want '%s...'", CMDS[c].name,
+                                  opt, rc == 0 ? "accepted" : err, want);
+            }
+        }
+    }
+    return NULL;
+}
+
+/* One row's value on fresh params: 0, or -1 with the message in err. */
+static int
+try_row(const struct dw1000_probe_arg *r, const char *v, char *err,
+        size_t len)
+{
+    struct dw1000_probe_params p;
+
+    fresh(&p, first_cmd(r));
+    return dw1000_probe_args_apply(r, first_cmd(r), v, &p, err, len);
+}
+
+/* A refusal of @p v names the command and the row as typed. */
+static const char *
+names_it(const struct dw1000_probe_arg *r, const char *v, const char *err)
+{
+    char want[160];
+
+    if (r->flags & DW1000_PROBE_ARG_POSITIONAL)
+        snprintf(want, sizeof(want), "%s: <%s> '%s': ",
+                 CMDS[first_cmd(r)].name, r->name, v);
+    else
+        snprintf(want, sizeof(want), "%s: --%s=%s: ",
+                 CMDS[first_cmd(r)].name, r->name, v);
+    if (!starts(err, want))
+        return REASON("'%s', want '%s...'", err, want);
+    if (strstr(err, " to ") == NULL)
+        return REASON("'%s' gives no range", err);
+    return NULL;
+}
+
+static const char *
+case_table_ranges(void)
+{
+    char err[256], lo[48], hi[48], below[48], above[48];
+    const char *why;
+
+    for (size_t i = 0; i < NROWS; i++) {
+        const struct dw1000_probe_arg *r = &ROWS[i];
+        const uint64_t u = r->unit_us;
+
+        switch ((dw1000_probe_arg_type_t)r->type) {
+        case DW1000_PROBE_ARG_COUNT:
+            snprintf(lo, sizeof(lo), "%" PRIu64, r->min);
+            snprintf(hi, sizeof(hi), "%" PRIu64, r->max);
+            snprintf(below, sizeof(below), "%" PRIu64, r->min - 1);
+            snprintf(above, sizeof(above), "%" PRIu64, r->max + 1);
+            if (r->min == 0)
+                below[0] = '\0';
+            break;
+        case DW1000_PROBE_ARG_DURATION:
+        case DW1000_PROBE_ARG_REPLY: {
+            const uint64_t least = r->type == DW1000_PROBE_ARG_REPLY
+                                   ? 1 : r->min;
+
+            in_unit(lo, sizeof(lo), r, least);
+            in_unit(hi, sizeof(hi), r, r->max);
+            in_unit(below, sizeof(below), r, least - u);
+            in_unit(above, sizeof(above), r, r->max + u);
+            if (least == 0)
+                below[0] = '\0';
+            break;
+        }
+        case DW1000_PROBE_ARG_DURATIONS: {
+            char many[256] = "", more[300];
+            size_t n = 0;
+
+            in_unit(lo, sizeof(lo), r, r->min);
+            in_unit(hi, sizeof(hi), r, r->max);
+            snprintf(below, sizeof(below), "%s,0us", hi);
+            snprintf(above, sizeof(above), "%s,%" PRIu64 "us", lo,
+                     r->max + 1);
+            /* As many as it takes, and one more. */
+            for (unsigned k = 0; k < r->n; k++)
+                n += (size_t)snprintf(many + n, sizeof(many) - n, "%s%s",
+                                      k ? "," : "", lo);
+            snprintf(more, sizeof(more), "%s,%s", many, lo);
+            if (try_row(r, many, err, sizeof(err)) < 0)
+                return REASON("--%s=%s: %s", r->name, many, err);
+            if (try_row(r, more, err, sizeof(err)) == 0)
+                return REASON("--%s=%s taken", r->name, more);
+            break;
+        }
+        case DW1000_PROBE_ARG_PAIR: {
+            char a[24], b[24];
+
+            in_unit(a, sizeof(a), r, r->min);
+            in_unit(b, sizeof(b), r, r->max);
+            snprintf(lo, sizeof(lo), "%s%c%s", a, r->n, b);
+            snprintf(hi, sizeof(hi), "%s%c%s", b, r->n, a);
+            snprintf(below, sizeof(below), "0us%c%s", r->n, b);
+            snprintf(above, sizeof(above), "%s%c%" PRIu64 "us", a, r->n,
+                     r->max + 1);
+            break;
+        }
+        default:
+            continue;
+        }
+        if (try_row(r, lo, err, sizeof(err)) < 0)
+            return REASON("%s=%s: %s", r->name, lo, err);
+        if (try_row(r, hi, err, sizeof(err)) < 0)
+            return REASON("%s=%s: %s", r->name, hi, err);
+        if (below[0] != '\0') {
+            if (try_row(r, below, err, sizeof(err)) == 0)
+                return REASON("%s=%s taken", r->name, below);
+            if ((why = names_it(r, below, err)) != NULL)
+                return why;
+        }
+        if (r->max < UINT64_MAX / 2) {
+            if (try_row(r, above, err, sizeof(err)) == 0)
+                return REASON("%s=%s taken", r->name, above);
+            if ((why = names_it(r, above, err)) != NULL)
+                return why;
+        }
+    }
+    return NULL;
+}
+
+/* A duration carries its unit, and one value in two units is one. */
+static const char *
+case_table_units(void)
+{
+    static const char *const bad[] = {
+        "5", "5m", "5ns", "5 ms", "1.5", "0.5us", "ms", "1.ms", "-1ms",
+        "1e3us", "",
+    };
+    static const char *const same[][2] = {
+        { "1.5ms", "1500us" }, { "0.001s", "1000us" }, { "1ms", "1000us" },
+    };
+    char err[256];
+
+    for (size_t i = 0; i < NROWS; i++) {
+        const struct dw1000_probe_arg *r = &ROWS[i];
+        const dw1000_probe_cmd_t c = first_cmd(r);
+        struct dw1000_probe_params a, b;
+
+        if (r->type != DW1000_PROBE_ARG_DURATION &&
+            r->type != DW1000_PROBE_ARG_REPLY &&
+            r->type != DW1000_PROBE_ARG_DURATIONS &&
+            r->type != DW1000_PROBE_ARG_PAIR)
+            continue;
+        for (size_t k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+            char v[64];
+
+            if (r->type == DW1000_PROBE_ARG_PAIR)
+                snprintf(v, sizeof(v), "%s%c%s", bad[k], r->n, bad[k]);
+            else
+                snprintf(v, sizeof(v), "%s", bad[k]);
+            if (try_row(r, v, err, sizeof(err)) == 0)
+                return REASON("%s --%s=%s taken", CMDS[c].name, r->name, v);
+        }
+        if (r->unit_us == 1000000u) {
+            /* Whole seconds: 2000ms is 2s, 1500ms none. */
+            fresh(&a, c);
+            fresh(&b, c);
+            if (dw1000_probe_args_apply(r, c, "2s", &a, err, sizeof(err)) ||
+                dw1000_probe_args_apply(r, c, "2000ms", &b, err, sizeof(err)))
+                return REASON("--%s: %s", r->name, err);
+            if (memcmp(&a, &b, sizeof(a)) != 0)
+                return REASON("--%s: 2s is not 2000ms", r->name);
+            if (try_row(r, "1500ms", err, sizeof(err)) == 0 ||
+                strstr(err, "whole seconds") == NULL)
+                return REASON("--%s=1500ms: '%s'", r->name, err);
+            continue;
+        }
+        /* In microseconds: 1.5ms is 1500us, 0.001s 1000us. */
+        if (r->max < 2000 || r->min > 1000)
+            continue;
+        for (size_t k = 0; k < sizeof(same) / sizeof(same[0]); k++) {
+            char x[32], y[32];
+
+            if (r->type == DW1000_PROBE_ARG_PAIR) {
+                /* The second value of the pair at 2ms, the first below
+                 * it: a lead pair as it runs. */
+                snprintf(x, sizeof(x), "%s%c2ms", same[k][0], r->n);
+                snprintf(y, sizeof(y), "%s%c2000us", same[k][1], r->n);
+            } else {
+                snprintf(x, sizeof(x), "%s", same[k][0]);
+                snprintf(y, sizeof(y), "%s", same[k][1]);
+            }
+            fresh(&a, c);
+            fresh(&b, c);
+            if (dw1000_probe_args_apply(r, c, x, &a, err, sizeof(err)) ||
+                dw1000_probe_args_apply(r, c, y, &b, err, sizeof(err)))
+                return REASON("--%s: %s", r->name, err);
+            if (memcmp(&a, &b, sizeof(a)) != 0)
+                return REASON("--%s: %s is not %s", r->name, x, y);
+        }
+    }
+    return NULL;
+}
+
+static char usage_text[16384];
+
+static void
+usage_put(void *ctx, const char *line)
+{
+    size_t n = strlen(usage_text);
+
+    (void)ctx;
+    snprintf(usage_text + n, sizeof(usage_text) - n, "%s\n", line);
+}
+
+static const char *
+case_table_usage(void)
+{
+    char want[64];
+
+    usage_text[0] = '\0';
+    dw1000_probe_args_usage(usage_put, NULL, "probe", DW1000_PROBE_CMDS_ALL);
+    CHECK(starts(usage_text, "usage: probe [options] <role> <arguments> "
+                             "[options]\n"));
+    for (unsigned c = 0; c < DW1000_PROBE_CMD__COUNT; c++) {
+        snprintf(want, sizeof(want), "\n  %s", CMDS[c].name);
+        if (strstr(usage_text, want) == NULL)
+            return REASON("no %s", CMDS[c].name);
+    }
+    for (size_t i = 0; i < NROWS; i++) {
+        snprintf(want, sizeof(want),
+                 (ROWS[i].flags & DW1000_PROBE_ARG_POSITIONAL)
+                 ? "\n  <%s> " : "\n  --%s", ROWS[i].name);
+        if (strstr(usage_text, want) == NULL)
+            return REASON("no %s", ROWS[i].name);
+    }
+    for (const char *l = usage_text; *l != '\0'; l = strchr(l, '\n') + 1)
+        if (strcspn(l, "\n") > 78)
+            return REASON("a line past 78: %.*s", LINE(l));
+    return NULL;
+}
+
+
+/*======================================================================*/
+/* The Unix probe's argv                                                */
+/*======================================================================*/
+
+/* What one parse said: its code, stdout, stderr. */
 struct parsed {
     int  rc;
-    int  status;
-    char out[8192];
+    char out[16384];
     char err[1024];
 };
 
-static struct parsed     p;
+static struct parsed        p;
 static struct probe_options o;
 
 static void
@@ -107,140 +617,97 @@ slurp(FILE *f, char *buf, size_t size)
     fclose(f);
 }
 
-/* parse_args() on argv, its stdout and stderr captured. When dies, it
- * runs in a forked child instead, since DIE exits: the child's exit
- * status goes to p.status, and o is left untouched. */
+/* parse_args() on argv, its stdout and stderr captured. */
 static void
-parse(char **argv, bool dies)
+parse(char **argv)
 {
     FILE *fo = tmpfile();
     FILE *fe = tmpfile();
     int   so, se;
 
     memset(&p, 0, sizeof(p));
-    p.status = -1;
     if (fo == NULL || fe == NULL) {
         snprintf(p.err, sizeof(p.err), "no temporary file");
+        p.rc = -99;
         return;
     }
     fflush(stdout);
     fflush(stderr);
-    if (dies) {
-        pid_t pid = fork();
-        int   ws;
-
-        if (pid == 0) {
-            struct probe_options child;
-
-            dup2(fileno(fo), STDOUT_FILENO);
-            dup2(fileno(fe), STDERR_FILENO);
-            parse_args(ARGC(argv), argv, &child);
-            fflush(NULL);
-            _exit(99);              /* it returned: it did not DIE */
-        }
-        if (pid > 0 && waitpid(pid, &ws, 0) == pid && WIFEXITED(ws))
-            p.status = WEXITSTATUS(ws);
-    } else {
-        so = dup(STDOUT_FILENO);
-        se = dup(STDERR_FILENO);
-        dup2(fileno(fo), STDOUT_FILENO);
-        dup2(fileno(fe), STDERR_FILENO);
-        p.rc = parse_args(ARGC(argv), argv, &o);
-        fflush(stdout);
-        fflush(stderr);
-        dup2(so, STDOUT_FILENO);
-        dup2(se, STDERR_FILENO);
-        close(so);
-        close(se);
-    }
+    so = dup(STDOUT_FILENO);
+    se = dup(STDERR_FILENO);
+    dup2(fileno(fo), STDOUT_FILENO);
+    dup2(fileno(fe), STDERR_FILENO);
+    p.rc = parse_args(ARGC(argv), argv, &o);
+    fflush(stdout);
+    fflush(stderr);
+    dup2(so, STDOUT_FILENO);
+    dup2(se, STDERR_FILENO);
+    close(so);
+    close(se);
     slurp(fo, p.out, sizeof(p.out));
     slurp(fe, p.err, sizeof(p.err));
 }
-
-static bool
-starts(const char *s, const char *prefix)
-{
-    return strncmp(s, prefix, strlen(prefix)) == 0;
-}
-
-/* A captured text up to its first newline, for a one-line reason:
- * "%.*s" takes the two. */
-#define LINE(s)  (int)strcspn((s), "\n"), (s)
 
 /* A run that goes on: GO_ON and nothing said. */
 #define WANT_GO_ON()                                                    \
     do {                                                                \
         if (p.rc != PROBE_PARSE_GO_ON)                                  \
-            return REASON("rc %d, stderr '%.*s'", p.rc, LINE(p.err)); \
+            return REASON("rc %d, stderr '%.*s'", p.rc, LINE(p.err));   \
         if (p.err[0] != '\0' || p.out[0] != '\0')                       \
             return REASON("said '%.*s%.*s'", LINE(p.out), LINE(p.err)); \
     } while (0)
 
-/* A refusal: EXIT_USAGE and stderr opening with prefix. */
+/* A refusal: EXIT_USAGE and one line on stderr, opening with prefix. */
 #define WANT_USAGE(prefix)                                              \
     do {                                                                \
         if (p.rc != EXIT_USAGE)                                         \
             return REASON("rc %d, want EXIT_USAGE", p.rc);              \
         if (!starts(p.err, (prefix)))                                   \
-            return REASON("stderr '%.*s', want '%s'", LINE(p.err), (prefix)); \
+            return REASON("stderr '%.*s', want '%s'", LINE(p.err),      \
+                          (prefix));                                    \
+        if (strchr(p.err, '\n') != p.err + strlen(p.err) - 1)           \
+            return REASON("stderr not one line: '%s'", p.err);         \
     } while (0)
-
-#define CHECK(cond)                                                     \
-    do {                                                                \
-        if (!(cond))                                                    \
-            return REASON("%s", #cond);                                 \
-    } while (0)
-
-
-/*----------------------------------------------------------------------*/
-/* 1. Defaults                                                          */
-/*----------------------------------------------------------------------*/
 
 static const char *
 case_defaults(void)
 {
     const struct dw1000_probe_settle_params sd =
         DW1000_PROBE_SETTLE_PARAMS_DEFAULT;
+    const struct dw1000_probe_twr_params td = DW1000_PROBE_TWR_PARAMS_DEFAULT;
     struct dw1000_probe_radio rd;
 
-    parse(ARGV("rx", "5"), false);
+    parse(ARGV("rx", "5s"));
     WANT_GO_ON();
     CHECK(strcmp(o.prog, "probe") == 0);
-    CHECK(o.twr.warmup == 5 && !o.warmup_set && !o.twr.ss && !o.twr.cir);
-    CHECK(o.twr.payload == 0 && o.twr.pre_rx_us == 0 &&
-          o.twr.pre_rx_gap_us == 0);
-    CHECK(o.twr.reply == DW1000_PROBE_REPLY_IMMEDIATE && o.twr.reply_us == 0);
-    CHECK(o.gap_us == DW1000_PROBE_TX_GAP_US && !o.gap_set);
-    CHECK(o.jitter_us == 0);
-    CHECK(o.delayed.lead_us == 0 && o.delayed.io == DW1000_PROBE_IO_NONE);
-    CHECK(o.delayed.cpu_busy_us == 0 && o.delayed.cpu_period_us == 0);
-    CHECK(!o.settle && !o.rt);
-    CHECK(o.settle_params.interval_ms == sd.interval_ms);
-    CHECK(o.settle_params.window_s == sd.window_s);
-    CHECK(o.settle_params.windows == sd.windows);
-    CHECK(o.settle_params.threshold_cdeg == sd.threshold_cdeg);
-    CHECK(o.settle_params.give_up_s == sd.give_up_s);
-    CHECK(o.power == DW1000_TX_POWER_AUTO);
-    CHECK(o.dblbuff);
-    CHECK(!o.rxauto);
+    CHECK(o.action == ACTION_ROLE && o.args.cmd == DW1000_PROBE_CMD_RX);
+    CHECK(o.params.twr.warmup == td.warmup && !o.params.twr.ss &&
+          !o.params.twr.cir && o.params.twr.payload == 0);
+    CHECK(o.params.twr.gap_us == td.gap_us &&
+          o.params.twr.pre_rx_us == 0 && o.params.twr.pre_rx_gap_us == 0);
+    CHECK(o.params.twr.reply == DW1000_PROBE_REPLY_IMMEDIATE &&
+          o.params.twr.reply_us == 0);
+    CHECK(o.params.gap_us == DW1000_PROBE_TX_GAP_US &&
+          o.params.jitter_us == 0);
+    CHECK(o.params.delayed.lead_us == 0 &&
+          o.params.delayed.io == DW1000_PROBE_IO_NONE &&
+          o.params.delayed.cpu_busy_us == 0);
+    CHECK(!o.params.settle && !o.params.rt);
+    CHECK(memcmp(&o.params.settle_params, &sd, sizeof(sd)) == 0);
+    CHECK(o.params.power == DW1000_TX_POWER_AUTO);
+    CHECK(o.params.dblbuff && !o.params.rxauto && !o.params.rearm_stamp);
+    CHECK(o.params.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT);
+    CHECK(strcmp(o.params.rxoffstep.app, "probe-unix") == 0 &&
+          strcmp(o.params.spitime.app, "probe-unix") == 0);
     /* 154.6 m round trip: 16475 ticks each way. */
-    CHECK(o.radio.tx_antenna_delay == 16475);
-    CHECK(o.radio.rx_antenna_delay == 16475);
+    CHECK(o.params.radio.tx_antenna_delay == 16475 &&
+          o.params.radio.rx_antenna_delay == 16475);
     dw1000_probe_radio_default(&rd, 16475, 16475);
-    CHECK(o.radio.channel == rd.channel && o.radio.prf_mhz == rd.prf_mhz);
-    CHECK(o.radio.bitrate_kbps == rd.bitrate_kbps);
-    CHECK(o.radio.preamble == rd.preamble && o.radio.pac == rd.pac);
-    CHECK(o.radio.tx_code == rd.tx_code && o.radio.rx_code == rd.rx_code);
-    CHECK(o.radio.sfd_decawave == rd.sfd_decawave);
+    CHECK(memcmp(&o.params.radio, &rd, sizeof(rd)) == 0);
     /* No --node: the host's name, never empty. */
     CHECK(o.node_name[0] != '\0');
     return NULL;
 }
-
-
-/*----------------------------------------------------------------------*/
-/* 2. Verbs, roles and their positional arguments                       */
-/*----------------------------------------------------------------------*/
 
 static const char *
 case_readbacks(void)
@@ -255,13 +722,16 @@ case_readbacks(void)
     };
 
     for (size_t i = 0; i < sizeof(rb) / sizeof(rb[0]); i++) {
-        parse(ARGV((char *)rb[i].verb), false);
+        parse(ARGV((char *)rb[i].verb, "--channel=2"));
         WANT_GO_ON();
-        CHECK(o.action == rb[i].action && !o.is_twr);
-        CHECK(strcmp(o.verb, rb[i].verb) == 0);
+        CHECK(o.action == rb[i].action && o.params.radio.channel == 2);
 
-        parse(ARGV((char *)rb[i].verb, "1"), false);
-        WANT_USAGE("usage: probe ");
+        parse(ARGV((char *)rb[i].verb, "1"));
+        WANT_USAGE("probe: ");
+        CHECK(strstr(p.err, "one argument too many: '1'") != NULL);
+        parse(ARGV((char *)rb[i].verb, "--ss"));
+        WANT_USAGE("probe: ");
+        CHECK(strstr(p.err, "--ss does not apply") != NULL);
     }
     return NULL;
 }
@@ -269,518 +739,460 @@ case_readbacks(void)
 static const char *
 case_twr_init(void)
 {
-    parse(ARGV("twr", "init", "1", "0x2", "3"), false);
+    parse(ARGV("twr", "init", "1", "0x2", "3"));
     WANT_GO_ON();
-    CHECK(o.action == ACTION_ROLE && o.role == DW1000_PROBE_ROLE_TWR_INIT);
-    CHECK(o.is_twr);
-    CHECK(o.twr.own_addr == 1 && o.twr.peer_addr == 2);
-    CHECK(o.count == 3 && o.twr.count == 3);
+    CHECK(o.action == ACTION_ROLE &&
+          o.params.role == DW1000_PROBE_ROLE_TWR_INIT);
+    CHECK(o.params.twr.own_addr == 1 && o.params.twr.peer_addr == 2);
+    CHECK(o.params.twr.count == 3);
 
-    parse(ARGV("twr", "init", "1", "2"), false);
-    WANT_USAGE("usage: probe ");
-    parse(ARGV("twr", "init", "1", "2", "3", "4"), false);
-    WANT_USAGE("usage: probe ");
+    parse(ARGV("twr", "init", "1", "2"));
+    WANT_USAGE("probe: twr init: needs <count>");
+    parse(ARGV("twr", "init", "1", "2", "3", "4"));
+    WANT_USAGE("probe: twr init: one argument too many: '4'");
     return NULL;
 }
 
 static const char *
 case_twr_resp(void)
 {
-    parse(ARGV("twr", "resp", "0xc939", "7"), false);
+    parse(ARGV("twr", "resp", "0xc939", "7"));
     WANT_GO_ON();
-    CHECK(o.action == ACTION_ROLE && o.role == DW1000_PROBE_ROLE_TWR_RESP);
-    CHECK(o.is_twr);
-    CHECK(o.twr.own_addr == 0xc939);
-    CHECK(o.count == 7 && o.twr.count == 7);
+    CHECK(o.params.role == DW1000_PROBE_ROLE_TWR_RESP);
+    CHECK(o.params.twr.own_addr == 0xc939 && o.params.twr.count == 7);
 
-    parse(ARGV("twr", "resp", "1"), false);
-    WANT_USAGE("usage: probe ");
-    parse(ARGV("twr", "resp", "1", "2", "3"), false);
-    WANT_USAGE("usage: probe ");
+    parse(ARGV("twr", "resp", "1"));
+    WANT_USAGE("probe: twr resp: needs <count>");
+    parse(ARGV("twr", "resp", "1", "2", "3"));
+    WANT_USAGE("probe: twr resp: one argument too many: '3'");
     return NULL;
 }
 
 static const char *
 case_twr_refusals(void)
 {
-    parse(ARGV("twr", "init", "5", "5", "3"), false);
-    WANT_USAGE("probe: these twr values cannot run");
-    parse(ARGV("twr", "init", "1", "zz", "3"), false);
-    WANT_USAGE("probe: invalid address");
-    parse(ARGV("twr", "resp", "0", "3"), false);
-    WANT_USAGE("probe: invalid address");
-    parse(ARGV("twr", "resp", "1", "0"), false);
-    WANT_USAGE("probe: invalid count '0'");
+    parse(ARGV("twr", "init", "5", "5", "3"));
+    WANT_USAGE("probe: twr init: <own_addr> and <peer_addr> are the same");
+    parse(ARGV("twr", "init", "1", "zz", "3"));
+    WANT_USAGE("probe: twr init: <peer_addr> 'zz': an address, 0x0001 to "
+               "0xffff");
+    parse(ARGV("twr", "resp", "0", "3"));
+    WANT_USAGE("probe: twr resp: <own_addr> '0': an address");
+    parse(ARGV("twr", "resp", "1", "0"));
+    WANT_USAGE("probe: twr resp: <count> '0': a whole number, 1 to ");
+    /* The gap the responder's wait for the next POLL cannot cover. */
+    parse(ARGV("--gap=2s", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --gap=2s leaves the responder's wait for "
+               "the next POLL (2s) too short");
     return NULL;
 }
 
-/* twr takes its end as a second word: neither the bare verb, nor an end
- * that is not init or resp, nor the one-word forms are accepted. */
+/* twr and rxoffstep take their second word: neither alone, nor another
+ * word, nor the one-word forms. */
 static const char *
 case_twr_end(void)
 {
-    parse(ARGV("twr"), false);
+    parse(ARGV("twr"));
     WANT_USAGE("probe: twr needs init or resp");
-    parse(ARGV("twr", "bogus", "1", "3"), false);
-    WANT_USAGE("probe: twr: 'bogus' is neither init nor resp");
-    parse(ARGV("twr_init", "1", "2", "3"), false);
-    WANT_USAGE("probe: unknown role 'twr_init' (now: twr init)");
-    parse(ARGV("twr_resp", "1", "3"), false);
-    WANT_USAGE("probe: unknown role 'twr_resp' (now: twr resp)");
-    /* An end word given to a role that has none is one argument too many. */
-    parse(ARGV("tx", "init", "3"), false);
-    WANT_USAGE("usage: probe ");
+    parse(ARGV("twr", "bogus", "1", "3"));
+    WANT_USAGE("probe: twr: 'bogus' is not init or resp");
+    parse(ARGV("twr_init", "1", "2", "3"));
+    WANT_USAGE("probe: unknown role 'twr_init'");
+    parse(ARGV("rxoffstep"));
+    WANT_USAGE("probe: rxoffstep needs send or receive");
+    parse(ARGV("rxoffstep", "both", "3"));
+    WANT_USAGE("probe: rxoffstep: 'both' is not send or receive");
+    /* An end word given to a role that has none is not its count. */
+    parse(ARGV("tx", "init", "3"));
+    WANT_USAGE("probe: tx: <count> 'init': a whole number");
     return NULL;
 }
 
 static const char *
 case_tx(void)
 {
-    parse(ARGV("tx", "4"), false);
+    parse(ARGV("tx", "4"));
     WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_TX && !o.is_twr && o.count == 4);
+    CHECK(o.params.role == DW1000_PROBE_ROLE_TX && o.params.count == 4);
 
-    parse(ARGV("tx"), false);
-    WANT_USAGE("usage: probe ");
-    parse(ARGV("tx", "1", "2"), false);
-    WANT_USAGE("usage: probe ");
-    parse(ARGV("tx", "-1"), false);
-    WANT_USAGE("probe: invalid count '-1'");
+    parse(ARGV("tx"));
+    WANT_USAGE("probe: tx: needs <count>");
+    parse(ARGV("tx", "1", "2"));
+    WANT_USAGE("probe: tx: one argument too many: '2'");
+    parse(ARGV("tx", "-1"));
+    WANT_USAGE("probe: tx: <count> '-1': a whole number");
     return NULL;
 }
 
 static const char *
 case_rx(void)
 {
-    parse(ARGV("rx", "5"), false);
+    parse(ARGV("rx", "5s"));
     WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_RX && o.seconds == 5);
+    CHECK(o.params.role == DW1000_PROBE_ROLE_RX && o.params.seconds == 5);
+    parse(ARGV("rx", "120000ms"));
+    WANT_GO_ON();
+    CHECK(o.params.seconds == 120);
 
-    parse(ARGV("rx"), false);
-    WANT_USAGE("usage: probe ");
-    parse(ARGV("rx", "0"), false);
-    WANT_USAGE("probe: invalid seconds '0'");
-    parse(ARGV("--settle", "rx"), false);
+    parse(ARGV("rx"));
+    WANT_USAGE("probe: rx: needs <duration>, or --settle");
+    parse(ARGV("rx", "5"));
+    WANT_USAGE("probe: rx: <duration> '5': a duration takes its unit, us, "
+               "ms or s, 1s to ");
+    parse(ARGV("rx", "2min"));
+    WANT_USAGE("probe: rx: <duration> '2min': a duration takes its unit");
+    parse(ARGV("rx", "0s"));
+    WANT_USAGE("probe: rx: <duration> '0s': out of range, 1s to ");
+    parse(ARGV("rx", "1500ms"));
+    WANT_USAGE("probe: rx: <duration> '1500ms': whole seconds only");
+    parse(ARGV("--settle", "rx"));
     WANT_GO_ON();
-    CHECK(o.settle && o.seconds == 0);
-    parse(ARGV("--settle", "rx", "5"), false);
-    WANT_USAGE("usage: probe ");
+    CHECK(o.params.settle && o.params.seconds == 0);
+    parse(ARGV("--settle", "rx", "5s"));
+    WANT_USAGE("probe: rx: <duration> does not go with --settle");
     return NULL;
 }
 
 static const char *
 case_temperature(void)
 {
-    parse(ARGV("temperature"), false);
+    parse(ARGV("temperature"));
     WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_TEMPERATURE && o.seconds == 0);
-    parse(ARGV("temperature", "0"), false);
+    CHECK(o.params.role == DW1000_PROBE_ROLE_TEMPERATURE &&
+          o.params.seconds == 0);
+    parse(ARGV("temperature", "0s"));
     WANT_GO_ON();
-    parse(ARGV("temperature", "10"), false);
+    parse(ARGV("temperature", "10s"));
     WANT_GO_ON();
-    CHECK(o.seconds == 10);
-    parse(ARGV("temperature", "1", "2"), false);
-    WANT_USAGE("usage: probe ");
+    CHECK(o.params.seconds == 10);
+    parse(ARGV("temperature", "1s", "2s"));
+    WANT_USAGE("probe: temperature: one argument too many: '2s'");
     return NULL;
 }
-
 
 static const char *
 case_rxoffstep(void)
 {
-    parse(ARGV("rxoffstep", "send", "3"), false);
-    WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_RXOFFSTEP && o.rxoffstep_send);
-    CHECK(o.rxoffstep.cycles == 3 && o.rxoffstep.first_us == 17000 &&
-          o.rxoffstep.fired_us == 2000 && o.rxoffstep.gap_us == 10000 &&
-          !o.rxoffstep.rxon && !o.rxoffstep.idleoff && !o.rxoffstep.cancel);
-    CHECK(o.rxoffstep.sweeps == 0 && o.rxoffstep.onsweeps == 0 &&
-          o.rxoffstep.dsweeps == 0);
+    const struct dw1000_probe_rxoffstep_params *r = &o.params.rxoffstep;
 
-    parse(ARGV("--leads=8,1.5", "--gap=5", "--rxon", "--idleoff",
-               "--sweep=0.1,0.2", "--onsweep=0.5", "--cancel",
-               "--dsweep=2,7,12,17", "rxoffstep", "send", "2"),
-          false);
+    parse(ARGV("rxoffstep", "send", "3"));
     WANT_GO_ON();
-    CHECK(o.rxoffstep.cancel && o.rxoffstep.dsweeps == 4 &&
-          o.rxoffstep.dsweep_us[0] == 2000 && o.rxoffstep.dsweep_us[1] == 7000 &&
-          o.rxoffstep.dsweep_us[2] == 12000 && o.rxoffstep.dsweep_us[3] == 17000);
-    CHECK(o.rxoffstep.first_us == 8000 && o.rxoffstep.fired_us == 1500 &&
-          o.rxoffstep.gap_us == 5000 && o.rxoffstep.rxon && o.rxoffstep.idleoff);
-    CHECK(o.rxoffstep.sweeps == 2 && o.rxoffstep.sweep_us[0] == 100 &&
-          o.rxoffstep.sweep_us[1] == 200 && o.rxoffstep.onsweeps == 1 &&
-          o.rxoffstep.onsweep_us[0] == 500);
+    CHECK(o.params.role == DW1000_PROBE_ROLE_RXOFFSTEP &&
+          o.params.rxoffstep_send);
+    CHECK(r->cycles == 3 && r->first_us == 17000 && r->fired_us == 2000 &&
+          r->gap_us == 10000 && !r->rxon && !r->idleoff && !r->cancel);
+    CHECK(r->sweeps == 0 && r->onsweeps == 0 && r->dsweeps == 0);
 
-    parse(ARGV("rxoffstep", "receive", "60"), false);
+    parse(ARGV("--leads=8ms,1.5ms", "--gap=5ms", "--rxon", "--idleoff",
+               "--sweep=100us,0.2ms", "--onsweep=500us", "--cancel",
+               "--dsweep=2ms,7ms,12ms,17ms", "rxoffstep", "send", "2"));
     WANT_GO_ON();
-    CHECK(!o.rxoffstep_send && o.seconds == 60);
+    CHECK(r->cancel && r->dsweeps == 4 && r->dsweep_us[0] == 2000 &&
+          r->dsweep_us[1] == 7000 && r->dsweep_us[2] == 12000 &&
+          r->dsweep_us[3] == 17000);
+    CHECK(r->first_us == 8000 && r->fired_us == 1500 && r->gap_us == 5000 &&
+          r->rxon && r->idleoff);
+    CHECK(r->sweeps == 2 && r->sweep_us[0] == 100 && r->sweep_us[1] == 200 &&
+          r->onsweeps == 1 && r->onsweep_us[0] == 500);
 
-    parse(ARGV("rxoffstep", "send"), false);
-    WANT_USAGE("usage: probe ");
-    parse(ARGV("rxoffstep", "both", "3"), false);
-    WANT_USAGE("probe: rxoffstep: 'both' is neither send nor receive");
-    parse(ARGV("rxoffstep", "send", "0"), false);
-    WANT_USAGE("probe: invalid cycles '0'");
-    parse(ARGV("--rxon", "rxoffstep", "receive", "60"), false);
-    WANT_USAGE("probe: an option given does not apply to 'rxoffstep receive'");
-    parse(ARGV("--leads=1,2", "rxoffstep", "send", "3"), false);
-    WANT_USAGE("probe: these rxoffstep values cannot run");
+    parse(ARGV("rxoffstep", "receive", "60s"));
+    WANT_GO_ON();
+    CHECK(!o.params.rxoffstep_send && o.params.seconds == 60);
+
+    parse(ARGV("rxoffstep", "send"));
+    WANT_USAGE("probe: rxoffstep send: needs <cycles>");
+    parse(ARGV("rxoffstep", "send", "0"));
+    WANT_USAGE("probe: rxoffstep send: <cycles> '0': a whole number, 1 to ");
+    parse(ARGV("--rxon", "rxoffstep", "receive", "60s"));
+    WANT_USAGE("probe: rxoffstep receive: --rxon does not apply (only to "
+               "rxoffstep send)");
+    parse(ARGV("--gap=5ms", "rxoffstep", "receive", "60s"));
+    WANT_USAGE("probe: rxoffstep receive: --gap does not apply (only to "
+               "twr init, tx, rxoffstep send)");
+    parse(ARGV("--leads=1ms,2ms", "rxoffstep", "send", "3"));
+    WANT_USAGE("probe: rxoffstep send: these rxoffstep values cannot run");
     /* The short lead is X's margin ahead of its first instant: from
      * 1 ms, and below the long lead, which X and Y span in all */
-    parse(ARGV("--leads=8,0.5", "rxoffstep", "send", "3"), false);
-    WANT_USAGE("probe: these rxoffstep values cannot run");
-    parse(ARGV("--leads=2,2", "rxoffstep", "send", "3"), false);
-    WANT_USAGE("probe: these rxoffstep values cannot run");
-    parse(ARGV("--rxon", "tx", "3"), false);
-    WANT_USAGE("probe: an option given does not apply to 'tx'");
-    parse(ARGV("--sweep=41", "rxoffstep", "send", "1"), true);
-    CHECK(p.status == EXIT_ERROR &&
-          starts(p.err, "invalid --sweep value '41'"));
-    parse(ARGV("--dsweep=2,41", "rxoffstep", "send", "1"), true);
-    CHECK(p.status == EXIT_ERROR &&
-          starts(p.err, "invalid --dsweep value '2,41'"));
-    parse(ARGV("--dsweep=2", "rxoffstep", "receive", "60"), false);
-    WANT_USAGE("probe: an option given does not apply to 'rxoffstep receive'");
+    parse(ARGV("--leads=8ms,0.5ms", "rxoffstep", "send", "3"));
+    WANT_USAGE("probe: rxoffstep send: these rxoffstep values cannot run");
+    parse(ARGV("--leads=2ms,2ms", "rxoffstep", "send", "3"));
+    WANT_USAGE("probe: rxoffstep send: these rxoffstep values cannot run");
+    parse(ARGV("--leads=17,2", "rxoffstep", "send", "3"));
+    WANT_USAGE("probe: rxoffstep send: --leads=17,2: two durations joined "
+               "by ','");
+    parse(ARGV("--sweep=41ms", "rxoffstep", "send", "1"));
+    WANT_USAGE("probe: rxoffstep send: --sweep=41ms: 1 to 8 durations");
+    parse(ARGV("--dsweep=2ms,41ms", "rxoffstep", "send", "1"));
+    WANT_USAGE("probe: rxoffstep send: --dsweep=2ms,41ms: 1 to 8 durations");
+    parse(ARGV("--rxon", "tx", "3"));
+    WANT_USAGE("probe: tx: --rxon does not apply");
     return NULL;
 }
 
 static const char *
 case_spitime(void)
 {
-    parse(ARGV("spitime", "1"), false);
+    parse(ARGV("spitime", "1"));
     WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_SPITIME && o.count == 1);
-    parse(ARGV("--no-dblbuff", "spitime", "1000"), false);
+    CHECK(o.params.role == DW1000_PROBE_ROLE_SPITIME &&
+          o.params.spitime.count == 1);
+    parse(ARGV("--no-dblbuff", "spitime", "1000"));
     WANT_GO_ON();
-    CHECK(o.count == 1000 && !o.dblbuff);
+    CHECK(o.params.spitime.count == 1000 && !o.params.dblbuff);
 
-    parse(ARGV("spitime"), false);
-    WANT_USAGE("usage: probe ");
-    parse(ARGV("spitime", "1", "2"), false);
-    WANT_USAGE("usage: probe ");
-    parse(ARGV("spitime", "0"), false);
-    WANT_USAGE("probe: invalid count '0' (1..1000)");
-    parse(ARGV("spitime", "1001"), false);
-    WANT_USAGE("probe: invalid count '1001' (1..1000)");
-    parse(ARGV("--gap=5", "spitime", "10"), false);
-    WANT_USAGE("probe: an option given does not apply to 'spitime'");
-    parse(ARGV("--rxon", "spitime", "10"), false);
-    WANT_USAGE("probe: an option given does not apply to 'spitime'");
-    parse(ARGV("spitime", "10", "--lead=500"), false);
-    WANT_USAGE("probe: an option given does not apply to 'spitime'");
+    parse(ARGV("spitime"));
+    WANT_USAGE("probe: spitime: needs <count>");
+    parse(ARGV("spitime", "1001"));
+    WANT_USAGE("probe: spitime: <count> '1001': a whole number, 1 to 1000");
+    parse(ARGV("--gap=5ms", "spitime", "10"));
+    WANT_USAGE("probe: spitime: --gap does not apply");
+    parse(ARGV("spitime", "10", "--lead=500us"));
+    WANT_USAGE("probe: spitime: --lead does not apply (only to tx)");
+    parse(ARGV("spitime", "10", "--rxauto"));
+    WANT_USAGE("probe: spitime: --rxauto does not apply");
     return NULL;
 }
 
+/* smoke's count is its positional, as every role's is. */
 static const char *
 case_smoke(void)
 {
-    parse(ARGV("smoke"), false);
+    parse(ARGV("smoke"));
     WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_SMOKE &&
-          o.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT &&
-          !o.count_set && !o.smoke.tx);
-    parse(ARGV("smoke", "--count=1"), false);
+    CHECK(o.params.role == DW1000_PROBE_ROLE_SMOKE &&
+          o.params.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT &&
+          !o.params.smoke.tx && !o.params.force);
+    parse(ARGV("smoke", "1"));
     WANT_GO_ON();
-    CHECK(o.smoke.count == 1 && o.count_set);
-    parse(ARGV("--count=10000000", "smoke"), false);
+    CHECK(o.params.smoke.count == 1);
+    parse(ARGV("smoke", "10000000", "--tx", "--force"));
     WANT_GO_ON();
-    CHECK(o.smoke.count == 10000000);
+    CHECK(o.params.smoke.count == 10000000 && o.params.smoke.tx &&
+          o.params.force);
 
-    parse(ARGV("smoke", "10"), false);
-    WANT_USAGE("usage: probe ");
-    parse(ARGV("--count=0", "smoke"), true);
-    CHECK(p.status == EXIT_ERROR &&
-          starts(p.err, "invalid --count value '0' (1..10000000)"));
-    parse(ARGV("--count=10000001", "smoke"), true);
-    CHECK(p.status == EXIT_ERROR &&
-          starts(p.err, "invalid --count value '10000001'"));
-    parse(ARGV("--count=5", "--count=6", "smoke"), true);
-    CHECK(p.status == EXIT_ERROR &&
-          starts(p.err, "--count given twice"));
-    parse(ARGV("--count=5", "spitime", "10"), false);
-    WANT_USAGE("probe: an option given does not apply to 'spitime'");
-    parse(ARGV("--gap=5", "smoke"), false);
-    WANT_USAGE("probe: an option given does not apply to 'smoke'");
-
-    /* --tx: bare, smoke's alone, once */
-    parse(ARGV("--tx", "smoke"), false);
-    WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_SMOKE && o.smoke.tx &&
-          o.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT);
-    parse(ARGV("smoke", "--tx", "--count=7"), false);
-    WANT_GO_ON();
-    CHECK(o.smoke.tx && o.smoke.count == 7);
-    parse(ARGV("--tx", "--tx", "smoke"), true);
-    CHECK(p.status == EXIT_ERROR && starts(p.err, "--tx given twice"));
-    parse(ARGV("--tx", "spitime", "10"), false);
-    WANT_USAGE("probe: an option given does not apply to 'spitime'");
-    parse(ARGV("--tx", "tx", "10"), false);
-    WANT_USAGE("probe: an option given does not apply to 'tx'");
-    parse(ARGV("--tx=1", "smoke"), false);
-    WANT_USAGE("probe: unknown option --tx=1\n");
-    parse(ARGV("smoke", "--force"), false);
-    WANT_GO_ON();
-    CHECK(o.force && !o.smoke.tx);
-    parse(ARGV("--force", "--force", "smoke"), true);
-    CHECK(p.status == EXIT_ERROR && starts(p.err, "--force given twice"));
-    parse(ARGV("--force", "rx"), false);
-    WANT_USAGE("probe: an option given does not apply to 'rx'");
-    parse(ARGV("--force=1", "smoke"), false);
-    WANT_USAGE("probe: unknown option --force=1\n");
+    parse(ARGV("smoke", "--count=10"));
+    WANT_USAGE("probe: smoke: unknown option --count=10");
+    parse(ARGV("smoke", "0"));
+    WANT_USAGE("probe: smoke: <count> '0': a whole number, 1 to 10000000");
+    parse(ARGV("smoke", "10000001"));
+    WANT_USAGE("probe: smoke: <count> '10000001': a whole number");
+    parse(ARGV("smoke", "1", "2"));
+    WANT_USAGE("probe: smoke: one argument too many: '2'");
+    parse(ARGV("--tx", "--tx", "smoke"));
+    WANT_USAGE("probe: smoke: --tx given twice");
+    parse(ARGV("--tx=1", "smoke"));
+    WANT_USAGE("probe: smoke: --tx=1: takes no value");
+    parse(ARGV("--tx", "spitime", "10"));
+    WANT_USAGE("probe: spitime: --tx does not apply (only to smoke)");
+    parse(ARGV("--force", "rx", "1s"));
+    WANT_USAGE("probe: rx: --force does not apply (only to smoke)");
     return NULL;
 }
-
-
-/*----------------------------------------------------------------------*/
-/* 3. The probe's own options                                           */
-/*----------------------------------------------------------------------*/
 
 static const char *
 case_options_twr(void)
 {
-    parse(ARGV("--ss", "--warmup=7", "--gap=30",
-               "twr", "init", "1", "2", "3"), false);
+    parse(ARGV("--ss", "--warmup=7", "--gap=30ms",
+               "twr", "init", "1", "2", "3"));
     WANT_GO_ON();
-    CHECK(o.twr.ss && o.twr.warmup == 7 && o.warmup_set);
-    CHECK(o.gap_us == 30000 && o.gap_set && o.twr.gap_us == 30000);
-    parse(ARGV("--warmup=0", "twr", "init", "1", "2", "3"), false);
+    CHECK(o.params.twr.ss && o.params.twr.warmup == 7);
+    CHECK(o.params.twr.gap_us == 30000 &&
+          o.params.gap_us == DW1000_PROBE_TX_GAP_US);
+    parse(ARGV("--warmup=0", "twr", "init", "1", "2", "3"));
     WANT_GO_ON();
-    CHECK(o.twr.warmup == 0);
-    parse(ARGV("--ss", "twr", "resp", "1", "3"), false);
+    CHECK(o.params.twr.warmup == 0);
+    parse(ARGV("--ss", "--payload=60", "twr", "resp", "1", "3"));
     WANT_GO_ON();
-    CHECK(o.twr.ss);
+    CHECK(o.params.twr.ss && o.params.twr.payload == 60);
+    /* The ranges: the shortest frame's 14 octets to a standard frame's
+     * 127; a warm-up up to 100000. */
+    parse(ARGV("--payload=14", "twr", "init", "1", "2", "3"));
+    WANT_GO_ON();
+    parse(ARGV("--payload=127", "twr", "resp", "1", "3"));
+    WANT_GO_ON();
+    CHECK(o.params.twr.payload == 127);
+    parse(ARGV("--payload=13", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --payload=13: a whole number, 14 to 127");
+    parse(ARGV("--payload=128", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --payload=128: a whole number, 14 to 127");
+    parse(ARGV("--warmup=100001", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --warmup=100001: a whole number, 0 to "
+               "100000");
+    parse(ARGV("--payload=100", "tx", "1"));
+    WANT_USAGE("probe: tx: --payload does not apply (only to twr init, twr "
+               "resp)");
+    parse(ARGV("--warmup=3", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --warmup does not apply (only to twr "
+               "init)");
+    parse(ARGV("--gap=30ms", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --gap does not apply");
+#if !DW1000_WITH_ACCUMULATOR
+    parse(ARGV("--cir", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --cir needs the driver's accumulator read");
+#endif
     return NULL;
 }
 
 /* --reply-lead and --reply-wait: the mode and the value stored; the two
- * together DIE; a bad value DIEs naming the option; a reply time outside
- * the host's setup to the frame timeout less it refused with the range.
- * The airtime's part of the range is the radio's, checked once it is
- * up (dw1000_probe_twr_reply_range()). */
+ * together refused; a reply time outside the host's setup to the frame
+ * timeout less it refused with the range. The airtime's part of the
+ * range is the radio's, checked once it is up. */
 static const char *
 case_options_reply(void)
 {
-    static const char *const bad[] = {
-        "--reply-lead=0", "--reply-lead=", "--reply-lead=-1",
-        "--reply-wait=1e3", "--reply-wait=4294967296",
-    };
-
-    parse(ARGV("--reply-lead=3000", "twr", "resp", "1", "3"), false);
+    parse(ARGV("--reply-lead=3ms", "twr", "resp", "1", "3"));
     WANT_GO_ON();
-    CHECK(o.twr.reply == DW1000_PROBE_REPLY_LEAD && o.twr.reply_us == 3000);
-    parse(ARGV("twr", "resp", "1", "3", "--reply-wait=18000"), false);
+    CHECK(o.params.twr.reply == DW1000_PROBE_REPLY_LEAD &&
+          o.params.twr.reply_us == 3000);
+    parse(ARGV("twr", "resp", "1", "3", "--reply-wait=18ms"));
     WANT_GO_ON();
-    CHECK(o.twr.reply == DW1000_PROBE_REPLY_WAIT && o.twr.reply_us == 18000);
-    parse(ARGV("--reply-lead=2000", "twr", "resp", "1", "3"), false);
+    CHECK(o.params.twr.reply == DW1000_PROBE_REPLY_WAIT &&
+          o.params.twr.reply_us == 18000);
+    parse(ARGV("--reply-lead=2ms", "twr", "resp", "1", "3"));
     WANT_GO_ON();
 
-    parse(ARGV("--reply-lead=3000", "--reply-wait=3000", "twr", "resp", "1",
-               "3"), true);
-    if (p.status != EXIT_ERROR ||
-        !starts(p.err, "--reply-lead and --reply-wait exclude each other\n"))
-        return REASON("both: exit %d, stderr '%.*s'", p.status, LINE(p.err));
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        char want[64];
-
-        snprintf(want, sizeof(want), "invalid %.12s value '%s'\n", bad[i],
-                 bad[i] + 13);
-        parse(ARGV((char *)bad[i], "twr", "resp", "1", "3"), true);
-        if (p.status != EXIT_ERROR || !starts(p.err, want))
-            return REASON("%s: exit %d, stderr '%.*s'", bad[i], p.status,
-                          LINE(p.err));
-    }
-
-    parse(ARGV("--reply-lead=1999", "twr", "resp", "1", "3"), false);
-    WANT_USAGE("probe: these twr values cannot run: a reply time of 1999 us"
-               " is outside 2000..18000 us");
-    parse(ARGV("--reply-wait=18001", "twr", "resp", "1", "3"), false);
-    WANT_USAGE("probe: these twr values cannot run: a reply time of 18001"
-               " us is outside 2000..18000 us");
+    parse(ARGV("--reply-lead=3ms", "--reply-wait=3ms", "twr", "resp", "1",
+               "3"));
+    WANT_USAGE("probe: twr resp: --reply-lead and --reply-wait exclude each "
+               "other");
+    parse(ARGV("--reply-lead=1999us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --reply-lead=1999us is outside 2ms to 18ms");
+    parse(ARGV("--reply-wait=18001us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --reply-wait=18001us is outside 2ms to "
+               "18ms");
+    parse(ARGV("--reply-wait=3000", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --reply-wait=3000: a duration takes its "
+               "unit");
+    parse(ARGV("--reply-lead=3ms", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --reply-lead does not apply (only to twr "
+               "resp)");
     return NULL;
 }
 
-/* --payload: the shortest frame's 14 octets to a standard frame's 127,
- * both ends of the range taken, by either twr role; one past either end
- * DIEs naming the range, before the role is read. */
-static const char *
-case_options_payload(void)
-{
-    static const struct {
-        const char *arg;
-        uint8_t     want;
-    } good[] = {
-        { "--payload=14",  14  },
-        { "--payload=60",  60  },
-        { "--payload=100", 100 },
-        { "--payload=127", 127 },
-    };
-    static const char *const bad[] = {
-        "--payload=13", "--payload=128", "--payload=0", "--payload=",
-        "--payload=-1", "--payload=1e2", "--payload=256",
-    };
-
-    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
-        parse(ARGV((char *)good[i].arg, "twr", "init", "1", "2", "3"), false);
-        WANT_GO_ON();
-        CHECK(o.twr.payload == good[i].want);
-        parse(ARGV((char *)good[i].arg, "twr", "resp", "1", "3"), false);
-        WANT_GO_ON();
-        CHECK(o.twr.payload == good[i].want);
-    }
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        char want[96];
-
-        snprintf(want, sizeof(want),
-                 "invalid --payload value '%s' (14..127 octets, CRC "
-                 "included)\n", bad[i] + 10);
-        parse(ARGV((char *)bad[i], "twr", "init", "1", "2", "3"), true);
-        if (p.status != EXIT_ERROR || !starts(p.err, want))
-            return REASON("%s: exit %d, stderr '%.*s'", bad[i], p.status,
-                          LINE(p.err));
-    }
-    return NULL;
-}
-
-/* --pre-rx-us: both ends of the range taken by twr resp, one past either
- * end DIEs naming the range, twr init refuses it. */
+/* --pre-rx and --pre-rx-gap: the responder's, each 1us to 1900us, the
+ * two together at most that, the gap only with the window. */
 static const char *
 case_options_pre_rx(void)
-{
-    static const struct {
-        const char *arg;
-        uint32_t    want;
-    } good[] = {
-        { "--pre-rx-us=1",    1 },
-        { "--pre-rx-us=400",  400 },
-        { "--pre-rx-us=1900", 1900 },
-    };
-    static const char *const bad[] = {
-        "--pre-rx-us=0", "--pre-rx-us=1901", "--pre-rx-us=",
-        "--pre-rx-us=-1", "--pre-rx-us=1e3", "--pre-rx-us=4294967296",
-    };
-
-    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
-        parse(ARGV((char *)good[i].arg, "twr", "resp", "1", "3"), false);
-        WANT_GO_ON();
-        CHECK(o.twr.pre_rx_us == good[i].want);
-    }
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        char want[96];
-
-        snprintf(want, sizeof(want),
-                 "invalid --pre-rx-us value '%s' (1..1900 us, the report "
-                 "delay less 100 us)\n", bad[i] + 12);
-        parse(ARGV((char *)bad[i], "twr", "resp", "1", "3"), true);
-        if (p.status != EXIT_ERROR || !starts(p.err, want))
-            return REASON("%s: exit %d, stderr '%.*s'", bad[i], p.status,
-                          LINE(p.err));
-    }
-    parse(ARGV("--pre-rx-us=500", "twr", "init", "1", "2", "3"), false);
-    WANT_USAGE("probe: an option given does not apply to 'twr init'");
-    return NULL;
-}
-
-/* --pre-rx-gap-us: taken by twr resp with --pre-rx-us, the two together
- * at most the range's 1900 us, one past it DIEs or is refused; twr init
- * refuses it, and so does a gap alone. */
-static const char *
-case_options_pre_rx_gap(void)
 {
     static const struct {
         const char *rx, *gap;
         uint32_t    want_rx, want_gap;
     } good[] = {
-        { "--pre-rx-us=400",  "--pre-rx-gap-us=500",  400,  500 },
-        { "--pre-rx-us=1",    "--pre-rx-gap-us=1899", 1,    1899 },
-        { "--pre-rx-us=1899", "--pre-rx-gap-us=1",    1899, 1 },
-        { "--pre-rx-gap-us=500", "--pre-rx-us=400",   400,  500 },
-    };
-    static const char *const bad[] = {
-        "--pre-rx-gap-us=0", "--pre-rx-gap-us=1901", "--pre-rx-gap-us=",
-        "--pre-rx-gap-us=-1", "--pre-rx-gap-us=1e3",
-        "--pre-rx-gap-us=4294967296",
+        { "--pre-rx=400us",  "--pre-rx-gap=500us",  400,  500 },
+        { "--pre-rx=1us",    "--pre-rx-gap=1899us", 1,    1899 },
+        { "--pre-rx=1.899ms", "--pre-rx-gap=1us",   1899, 1 },
+        { "--pre-rx-gap=0.5ms", "--pre-rx=400us",   400,  500 },
     };
     static const char *const over[][2] = {
-        { "--pre-rx-us=1900", "--pre-rx-gap-us=1" },
-        { "--pre-rx-us=1",    "--pre-rx-gap-us=1900" },
-        { "--pre-rx-us=1000", "--pre-rx-gap-us=901" },
+        { "--pre-rx=1900us", "--pre-rx-gap=1us" },
+        { "--pre-rx=1us",    "--pre-rx-gap=1900us" },
+        { "--pre-rx=1ms",    "--pre-rx-gap=901us" },
     };
 
+    parse(ARGV("--pre-rx=1900us", "twr", "resp", "1", "3"));
+    WANT_GO_ON();
+    CHECK(o.params.twr.pre_rx_us == 1900);
     for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
         parse(ARGV((char *)good[i].rx, (char *)good[i].gap, "twr", "resp",
-                   "1", "3"), false);
+                   "1", "3"));
         WANT_GO_ON();
-        CHECK(o.twr.pre_rx_us == good[i].want_rx &&
-              o.twr.pre_rx_gap_us == good[i].want_gap);
-    }
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        char want[104];
-
-        snprintf(want, sizeof(want),
-                 "invalid --pre-rx-gap-us value '%s' (1..1900 us, the "
-                 "report delay less 100 us)\n", bad[i] + 16);
-        parse(ARGV("--pre-rx-us=1", (char *)bad[i], "twr", "resp", "1", "3"),
-              true);
-        if (p.status != EXIT_ERROR || !starts(p.err, want))
-            return REASON("%s: exit %d, stderr '%.*s'", bad[i], p.status,
-                          LINE(p.err));
+        CHECK(o.params.twr.pre_rx_us == good[i].want_rx &&
+              o.params.twr.pre_rx_gap_us == good[i].want_gap);
     }
     for (size_t i = 0; i < sizeof(over) / sizeof(over[0]); i++) {
         parse(ARGV((char *)over[i][0], (char *)over[i][1], "twr", "resp",
-                   "1", "3"), false);
-        WANT_USAGE("probe: --pre-rx-us and --pre-rx-gap-us together are at "
-                   "most 1900 us (the report delay less 100 us)\n");
+                   "1", "3"));
+        WANT_USAGE("probe: twr resp: --pre-rx and --pre-rx-gap together are "
+                   "at most 1900us (the report delay less 100us)");
     }
-    parse(ARGV("--pre-rx-gap-us=500", "twr", "resp", "1", "3"), false);
-    WANT_USAGE("probe: --pre-rx-gap-us needs --pre-rx-us\n");
-    parse(ARGV("--pre-rx-us=400", "--pre-rx-gap-us=500", "twr", "init",
-               "1", "2", "3"), false);
-    WANT_USAGE("probe: an option given does not apply to 'twr init'");
-    parse(ARGV("--pre-rx-gap-us=500", "twr", "init", "1", "2", "3"), false);
-    WANT_USAGE("probe: an option given does not apply to 'twr init'");
+    parse(ARGV("--pre-rx=1901us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --pre-rx=1901us: out of range, 1us to "
+               "1900us");
+    parse(ARGV("--pre-rx-gap=500us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --pre-rx-gap needs --pre-rx");
+    parse(ARGV("--pre-rx=400us", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --pre-rx does not apply (only to twr resp)");
+    parse(ARGV("--pre-rx-us=400", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: unknown option --pre-rx-us=400");
     return NULL;
 }
 
 static const char *
 case_options_tx(void)
 {
-    parse(ARGV("--gap=15", "--jitter=100", "tx", "1"), false);
+    parse(ARGV("--gap=15ms", "--jitter=100us", "tx", "1"));
     WANT_GO_ON();
-    CHECK(o.gap_us == 15000 && o.jitter_us == 100);
+    CHECK(o.params.gap_us == 15000 && o.params.jitter_us == 100);
+    parse(ARGV("--gap=0us", "tx", "1"));
+    WANT_GO_ON();
+    CHECK(o.params.gap_us == 0);
 
-    parse(ARGV("--lead=5000", "--io", "--cpu=100/1000", "tx", "1"), false);
+    parse(ARGV("--lead=5ms", "--io", "--cpu=100us/1ms", "tx", "1"));
     WANT_GO_ON();
-    CHECK(o.delayed.lead_us == 5000 && o.delayed.io == DW1000_PROBE_IO_KEEP);
-    CHECK(o.delayed.cpu_busy_us == 100 && o.delayed.cpu_period_us == 1000);
-    parse(ARGV("--lead=40000", "--io=keep", "tx", "1"), false);
+    CHECK(o.params.delayed.lead_us == 5000 &&
+          o.params.delayed.io == DW1000_PROBE_IO_KEEP);
+    CHECK(o.params.delayed.cpu_busy_us == 100 &&
+          o.params.delayed.cpu_period_us == 1000);
+    parse(ARGV("--lead=40ms", "--io=keep", "tx", "1"));
     WANT_GO_ON();
-    CHECK(o.delayed.lead_us == 40000 && o.delayed.io == DW1000_PROBE_IO_KEEP);
-    parse(ARGV("--lead=1", "--io=rearm", "tx", "1"), false);
+    CHECK(o.params.delayed.lead_us == 40000);
+    parse(ARGV("--lead=1us", "--io=rearm", "tx", "1"));
     WANT_GO_ON();
-    CHECK(o.delayed.io == DW1000_PROBE_IO_REARM);
+    CHECK(o.params.delayed.io == DW1000_PROBE_IO_REARM);
+
+    parse(ARGV("--jitter=10us", "--lead=100us", "tx", "1"));
+    WANT_USAGE("probe: tx: --jitter does not go with --lead");
+    parse(ARGV("--io", "tx", "1"));
+    WANT_USAGE("probe: tx: --io needs --lead");
+    parse(ARGV("--cpu=1us/10us", "tx", "1"));
+    WANT_USAGE("probe: tx: --cpu needs --lead");
+    parse(ARGV("--lead=1ms", "--cpu=1ms/1ms", "tx", "1"));
+    WANT_USAGE("probe: tx: --cpu: BUSY must be below PERIOD");
+    parse(ARGV("--lead=1ms", "--cpu=100", "tx", "1"));
+    WANT_USAGE("probe: tx: --cpu=100: two durations joined by '/'");
+    parse(ARGV("--lead=1ms", "--cpu=1us/1001ms", "tx", "1"));
+    WANT_USAGE("probe: tx: --cpu=1us/1001ms: two durations joined by '/', "
+               "each 1us to 1s");
+    parse(ARGV("--lead=40001us", "tx", "1"));
+    WANT_USAGE("probe: tx: --lead=40001us: out of range, 1us to 40ms");
+    parse(ARGV("--io=bogus", "--lead=1ms", "tx", "1"));
+    WANT_USAGE("probe: tx: --io=bogus: one of none keep rearm");
     return NULL;
 }
 
 static const char *
 case_options_rx(void)
 {
-    parse(ARGV("--settle-window=10", "--settle-windows=3",
-               "--settle-threshold=0.5", "--settle-give-up=1000",
-               "rx"), false);
-    WANT_GO_ON();
-    CHECK(o.settle);
-    CHECK(o.settle_params.window_s == 10 && o.settle_params.windows == 3);
-    CHECK(o.settle_params.threshold_cdeg == 50);
-    CHECK(o.settle_params.give_up_s == 1000);
-    /* Each --settle-* implies --settle. */
-    static char *each[] = { "--settle-window=30", "--settle-windows=4",
+    static char *each[] = { "--settle-window=30s", "--settle-windows=4",
                             "--settle-threshold=0.2",
-                            "--settle-give-up=900" };
+                            "--settle-give-up=900s" };
+
+    parse(ARGV("--settle-window=10s", "--settle-windows=3",
+               "--settle-threshold=0.5", "--settle-give-up=1000s", "rx"));
+    WANT_GO_ON();
+    CHECK(o.params.settle);
+    CHECK(o.params.settle_params.window_s == 10 &&
+          o.params.settle_params.windows == 3);
+    CHECK(o.params.settle_params.threshold_cdeg == 50);
+    CHECK(o.params.settle_params.give_up_s == 1000);
+    /* Each --settle-* implies --settle. */
     for (size_t i = 0; i < sizeof(each) / sizeof(each[0]); i++) {
-        parse(ARGV(each[i], "rx"), false);
+        parse(ARGV(each[i], "rx"));
         WANT_GO_ON();
-        CHECK(o.settle);
+        CHECK(o.params.settle);
     }
+    parse(ARGV("--settle-windows=1", "rx"));
+    WANT_USAGE("probe: rx: --settle-windows=1: a whole number, 2 to 16");
+    parse(ARGV("--settle-windows=17", "rx"));
+    WANT_USAGE("probe: rx: --settle-windows=17: a whole number, 2 to 16");
+    parse(ARGV("--settle-give-up=1s", "rx"));
+    WANT_USAGE("probe: rx: these settle values cannot settle");
+    parse(ARGV("--settle-window=5s", "temperature"));
+    WANT_USAGE("probe: temperature: --settle-window does not apply (only "
+               "to rx)");
+    parse(ARGV("--settle-threshold=x", "rx"));
+    WANT_USAGE("probe: rx: --settle-threshold=x: degrees, two decimals at "
+               "most");
     return NULL;
 }
 
@@ -790,125 +1202,73 @@ case_options_any(void)
     uint8_t power;
 
     parse(ARGV("--rt", "--power=12.5", "--node=bench1", "--no-dblbuff",
-               "tx", "1"), false);
+               "tx", "1"));
     WANT_GO_ON();
-    CHECK(o.rt && !o.dblbuff);
-    CHECK(dw1000_probe_parse_power("12.5", &power) && o.power == power);
-    CHECK(o.power != DW1000_TX_POWER_AUTO);
+    CHECK(o.params.rt && !o.params.dblbuff);
+    CHECK(dw1000_probe_parse_power("12.5", &power) &&
+          o.params.power == power);
     CHECK(strcmp(o.node_name, "bench1") == 0);
     /* 63 characters fit whole. */
     parse(ARGV("--node=012345678901234567890123456789012345678901234567890123456789012",
-               "tx", "1"), false);
+               "tx", "1"));
     WANT_GO_ON();
     CHECK(strlen(o.node_name) == 63);
-    parse(ARGV("--no-dblbuff", "--dblbuff", "--power=auto", "tx", "1"),
-          false);
+    parse(ARGV("--no-dblbuff", "--dblbuff", "--power=auto", "tx", "1"));
     WANT_GO_ON();
-    CHECK(o.dblbuff && o.power == DW1000_TX_POWER_AUTO);
-    parse(ARGV("--rxauto", "rx", "1"), false);
+    CHECK(o.params.dblbuff && o.params.power == DW1000_TX_POWER_AUTO);
+    /* The receiver's switches: the roles that listen take them. */
+    parse(ARGV("--rxauto", "rx", "1s"));
     WANT_GO_ON();
-    CHECK(o.rxauto);
-    parse(ARGV("--rxauto", "--no-rxauto", "rx", "1"), false);
+    CHECK(o.params.rxauto);
+    parse(ARGV("--rxauto", "--no-rxauto", "rx", "1s"));
     WANT_GO_ON();
-    CHECK(!o.rxauto && !o.rearm_stamp);
-    parse(ARGV("--rearm-stamp", "rx", "1"), false);
+    CHECK(!o.params.rxauto && !o.params.rearm_stamp);
+    parse(ARGV("--rearm-stamp", "twr", "resp", "1", "3"));
     WANT_GO_ON();
-    CHECK(o.rearm_stamp);
+    CHECK(o.params.rearm_stamp);
+    parse(ARGV("--rxauto", "tx", "1"));
+    WANT_USAGE("probe: tx: --rxauto does not apply (only to twr init, twr "
+               "resp, rx, rxoffstep receive)");
+    parse(ARGV("--rearm-stamp", "smoke"));
+    WANT_USAGE("probe: smoke: --rearm-stamp does not apply");
+
+    parse(ARGV("--power=31", "tx", "1"));
+    WANT_USAGE("probe: tx: --power=31: dB, 0 to 30.5");
+    parse(ARGV("--power=12.3", "tx", "1"));
+    WANT_USAGE("probe: tx: --power=12.3: dB");
+    parse(ARGV("--node=a b", "tx", "1"));
+    WANT_USAGE("probe: --node=a b: one word, no whitespace");
+    parse(ARGV("--node=a\tb", "tx", "1"));
+    WANT_USAGE("probe: --node=a\tb: one word");
+    /* 64 characters: one too many for the 64-byte name. */
+    parse(ARGV("--node=0123456789012345678901234567890123456789012345678901234567890123",
+               "tx", "1"));
+    WANT_USAGE("probe: --node=0123456789012345678901234567890123456789012345678901234567890123: 1 to 63 characters");
+    parse(ARGV("--node", "tx", "1"));
+    WANT_USAGE("probe: --node needs a value");
+    parse(ARGV("--rt", "--rt", "tx", "1"));
+    WANT_USAGE("probe: --rt given twice");
     return NULL;
 }
 
-/* Each refused value DIEs: EXIT_ERROR, and the message names it. */
-static const char *
-case_options_refused(void)
-{
-    static const struct {
-        const char *arg;
-        const char *says;
-    } bad[] = {
-        { "--warmup=x",           "invalid --warmup value 'x'"           },
-        { "--warmup=100001",      "invalid --warmup value '100001'"      },
-        { "--warmup=-1",          "invalid --warmup value '-1'"          },
-        { "--gap=",               "invalid --gap value ''"               },
-        { "--gap=4294968",        "invalid --gap value '4294968'"        },
-        { "--jitter=0",           "invalid --jitter value '0'"           },
-        { "--lead=0",             "invalid --lead value '0' (1..40000)"  },
-        { "--lead=40001",         "invalid --lead value '40001'"         },
-        { "--cpu=100",            "invalid --cpu value '100'"            },
-        { "--cpu=0/1000",         "invalid --cpu value '0/1000'"         },
-        { "--cpu=1000/1000",      "invalid --cpu value '1000/1000'"      },
-        { "--cpu=1/1000001",      "invalid --cpu value '1/1000001'"      },
-        { "--settle-window=0",    "invalid --settle-window value '0'"    },
-        { "--settle-windows=1",  "invalid --settle-windows value '1' (2..16)"},
-        { "--settle-windows=17",  "invalid --settle-windows value '17'"  },
-        { "--settle-threshold=x", "invalid --settle-threshold value 'x'" },
-        { "--settle-give-up=0",   "invalid --settle-give-up value '0'"   },
-        { "--power=31",           "invalid --power value '31'"           },
-        { "--power=12.3",         "invalid --power value '12.3'"         },
-        { "--node=a b",          "invalid --node value 'a b' (no whitespace)"},
-        { "--node=a\tb",          "invalid --node value"                 },
-        /* 64 characters: one too many for the 64-byte name. */
-        { "--node=0123456789012345678901234567890123456789012345678901234567890123",
-          "invalid --node value '0123456789012345678901234567890123456789012345678901234567890123' (at most 63 characters)" },
-        /* A value strtoul reports as ERANGE on LP64; refused there by the
-         * bound too, so this pins the refusal, not the ERANGE branch. */
-        { "--settle-give-up=99999999999", "invalid --settle-give-up value" },
-#if !DW1000_WITH_ACCUMULATOR
-        { "--cir",                "--cir needs the driver's accumulator" },
-#endif
-    };
-
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        parse(ARGV((char *)bad[i].arg, "tx", "1"), true);
-        if (p.status != EXIT_ERROR || !starts(p.err, bad[i].says))
-            return REASON("%s: exit %d, stderr '%.*s'", bad[i].arg,
-                          p.status, LINE(p.err));
-    }
-    return NULL;
-}
-
-/* A value option given twice DIEs naming it, whichever the option:
- * the probe's own, the radio's, and --io in either form. Two names for
- * one field are two options, not a repeat. */
+/* An option given twice is refused naming it, whichever the option: the
+ * library's, the radio's, this host's, and --io in either form. Two
+ * spellings of one field are two options, not a repeat. */
 static const char *
 case_options_twice(void)
 {
-    static const char *const twice[][2] = {
-        { "--warmup=1",         "--warmup=2"         },
-        { "--payload=60",       "--payload=61"       },
-        { "--pre-rx-us=1",      "--pre-rx-us=2"      },
-        { "--pre-rx-gap-us=1",  "--pre-rx-gap-us=2"  },
-        { "--reply-lead=3000",  "--reply-lead=4000"  },
-        { "--reply-wait=3000",  "--reply-wait=3000"  },
-        { "--gap=1",            "--gap=2"            },
-        { "--jitter=1",         "--jitter=2"         },
-#if DW1000_WITH_EXTENDED_SEND
-        { "--lead=1",           "--lead=2"           },
-#endif
+    static char *const twice[][2] = {
+        { "--gap=1ms",          "--gap=2ms"          },
         { "--io",               "--io=rearm"         },
         { "--io=keep",          "--io=keep"          },
-        { "--cpu=1/1000",       "--cpu=2/1000"       },
-        { "--settle-window=1",  "--settle-window=2"  },
-        { "--settle-windows=2", "--settle-windows=3" },
-        { "--settle-threshold=1", "--settle-threshold=2" },
-        { "--settle-give-up=1", "--settle-give-up=2" },
-        { "--leads=16,2",       "--leads=8,2"        },
-        { "--dsweep=1",         "--dsweep=2"         },
-        { "--sweep=1",          "--sweep=2"          },
-        { "--onsweep=1",        "--onsweep=2"        },
-        { "--power=10",        "--power=11"         },
+        { "--power=10",         "--power=11"         },
         { "--node=a",           "--node=b"           },
+        { "--run=a",            "--run=b"            },
         { "--channel=5",        "--channel=2"        },
-        { "--bitrate=110",      "--bitrate=850"      },
-        { "--prf=16",           "--prf=64"           },
-        { "--preamble=128",     "--preamble=256"     },
-        { "--pac=8",            "--pac=16"           },
         { "--code=3",           "--code=4"           },
-        { "--tx-code=3",        "--tx-code=4"        },
-        { "--rx-code=3",        "--rx-code=4"        },
-        { "--sfd=standard",     "--sfd=standard"     },
         { "--antenna-delay=1",  "--antenna-delay=2"  },
-        { "--tx-antenna-delay=1", "--tx-antenna-delay=2" },
-        { "--rx-antenna-delay=1", "--rx-antenna-delay=2" },
+        { "--dblbuff",          "--dblbuff"          },
+        { "--lead=1ms",         "--lead=2ms"         },
     };
     char want[64];
 
@@ -916,117 +1276,68 @@ case_options_twice(void)
         const char *eq   = strchr(twice[i][0], '=');
         int         nlen = eq != NULL ? (int)(eq - twice[i][0])
                                       : (int)strlen(twice[i][0]);
+        const bool  host = starts(twice[i][0], "--node") ||
+                           starts(twice[i][0], "--run");
 
-        snprintf(want, sizeof(want), "%.*s given twice: one value decides\n",
-                 nlen, twice[i][0]);
-        parse(ARGV((char *)twice[i][0], (char *)twice[i][1], "tx", "1"),
-              true);
-        if (p.status != EXIT_ERROR || !starts(p.err, want))
-            return REASON("%s twice: exit %d, stderr '%.*s'", twice[i][0],
-                          p.status, LINE(p.err));
+        snprintf(want, sizeof(want), "probe: %s%.*s given twice: one value "
+                 "decides\n", host ? "" : "tx: ", nlen, twice[i][0]);
+        parse(ARGV(twice[i][0], twice[i][1], "tx", "1"));
+        if (p.rc != EXIT_USAGE || strcmp(p.err, want) != 0)
+            return REASON("%s twice: rc %d, stderr '%.*s'", twice[i][0],
+                          p.rc, LINE(p.err));
     }
 
     /* Two names for one field, and a parse that starts clean. */
-    parse(ARGV("--code=10", "--tx-code=11", "tx", "1"), false);
+    parse(ARGV("--code=10", "--tx-code=11", "tx", "1"));
     WANT_GO_ON();
-    parse(ARGV("--antenna-delay=1", "--tx-antenna-delay=2", "tx", "1"),
-          false);
+    parse(ARGV("--antenna-delay=1", "--tx-antenna-delay=2", "tx", "1"));
     WANT_GO_ON();
-    parse(ARGV("--channel=5", "tx", "1"), false);
+    parse(ARGV("--channel=5", "tx", "1"));
     WANT_GO_ON();
-    parse(ARGV("--channel=2", "tx", "1"), false);
+    parse(ARGV("--channel=2", "tx", "1"));
     WANT_GO_ON();
     return NULL;
 }
-
-/* An option meant for one role, given to another: refused. */
-static const char *
-case_options_misplaced(void)
-{
-    static char *const pairs[][5] = {
-        { "--ss",             "tx",       "1",  NULL, NULL },
-        { "--payload=100",    "tx",       "1",  NULL, NULL },
-        { "--payload=100",    "rx",       "5",  NULL, NULL },
-        { "--warmup=3",       "twr",      "resp", "1", "3" },
-        { "--pre-rx-us=500",  "twr",      "init", "1", "2" },
-        { "--pre-rx-us=500",  "rx",       "5",  NULL, NULL },
-        { "--pre-rx-gap-us=500", "twr",   "init", "1", "2" },
-        { "--pre-rx-gap-us=500", "rx",    "5",  NULL, NULL },
-        { "--reply-lead=3000", "twr",     "init", "1", "2" },
-        { "--reply-wait=3000", "tx",      "1",  NULL, NULL },
-        { "--reply-lead=3000", "rx",      "5",  NULL, NULL },
-        { "--gap=10",         "rx",       "5",  NULL, NULL },
-        { "--jitter=10",      "rx",       "5",  NULL, NULL },
-        { "--lead=100",       "rx",       "5",  NULL, NULL },
-        { "--io",             "tx",       "1",  NULL, NULL },
-        { "--cpu=1/10",       "tx",       "1",  NULL, NULL },
-        { "--settle",         "tx",       "1",  NULL, NULL },
-        { "--settle-window=5", "temperature", NULL, NULL, NULL },
-    };
-
-    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
-        char *argv[7] = { "probe", pairs[i][0], pairs[i][1], pairs[i][2],
-                          pairs[i][3], pairs[i][4], NULL };
-        const bool twr = strcmp(pairs[i][1], "twr") == 0;
-        char  want[96];
-
-        parse(argv, false);
-        snprintf(want, sizeof(want),
-                 "probe: an option given does not apply to '%s%s%s'",
-                 pairs[i][1], twr ? " " : "", twr ? pairs[i][2] : "");
-        if (p.rc != EXIT_USAGE || !starts(p.err, want))
-            return REASON("%s %s: rc %d, stderr '%.*s'", pairs[i][0],
-                          pairs[i][1], p.rc, LINE(p.err));
-    }
-    parse(ARGV("--jitter=10", "--lead=100", "tx", "1"), false);
-    WANT_USAGE("probe: an option given does not apply to 'tx'");
-    parse(ARGV("--settle-give-up=1", "rx"), false);
-    WANT_USAGE("probe: these settle values cannot settle");
-    return NULL;
-}
-
-
-/*----------------------------------------------------------------------*/
-/* 4. The radio's options, the probe library's                          */
-/*----------------------------------------------------------------------*/
 
 static const char *
 case_radio(void)
 {
     parse(ARGV("--channel=2", "--code=9", "--antenna-delay=16000",
-               "--tx-antenna-delay=16001", "tx", "1"), false);
+               "--tx-antenna-delay=16001", "tx", "1"));
     WANT_GO_ON();
-    CHECK(o.radio.channel == 2);
-    CHECK(o.radio.tx_code == 9 && o.radio.rx_code == 9);
-    CHECK(o.radio.tx_antenna_delay == 16001);
-    CHECK(o.radio.rx_antenna_delay == 16000);
+    CHECK(o.params.radio.channel == 2);
+    CHECK(o.params.radio.tx_code == 9 && o.params.radio.rx_code == 9);
+    CHECK(o.params.radio.tx_antenna_delay == 16001);
+    CHECK(o.params.radio.rx_antenna_delay == 16000);
 
-    parse(ARGV("--channel=6", "tx", "1"), false);
-    WANT_USAGE("probe: --channel=6: ");
-    parse(ARGV("--sfd=nonsense", "tx", "1"), false);
-    WANT_USAGE("probe: --sfd=nonsense: ");
+    parse(ARGV("--channel=6", "tx", "1"));
+    WANT_USAGE("probe: tx: --channel=6: ");
+    parse(ARGV("--sfd=nonsense", "tx", "1"));
+    WANT_USAGE("probe: tx: --sfd=nonsense: ");
     /* Each value alone is fine; the combination is resolved after. */
-    parse(ARGV("--prf=16", "--code=10", "tx", "1"), false);
+    parse(ARGV("--prf=16", "--code=10", "tx", "1"));
     WANT_USAGE("probe: ");
     CHECK(strstr(p.err, "--prf") == NULL);
     return NULL;
 }
 
-
-/*----------------------------------------------------------------------*/
-/* 5. --help, --version, "--", the unknown                              */
-/*----------------------------------------------------------------------*/
-
 static const char *
 case_help_version(void)
 {
-    parse(ARGV("--help"), false);
+    parse(ARGV("--help"));
     CHECK(p.rc == EXIT_OK);
-    CHECK(starts(p.out, "usage: probe [options] <role> <arguments> [options]\n"));
+    CHECK(starts(p.out, "usage: probe [options] <role> <arguments> "
+                        "[options]\n"));
+    CHECK(strstr(p.out, "\n  --node=NAME") != NULL &&
+          strstr(p.out, "\n  --rt") != NULL &&
+          strstr(p.out, "\n  --run=ID") != NULL);
     CHECK(p.err[0] == '\0');
+    /* Whatever else is given. */
+    parse(ARGV("tx", "--help"));
+    CHECK(p.rc == EXIT_OK && starts(p.out, "usage: probe "));
 
     /* main() prints the version, since its bitters half is main()'s. */
-    parse(ARGV("--version"), false);
+    parse(ARGV("--version"));
     CHECK(p.rc == PROBE_PARSE_VERSION);
     CHECK(p.out[0] == '\0' && p.err[0] == '\0');
     return NULL;
@@ -1035,69 +1346,65 @@ case_help_version(void)
 static const char *
 case_double_dash(void)
 {
-    parse(ARGV("--ss", "--", "twr", "resp", "1", "3"), false);
+    parse(ARGV("--ss", "--", "twr", "resp", "1", "3"));
     WANT_GO_ON();
-    CHECK(o.twr.ss && o.role == DW1000_PROBE_ROLE_TWR_RESP);
+    CHECK(o.params.twr.ss && o.params.role == DW1000_PROBE_ROLE_TWR_RESP);
 
-    /* After "--", an option is read as the verb. */
-    parse(ARGV("--", "--settle", "rx"), false);
+    /* After "--", an option is a word. */
+    parse(ARGV("--", "--settle", "rx"));
     WANT_USAGE("probe: unknown role '--settle'");
+    parse(ARGV("--", "rxoffstep", "send", "3", "--rxon"));
+    WANT_USAGE("probe: rxoffstep send: one argument too many: '--rxon'");
     return NULL;
 }
 
 /* Options after the role's arguments, the order a board's shell takes:
- * read as if they led, checked as if they led, and none after a "--". */
+ * read as if they led, checked as if they led. */
 static const char *
 case_options_after(void)
 {
-    parse(ARGV("rxoffstep", "send", "2", "--leads=8,1.5", "--gap=5",
-               "--rxon", "--idleoff", "--sweep=0.1,0.2", "--onsweep=0.5"),
-          false);
-    WANT_GO_ON();
-    CHECK(o.role == DW1000_PROBE_ROLE_RXOFFSTEP && o.rxoffstep_send);
-    CHECK(o.rxoffstep.cycles == 2 && o.rxoffstep.first_us == 8000 &&
-          o.rxoffstep.fired_us == 1500 && o.rxoffstep.gap_us == 5000 &&
-          o.rxoffstep.rxon && o.rxoffstep.idleoff);
-    CHECK(o.rxoffstep.sweeps == 2 && o.rxoffstep.sweep_us[1] == 200 &&
-          o.rxoffstep.onsweeps == 1 && o.rxoffstep.onsweep_us[0] == 500);
+    const struct dw1000_probe_rxoffstep_params *r = &o.params.rxoffstep;
 
-    /* Split between the two places, the radio's among them */
+    parse(ARGV("rxoffstep", "send", "2", "--leads=8ms,1.5ms", "--gap=5ms",
+               "--rxon", "--idleoff", "--sweep=100us,200us",
+               "--onsweep=500us"));
+    WANT_GO_ON();
+    CHECK(o.params.rxoffstep_send && r->cycles == 2 && r->first_us == 8000 &&
+          r->fired_us == 1500 && r->gap_us == 5000 && r->rxon && r->idleoff);
+    CHECK(r->sweeps == 2 && r->sweep_us[1] == 200 && r->onsweeps == 1 &&
+          r->onsweep_us[0] == 500);
+
+    /* Split between the two places, the radio's and the host's among
+     * them */
     parse(ARGV("--rxon", "rxoffstep", "send", "3", "--idleoff",
-               "--node=B2", "--sfd=decawave"), false);
+               "--node=B2", "--sfd=decawave"));
     WANT_GO_ON();
-    CHECK(o.rxoffstep.cycles == 3 && o.rxoffstep.rxon && o.rxoffstep.idleoff);
-    CHECK(strcmp(o.node_name, "B2") == 0);
+    CHECK(r->cycles == 3 && r->rxon && r->idleoff);
+    CHECK(strcmp(o.node_name, "B2") == 0 && o.params.radio.sfd_decawave);
 
-    /* The positional arguments stay where they were */
-    parse(ARGV("twr", "init", "0x0b", "0x0d", "5", "--ss"), false);
+    /* Between the positionals too */
+    parse(ARGV("twr", "init", "0x0b", "--ss", "0x0d", "5"));
     WANT_GO_ON();
-    CHECK(o.twr.ss && o.twr.own_addr == 0x0b && o.twr.peer_addr == 0x0d);
-    CHECK(o.count == 5 && o.twr.count == 5);
+    CHECK(o.params.twr.ss && o.params.twr.own_addr == 0x0b &&
+          o.params.twr.peer_addr == 0x0d && o.params.twr.count == 5);
 
-    /* The same refusals as before the role */
-    parse(ARGV("rxoffstep", "receive", "60", "--rxon"), false);
-    WANT_USAGE("probe: an option given does not apply to 'rxoffstep receive'");
-    parse(ARGV("--gap=5", "rxoffstep", "send", "2", "--gap=6"), true);
-    if (p.status != EXIT_ERROR ||
-        !starts(p.err, "--gap given twice: one value decides\n"))
-        return REASON("--gap before and after: exit %d, stderr '%.*s'",
-                      p.status, LINE(p.err));
-
-    /* After a "--", nothing is an option */
-    parse(ARGV("--", "rxoffstep", "send", "3", "--rxon"), false);
-    WANT_USAGE("usage: probe ");
+    parse(ARGV("--gap=5ms", "rxoffstep", "send", "2", "--gap=6ms"));
+    WANT_USAGE("probe: rxoffstep send: --gap given twice: one value "
+               "decides");
     return NULL;
 }
 
 static const char *
 case_unknown(void)
 {
-    parse(ARGV("--bogus", "tx", "1"), false);
-    WANT_USAGE("probe: unknown option --bogus\nusage: probe ");
-    parse(ARGV("dance", "1"), false);
-    WANT_USAGE("probe: unknown role 'dance'\nusage: probe ");
-    parse(ARGV("--rt"), false);
-    WANT_USAGE("usage: probe ");
+    parse(ARGV("--bogus", "tx", "1"));
+    WANT_USAGE("probe: tx: unknown option --bogus");
+    parse(ARGV("dance", "1"));
+    WANT_USAGE("probe: unknown role 'dance'");
+    parse(ARGV("--rt"));
+    WANT_USAGE("probe: no role given");
+    parse(ARGV("--count=5", "tx", "1"));
+    WANT_USAGE("probe: tx: unknown option --count=5");
     return NULL;
 }
 
@@ -1109,18 +1416,18 @@ case_unknown(void)
 static const char *
 case_run_option(void)
 {
-    parse(ARGV("--run=R-12", "rx", "5"), false);
+    parse(ARGV("--run=R-12", "rx", "5s"));
     WANT_GO_ON();
     CHECK(strcmp(o.run_name, "R-12") == 0);
     /* Without --run: the UTC time to the second, a dash, the node. */
-    parse(ARGV("--node=rpi-a", "rx", "5"), false);
+    parse(ARGV("--node=rpi-a", "rx", "5s"));
     WANT_GO_ON();
     CHECK(strlen(o.run_name) == 15 + 1 + 5 && o.run_name[8] == 'T' &&
           strspn(o.run_name, "0123456789") == 8 &&
           strspn(o.run_name + 9, "0123456789") == 6 &&
           strcmp(o.run_name + 15, "-rpi-a") == 0);
-    parse(ARGV("--run=a b", "rx", "5"), true);
-    CHECK(p.status == EXIT_ERROR && starts(p.err, "invalid --run value"));
+    parse(ARGV("--run=a b", "rx", "5s"));
+    WANT_USAGE("probe: --run=a b: one word");
     return NULL;
 }
 
@@ -1239,29 +1546,27 @@ case_cmd_join(void)
 }
 
 /* The PARAMS lines main() would have the role print for @p argv,
- * joined by newlines: the command joined first, as main() does before
- * parse_args() reorders argv. NULL when parsed, the lines in @p line. */
+ * joined by newlines. NULL when parsed, the lines in @p line. */
 static const char *
 params_of(char **argv, char *line, size_t len)
 {
     static char cmd[DW1000_PROBE_CMD_MAX];
-    struct dw1000_probe_params params;
-    struct dw1000_probe_run    run = { 0 };
+    struct dw1000_probe_run run = { 0 };
 
     if (!probe_cmd_join(cmd, sizeof(cmd), ARGC(argv), argv))
         return "the command does not join";
-    parse(argv, false);
+    parse(argv);
     if (p.rc != PROBE_PARSE_GO_ON)
         return REASON("rc %d, stderr '%.*s'", p.rc, LINE(p.err));
-    probe_params_from_options(&o, &params);
     run.run    = o.run_name;
     run.cmd    = cmd;
-    run.params = &params;
+    run.params = &o.params;
 
     const struct dw1000_probe_origin origin = {
-        .node = o.node_name, .role = o.role, .run = o.run_name,
+        .node = o.node_name, .role = o.params.role, .run = o.run_name,
     };
-    size_t n = dw1000_probe_params_format(line, len, &params, &run, &origin);
+    size_t n = dw1000_probe_params_format(line, len, &o.params, &run,
+                                          &origin);
 
     for (unsigned k = 1; k <= dw1000_probe_cmd_parts(&run) && n + 1 < len;
          k++) {
@@ -1283,7 +1588,7 @@ has_all(const char *line, const char *const *want)
 
         for (at = strstr(line, pat); at != NULL && !found;
              at = strstr(at + 1, pat))
-            found = at[n] == ' ' || at[n] == '\0';
+            found = at[n] == ' ' || at[n] == '\0' || at[n] == '\n';
         if (!found)
             return REASON("no %s: %.160s", *want, line);
     }
@@ -1303,7 +1608,7 @@ case_params_line(void)
             "--prf=16", "--code=3", "--bitrate=850", "--preamble=1024",
             "--pac=32", "--sfd=decawave", "--antenna-delay=16000",
             "--no-dblbuff", "--rxauto", "--rearm-stamp", "--rt", "--ss",
-            "--warmup=7", "--payload=40", "--gap=30",
+            "--warmup=7", "--payload=40", "--gap=30ms",
             "twr", "init", "0xc939", "0x1234", "9", NULL },
           { "count=9", "warmup=7", "ss=1", "cir=0", "payload=40",
             "own_addr=0xc939", "peer_addr=0x1234", "gap_us=30000",
@@ -1312,8 +1617,8 @@ case_params_line(void)
             "rx_antd=16000", "tx_power_req_db=12.5", "dblbuff=0",
             "rxauto=1", "rearm_stamp=1", "rt=1", NULL },
           " node=N1 role=twr end=init run=" },
-        { { "probe", "--node=N2", "--reply-wait=8000", "--pre-rx-us=500",
-            "--pre-rx-gap-us=100", "--payload=60", "--tx-code=9",
+        { { "probe", "--node=N2", "--reply-wait=8ms", "--pre-rx=500us",
+            "--pre-rx-gap=100us", "--payload=60", "--tx-code=9",
             "--rx-code=11", "--tx-antenna-delay=16001",
             "--rx-antenna-delay=16002",
             "twr", "resp", "0xc939", "50", NULL },
@@ -1323,47 +1628,47 @@ case_params_line(void)
             "tx_antd=16001", "rx_antd=16002", "tx_power_req_db=auto",
             "dblbuff=1", "rt=0", NULL },
           " node=N2 role=twr end=resp run=" },
-        { { "probe", "--node=N3", "--gap=25", "--jitter=700", "tx", "40",
+        { { "probe", "--node=N3", "--gap=25ms", "--jitter=700us", "tx", "40",
             NULL },
           { "count=40", "gap_us=25000", "jitter_us=700", "lead_us=0",
             "io=none", "cpu_busy_us=0", "interval_ms=1000", NULL },
           " node=N3 role=tx run=" },
-        { { "probe", "--node=N3", "--lead=3000", "--io=rearm",
-            "--cpu=100/1000", "tx", "40", NULL },
+        { { "probe", "--node=N3", "--lead=3ms", "--io=rearm",
+            "--cpu=100us/1ms", "tx", "40", NULL },
           { "count=40", "lead_us=3000", "io=rearm", "cpu_busy_us=100",
             "cpu_period_us=1000", NULL },
           " node=N3 role=tx run=" },
-        { { "probe", "--node=N4", "--settle-window=10",
+        { { "probe", "--node=N4", "--settle-window=10s",
             "--settle-windows=3", "--settle-threshold=0.5",
-            "--settle-give-up=300", "rx", NULL },
+            "--settle-give-up=300s", "rx", NULL },
           { "seconds=0", "settle=1", "settle_window_s=10",
             "settle_windows=3", "settle_threshold_cdeg=50",
             "settle_give_up_s=300", NULL },
           " node=N4 role=rx run=" },
-        { { "probe", "--node=N4", "rx", "17", NULL },
+        { { "probe", "--node=N4", "rx", "17s", NULL },
           { "seconds=17", "settle=0", "interval_ms=1000",
             "settle_window_s=-", NULL },
           " node=N4 role=rx run=" },
-        { { "probe", "--node=N5", "temperature", "42", NULL },
+        { { "probe", "--node=N5", "temperature", "42s", NULL },
           { "seconds=42", "interval_ms=1000", NULL },
           " node=N5 role=temperature run=" },
-        { { "probe", "--node=N6", "rxoffstep", "send", "4", "--leads=16,3",
-            "--gap=12", "--rxon", "--idleoff", "--cancel", "--dsweep=5,6",
-            "--sweep=0.5", "--onsweep=1,2,3", NULL },
+        { { "probe", "--node=N6", "rxoffstep", "send", "4",
+            "--leads=16ms,3ms", "--gap=12ms", "--rxon", "--idleoff",
+            "--cancel", "--dsweep=5ms,6ms", "--sweep=0.5ms",
+            "--onsweep=1ms,2ms,3ms", NULL },
           { "side=send", "cycles=4", "first_us=16000", "fired_us=3000",
             "gap_us=12000", "rxon=1", "idleoff=1", "cancel=1",
             "dsweep_us=5000,6000", "sweep_us=500",
             "onsweep_us=1000,2000,3000", NULL },
           " node=N6 role=rxoffstep run=" },
-        { { "probe", "--node=N6", "rxoffstep", "receive", "30", NULL },
+        { { "probe", "--node=N6", "rxoffstep", "receive", "30s", NULL },
           { "side=receive", "seconds=30", NULL },
           " node=N6 role=rxoffstep run=" },
         { { "probe", "--node=N7", "spitime", "77", NULL },
           { "count=77", "frame_wait_us=2000000", "event_wait_us=1000000",
             NULL },
           " node=N7 role=spitime run=" },
-        { { "probe", "--node=N8", "--count=500", "--tx", "--force", "smoke",
-            NULL },
+        { { "probe", "--node=N8", "--tx", "--force", "smoke", "500", NULL },
           { "count=500", "tx=1", "force=1", NULL },
           " node=N8 role=smoke run=" },
     };
@@ -1375,7 +1680,6 @@ case_params_line(void)
         const char *why;
         size_t      n = 0;
 
-        /* A copy: parse_args() reorders the one it is given. */
         for (; t[i].argv[n] != NULL; n++)
             argv[n] = t[i].argv[n];
         argv[n] = NULL;
@@ -1413,36 +1717,40 @@ case_params_line(void)
 int
 main(void)
 {
+    step("table: every row's shape",       case_table_shape());
+    step("table: every default is the default", case_table_defaults());
+    step("table: every option, every role: taken where its rows say, "
+         "refused elsewhere", case_table_where());
+    step("table: every range's ends",      case_table_ranges());
+    step("table: every duration takes its unit", case_table_units());
+    step("table: the usage names every role and row", case_table_usage());
+
     step("defaults",                       case_defaults());
     step("read-backs info, config, power", case_readbacks());
     step("twr init: own, peer, count",     case_twr_init());
     step("twr resp: own, count",           case_twr_resp());
-    step("twr: init or resp, nothing else", case_twr_end());
-    step("twr: equal addresses, bad values", case_twr_refusals());
+    step("twr and rxoffstep: their second word", case_twr_end());
+    step("twr: equal addresses, bad values, the gap", case_twr_refusals());
     step("tx: count",                      case_tx());
-    step("rx: seconds, or --settle",       case_rx());
-    step("temperature: seconds or none",   case_temperature());
-    step("rxoffstep: send cycles, receive seconds", case_rxoffstep());
-    step("spitime: count, 1 to 1000", case_spitime());
-    step("smoke: no argument, --count 1 to 10000000, --tx bare and once,"
-         " both its own only",
+    step("rx: a duration, or --settle",    case_rx());
+    step("temperature: a duration or none", case_temperature());
+    step("rxoffstep: send cycles, receive a duration", case_rxoffstep());
+    step("spitime: count, 1 to 1000",      case_spitime());
+    step("smoke: count positional, --tx and --force its own",
          case_smoke());
     step("options: twr",                   case_options_twr());
     step("options: --reply-lead, --reply-wait", case_options_reply());
-    step("options: --payload, its range",  case_options_payload());
-    step("options: --pre-rx-us, its range", case_options_pre_rx());
-    step("options: --pre-rx-gap-us, its bound", case_options_pre_rx_gap());
+    step("options: --pre-rx, --pre-rx-gap", case_options_pre_rx());
     step("options: tx",                    case_options_tx());
     step("options: rx --settle-*",         case_options_rx());
-    step("options: every role",            case_options_any());
-    step("options: refused values DIE",    case_options_refused());
-    step("options: a value given twice DIEs", case_options_twice());
-    step("options: given to the wrong role", case_options_misplaced());
+    step("options: every role, the receiver's, this host's",
+         case_options_any());
+    step("options: a value given twice",   case_options_twice());
     step("radio options pass through",     case_radio());
     step("--help, --version",              case_help_version());
     step("\"--\" ends the options",        case_double_dash());
-    step("options after the arguments",   case_options_after());
-    step("unknown option, unknown verb",   case_unknown());
+    step("options after the arguments",    case_options_after());
+    step("unknown option, unknown role",   case_unknown());
     step("--run, one word",                case_run_option());
     step("the command as typed",           case_cmd_join());
     step("the default run id",             case_run_default());

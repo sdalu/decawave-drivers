@@ -205,7 +205,7 @@ typedef enum {
  * (`immediate`, `delayed`, or `-` for a role that sends nothing, @p send) and `cir=` (0 or 1, @p cir), the
  * last two passed in because the role knows them and the chip does not;
  * then `payload=` (octets, @p payload) when @p payload is not 0, the
- * PSDU length a twr_* role pads every frame it sends to
+ * PSDU length a twr role pads every frame it sends to
  * (dw1000_probe_twr_params::payload), left out otherwise so that a run
  * padding nothing prints the line a run without the option prints;
  * then which code ran where: `driver=` (DW1000_VERSION_FULL, the

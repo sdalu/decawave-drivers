@@ -180,8 +180,8 @@ POLL's reception, reached two ways (\cref{tab:exchange-reply}).
     Mode & Option & Timed by & RESPONSE leaves \\
     \midrule
     \texttt{immediate} & none & nobody & as soon as the host gets to it \\
-    \texttt{lead} & \texttt{--reply-lead=US} & the chip & a delayed send, DX\_TIME $= t_{rp} + \mathrm{reply\_us}$ \\
-    \texttt{wait} & \texttt{--reply-wait=US} & the host & at once, after a wait of $\mathrm{reply\_us}$ from the rx\_ok that took POLL \\
+    \texttt{lead} & \texttt{--reply-lead=T} & the chip & a delayed send, DX\_TIME $= t_{rp} + \mathrm{reply\_us}$ \\
+    \texttt{wait} & \texttt{--reply-wait=T} & the host & at once, after a wait of $\mathrm{reply\_us}$ from the rx\_ok that took POLL \\
     \bottomrule
   \end{tabularx}
   \caption{The responder's three reply modes. FINAL, the initiator's, is

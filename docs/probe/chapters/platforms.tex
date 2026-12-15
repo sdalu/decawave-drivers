@@ -17,7 +17,7 @@ The re-arm and every count a role reports are the probe's.
     read-backs & \texttt{info} \texttt{config} \texttt{power} & the same, plus \texttt{radio}; \texttt{power <dB>} and \texttt{radio <options>} also set \\
     radio & the options of \cref{tab:running-radio} & the same options, on a role or on \texttt{probe radio}; antenna delays default to 16433 \\
     settings & node, addresses, radio, power, buffering hold for the process & \texttt{probe node}, \texttt{probe addr}, \texttt{probe radio}, \texttt{probe power}, \texttt{probe dblbuff} \\
-    role options & before the role or after its arguments & after them; the two addresses are options too; no \texttt{--lead}, \texttt{--io}, \texttt{--cpu} yet \\
+    role options & anywhere, the library's parser (\texttt{args.h}) & after them, its own parser; the two addresses are options too; no \texttt{--lead}, \texttt{--io}, \texttt{--cpu} yet \\
     a setting lasts & one invocation, defaults every time & until changed: settings stick \\
     run length & unbounded: the line buffer grows & the 64-line buffer: twr counts up to 60, \texttt{rx}/\texttt{temperature} up to \qty{62}{\s}, the settle give-up up to 62 windows \\
     \bottomrule
@@ -64,7 +64,8 @@ The rxoffstep role against \texttt{port/emulation}, one model playing the sender
 \end{itemize}
 
 \paragraph{options.}
-The Unix shell's command surface (\texttt{parse\_args()}, in \texttt{app/unix/options.c}): every verb and its arguments, every option's accepted and refused values, a value given twice, and each refusal's message and exit code.
+The grammar. The library's table (\texttt{src/args.c}), read row by row so that a row added is checked with no line of the test: each default leaves the defaults as they were, each option accepted by the roles its rows name and refused by every other one, each range's ends taken and one past them refused, each duration refused bare, in an unknown unit or below a microsecond.
+Then the Unix shell's argv (\texttt{parse\_args()}, in \texttt{app/unix/options.c}) on it: every verb and its arguments, the checks across options, a value given twice, this host's own options, and each refusal's message and exit code.
 
 \paragraph{osal.}
 The probe's POSIX OSAL alone (\texttt{port/posix}, which the Pi application and the tests both use):

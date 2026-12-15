@@ -320,12 +320,12 @@ bring_up(struct probe_options *o, char *sched, size_t sched_len)
         DW1000_VERSION_FULL, bitters_version());
     INFO("PID = %d", getpid());
     INFO("Antenna delay tx=%u / rx=%u",
-        o->radio.tx_antenna_delay, o->radio.rx_antenna_delay);
+        o->params.radio.tx_antenna_delay, o->params.radio.rx_antenna_delay);
 
     if (bitters_init() < 0)
         DIE_ERRNO("bitters library initialisation failed");
 
-    realtime = set_scheduling(o->rt, sched, sched_len);
+    realtime = set_scheduling(o->params.rt, sched, sched_len);
 
     struct bitters_gpio_cfg reset_cfg = {
         .dir    = BITTERS_GPIO_DIR_OUTPUT,
@@ -356,14 +356,15 @@ bring_up(struct probe_options *o, char *sched, size_t sched_len)
      * is static rather than automatic; the template above stays const. */
     static dw1000_config_t dw1000_config_run;
     dw1000_config_run                  = dw1000_config;
-    dw1000_config_run.dblbuff          = o->dblbuff;
-    dw1000_config_run.rxauto           = o->rxauto;
-    dw1000_config_run.rx_rearm_stamp   = o->rearm_stamp;
-    dw1000_config_run.tx_antenna_delay = o->radio.tx_antenna_delay;
-    dw1000_config_run.rx_antenna_delay = o->radio.rx_antenna_delay;
+    dw1000_config_run.dblbuff          = o->params.dblbuff;
+    dw1000_config_run.rxauto           = o->params.rxauto;
+    dw1000_config_run.rx_rearm_stamp   = o->params.rearm_stamp;
+    dw1000_config_run.tx_antenna_delay = o->params.radio.tx_antenna_delay;
+    dw1000_config_run.rx_antenna_delay = o->params.radio.rx_antenna_delay;
     /* --io listens for the whole run, which is the driver's keep-on: the
      * delayed tx role refuses io without it. No other role sets it. */
-    dw1000_config_run.rx_keep_on       = o->delayed.io == DW1000_PROBE_IO_KEEP;
+    dw1000_config_run.rx_keep_on       = o->params.delayed.io ==
+                                         DW1000_PROBE_IO_KEEP;
 
     dw1000_init(&dw0, &dw1000_config_run);
     /* init -> hardreset -> initialise, as every other host of this
@@ -374,7 +375,8 @@ bring_up(struct probe_options *o, char *sched, size_t sched_len)
     /* smoke --force goes on past a failed bring-up, as a warning: it is
      * the role that diagnoses one, and its own reset check reports the
      * failure and runs the bus checks that need no identified chip. */
-    const bool smoke = o->role == DW1000_PROBE_ROLE_SMOKE && o->force;
+    const bool smoke = o->params.role == DW1000_PROBE_ROLE_SMOKE &&
+                       o->params.force;
     {
         uint32_t held_id = 0, after_id = 0;
         int      rc = dw1000_hardreset_check(&dw0, &held_id, &after_id);
@@ -409,35 +411,38 @@ bring_up(struct probe_options *o, char *sched, size_t sched_len)
 
     /* Only now is the airtime known, and a lead within it is one the
      * driver refuses for every frame. */
-    if ((o->delayed.lead_us != 0) &&
-        (DW1000_USEC_TO_CLOCK((uint64_t)o->delayed.lead_us) <=
+    if ((o->params.delayed.lead_us != 0) &&
+        (DW1000_USEC_TO_CLOCK((uint64_t)o->params.delayed.lead_us) <=
          dw1000_tx_get_preamble_airtime(&dw0)))
-        DIE("--lead=%" PRIu32 " is not above the preamble airtime, %.0f us",
-            o->delayed.lead_us,
+        DIE("--lead=%" PRIu32 "us is not above the preamble airtime,"
+            " %.0fus", o->params.delayed.lead_us,
             DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(&dw0)));
 
     /* A reply time is bounded by the frame's airtime too: below by
      * POLL's tail and RESPONSE's preamble, above by the RESPONSE the
      * initiator's frame timeout has to cover. */
-    if (o->is_twr && o->role == DW1000_PROBE_ROLE_TWR_RESP) {
+    if (o->params.role == DW1000_PROBE_ROLE_TWR_RESP) {
         uint32_t lo, hi;
 
-        if (!dw1000_probe_twr_reply_range(&dw0, &o->twr, &lo, &hi))
-            DIE("--reply-%s=%" PRIu32 " is outside %" PRIu32 "..%" PRIu32
-                " us: at least one frame's airtime plus the host's setup"
-                " (%u us), at most the frame timeout (%" PRIu32 " us)"
-                " less both", o->twr.reply == DW1000_PROBE_REPLY_LEAD
+        if (!dw1000_probe_twr_reply_range(&dw0, &o->params.twr, &lo, &hi))
+            DIE("--reply-%s=%" PRIu32 "us is outside %" PRIu32 "us to %"
+                PRIu32 "us: at least one frame's airtime plus the host's"
+                " setup (%uus), at most the frame timeout (%" PRIu32 "us)"
+                " less both", o->params.twr.reply == DW1000_PROBE_REPLY_LEAD
                          ? "lead" : "wait",
-                o->twr.reply_us, lo, hi, DW1000_PROBE_TWR_REPLY_SETUP_US,
-                o->twr.frame_timeout_us);
+                o->params.twr.reply_us, lo, hi,
+                DW1000_PROBE_TWR_REPLY_SETUP_US,
+                o->params.twr.frame_timeout_us);
     }
 
     /* And a jitter past the gap less the frame's airtime would overlap
      * two frames, the second refused. */
-    if (o->jitter_us > dw1000_probe_tx_jitter_max_us(&dw0, o->gap_us))
-        DIE("--jitter=%" PRIu32 " is above %" PRIu32 " us, the gap less"
-            " the frame's airtime", o->jitter_us,
-            dw1000_probe_tx_jitter_max_us(&dw0, o->gap_us));
+    if (o->params.role == DW1000_PROBE_ROLE_TX &&
+        o->params.jitter_us >
+        dw1000_probe_tx_jitter_max_us(&dw0, o->params.gap_us))
+        DIE("--jitter=%" PRIu32 "us is above %" PRIu32 "us, the gap less"
+            " the frame's airtime", o->params.jitter_us,
+            dw1000_probe_tx_jitter_max_us(&dw0, o->params.gap_us));
 
     return realtime;
 }
@@ -541,7 +546,7 @@ txtest(void)
 /* The roles print no summary: their END line, last of their lines, is
  * the report. What is said here is why a run was refused or failed,
  * on stderr, and the exit code. Every value a role is called with is
- * the params' (probe_params_from_options()), the values its PARAMS
+ * the params' (parse_args(), <dw1000/probe/args.h>), the values its PARAMS
  * line prints. */
 
 static int
@@ -829,12 +834,11 @@ run_role(const struct dw1000_probe_params *p,
 int
 main(int argc, char *argv[])
 {
-    /* The command as typed, before parse_args() reorders argv. */
+    /* The command as typed, for the PARAMS lines. */
     static char          cmd[DW1000_PROBE_CMD_MAX];
-    static struct dw1000_probe_params params;
     static struct dw1000_probe_run    run;
     static char          sched[16], governor[32], host[96];
-    struct probe_options o;
+    static struct probe_options o;
     struct utsname       uts;
     bool                 realtime;
     int                  rc;
@@ -860,7 +864,6 @@ main(int argc, char *argv[])
      * build on which host, and every value the role is given. */
     if (uname(&uts) == 0)
         snprintf(host, sizeof(host), "%s-%s", uts.sysname, uts.release);
-    probe_params_from_options(&o, &params);
     p_node       = o.node_name;
     run.run      = o.run_name;
     run.cmd      = cmd;
@@ -869,10 +872,10 @@ main(int argc, char *argv[])
     run.id.host  = host;
     run.id.sched = sched;
     run.id.governor = cpu_governor(governor, sizeof(governor));
-    run.params   = &params;
+    run.params   = &o.params;
     dw1000_probe_run_set(&run);
 
-    rc = o.action == ACTION_ROLE ? run_role(&params, &run.id, realtime)
+    rc = o.action == ACTION_ROLE ? run_role(&o.params, &run.id, realtime)
                                  : EXIT_OK;
 
     tear_down();

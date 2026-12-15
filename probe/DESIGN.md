@@ -849,10 +849,9 @@ END     the role's result struct, by key
   params, so that a board not yet describing its runs prints `-`
   rather than a default it did not use.
 - **One struct for every role.** `struct dw1000_probe_params` holds
-  every option of every role, so one parser can fill it on every
-  platform; a role reads its own fields. The Unix shell fills it from
-  argv (`probe_params_from_options()`) and calls each role with its
-  fields.
+  every option of every role, so one parser fills it on every platform
+  (below, "One grammar"); a role reads its own fields. The Unix shell
+  hands argv to the parser and calls each role with its fields.
 - **PARAMS follows SETUP, straight to `dw1000_emit()`, and costs no
   RAM.** Both are written before anything is in flight, each line made
   in the one stack buffer SETUP is made in (`DW1000_PROBE_RECORD_MAX`)
@@ -991,6 +990,58 @@ transmit power reaches the chip from exactly one write site inside the
 driver's radio tuning, reached only from `dw1000_configure()`, reading
 the driver's own copy of the configuration, which it holds by value.
 Poking the application's struct reaches neither the copy nor the chip.
+
+### One grammar
+
+The words of a run are read by the library (`src/args.c`,
+`<dw1000/probe/args.h>`), not by each shell: a shell that spells an
+option itself spells it differently, and a run typed on one platform
+must mean the same on the other.
+
+```text
+argv ─► dw1000_probe_args_parse() ─► struct dw1000_probe_params ─► role
+           │  dw1000_probe_args_cmds[]   verb [word]  → role, side
+           │  dw1000_probe_args_table[]  one row per option or positional
+           └─ the shell's hook           what no row names (--node, --rt)
+```
+
+- **The grammar is two tables.** A command row: its words, its role.
+  An option row: its name, its type, the commands that take it, its
+  field, its range, its default as typed, its help line. The code
+  only reads them: a new option, a new role, an option moved from one
+  role to another, is a row changed, and the usage text, the refusals
+  and the test follow from it.
+- **One meaning a row.** A name may have several rows, each for other
+  commands: `--gap` is three, between two exchanges (twr init),
+  between two frames' slots (tx), after each frame (rxoffstep send),
+  each with its own range and default.
+- **A duration carries its unit.** `us`, `ms` or `s`, decimals allowed
+  as long as the value is whole microseconds (whole seconds for a
+  field held in seconds); a bare number is refused. The unit is read
+  off the value, never off the option's name, and the PARAMS keys
+  keep theirs (`gap_us`, `seconds`).
+- **A count is positional.** Every role's count is its argument
+  (`tx 3000`, `smoke 100000`), never an option.
+- **Refused, not ignored.** An option a command does not take, a value
+  outside its row's range, an option given twice, a positional too
+  many or missing, and the combinations a role cannot run (each
+  role's `*_params_valid()`) are refused before the chip is touched,
+  in one line naming the command, the option and what it takes. What
+  needs the radio up (a lead against the preamble's airtime) is the
+  shell's to check after bring-up.
+- **The shell's values stay the shell's.** The parser starts from the
+  params it is given, the library's defaults on a host, the sticky
+  settings on a board, and reports which rows the words named
+  (`dw1000_probe_args::given`), so a board keeps only those. What no
+  row names goes to the shell's hook before it is refused as unknown.
+- **The receiver's switches are the listening roles'.** `--rxauto`,
+  `--no-rxauto` and `--rearm-stamp` change how the receiver is
+  re-enabled, so the roles that listen for frames take them (twr init,
+  twr resp, rx, rxoffstep receive) and the others refuse them.
+- **No RAM of its own.** The tables are `const`, in flash on a board;
+  a parse holds a `struct dw1000_probe_args` (four words) and the
+  caller's error buffer, and the usage text is written one line at a
+  time.
 
 ## The rxoffstep role
 
@@ -1322,12 +1373,12 @@ role runs on a bench with no peer and disturbs none.
 | Check      | Proves                                                    | Cannot see                                              |
 |------------|-----------------------------------------------------------|---------------------------------------------------------|
 | `reset`    | RSTn reaches the chip: DEV_ID silent while held, `0xDECA0130` 8 ms after the release | a line that holds the chip in reset for good: `spi_read` sees that |
-| `spi_read` | MISO, SCLK and CS carry a known 32-bit word, `--count` times | MOSI beyond the header: DEV_ID is read-only           |
+| `spi_read` | MISO, SCLK and CS carry a known 32-bit word, `<count>` times | MOSI beyond the header: DEV_ID is read-only           |
 | `spi_write`| MOSI and MISO carry every bit both ways, and at each position in the word | a fault both directions share: written and read back alike |
 | `spi_long` | the same over a 41-octet transfer, one CS assertion       | a fault past 41 octets: the frame buffers are the receiver's |
 | `speeds`   | the bus at the low speed, which the reset and the bring-up use, and at the high one, which the run uses | a speed between the two |
-| `spi_rx`   | `spi_read`'s word, `--count` times, with the receiver on and its events taken between reads | a fault the receiver's activity on a frame brings (preamble, demodulation): with no traffic, it only hunts |
-| `spi_tx`   | `spi_read`'s word, `--count` times, 32 reads after each send while it goes out; every send completed, its `TX_STAMP` past the previous one: a status word read all ones carries TXFRS, so a completion alone proves nothing on a silent bus | a read late in a burst, once the frame is over: only the reads within its airtime overlap it |
+| `spi_rx`   | `spi_read`'s word, `<count>` times, with the receiver on and its events taken between reads | a fault the receiver's activity on a frame brings (preamble, demodulation): with no traffic, it only hunts |
+| `spi_tx`   | `spi_read`'s word, `<count>` times, 32 reads after each send while it goes out; every send completed, its `TX_STAMP` past the previous one: a status word read all ones carries TXFRS, so a completion alone proves nothing on a silent bus | a read late in a burst, once the frame is over: only the reads within its airtime overlap it |
 | `irq`      | the pin follows the chip's IRQ output, up and down        | the edge the host's handler takes: a pin read is a level |
 | `clock`    | the chip's 38.4 MHz crystal and PLL run at their nominal rate | an error under its limit, 1000 ppm and the dating's share: 100 ms of host time |
 | `tempvbat` | the SAR, its OTP references and the supply read plausibly | a sensor off by less than the bounds                   |
@@ -1438,7 +1489,7 @@ role, and the receiver is put back up: `rearms=` counts those,
 `frames=` the frames among them. The receive timeout is left as the
 run found it. `spi_tx` puts frames on the air, which another run on
 the channel hears, so it waits for `--tx`, and skips without it. 32
-reads a frame make `--count=10000` some 313 frames.
+reads a frame make a count of 10000 some 313 frames.
 
 What still escapes them:
 

@@ -276,6 +276,10 @@ struct dw1000_probe_twr_params {
  *         write REPORT's frame and control words after the window. */
 #define DW1000_PROBE_TWR_PRE_RX_MARGIN_US 100U
 
+/** @brief The default pause before REPORT,
+ *         dw1000_probe_twr_params::report_delay_us, in microseconds. */
+#define DW1000_PROBE_TWR_REPORT_DELAY_US 2000U
+
 /** @brief What a twr resp host takes from the rx_ok that took a POLL to
  *         the start of its RESPONSE, the die read and the send
  *         included: a bound, not a measurement. A Raspberry Pi answers
@@ -304,7 +308,7 @@ struct dw1000_probe_twr_params {
       .gap_us                = 20000U,                                  \
       .first_poll_timeout_us = 60000000U,                               \
       .poll_timeout_us       = 2000000U,                                \
-      .report_delay_us       = 2000U,                                   \
+      .report_delay_us       = DW1000_PROBE_TWR_REPORT_DELAY_US,        \
       .report_delay_cir_us   = 4000U,                                   \
       .cir                   = false,                                   \
       .payload               = 0,                                       \
