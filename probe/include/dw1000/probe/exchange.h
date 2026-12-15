@@ -240,17 +240,6 @@ struct dw1000_probe_twr_params {
     uint32_t reply_us;    /**< the reply time of `lead` and `wait`, in
                                microseconds; 0 for `immediate`. Its range
                                is dw1000_probe_twr_reply_range()'s      */
-    uint32_t w4r_us;      /**< twr init, four-frame: how long after the end
-                               of FINAL the receiver comes up for REPORT,
-                               in microseconds; 0 leaves ACK_RESP_T alone
-                               (the receiver comes up at once). Written
-                               to W4R_TIM (ACK_TIM kept) before FINAL and
-                               put back to 0 once the exchange is over, so
-                               POLL's WAIT4RESP is not delayed; the
-                               conversion is dw1000_probe_twr_w4r_units().
-                               At most DW1000_PROBE_TWR_W4R_MAX_US, the
-                               20-bit field. Ignored single-sided, which
-                               sends no FINAL; ignored by twr resp        */
     uint32_t pre_rx_us;   /**< twr resp: the receiver is enabled this many
                                microseconds before REPORT's TXSTRT and
                                taken down just before the send, so that
@@ -287,21 +276,6 @@ struct dw1000_probe_twr_params {
  *         write REPORT's frame and control words after the window. */
 #define DW1000_PROBE_TWR_PRE_RX_MARGIN_US 100U
 
-/** @brief The longest @p w4r_us: the most microseconds whose W4R_TIM
- *         (dw1000_probe_twr_w4r_units()) still fits the field's 20 bits
- *         (1048575 units). */
-#define DW1000_PROBE_TWR_W4R_MAX_US 1075462U
-
-/**
- * @brief W4R_TIM for @p us microseconds: one unit is 128 system clock
- *        cycles of 124.8 MHz, 1.0256 us (UM 7.2.28), so
- *        units = us * 124.8 / 128 = us * 39 / 40, rounded to the nearest,
- *        halves up. Exact for any @p us up to
- *        DW1000_PROBE_TWR_W4R_MAX_US; above it the result no longer fits
- *        the 20-bit field.
- */
-uint32_t dw1000_probe_twr_w4r_units(uint32_t us);
-
 /** @brief What a twr resp host takes from the rx_ok that took a POLL to
  *         the start of its RESPONSE, the die read and the send
  *         included: a bound, not a measurement. A Raspberry Pi answers
@@ -336,7 +310,6 @@ uint32_t dw1000_probe_twr_w4r_units(uint32_t us);
       .payload               = 0,                                       \
       .reply                 = DW1000_PROBE_REPLY_IMMEDIATE,            \
       .reply_us              = 0,                                       \
-      .w4r_us                = 0,                                       \
       .pre_rx_us             = 0,                                       \
       .pre_rx_gap_us         = 0 }
 
@@ -354,8 +327,7 @@ uint32_t dw1000_probe_twr_w4r_units(uint32_t us);
  * REPORT that the run uses); CIR mode in a build without the
  * driver's accumulator read; and a @p payload other than 0 outside
  * DW1000_PROBE_TWR_PAYLOAD_MIN to DW1000_PROBE_TWR_PAYLOAD_MAX; a
- * @p reply out of range; a @p w4r_us above DW1000_PROBE_TWR_W4R_MAX_US;
- * a @p pre_rx_us above @p report_delay_us less
+ * @p reply out of range; a @p pre_rx_us above @p report_delay_us less
  * DW1000_PROBE_TWR_PRE_RX_MARGIN_US, and a @p pre_rx_gap_us other than 0
  * without a @p pre_rx_us, or one that takes the two over that bound;
  * and a @p reply_us other than 0 for `immediate`,

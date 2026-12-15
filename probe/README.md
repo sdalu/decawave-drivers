@@ -163,9 +163,6 @@ probe [options] info | config | power
                     (default for both: at once); one of the two, US from
                     one frame's airtime plus 2000 us to the frame
                     timeout (20000 us) less both
-  --w4r-us=US       twr init: the receiver comes up US us after the end
-                    of FINAL, 1..1075462 (default: at once); no effect
-                    single-sided, which sends no FINAL (below)
   --pre-rx-us=US    twr resp: the receiver listens for the last US us
                     before REPORT's send, 1..1900 (the report delay
                     less 100 us; default: idle, nothing written)
@@ -276,23 +273,6 @@ no RESPONSE, the initiator's record `no-response`, the TWRR line
 `sent=none`, and the count printed at the end. The initiator takes no
 option: REPORT carries the mode and US, and its `TWR` line prints them.
 FINAL, the initiator's, is not affected.
-
-`--w4r-us=US`, the initiator's, is for a shorter listen before REPORT:
-after FINAL the chip brings the receiver up itself (WAIT4RESP), at once
-by default, and REPORT leaves the responder 2000 us after FINAL
-(`report_delay_us`), so the receiver spends that time on and hearing
-nothing. With the option it comes up US us after FINAL's end: the probe
-writes `W4R_TIM` (register 0x1A, bits 19..0) before FINAL, with a
-read-modify-write that keeps `ACK_TIM`, and puts it back to 0 once the
-exchange is over, so POLL's WAIT4RESP, which waits for RESPONSE, is not
-delayed. One `W4R_TIM` unit is 128 cycles of the 124.8 MHz system clock,
-1.0256 us (UM 7.2.28), so the probe writes `US * 39 / 40`, rounded to
-the nearest, halves up; the field's 20 bits end at 1048575 units, so US
-is at most 1075462, and a larger one is refused naming that range. Without
-the option nothing is written to the register. Keep US below the
-responder's pause before REPORT: a receiver that comes up after REPORT's
-preamble has begun misses it. Single-sided, there is no FINAL and the
-option does nothing; the responder refuses it.
 
 `--pre-rx-us=US`, the responder's, separates a sender's idle state from
 the acquisition of its frame (`DW1000.md`, "A long frame sent more than

@@ -133,9 +133,6 @@ usage(FILE *out, const char *prog)
         "                    the host's setup (2000 us) to the frame\n"
         "                    timeout less both; the initiator learns it\n"
         "                    from REPORT\n"
-        "  --w4r-us=US       twr init: the receiver comes up US us after\n"
-        "                    FINAL's end, 1..1075462 (default: at once);\n"
-        "                    single-sided has no FINAL: no effect\n"
         "  --pre-rx-us=US    twr resp: the receiver listens for the last US\n"
         "                    us before REPORT is sent, 1..1900 (the report\n"
         "                    delay less 100 us; default: idle)\n"
@@ -267,7 +264,6 @@ static struct {
     { "--payload",          false },
     { "--reply-lead",       false },
     { "--reply-wait",       false },
-    { "--w4r-us",           false },
     { "--pre-rx-us",        false },
     { "--pre-rx-gap-us",    false },
     { "--gap",              false },
@@ -368,11 +364,6 @@ parse_option(struct probe_options *o, const char *a)
         o->twr.reply    = lead ? DW1000_PROBE_REPLY_LEAD
                                : DW1000_PROBE_REPLY_WAIT;
         o->twr.reply_us = (uint32_t)v;
-    } else if (strncmp(a, "--w4r-us=", 9) == 0) {
-        if (!parse_ulong(a + 9, 1, DW1000_PROBE_TWR_W4R_MAX_US, &v))
-            DIE("invalid --w4r-us value '%s' (1..%u us, W4R_TIM's 20 bits)",
-                a + 9, DW1000_PROBE_TWR_W4R_MAX_US);
-        o->twr.w4r_us = (uint32_t)v;
     } else if (strncmp(a, "--pre-rx-us=", 12) == 0) {
         const uint32_t hi = o->twr.report_delay_us -
                             DW1000_PROBE_TWR_PRE_RX_MARGIN_US;
@@ -590,7 +581,6 @@ parse_verb(struct probe_options *o, const char *verb, const char *end)
         (o->twr.payload != 0 && !o->is_twr) ||
         (o->twr.reply != DW1000_PROBE_REPLY_IMMEDIATE &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TWR_RESP)) ||
-        (o->twr.w4r_us != 0 && !is_twr_init) ||
         ((o->twr.pre_rx_us != 0 || o->twr.pre_rx_gap_us != 0) &&
          !(action == ACTION_ROLE && role == DW1000_PROBE_ROLE_TWR_RESP)) ||
         (o->warmup_set && !(action == ACTION_ROLE &&

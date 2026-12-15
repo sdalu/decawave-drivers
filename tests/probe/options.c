@@ -23,8 +23,6 @@
  *    refused;
  *  - --payload's range, 14 to 127 octets, both ends taken by either
  *    twr role and one past each refused;
- *  - --w4r-us's range, 1 to 1075462 us, twr init's alone, one past each
- *    end refused;
  *  - --pre-rx-us's range, 1 to 1900 us (the report delay less 100 us),
  *    twr resp's alone, one past each end refused;
  *  - --pre-rx-gap-us, twr resp's, with --pre-rx-us, the two together at
@@ -199,7 +197,7 @@ case_defaults(void)
     WANT_GO_ON();
     CHECK(strcmp(o.prog, "probe") == 0);
     CHECK(o.twr.warmup == 5 && !o.warmup_set && !o.twr.ss && !o.twr.cir);
-    CHECK(o.twr.payload == 0 && o.twr.w4r_us == 0 && o.twr.pre_rx_us == 0 &&
+    CHECK(o.twr.payload == 0 && o.twr.pre_rx_us == 0 &&
           o.twr.pre_rx_gap_us == 0);
     CHECK(o.twr.reply == DW1000_PROBE_REPLY_IMMEDIATE && o.twr.reply_us == 0);
     CHECK(o.gap_us == DW1000_PROBE_TX_GAP_US && !o.gap_set);
@@ -633,45 +631,6 @@ case_options_payload(void)
     return NULL;
 }
 
-/* --w4r-us: both ends of the range taken by twr init, one past either
- * end DIEs naming the range, twr resp refuses it. */
-static const char *
-case_options_w4r(void)
-{
-    static const struct {
-        const char *arg;
-        uint32_t    want;
-    } good[] = {
-        { "--w4r-us=1",       1 },
-        { "--w4r-us=500",     500 },
-        { "--w4r-us=1075462", 1075462 },
-    };
-    static const char *const bad[] = {
-        "--w4r-us=0", "--w4r-us=1075463", "--w4r-us=", "--w4r-us=-1",
-        "--w4r-us=1e3", "--w4r-us=4294967296",
-    };
-
-    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
-        parse(ARGV((char *)good[i].arg, "twr", "init", "1", "2", "3"), false);
-        WANT_GO_ON();
-        CHECK(o.twr.w4r_us == good[i].want);
-    }
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        char want[96];
-
-        snprintf(want, sizeof(want),
-                 "invalid --w4r-us value '%s' (1..1075462 us, W4R_TIM's "
-                 "20 bits)\n", bad[i] + 9);
-        parse(ARGV((char *)bad[i], "twr", "init", "1", "2", "3"), true);
-        if (p.status != EXIT_ERROR || !starts(p.err, want))
-            return REASON("%s: exit %d, stderr '%.*s'", bad[i], p.status,
-                          LINE(p.err));
-    }
-    parse(ARGV("--w4r-us=500", "twr", "resp", "1", "3"), false);
-    WANT_USAGE("probe: an option given does not apply to 'twr resp'");
-    return NULL;
-}
-
 /* --pre-rx-us: both ends of the range taken by twr resp, one past either
  * end DIEs naming the range, twr init refuses it. */
 static const char *
@@ -906,7 +865,6 @@ case_options_twice(void)
     static const char *const twice[][2] = {
         { "--warmup=1",         "--warmup=2"         },
         { "--payload=60",       "--payload=61"       },
-        { "--w4r-us=1",         "--w4r-us=2"         },
         { "--pre-rx-us=1",      "--pre-rx-us=2"      },
         { "--pre-rx-gap-us=1",  "--pre-rx-gap-us=2"  },
         { "--reply-lead=3000",  "--reply-lead=4000"  },
@@ -980,8 +938,6 @@ case_options_misplaced(void)
         { "--payload=100",    "tx",       "1",  NULL, NULL },
         { "--payload=100",    "rx",       "5",  NULL, NULL },
         { "--warmup=3",       "twr",      "resp", "1", "3" },
-        { "--w4r-us=500",     "twr",      "resp", "1", "3" },
-        { "--w4r-us=500",     "tx",       "1",  NULL, NULL },
         { "--pre-rx-us=500",  "twr",      "init", "1", "2" },
         { "--pre-rx-us=500",  "rx",       "5",  NULL, NULL },
         { "--pre-rx-gap-us=500", "twr",   "init", "1", "2" },
@@ -1156,7 +1112,6 @@ main(void)
     step("options: twr",                   case_options_twr());
     step("options: --reply-lead, --reply-wait", case_options_reply());
     step("options: --payload, its range",  case_options_payload());
-    step("options: --w4r-us, its range",   case_options_w4r());
     step("options: --pre-rx-us, its range", case_options_pre_rx());
     step("options: --pre-rx-gap-us, its bound", case_options_pre_rx_gap());
     step("options: tx",                    case_options_tx());

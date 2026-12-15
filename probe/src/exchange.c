@@ -1150,22 +1150,6 @@ dw1000_probe_twr_reply_range(dw1000_t *dw,
            (params->reply_us >= lo && params->reply_us <= hi);
 }
 
-/* One W4R_TIM unit is 128 cycles of 124.8 MHz: us * 124.8 / 128 =
- * us * 39 / 40, rounded to the nearest, halves up. */
-#define W4R_UNITS(us) (((uint64_t)(us) * 39u + 20u) / 40u)
-
-uint32_t
-dw1000_probe_twr_w4r_units(uint32_t us)
-{
-    return (uint32_t)W4R_UNITS(us);
-}
-
-_Static_assert(W4R_UNITS(DW1000_PROBE_TWR_W4R_MAX_US) <=
-               DW1000_MAX_TX_RX_ACTIVATION_DELAY &&
-               W4R_UNITS(DW1000_PROBE_TWR_W4R_MAX_US + 1u) >
-               DW1000_MAX_TX_RX_ACTIVATION_DELAY,
-               "the longest w4r_us is the last that fits W4R_TIM");
-
 bool
 dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
 {
@@ -1183,7 +1167,6 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
            (params->payload == 0 ||
             (params->payload >= DW1000_PROBE_TWR_PAYLOAD_MIN &&
              params->payload <= DW1000_PROBE_TWR_PAYLOAD_MAX)) &&
-           params->w4r_us <= DW1000_PROBE_TWR_W4R_MAX_US &&
            (uint64_t)params->pre_rx_us + params->pre_rx_gap_us +
                DW1000_PROBE_TWR_PRE_RX_MARGIN_US <= params->report_delay_us &&
            (params->pre_rx_gap_us == 0 || params->pre_rx_us != 0) &&
@@ -1373,11 +1356,6 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
         frame_build_header(final_buf, FRAME_TYPE_FINAL, xseq,
                            peer_addr, own_addr);
         rec->status = DW1000_PROBE_STATUS_NO_FINAL;
-        /* The receiver comes up w4r_us after FINAL's end, so that it
-         * listens for REPORT only from when REPORT can arrive. */
-        if (params->w4r_us != 0)
-            dw1000_tx_set_rx_activation_delay(
-                dw, dw1000_probe_twr_w4r_units(params->w4r_us));
         listening   = frame_send(dw, params, final_buf, sizeof(final_buf),
                                  &t_sf, true);
         if (listening) {
@@ -1401,11 +1379,6 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
         if (dw1000_probe_distances(rec))
             rec->status = dw1000_probe_report_status(rec);
     }
-
-    /* The next exchange's POLL is a WAIT4RESP send too, and its
-     * RESPONSE is not to be waited for late. */
-    if (!ss && params->w4r_us != 0)
-        dw1000_tx_set_rx_activation_delay(dw, 0);
 }
 
 /* Run attempt @p i of the initiator: POLL, RESPONSE, FINAL, REPORT, and

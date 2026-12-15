@@ -61,7 +61,7 @@
 # CIR lines the roles write to dw1000_emit() through the linker's --wrap.
 # The plain build checks CIR mode is refused without the accumulator,
 # and takes the port's SPI writes through the linker's --wrap, for the
-# step that checks where the initiator writes W4R_TIM.
+# step that checks the responder's receiver window before REPORT.
 # Every build here gets the gate's CFLAGS, the Linux variant of the osal
 # test included, so WERROR=yes reaches all of them.
 #

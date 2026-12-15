@@ -1049,12 +1049,12 @@ __wrap_dw1000_emit(const char *line)
 #endif
 
 #if defined(DW1000_PROBE_TEST_SPI_LOG)
-/* The host's SPI writes, in order, for the step that checks where the
- * initiator writes W4R_TIM. Taken from the port by the linker
- * (-Wl,--wrap=_dw1000_spi_send, which only the plain build of this file
- * gets, tests/tests-probe.sh); every write is passed on. The first four
- * octets of each are kept: the register's low word, which is all of
- * ACK_RESP_T and SYS_CTRL's control byte. */
+/* The host's SPI writes, in order, for the step that checks the
+ * responder's receiver window before REPORT. Taken from the port by
+ * the linker (-Wl,--wrap=_dw1000_spi_send, which only the plain build of
+ * this file gets, tests/tests-probe.sh); every write is passed on. The
+ * first four octets of each are kept: the register's low word, which is
+ * all of SYS_CTRL's control byte. */
 void __real__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
 			     size_t hdrlen, uint8_t *data, size_t datalen);
 void __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
@@ -1807,117 +1807,7 @@ step_init_resolves(struct stub *s)
     return NULL;
 }
 
-/* The initiator's W4R_TIM (--w4r-us, dw1000_probe_twr_params::w4r_us):
- * the conversion, the field's range, and, in the SPI writes of a
- * four-frame exchange, where ACK_RESP_T is written. Default 0 writes
- * ACK_RESP_T not at all. Set, the exchange is POLL's SYS_CTRL write
- * (WAIT4RESP and TXSTRT), W4R_TIM, FINAL's SYS_CTRL write, then W4R_TIM
- * back to 0; ACK_TIM, set beforehand, is in every one of them. */
 #if defined(DW1000_PROBE_TEST_SPI_LOG)
-#define ACK_TIM_SET  0x05000000u
-#define START_W4R    (DW1000_FLG_SYS_CTRL_WAIT4RESP | DW1000_FLG_SYS_CTRL_TXSTRT)
-
-static void
-w4r_run(struct stub *s, uint32_t w4r_us, struct dw1000_probe_twr_init_result *r)
-{
-    struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
-
-    p.w4r_us = w4r_us;
-    _dw1000_reg_write32(&dw, DW1000_REG_ACK_RESP_T, DW1000_OFF_NONE,
-			ACK_TIM_SET);
-    peer_set(s, PEER_ANSWERS, false);
-    nlines = 0;
-    pthread_mutex_lock(&spi_log_lock);
-    spi_nlog    = 0;
-    spi_logging = true;
-    pthread_mutex_unlock(&spi_log_lock);
-    *r = dw1000_probe_twr_init_run(&dw, &p, "T1", collect);
-    pthread_mutex_lock(&spi_log_lock);
-    spi_logging = false;
-    pthread_mutex_unlock(&spi_log_lock);
-    peer_set(s, PEER_OFF, false);
-    dw1000_emulation_rx_default(g_emulation, NULL);
-}
-
-static const char *
-step_init_w4r(struct stub *s)
-{
-    struct dw1000_probe_twr_init_result r;
-    struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
-    unsigned acks = 0, starts = 0, at_ack[2] = { 0, 0 }, at_start[2] = { 0, 0 };
-    uint32_t ack_val[2] = { 0, 0 };
-    unsigned i;
-
-    /* The conversion: 128 cycles of 124.8 MHz a unit, so 39 for every
-     * 40 us, to the nearest, halves up; the last us that fits 20 bits. */
-    if (dw1000_probe_twr_w4r_units(0)    != 0       ||
-	dw1000_probe_twr_w4r_units(1)    != 1       ||
-	dw1000_probe_twr_w4r_units(20)   != 20      ||
-	dw1000_probe_twr_w4r_units(21)   != 20      ||
-	dw1000_probe_twr_w4r_units(1000) != 975     ||
-	dw1000_probe_twr_w4r_units(DW1000_PROBE_TWR_W4R_MAX_US)
-					 != 0xFFFFFu ||
-	dw1000_probe_twr_w4r_units(DW1000_PROBE_TWR_W4R_MAX_US + 1)
-					 != 0x100000u)
-	return REASON("the us to W4R_TIM conversion");
-
-    /* The field's range: the last value is taken, one past it refused,
-     * by the parameters check and by the run. */
-    p.w4r_us = DW1000_PROBE_TWR_W4R_MAX_US;
-    if (!dw1000_probe_twr_params_valid(&p))
-	return REASON("w4r_us at the field's end was refused");
-    p.w4r_us = DW1000_PROBE_TWR_W4R_MAX_US + 1;
-    if (dw1000_probe_twr_params_valid(&p))
-	return REASON("w4r_us past the field was accepted");
-    if (!dw1000_probe_twr_init_run(&dw, &p, "T1", collect).failed)
-	return REASON("a run with w4r_us past the field was started");
-
-    /* Default: ACK_RESP_T is not written. */
-    w4r_run(s, 0, &r);
-    if (r.attempted != 1 || r.ok != 1)
-	return REASON("default: attempted=%u ok=%u, wanted 1 and 1",
-		      r.attempted, r.ok);
-    for (i = 0; i < spi_nlog; i++)
-	if (spi_log[i].reg == DW1000_REG_ACK_RESP_T)
-	    return REASON("default: ACK_RESP_T written (0x%08x)",
-			  spi_log[i].low);
-
-    /* 1000 us: 975 units, ACK_TIM kept, FINAL's send between the two. */
-    w4r_run(s, 1000, &r);
-    if (r.attempted != 1 || r.ok != 1)
-	return REASON("1000 us: attempted=%u ok=%u, wanted 1 and 1",
-		      r.attempted, r.ok);
-    for (i = 0; i < spi_nlog; i++) {
-	if (spi_log[i].reg == DW1000_REG_ACK_RESP_T && acks < 2) {
-	    at_ack[acks]  = i;
-	    ack_val[acks] = spi_log[i].low;
-	    acks++;
-	} else if (spi_log[i].reg == DW1000_REG_ACK_RESP_T) {
-	    acks++;
-	} else if (spi_log[i].reg == DW1000_REG_SYS_CTRL &&
-		   (spi_log[i].low & START_W4R) == START_W4R) {
-	    if (starts < 2)
-		at_start[starts] = i;
-	    starts++;
-	}
-    }
-    if (acks != 2 || starts != 2)
-	return REASON("1000 us: %u ACK_RESP_T writes and %u WAIT4RESP "
-		      "sends, wanted 2 and 2", acks, starts);
-    if (ack_val[0] != (ACK_TIM_SET | 975u))
-	return REASON("1000 us: W4R_TIM written as 0x%08x, wanted 0x%08x",
-		      ack_val[0], ACK_TIM_SET | 975u);
-    if (ack_val[1] != ACK_TIM_SET)
-	return REASON("1000 us: put back as 0x%08x, wanted 0x%08x",
-		      ack_val[1], ACK_TIM_SET);
-    if (!(at_start[0] < at_ack[0] && at_ack[0] < at_start[1] &&
-	  at_start[1] < at_ack[1]))
-	return REASON("1000 us: order POLL %u, W4R_TIM %u, FINAL %u, "
-		      "back %u", at_start[0], at_ack[0], at_start[1],
-		      at_ack[1]);
-    return NULL;
-}
-
 /* The responder's receiver window before REPORT (--pre-rx-us,
  * dw1000_probe_twr_params::pre_rx_us), in the SPI writes of a four-frame
  * exchange. From RESPONSE's TXSTRT to REPORT's TXSTRT, the writes that
@@ -5298,9 +5188,6 @@ main(void)
     step("initiator: the reply mode REPORT brought",
 	 step_init_reply(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
-#if defined(DW1000_PROBE_TEST_SPI_LOG)
-    step("initiator: W4R_TIM before FINAL", step_init_w4r(&stub));
-#endif
     step("initiator: interval offset", step_init_interval(&stub));
     step("initiator: --payload pads POLL and FINAL",
 	 step_init_payload(&stub));
