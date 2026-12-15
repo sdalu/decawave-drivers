@@ -40,10 +40,41 @@
  * uses none of those never learns its frames went out either, and is the
  * host this refusal exists to tell.
  */
+/* Whether the TRXOFF of the send's idle can wait for its TXSTRT
+ * (_dw1000_tx_start_off()), the frame written with the receiver still
+ * running, which UM 2.12 §3.5.2 (p. 30) allows: "if DW1000 is actively
+ * receiving, data may be written to the TX_BUFFER while the receiver is
+ * active". A transmitter off and settled, and nothing that has to be
+ * written between the TRXOFF and the TXSTRT. Not:
+ *
+ * - a delayed send: its start is DX_TIME, not the TXSTRT write
+ * - AUTOACK: the receiver may be sending an acknowledgement, and
+ *   TX_BUFFER written during a transmission corrupts it (Errata TX-2)
+ * - a frame past index 127, double buffered: Errata RX-1 is decided
+ *   by a status read after the TRXOFF, before anything past index 127
+ *   is written (_dw1000_tx_rx1_after_idle())
+ * - the TX clock forced or a transmit wake standing: their release is
+ *   the TRXOFF tail's, written after the TRXOFF
+ */
 static inline bool
-_dw1000_tx_idle(dw1000_t *dw, bool *idled)
+_dw1000_tx_idle_deferrable(dw1000_t *dw, size_t length, int tx_mode)
+{
+    return ! (tx_mode & DW1000_TX_DELAYED_START)                &&
+	   ! (dw->reg.sys_cfg & DW1000_FLG_SYS_CFG_AUTOACK)       &&
+	   ! (dw->config->dblbuff && (length > 128))              &&
+	   ! dw->tx_clk_forced && ! dw->tx_wake;
+}
+
+/* @p late, when not NULL: set when the idle is due and deferred to the
+ * start (_dw1000_tx_idle_deferrable()), for a send of @p length octets
+ * and @p tx_mode; the caller then starts with _dw1000_tx_start_off(). */
+static inline bool
+_dw1000_tx_idle(dw1000_t *dw, bool *idled, bool *late,
+		size_t length, int tx_mode)
 {
     *idled = false;
+    if (late != NULL)
+	*late = false;
     /* Pending: over, dropped, or on the air. The chip says which. A
      * completion standing unreported is consumed by this send, the
      * host having chosen to send again rather than process it (every
@@ -62,9 +93,22 @@ _dw1000_tx_idle(dw1000_t *dw, bool *idled)
 	 * idle is paid whatever the state says, but a receiver a frame
 	 * left down is the pass's to put back, not the refusal's. */
 	*idled = _dw1000_rx_up(dw);
-	dw1000_txrx_idle(dw);
+	if ((late != NULL) &&
+	    _dw1000_tx_idle_deferrable(dw, length, tx_mode))
+	    *late = true;
+	else
+	    dw1000_txrx_idle(dw);
     }
     return true;
+}
+
+/* The start of an immediate send whose idle was deferred to it, or the
+ * plain start */
+static inline int
+_dw1000_tx_start_late(dw1000_t *dw, int tx_mode, bool late)
+{
+    return late ? _dw1000_tx_start_off(dw, tx_mode)
+		: _dw1000_tx_start(dw, tx_mode, NULL);
 }
 
 /* A refused send puts nothing on the air, so no completion follows to
@@ -216,7 +260,9 @@ _dw1000_tx_frame_check(dw1000_t *dw, size_t length, int tx_mode)
  * stays where it is, before the idle: a frame already standing is
  * refused with the receiver left up. Only where the idle wrote a TRXOFF
  * (a receiver the state had up, or RXAUTR): otherwise nothing could
- * land. One status read, paid by a long send, double buffered. */
+ * land. One status read, paid by a long send, double buffered, whose
+ * idle is therefore never deferred to its start
+ * (_dw1000_tx_idle_deferrable()). */
 static inline int
 _dw1000_tx_rx1_after_idle(dw1000_t *dw, size_t length, bool idled)
 {
@@ -493,9 +539,11 @@ _dw1000_tx_sendv(
     if (rc < 0)
 	return _dw1000_tx_refused(dw, false, rc);
 
-    // Nothing is written until the transmitter is known free (TX-2)
-    bool idled;
-    if (! _dw1000_tx_idle(dw, &idled))
+    // Nothing is written until the transmitter is known free (TX-2).
+    // The receiver, up, listens while the frame is written: the idle's
+    // TRXOFF goes with the TXSTRT when it can (late).
+    bool idled, late;
+    if (! _dw1000_tx_idle(dw, &idled, &late, length, tx_mode))
 	return DW1000_TX_ERR_BUSY;
     rc = _dw1000_tx_rx1_after_idle(dw, length, idled);
     if (rc < 0)
@@ -508,7 +556,7 @@ _dw1000_tx_sendv(
     (void)_dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
     // Start trasmit
     return _dw1000_tx_refused(dw, idled,
-			      _dw1000_tx_start(dw, tx_mode, NULL));
+			      _dw1000_tx_start_late(dw, tx_mode, late));
 }
 
 static int
@@ -521,9 +569,11 @@ _dw1000_tx_send(
     if (rc < 0)
 	return _dw1000_tx_refused(dw, false, rc);
 
-    // Nothing is written until the transmitter is known free (TX-2)
-    bool idled;
-    if (! _dw1000_tx_idle(dw, &idled))
+    // Nothing is written until the transmitter is known free (TX-2).
+    // The receiver, up, listens while the frame is written: the idle's
+    // TRXOFF goes with the TXSTRT when it can (late).
+    bool idled, late;
+    if (! _dw1000_tx_idle(dw, &idled, &late, length, tx_mode))
 	return DW1000_TX_ERR_BUSY;
     rc = _dw1000_tx_rx1_after_idle(dw, length, idled);
     if (rc < 0)
@@ -536,7 +586,7 @@ _dw1000_tx_send(
     _dw1000_tx_prepare_data_send(dw, data, length);
     // Start trasmit
     return _dw1000_tx_refused(dw, idled,
-			      _dw1000_tx_start(dw, tx_mode, NULL));
+			      _dw1000_tx_start_late(dw, tx_mode, late));
 }
 
 
@@ -583,8 +633,10 @@ _dw1000_tx_extended_vsendv(
     // If not embedding timestamp, send it now
     bool idled;
     if (! (tx_mode & DW1000_TX_DELAYED_EMBED_TIMESTAMP)) {
-	// Nothing is written until the transmitter is known free (TX-2)
-	if (! _dw1000_tx_idle(dw, &idled))
+	// Nothing is written until the transmitter is known free (TX-2),
+	// the idle deferred to the start when it can be, as above
+	bool late;
+	if (! _dw1000_tx_idle(dw, &idled, &late, length, tx_mode))
 	    return DW1000_TX_ERR_BUSY;
 	prep = _dw1000_tx_rx1_after_idle(dw, length, idled);
 	if (prep < 0)
@@ -594,7 +646,7 @@ _dw1000_tx_extended_vsendv(
 	    return _dw1000_tx_refused(dw, idled, prep);
 	(void)_dw1000_tx_prepare_data_sendv(dw, iovec, iovcnt);
 	return _dw1000_tx_refused(dw, idled,
-				  _dw1000_tx_start(dw, tx_mode, NULL));
+				  _dw1000_tx_start_late(dw, tx_mode, late));
     }
 
     // Embedding a timestamp only makes sense for a delayed send: the
@@ -659,7 +711,7 @@ _dw1000_tx_extended_vsendv(
 	return _dw1000_tx_refused(dw, false, size);
 
     // Nothing is written until the transmitter is known free (TX-2)
-    if (! _dw1000_tx_idle(dw, &idled))
+    if (! _dw1000_tx_idle(dw, &idled, NULL, length, tx_mode))
 	return DW1000_TX_ERR_BUSY;
 
     // Frame control, then data

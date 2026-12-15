@@ -2811,6 +2811,30 @@ uint32_t _dw1000_rx_configure_drops(dw1000_t *dw);
 int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 		     const dw1000_tx_dated_t *armed);
 
+/**
+ * @internal
+ * @brief An immediate send's start, its idle's TRXOFF written with it
+ *
+ * @details The TRXOFF dw1000_txrx_idle() would write, written right
+ *          before the TXSTRT, no SPI access between the two: a receiver
+ *          up listens until the transmitter starts. TX_FCTRL and
+ *          TX_BUFFER are the caller's, written before, with the
+ *          receiver running (UM 2.12 §3.5.2, p. 30). After the TXSTRT,
+ *          what the idle's TRXOFF tail does: double buffered, one
+ *          SYS_STATUS read for the swinging group's hold; then one
+ *          SYS_MASK write, from the driver's copy.
+ *
+ * @pre   Immediate, the TX clock not forced, no transmit wake standing,
+ *        no send pending (_dw1000_tx_on_air() said so).
+ *
+ * @param[in]  dw       driver context
+ * @param[in]  tx_mode  as for @p dw1000_tx_start(), without
+ *                      @p DW1000_TX_DELAYED_START
+ *
+ * @return 0
+ */
+int _dw1000_tx_start_off(dw1000_t *dw, int tx_mode);
+
 
 /**
  * @brief Turn off transceiver, dropping the pending events

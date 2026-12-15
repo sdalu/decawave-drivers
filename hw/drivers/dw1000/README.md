@@ -847,6 +847,23 @@ were never tagged and are folded into 1.4.0.
   `RXFCE` and the error's pass reports it through `rx_error`. A pass
   with no start between its frame landing and the pass writes the same
   SPI sequence as before.
+- An immediate send from a receiver that is up (`RX`, `RX_W4R`, or
+  `RXAUTR`) writes `TX_FCTRL` and `TX_BUFFER` with the receiver still
+  listening (UM 2.12 §3.5.2, p. 30), then its idle's `TRXOFF` and the
+  `TXSTRT` as two consecutive SPI accesses. Before, the idle came first
+  (`SYS_MASK` 0, `TRXOFF`, a status read double buffered, the mask
+  restore) and the frame after it: four or five accesses with the
+  radio off, 70 to 85 µs on a Pi at about 17 µs an access. The idle's
+  status read and its `SYS_MASK` write now follow the `TXSTRT`, the
+  transmit wake folded into that write, and its `SYS_MASK` write of 0
+  is gone. A long frame started more than about 100 µs after the radio
+  stopped loses its data at the peer on the Pis (`DW1000.md`, "A long
+  frame sent more than about 100 µs after a TRXOFF loses its data").
+  Unchanged: a send with the receiver already off, a delayed send,
+  `AUTOACK`, and double buffered a frame longer than 128 octets (Errata
+  RX-1's read after the `TRXOFF`). A frame that lands while the frame
+  is written stands for a pass, as one landing before the `TRXOFF`
+  always did.
 
 ### 1.9.0
 

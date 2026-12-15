@@ -432,6 +432,119 @@ __wrap_dw1000_now(void)
     return __real_dw1000_now() + now_offset;
 }
 
+/* The SPI transfers of one node, recorded between spi_rec_start() and
+ * spi_rec_stop() through the link's --wrap of the port's two transfer
+ * functions (tests/tests-emulation.sh): the register, the direction,
+ * and a write's first data octet. Only the main thread runs the driver,
+ * the sim's included; the other nodes' transfers are not recorded. */
+void __real__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+void __real__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+void __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+void __wrap__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			     size_t hdrlen, uint8_t *data, size_t datalen);
+
+#define SPI_REC_MAX	64
+
+struct spi_op {
+    uint8_t reg;
+    bool    write;
+    uint8_t first;              /* a write's first data octet, else 0 */
+};
+
+static const dw1000_spi_driver_t *spi_rec_on;   /* NULL: not recording */
+static struct spi_op               spi_rec[SPI_REC_MAX];
+static unsigned                    spi_rec_n;  /* may pass SPI_REC_MAX */
+
+static void
+spi_rec_note(const dw1000_spi_driver_t *spi, const uint8_t *hdr,
+	     const uint8_t *data, size_t datalen, bool write)
+{
+    if ((spi_rec_on == NULL) || (spi != spi_rec_on))
+	return;
+    if (spi_rec_n < SPI_REC_MAX)
+	spi_rec[spi_rec_n] = (struct spi_op){
+	    .reg   = hdr[0] & 0x3F,     /* UM 2.2.1.2 */
+	    .write = write,
+	    .first = (write && (datalen > 0)) ? data[0] : 0,
+	};
+    spi_rec_n++;
+}
+
+void
+__wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			size_t hdrlen, uint8_t *data, size_t datalen)
+{
+    spi_rec_note(spi, hdr, data, datalen, true);
+    __real__dw1000_spi_send(spi, hdr, hdrlen, data, datalen);
+}
+
+void
+__wrap__dw1000_spi_recv(dw1000_spi_driver_t *spi, uint8_t *hdr,
+			size_t hdrlen, uint8_t *data, size_t datalen)
+{
+    spi_rec_note(spi, hdr, NULL, 0, false);
+    __real__dw1000_spi_recv(spi, hdr, hdrlen, data, datalen);
+}
+
+static void
+spi_rec_start(const dw1000_t *dw)
+{
+    spi_rec_n  = 0;
+    spi_rec_on = dw->config->spi;
+}
+
+static void
+spi_rec_stop(void)
+{
+    spi_rec_on = NULL;
+}
+
+/* The transfers recorded, one "W0d:02" or "R0f" per transfer (register,
+ * and a write's first octet), into @p buf. */
+static const char *
+spi_rec_format(char *buf, size_t len)
+{
+    size_t n = 0;
+
+    buf[0] = '\0';
+    for (unsigned i = 0 ; (i < spi_rec_n) && (i < SPI_REC_MAX) ; i++) {
+	const struct spi_op *op = &spi_rec[i];
+	int k = op->write
+	    ? snprintf(buf + n, len - n, "%sW%02x:%02x", i ? " " : "",
+		       op->reg, op->first)
+	    : snprintf(buf + n, len - n, "%sR%02x", i ? " " : "", op->reg);
+	if ((k < 0) || ((size_t)k >= len - n))
+	    break;
+	n += (size_t)k;
+    }
+    return buf;
+}
+
+/* The index of the first recorded SYS_CTRL write whose first octet
+ * carries @p flag, or -1 */
+static int
+spi_rec_sys_ctrl(uint8_t flag)
+{
+    for (unsigned i = 0 ; (i < spi_rec_n) && (i < SPI_REC_MAX) ; i++)
+	if (spi_rec[i].write && (spi_rec[i].reg == DW1000_REG_SYS_CTRL) &&
+	    (spi_rec[i].first & flag))
+	    return (int)i;
+    return -1;
+}
+
+/* The index of the first recorded write to @p reg, or -1 */
+static int
+spi_rec_write(uint8_t reg)
+{
+    for (unsigned i = 0 ; (i < spi_rec_n) && (i < SPI_REC_MAX) ; i++)
+	if (spi_rec[i].write && (spi_rec[i].reg == reg))
+	    return (int)i;
+    return -1;
+}
+
 /* The driver's dropped-send check dates its sightings on the host clock
  * with DW1000_HOST_CLOCK and on the chip's without. A step that judges
  * it runs with both frozen (frozen_sighted()) and moves both by the same
@@ -1914,6 +2027,120 @@ step_rx_keep_on_after_completion(dw1000_t *dw, struct fx *f)
 		      " (RX)", pmsc);
 
 done:
+    sim_cfgp->rx_keep_on = 0;
+    dw1000_txrx_off(dw);
+    return why;
+}
+
+/* What one immediate send from a listening receiver wrote, recorded by
+ * the caller around it: TX_FCTRL and TX_BUFFER before the TRXOFF, and
+ * the TRXOFF and the TXSTRT as two consecutive transfers, nothing
+ * between. NULL when so, else why. */
+static const char *
+send_off_at_start(const char *what)
+{
+    char      ops[SPI_REC_MAX * 7 + 1];
+    const int off   = spi_rec_sys_ctrl(DW1000_FLG_SYS_CTRL_TRXOFF);
+    const int strt  = spi_rec_sys_ctrl(DW1000_FLG_SYS_CTRL_TXSTRT);
+    const int fctrl = spi_rec_write(DW1000_REG_TX_FCTRL);
+    const int buf   = spi_rec_write(DW1000_REG_TX_BUFFER);
+
+    if (spi_rec_n > SPI_REC_MAX)
+	return REASON("%s: %u transfers, more than recorded", what,
+		      spi_rec_n);
+    if ((off < 0) || (strt < 0) || (fctrl < 0) || (buf < 0))
+	return REASON("%s: TRXOFF %d, TXSTRT %d, TX_FCTRL %d, TX_BUFFER %d"
+		      " (-1: not written): %s", what, off, strt, fctrl, buf,
+		      spi_rec_format(ops, sizeof(ops)));
+    if ((strt != off + 1) || (fctrl > off) || (buf > off))
+	return REASON("%s: TRXOFF at %d, TXSTRT at %d, TX_FCTRL at %d,"
+		      " TX_BUFFER at %d; want the frame written first and"
+		      " TXSTRT right after TRXOFF: %s", what, off, strt,
+		      fctrl, buf, spi_rec_format(ops, sizeof(ops)));
+    return NULL;
+}
+
+/* An immediate send from a listening receiver, under rx_keep_on as the
+ * nodes run (double buffered in the TIMING_DBLBUFF build): the
+ * receiver listens while the frame is written, and its TRXOFF and the
+ * TXSTRT are consecutive transfers, so the radio is off for no more
+ * than one transfer before the transmitter starts (DW1000.md, "A long
+ * frame sent more than about 100 µs after a TRXOFF"). Once from a host's
+ * dw1000_rx_start(), then after Spank's prepare (dw1000_txrx_idle(),
+ * dw1000_tx_clear_status_done(), which under rx_keep_on puts the
+ * receiver back), the receiver up on the chip before the send. On the
+ * driver before, the idle's TRXOFF came first, then a status read and
+ * a SYS_MASK write, then TX_FCTRL and TX_BUFFER: four transfers or more
+ * between the two. */
+static const char *
+step_send_off_at_start(dw1000_t *dw, struct fx *f)
+{
+    struct fx_policy *p;
+    const char *why = NULL;
+    unsigned    pmsc;
+    int         rc;
+
+    sim_cfgp->rx_keep_on = 1;
+    rearm = false;
+
+    p = fx_lock(f);
+    p->deliver       = false;
+    p->tx_done_delay = 0;
+    fx_unlock(f);
+
+    evt_reset();
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0) {
+	why = "dw1000_rx_start did not start the reception";
+	goto done;
+    }
+    if ((pmsc = sys_state_pmsc(dw)) != 5) {
+	why = REASON("PMSC reads %u before the send, not 5 (RX)", pmsc);
+	goto done;
+    }
+    spi_rec_start(dw);
+    rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			DW1000_TX_IMMEDIATE);
+    spi_rec_stop();
+    if (rc != 0) {
+	why = REASON("the send from the receiver was refused (%d)", rc);
+	goto done;
+    }
+    if ((why = send_off_at_start("from dw1000_rx_start()")) != NULL)
+	goto done;
+    if (!sim_wait_irq(dw, f) || !evt.tx_done) {
+	why = "no completion for the send from the receiver";
+	goto done;
+    }
+
+    /* Spank's prepare, the receiver back up after the completion */
+    if ((pmsc = sys_state_pmsc(dw)) != 5) {
+	why = REASON("PMSC reads %u after the completion, not 5 (RX)", pmsc);
+	goto done;
+    }
+    evt_reset();
+    dw1000_txrx_idle(dw);
+    dw1000_tx_clear_status_done(dw);
+    if (((pmsc = sys_state_pmsc(dw)) != 5) ||
+	(dw->state != DW1000_STATE_RX)) {
+	why = REASON("after Spank's prepare PMSC reads %u, state %u: the"
+		      " receiver is not up for the send", pmsc, dw->state);
+	goto done;
+    }
+    spi_rec_start(dw);
+    rc = dw1000_tx_send(dw, (uint8_t *)payload, PAYLOAD_LEN,
+			DW1000_TX_IMMEDIATE);
+    spi_rec_stop();
+    if (rc != 0) {
+	why = REASON("the send after Spank's prepare was refused (%d)", rc);
+	goto done;
+    }
+    if ((why = send_off_at_start("after Spank's prepare")) != NULL)
+	goto done;
+    if (!sim_wait_irq(dw, f) || !evt.tx_done)
+	why = "no completion for the send after Spank's prepare";
+
+done:
+    spi_rec_stop();
     sim_cfgp->rx_keep_on = 0;
     dw1000_txrx_off(dw);
     return why;
@@ -15463,6 +15690,8 @@ main(void)
     step("keep-on after a single buffered good frame",
 	 step_rx_keep_on_after_good_frame(&sdw, sf));
     step("keep-on after a completion", step_rx_keep_on_after_completion(&sdw, sf));
+    step("a send from a listening receiver: TRXOFF and TXSTRT consecutive",
+	 step_send_off_at_start(&sdw, sf));
     step("the SFD hotfix of a configuration leaves no transmit flag",
 	 step_sfd_hotfix_leaves_no_tx_flag(&sdw, sf));
     step("deferred receive start", step_rx_keep_on_deferred_receive_start(&sdw, sf));

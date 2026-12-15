@@ -2047,6 +2047,15 @@ static void _dw1000_tx_wake(dw1000_t *dw) {
     dw->tx_wake = 1;
 }
 
+/* _dw1000_tx_wake() in the driver's copy only, for a caller that
+ * writes SYS_MASK once afterwards (_dw1000_tx_begin() with its TRXOFF) */
+static void _dw1000_tx_wake_copy(dw1000_t *dw) {
+    if (dw->tx_wake || (dw->sys_mask & DW1000_FLG_SYS_MASK_MTXFRS))
+	return;
+    dw->sys_mask |= DW1000_FLG_SYS_MASK_MTXFRS;
+    dw->tx_wake   = 1;
+}
+
 /* A receiver restart owed at a send's completion (rx_keep_on's standing
  * ask, or a start recorded over the send) is made by the pass that
  * completion runs, and with TXFRS masked no interrupt would run that
@@ -2103,8 +2112,11 @@ void _dw1000_tx_wake_release(dw1000_t *dw) {
     _dw1000_irq_mask_set(dw, DW1000_FLG_SYS_MASK_MTXFRS, false);
 }
 
-int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
-		     const dw1000_tx_dated_t *armed) {
+/* _dw1000_tx_start(), and with @p off the TRXOFF of the send's idle
+ * written right before the TXSTRT, no access between the two
+ * (_dw1000_tx_start_off()). */
+static int _dw1000_tx_begin(dw1000_t *dw, int tx_mode,
+			    const dw1000_tx_dated_t *armed, bool off) {
     uint8_t sys_ctrl  = DW1000_FLG_SYS_CTRL_TXSTRT;
 
     // Errata 1.4 §3.3 (TX-2): "When preparing the transmission of the
@@ -2179,8 +2191,27 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 			    DW1000_FLG_SYS_STATUS_TXFRB | DW1000_FLG_SYS_STATUS_TXPRS |
 			    DW1000_FLG_SYS_STATUS_TXPHS | DW1000_FLG_SYS_STATUS_TXFRS);
 
-    // The completion must raise the line if a receiver restart is owed
-    _dw1000_tx_wake_owed(dw);
+    // The completion must raise the line if a receiver restart is owed.
+    // With the TRXOFF to come, in the copy only: SYS_MASK is written
+    // once, after the TXSTRT.
+    if (off) {
+	if (dw->rx_want != DW1000_RX_WANT_NONE)
+	    _dw1000_tx_wake_copy(dw);
+    } else {
+	_dw1000_tx_wake_owed(dw);
+    }
+
+    // The send's idle, as dw1000_txrx_idle() makes it, its TRXOFF
+    // written here: the receiver listens until the transmitter starts.
+    // What _dw1000_txrx_off() does before its TRXOFF is memory only
+    // here, the caller having settled a pending send
+    // (_dw1000_tx_on_air()), and its SYS_MASK write of 0 is not made:
+    // it protects no status clear, this idle clearing none.
+    if (off) {
+	dw->rx_delayed = 0;
+	_dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL,
+			   DW1000_FLG_SYS_CTRL_TRXOFF);
+    }
 
     // Write to SYS_CTRL register, which will trigger transmit
     _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_SYS_CTRL, sys_ctrl);
@@ -2254,8 +2285,42 @@ int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
 	return DW1000_TX_ERR_TOO_LATE;
     }
 
+    // The rest of the idle's TRXOFF (_dw1000_trxoff_tail()), after the
+    // TXSTRT: nothing to clear and no clock to release (the caller
+    // said so), the state already the send's. Double buffered, the
+    // swinging group held, as the tail holds it, unless a frame or a
+    // CRC error stands unreported: the status read is the tail's,
+    // the receiver off since the TRXOFF. Then SYS_MASK, once, from
+    // the driver's copy: the hold, the transmit wakes, and a mask the
+    // chip lost put back, as the tail's restore does. An event already
+    // set raises the line at that write (UM §7.2.16).
+    if (off) {
+	dw->rx_off_status = 0;
+	if (dw->config->dblbuff && ! dw->rx_irq_held &&
+	    _dw1000_rx_irq_holdable(dw, 0))
+	    dw->rx_irq_held = 1;
+	if ((tx_mode & DW1000_TX_RESPONSE_EXPECTED) &&
+	    (dw->config->dblbuff || dw->rx_reset_due))
+	    _dw1000_tx_wake_copy(dw);
+	_dw1000_irq_mask_write(dw);
+	return 0;
+    }
+
     _dw1000_tx_wake_response(dw, tx_mode);
     return 0;
+}
+
+int _dw1000_tx_start(dw1000_t *dw, int tx_mode,
+		     const dw1000_tx_dated_t *armed) {
+    return _dw1000_tx_begin(dw, tx_mode, armed, false);
+}
+
+int _dw1000_tx_start_off(dw1000_t *dw, int tx_mode) {
+    DW1000_ASSERT(! (tx_mode & DW1000_TX_DELAYED_START) &&
+		  ! dw->tx_clk_forced && ! dw->tx_wake &&
+		  ! _dw1000_tx_pending(dw),
+		  "a TRXOFF at the start with nothing between");
+    return _dw1000_tx_begin(dw, tx_mode, NULL, true);
 }
 
 

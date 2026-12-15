@@ -166,9 +166,12 @@ for t in $tests; do
     # timing.c defines __wrap_dw1000_now() to freeze the host clock and
     # calls __real_dw1000_now(), which only the --wrap flag resolves; it
     # also calls dw1000_emulation_gap_hook() and the deadline thread's
-    # action counts, which the test hooks compile in
+    # action counts, which the test hooks compile in, and records a
+    # send's transfers through the link's --wrap of the port's two
+    # transfer functions
     case $file in
-    timing) extra="$extra -Wl,--wrap=dw1000_now -DDW1000_EMULATION_TEST_HOOKS=1" ;;
+    timing) extra="$extra -Wl,--wrap=dw1000_now -DDW1000_EMULATION_TEST_HOOKS=1
+		   -Wl,--wrap=_dw1000_spi_send -Wl,--wrap=_dw1000_spi_recv" ;;
     # dblbuff.c holds the model's thread between taking a deadline and
     # running it (dw1000_emulation_timer_hold()), which only this flag
     # compiles in

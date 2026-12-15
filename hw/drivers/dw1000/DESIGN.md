@@ -199,6 +199,7 @@ receiver off.
 | Where                                             | `rx_irq_held` | SPI cost                      |
 | :------------------------------------------------ | :------------ | :---------------------------- |
 | `_dw1000_txrx_off()`, its mask restore            | set, unless it was clear and a kept `RXFCG` (not the chip's stale record) or `RXFCE` (not the chip's record of one handled, `_dw1000_rx_fce_record()`) stands | one `SYS_STATUS` read, if clear and the receive events are kept |
+| an immediate send's idle written with its `TXSTRT` (`_dw1000_tx_start_off()`), after the `TXSTRT` | as `_dw1000_txrx_off()` | one `SYS_STATUS` read, if clear; one `SYS_MASK` write, the transmit wake folded in |
 | a good frame's toggle, both buffers held on entry, receiver not re-enabled | cleared, if the buffer reached shows a frame | one `SYS_STATUS` read, one `SYS_MASK` write |
 | a good frame's clear, receiver not re-enabled     | set           | none                          |
 | a good frame's clear, receiver re-enabled         | cleared       | none                          |
@@ -598,7 +599,7 @@ status read), and IDLE runs the reconcile, RXENAB and RX.
 
 | Call                     | IDLE                | RX / RX_W4R                    | TX / TX_W4R                            | Code |
 | :----------------------- | :------------------ | :----------------------------- | :------------------------------------- | :--- |
-| `dw1000_tx_send()`, `dw1000_tx_sendv()`, `dw1000_tx_extended_sendv()` | start, TX or TX_W4R | TRXOFF keeping events, start   | busy; over or dropped: consume, start  | `_dw1000_tx_idle()`, `_dw1000_tx_start()` |
+| `dw1000_tx_send()`, `dw1000_tx_sendv()`, `dw1000_tx_extended_sendv()` | start, TX or TX_W4R | TRXOFF keeping events, start; immediate: frame written first, TRXOFF and TXSTRT consecutive | busy; over or dropped: consume, start  | `_dw1000_tx_idle()`, `_dw1000_tx_start()`, `_dw1000_tx_start_off()` |
 | the same, refused before the idle: frame size, lead, mode, timestamp, buffer held | nothing written; restored | nothing written; restored | nothing written, no busy test; restored: nothing | `_dw1000_tx_frame_check()`, `_dw1000_tx_embed_check()`, `_dw1000_tx_refused()` |
 | the same, a delayed send refused too late | TXSTRT, status read, TRXOFF: IDLE, `DW1000_TX_ERR_TOO_LATE`; the extended send retries once first; restored | TRXOFF keeping events, then as IDLE | busy; over or dropped: consume, then as IDLE | `_dw1000_tx_start()`, `dw1000_tx_start()`, `_dw1000_tx_extended_vsendv()` |
 | `dw1000_tx_clear_status_done()` | TX group cleared, TX clock and wake released; restored | the same           | TX: IDLE; TX_W4R: RX_W4R taken, an owed reset paid (`_dw1000_rx_reset_up()`) unless a receive event stands, swinging group unmasked; restored | `dw1000_tx_clear_status_done()` |
