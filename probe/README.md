@@ -152,9 +152,10 @@ probe [options] info | config | power
   --warmup=N        twr init: uncounted exchanges first (default 5)
   --cir             twr: log the CIR of every frame of an exchange this
                     node receives, a CIR line each (below)
-  --payload=BYTES   twr: pad every frame this node sends to BYTES
-                    octets on the air, CRC included, 60..127 (default:
-                    no padding); each end pads what it sends (below)
+  --payload=BYTES   twr: pad each frame this node sends to BYTES
+                    octets on the air, CRC included, 14..127, when it
+                    is shorter (default: no padding); each end pads
+                    what it sends (below)
   --reply-lead=US   twr resp: RESPONSE a delayed send, its RMARKER US us
                     after the POLL's RX timestamp (below)
   --reply-wait=US   twr resp: RESPONSE sent at once, once the host has
@@ -812,9 +813,10 @@ both ends must be given `--cir` for the two pauses to agree.
 
 ### Padded frames
 
-With `--payload=BYTES`, a two-way run sends every frame of the exchange
-at BYTES octets on the air (the PSDU, CRC included), so that the
-length the far receiver demodulates is a setting of the run. The pad
+With `--payload=BYTES`, a two-way run pads each frame it sends to BYTES
+octets on the air (the PSDU, CRC included) when the frame is shorter,
+so that the length the far receiver demodulates is a setting of the
+run. A frame already BYTES long or longer goes out as it is. The pad
 is zeros after the frame's own fields; a receiver checks only that a
 frame is long enough for what it reads, so it takes a padded frame
 like any other and never reads the pad.
@@ -833,13 +835,29 @@ ends the same one, or the frames of an exchange differ in length. The
 RESPONSE, on which the initiator reads `init_ttck_ppm` and
 `init_carint_ppm`, is the responder's to pad.
 
-The range is 60 to 127. 60 is REPORT unpadded (a 12-octet header, a
-46-octet payload, the CRC), the longest frame either exchange sends,
-so every frame is padded; 127 is a standard frame, the most a chip
-takes without the proprietary long-frame mode. A value outside is
-refused before the chip is touched. Without the option every frame
-goes at its own length, as the table says, and the `SETUP` line has
-no `payload=`; with it, `payload=` follows `cir=`.
+The range is 14 to 127. 14 is the shortest frame either exchange sends
+(POLL, RESPONSE and FINAL: a 12-octet header and the CRC), so a smaller
+value would pad nothing; 127 is a standard frame, the most a chip takes
+without the proprietary long-frame mode. REPORT is 60 (the header, a
+46-octet payload, the CRC), so a value below 60 pads RESPONSE and leaves
+REPORT at 60, and a value above pads both:
+
+| `--payload` | POLL, FINAL (initiator) | RESPONSE, REPORT (responder) |
+| ----------: | ----------------------: | ---------------------------: |
+| 0 (default) |                  14, 14 |                       14, 60 |
+|          20 |                  20, 20 |                       20, 60 |
+|          59 |                  59, 59 |                       59, 60 |
+|          60 |                  60, 60 |                       60, 60 |
+|         100 |                100, 100 |                     100, 100 |
+
+A RESPONSE of chosen length is what sizes the frame sent right after a
+reception, the one the long-frame loss (`DW1000.md`, "A long frame sent
+after the radio has idled loses its data") is measured against: sweep
+the responder's `--payload` from 14 to 60 and the REPORT stays the same
+while the RESPONSE grows. A value outside the range is refused before
+the chip is touched. Without the option every frame goes at its own
+length, as the table above says, and the `SETUP` line has no
+`payload=`; with it, `payload=` follows `cir=`.
 
 ## The rxoffstep role
 

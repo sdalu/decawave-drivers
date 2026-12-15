@@ -55,12 +55,15 @@
  * estimate needs t_sr, which no frame can carry when it is the frame's
  * own transmit time, so REPORT is the third frame either way.
  *
- * PADDING (dw1000_probe_twr_params::payload): every frame an end sends
- * goes out zero-padded to the PSDU length it was given, the pad after
- * the frame's own fields, so that the length the receiver demodulates
- * is the run's setting. Each end pads what it sends, by its own setting.
- * A receiver asks a frame only for a minimum length (frame_classify()),
- * so a padded frame is taken like any other and its pad is never read.
+ * PADDING (dw1000_probe_twr_params::payload): a frame an end sends goes
+ * out zero-padded to the PSDU length it was given when it is shorter
+ * than that, the pad after the frame's own fields; a frame already at
+ * least that long goes out as it is (REPORT, 60 octets, is never cut).
+ * So the length the receiver demodulates is the run's setting for every
+ * frame the setting reaches. Each end pads what it sends, by its own
+ * setting. A receiver asks a frame only for a minimum length
+ * (frame_classify()), so a padded frame is taken like any other and its
+ * pad is never read.
  *
  * What a lost frame costs, which is the price of recording at the
  * initiator: every estimate needs t_sr, and t_sr arrives only in REPORT,
@@ -165,11 +168,16 @@
 
 _Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH <= FRAME_MAX,
                "a REPORT and its CRC must fit FRAME_MAX");
-/* The shortest padded length is the longest frame sent, so no frame is
- * ever longer than the length it is padded to. */
-_Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH ==
+/* The shortest padded length is the shortest frame sent: POLL, RESPONSE
+ * and FINAL carry the header alone. REPORT is longer and is padded only
+ * by a setting above its own length, so the setting's whole range must
+ * lie past the shortest frame and reach REPORT. */
+_Static_assert(FRAME_HDR_LEN + DW1000_CRC_LENGTH ==
                    DW1000_PROBE_TWR_PAYLOAD_MIN,
-               "DW1000_PROBE_TWR_PAYLOAD_MIN is REPORT's length");
+               "DW1000_PROBE_TWR_PAYLOAD_MIN is a header-only frame's length");
+_Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH <=
+                   DW1000_PROBE_TWR_PAYLOAD_MAX,
+               "a REPORT must be a length the setting can ask for");
 _Static_assert(DW1000_PROBE_TWR_PAYLOAD_MAX <= DW1000_FRAME_MAXSIZE,
                "a padded frame must be one the driver sends");
 
@@ -439,10 +447,9 @@ enum send_rc {
 /* Send one frame and, on success, return its RMARKER transmit time.
  * Turns the receiver off first (a caller may have left it armed from a
  * previous wait) so the transmitter is never racing an active receiver.
- * With dw1000_probe_twr_params::payload set, the frame goes out padded
- * with zeros to that PSDU length: no frame built here is longer than
- * DW1000_PROBE_TWR_PAYLOAD_MIN, and valid parameters keep the length at
- * or above it.
+ * With dw1000_probe_twr_params::payload set, a frame shorter than that
+ * PSDU length goes out padded with zeros to it; a frame as long, or
+ * longer, goes out as built.
  *
  * With @p dx not NULL, a delayed send: its RMARKER at *@p dx on the
  * chip's 512-tick grid (dw1000_txrx_set_time()), @p dx_wait_us at most
@@ -461,8 +468,9 @@ frame_send_at(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
               bool expect_reply, const uint64_t *dx, uint32_t dx_wait_us)
 {
     uint8_t  txbuf[DW1000_PROBE_TWR_PAYLOAD_MAX - DW1000_CRC_LENGTH];
-    size_t   txlen = params->payload != 0
-                   ? (size_t)params->payload - DW1000_CRC_LENGTH : len;
+    const size_t padded = params->payload != 0
+                        ? (size_t)params->payload - DW1000_CRC_LENGTH : 0;
+    size_t   txlen = padded > len ? padded : len;
     uint32_t tx_done_before;
     int      rc;
     dw1000_time_t deadline;

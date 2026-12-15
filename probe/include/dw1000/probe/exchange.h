@@ -207,15 +207,19 @@ struct dw1000_probe_twr_params {
                                (DW1000_WITH_ACCUMULATOR): without it the
                                parameters are refused                     */
     uint8_t  payload;     /**< the PSDU length, in octets, CRC included,
-                               every frame this end sends is padded to: 0
-                               sends each at its own length, otherwise
+                               a frame this end sends is padded to when
+                               it is shorter: 0 sends each at its own
+                               length, otherwise
                                DW1000_PROBE_TWR_PAYLOAD_MIN to
-                               DW1000_PROBE_TWR_PAYLOAD_MAX. The pad is
-                               zeros after the frame's own fields, and the
-                               receiving end ignores it. Each end pads
-                               what it sends: the initiator its POLL and
-                               FINAL, the responder its RESPONSE and
-                               REPORT. The exchange completes whatever
+                               DW1000_PROBE_TWR_PAYLOAD_MAX. A frame
+                               already that long goes out unchanged (a
+                               REPORT, 60 octets, is not cut by a smaller
+                               setting). The pad is zeros after the
+                               frame's own fields, and the receiving end
+                               ignores it. Each end pads what it sends:
+                               the initiator its POLL and FINAL, the
+                               responder its RESPONSE and REPORT. The
+                               exchange completes whatever
                                the two ends are given; for every frame of
                                it to have one length, give both the same
                                value                                      */
@@ -307,11 +311,11 @@ uint32_t dw1000_probe_twr_w4r_units(uint32_t us);
  *         timeout less both (dw1000_probe_twr_reply_range()). */
 #define DW1000_PROBE_TWR_REPLY_SETUP_US 2000U
 
-/** @brief The shortest padded PSDU: REPORT, the longest frame either
- *         exchange sends, a 12-octet header, a 46-octet payload and the
- *         2-octet CRC. A shorter length would pad nothing and leave
- *         REPORT the one frame of a different length. */
-#define DW1000_PROBE_TWR_PAYLOAD_MIN 60
+/** @brief The shortest padded PSDU: the shortest frame either exchange
+ *         sends (POLL, RESPONSE and FINAL: a 12-octet header and the
+ *         2-octet CRC). A smaller setting would pad nothing. REPORT, 60
+ *         octets, is padded only by a setting above it. */
+#define DW1000_PROBE_TWR_PAYLOAD_MIN 14
 /** @brief The longest padded PSDU: a standard frame's 127 octets, the
  *         most a chip without the proprietary long-frame mode takes. */
 #define DW1000_PROBE_TWR_PAYLOAD_MAX 127

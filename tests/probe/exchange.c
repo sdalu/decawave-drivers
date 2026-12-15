@@ -2138,8 +2138,8 @@ step_init_interval(struct stub *s)
     return NULL;
 }
 
-/* The padded length the steps below run at: between the shortest, 60,
- * and a standard frame's 127, and no frame's own length. */
+/* The padded length the steps below run at: between REPORT's 60 and a
+ * standard frame's 127, and no frame's own length. */
 #define PAYLOAD_TEST 100
 
 /* @p line with the value of each key in @p keys replaced by `*`, into
@@ -2261,6 +2261,27 @@ step_init_payload(struct stub *s)
 	    return REASON("%s padded: %u FINALs, not all of %d octets",
 			  ss ? "ss" : "ds", n, PAYLOAD_TEST);
 
+	/* Short settings: 14 is the frames' own length, 20 pads them. */
+	for (size_t k = 0; k < 2; k++) {
+	    const uint8_t want_len = k == 0 ? 14 : 20;
+
+	    r = init_payload_run(s, ss, want_len, 0);
+	    if (r.attempted != 2 || r.ok != 2)
+		return REASON("%s payload %u: attempted=%u ok=%u",
+			      ss ? "ss" : "ds", (unsigned)want_len,
+			      r.attempted, r.ok);
+	    n = tx_frames(s, 'P', want_len, &all);
+	    if (n != 3 || !all)
+		return REASON("%s payload %u: %u POLLs, not all of %u octets",
+			      ss ? "ss" : "ds", (unsigned)want_len, n,
+			      (unsigned)want_len);
+	    n = tx_frames(s, 'F', want_len, &all);
+	    if (n != (ss ? 0u : 3u) || !all)
+		return REASON("%s payload %u: %u FINALs, not all of %u octets",
+			      ss ? "ss" : "ds", (unsigned)want_len, n,
+			      (unsigned)want_len);
+	}
+
 	for (i = 0; i < 2; i++) {
 	    const char *l = lines[i];
 	    char        ppm[32];
@@ -2293,8 +2314,10 @@ step_init_payload(struct stub *s)
     return NULL;
 }
 
-/* --payload at the responder: its RESPONSE and REPORT are PAYLOAD_TEST
- * octets on the medium, where without it they are 14 and 60; a padded
+/* --payload at the responder: a frame is padded to L only when it is
+ * shorter, so its RESPONSE is max(14, L) octets on the medium and its
+ * REPORT max(60, L), where without it they are 14 and 60; L is swept
+ * across both frames' own lengths and either side of REPORT's. A padded
  * POLL and a padded FINAL are taken, their pad ignored; and the
  * exchange completes, the REPORT sent. */
 static const char *
@@ -2302,7 +2325,13 @@ step_resp_payload(struct stub *s)
 {
     static const struct { uint8_t payload; size_t resp, report; } t[] = {
 	{ 0,            12 + DW1000_CRC_LENGTH, 12 + 46 + DW1000_CRC_LENGTH },
+	{ 14,           14,                     60                          },
+	{ 20,           20,                     60                          },
+	{ 59,           59,                     60                          },
+	{ 60,           60,                     60                          },
+	{ 61,           61,                     61                          },
 	{ PAYLOAD_TEST, PAYLOAD_TEST,           PAYLOAD_TEST                },
+	{ 127,          127,                    127                         },
     };
 
     for (size_t k = 0; k < sizeof(t) / sizeof(t[0]); k++) {
@@ -2556,8 +2585,9 @@ step_twr_params_valid(struct stub *s)
     REFUSED("report_delay_cir_us 0",    report_delay_cir_us = 0);
     /* A gap the responder's wait for the next POLL cannot cover. */
     REFUSED("gap_us = poll_timeout_us", gap_us = ok.poll_timeout_us);
-    /* A padded length shorter than REPORT, or past a standard frame. */
-    REFUSED("payload 59",               payload = DW1000_PROBE_TWR_PAYLOAD_MIN - 1);
+    /* A padded length shorter than the shortest frame, or past a
+     * standard frame. */
+    REFUSED("payload 13",               payload = DW1000_PROBE_TWR_PAYLOAD_MIN - 1);
     REFUSED("payload 128",              payload = DW1000_PROBE_TWR_PAYLOAD_MAX + 1);
     REFUSED("payload 1",                payload = 1);
     /* A reply mode out of range, a value for `immediate`, and a reply

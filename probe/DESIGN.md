@@ -471,10 +471,14 @@ everything else:
   line could not state it. As it is, each node's `SETUP` line says the
   length of every frame it sent, and the two ends are given the same
   value as they are given the same radio.
-- **The shortest length is REPORT's, 60 octets.** Below it REPORT
-  would go unpadded and the exchange would mix two lengths; the
-  parameters are refused instead. The longest is 127, a standard
-  frame.
+- **A frame is padded only when it is shorter.** The shortest length
+  is 14, the header-only frames' (POLL, RESPONSE, FINAL); below it
+  nothing would be padded, so the parameters are refused. REPORT, 60
+  octets, goes out as built for a smaller setting and is padded by a
+  larger one: padding is never a cut. A setting from 14 to 59 therefore
+  sets the length of the header-only frames and leaves REPORT at 60,
+  which is how the RESPONSE sent after a reception is sized without
+  moving the REPORT. The longest is 127, a standard frame.
 
 ### The responder's reply timing
 

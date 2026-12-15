@@ -21,7 +21,7 @@
  *  - --reply-lead and --reply-wait: twr resp's alone, one of the two,
  *    a reply time outside the host's setup to the frame timeout less it
  *    refused;
- *  - --payload's range, 60 to 127 octets, both ends taken by either
+ *  - --payload's range, 14 to 127 octets, both ends taken by either
  *    twr role and one past each refused;
  *  - --w4r-us's range, 1 to 1075462 us, twr init's alone, one past each
  *    end refused;
@@ -591,9 +591,9 @@ case_options_reply(void)
     return NULL;
 }
 
-/* --payload: REPORT's 60 octets to a standard frame's 127, both ends of
- * the range taken, by either twr role; one past either end DIEs naming
- * the range, before the role is read. */
+/* --payload: the shortest frame's 14 octets to a standard frame's 127,
+ * both ends of the range taken, by either twr role; one past either end
+ * DIEs naming the range, before the role is read. */
 static const char *
 case_options_payload(void)
 {
@@ -601,12 +601,13 @@ case_options_payload(void)
         const char *arg;
         uint8_t     want;
     } good[] = {
+        { "--payload=14",  14  },
         { "--payload=60",  60  },
         { "--payload=100", 100 },
         { "--payload=127", 127 },
     };
     static const char *const bad[] = {
-        "--payload=59", "--payload=128", "--payload=0", "--payload=",
+        "--payload=13", "--payload=128", "--payload=0", "--payload=",
         "--payload=-1", "--payload=1e2", "--payload=256",
     };
 
@@ -622,7 +623,7 @@ case_options_payload(void)
         char want[96];
 
         snprintf(want, sizeof(want),
-                 "invalid --payload value '%s' (60..127 octets, CRC "
+                 "invalid --payload value '%s' (14..127 octets, CRC "
                  "included)\n", bad[i] + 10);
         parse(ARGV((char *)bad[i], "twr", "init", "1", "2", "3"), true);
         if (p.status != EXIT_ERROR || !starts(p.err, want))
