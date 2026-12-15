@@ -615,8 +615,8 @@ expiry.
   clears them with the pointers aligned, nothing pending and the chip
   idle leaves them, as measured. Tests:
   `step_off_onto_released_buffer`, `step_response_after_off`, and in
-  `tests/probe/smoke.c` the sender step, which runs every `rx_clear`
-  part against what the bench read
+  `tests/probe/check.c` `step_rxclear_with_sender`, which runs every
+  `rxclear` part against what the bench read
   (`tests/emulation/timing.c`).
 - **Single buffered, cleared by the host's enable** (UM §7.2.17, pp.
   82-83: "automatically cleared by the RX enable"): the host's `RXENAB`,

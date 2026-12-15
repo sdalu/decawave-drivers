@@ -114,8 +114,8 @@ the macros, the source implements the SPI transfers. The whole contract:
 | `DW1000_CYCLE_CLOCK`, `_dw1000_cycles_get/hz()` | optional: the clock of `DW1000_WITH_PROFILING_SPI` |
 
 Copy `port/null`, which implements all of it wired to nothing, and fill
-it in. Only the probe's smoke role calls `_dw1000_ioline_get()`, on the
-IRQ line; `port/null`, `cf2`, `chibios` and `mynewt` return -1, no bench
+it in. Only the probe's check and rxclear roles call `_dw1000_ioline_get()`,
+on the IRQ line; `port/null`, `cf2`, `chibios` and `mynewt` return -1, no bench
 having verified a read there. Three rules the existing ports learned the hard way.
 
 **A failed read must zero the caller's buffer.** The core's register
