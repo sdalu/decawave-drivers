@@ -10,7 +10,7 @@
  *
  * Where a board's shell offers the roles as `probe` commands, this
  * offers the same (twr init, twr resp, tx, rx, temperature, rxoffstep), the
- * spitime, check and rxclear roles, and the
+ * dsend, spitime, check and rxclear roles, and the
  * same three read-backs (info, config, power) as one argv-driven run:
  * bring the radio up, run the selected role once, exit; the role's
  * lines, its END line last, are the report. Both drive the roles in probe/src, so what is left here is
@@ -363,8 +363,10 @@ bring_up(struct probe_options *o, char *sched, size_t sched_len)
     dw1000_config_run.tx_antenna_delay = o->params.radio.tx_antenna_delay;
     dw1000_config_run.rx_antenna_delay = o->params.radio.rx_antenna_delay;
     /* --io listens for the whole run, which is the driver's keep-on: the
-     * delayed tx role refuses io without it. No other role sets it. */
-    dw1000_config_run.rx_keep_on       = o->params.delayed.io ==
+     * dsend role refuses io without it. No other role sets it. */
+    dw1000_config_run.rx_keep_on       = o->params.role ==
+                                         DW1000_PROBE_ROLE_DSEND &&
+                                         o->params.dsend.io ==
                                          DW1000_PROBE_IO_KEEP;
 
     dw1000_init(&dw0, &dw1000_config_run);
@@ -412,11 +414,11 @@ bring_up(struct probe_options *o, char *sched, size_t sched_len)
 
     /* Only now is the airtime known, and a lead within it is one the
      * driver refuses for every frame. */
-    if ((o->params.delayed.lead_us != 0) &&
-        (DW1000_USEC_TO_CLOCK((uint64_t)o->params.delayed.lead_us) <=
+    if (o->params.role == DW1000_PROBE_ROLE_DSEND &&
+        (DW1000_USEC_TO_CLOCK((uint64_t)o->params.dsend.lead_us) <=
          dw1000_tx_get_preamble_airtime(&dw0)))
-        DIE("--lead=%" PRIu32 "us is not above the preamble airtime,"
-            " %.0fus", o->params.delayed.lead_us,
+        DIE("dsend: --lead=%" PRIu32 "us is not above the preamble airtime,"
+            " %.0fus", o->params.dsend.lead_us,
             DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(&dw0)));
 
     /* A reply time is bounded by the frame's airtime too: below by
@@ -568,101 +570,88 @@ run_twr(const struct dw1000_probe_params *p)
     return EXIT_OK;
 }
 
-/* Why the tx role refused to run, one WARN line. */
+/* Why the tx or dsend role refused to run, one WARN line naming it. */
 static void
-tx_warn_refusal(const struct dw1000_probe_tx_result *result)
+tx_warn_refusal(const char *role, const struct dw1000_probe_tx_result *result)
 {
     switch (result->refusal) {
     case DW1000_PROBE_TX_REFUSED_JITTER:
-        WARN("tx: --jitter is above what the gap leaves room for");
+        WARN("%s: --jitter is above what the gap leaves room for", role);
         break;
     case DW1000_PROBE_TX_REFUSED_IO_KEEP:
-        WARN("tx: --io=keep needs rx_keep_on in the radio"
-             " configuration");
+        WARN("%s: --io=keep needs rx_keep_on in the radio"
+             " configuration", role);
         break;
     case DW1000_PROBE_TX_REFUSED_IO_REARM:
-        WARN("tx: --io=rearm needs rx_keep_on off in the radio"
-             " configuration");
+        WARN("%s: --io=rearm needs rx_keep_on off in the radio"
+             " configuration", role);
         break;
     case DW1000_PROBE_TX_REFUSED_STRESS_DUTY:
-        WARN("tx: --cpu wants a busy time above 0 and below its"
-             " period");
+        WARN("%s: --cpu wants a busy time above 0 and below its"
+             " period", role);
         break;
     case DW1000_PROBE_TX_REFUSED_STRESS_PIN:
-        WARN("tx: --cpu could not pin the sender to its processor,"
-             " so the stress would not run beside it");
+        WARN("%s: --cpu could not pin the sender to its processor,"
+             " so the stress would not run beside it", role);
         break;
     case DW1000_PROBE_TX_REFUSED_STRESS_CLOCK:
         if (result->stress_step_us == 0)
-            WARN("tx: --cpu needs a host clock that moves, and it"
-                 " did not");
+            WARN("%s: --cpu needs a host clock that moves, and it"
+                 " did not", role);
         else
-            WARN("tx: --cpu wants a period of at least two steps"
-                 " of the host clock, %" PRIu32 " us each",
+            WARN("%s: --cpu wants a period of at least two steps"
+                 " of the host clock, %" PRIu32 " us each", role,
                  result->stress_step_us);
         break;
     case DW1000_PROBE_TX_REFUSED_IO_START:
-        WARN("tx: --io could not start the receiver");
+        WARN("%s: --io could not start the receiver", role);
         break;
     case DW1000_PROBE_TX_REFUSED_INTERVAL:
-        WARN("tx: the sampling interval is out of range");
+        WARN("%s: the sampling interval is out of range", role);
         break;
     case DW1000_PROBE_TX_REFUSED_STRESS_THREAD:
     default:
-        WARN("tx: the --cpu stress could not be started: it wants"
+        WARN("%s: the --cpu stress could not be started: it wants"
              " root, and one level above this process it must stay"
-             " below SCHED_FIFO 50, the kernel's interrupt threads");
+             " below SCHED_FIFO 50, the kernel's interrupt threads", role);
         break;
     }
-}
-
-/* The delayed (--lead) run's latency: the driver's own lines, the same
- * bytes every stack prints. Its percentiles have no accessor outside
- * the driver's formatter, so they are not END keys. */
-static void
-tx_report_delayed(void)
-{
-#if DW1000_WITH_PROFILING && DW1000_WITH_EXTENDED_SEND
-    dw1000_tx_late_counters_t late;
-    dw1000_tx_latency_t       lat;
-    char                      text[160];
-
-    dw1000_tx_get_late_counters(&dw0, &late);
-    dw1000_tx_get_latency(&dw0, &lat);
-    dw1000_tx_latency_format(text, sizeof(text), &lat, &late);
-    INFO("%s", text);
-#if DW1000_WITH_PROFILING_TXSTRT
-    dw1000_tx_get_latency_to_txstrt(&dw0, &lat);
-    dw1000_tx_latency_to_txstrt_format(text, sizeof(text), &lat);
-    INFO("%s", text);
-#endif
-#endif
 }
 
 static int
 run_tx(const struct dw1000_probe_params *p)
 {
-#if DW1000_WITH_EXTENDED_SEND
-    struct dw1000_probe_tx_result result = p->delayed.lead_us
-        ? dw1000_probe_tx_delayed_run(&dw0, p->count, p->gap_us, &p->delayed,
-                                      p->interval_ms, p_node,
-                                      line_buf_append)
-        : dw1000_probe_tx_run(&dw0, p->count, p->gap_us, p->jitter_us,
-                              p->interval_ms, p_node, line_buf_append);
-#else
-    /* --lead is refused at parsing without the extended send. */
     struct dw1000_probe_tx_result result =
         dw1000_probe_tx_run(&dw0, p->count, p->gap_us, p->jitter_us,
                             p->interval_ms, p_node, line_buf_append);
-#endif
     line_buf_dump();
     if (result.failed) {
-        tx_warn_refusal(&result);
+        tx_warn_refusal("tx", &result);
         return EXIT_ERROR;
     }
-    if (p->delayed.lead_us)
-        tx_report_delayed();
     return EXIT_OK;
+}
+
+/* The delayed sends' latency is on the role's END line, its last: the
+ * driver's counters and histogram figures as keys. */
+static int
+run_dsend(const struct dw1000_probe_params *p)
+{
+#if DW1000_WITH_EXTENDED_SEND
+    struct dw1000_probe_tx_result result =
+        dw1000_probe_dsend_run(&dw0, p->count, p->gap_us, &p->dsend,
+                               p->interval_ms, p_node, line_buf_append);
+    line_buf_dump();
+    if (result.failed) {
+        tx_warn_refusal("dsend", &result);
+        return EXIT_ERROR;
+    }
+    return EXIT_OK;
+#else
+    /* Refused at parsing without the extended send. */
+    (void)p;
+    return EXIT_ERROR;
+#endif
 }
 
 static int
@@ -825,6 +814,9 @@ run_role(const struct dw1000_probe_params *p,
         break;
     case DW1000_PROBE_ROLE_TX:
         rc = run_tx(p);
+        break;
+    case DW1000_PROBE_ROLE_DSEND:
+        rc = run_dsend(p);
         break;
     case DW1000_PROBE_ROLE_RX:
         rc = run_rx(p);

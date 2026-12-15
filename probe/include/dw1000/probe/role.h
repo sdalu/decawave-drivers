@@ -33,7 +33,8 @@
 typedef enum {
     DW1000_PROBE_ROLE_TWR_INIT = 0,    /**< initiator of the four-frame exchange  */
     DW1000_PROBE_ROLE_TWR_RESP,        /**< responder; answers POLLs, emits TWRR  */
-    DW1000_PROBE_ROLE_TX,              /**< transmit only: heats the far end      */
+    DW1000_PROBE_ROLE_TX,              /**< transmit only: heats the far end, a
+                                            plain traffic source                */
     DW1000_PROBE_ROLE_RX,              /**< receive only: heats this end          */
     DW1000_PROBE_ROLE_TEMPERATURE,     /**< radio stopped, sample the die         */
     DW1000_PROBE_ROLE_RXOFFSTEP,         /**< the counter's advance, receiver off
@@ -46,6 +47,9 @@ typedef enum {
     DW1000_PROBE_ROLE_RXCLEAR,         /**< what a status clear does to a
                                             frame, both buffers held
                                             (rxclear.h)                         */
+    DW1000_PROBE_ROLE_DSEND,           /**< the delayed-send lead this host
+                                            affords under a chosen load
+                                            (solo.h)                            */
     DW1000_PROBE_ROLE__COUNT
 } dw1000_probe_role_t;
 
@@ -55,7 +59,7 @@ typedef enum {
  * These spellings and no others:
  *
  *     "twr"  "tx"  "rx"  "temperature"  "rxoffstep"  "spitime"  "check"
- *     "rxclear"
+ *     "rxclear"  "dsend"
  *
  * Both ends of the ranging exchange are "twr"; dw1000_probe_role_end()
  * tells them apart.

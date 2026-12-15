@@ -61,7 +61,7 @@
  *
  * Distinct from the driver's _dw1000_delay_usec(), which takes a uint16_t
  * and busy-waits for register timing. This one may yield, and is used
- * where no radio event is awaited (the tx role's stress thread); a role
+ * where no radio event is awaited (the dsend role's stress thread); a role
  * waits on dw1000_wait() instead, so that its events are taken.
  */
 void dw1000_sleep(uint32_t us);

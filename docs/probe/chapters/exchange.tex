@@ -44,9 +44,10 @@ Each item is something the bench needs and a board does not give.
 
 \subsection{The delayed-send measurement}\label{sec:exchange-lead}
 
-\texttt{tx --lead} sends every frame as a delayed send carrying its
-timestamp, the kind of send a stack's ranging frames are. It reports the
-driver's latency histogram and too-late counts for the run. The lead a
+The \texttt{dsend} role sends every frame as a delayed send carrying
+its timestamp, the kind of send a stack's ranging frames are. Its
+\texttt{END} line carries the driver's latency figures and too-late
+counts for the run. The lead a
 stack can afford is then measured on the host alone, without the stack
 whose timing is in question. Usage is in \cref{ch:running}.
 

@@ -8,7 +8,7 @@
 /*
  * Private to probe/src: the capture's ring and counters, owned by
  * capture.c (whose dw1000_probe_cb_*() radio callbacks are the only
- * writers) and read by exchange.c's and solo.c's roles, the tx role's
+ * writers) and read by exchange.c's and solo.c's roles, the dsend role's
  * switch for the callbacks' re-arm, and the event pass every role runs. Not under
  * include/ because no application has any business reading them: what a
  * run counted is in its result.
@@ -66,9 +66,9 @@ uint32_t _dw1000_probe_rx_ovrr_count(void);    /* receiver overruns
                                                 * ring's: see below     */
 uint32_t _dw1000_probe_rx_timeout_count(void); /* receive timeouts      */
 
-/* The callbacks re-arm the receiver as tx --io=rearm wants while @p on:
- * set by the tx role from its own io when it starts, cleared when it
- * ends, on every path. */
+/* The callbacks re-arm the receiver as dsend --io=rearm wants while @p
+ * on: set by the dsend role from its own io when it starts, cleared
+ * when it ends, on every path. */
 void _dw1000_probe_rearm_set(bool on);
 
 /* spitime's, for its pass operations, and NULL or false otherwise:

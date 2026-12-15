@@ -85,13 +85,14 @@ struct dw1000_probe_params {
     /* twr init, twr resp */
     struct dw1000_probe_twr_params twr;
 
-    /* tx */
+    /* tx, dsend */
     long     count;                    /**< frames                          */
     uint32_t gap_us;                   /**< between two frames' slots       */
-    uint32_t jitter_us;                /**< each frame's offset, at most    */
-    struct dw1000_probe_tx_delayed_params delayed;
+    uint32_t jitter_us;                /**< each frame's offset, at most:
+                                            tx                              */
+    struct dw1000_probe_dsend_params dsend;
 
-    /* tx, rx, temperature, rxoffstep receive */
+    /* tx, dsend, rx, temperature, rxoffstep receive */
     uint32_t seconds;                  /**< rx, temperature, rxoffstep
                                             receive                         */
     uint32_t interval_ms;              /**< between two TEMP samples        */
@@ -184,8 +185,9 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  *     twr resp     count ss cir payload own_addr reply reply_us pre_rx_us
  *                  pre_rx_gap_us frame_timeout_us first_poll_timeout_us
  *                  poll_timeout_us report_delay_us report_delay_cir_us
- *     tx           count gap_us jitter_us lead_us io cpu_busy_us
- *                  cpu_period_us interval_ms
+ *     tx           count gap_us jitter_us interval_ms
+ *     dsend        count gap_us lead_us io cpu_busy_us cpu_period_us
+ *                  interval_ms
  *     rx           seconds settle interval_ms settle_window_s
  *                  settle_windows settle_threshold_cdeg settle_give_up_s
  *     temperature  seconds interval_ms
@@ -250,9 +252,13 @@ size_t dw1000_probe_cmd_format(char *buf, size_t len,
  *
  *     twr init     attempted ok
  *     twr resp     polled answered report_failed reply_late
- *     tx           failed attempted started late busy refused completed
- *                  consumed consumed_in_send received behind
- *                  behind_slack_us behind_max_us stress_missed
+ *     tx           failed attempted started busy refused completed
+ *                  consumed consumed_in_send behind behind_slack_us
+ *                  behind_max_us
+ *     dsend        tx's, then late received stress_missed sends
+ *                  late_first late_retry lat_n lat_over lat_p50_us
+ *                  lat_p95_us lat_p99_us lat_max_us txstrt_p50_us
+ *                  txstrt_p95_us txstrt_p99_us txstrt_max_us
  *     rx           failed elapsed_s received rejected overruns settle
  *     temperature  samples
  *     rxoffstep    frames sent late refused lost cancelled aired (send)
@@ -263,9 +269,12 @@ size_t dw1000_probe_cmd_format(char *buf, size_t len,
  *     rxclear      result reason parts landed
  *
  * The fields of the role's result struct, under their names. `failed=1`
- * is a run whose receiver did not start after its SETUP line (tx under
- * io, rx, rxoffstep receive); `settle=` is the settle rule's verdict,
- * `-` without the rule; `elapsed_s=` has one decimal. A run refused
+ * is a run whose receiver did not start after its SETUP line (dsend
+ * under io, rx, rxoffstep receive); `settle=` is the settle rule's
+ * verdict, `-` without the rule; `elapsed_s=` has one decimal; dsend's
+ * `lat_*` keys are the driver's latency histogram (DW1000_WITH_PROFILING),
+ * `txstrt_*` its histogram to TXSTRT (DW1000_WITH_PROFILING_TXSTRT), each
+ * `-` in a build without it or with no sample. A run refused
  * before its SETUP line writes no line at all, END included.
  */
 

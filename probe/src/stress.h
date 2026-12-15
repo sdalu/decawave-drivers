@@ -6,7 +6,7 @@
  */
 
 /*
- * Private to probe/src: the preemption stress the tx role runs beside
+ * Private to probe/src: the preemption stress the dsend role runs beside
  * its sends (stress.c). One at a time: its state is the file's.
  */
 

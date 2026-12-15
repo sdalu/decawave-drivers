@@ -34,7 +34,7 @@
  * the very registers the capture reads.
  *
  * What they re-arm:
- *  - tx_done: under the tx role's DW1000_PROBE_IO_REARM
+ *  - tx_done: under the dsend role's DW1000_PROBE_IO_REARM
  *    (<dw1000/probe/solo.h>), when the completion came without a frame
  *    (RXFCG clear); one that came with a frame is re-armed by rx_ok.
  *  - rx_ok: under the same, and single buffered only; double buffered

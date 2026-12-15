@@ -281,7 +281,7 @@ After the radio, the line says what the run read with:
   \item \texttt{dblbuff} and \texttt{rxauto}, from the driver's configuration;
   \item \texttt{send} (\texttt{immediate} or \texttt{delayed}, or \texttt{-} for a role that sends nothing) and \texttt{cir} (0 or 1), from the role, which knows them and the chip does not.
 \end{itemize}
-The two-way exchanges send immediately, \texttt{tx} with \texttt{--lead} and \texttt{rxoffstep send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{rxoffstep receive} send nothing.
+The two-way exchanges and \texttt{tx} send immediately, \texttt{dsend} and \texttt{rxoffstep send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{rxoffstep receive} send nothing.
 \texttt{spitime} sends immediately: its delayed sends are taken back before their instant.
 \texttt{cir} is 1 for a two-way run given \texttt{--cir}, 0 everywhere else.
 A two-way run given \texttt{--payload} adds \texttt{payload=} after \texttt{cir=}, the padded length in octets (\cref{sec:running-payload}).
@@ -317,7 +317,8 @@ The values are the ones the role was called with, not echoed from argv.
     \midrule
     \texttt{twr init} & \texttt{count warmup ss cir payload own\_addr peer\_addr gap\_us frame\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
     \texttt{twr resp} & \texttt{count ss cir payload own\_addr reply reply\_us pre\_rx\_us pre\_rx\_gap\_us frame\_timeout\_us first\_poll\_timeout\_us poll\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
-    \texttt{tx} & \texttt{count gap\_us jitter\_us lead\_us io cpu\_busy\_us cpu\_period\_us interval\_ms} \\
+    \texttt{tx} & \texttt{count gap\_us jitter\_us interval\_ms} \\
+    \texttt{dsend} & \texttt{count gap\_us lead\_us io cpu\_busy\_us cpu\_period\_us interval\_ms} \\
     \texttt{rx} & \texttt{seconds settle interval\_ms settle\_window\_s settle\_windows settle\_threshold\_cdeg settle\_give\_up\_s} \\
     \texttt{temperature} & \texttt{seconds interval\_ms} \\
     \texttt{rxoffstep send} & \texttt{side=send cycles first\_us fired\_us gap\_us rxon idleoff cancel dsweep\_us sweep\_us onsweep\_us} \\
@@ -338,7 +339,7 @@ They emit \texttt{TEMP} lines: \texttt{elapsed\_s=}, the die in hundredths of a 
 They come at the start, once a second and at the end.
 Under \texttt{--settle}, \texttt{rx} emits a \texttt{SETTLE} line per window in their place, closing on \texttt{state=settled} or \texttt{state=gave-up}.
 
-The \texttt{TEMP} lines of \texttt{rx}, and of \texttt{tx} under \texttt{--io}, are all read with the receiver on.
+The \texttt{TEMP} lines of \texttt{rx}, and of \texttt{dsend} under \texttt{--io}, are all read with the receiver on.
 The first is read after the receiver is started, the last before it is stopped, so the series has no step.
 Such a reading carries the driver's offset for it (\texttt{dw1000\_read\_temp\_vbat()}): temperature \qtyrange{1.7}{3.4}{\celsius} high, supply \qtyrange{425}{650}{\mV} low.
 \texttt{temperature} reads with the radio stopped.
@@ -375,7 +376,8 @@ For \texttt{rxoffstep send}, the counts are those of \cref{tab:output-rosteptx}'
     \midrule
     \texttt{twr init} & \texttt{attempted ok} \\
     \texttt{twr resp} & \texttt{polled answered report\_failed reply\_late} \\
-    \texttt{tx} & \texttt{failed attempted started late busy refused completed consumed consumed\_in\_send received behind behind\_slack\_us behind\_max\_us stress\_missed} \\
+    \texttt{tx} & \texttt{failed attempted started busy refused completed consumed consumed\_in\_send behind behind\_slack\_us behind\_max\_us} \\
+    \texttt{dsend} & \texttt{tx}'s, then \texttt{late received stress\_missed sends late\_first late\_retry lat\_n lat\_over lat\_p50\_us lat\_p95\_us lat\_p99\_us lat\_max\_us txstrt\_p50\_us txstrt\_p95\_us txstrt\_p99\_us txstrt\_max\_us} (\cref{sec:running-summary}) \\
     \texttt{rx} & \texttt{failed elapsed\_s received rejected overruns settle} \\
     \texttt{temperature} & \texttt{samples} \\
     \texttt{rxoffstep send} & \texttt{frames sent late refused lost cancelled aired} \\

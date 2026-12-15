@@ -80,7 +80,7 @@
  * dw1000_process_events(), and the capture's counters are plain
  * variables: their writer and every reader are the same thread. There is
  * no lock and no message queue, because there is no second context that
- * reaches the chip: one role runs at a time, and the tx role's stress
+ * reaches the chip: one role runs at a time, and the dsend role's stress
  * thread never touches it.
  *
  * The four radio callbacks live in capture.c, with the rx capture
@@ -548,7 +548,7 @@ frame_send(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
  * else captured meanwhile is not ours and the wait continues. The
  * probe's rx_timeout and rx_error callbacks re-arm the receiver after
  * an on-chip timeout or a rejected frame; its rx_ok only captures, the
- * tx role's io=rearm being the one run where it re-arms.
+ * dsend role's io=rearm being the one run where it re-arms.
  * Double buffered the driver keeps the receiver up after a frame; single
  * buffered nothing does, so a frame this wait drops would leave the
  * receiver off and the wait deaf to the frame it is waiting for: this

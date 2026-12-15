@@ -230,11 +230,16 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
         break;
     case DW1000_PROBE_ROLE_TX:
         line_put(l, " count=%ld gap_us=%" PRIu32 " jitter_us=%" PRIu32
-                 " lead_us=%" PRIu32 " io=%s cpu_busy_us=%" PRIu32
-                 " cpu_period_us=%" PRIu32 " interval_ms=%" PRIu32,
-                 p->count, p->gap_us, p->jitter_us, p->delayed.lead_us,
-                 io_name(p->delayed.io), p->delayed.cpu_busy_us,
-                 p->delayed.cpu_period_us, p->interval_ms);
+                 " interval_ms=%" PRIu32,
+                 p->count, p->gap_us, p->jitter_us, p->interval_ms);
+        break;
+    case DW1000_PROBE_ROLE_DSEND:
+        line_put(l, " count=%ld gap_us=%" PRIu32 " lead_us=%" PRIu32
+                 " io=%s cpu_busy_us=%" PRIu32 " cpu_period_us=%" PRIu32
+                 " interval_ms=%" PRIu32,
+                 p->count, p->gap_us, p->dsend.lead_us,
+                 io_name(p->dsend.io), p->dsend.cpu_busy_us,
+                 p->dsend.cpu_period_us, p->interval_ms);
         break;
     case DW1000_PROBE_ROLE_RX:
         line_put(l, " seconds=%" PRIu32 " settle=%d interval_ms=%" PRIu32,

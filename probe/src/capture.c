@@ -391,9 +391,9 @@ _dw1000_probe_cir_clear(void)
  * restart is free to disturb the very registers the capture reads. They
  * run inside the role's own event pass, on its thread. */
 
-/* tx --lead --io=rearm: the receiver re-armed from here, as the radio
+/* dsend --io=rearm: the receiver re-armed from here, as the radio
  * stacks' own callbacks do, in place of the driver's keep-on. Set by
- * the tx role for its run alone; every other run leaves it false. */
+ * the dsend role for its run alone; every other run leaves it false. */
 static bool rearm_after_send;
 
 /* spitime's pass operations: a hook around rx_ok, and the minimal

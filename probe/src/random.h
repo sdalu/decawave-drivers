@@ -6,7 +6,7 @@
  */
 
 /*
- * Private to probe/src: the generator the tx role's jitter and the
+ * Private to probe/src: the generator the tx role's jitter and dsend's
  * preemption stress draw from, each with a state of its own.
  */
 

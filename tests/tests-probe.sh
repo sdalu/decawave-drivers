@@ -23,8 +23,8 @@
 #   exchange  the roles against port/emulation: that a responder run
 #             nobody answers ends rather than hanging, and that its STATS
 #             line says what the receiver heard and why none of it was
-#             used; and the roles a node runs alone (tx, rx, rx under the
-#             settle rule, temperature)
+#             used; and the roles a node runs alone (tx, dsend, rx, rx
+#             under the settle rule, temperature)
 #   rxoffstep the rxoffstep role's sender and receiver against
 #             port/emulation, then probe/tools/rxoffstep-analyse.rb on the
 #             two logs they wrote: every frame paired, and an advance of
@@ -58,7 +58,7 @@
 #             The real-time half wants root and is checked as root only.
 #
 # REPRODUCIBLE FROM ITS LOG, a step of each role's test (exchange: twr
-# init and resp, tx, rx, temperature; rxoffstep: both sides; spitime;
+# init and resp, tx, dsend, rx, temperature; rxoffstep: both sides; spitime;
 # check): the role run under a described run (<dw1000/probe/run.h>)
 # whose values are not the defaults, its PARAMS line holding each value,
 # its SETUP line the build identity, one END line, each ending with the

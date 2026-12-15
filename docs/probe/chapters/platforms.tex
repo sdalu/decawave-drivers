@@ -13,11 +13,11 @@ The re-arm and every count a role reports are the probe's.
     \toprule
      & Raspberry Pi (\texttt{app/unix}) & Zephyr board (\texttt{probe} shell noun) \\
     \midrule
-    roles & \texttt{twr init} \texttt{twr resp} \texttt{tx} \texttt{rx} \texttt{temperature} \texttt{rxoffstep} & the same, plus \texttt{temp} as an old name for \texttt{temperature} \\
+    roles & \texttt{twr init} \texttt{twr resp} \texttt{tx} \texttt{dsend} \texttt{rx} \texttt{temperature} \texttt{rxoffstep} \texttt{spitime} \texttt{check} \texttt{rxclear} & the same but \texttt{dsend}, \texttt{spitime}, \texttt{check} and \texttt{rxclear}, plus \texttt{temp} as an old name for \texttt{temperature} \\
     read-backs & \texttt{info} \texttt{config} \texttt{power} & the same, plus \texttt{radio}; \texttt{power <dB>} and \texttt{radio <options>} also set \\
     radio & the options of \cref{tab:running-radio} & the same options, on a role or on \texttt{probe radio}; antenna delays default to 16433 \\
     settings & node, addresses, radio, power, buffering hold for the process & \texttt{probe node}, \texttt{probe addr}, \texttt{probe radio}, \texttt{probe power}, \texttt{probe dblbuff} \\
-    role options & anywhere, the library's parser (\texttt{args.h}) & after them, its own parser; the two addresses are options too; no \texttt{--lead}, \texttt{--io}, \texttt{--cpu} yet \\
+    role options & anywhere, the library's parser (\texttt{args.h}) & after them, its own parser; the two addresses are options too \\
     a setting lasts & one invocation, defaults every time & until changed: settings stick \\
     run length & unbounded: the line buffer grows & the 64-line buffer: twr counts up to 60, \texttt{rx}/\texttt{temperature} up to \qty{62}{\s}, the settle give-up up to 62 windows \\
     \bottomrule
@@ -43,10 +43,11 @@ The roles against \texttt{port/emulation}:
   \item that an initiator, against a stand-in responder, resolves a four-frame and a single-sided exchange and records the responder's numbers as REPORT brought them, and records \texttt{no-report} and \texttt{no-response} when those frames do not come;
   \item that \texttt{--payload} puts each end's frames on the medium at the padded length, and at their own length without it, the far end taking them and the initiator's records unchanged but for the stub's clock;
   \item that \texttt{tx} is told of every frame it sent;
-        with a lead, sends each one delayed, zeroes the driver's too-late counters first, and counts a frame whose retry was refused too;
+  \item that \texttt{dsend} sends each one delayed, zeroes the driver's too-late counters first, and counts a frame whose retry was refused too;
         counts a send refused as busy apart;
         refuses \texttt{--io} without keep-on, and with it hears more frames than it sends, and none without \texttt{--io};
-        and runs under a stress it stops after;
+        runs under a stress it stops after;
+        and ends on the driver's counters and latency figures;
   \item that \texttt{rx} counts received and rejected frames apart, that \texttt{rx --settle} ends on the rule's verdict, and that \texttt{temperature} samples as asked;
   \item that the radio options take what the driver takes and refuse what it refuses, the combination included, and that the \texttt{SETUP} line follows a reconfiguration;
   \item built a third time with the accumulator read, that CIR mode writes each end's two CIR lines an exchange between exchanges, with the content the model's accumulator was given, single and double buffered, and a third frame as a lost CIR, where the default build refuses the mode.

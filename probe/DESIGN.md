@@ -261,7 +261,7 @@ three lines that make a log reproduce its run (`SETUP`, `PARAMS`,
 
 **`probe/port/<port>/osal/` holds the host glue**, and knows nothing about any
 bench: wait for an interrupt or a timeout, a sleep, threads and pinning
-(the tx role's stress runs on them), and the line sink that a record is
+(the dsend role's stress runs on them), and the line sink that a record is
 written to.
 
 **The shell holds the values**: own and peer address; channel, PRF, PAC,
@@ -360,11 +360,13 @@ Each item is something the bench needed and could not get from a board.
 5. **Idle temperature sampling**, radio stopped, for baselines and for
    the settle-until-stable phase.
 
-6. **The host's share of a delayed send, under a chosen load.**
-   `tx --lead` sends every frame as a delayed send carrying its
-   timestamp, the kind of send a stack's ranging frames are, and reports
-   the driver's latency histogram and too-late counts for the run. The
-   lead a stack can afford is then measured on the host alone, without
+6. **The host's share of a delayed send, under a chosen load.** The
+   `dsend` role answers one question, what delayed-send lead can this
+   host afford: it sends every frame as a delayed send carrying its
+   timestamp, the kind of send a stack's ranging frames are, and its
+   END line carries the driver's latency figures and too-late counts
+   for the run. `tx` stays a plain traffic source, the flood an `--io`
+   load hears. The lead a stack can afford is then measured on the host alone, without
    the stack whose timing is in question, under one of three loads that
    add up: a baseline with nothing else running, +io (the receiver on,
    a peer's `tx` flooding it) and +cpu (a thread above the sender,
@@ -1018,9 +1020,9 @@ argv ─► dw1000_probe_args_parse() ─► struct dw1000_probe_params ─► r
   role to another, is a row changed, and the usage text, the refusals
   and the test follow from it.
 - **One meaning a row.** A name may have several rows, each for other
-  commands: `--gap` is three, between two exchanges (twr init),
-  between two frames' slots (tx), after each frame (rxoffstep send),
-  each with its own range and default.
+  commands: `--gap` is four, between two exchanges (twr init),
+  between two frames' slots (tx; dsend, where it is required), after
+  each frame (rxoffstep send), each with its own range and default.
 - **A duration carries its unit.** `us`, `ms` or `s`, decimals allowed
   as long as the value is whole microseconds (whole seconds for a
   field held in seconds); a bare number is refused. The unit is read

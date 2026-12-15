@@ -48,7 +48,7 @@ dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
         "the exchange's responder: it answers whoever polls it" },
     [DW1000_PROBE_CMD_TX] = {
         "tx", "tx", NULL, DW1000_PROBE_ROLE_TX, false,
-        "send frames, one a slot; with --lead each a delayed send" },
+        "send frames, one a slot: a plain traffic source" },
     [DW1000_PROBE_CMD_RX] = {
         "rx", "rx", NULL, DW1000_PROBE_ROLE_RX, false,
         "listen, counting the frames received and rejected" },
@@ -74,6 +74,10 @@ dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
         "rxclear", "rxclear", NULL, DW1000_PROBE_ROLE_RXCLEAR, false,
         "what a status clear does to a frame, both buffers held, a sender "
         "on the air (RXCLEAR lines)" },
+    [DW1000_PROBE_CMD_DSEND] = {
+        "dsend", "dsend", NULL, DW1000_PROBE_ROLE_DSEND, false,
+        "what delayed-send lead can this host afford under a chosen load? "
+        "every frame a delayed send; the END line says" },
     [DW1000_PROBE_CMD_INFO] = {
         "info", "info", NULL, DW1000_PROBE_ROLE__COUNT, false,
         "read-back: chip and lot id, OTP references, radio, power" },
@@ -128,7 +132,7 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .help = "the most POLLs to answer, the initiator's warm-up "
               "included; it stops when the initiator does" },
     { .name = "count", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
-      .cmds = C(TX), .offset = F(count), .size = Z(count),
+      .cmds = C(TX) | C(DSEND), .offset = F(count), .size = Z(count),
       .min = 1, .max = LONG_MAX, .help = "the frames to send" },
     { .name = "duration", .type = DW1000_PROBE_ARG_DURATION,
       .flags = POS | OPT, .cmds = C(RX), .offset = F(seconds),
@@ -263,7 +267,7 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .help = "with --pre-rx: the receiver down this long before REPORT's "
               "send, the radio idle" },
 
-    /* --- tx -------------------------------------------------------- */
+    /* --- tx: a plain traffic source -------------------------------- */
     { .name = "gap", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
       .cmds = C(TX), .offset = F(gap_us), .size = Z(gap_us), .unit_us = US,
       .min = 0, .max = UINT32_MAX, .def = "10ms",
@@ -272,24 +276,31 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .type = DW1000_PROBE_ARG_DURATION, .cmds = C(TX),
       .offset = F(jitter_us), .size = Z(jitter_us), .unit_us = US,
       .min = 1, .max = UINT32_MAX,
-      .help = "each frame a random 0 to this less 1 us late in its slot; "
-              "not with --lead" },
+      .help = "each frame a random 0 to this less 1 us late in its slot" },
+
+    /* --- dsend ----------------------------------------------------- */
+    { .name = "gap", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
+      .cmds = C(DSEND), .offset = F(gap_us), .size = Z(gap_us),
+      .unit_us = US, .min = 0, .max = UINT32_MAX,
+      .help = "between two frames' slots, on an absolute schedule; "
+              "required" },
     { .name = "lead", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
-      .cmds = C(TX), .offset = F(delayed.lead_us), .size = Z(delayed.lead_us),
-      .unit_us = US, .min = 1, .max = DW1000_PROBE_TX_LEAD_MAX_US,
+      .cmds = C(DSEND), .offset = F(dsend.lead_us), .size = Z(dsend.lead_us),
+      .unit_us = US, .min = 1, .max = DW1000_PROBE_DSEND_LEAD_MAX_US,
       .help = "each frame a delayed send this long after the read that "
-              "dates it; above the preamble's airtime" },
+              "dates it; above the preamble's airtime; required" },
     { .name = "io", .metavar = "keep|rearm", .type = DW1000_PROBE_ARG_ENUM,
-      .flags = OPT, .cmds = C(TX), .words = io_words, .min = DW1000_PROBE_IO_KEEP,
-      .offset = F(delayed.io), .size = Z(delayed.io), .def = "none",
-      .help = "with --lead: listen between the sends, kept up by the "
-              "driver (keep, alone) or re-armed by the callbacks" },
+      .flags = OPT, .cmds = C(DSEND), .words = io_words,
+      .min = DW1000_PROBE_IO_KEEP, .offset = F(dsend.io), .size = Z(dsend.io),
+      .def = "none",
+      .help = "listen between the sends, kept up by the driver (keep, "
+              "alone) or re-armed by the callbacks" },
     { .name = "cpu", .metavar = "BUSY/PERIOD", .type = DW1000_PROBE_ARG_PAIR,
-      .n = '/', .cmds = C(TX), .offset = F(delayed.cpu_busy_us),
-      .offset2 = F(delayed.cpu_period_us), .unit_us = US,
+      .n = '/', .cmds = C(DSEND), .offset = F(dsend.cpu_busy_us),
+      .offset2 = F(dsend.cpu_period_us), .unit_us = US,
       .min = 1, .max = 1ull * SEC,
-      .help = "with --lead: a thread above the sender, on its processor, "
-              "busy BUSY of every PERIOD" },
+      .help = "a thread above the sender, on its processor, busy BUSY of "
+              "every PERIOD" },
 
     /* --- rx -------------------------------------------------------- */
     { .name = "settle", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
@@ -914,22 +925,18 @@ check(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
     case DW1000_PROBE_CMD_TWR_RESP:
         return check_twr(cmd, a, p, err, len);
 
-    case DW1000_PROBE_CMD_TX:
+    case DW1000_PROBE_CMD_DSEND:
 #if !DW1000_WITH_EXTENDED_SEND
-        if (p->delayed.lead_us != 0)
-            return refuse(err, len, cmd, NULL, NULL, "--lead needs the "
-                          "driver's extended send (DW1000_WITH_EXTENDED_SEND)");
+        return refuse(err, len, cmd, NULL, NULL, "needs the driver's "
+                      "extended send (DW1000_WITH_EXTENDED_SEND)");
 #endif
-        if (p->jitter_us != 0 && p->delayed.lead_us != 0)
-            return refuse(err, len, cmd, NULL, NULL, "--jitter does not go "
-                          "with --lead");
-        if (p->delayed.lead_us == 0 &&
-            (p->delayed.io != DW1000_PROBE_IO_NONE ||
-             p->delayed.cpu_busy_us != 0))
-            return refuse(err, len, cmd, NULL, NULL, "--%s needs --lead",
-                          p->delayed.io != DW1000_PROBE_IO_NONE ? "io" : "cpu");
-        if (p->delayed.cpu_busy_us >= p->delayed.cpu_period_us &&
-            p->delayed.cpu_busy_us != 0)
+        if (!dw1000_probe_args_given(a, "lead") ||
+            !dw1000_probe_args_given(a, "gap"))
+            return refuse(err, len, cmd, NULL, NULL, "needs --%s: it has "
+                          "no default", !dw1000_probe_args_given(a, "lead")
+                          ? "lead" : "gap");
+        if (p->dsend.cpu_busy_us >= p->dsend.cpu_period_us &&
+            p->dsend.cpu_busy_us != 0)
             return refuse(err, len, cmd, NULL, NULL, "--cpu: BUSY must be "
                           "below PERIOD");
         return 0;

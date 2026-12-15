@@ -10,12 +10,12 @@
 
 /**
  * @file    solo.h
- * @brief   What one node does on its own: the tx, rx and temperature
- *          roles, and what it reports about itself.
+ * @brief   What one node does on its own: the tx, dsend, rx and
+ *          temperature roles, and what it reports about itself.
  *
  * The roles of probe/DESIGN.md's "What it does", items 4 to 6: transmit
- * only, receive only, idle temperature sampling, and transmit only with
- * every frame a delayed send. The first two are what
+ * only, receive only, idle temperature sampling, and dsend, every frame
+ * a delayed send under a chosen load. The first two are what
  * separated transmit heating from receive heating, and the rx role is
  * also where the settle rule (<dw1000/probe/settle.h>) runs, since a die
  * settles with its receiver on and no peer at all.
@@ -44,12 +44,13 @@
  * time rather than by the readings (dw1000_probe_settle_lines()).
  *
  * WHICH STATE THE READS TAKE. Every `TEMP` line of the rx role, and of the
- * tx role under @c io, is read with the receiver on: the opening sample
+ * dsend role under @c io, is read with the receiver on: the opening sample
  * after the receiver is started, the closing one before it is stopped, so
  * that the series has no receiver-state step. Such a read carries the
  * offset dw1000_read_temp_vbat() states for it (temperature 1.7 to 3.4 C
  * high, VBAT 425 to 650 mV low). The temperature role reads with the
- * radio stopped, and the tx role without @c io between its sends, with
+ * radio stopped, and the tx role, and dsend without @c io, between their
+ * sends, with
  * the receiver off (a read waits while a send is pending). A run whose
  * receiver does not start emits no `TEMP` line.
  *
@@ -62,7 +63,7 @@
 #include <stdint.h>
 
 #include <dw1000/dw1000.h>
-/* DW1000_WITH_EXTENDED_SEND, which guards dw1000_probe_tx_delayed_run():
+/* DW1000_WITH_EXTENDED_SEND, which guards dw1000_probe_dsend_run():
  * left undefined, the guard reads 0 and the declaration is dropped. */
 #include <dw1000/dw1000_send.h>
 #include <dw1000/probe/settle.h>
@@ -83,10 +84,10 @@
 /** @brief Between two frames of the tx role. */
 #define DW1000_PROBE_TX_GAP_US          10000u
 
-/** @brief The longest lead of the delayed tx role: its retry, half as
- *         long again, stays inside the 32-bit lead the driver takes
- *         (2^32 ticks, 67 ms). */
-#define DW1000_PROBE_TX_LEAD_MAX_US     40000u
+/** @brief The longest lead of the dsend role: its retry, half as long
+ *         again, stays inside the 32-bit lead the driver takes (2^32
+ *         ticks, 67 ms). */
+#define DW1000_PROBE_DSEND_LEAD_MAX_US  40000u
 
 /**
  * @brief The most lines a sampled run of @p seconds emits: the opening
@@ -107,7 +108,8 @@ size_t dw1000_probe_sampled_lines(uint32_t seconds, uint32_t interval_ms);
 /*===========================================================================*/
 
 /**
- * @brief Why a tx run was refused, @p failed set and nothing sent.
+ * @brief Why a tx or dsend run was refused, @p failed set and nothing
+ *        sent.
  */
 enum dw1000_probe_tx_refusal {
     DW1000_PROBE_TX_REFUSED_NONE = 0,   /**< not refused                */
@@ -136,7 +138,7 @@ enum dw1000_probe_tx_refusal {
 };
 
 /**
- * @brief What one tx run produced.
+ * @brief What one tx or dsend run produced.
  */
 struct dw1000_probe_tx_result {
     uint32_t attempted;     /**< frames asked for                          */
@@ -150,7 +152,7 @@ struct dw1000_probe_tx_result {
                                  late, busy and refused add up to
                                  attempted                                 */
     uint32_t received;      /**< frames heard between the sends: with
-                                 dw1000_probe_tx_delayed_params::io only    */
+                                 dw1000_probe_dsend_params::io only         */
     bool     failed;        /**< the load asked for could not be applied
                                  (a stress the host cannot give, io on
                                  a configuration without rx_keep_on or
@@ -240,6 +242,10 @@ dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
 uint32_t
 dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us);
 
+/*===========================================================================*/
+/* dsend                                                                     */
+/*===========================================================================*/
+
 /**
  * @brief How the receiver is kept up for the io load.
  *
@@ -259,7 +265,7 @@ enum dw1000_probe_io {
 };
 
 /**
- * @brief How the delayed tx role sends, and the load it runs under.
+ * @brief How the dsend role sends, and the load it runs under.
  *
  * The load comes in two parts, added to the baseline (neither): @p io, a
  * receiver kept on between the sends, so that whatever a peer sends
@@ -269,7 +275,7 @@ enum dw1000_probe_io {
  * on its processor (dw1000_thread_start(), dw1000_pin()),
  * @p cpu_busy_us 0 meaning none.
  */
-struct dw1000_probe_tx_delayed_params {
+struct dw1000_probe_dsend_params {
     uint32_t lead_us;       /**< each frame this far after the read that
                                  dates it                                  */
     enum dw1000_probe_io io; /**< listen between the sends, and how      */
@@ -279,16 +285,20 @@ struct dw1000_probe_tx_delayed_params {
 
 #if DW1000_WITH_EXTENDED_SEND
 /**
- * @brief The tx role with every frame a delayed send carrying its
- *        timestamp: the host's share of the lead, under a chosen load.
+ * @brief The dsend role: what delayed-send lead can this host afford
+ *        under a chosen load? Every frame a delayed send carrying its
+ *        timestamp.
  *
- * The same role as dw1000_probe_tx_run(), on the same schedule, each
+ * The tx role's schedule (dw1000_probe_tx_run()), no jitter, each
  * frame sent through dw1000_tx_extended_send() @p p->lead_us after the
  * read that dates it, its transmit timestamp embedded, and a frame the
  * chip finds too late retried once at dw1000_tx_retry_lead() of the
  * lead. The driver's too-late counters are zeroed when the role starts,
  * so that what they hold at its end (and, with DW1000_WITH_PROFILING,
- * the latency histogram they are zeroed with) is this run's. A @p gap_us
+ * the latency histogram they are zeroed with) is this run's: its END
+ * line carries them, `sends late_first late_retry`, and the histogram's
+ * figures, `lat_*` and `txstrt_*` (probe/README.md, "Delayed sends"),
+ * `-` in a build without them. A @p gap_us
  * not above the lead and the frame's airtime leaves the previous frame
  * still waiting or on the air, and the next is refused, not started.
  *
@@ -302,13 +312,13 @@ struct dw1000_probe_tx_delayed_params {
  *
  * @pre @p p->lead_us is above the preamble airtime
  *      (dw1000_tx_get_preamble_airtime()), which the driver would refuse
- *      every send for, and at most DW1000_PROBE_TX_LEAD_MAX_US.
+ *      every send for, and at most DW1000_PROBE_DSEND_LEAD_MAX_US.
  */
 struct dw1000_probe_tx_result
-dw1000_probe_tx_delayed_run(dw1000_t *dw, long count, uint32_t gap_us,
-                            const struct dw1000_probe_tx_delayed_params *p,
-                            uint32_t interval_ms, const char *node_name,
-                            void (*emit_line)(const char *line));
+dw1000_probe_dsend_run(dw1000_t *dw, long count, uint32_t gap_us,
+                       const struct dw1000_probe_dsend_params *p,
+                       uint32_t interval_ms, const char *node_name,
+                       void (*emit_line)(const char *line));
 #endif
 
 /*===========================================================================*/
@@ -347,7 +357,7 @@ struct dw1000_probe_rx_result {
  *
  * KEEPING THE RECEIVER ON is the driver's job double buffered (it
  * re-enables before the rx_ok callback runs) and nobody's single
- * buffered, where the probe's rx_ok does not re-arm outside the tx
+ * buffered, where the probe's rx_ok does not re-arm outside the dsend
  * role's io=rearm (<dw1000/probe/callbacks.h>). So single buffered this
  * role re-arms from its own loop after the pass that took a frame,
  * which leaves the receiver

@@ -6,7 +6,7 @@
  */
 
 /**
- * The roles a node runs on its own (tx, rx, temperature), and what it
+ * The roles a node runs on its own (tx, dsend, rx, temperature), and what it
  * reports about itself. See <dw1000/probe/solo.h> for the contract.
  *
  * They are mechanism by probe/DESIGN.md's split line, so they live here,
@@ -71,8 +71,8 @@
 static uint8_t tx_payload[8] = { 'P', 'R', 'O', 'B', 'E', 'T', 'X', '!' };
 
 #if DW1000_WITH_EXTENDED_SEND
-/* The delayed tx role's send: its 40-bit timestamp over the first five
- * bytes of the frame, the lead and the retry its own. */
+/* The dsend role's send: its 40-bit timestamp over the first five bytes
+ * of the frame, the lead and the retry its own. */
 #define SOLO_TX_DELAYED_MODE                                \
     (DW1000_TX_DELAYED_EMBED_TIMESTAMP                  |   \
      DW1000_TX_DELAYED_EMBED_TIMESTAMP_40BIT            |   \
@@ -395,10 +395,11 @@ sampler_after_send(struct sampler *s)
 
 
 /*======================================================================*/
-/* tx                                                                   */
+/* tx, dsend                                                            */
 /*======================================================================*/
 
-/* The tx role's frame on the air, rounded up to the microsecond. */
+/* The tx and dsend roles' frame on the air, rounded up to the
+ * microsecond. */
 static uint32_t
 tx_frame_air_us(dw1000_t *dw)
 {
@@ -418,13 +419,13 @@ tx_retry_us(uint32_t lead_us)
     return lead_us + lead_us / 2;
 }
 
-/* What refuses a tx run before anything is done: a jitter the gap has no
- * room for, a receiver policy the io load does not match, or a stress
- * the host cannot give (started otherwise, so that every frame runs
- * under it). */
+/* What refuses a tx or dsend run before anything is done: a jitter the
+ * gap has no room for, a receiver policy the io load does not match, or
+ * a stress the host cannot give (started otherwise, so that every frame
+ * runs under it). */
 static enum dw1000_probe_tx_refusal
 tx_refusal(dw1000_t *dw, uint32_t gap_us, uint32_t jitter_us,
-           const struct dw1000_probe_tx_delayed_params *p,
+           const struct dw1000_probe_dsend_params *p,
            uint32_t *step_us)
 {
     /* Past the gap less the airtime, a frame late in its slot and the
@@ -474,37 +475,136 @@ tx_send(dw1000_t *dw, uint32_t lead_us)
                           DW1000_TX_IMMEDIATE);
 }
 
-/* The tx role's END line: its counts, and whether it failed past its
- * SETUP line (a receiver for io that did not start). */
+#if DW1000_WITH_PROFILING && DW1000_WITH_EXTENDED_SEND
+/* Ticks to microseconds, rounded up. */
+static unsigned long
+lat_us(uint64_t ticks)
+{
+    return (unsigned long)((ticks * 1000000u + DW1000_TIME_CLOCK_HZ - 1) /
+                           DW1000_TIME_CLOCK_HZ);
+}
+
+/* The sample of rank @p rank (from 1): its bucket's upper edge, never
+ * above the exact maximum; the maximum itself past the last bucket. The
+ * driver's own rule for its latency line (dw1000_tx_latency_format()). */
+static unsigned long
+lat_rank_us(const dw1000_tx_latency_t *lat, uint32_t rank)
+{
+    uint32_t seen = 0;
+
+    for (size_t b = 0; b < DW1000_TX_LATENCY_BUCKETS; b++) {
+        seen += lat->bucket[b];
+        if (seen >= rank) {
+            uint64_t edge = (uint64_t)(b + 1) << DW1000_TX_LATENCY_SHIFT;
+
+            return lat_us(edge < lat->max ? edge : lat->max);
+        }
+    }
+    return lat_us(lat->max);
+}
+
+/* ` <head>_p50_us= _p95_us= _p99_us= _max_us=` of @p lat: the ranks
+ * ceil(p n / 100); `-` with no sample. */
 static void
-tx_end(const struct dw1000_probe_tx_result *r, const char *node_name,
+lat_keys(char *buf, size_t len, const char *head,
+         const dw1000_tx_latency_t *lat)
+{
+    const uint64_t n = lat->samples;
+
+    if (n == 0) {
+        snprintf(buf, len, " %s_p50_us=- %s_p95_us=- %s_p99_us=- %s_max_us=-",
+                 head, head, head, head);
+        return;
+    }
+    snprintf(buf, len, " %s_p50_us=%lu %s_p95_us=%lu %s_p99_us=%lu"
+             " %s_max_us=%lu",
+             head, lat_rank_us(lat, (uint32_t)((n * 50 + 99) / 100)),
+             head, lat_rank_us(lat, (uint32_t)((n * 95 + 99) / 100)),
+             head, lat_rank_us(lat, (uint32_t)((n * 99 + 99) / 100)),
+             head, lat_us(lat->max));
+}
+#endif
+
+/* dsend's own END keys: the driver's delayed-send counters and, with
+ * DW1000_WITH_PROFILING, its latency histograms' figures, `-` where the
+ * build has none. Read before anything else sends. */
+static void
+dsend_keys(dw1000_t *dw, char *buf, size_t len)
+{
+#if DW1000_WITH_EXTENDED_SEND
+    dw1000_tx_late_counters_t late;
+    char host[96] = " lat_p50_us=- lat_p95_us=- lat_p99_us=- lat_max_us=-";
+    char strt[96] = " txstrt_p50_us=- txstrt_p95_us=- txstrt_p99_us=-"
+                    " txstrt_max_us=-";
+    char n[16] = "-", over[16] = "-";
+
+    dw1000_tx_get_late_counters(dw, &late);
+#if DW1000_WITH_PROFILING
+    dw1000_tx_latency_t lat;
+
+    dw1000_tx_get_latency(dw, &lat);
+    lat_keys(host, sizeof(host), "lat", &lat);
+    snprintf(n, sizeof(n), "%" PRIu32, lat.samples);
+    snprintf(over, sizeof(over), "%" PRIu32, lat.overflow);
+#if DW1000_WITH_PROFILING_TXSTRT
+    dw1000_tx_get_latency_to_txstrt(dw, &lat);
+    lat_keys(strt, sizeof(strt), "txstrt", &lat);
+#endif
+#endif
+    snprintf(buf, len, " sends=%" PRIu32 " late_first=%" PRIu32
+             " late_retry=%" PRIu32 " lat_n=%s lat_over=%s%s%s",
+             late.sends, late.late_first, late.late_retry, n, over, host,
+             strt);
+#else
+    (void)dw;
+    snprintf(buf, len, " sends=- late_first=- late_retry=- lat_n=-"
+             " lat_over=- lat_p50_us=- lat_p95_us=- lat_p99_us=-"
+             " lat_max_us=- txstrt_p50_us=- txstrt_p95_us=- txstrt_p99_us=-"
+             " txstrt_max_us=-");
+#endif
+}
+
+/* The role's END line: its counts, and whether it failed past its SETUP
+ * line (a receiver for io that did not start); dsend's own keys after
+ * tx's. */
+static void
+tx_end(dw1000_t *dw, dw1000_probe_role_t role,
+       const struct dw1000_probe_tx_result *r, const char *node_name,
        void (*emit_line)(const char *line))
 {
     const struct dw1000_probe_origin origin = {
         .node = node_name,
-        .role = DW1000_PROBE_ROLE_TX,
+        .role = role,
         .run  = _dw1000_probe_run_id(),
     };
+    char own[384] = "";
 
+    if (role == DW1000_PROBE_ROLE_DSEND) {
+        char keys[320];
+
+        dsend_keys(dw, keys, sizeof(keys));
+        snprintf(own, sizeof(own), " late=%" PRIu32 " received=%" PRIu32
+                 " stress_missed=%" PRIu32 "%s", r->late, r->received,
+                 r->stress_missed, keys);
+    }
     _dw1000_probe_end_emit(emit_line, &origin,
-        "failed=%d attempted=%" PRIu32 " started=%" PRIu32 " late=%" PRIu32
+        "failed=%d attempted=%" PRIu32 " started=%" PRIu32
         " busy=%" PRIu32 " refused=%" PRIu32 " completed=%" PRIu32
         " consumed=%" PRIu32 " consumed_in_send=%" PRIu32
-        " received=%" PRIu32 " behind=%" PRIu32 " behind_slack_us=%" PRIu32
-        " behind_max_us=%" PRIu32 " stress_missed=%" PRIu32,
-        r->failed ? 1 : 0, r->attempted, r->started, r->late, r->busy,
+        " behind=%" PRIu32 " behind_slack_us=%" PRIu32
+        " behind_max_us=%" PRIu32 "%s",
+        r->failed ? 1 : 0, r->attempted, r->started, r->busy,
         r->refused, r->completed, r->consumed, r->consumed_in_send,
-        r->received, r->behind, r->behind_slack_us, r->behind_max_us,
-        r->stress_missed);
+        r->behind, r->behind_slack_us, r->behind_max_us, own);
 }
 
-/* One body for both tx entry points: a lead of 0 sends each frame at
+/* One body for tx and dsend, @p role: a lead of 0 sends each frame at
  * once, anything else as a delayed send that far ahead, under the load
  * the rest of @p p asks for; @p jitter_us offsets each frame in its
  * slot. */
 static struct dw1000_probe_tx_result
-tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
-       const struct dw1000_probe_tx_delayed_params *p,
+tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
+       uint32_t jitter_us, const struct dw1000_probe_dsend_params *p,
        uint32_t interval_ms, const char *node_name,
        void (*emit_line)(const char *line))
 {
@@ -529,11 +629,11 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
      * path out of it below. */
     _dw1000_probe_rearm_set(p->io == DW1000_PROBE_IO_REARM);
 
-    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_TX);
+    _dw1000_probe_params_for(&ran, dw, role);
     ran.count       = count;
     ran.gap_us      = gap_us;
     ran.jitter_us   = jitter_us;
-    ran.delayed     = *p;
+    ran.dsend       = *p;
     ran.interval_ms = interval_ms;
     dw1000_probe_setup_emit(dw, &ran, node_name,
                             lead_us != 0 ? DW1000_PROBE_SEND_DELAYED
@@ -565,12 +665,11 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
             result.failed  = true;
             result.refusal = DW1000_PROBE_TX_REFUSED_IO_START;
             _dw1000_probe_rearm_set(false);
-            tx_end(&result, node_name, emit_line);
+            tx_end(dw, role, &result, node_name, emit_line);
             return result;
         }
     }
-    sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_TX,
-                  node_name, NULL, emit_line);
+    sampler_start(&s, dw, interval_ms, role, node_name, NULL, emit_line);
 
     /* A fixed threshold, not a collision test: a frame that comes to its
      * send later than this after its slot is still pending when the next
@@ -674,7 +773,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
     if (!p->io)
         sampler_end(&s);
     _dw1000_probe_rearm_set(false);
-    tx_end(&result, node_name, emit_line);
+    tx_end(dw, role, &result, node_name, emit_line);
     return result;
 }
 
@@ -692,21 +791,21 @@ dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
                     uint32_t interval_ms, const char *node_name,
                     void (*emit_line)(const char *line))
 {
-    static const struct dw1000_probe_tx_delayed_params now = { 0 };
+    static const struct dw1000_probe_dsend_params now = { 0 };
 
-    return tx_run(dw, count, gap_us, jitter_us, &now, interval_ms,
-                  node_name, emit_line);
+    return tx_run(dw, DW1000_PROBE_ROLE_TX, count, gap_us, jitter_us, &now,
+                  interval_ms, node_name, emit_line);
 }
 
 #if DW1000_WITH_EXTENDED_SEND
 struct dw1000_probe_tx_result
-dw1000_probe_tx_delayed_run(dw1000_t *dw, long count, uint32_t gap_us,
-                            const struct dw1000_probe_tx_delayed_params *p,
-                            uint32_t interval_ms, const char *node_name,
-                            void (*emit_line)(const char *line))
+dw1000_probe_dsend_run(dw1000_t *dw, long count, uint32_t gap_us,
+                       const struct dw1000_probe_dsend_params *p,
+                       uint32_t interval_ms, const char *node_name,
+                       void (*emit_line)(const char *line))
 {
-    return tx_run(dw, count, gap_us, 0, p, interval_ms, node_name,
-                  emit_line);
+    return tx_run(dw, DW1000_PROBE_ROLE_DSEND, count, gap_us, 0, p,
+                  interval_ms, node_name, emit_line);
 }
 #endif
 

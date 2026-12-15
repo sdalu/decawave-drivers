@@ -309,7 +309,7 @@ op_dxstart(struct spt *s)
  * header. */
 #define TS_OFFSET_IN  10u
 
-/* The extended send's flags, as a responder's reply and the delayed tx
+/* The extended send's flags, as a responder's reply and the dsend
  * role's send take them: the 40-bit timestamp, little endian, the send
  * delayed. */
 #define SPT_DX_FLAGS (DW1000_TX_DELAYED_EMBED_TIMESTAMP               | \
@@ -318,7 +318,7 @@ op_dxstart(struct spt *s)
                       DW1000_TX_DELAYED_DELAY)
 
 #if DW1000_WITH_EXTENDED_SEND
-/* The delayed tx role's send (solo.c), its timestamp at TS_OFFSET_IN:
+/* The dsend role's send (solo.c), its timestamp at TS_OFFSET_IN:
  * the frame, its frame control, the dating SYS_TIME read, DX_TIME, the
  * timestamp, the delayed start; then taken back by TRXOFF. No retry: a
  * late one is dropped. */

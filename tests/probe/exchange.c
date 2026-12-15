@@ -31,7 +31,10 @@
  * And the roles a node runs alone (<dw1000/probe/solo.h>), against the
  * same medium: that tx sends what it was asked and is told of every
  * completion, and that its jitter moves each frame within its slot and
- * refuses a jitter not below the gap; that rx counts what arrives and, separately, what the chip
+ * refuses a jitter not below the gap; that dsend sends each frame
+ * delayed, counts the late ones and runs under its io and cpu loads,
+ * its END line carrying the driver's delayed-send figures; that rx
+ * counts what arrives and, separately, what the chip
  * rejected; that rx under the settle rule ends on the rule's verdict; and
  * that temperature takes one reading when given no duration and a
  * reading per interval when given one. The medium's die never moves, so
@@ -3619,15 +3622,15 @@ step_tx_on_air(struct stub *s)
  * registers while a send waits or is on the air, which the model counts.
  */
 static const char *
-step_tx_samples_between_sends(struct stub *s)
+step_dsend_samples_between_sends(struct stub *s)
 {
     struct dw1000_probe_tx_result r;
-    const struct dw1000_probe_tx_delayed_params lead = { .lead_us = 3000 };
+    const struct dw1000_probe_dsend_params lead = { .lead_us = 3000 };
     unsigned i, mid = 0;
 
     (void)s;
     nlines = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 300, 5000, &lead, 200, "T1",
+    r = dw1000_probe_dsend_run(&dw, 300, 5000, &lead, 200, "T1",
 				    collect);
     if (r.failed || r.started + r.late + r.busy + r.refused != r.attempted)
 	return REASON("failed=%d attempted=%u started=%u", (int)r.failed,
@@ -3700,14 +3703,14 @@ delayed_stamps_hold(struct stub *s, uint64_t c0, unsigned n, uint32_t gap_us,
  * 2 ms lead would leave under 3 ms.
  */
 static const char *
-step_tx_delayed(struct stub *s)
+step_dsend(struct stub *s)
 {
     struct dw1000_probe_tx_result r;
     dw1000_tx_late_counters_t     c;
     const uint32_t tight =
 	(uint32_t)DW1000_CLOCK_TO_USEC(dw1000_tx_get_preamble_airtime(&dw)) + 1;
-    const struct dw1000_probe_tx_delayed_params roomy   = { .lead_us = 2000 };
-    const struct dw1000_probe_tx_delayed_params tight_p = { .lead_us = tight };
+    const struct dw1000_probe_dsend_params roomy   = { .lead_us = 2000 };
+    const struct dw1000_probe_dsend_params tight_p = { .lead_us = tight };
     const char *why;
     uint64_t    c0;
 
@@ -3716,7 +3719,7 @@ step_tx_delayed(struct stub *s)
     pthread_mutex_unlock(&s->lock);
     nlines = 0;
     c0 = dw1000_emulation_clock();
-    r = dw1000_probe_tx_delayed_run(&dw, 5, 20000, &roomy,
+    r = dw1000_probe_dsend_run(&dw, 5, 20000, &roomy,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     if (r.attempted != 5 || r.started != 5 || r.late != 0 ||
@@ -3739,7 +3742,7 @@ step_tx_delayed(struct stub *s)
 		      nlines);
 
     nlines = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 5, 20000, &tight_p,
+    r = dw1000_probe_dsend_run(&dw, 5, 20000, &tight_p,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     dw1000_tx_get_late_counters(&dw, &c);
@@ -3807,17 +3810,17 @@ realtime_available(void)
  * period) fails it the same.
  */
 static const char *
-step_tx_delayed_load(struct stub *s)
+step_dsend_load(struct stub *s)
 {
-    const struct dw1000_probe_tx_delayed_params base = { .lead_us = 2000 };
-    const struct dw1000_probe_tx_delayed_params io  = { .lead_us = 2000,
+    const struct dw1000_probe_dsend_params base = { .lead_us = 2000 };
+    const struct dw1000_probe_dsend_params io  = { .lead_us = 2000,
 							.io = DW1000_PROBE_IO_KEEP };
-    const struct dw1000_probe_tx_delayed_params rearm = { .lead_us = 2000,
+    const struct dw1000_probe_dsend_params rearm = { .lead_us = 2000,
 							  .io = DW1000_PROBE_IO_REARM };
-    const struct dw1000_probe_tx_delayed_params cpu = { .lead_us = 2000,
+    const struct dw1000_probe_dsend_params cpu = { .lead_us = 2000,
 							.cpu_busy_us = 200,
 							.cpu_period_us = 1000 };
-    const struct dw1000_probe_tx_delayed_params bad = { .lead_us = 2000,
+    const struct dw1000_probe_dsend_params bad = { .lead_us = 2000,
 							.cpu_busy_us = 1000,
 							.cpu_period_us = 1000 };
     struct dw1000_probe_tx_result r;
@@ -3834,7 +3837,7 @@ step_tx_delayed_load(struct stub *s)
     enqueue(s, "xyz", 'P', 2, OWN_ADDR, PEER_ADDR, 12);
 
     nlines = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &base,
+    r = dw1000_probe_dsend_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &base,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     pthread_mutex_lock(&s->lock);
@@ -3851,7 +3854,7 @@ step_tx_delayed_load(struct stub *s)
      * run under a load it does not apply. */
     nlines = 0;
     cfgp->rx_keep_on = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &io,
+    r = dw1000_probe_dsend_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &io,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     if (!r.failed || r.attempted != 0 ||
@@ -3870,7 +3873,7 @@ step_tx_delayed_load(struct stub *s)
 	enqueue(s, "xyz", 'P', seq, OWN_ADDR, PEER_ADDR, 12);
     nlines = 0;
     cfgp->rx_keep_on = 1;
-    r = dw1000_probe_tx_delayed_run(&dw, 3, 6 * STUB_DELIVER_GAP_US, &io,
+    r = dw1000_probe_dsend_run(&dw, 3, 6 * STUB_DELIVER_GAP_US, &io,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     /* A delivery the stub is still pacing lands now, on a receiver that
@@ -3900,7 +3903,7 @@ step_tx_delayed_load(struct stub *s)
      * ended, and the refused run does not start it. */
     nlines = 0;
     cfgp->rx_keep_on = 1;
-    r = dw1000_probe_tx_delayed_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &rearm,
+    r = dw1000_probe_dsend_run(&dw, 3, 3 * STUB_DELIVER_GAP_US, &rearm,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     cfgp->rx_keep_on = 0;
@@ -3912,7 +3915,7 @@ step_tx_delayed_load(struct stub *s)
     nlines = 0;
     rearm_heard = 0;
     cfgp->cb.rx_ok    = cb_rx_ok_rearm;
-    r = dw1000_probe_tx_delayed_run(&dw, 3, 6 * STUB_DELIVER_GAP_US, &rearm,
+    r = dw1000_probe_dsend_run(&dw, 3, 6 * STUB_DELIVER_GAP_US, &rearm,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     dw1000_sleep(2 * STUB_DELIVER_GAP_US);
@@ -3933,7 +3936,7 @@ step_tx_delayed_load(struct stub *s)
     /* A gap shorter than the lead: each send finds the last one still
      * waiting for its time, and is refused as busy, not started. */
     nlines = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 4, 500, &base,
+    r = dw1000_probe_dsend_run(&dw, 4, 500, &base,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     if (r.failed || r.attempted != 4 || r.started < 1 || r.busy < 1 ||
@@ -3962,7 +3965,7 @@ step_tx_delayed_load(struct stub *s)
     nlines = 0;
     stress_seen  = 0;
     stress_watch = true;
-    r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &cpu,
+    r = dw1000_probe_dsend_run(&dw, 5, 5000, &cpu,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     stress_watch = false;
@@ -3997,7 +4000,7 @@ step_tx_delayed_load(struct stub *s)
     dw1000_thread_join(t);
 
     nlines = 0;
-    r = dw1000_probe_tx_delayed_run(&dw, 5, 5000, &bad,
+    r = dw1000_probe_dsend_run(&dw, 5, 5000, &bad,
 				    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
 				    collect);
     if (!r.failed || r.attempted != 0)
@@ -4874,8 +4877,7 @@ step_repro_tx(struct stub *s)
 {
     struct dw1000_probe_tx_result r;
     static const char *const want[] = {
-	"count=3", "gap_us=3000", "jitter_us=500", "lead_us=0", "io=none",
-	"cpu_busy_us=0", "cpu_period_us=0", "interval_ms=250",
+	"count=3", "gap_us=3000", "jitter_us=500", "interval_ms=250",
 	REPRO_COMMON, NULL,
     };
 
@@ -4887,7 +4889,8 @@ step_repro_tx(struct stub *s)
 	return REASON("failed=%d attempted=%u", (int)r.failed,
 		      (unsigned)r.attempted);
     if (!repro_has(end_line, "failed=0") ||
-	!repro_has(end_line, "attempted=3"))
+	!repro_has(end_line, "attempted=3") ||
+	strstr(end_line, " late=") != NULL || strstr(end_line, " sends=") != NULL)
 	return REASON("END: %s", end_line);
     return repro_check(setup_line, params_line, end_line, end_lines, "T1",
 		       "tx", want);
@@ -4895,24 +4898,40 @@ step_repro_tx(struct stub *s)
 
 #if DW1000_WITH_EXTENDED_SEND
 static const char *
-step_repro_tx_delayed(struct stub *s)
+step_repro_dsend(struct stub *s)
 {
-    const struct dw1000_probe_tx_delayed_params d = { .lead_us = 3000 };
+    const struct dw1000_probe_dsend_params d = { .lead_us = 3000 };
     struct dw1000_probe_tx_result r;
     static const char *const want[] = {
-	"count=2", "gap_us=10000", "jitter_us=0", "lead_us=3000", "io=none",
-	"interval_ms=1000", REPRO_COMMON, NULL,
+	"count=2", "gap_us=10000", "lead_us=3000", "io=none",
+	"cpu_busy_us=0", "cpu_period_us=0", "interval_ms=1000",
+	REPRO_COMMON, NULL,
     };
 
     (void)s;
-    (void)repro_begin(DW1000_PROBE_ROLE_TX, 16436);
+    (void)repro_begin(DW1000_PROBE_ROLE_DSEND, 16436);
     repro_clear();
-    r = dw1000_probe_tx_delayed_run(&dw, 2, 10000, &d, 1000, "T1", collect);
+    r = dw1000_probe_dsend_run(&dw, 2, 10000, &d, 1000, "T1", collect);
     if (r.failed || r.attempted != 2)
 	return REASON("failed=%d attempted=%u", (int)r.failed,
 		      (unsigned)r.attempted);
+    /* tx's keys, then dsend's own: the driver's counters and, in the
+     * profiling build, its histogram's figures. */
+    if (!repro_has(end_line, "attempted=2") ||
+	!repro_has(end_line, "sends=2") || strstr(end_line, " late=") == NULL ||
+	strstr(end_line, " stress_missed=0 ") == NULL ||
+	strstr(end_line, " txstrt_max_us=") == NULL)
+	return REASON("END: %s", end_line);
+#if DW1000_WITH_PROFILING
+    if (strstr(end_line, " lat_n=2 ") == NULL ||
+	strstr(end_line, " lat_p50_us=-") != NULL)
+	return REASON("END, the latency: %s", end_line);
+#else
+    if (strstr(end_line, " lat_n=- lat_over=- lat_p50_us=- ") == NULL)
+	return REASON("END, no latency: %s", end_line);
+#endif
     return repro_check(setup_line, params_line, end_line, end_lines, "T1",
-		       "tx", want);
+		       "dsend", want);
 }
 #endif
 
@@ -5543,9 +5562,9 @@ main(void)
 	 step_tx_overdue_completes(&stub));
     step("a send behind a frame on the air is refused as busy",
 	 step_tx_on_air(&stub));
-    step("tx delayed, and late",      step_tx_delayed(&stub));
-    step("tx samples between sends",  step_tx_samples_between_sends(&stub));
-    step("tx delayed under load",     step_tx_delayed_load(&stub));
+    step("dsend, and late",           step_dsend(&stub));
+    step("dsend samples between sends", step_dsend_samples_between_sends(&stub));
+    step("dsend under load",          step_dsend_load(&stub));
     step("rx counts, and rejections", step_rx(&stub));
     step("rx with the re-arm stamp: one REARM line", step_rx_rearm(&stub));
     step("rx counts an overrun apart, and hears after it",
@@ -5565,8 +5584,7 @@ main(void)
     step("reproducible from its log: twr resp", step_repro_twr_resp(&stub));
     step("reproducible from its log: tx", step_repro_tx(&stub));
 #if DW1000_WITH_EXTENDED_SEND
-    step("reproducible from its log: tx --lead",
-	 step_repro_tx_delayed(&stub));
+    step("reproducible from its log: dsend", step_repro_dsend(&stub));
 #endif
     step("reproducible from its log: rx --settle", step_repro_rx(&stub));
     step("reproducible from its log: temperature",

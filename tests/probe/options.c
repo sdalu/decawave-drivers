@@ -32,9 +32,9 @@
  *    reads too);
  *  - the cross checks: twr init's equal addresses, --reply-lead against
  *    --reply-wait and the reply time's range, --pre-rx-gap without
- *    --pre-rx and the two together, --jitter with --lead, --io and --cpu
- *    without it, rx's duration against --settle, the settle and
- *    rxoffstep values that cannot run;
+ *    --pre-rx and the two together, dsend without --lead or --gap,
+ *    --cpu's busy time against its period, rx's duration against
+ *    --settle, the settle and rxoffstep values that cannot run;
  *  - an option given twice refused; two spellings of one field are not
  *    a repeat;
  *  - options after the role's arguments, and "--" ending them;
@@ -173,8 +173,6 @@ static const struct {
     const char *with;
 } companion_of[] = {
     { "pre-rx-gap", "--pre-rx=500us" },
-    { "io",         "--lead=1ms"     },
-    { "cpu",        "--lead=1ms"     },
 };
 
 static const char *
@@ -183,6 +181,9 @@ sample(const struct dw1000_probe_arg *row)
     for (size_t i = 0; i < sizeof(sample_of) / sizeof(sample_of[0]); i++)
         if (strcmp(sample_of[i].name, row->name) == 0)
             return sample_of[i].value;
+    /* A gap with no default is dsend's, which requires one. */
+    if (row->def == NULL && strcmp(row->name, "gap") == 0)
+        return "10ms";
     return row->def;
 }
 
@@ -197,9 +198,11 @@ companion(const char *name)
 }
 
 /* The shortest words a command runs with: its verb, its word, its
- * required positionals; rx's duration left out where @p settles. */
+ * required positionals, dsend's two required options but @p except; rx's
+ * duration left out where @p settles. */
 static int
-words_of(dw1000_probe_cmd_t cmd, bool settles, char **argv)
+words_of(dw1000_probe_cmd_t cmd, bool settles, const char *except,
+         char **argv)
 {
     static char *const pos[DW1000_PROBE_CMD__COUNT][3] = {
         [DW1000_PROBE_CMD_TWR_INIT]          = { "1", "2", "3" },
@@ -209,6 +212,7 @@ words_of(dw1000_probe_cmd_t cmd, bool settles, char **argv)
         [DW1000_PROBE_CMD_RXOFFSTEP_SEND]    = { "3" },
         [DW1000_PROBE_CMD_RXOFFSTEP_RECEIVE] = { "60s" },
         [DW1000_PROBE_CMD_SPITIME]           = { "10" },
+        [DW1000_PROBE_CMD_DSEND]             = { "3" },
     };
     int n = 0;
 
@@ -218,6 +222,10 @@ words_of(dw1000_probe_cmd_t cmd, bool settles, char **argv)
     for (int i = 0; i < 3 && pos[cmd][i] != NULL; i++)
         if (!(cmd == DW1000_PROBE_CMD_RX && settles))
             argv[n++] = pos[cmd][i];
+    if (cmd == DW1000_PROBE_CMD_DSEND && strcmp(except, "lead") != 0)
+        argv[n++] = "--lead=1ms";
+    if (cmd == DW1000_PROBE_CMD_DSEND && strcmp(except, "gap") != 0)
+        argv[n++] = "--gap=10ms";
     return n;
 }
 
@@ -332,7 +340,7 @@ case_table_where(void)
                 snprintf(opt, sizeof(opt), "--%s=%s", r->name, v);
             else
                 snprintf(opt, sizeof(opt), "--%s", r->name);
-            n = words_of((dw1000_probe_cmd_t)c, settles, argv);
+            n = words_of((dw1000_probe_cmd_t)c, settles, r->name, argv);
             argv[n++] = opt;
             if (companion(r->name) != NULL)
                 argv[n++] = (char *)companion(r->name);
@@ -690,9 +698,9 @@ case_defaults(void)
           o.params.twr.reply_us == 0);
     CHECK(o.params.gap_us == DW1000_PROBE_TX_GAP_US &&
           o.params.jitter_us == 0);
-    CHECK(o.params.delayed.lead_us == 0 &&
-          o.params.delayed.io == DW1000_PROBE_IO_NONE &&
-          o.params.delayed.cpu_busy_us == 0);
+    CHECK(o.params.dsend.lead_us == 0 &&
+          o.params.dsend.io == DW1000_PROBE_IO_NONE &&
+          o.params.dsend.cpu_busy_us == 0);
     CHECK(!o.params.settle && !o.params.rt);
     CHECK(memcmp(&o.params.settle_params, &sd, sizeof(sd)) == 0);
     CHECK(o.params.power == DW1000_TX_POWER_AUTO);
@@ -909,7 +917,7 @@ case_rxoffstep(void)
                "rxoffstep send)");
     parse(ARGV("--gap=5ms", "rxoffstep", "receive", "60s"));
     WANT_USAGE("probe: rxoffstep receive: --gap does not apply (only to "
-               "twr init, tx, rxoffstep send)");
+               "twr init, tx, rxoffstep send, dsend)");
     parse(ARGV("--leads=1ms,2ms", "rxoffstep", "send", "3"));
     WANT_USAGE("probe: rxoffstep send: these rxoffstep values cannot run");
     /* The short lead is X's margin ahead of its first instant: from
@@ -948,7 +956,7 @@ case_spitime(void)
     parse(ARGV("--gap=5ms", "spitime", "10"));
     WANT_USAGE("probe: spitime: --gap does not apply");
     parse(ARGV("spitime", "10", "--lead=500us"));
-    WANT_USAGE("probe: spitime: --lead does not apply (only to tx)");
+    WANT_USAGE("probe: spitime: --lead does not apply (only to dsend)");
     parse(ARGV("spitime", "10", "--rxauto"));
     WANT_USAGE("probe: spitime: --rxauto does not apply");
     return NULL;
@@ -1151,36 +1159,58 @@ case_options_tx(void)
     WANT_GO_ON();
     CHECK(o.params.gap_us == 0);
 
-    parse(ARGV("--lead=5ms", "--io", "--cpu=100us/1ms", "tx", "1"));
-    WANT_GO_ON();
-    CHECK(o.params.delayed.lead_us == 5000 &&
-          o.params.delayed.io == DW1000_PROBE_IO_KEEP);
-    CHECK(o.params.delayed.cpu_busy_us == 100 &&
-          o.params.delayed.cpu_period_us == 1000);
-    parse(ARGV("--lead=40ms", "--io=keep", "tx", "1"));
-    WANT_GO_ON();
-    CHECK(o.params.delayed.lead_us == 40000);
-    parse(ARGV("--lead=1us", "--io=rearm", "tx", "1"));
-    WANT_GO_ON();
-    CHECK(o.params.delayed.io == DW1000_PROBE_IO_REARM);
-
-    parse(ARGV("--jitter=10us", "--lead=100us", "tx", "1"));
-    WANT_USAGE("probe: tx: --jitter does not go with --lead");
+    /* The delayed sends are dsend's: tx refuses their options. */
+    parse(ARGV("--lead=5ms", "tx", "1"));
+    WANT_USAGE("probe: tx: --lead does not apply (only to dsend)");
     parse(ARGV("--io", "tx", "1"));
-    WANT_USAGE("probe: tx: --io needs --lead");
+    WANT_USAGE("probe: tx: --io does not apply (only to dsend)");
     parse(ARGV("--cpu=1us/10us", "tx", "1"));
-    WANT_USAGE("probe: tx: --cpu needs --lead");
-    parse(ARGV("--lead=1ms", "--cpu=1ms/1ms", "tx", "1"));
-    WANT_USAGE("probe: tx: --cpu: BUSY must be below PERIOD");
-    parse(ARGV("--lead=1ms", "--cpu=100", "tx", "1"));
-    WANT_USAGE("probe: tx: --cpu=100: two durations joined by '/'");
-    parse(ARGV("--lead=1ms", "--cpu=1us/1001ms", "tx", "1"));
-    WANT_USAGE("probe: tx: --cpu=1us/1001ms: two durations joined by '/', "
-               "each 1us to 1s");
-    parse(ARGV("--lead=40001us", "tx", "1"));
-    WANT_USAGE("probe: tx: --lead=40001us: out of range, 1us to 40ms");
-    parse(ARGV("--io=bogus", "--lead=1ms", "tx", "1"));
-    WANT_USAGE("probe: tx: --io=bogus: one of none keep rearm");
+    WANT_USAGE("probe: tx: --cpu does not apply (only to dsend)");
+    return NULL;
+}
+
+/* dsend: its count, --lead and --gap required, --io and --cpu its loads;
+ * no --jitter. */
+static const char *
+case_options_dsend(void)
+{
+    parse(ARGV("--lead=5ms", "--gap=7ms", "--io", "--cpu=100us/1ms",
+               "dsend", "1"));
+    WANT_GO_ON();
+    CHECK(o.params.role == DW1000_PROBE_ROLE_DSEND && o.params.count == 1);
+    CHECK(o.params.gap_us == 7000);
+    CHECK(o.params.dsend.lead_us == 5000 &&
+          o.params.dsend.io == DW1000_PROBE_IO_KEEP);
+    CHECK(o.params.dsend.cpu_busy_us == 100 &&
+          o.params.dsend.cpu_period_us == 1000);
+    parse(ARGV("dsend", "1", "--lead=40ms", "--gap=0us", "--io=keep"));
+    WANT_GO_ON();
+    CHECK(o.params.dsend.lead_us == 40000 && o.params.gap_us == 0);
+    parse(ARGV("--lead=1us", "--gap=1ms", "--io=rearm", "dsend", "1"));
+    WANT_GO_ON();
+    CHECK(o.params.dsend.io == DW1000_PROBE_IO_REARM);
+
+    parse(ARGV("--gap=1ms", "dsend", "1"));
+    WANT_USAGE("probe: dsend: needs --lead: it has no default");
+    parse(ARGV("--lead=1ms", "dsend", "1"));
+    WANT_USAGE("probe: dsend: needs --gap: it has no default");
+    parse(ARGV("--lead=1ms", "--gap=1ms", "dsend"));
+    WANT_USAGE("probe: dsend: needs <count>");
+    parse(ARGV("--jitter=10us", "--lead=100us", "--gap=1ms", "dsend", "1"));
+    WANT_USAGE("probe: dsend: --jitter does not apply (only to tx)");
+    parse(ARGV("--lead=1ms", "--gap=1ms", "--cpu=1ms/1ms", "dsend", "1"));
+    WANT_USAGE("probe: dsend: --cpu: BUSY must be below PERIOD");
+    parse(ARGV("--lead=1ms", "--gap=1ms", "--cpu=100", "dsend", "1"));
+    WANT_USAGE("probe: dsend: --cpu=100: two durations joined by '/'");
+    parse(ARGV("--lead=1ms", "--gap=1ms", "--cpu=1us/1001ms", "dsend", "1"));
+    WANT_USAGE("probe: dsend: --cpu=1us/1001ms: two durations joined by "
+               "'/', each 1us to 1s");
+    parse(ARGV("--lead=40001us", "--gap=1ms", "dsend", "1"));
+    WANT_USAGE("probe: dsend: --lead=40001us: out of range, 1us to 40ms");
+    parse(ARGV("--io=bogus", "--lead=1ms", "--gap=1ms", "dsend", "1"));
+    WANT_USAGE("probe: dsend: --io=bogus: one of none keep rearm");
+    parse(ARGV("--gap=10", "--lead=1ms", "dsend", "1"));
+    WANT_USAGE("probe: dsend: --gap=10: a duration takes its unit");
     return NULL;
 }
 
@@ -1294,7 +1324,7 @@ case_options_twice(void)
         { "--dblbuff",          "--dblbuff"          },
         { "--lead=1ms",         "--lead=2ms"         },
     };
-    char want[64];
+    char want[96];
 
     for (size_t i = 0; i < sizeof(twice) / sizeof(twice[0]); i++) {
         const char *eq   = strchr(twice[i][0], '=');
@@ -1303,9 +1333,11 @@ case_options_twice(void)
         const bool  host = starts(twice[i][0], "--node") ||
                            starts(twice[i][0], "--run");
 
+        /* dsend: every option above is one of its own; a repeat is
+         * refused before its two required options are looked for. */
         snprintf(want, sizeof(want), "probe: %s%.*s given twice: one value "
-                 "decides\n", host ? "" : "tx: ", nlen, twice[i][0]);
-        parse(ARGV(twice[i][0], twice[i][1], "tx", "1"));
+                 "decides\n", host ? "" : "dsend: ", nlen, twice[i][0]);
+        parse(ARGV(twice[i][0], twice[i][1], "dsend", "1"));
         if (p.rc != EXIT_USAGE || strcmp(p.err, want) != 0)
             return REASON("%s twice: rc %d, stderr '%.*s'", twice[i][0],
                           p.rc, LINE(p.err));
@@ -1654,14 +1686,15 @@ case_params_line(void)
           " node=N2 role=twr end=resp run=" },
         { { "probe", "--node=N3", "--gap=25ms", "--jitter=700us", "tx", "40",
             NULL },
-          { "count=40", "gap_us=25000", "jitter_us=700", "lead_us=0",
-            "io=none", "cpu_busy_us=0", "interval_ms=1000", NULL },
+          { "count=40", "gap_us=25000", "jitter_us=700", "interval_ms=1000",
+            NULL },
           " node=N3 role=tx run=" },
         { { "probe", "--node=N3", "--lead=3ms", "--io=rearm",
-            "--cpu=100us/1ms", "tx", "40", NULL },
-          { "count=40", "lead_us=3000", "io=rearm", "cpu_busy_us=100",
-            "cpu_period_us=1000", NULL },
-          " node=N3 role=tx run=" },
+            "--cpu=100us/1ms", "--gap=4ms", "dsend", "40", NULL },
+          { "count=40", "gap_us=4000", "lead_us=3000", "io=rearm",
+            "cpu_busy_us=100", "cpu_period_us=1000", "interval_ms=1000",
+            NULL },
+          " node=N3 role=dsend run=" },
         { { "probe", "--node=N4", "--settle-window=10s",
             "--settle-windows=3", "--settle-threshold=0.5",
             "--settle-give-up=300s", "rx", NULL },
@@ -1770,6 +1803,7 @@ main(void)
     step("options: --reply-lead, --reply-wait", case_options_reply());
     step("options: --pre-rx, --pre-rx-gap", case_options_pre_rx());
     step("options: tx",                    case_options_tx());
+    step("options: dsend",                 case_options_dsend());
     step("options: rx --settle-*",         case_options_rx());
     step("options: every role, the receiver's, this host's",
          case_options_any());

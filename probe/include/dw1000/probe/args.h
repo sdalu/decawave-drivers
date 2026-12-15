@@ -18,7 +18,7 @@
  *     [options] <verb> [<word>] <positional>... [options]
  *
  *     verb word   the command (dw1000_probe_args_cmds[]): `twr init`,
- *                 `rxoffstep send`, `tx`, `info`, ...
+ *                 `rxoffstep send`, `tx`, `dsend`, `info`, ...
  *     positional  the command's own, in table order: an address, a
  *                 count, a duration; a count is always positional
  *     option      `--name`, `--name=value`; anywhere; `--` ends them
@@ -51,9 +51,10 @@
  * names (`gap_us`, `seconds`).
  *
  * ONE MEANING PER ROW. A name may have several rows, each for other
- * commands (`--gap` is three: between two exchanges for twr init,
- * between two frames' slots for tx, after each frame for rxoffstep
- * send): each row says what the option means for its commands.
+ * commands (`--gap` is four: between two exchanges for twr init,
+ * between two frames' slots for tx and for dsend, after each frame for
+ * rxoffstep send): each row says what the option means for its
+ * commands.
  *
  * THE CHECKS. An option a command does not take is refused, not
  * ignored; so is a value out of its row's range, an option given twice
@@ -105,6 +106,7 @@ typedef enum {
     DW1000_PROBE_CMD_SPITIME,
     DW1000_PROBE_CMD_CHECK,
     DW1000_PROBE_CMD_RXCLEAR,
+    DW1000_PROBE_CMD_DSEND,
     DW1000_PROBE_CMD_INFO,             /**< read-back: no role runs     */
     DW1000_PROBE_CMD_CONFIG,           /**< read-back                   */
     DW1000_PROBE_CMD_POWER,            /**< read-back                   */

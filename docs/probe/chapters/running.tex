@@ -25,6 +25,7 @@ It needs Linux, since bitters reaches the GPIO and SPI character devices directl
 probe [options] twr init <own_addr> <peer_addr> <count>
 probe [options] twr resp <own_addr> <count>
 probe [options] tx <count>
+probe [options] --lead=T --gap=T dsend <count>
 probe [options] rx <duration>
 probe [options] --settle rx
 probe [options] temperature [<duration>]
@@ -49,7 +50,7 @@ probe [options] info | config | power
     \midrule
     \texttt{own\_addr} & this node's address; hex accepted (\texttt{0xc939}) \\
     \texttt{peer\_addr} & the responder's address; \texttt{twr init} only, and not \texttt{own\_addr}; \texttt{twr resp} answers whoever polls it and takes none \\
-    \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}) to run; for \texttt{spitime}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
+    \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}, \texttt{dsend}) to run; for \texttt{spitime}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
     \texttt{reads} & \texttt{check}: the DEV\_ID reads of each bus check, 1 to 10000000, 10000 when left out (\cref{sec:running-check}) \\
     \texttt{duration} & how long to listen (\texttt{rx}, \texttt{rxoffstep receive}) or sample (\texttt{temperature}), whole seconds with their unit (\texttt{60s}); a \texttt{temperature} run with none takes one reading \\
     \texttt{cycles} & the cycles \texttt{rxoffstep send} sends (\cref{sec:running-rxoffstep}) \\
@@ -146,12 +147,13 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--pre-rx=T} & \texttt{twr resp} & the receiver listens for T before REPORT's send, \qtyrange{1}{1900}{\us} \\
     \texttt{--pre-rx-gap=G} & \texttt{twr resp} & with \texttt{--pre-rx}: the receiver down G before REPORT's send, the radio idle; T plus G at most \qty{1900}{\us} \\
     \texttt{--gap=T} & \texttt{tx} & between two frames' slots, on an absolute schedule (default \texttt{10ms}) \\
+     & \texttt{dsend} & the same, required \\
      & \texttt{twr init} & between exchanges, from the end of one to the next (default \texttt{20ms}); refused when the responder's \qty{2}{\s} wait for the next POLL (the exchange's first frame, \cref{sec:running-twr}) cannot cover it \\
      & \texttt{rxoffstep send} & after each frame's completion (\cref{tab:running-rxoffstep}) \\
-    \texttt{--jitter=J} & \texttt{tx} & each frame a random \qty{0}{\us} to J less \qty{1}{\us} late in its slot; not with \texttt{--lead} (\cref{sec:running-deaf}) \\
-    \texttt{--lead=T} & \texttt{tx} & each frame a delayed send T after the read that dates it, its timestamp embedded, a late one retried at 1.5 times the lead; above the preamble airtime, at most \qty{40}{\ms} \\
-    \texttt{--io[=keep|rearm]} & \texttt{tx --lead} & listen between the sends, so that a peer's frames load this node: \texttt{keep} (the default) through the driver's keep-on, \texttt{rearm} from the callbacks, as the stacks do \\
-    \texttt{--cpu=BUSY/PERIOD} & \texttt{tx --lead} & a thread above the sender, on its processor, busy BUSY of every PERIOD, two durations (\texttt{300us/1ms}) \\
+    \texttt{--jitter=J} & \texttt{tx} & each frame a random \qty{0}{\us} to J less \qty{1}{\us} late in its slot (\cref{sec:running-deaf}) \\
+    \texttt{--lead=T} & \texttt{dsend} & each frame a delayed send T after the read that dates it, its timestamp embedded, a late one retried at 1.5 times the lead; above the preamble airtime, at most \qty{40}{\ms}; required \\
+    \texttt{--io[=keep|rearm]} & \texttt{dsend} & listen between the sends, so that a peer's frames load this node: \texttt{keep} (the default) through the driver's keep-on, \texttt{rearm} from the callbacks, as the stacks do \\
+    \texttt{--cpu=BUSY/PERIOD} & \texttt{dsend} & a thread above the sender, on its processor, busy BUSY of every PERIOD, two durations (\texttt{300us/1ms}) \\
     \texttt{--settle} & \texttt{rx} & listen until the die settles, not for \texttt{<duration>} \\
     \texttt{--settle-window=T} & \texttt{rx} & window length, whole seconds (default \texttt{30s}) \\
     \texttt{--settle-windows=N} & \texttt{rx} & windows whose means must agree (default 4) \\
@@ -262,13 +264,18 @@ A transmitter heats the far end instead.
 
 \begin{lstlisting}[style=sh]
 probe --node=rpi-d --settle rx                 # until settled, or 15 min
-probe --node=rpi-c --gap=10ms tx 3000              # 30 s of frames
-probe --node=rpi-c --gap=2ms --lead=300us tx 5000  # delayed, 300 us lead
+probe --node=rpi-c --gap=10ms tx 3000          # 30 s of frames
 \end{lstlisting}
 
-\section{Delayed sends: \texttt{tx --lead}}\label{sec:running-lead}
+\section{Delayed sends: \texttt{dsend}}\label{sec:running-lead}
 
-With \texttt{--lead}, \texttt{tx} measures the host's share of a delayed send.
+The \texttt{dsend} role answers one question: what delayed-send lead can this host afford under a chosen load?
+Every frame is a delayed send carrying its timestamp, \texttt{--lead} after the read that dates it, on \texttt{tx}'s schedule, one every \texttt{--gap}; both options are required.
+
+\begin{lstlisting}[style=sh]
+probe --node=rpi-c --lead=300us --gap=2ms dsend 5000   # baseline
+\end{lstlisting}
+
 It measures how long each first attempt took from the read that dated it to its TXSTRT.
 It counts how many the chip refused as too late.
 The load it runs under is chosen, the same on a Pi and on a board (\cref{tab:running-loads}).
@@ -286,12 +293,12 @@ The load it runs under is chosen, the same on a Pi and on a board (\cref{tab:run
     rt & \texttt{--rt} & not a load but a change of instrument: the probe's threads \texttt{SCHED\_FIFO} 48, the memory locked \\
     \bottomrule
   \end{tabularx}
-  \caption{The loads of a \texttt{tx --lead} run.}\label{tab:running-loads}
+  \caption{The loads of a \texttt{dsend} run.}\label{tab:running-loads}
 \end{table}
 
 \paragraph{+io.}
 \texttt{--io=keep}, the default, has the driver keep the receiver up through \texttt{rx\_keep\_on}.
-The \texttt{tx} role sets it, with \texttt{--lead}, for this run alone.
+The \texttt{dsend} role sets it for this run alone.
 No other role sets it.
 The receiver is back after every frame heard and every completion.
 \texttt{--io=rearm} does what the stacks do instead: no keep-on, the probe's callbacks starting the receiver again after a completion, an error or a timeout.
@@ -309,7 +316,7 @@ A stress that would land at or above the kernel's threaded interrupt handlers (\
 Every run says which scheduling it had, as the kernel has it rather than as the options asked:
 \begin{itemize}
   \item its \texttt{Scheduling:} line at start: \texttt{SCHED\_FIFO 48, memory locked} under \texttt{--rt}, \texttt{SCHED\_FIFO 49} under a plain \texttt{chrt -f 49}, or \texttt{ordinary};
-  \item for \texttt{tx}, \texttt{, rt} at the end of the \texttt{tx:} line whenever the policy is real-time.
+  \item on every \texttt{SETUP} line, \texttt{sched=}, and on every \texttt{PARAMS} line, \texttt{rt=}.
 \end{itemize}
 Under \texttt{--rt}, the probe's threads run \texttt{SCHED\_FIFO} 48 with the memory locked.
 Those threads are the sender (which runs every role, and takes the chip's events itself) and bitters' GPIO thread.
@@ -327,26 +334,27 @@ The count heard under \texttt{--io} then comes in one of two values, chosen by h
 The rate stays the one asked, the phase no longer holds, and every run hears about the same share.
 J is at most the gap less the frame's airtime (\texttt{dw1000\_tx\_get\_frame\_airtime()}, \qty{177}{\us} at the default radio).
 So a frame late in its slot never overlaps the next one early in its own, which the driver would refuse.
-\texttt{--jitter} does not go with \texttt{--lead}.
+\texttt{--jitter} is \texttt{tx}'s: \texttt{dsend} keeps its frames on their slots.
 
 \begin{lstlisting}[style=sh]
 probe --node=rpi-d --gap=1ms tx 60000                          # the flood
 probe --node=rpi-d --gap=1ms --jitter=900us tx 60000           # without a phase
-probe --node=rpi-c --gap=2ms --lead=300us --io tx 5000         # +io
-probe --node=rpi-c --gap=2ms --lead=300us --io --cpu=300us/1ms tx 5000
+probe --node=rpi-c --lead=300us --gap=2ms --io dsend 5000      # +io
+probe --node=rpi-c --lead=300us --gap=2ms --io --cpu=300us/1ms dsend 5000
 \end{lstlisting}
 
-\section{The \texttt{tx} result}\label{sec:running-summary}
+\section{The \texttt{dsend} result}\label{sec:running-summary}
 
-The run ends with the role's \texttt{END} line (\cref{sec:output-summary}), what it heard under \texttt{--io} among its counts, then, printed by the application, the driver's own line (\texttt{dw1000\_tx\_latency\_\allowbreak format()}, the bytes every stack prints).
-Under \texttt{DW1000\_WITH\_\allowbreak PROFILING\_\allowbreak TXSTRT} the driver adds its second line (\texttt{dw1000\_tx\_latency\_to\_\allowbreak txstrt\_\allowbreak format()}), the latency to TXSTRT:
+The run's answer is its last line, \texttt{END} (\cref{sec:output-summary}): \texttt{tx}'s counts, then what it heard under \texttt{--io}, the stress periods missed, and the driver's delayed-send counters and latency histogram, as keys.
 
 \begin{lstlisting}[style=out]
-END failed=0 attempted=5000 started=S late=L busy=B refused=R completed=C
-    consumed=T consumed_in_send=X received=H behind=K behind_slack_us=G
-    behind_max_us=M stress_missed=P node=rpi-c role=tx run=-
-Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
-Delayed send latency: to TXSTRT p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k)
+END failed=0 attempted=5000 started=S busy=B refused=R completed=C
+    consumed=T consumed_in_send=X behind=K behind_slack_us=G
+    behind_max_us=M late=L received=H stress_missed=P sends=N
+    late_first=F late_retry=Y lat_n=n lat_over=k lat_p50_us=a
+    lat_p95_us=b lat_p99_us=c lat_max_us=d txstrt_p50_us=-
+    txstrt_p95_us=- txstrt_p99_us=- txstrt_max_us=- node=rpi-c
+    role=dsend run=-
 \end{lstlisting}
 
 \begin{table}[htbp]
@@ -363,8 +371,11 @@ Delayed send latency: to TXSTRT p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k
     C & the completions the driver reported \\
     T & the completions taken over before they were reported (\texttt{dw1000\_tx\_get\_consumed()}): the previous frame went out, and no \texttt{tx\_done} came for it \\
     X & of T, those a next send took over; T less X, those a receiver start took over (the \texttt{--io=rearm} callbacks re-arm one) \\
-    F & on the latency line: the first attempts the chip refused as late \\
-    R (latency line) & the retries the chip refused as late too; not \texttt{END}'s \texttt{refused=} \\
+    N & the first attempts the driver handed the chip \\
+    F & of them, those the chip refused as late \\
+    Y & the retries the chip refused as late too \\
+    n, k & the first attempts the latency histogram sampled, and those past its last bucket, \qty{1050}{\us} \\
+    a, b, c, d & p50, p95, p99 and the maximum of the latency, in \unit{\us}; \texttt{txstrt\_} the same to the read after TXSTRT; each \texttt{-} with no sample or in a build without the histogram \\
     P & stress periods missed; 0 without \texttt{--cpu} \\
     H & frames heard between the sends; 0 without \texttt{--io} \\
     K & frames more than G\,\unit{\us} behind their slot \\
@@ -372,32 +383,32 @@ Delayed send latency: to TXSTRT p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k
     M & the furthest a frame was behind its slot, in \unit{\us} \\
     \bottomrule
   \end{tabularx}
-  \caption{The values of the \texttt{tx} result. Every attempt is counted once, in S, L, B or R, by what the send returned.}\label{tab:running-summary}
+  \caption{The values of the \texttt{dsend} result. Every attempt is counted once, in S, L, B or R, by what the send returned.}\label{tab:running-summary}
 \end{table}
 
 C and T together are the frames that went out, so S less both is completions that never came.
 
-The percentiles are \qty{4.1}{\us} buckets' upper edges; the max is exact.
+The percentiles are \qty{4.1}{\us} buckets' upper edges, rounded up to the microsecond and never above the maximum, which is exact: the rule of \texttt{dw1000\_tx\_latency\_\allowbreak format()}.
 A \texttt{--gap} not above the lead and the frame's airtime is a frame still waiting when the next is due, and the next is refused, not started.
 The Pi application is built with \texttt{DW1000\_WITH\_PROFILING} for this; no other role makes a delayed send through the driver's send.
 
 \begin{figure}[htbp]
   \centering
   \figinput{lead-slot}
-  \caption{One slot of a \texttt{tx --lead} run, not to scale: the frame's lateness behind its slot, the lead from the \texttt{SYS\_TIME} read to the RMARKER, and the threshold G, the gap less the lead and the airtime.}\label{fig:lead-slot}
+  \caption{One slot of a \texttt{dsend} run, not to scale: the frame's lateness behind its slot, the lead from the \texttt{SYS\_TIME} read to the RMARKER, and the threshold G, the gap less the lead and the airtime.}\label{fig:lead-slot}
 \end{figure}
 
 \paragraph{The frames behind their slot.}
-The last line, which every \texttt{tx} run prints, dates each frame as it comes to its send with the bus held.
-G is the gap less the lead and the frame's airtime.
+\texttt{behind=}, which every \texttt{tx} and \texttt{dsend} run counts, dates each frame as it comes to its send with the bus held.
+G is the gap less the lead (0 for \texttt{tx}) and the frame's airtime.
 A frame later than G after its slot is still pending when the next comes to its own slot on time, and the next is refused as busy.
 So a busy send with K at 0 is not a stall of this host, and one with K above 0 may be.
-The latency line cannot tell: it times a send only from its \texttt{SYS\_TIME} read on.
+The \texttt{lat\_} keys cannot tell: they time a send only from its \texttt{SYS\_TIME} read on.
 Under \texttt{--jitter} the next frame may come early in its own slot, so a frame less late than G can be caught as well, and K is a lower bound.
 
-\Cref{fig:lead-slot} shows one slot of a \texttt{--lead} run, not to scale.
+\Cref{fig:lead-slot} shows one slot of a \texttt{dsend} run, not to scale.
 G is a fixed threshold: the gap less the lead and the frame's whole airtime.
-Under \texttt{--jitter}, a plain \texttt{tx}, slot $i$ itself moves by the frame's draw.
+Under \texttt{tx --jitter}, slot $i$ itself moves by the frame's draw.
 
 \section{The rxoffstep role}\label{sec:running-rxoffstep}
 

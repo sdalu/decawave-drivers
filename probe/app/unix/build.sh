@@ -123,8 +123,8 @@ done
     # The Decawave SFD compiled in, so that --sfd=decawave is there to
     # ask for; the run's default stays the standard one (src/radio.c).
     set -- "$@" -DDW1000_WITH_PROPRIETARY_SFD=1
-    # An instrument, so the delayed tx role reports the host latency
-    # (tx --lead); no other role makes a delayed send, so none pays for it.
+    # An instrument, so the dsend role reports the host latency on its
+    # END line; no other role makes a delayed send, so none pays for it.
     set -- "$@" -DDW1000_WITH_PROFILING=1
     # The accumulator read, so that --cir is there to ask for; a run
     # without it reads nothing, and the 8 KiB CIR mode holds cost a Pi

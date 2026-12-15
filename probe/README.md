@@ -116,8 +116,7 @@ roles:
                         the exchange's initiator: it records (TWR lines)
   twr resp <own_addr> <count>
                         the exchange's responder: it answers whoever polls it
-  tx <count>            send frames, one a slot; with --lead each a delayed
-                        send
+  tx <count>            send frames, one a slot: a plain traffic source
   rx [<duration>]       listen, counting the frames received and rejected
   temperature [<duration>]
                         the radio stopped, sample the die
@@ -132,6 +131,9 @@ roles:
                         verdict the exit status; sends nothing without --air
   rxclear               what a status clear does to a frame, both buffers
                         held, a sender on the air (RXCLEAR lines)
+  dsend <count>         what delayed-send lead can this host afford under a
+                        chosen load? every frame a delayed send; the END line
+                        says
   info                  read-back: chip and lot id, OTP references, radio,
                         power
   config                read-back: the radio configuration off the chip
@@ -147,7 +149,8 @@ arguments:
   <count>               twr resp: the most POLLs to answer, the initiator's
                         warm-up included; it stops when the initiator does; 1
                         to 9223372036854775807
-  <count>               tx: the frames to send; 1 to 9223372036854775807
+  <count>               tx, dsend: the frames to send; 1 to
+                        9223372036854775807
   <duration>            rx: how long to listen; none with --settle; 1s to
                         4294967s
   <duration>            temperature: how long to sample; 0s, or none, one
@@ -216,15 +219,17 @@ options:
   --gap=DURATION        tx: between two frames' slots, on an absolute
                         schedule; 0us to 4294967295us; default 10ms
   --jitter=DURATION     tx: each frame a random 0 to this less 1 us late in
-                        its slot; not with --lead; 1us to 4294967295us
-  --lead=DURATION       tx: each frame a delayed send this long after the read
-                        that dates it; above the preamble's airtime; 1us to
-                        40ms
-  --io[=keep|rearm]     tx: with --lead: listen between the sends, kept up by
-                        the driver (keep, alone) or re-armed by the callbacks;
-                        default none
-  --cpu=BUSY/PERIOD     tx: with --lead: a thread above the sender, on its
-                        processor, busy BUSY of every PERIOD; 1us to 1s
+                        its slot; 1us to 4294967295us
+  --gap=DURATION        dsend: between two frames' slots, on an absolute
+                        schedule; required; 0us to 4294967295us
+  --lead=DURATION       dsend: each frame a delayed send this long after the
+                        read that dates it; above the preamble's airtime;
+                        required; 1us to 40ms
+  --io[=keep|rearm]     dsend: listen between the sends, kept up by the driver
+                        (keep, alone) or re-armed by the callbacks; default
+                        none
+  --cpu=BUSY/PERIOD     dsend: a thread above the sender, on its processor,
+                        busy BUSY of every PERIOD; 1us to 1s
   --settle              rx: listen until the die settles, not for <duration>
   --settle-window=DURATION
                         rx: a window's length, whole seconds; implies
@@ -294,9 +299,9 @@ probe: tx: --rxauto does not apply (only to twr init, twr resp, rx, rxoffstep re
 
 The PARAMS keys keep their unit in their names (`gap_us`, `seconds`,
 `settle_window_s`), whatever unit the command was typed in.
-`--gap` is one name for three values, each its role's: between two
-exchanges (twr init), between two frames' slots (tx), after each
-frame (rxoffstep send). The radio options are the sniffer's
+`--gap` is one name for four values, each its role's: between two
+exchanges (twr init), between two frames' slots (tx, and dsend, which
+requires it), after each frame (rxoffstep send). The radio options are the sniffer's
 too, spelt and valued the same (`make check` holds the two together),
 so a radio set up for a probe run is given to the sniffer unchanged.
 `build.sh` compiles the Decawave SFD in, and a run uses it only when
@@ -383,22 +388,30 @@ it; a transmitter heats the far end instead:
 
 ```sh
 probe --node=rpi-d --settle rx                 # until settled, or 15 min
-probe --node=rpi-c --gap=10ms tx 3000              # 30 s of frames
-probe --node=rpi-c --gap=2ms --lead=300us tx 5000  # delayed, 300 us lead
+probe --node=rpi-c --gap=10ms tx 3000          # 30 s of frames
 ```
 
-With `--lead`, `tx` measures the host's share of a delayed send: how
-long each first attempt took from the read that dated it to its TXSTRT,
-and how many the chip refused as too late. The load it runs under is
-chosen, the same on a Pi and on a board:
+### Delayed sends: `dsend`
+
+`dsend` answers one question: what delayed-send lead can this host
+afford under a chosen load? Every frame is a delayed send carrying its
+timestamp, `--lead` after the read that dates it, on `tx`'s schedule,
+one every `--gap`; both are required. It measures how long each first
+attempt took from the read that dated it to its TXSTRT, and how many
+the chip refused as too late. The load it runs under is chosen, the
+same on a Pi and on a board:
+
+```sh
+probe --node=rpi-c --lead=300us --gap=2ms dsend 5000   # baseline
+```
 
 - **baseline**, neither option: the receiver off, nothing else running.
 - **+io**, `--io`: the receiver on for the whole run, with a peer
   flooding it through its own `tx` role, so that its frames arrive as
   interrupts and read-outs while this node sends. `--io=keep`, the
   default, has the driver keep it up (`rx_keep_on`, set for this run
-  alone and only by the `tx` role, with `--lead`; no other role sets
-  it), back after every frame heard and every completion.
+  alone and only by `dsend`; no other role sets it), back after every
+  frame heard and every completion.
   `--io=rearm` does what the stacks do instead: no keep-on, the
   probe's callbacks starting the receiver again after a
   completion, an error or a timeout, so that the probe measures their
@@ -436,33 +449,30 @@ stays the one asked, the phase no longer holds, and every run hears
 about the same share. J is at most the gap less the frame's airtime
 (`dw1000_tx_get_frame_airtime()`, 177 us at the default radio), so that
 a frame late in its slot never overlaps the next one early in its own,
-which the driver would refuse; `--jitter` does not go with `--lead`.
+which the driver would refuse. `--jitter` is `tx`'s: `dsend` keeps its
+frames on their slots.
 
 ```sh
 probe --node=rpi-d --gap=1ms tx 60000                          # the flood
 probe --node=rpi-d --gap=1ms --jitter=900us tx 60000           # without a phase
-probe --node=rpi-c --gap=2ms --lead=300us --io tx 5000         # +io
-probe --node=rpi-c --gap=2ms --lead=300us --io --cpu=300us/1ms tx 5000
+probe --node=rpi-c --lead=300us --gap=2ms --io dsend 5000      # +io
+probe --node=rpi-c --lead=300us --gap=2ms --io --cpu=300us/1ms dsend 5000
 ```
 
-The run ends with the role's `END` line, what it heard under `--io`
-(`received=`) among its counts, then, printed by the application, the
-driver's own line (`dw1000_tx_latency_format()`, the bytes every stack
-prints), and under `DW1000_WITH_PROFILING_TXSTRT` its second line
-(`dw1000_tx_latency_to_txstrt_format()`), the latency to TXSTRT:
+The run's answer is its last line, `END`: `tx`'s counts, then what it
+heard under `--io`, the stress periods missed, and the driver's
+delayed-send counters and latency histogram, as keys:
 
 ```text
-END failed=0 attempted=5000 started=S late=L busy=B refused=R completed=C consumed=T consumed_in_send=X received=H behind=K behind_slack_us=G behind_max_us=M stress_missed=P node=rpi-c role=tx run=-
-Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
-Delayed send latency: to TXSTRT p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k)
+END failed=0 attempted=5000 started=S busy=B refused=R completed=C consumed=T consumed_in_send=X behind=K behind_slack_us=G behind_max_us=M late=L received=H stress_missed=P sends=N late_first=F late_retry=Y lat_n=n lat_over=k lat_p50_us=a lat_p95_us=b lat_p99_us=c lat_max_us=d txstrt_p50_us=- txstrt_p95_us=- txstrt_p99_us=- txstrt_max_us=- node=rpi-c role=dsend run=-
 ```
 
 Every attempt is counted once, by what the send returned: S started
 (0), L late (`DW1000_TX_ERR_TOO_LATE`: the chip refused the programmed
 time, its retry too), B busy (`DW1000_TX_ERR_BUSY`: an earlier frame
-still on the air or armed), R refused (any other error). On the latency
-line, F counts the first attempts the chip refused as late and R the
-retries it refused too; R there is not `END`'s `refused=`.
+still on the air or armed), R refused (any other error). N is the
+first attempts the driver handed the chip, F those it refused as late,
+Y the retries it refused too.
 
 C counts the completions the driver reported, T those taken over before
 they were reported (`dw1000_tx_get_consumed()`): the previous frame went
@@ -472,25 +482,31 @@ part of T a send took over, T less X the part a receiver start took
 over (the `--io=rearm` callbacks re-arm one). P counts with `--cpu`, H
 with `--io`, and both are 0 without.
 
-The percentiles are 4.1 us buckets' upper edges; the max is exact. A
-`--gap` not above the lead and the frame's airtime is a frame still
-waiting when the next is due, and the next is refused, not started.
-The Pi application is built with `DW1000_WITH_PROFILING` for this;
-`rxoffstep` is the only other role that makes a delayed send.
+`lat_` is the driver's latency histogram (`dw1000_tx_latency_t`): n the
+first attempts sampled, k those past its last bucket (1050 us), and
+p50, p95, p99 and the maximum, each bucket's upper edge, 4.1 us coarse,
+rounded up to the microsecond and never above the maximum, which is
+exact: the rule of `dw1000_tx_latency_format()`. `txstrt_` is the same
+to the read after TXSTRT, under `DW1000_WITH_PROFILING_TXSTRT`. Each is
+`-` with no sample, or in a build without the histogram. A `--gap` not
+above the lead and the frame's airtime is a frame still waiting when
+the next is due, and the next is refused, not started. The Pi
+application is built with `DW1000_WITH_PROFILING` for this; `rxoffstep`
+is the only other role that makes a delayed send.
 
-`behind=`, which every `tx` run counts, dates each frame as it comes
-to its send with the bus held. G is the gap less the lead and the
-frame's airtime: a frame later than that after its slot is still
+`behind=`, which every `tx` and `dsend` run counts, dates each frame as
+it comes to its send with the bus held. G is the gap less the lead (0
+for `tx`) and the frame's airtime: a frame later than that after its slot is still
 pending when the next comes to its own slot on time, and the next is
 refused as busy. So a busy send with K at 0 is not a stall of this
-host, and one with K above 0 may be. The latency line cannot tell: it
-times a send only from its `SYS_TIME` read on. Under `--jitter` the
+host, and one with K above 0 may be. The `lat_` keys cannot tell: they
+time a send only from its `SYS_TIME` read on. Under `--jitter` the
 next frame may come early in its own slot, so a frame less late than G
 can be caught as well, and K is a lower bound.
 
-One slot of a `--lead` run, not to scale. G is a fixed threshold: the
-gap less the lead and the frame's whole airtime. Under `--jitter`, a
-plain `tx`, slot i itself moves by the frame's draw.
+One slot of a `dsend` run, not to scale. G is a fixed threshold: the
+gap less the lead and the frame's whole airtime. Under `tx --jitter`,
+slot i itself moves by the frame's draw.
 
 ```text
 slot i                                                          slot i+1
@@ -758,7 +774,8 @@ Each role's own keys come first, then the ones every role has:
 |---|---|
 | `twr init` | `count warmup ss cir payload own_addr peer_addr gap_us frame_timeout_us report_delay_us report_delay_cir_us` |
 | `twr resp` | `count ss cir payload own_addr reply reply_us pre_rx_us pre_rx_gap_us frame_timeout_us first_poll_timeout_us poll_timeout_us report_delay_us report_delay_cir_us` |
-| `tx` | `count gap_us jitter_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
+| `tx` | `count gap_us jitter_us interval_ms` |
+| `dsend` | `count gap_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
 | `rx` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
 | `temperature` | `seconds interval_ms` |
 | `rxoffstep send` | `side=send cycles first_us fired_us gap_us rxon idleoff cancel dsweep_us sweep_us onsweep_us` |
@@ -780,7 +797,8 @@ results as keys:
 |---|---|
 | `twr init` | `attempted ok` |
 | `twr resp` | `polled answered report_failed reply_late` |
-| `tx` | `failed attempted started late busy refused completed consumed consumed_in_send received behind behind_slack_us behind_max_us stress_missed` |
+| `tx` | `failed attempted started busy refused completed consumed consumed_in_send behind behind_slack_us behind_max_us` |
+| `dsend` | `tx`'s, then `late received stress_missed sends late_first late_retry lat_n lat_over lat_p50_us lat_p95_us lat_p99_us lat_max_us txstrt_p50_us txstrt_p95_us txstrt_p99_us txstrt_max_us` |
 | `rx` | `failed elapsed_s received rejected overruns settle` |
 | `temperature` | `samples` |
 | `rxoffstep send` | `frames sent late refused lost cancelled aired` |
@@ -797,7 +815,7 @@ After the radio, the line says what the run read with: `dblbuff` and
 `rxauto` from the driver's configuration, `send` (`immediate` or
 `delayed`, or `-` for a role that sends nothing) and `cir` (0 or 1)
 from the role, which knows them and the chip does not. The two-way
-exchanges send immediately, `tx` with `--lead` and `rxoffstep send` send
+exchanges and `tx` send immediately, `dsend` and `rxoffstep send` send
 delayed, `spitime` sends immediately (its delayed sends are taken back
 before their instant), `rx`, `temperature` and `rxoffstep receive` send nothing, and `cir` is 1 for a two-way run given
 `--cir`, 0 everywhere else. A two-way run given `--payload` adds
@@ -808,7 +826,7 @@ The roles a node runs alone emit `TEMP` lines instead: `elapsed_s=`,
 the die in hundredths of a degree (`temp_cdeg=`), the supply in
 millivolts (`vbat_mv=`), at the start, once a second and at the end. Under `--settle`, `rx` emits a
 `SETTLE` line per window in their place, closing on `state=settled` or
-`state=gave-up`. The `TEMP` lines of `rx`, and of `tx` under `--io`, are
+`state=gave-up`. The `TEMP` lines of `rx`, and of `dsend` under `--io`, are
 all read with the receiver on, the first after it is started and the
 last before it is stopped, so the series has no step; such a reading
 carries the driver's offset for it (`dw1000_read_temp_vbat()`:
@@ -848,9 +866,8 @@ means, and the die is settled when it is below the threshold; why
 means and not readings, and why the spread and not each step, is in
 [`DESIGN.md`](DESIGN.md) and `include/dw1000/probe/settle.h`. Each role
 ends with its `END` line. For `tx`, a send not started is `busy=` (the
-previous frame still pending) or `refused=` (with `--lead`, `late=`
-too, and the driver's latency line after it), and `behind=` the frames
-behind their slot. For `rx`, `received=` and `rejected=` separate
+previous frame still pending) or `refused=` (for `dsend`, `late=` too),
+and `behind=` the frames behind their slot. For `rx`, `received=` and `rejected=` separate
 corrupt frames from no frames, and `overruns=` counts the times both
 buffers were held and frames were lost: the chip overruns only when
 `RXAUTR` re-enables the receiver, which the Unix shell leaves off, so
@@ -1437,11 +1454,11 @@ are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |
-| roles | `twr init` `twr resp` `tx` `rx` `temperature` `rxoffstep` `spitime` `check` `rxclear` | the same but `spitime`, `check` and `rxclear`, plus `temp` as an old name for `temperature` |
+| roles | `twr init` `twr resp` `tx` `dsend` `rx` `temperature` `rxoffstep` `spitime` `check` `rxclear` | the same but `dsend`, `spitime`, `check` and `rxclear`, plus `temp` as an old name for `temperature` |
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
-| role options | anywhere, the library's parser (`args.h`) | after them, its own parser; the two addresses are options too; no `--lead`, `--io`, `--cpu` yet |
+| role options | anywhere, the library's parser (`args.h`) | after them, its own parser; the two addresses are options too |
 | a setting lasts | one invocation, defaults every time | until changed: settings stick |
 | run length | unbounded: the line buffer grows | the 64-line buffer: twr counts up to 60, `rx`/`temperature` up to 62 s, the settle give-up up to 62 windows |
 
@@ -1478,13 +1495,13 @@ option of a command line on the `PARAMS` line made from it.
   reply time after it, a `lead` already past counted late, a reply
   time out of range refused, and the initiator printing the mode
   REPORT brought; that `tx` is
-  told of every frame it sent, and with a lead sends each one delayed,
+  told of every frame it sent; that `dsend` sends each one delayed,
   zeroes the driver's too-late counters first and counts a frame whose
   retry was refused too, counts a send refused as busy apart, refuses
   `--io` without keep-on and with it hears more frames than it sends,
-  and none without `--io`,
-  and runs under a stress it stops after, that `rx` counts received and rejected
-  frames apart, that `rx --settle` ends on the rule's verdict, and that
+  and none without `--io`, runs under a stress it stops after, and ends
+  on the driver's counters and latency figures; that `rx` counts
+  received and rejected frames apart, that `rx --settle` ends on the rule's verdict, and that
   `temperature` samples as asked; and that the radio options take what
   the driver takes and refuse what it refuses, the combination
   included, and that the `SETUP` line follows a reconfiguration; and,
