@@ -147,6 +147,45 @@ variant, and the step edits. Risks, most serious first:
 7. Not checked: `dw1000_lead.c` seeing `h2 − h0 == 0` while frozen.
 
 
+## Probe test steps on 20 ms frame timeouts fail under host load
+
+**Status**: found, unfixed, not designed beyond the first steps below.
+Met in 1 of 8 runs of the probe tests under heavy host load, in
+`tests/probe/exchange.c`, the step "a tx run behind its slots still
+samples".
+
+### Problem
+
+Some probe test steps depend on frame timeouts of 20 ms, waits in host
+time. A loaded host can stall the role, or the test's medium thread,
+past such a wait, and the step then fails on a timing it does not test.
+The sequence met:
+
+| Run | Host | Runs | Failed |
+| :-- | :-- | --: | --: |
+| the probe tests, every step | heavy load | 8 | 1: "a tx run behind its slots still samples" (20000 frames at gap 0, sampled every 5 ms, more than the opening and closing `TEMP` lines wanted) |
+
+Which wait the failing run missed is not known, nor the full list of
+the steps that rest on such a wait.
+
+### Design
+
+The answer of "A virtual-time scheduler for the probe tests", above:
+the steps run on the virtual runtime (`port/emulation/sim`), whose
+clock advances only when nothing can run, so that host load cannot
+move a deadline. Before that:
+
+- A rerun loop of the probe tests under load that stops at the first
+  failure and keeps its log, to name the wait missed.
+- The steps whose verdict rests on a host wait below 100 ms, each with
+  that wait, listed in this entry.
+
+### Cost
+
+The loop, some hours of a loaded host; the list, an audit of
+`tests/probe/exchange.c`'s timing steps; the fix, each listed step
+moved onto the sim, as the scheduler entry costs it.
+
 ## Fewer and cheaper SPI accesses per frame on Zephyr
 
 **Status**: designed, not built; the measurements below are the case.
