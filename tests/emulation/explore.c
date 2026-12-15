@@ -1492,6 +1492,10 @@ static const struct {
       "rx,~good,spank_send@bad_fcs#1" },
     { "FBM", "double-noauto-keep-event-send-masked",
       "rx,~good,spank_send@bad_fcs#1" },
+    { "GB", "double-noauto-keep-event-none",
+      "rx@good#1,rx,spank_send@bad_fcs#1" },
+    { "GBM", "double-noauto-keep-event-send-masked",
+      "rx@good#1,rx@bad_fcs#1,spank_send" },
 };
 
 

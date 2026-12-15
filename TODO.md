@@ -437,13 +437,12 @@ takes a damaged frame into the other buffer. Its `RXFCE` is not in
 and never reported"), or a delayed send leaves it behind ("standing,
 never reported").
 
-At depth 3 (the walk stops there), 35 sequences, each met in all six
+At depth 3 (the walk stops there), 30 sequences, each met in all six
 configurations unless said:
 
 | Group | Sequences | Replay (`double-noauto-keep-event-none`) | The call that loses it | Node reachability |
 | :-- | --: | :-- | :-- | :-- |
 | A. host start over the frame | 8 | `rx@good#1,rx,rx@bad_fcs#1` | a host's `dw1000_rx_start()`, immediate or delayed (`rx`, `rx_dly`, also after `spank_send`'s completion): its `RXENAB` | off: the nodes make no host start after setup |
-| B. Spank's prepare over the frame | 5 | `rx@good#1,rx,spank_send@bad_fcs#1` | `dw1000_tx_clear_status_done()`'s restore (`rx_keep_on`), its `RXENAB` after the prepare's idle | on: Spank's prepare, with a good frame not yet passed and a start already written over it |
 | C. a delayed receive's own pass | 2 (one masked only) | `rx@good#1,rx_dly@time#1,~bad_fcs` | the pass after a delayed start came up over the frame | off: no delayed receive on the nodes |
 | D. a delayed send | 20 | `rx@good#1,rx,tx_dly@bad_fcs#1` | none: the error stands behind the delayed send (the entry above) | on: a delayed send from a listening receiver |
 

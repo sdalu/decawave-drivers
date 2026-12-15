@@ -836,6 +836,19 @@ were never tagged and are folded into 1.4.0.
 
 ### Unreleased
 
+- Double buffered, `RXAUTR` clear: a start of the driver's own (a
+  restore, the reconcile) writes no `RXENAB` over a good frame not yet
+  reported, the pointers apart, when a start was written over that
+  frame since it landed and the receiver is down since. Spank's
+  prepare (`dw1000_txrx_idle()`, then `dw1000_tx_clear_status_done()`)
+  hit it: the restore's `RXENAB` cleared a bad-FCS frame that receiver
+  had taken in the other buffer, never reported. The start is now
+  recorded and made at the end of the frame's pass, after the toggle
+  that hands the host the `RXFCE`, as the pass holds its own enable off
+  in that case; the swinging interrupts are unmasked for the frame if
+  held. One `SYS_MASK` write and no `RXENAB` there, and the send that
+  follows starts with the receiver down; any other restore writes the
+  same SPI sequence as before.
 - Double buffered, `RXAUTR` clear: a frame's pass writes no early
   `RXENAB` when a start was written over that frame since it landed
   and a `TRXOFF` has taken that receiver down since

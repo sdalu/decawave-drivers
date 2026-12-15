@@ -2699,6 +2699,28 @@ static int _dw1000_rx_start(dw1000_t *dw, int8_t rx_mode, bool host) {
 			      dw->rx_want == DW1000_RX_WANT_KEEP);
 	    return 0;
 	}
+
+	// Double buffered, a good frame due with the pointers apart and
+	// a start written over it since it landed (rx_live_kept), its
+	// receiver taken down since (an idle, a send's): that receiver
+	// may have taken a failed frame in the other buffer, its RXFCE
+	// not in this word, and an enable would clear it unreported (UM
+	// 7.2.17). Recorded, as the pass holds its own enable off for it
+	// (_dw1000_event_rx_frame()): the frame's pass toggles onto that
+	// buffer and reports what it holds, and its end makes the start.
+	// The swinging group, held out of the mask with the receiver
+	// down, is released, or the frame raises no line. One SYS_MASK
+	// write, only there; no read of its own.
+	if (dw->config->dblbuff && dw->rx_live_kept && ! dw->rx_held &&
+	    (unmasked & DW1000_FLG_SYS_STATUS_RXFCG) &&
+	    _dw1000_rx_frame_due(dw, seen) &&
+	    (((seen & DW1000_FLG_SYS_STATUS_HSRBP) != 0) !=
+	     ((seen & DW1000_FLG_SYS_STATUS_ICRBP) != 0))) {
+	    _dw1000_rx_irq_release(dw);
+	    _dw1000_rx_record(dw, rx_mode,
+			      dw->rx_want == DW1000_RX_WANT_KEEP);
+	    return 0;
+	}
     }
 
     // Double buffered with RXAUTR clear, not over both buffers held: the
