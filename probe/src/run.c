@@ -273,8 +273,9 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
         line_list(l, "onsweep_us", ro->onsweep_us, ro->onsweeps);
         break;
     case DW1000_PROBE_ROLE_SPITIME:
-        line_put(l, " count=%" PRIu32 " frame_wait_us=%" PRIu32
+        line_put(l, " side=%s count=%" PRIu32 " frame_wait_us=%" PRIu32
                  " event_wait_us=%" PRIu32,
+                 p->spitime.events ? "events" : "calls",
                  p->spitime.count, p->spitime.frame_wait_us,
                  p->spitime.event_wait_us != 0
                  ? p->spitime.event_wait_us

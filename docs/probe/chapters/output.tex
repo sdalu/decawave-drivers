@@ -323,7 +323,7 @@ The values are the ones the role was called with, not echoed from argv.
     \texttt{temperature} & \texttt{seconds interval\_ms} \\
     \texttt{rxoffstep send} & \texttt{side=send cycles first\_us fired\_us gap\_us rxon idleoff cancel dsweep\_us sweep\_us onsweep\_us} \\
     \texttt{rxoffstep receive} & \texttt{side=receive seconds} \\
-    \texttt{spitime} & \texttt{count frame\_wait\_us event\_wait\_us} \\
+    \texttt{spitime} & \texttt{side=calls} or \texttt{side=events}, \texttt{count frame\_wait\_us event\_wait\_us} \\
     \texttt{check} & \texttt{reads air force} \\
     \texttt{rxclear} & none \\
     every role & \texttt{channel bitrate prf preamble pac tx\_code rx\_code sfd tx\_antd rx\_antd tx\_power\_req\_db dblbuff rxauto rearm\_stamp rt} \\
@@ -631,7 +631,7 @@ A run with the receiver never on has no off time: it is read by its advance and 
 
 \section{The operation lines: \texttt{SPITIME} and \texttt{SPIOP}}\label{sec:output-spitime}
 
-The \texttt{spitime} role (\cref{sec:running-spitime}) writes \texttt{SETUP}, a \texttt{SPITIME} banner, then per operation, in run order, one \texttt{SPIOP} line per path its samples took, the most taken first.
+The \texttt{spitime} role (\cref{sec:running-spitime}) writes \texttt{SETUP}, a \texttt{SPITIME} banner, then per operation of its set, in run order, one \texttt{SPIOP} line per path its samples took, the most taken first; \texttt{spitime events} under \texttt{--rearm-stamp} then a \texttt{REARM} line.
 Here the banner and one line, from the emulation, 20 samples:
 
 \begin{lstlisting}[style=out]

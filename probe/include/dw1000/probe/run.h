@@ -194,7 +194,7 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  *     rxoffstep    side=send cycles first_us fired_us gap_us rxon idleoff
  *                  cancel dsweep_us sweep_us onsweep_us
  *                  side=receive seconds
- *     spitime      count frame_wait_us event_wait_us
+ *     spitime      side=calls|events count frame_wait_us event_wait_us
  *     check        reads air force
  *     rxclear      (none)
  *

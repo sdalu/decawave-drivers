@@ -44,10 +44,6 @@
  *    Single buffered it skips (reason=single); with no sender it skips
  *    after the first trial's wait (reason=no-frames).
  *
- *  - THE RE-ARM STAMP. The rx role on a sender's air, the driver's
- *    re-arm stamp on, double buffered: one REARM line last, every frame
- *    received in it.
- *
  * The medium is a thread in this process that answers every request,
  * counts the sends and reports each complete STUB_AIR_US after it. The
  * whole run is under alarm(60).
@@ -674,58 +670,6 @@ step_reset_unwired(void)
     return want_summary("fail", 8, 1, 1);
 }
 
-/* The rx role with the driver's re-arm stamp, on a sender's air, double
- * buffered with RXAUTR clear (a check run's reset brings the node up so):
- * one REARM line, every frame received in it, stamped (n) or with a
- * stamp before its end (other). The times themselves are the bench's:
- * the model hands a frame over at its timestamp, with no air time, so
- * its end computed from the radio may fall after the stamp. */
-static const char *
-step_rx_rearm_air(void)
-{
-    const uint8_t dblbuff = config.dblbuff, rxauto = config.rxauto;
-
-    config.dblbuff = 1;
-    config.rxauto  = 0;
-    pthread_mutex_lock(&stub.lock);
-    stub.sending   = true;
-    pthread_mutex_unlock(&stub.lock);
-    run(COUNT);
-
-    config.rx_rearm_stamp = 1;
-    nlines = 0;
-    const struct dw1000_probe_rx_result rx =
-	dw1000_probe_rx_run(&dw, 1, DW1000_PROBE_SAMPLE_INTERVAL_MS, "node",
-			    collect);
-    config.rx_rearm_stamp = 0;
-    unsigned rn = 0, rother = 1, rmin = 0, rmed = 0, rmax = 0;
-    const char *rl = nlines ? lines[nlines - 1] : "";
-    const bool  rok = sscanf(rl, "REARM n=%u min_us=%u median_us=%u"
-			     " p99_us=%*u max_us=%u over=%*u other=%u",
-			     &rn, &rmin, &rmed, &rmax, &rother) == 5;
-    char rearm_why[CHECK_REASON_MAX] = "";
-    if (rx.failed || rx.received == 0)
-	snprintf(rearm_why, sizeof(rearm_why), "rx with the re-arm stamp:"
-		 " %u frames, failed %d", (unsigned)rx.received,
-		 (int)rx.failed);
-    else if (!rok)
-	snprintf(rearm_why, sizeof(rearm_why), "rx with the re-arm stamp:"
-		 " no REARM line last: '%s'", rl);
-    else if (rn + rother != rx.received || rmax < rmed || rmed < rmin)
-	snprintf(rearm_why, sizeof(rearm_why), "rx with the re-arm stamp:"
-		 " %u frames received, REARM '%s'", (unsigned)rx.received,
-		 rl);
-
-    pthread_mutex_lock(&stub.lock);
-    stub.sending   = false;
-    pthread_mutex_unlock(&stub.lock);
-    config.dblbuff = dblbuff;
-    config.rxauto  = rxauto;
-    if (rearm_why[0] != '\0')
-	return REASON("%s", rearm_why);
-    return NULL;
-}
-
 /* rxclear single buffered: one line, nothing measured. */
 static const char *
 step_rxclear_single(void)
@@ -1177,8 +1121,6 @@ steps(dw1000_ioline_t reset)
     step("the clock and the sensors in their bounds", step_clock_tempvbat());
     step("rxclear with a sender: every part, as the bench measured",
 	 step_rxclear_with_sender());
-    step("rx with the re-arm stamp, on a sender's air: one REARM line",
-	 step_rx_rearm_air());
     step("the reset line answered while held: reset fails",
 	 step_reset_unwired());
     step("count 0, above the most: refused, nothing emitted",

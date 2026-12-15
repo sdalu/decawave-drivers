@@ -7,7 +7,8 @@
 
 /**
  * The spitime role: per driver operation, the host time of one call,
- * sampled. See <dw1000/probe/spitime.h> for the contract and
+ * sampled; `spitime calls` the driver's calls, `spitime events` its
+ * event pass and the turnaround. See <dw1000/probe/spitime.h> for the contract and
  * probe/DESIGN.md, "The spitime role", for the operations.
  *
  * The clock is the host's (spitime.h); the first operation, `empty`,
@@ -712,6 +713,8 @@ struct spt_op {
     const char *name;
     const char *call;        /* the public call(s) the sample times,
                                 `+` between several                    */
+    bool        events;      /* spitime events', not spitime calls'; the
+                                empty operation is both's               */
     void      (*setup)(struct spt *s);   /* once, before the samples */
     bool      (*sample)(struct spt *s);  /* kept, or false: refused  */
     void      (*teardown)(struct spt *s);/* once, after them         */
@@ -729,7 +732,9 @@ struct spt_op {
     "dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+"            \
     "dw1000_tx_extended_send"
 
-/* `empty` first: its median is taken off the others. */
+/* `empty` first, in both sets: its median is taken off the others. The
+ * calls need no partner; the events, the event pass and the turnaround,
+ * a sender's frames. */
 static const struct spt_op spt_ops[] = {
     { .name = "empty", .call = "-", .sample = op_empty },
     { .name = "finfo", .call = "dw1000_rx_get_frame_info",
@@ -766,21 +771,21 @@ static const struct spt_op spt_ops[] = {
       .sample = op_tempvbat },
     { .name = "rxframe", .call = SPT_CALL_RXFRAME, .sample = op_rxframe },
     { .name = "txframe", .call = "dw1000_tx_send", .sample = op_txframe },
-    { .name = "txdone", .call = "dw1000_process_events",
+    { .name = "txdone", .events = true, .call = "dw1000_process_events",
       .sample = op_txdone },
-    { .name = "rxpass", .call = "dw1000_process_events",
+    { .name = "rxpass", .events = true, .call = "dw1000_process_events",
       .setup = spt_rx_full, .sample = op_rxpass,
       .teardown = spt_rx_down },
-    { .name = "rxpass_min", .call = "dw1000_process_events",
+    { .name = "rxpass_min", .events = true, .call = "dw1000_process_events",
       .setup = spt_rx_min, .sample = op_rxpass,
       .teardown = spt_rx_down },
-    { .name = "eof2cb_rx", .call = "dw1000_process_events",
+    { .name = "eof2cb_rx", .events = true, .call = "dw1000_process_events",
       .setup = spt_rx_eof, .sample = op_eof2cb_rx,
       .teardown = spt_rx_down, .raw_only = true },
-    { .name = "eof2cb_tx", .call = "dw1000_process_events",
+    { .name = "eof2cb_tx", .events = true, .call = "dw1000_process_events",
       .setup = spt_eof_tx_up, .sample = op_eof2cb_tx,
       .teardown = spt_eof_tx_down, .raw_only = true },
-    { .name = "turnaround", .call = SPT_CALL_TURNAROUND,
+    { .name = "turnaround", .events = true, .call = SPT_CALL_TURNAROUND,
       .setup = spt_rx_turn, .sample = op_turnaround,
       .teardown = spt_rx_down, .raw_only = true },
 };
@@ -1085,6 +1090,7 @@ dw1000_probe_spitime_run(dw1000_t *dw,
     _dw1000_probe_events_start(dw);
 
     /* From IDLE, the receiver with no chip-side timeout. */
+    _dw1000_probe_rearm_reset();
     dw1000_txrx_off(dw);
     dw1000_rx_set_timeout(dw, 0);
 
@@ -1118,11 +1124,23 @@ dw1000_probe_spitime_run(dw1000_t *dw,
         s.frame[i] = (uint8_t)i;
 
     for (size_t i = 0; i < sizeof(spt_ops) / sizeof(spt_ops[0]); i++)
-        spt_run_op(&s, &spt_ops[i], p->count, hz, &origin, emit_line,
-                   &result);
+        if (i == 0 || spt_ops[i].events == p->events)
+            spt_run_op(&s, &spt_ops[i], p->count, hz, &origin, emit_line,
+                       &result);
 
     spt_cur = NULL;
     dw1000_txrx_off(dw);
+
+    /* The events with the driver's re-arm stamp on: one line for the
+     * run, over the frames the probe's full read-out took. */
+    struct dw1000_probe_rearm stamped;
+    _dw1000_probe_rearm_get(&stamped);
+    if (p->events && (stamped.n > 0 || stamped.other > 0)) {
+        char line[DW1000_PROBE_RECORD_MAX];
+
+        dw1000_probe_rearm_format(line, sizeof(line), &stamped, &origin);
+        emit_line(line);
+    }
     _dw1000_probe_end_emit(emit_line, &origin,
                            "framed=%d ops=%" PRIu32 " kept=%" PRIu32
                            " dropped=%" PRIu32 " gave_up=%" PRIu32,

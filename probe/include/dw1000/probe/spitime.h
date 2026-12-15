@@ -13,7 +13,11 @@
  * @brief   The spitime role: the host time of each low-level driver
  *          operation, on the node it runs on.
  *
- * One node, no partner. Per operation, @p count samples of one driver
+ * Two sets, two commands, one role: `spitime calls`, the cost of the
+ * driver's calls, one node and no partner; `spitime events` (@p events),
+ * the cost of its event pass and of a responder's turnaround, which
+ * needs a sender's frames. Both time `empty` first. Per operation,
+ * @p count samples of one driver
  * call each, timed on the host (the port's cycle clock,
  * DW1000_CYCLE_CLOCK, or without one dw1000_now()). The first
  * operation, `empty`,
@@ -72,6 +76,8 @@
 struct dw1000_probe_spitime_params {
     uint32_t    count;      /**< samples per operation, 1 to
                                  DW1000_PROBE_SPITIME_COUNT_MAX            */
+    bool        events;     /**< the event pass and the turnaround
+                                 (`spitime events`); false: the calls      */
     uint32_t    frame_wait_us; /**< how long the receiver waits for one
                                  frame, two double buffered, before the
                                  operations, any sender's:
@@ -115,11 +121,14 @@ struct dw1000_probe_spitime_result {
  * Emits `SETUP` and `PARAMS`, then a `SPITIME` banner (`count=`, `clock=host`,
  * `clock_hz=`, `clock_kind=`, `frame=`, @p p->opt, @p p->sched,
  * @p p->governor, the driver's version, @p p->app and @p p->firmware),
- * then per operation, in a fixed order (the event pass's last, and the
- * two end-of-frame latencies on the chip's clock), one `SPIOP` line
+ * then per operation of the set, in a fixed order (`empty` first; for
+ * the events, the two end-of-frame latencies on the chip's clock), one
+ * `SPIOP` line
  * per path its samples took, the most taken first (`path=0`). A
  * refused sample is not retried: `count=` on a line is its path's
- * samples, `refused=` the operation's refusals. Then `END`.
+ * samples, `refused=` the operation's refusals. With @p p->events and
+ * the driver's re-arm stamp (dw1000_config_t::rx_rearm_stamp), a `REARM`
+ * line over the frames the probe's full read-out took. Then `END`.
  */
 struct dw1000_probe_spitime_result
 dw1000_probe_spitime_run(dw1000_t *dw,

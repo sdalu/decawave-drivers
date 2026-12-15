@@ -1042,10 +1042,13 @@ argv ─► dw1000_probe_args_parse() ─► struct dw1000_probe_params ─► r
   settings on a board, and reports which rows the words named
   (`dw1000_probe_args::given`), so a board keeps only those. What no
   row names goes to the shell's hook before it is refused as unknown.
-- **The receiver's switches are the listening roles'.** `--rxauto`,
-  `--no-rxauto` and `--rearm-stamp` change how the receiver is
-  re-enabled, so the roles that listen for frames take them (twr init,
-  twr resp, rx, rxoffstep receive) and the others refuse them.
+- **The receiver's switches are the listening roles'.** `--rxauto`
+  and `--no-rxauto` change how the receiver is re-enabled, so the
+  roles that listen for frames take them (twr init, twr resp, rx,
+  rxoffstep receive) and the others refuse them. `--rearm-stamp` is
+  the ones that report it or listen in an exchange: twr init, twr
+  resp, rxoffstep receive, and spitime events, which writes the
+  `REARM` line.
 - **No RAM of its own.** The tables are `const`, in flash on a board;
   a parse holds a `struct dw1000_probe_args` (four words) and the
   caller's error buffer, and the usage text is written one line at a
@@ -1159,7 +1162,12 @@ pins the cycle, the frame numbering, the pairing, the drift and the
 ## The spitime role
 
 What one driver operation costs the host: its time, and the octets it
-puts on the SPI bus. One node, no partner, the run's radio.
+puts on the SPI bus. Two questions, two sets, one role: `spitime calls`
+asks what one driver call costs, one node and no partner; `spitime
+events` asks what a frame or a completion costs the host, the event
+pass and a responder's turnaround, which need a sender's frames. Each
+set times `empty` first; the run's radio applies to both, and its
+`PARAMS` line says which set ran (`side=`).
 
 **What is timed.** One driver call per sample, the clock read just
 before and just after it: the exact public call a stack makes, not
@@ -1275,7 +1283,7 @@ option, a frame received since the reset:
 | `eof2cb_tx`      | `dw1000_process_events`                      | a sent frame's end to `tx_done`, on the chip's clock | count |
 | `turnaround`     | `dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_tx_extended_send` | `rx_ok`'s start to its reply accepted | count |
 
-**The event pass.** The last operations time
+**The event pass.** `spitime events` times
 `dw1000_process_events()` itself, the driver's whole handling of an
 event, as a stack's interrupt thread calls it. The latch is waited for
 and the interrupts masked around the call untimed, as the probe's own
@@ -1298,6 +1306,13 @@ stack does, the frame and its RMARKER time: it is the per-frame driver
 figure to set beside the driver's SPI profile
 (`DW1000_WITH_PROFILING_SPI`). The table pins none of the pass's octets: its
 branches are too many.
+
+**The re-arm stamp.** With `dw1000_config_t::rx_rearm_stamp`
+(`--rearm-stamp`), the driver reads `SYS_TIME` one SPI access after each
+receiver re-enable its event pass makes, and the probe's full read-out
+takes it, against the frame's end. A `spitime events` run ends on one
+`REARM` line over those frames: the re-arm is an event-pass cost, so it
+is that set's.
 
 **The latencies.** `eof2cb_rx` and `eof2cb_tx` are the time from the
 end of a frame on the air to its callback, on the chip's clock, so the
@@ -1363,8 +1378,8 @@ The driver has no public call that switches the receive buffers alone
 `DW1000_PROBE_SPITIME_TEST_HOOK` and the port's `_dw1000_spi_send()` and
 `_dw1000_spi_recv()` wrapped by the linker, the suite counts every
 octet each timed call puts on the bus and compares it with the line,
-sample by sample, single and double buffered, before and after a frame
-(`tests/probe/spitime.c`). A second hook hands the
+sample by sample, single and double buffered, before and after a frame,
+for each set (`tests/probe/spitime.c`). A second hook hands the
 suite each sample raw and net, which it checks against the `empty`
 median. That pins `bytes` and the subtraction; the times are the
 host's and the emulation's, not a chip's.

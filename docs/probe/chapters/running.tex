@@ -31,7 +31,8 @@ probe [options] --settle rx
 probe [options] temperature [<duration>]
 probe [options] rxoffstep send <cycles>
 probe [options] rxoffstep receive <duration>
-probe [options] spitime <count>
+probe [options] spitime calls <count>
+probe [options] spitime events <count>
 probe [options] check [<reads>]
 probe [options] rxclear
 probe [options] info | config | power
@@ -50,7 +51,7 @@ probe [options] info | config | power
     \midrule
     \texttt{own\_addr} & this node's address; hex accepted (\texttt{0xc939}) \\
     \texttt{peer\_addr} & the responder's address; \texttt{twr init} only, and not \texttt{own\_addr}; \texttt{twr resp} answers whoever polls it and takes none \\
-    \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}, \texttt{dsend}) to run; for \texttt{spitime}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
+    \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}, \texttt{dsend}) to run; for \texttt{spitime calls} and \texttt{spitime events}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
     \texttt{reads} & \texttt{check}: the DEV\_ID reads of each bus check, 1 to 10000000, 10000 when left out (\cref{sec:running-check}) \\
     \texttt{duration} & how long to listen (\texttt{rx}, \texttt{rxoffstep receive}) or sample (\texttt{temperature}), whole seconds with their unit (\texttt{60s}); a \texttt{temperature} run with none takes one reading \\
     \texttt{cycles} & the cycles \texttt{rxoffstep send} sends (\cref{sec:running-rxoffstep}) \\
@@ -125,7 +126,7 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \midrule
     \texttt{--rxauto} & the chip re-enables the receiver after each frame (\texttt{RXAUTR}) \\
     \texttt{--no-rxauto} & the driver re-enables it (default) \\
-    \texttt{--rearm-stamp} & the driver dates each re-enable, one SPI access more a frame; \texttt{rx} prints them on a \texttt{REARM} line \\
+    \texttt{--rearm-stamp} & the driver dates each re-enable, one SPI access more a frame; \texttt{spitime events} prints them on a \texttt{REARM} line \\
     \bottomrule
   \end{tabularx}
   \caption{The receiver's options, which \texttt{twr init}, \texttt{twr resp}, \texttt{rx} and \texttt{rxoffstep receive} take.}\label{tab:running-listen}
@@ -459,13 +460,15 @@ The Zephyr board does not run the role yet (\cref{tab:platforms}).
 
 \section{The spitime role}\label{sec:running-spitime}
 
-The \texttt{spitime} role times each low-level driver operation on the node it runs on.
-It takes one node and no partner; the run's radio options apply.
-It has no option of its own, and refuses the other roles' options.
+The \texttt{spitime} role times each low-level driver operation on the node it runs on, in two sets, each its own question.
+\texttt{spitime calls} times the driver's calls: what one call costs, one node and no partner.
+\texttt{spitime events} times the event pass and the turnaround: what a frame or a completion costs the host, a sender's frames needed.
+The run's radio options apply; \texttt{--rearm-stamp} is the one option of its own, \texttt{spitime events}' (below).
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
-probe --node=rpi-b spitime 1000 > spitime.log
+probe --node=rpi-b spitime calls 1000 > calls.log
+probe --node=rpi-b spitime events 1000 > events.log
 \end{lstlisting}
 \end{minipage}\par
 
@@ -477,9 +480,9 @@ Its two reads cost a fixed offset, tens of ns.
 The first operation, \texttt{empty}, measures it: the two reads with nothing between.
 Every other sample is net of the \texttt{empty} line's median, floored at 0.
 What the chip needs between two samples is outside the time: a send's completion, a \texttt{TRXOFF}.
-Run \texttt{probe tx} on another node, at a short gap, for the whole run: the role takes its frames twice.
-Before its operations it listens up to \qty{2}{\s} for one frame, two double buffered, any sender's.
-The last operations time the driver's event pass, \texttt{dw1000\_process\_events()}.
+For \texttt{spitime events}, run \texttt{probe tx} on another node, at a short gap, for the whole run.
+Before its operations either set listens up to \qty{2}{\s} for one frame, two double buffered, any sender's.
+\texttt{spitime events} times the driver's event pass, \texttt{dw1000\_process\_events()}.
 \texttt{txdone} is the pass that reports a send's completion.
 \texttt{rxpass} is the pass that reports a frame with the probe's full read-out, the probe's own figure.
 \texttt{rxpass\_min} takes the minimal read-out of a ranging stack, the frame and its RMARKER time: it is the per-frame driver figure to set beside the driver's SPI profile.
@@ -488,11 +491,14 @@ A reception pass waits up to \qty{1}{\s} for its frame: at a \qty{10}{\ms} gap, 
 Three waits in a row with no event give the operation up, its other samples refused, and the run warns.
 The chip resets with the probe, and until a frame the power estimate and \texttt{rxframe} stop at a preamble count of 0, 16 octets short.
 The banner's \texttt{frame} says whether one came; with none the run goes on and warns.
+With \texttt{--rearm-stamp} the driver dates each receiver re-enable its event pass makes, and \texttt{spitime events} ends on one \texttt{REARM} line over the frames the probe's full read-out took: from each frame's end to the stamp, \texttt{n}, \texttt{min\_us}, \texttt{median\_us}, \texttt{p99\_us}, \texttt{max\_us}, \texttt{over} and \texttt{other}.
 The lines are in \cref{sec:output-spitime}.
 
-The operations, in run order:
+The operations, in run order, \texttt{empty} first in each set:
 
-{\raggedright\texttt{empty}, \texttt{finfo}, \texttt{rxread36}, \texttt{rxread127}, \texttt{txwrite36}, \texttt{txwrite127}, \texttt{rxstamp}, \texttt{status}, \texttt{fctrl}, \texttt{txstart}, \texttt{dxstart}, \texttt{dxstamp10}, \texttt{rxstart}, \texttt{rxstart\_nosync}, \texttt{drift}, \texttt{power}, \texttt{tempvbat}, \texttt{rxframe}, \texttt{txframe}, \texttt{txdone}, \texttt{rxpass}, \texttt{rxpass\_min}, \texttt{eof2cb\_rx}, \texttt{eof2cb\_tx}, \texttt{turnaround}.\par}
+{\raggedright\texttt{spitime calls}: \texttt{empty}, \texttt{finfo}, \texttt{rxread36}, \texttt{rxread127}, \texttt{txwrite36}, \texttt{txwrite127}, \texttt{rxstamp}, \texttt{status}, \texttt{fctrl}, \texttt{txstart}, \texttt{dxstart}, \texttt{dxstamp10}, \texttt{rxstart}, \texttt{rxstart\_nosync}, \texttt{drift}, \texttt{power}, \texttt{tempvbat}, \texttt{rxframe}, \texttt{txframe}.\par}
+
+{\raggedright\texttt{spitime events}: \texttt{empty}, \texttt{txdone}, \texttt{rxpass}, \texttt{rxpass\_min}, \texttt{eof2cb\_rx}, \texttt{eof2cb\_tx}, \texttt{turnaround}.\par}
 
 The driver call of each is the \texttt{call} of its line (\cref{tab:output-spiop}).
 

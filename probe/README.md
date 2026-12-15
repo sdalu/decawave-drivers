@@ -126,7 +126,11 @@ roles:
                         lines)
   rxoffstep receive <duration>
                         the stamps of the sender's frames (ROSTEPRX lines)
-  spitime <count>       time each driver operation (SPIOP lines)
+  spitime calls <count>
+                        time each driver call, no partner (SPIOP lines)
+  spitime events <count>
+                        time the event pass and the turnaround, a sender on
+                        the air (SPIOP lines)
   check [<reads>]       can this node be measured? one CHECK line a check, the
                         verdict the exit status; sends nothing without --air
   rxclear               what a status clear does to a frame, both buffers
@@ -157,7 +161,8 @@ arguments:
                         reading; 0s to 4294967s; default 0s
   <cycles>              rxoffstep send: the cycles to send; 1 to 4294967295
   <duration>            rxoffstep receive: how long to listen; 1s to 4294967s
-  <count>               spitime: the samples of each operation; 1 to 100000
+  <count>               spitime calls, spitime events: the samples of each
+                        operation; 1 to 100000
   <reads>               check: the DEV_ID reads of spi_read, spi_rx and
                         spi_tx; speeds makes a tenth at each speed; 1 to
                         10000000; default 10000
@@ -188,9 +193,9 @@ options:
                         re-enables the receiver after each frame (RXAUTR)
   --no-rxauto           twr init, twr resp, rx, rxoffstep receive: the driver
                         re-enables it
-  --rearm-stamp         twr init, twr resp, rx, rxoffstep receive: the driver
-                        dates each re-enable, one SPI access more a frame; rx
-                        prints them on a REARM line
+  --rearm-stamp         twr init, twr resp, rxoffstep receive, spitime events:
+                        the driver dates each re-enable, one SPI access more a
+                        frame; spitime events prints them on a REARM line
   --ss                  twr init, twr resp: single-sided, three frames; both
                         ends must agree
   --warmup=N            twr init: the exchanges run first and not counted; 0
@@ -780,7 +785,8 @@ Each role's own keys come first, then the ones every role has:
 | `temperature` | `seconds interval_ms` |
 | `rxoffstep send` | `side=send cycles first_us fired_us gap_us rxon idleoff cancel dsweep_us sweep_us onsweep_us` |
 | `rxoffstep receive` | `side=receive seconds` |
-| `spitime` | `count frame_wait_us event_wait_us` |
+| `spitime calls` | `side=calls count frame_wait_us event_wait_us` |
+| `spitime events` | `side=events count frame_wait_us event_wait_us` |
 | `check` | `reads air force` |
 | `rxclear` | none |
 | every role | `channel bitrate prf preamble pac tx_code rx_code sfd tx_antd rx_antd tx_power_req_db dblbuff rxauto rearm_stamp rt` |
@@ -1172,29 +1178,40 @@ Each sample is the exact driver call (`dw1000_rx_get_frame_info()`,
 code, every SPI transfer it makes (reads it adds, such as a
 `SYS_STATUS` or `SYS_TIME` read, included) and the port's transfer
 setup. It is not the bus time of one register access; `bytes` counts
-all the octets the call put on the bus.
-One node, no partner; the run's radio options apply. What is timed
-and why is in [`DESIGN.md`](DESIGN.md#the-spitime-role).
+all the octets the call put on the bus. Two sets, each its own
+question:
+
+| Command          | Times                                          | Needs           |
+|------------------|------------------------------------------------|-----------------|
+| `spitime calls`  | the driver's calls: what one call costs        | one node, no partner |
+| `spitime events` | the event pass and the turnaround: what a frame or a completion costs the host | a sender's frames |
+
+The run's radio options apply. What is timed and why is in
+[`DESIGN.md`](DESIGN.md#the-spitime-role).
 
 ```sh
-probe --node=rpi-b spitime 1000 > spitime.log
+probe --node=rpi-b spitime calls 1000 > calls.log
+probe --node=rpi-a --gap=2ms tx 1000000    # the sender, for spitime events
+probe --node=rpi-b spitime events 1000 > events.log
 ```
 
 The clock is the host's: the port's cycle clock, or `dw1000_now()`.
 The `empty` line's median, the clock's own cost, is taken off every
 other sample, floored at 0.
 
-Run a sender on another node for the whole run, `probe tx` at a short
-gap: the role takes its frames twice. Before its operations it listens
+For `spitime events`, run a sender on another node for the whole run,
+`probe tx` at a short gap. Before its operations either set listens
 up to 2 s for one frame, two double buffered, any sender's, and the
 banner says whether they came (`frame=`). The chip resets with the
 probe, and until a frame the power estimate and `rxframe` stop at a
 preamble count of 0, 16 octets short; double buffered the count is the
 host side buffer's, which after one frame is the other one. Without
-them the run goes on and warns.
+them the run goes on and warns: the calls need no frame, but with none
+`power` and `rxframe` time the short path.
 
-The lines: `SETUP`, a `SPITIME` banner, then per operation, in a fixed
-order, one `SPIOP` line per path its samples took, the most taken first:
+The lines: `SETUP`, a `SPITIME` banner, then per operation of the set,
+`empty` first, in a fixed order, one `SPIOP` line per path its samples
+took, the most taken first (here `spitime calls`):
 
 ```text
 SPITIME count=20 clock=host clock_hz=1000000000 clock_kind=elapsed frame=1 opt=-O2 sched=- governor=test driver=1.8.0 app=test firmware=- node=node role=spitime run=-
@@ -1234,10 +1251,11 @@ set of samples with the same octets and accesses: a call that took
 another branch of the driver is a line of its own rather than a sample
 lost or mixed in. The figures of a line cover every sample on it,
 those counted in `unfinished`, `other` and `aired` included. The run
-ends with `END framed= ops= kept= dropped= gave_up=`. `bytes` and `accesses` are the driver's own count
+ends with `END framed= ops= kept= dropped= gave_up=`; its `PARAMS` line
+says the set, `side=calls` or `side=events`. `bytes` and `accesses` are the driver's own count
 (`DW1000_WITH_SPI_COUNT`, which `build.sh` sets): the role needs it.
 
-The last operations time the driver's event pass,
+`spitime events` times the driver's event pass,
 `dw1000_process_events()`: `txdone`, the pass that reports a send's
 completion; `rxpass`, the pass that reports a frame with the probe's
 full read-out, the probe's own figure; and `rxpass_min`, the same with
@@ -1253,6 +1271,20 @@ sender) give the operation up, the rest of its samples refused, and
 the run warns: a run without a sender ends in seconds. A pass that
 reported something else than its event is counted in `other`, its
 time the pass's own on the host clock.
+
+With `--rearm-stamp`, the driver dates each receiver re-enable its event
+pass makes, one SPI access more a frame, and `spitime events` ends on
+one `REARM` line over the frames the probe's full read-out took (those
+of `rxpass`, and of the listen before the operations):
+
+```text
+REARM n=N min_us= median_us= p99_us= max_us= over=N other=N node= role=spitime run=
+```
+
+From each frame's end on the air (its RMARKER and the air after it) to
+the system time the driver read one SPI access after the re-enable, so
+a bound from above; `other` the stamps before the frame's end, `over`
+those past the histogram's top, 1024 us.
 
 The Pi probe keeps up to 100000 samples per operation (`count`), a
 board's build 1000: at 1000 the p99 rests on the ten slowest samples,
@@ -1524,14 +1556,17 @@ option of a command line on the `PARAMS` line made from it.
   0.05 ns, the emulation's clock having no receiver-state effect.
 - **spitime**: the spitime role against `port/emulation`, built with
   its test hook and the port's two SPI transfers wrapped by the
-  linker: that every operation has its line, in order, every sample
+  linker: that in `spitime calls` and in `spitime events` every
+  operation of the set has its line, in order, every sample
   kept, median, P99 and maximum in order; that every sample of an
   operation puts on the bus the octets its line says, single and
   double buffered, before and after a frame; that single buffered,
   after a frame, the octets are the table of `DESIGN.md`; that every
   sample, seen raw and net through a second hook, is net of the `empty`
   median, floored at 0; that a count of 0 or above 1000 is refused,
-  nothing emitted.
+  nothing emitted; and that `spitime events` with the driver's re-arm
+  stamp ends on one `REARM` line holding every frame of `rxpass`, and
+  `spitime calls` writes none.
 - **check**: the check and rxclear roles against `port/emulation`,
   built with the model's test hooks and the port's speed switch and
   SPI read wrapped by the linker: that a sound node passes the checks
@@ -1554,9 +1589,8 @@ option of a command line on the `PARAMS` line made from it.
   model receives fails `spi_rx` alone, and only while it transmits
   `spi_tx` alone, `spi_read` and `speeds` passing (the model's SPI
   fault hook, conditioned on its state); that 0 reads or more than
-  10000000 are refused, nothing emitted; and, on a sender's air, that
-  `rx` with the driver's re-arm stamp ends on one `REARM` line holding
-  every frame it received; that `rxclear` on a sender's air runs every
+  10000000 are refused, nothing emitted; that `rxclear` on a sender's
+  air runs every
   part, each reading as the bench measured, and skips single buffered
   and with no sender.
 - **options**: the grammar. The library's table (`src/args.c`), read

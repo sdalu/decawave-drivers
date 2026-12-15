@@ -1052,9 +1052,9 @@ struct dw1000_probe_rx_progress {
  * pointers hold while it is stopped.
  */
 /**
- * @brief The rx role's re-arm times: from a frame's end to the event
- *        pass's receiver re-enable, as the driver stamped it
- *        (dw1000_config_t::rx_rearm_stamp), over the frames of a run.
+ * @brief The re-arm times of a spitime events run: from a frame's end
+ *        to the event pass's receiver re-enable, as the driver stamped
+ *        it (dw1000_config_t::rx_rearm_stamp), over the frames of a run.
  */
 struct dw1000_probe_rearm {
     uint32_t n;          /**< frames stamped                            */
@@ -1067,8 +1067,8 @@ struct dw1000_probe_rearm {
 };
 
 /**
- * @brief Write the rx role's `REARM` line, once at the end of a run with
- *        stamped frames.
+ * @brief Write the `REARM` line of spitime events, once at the end of a
+ *        run with stamped frames.
  *
  * `REARM n=N min_us= median_us= p99_us= max_us= over=N other=N node=
  * role= run=`. The time runs from the frame's end on the air (its RMARKER and

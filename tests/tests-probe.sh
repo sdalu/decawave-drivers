@@ -30,11 +30,12 @@
 #             two logs they wrote: every frame paired, and an advance of
 #             0 for every condition, the emulation's clock having no
 #             receiver-state effect
-#   spitime   the spitime role against port/emulation: every
-#             operation's line, and the octets each timed call puts on
-#             the bus, counted through the port's two transfers wrapped
-#             by the linker, against the line and the table; each
-#             sample net of the empty median
+#   spitime   the spitime role against port/emulation, spitime calls
+#             and spitime events: every operation's line, and the
+#             octets each timed call puts on the bus, counted through
+#             the port's two transfers wrapped by the linker, against
+#             the line and the table; each sample net of the empty
+#             median; the events' REARM line under the re-arm stamp
 #   check     the check and rxclear roles against port/emulation: the
 #             rxclear parts on a sender's air, its skips; the checks
 #             passing, spi_tx with and without --air, each bus check

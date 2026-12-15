@@ -211,7 +211,8 @@ words_of(dw1000_probe_cmd_t cmd, bool settles, const char *except,
         [DW1000_PROBE_CMD_RX]                = { "5s" },
         [DW1000_PROBE_CMD_RXOFFSTEP_SEND]    = { "3" },
         [DW1000_PROBE_CMD_RXOFFSTEP_RECEIVE] = { "60s" },
-        [DW1000_PROBE_CMD_SPITIME]           = { "10" },
+        [DW1000_PROBE_CMD_SPITIME_CALLS]     = { "10" },
+        [DW1000_PROBE_CMD_SPITIME_EVENTS]    = { "10" },
         [DW1000_PROBE_CMD_DSEND]             = { "3" },
     };
     int n = 0;
@@ -941,24 +942,39 @@ case_rxoffstep(void)
 static const char *
 case_spitime(void)
 {
-    parse(ARGV("spitime", "1"));
+    parse(ARGV("spitime", "calls", "1"));
     WANT_GO_ON();
     CHECK(o.params.role == DW1000_PROBE_ROLE_SPITIME &&
-          o.params.spitime.count == 1);
-    parse(ARGV("--no-dblbuff", "spitime", "1000"));
+          o.params.spitime.count == 1 && !o.params.spitime.events);
+    parse(ARGV("--no-dblbuff", "spitime", "events", "1000"));
     WANT_GO_ON();
-    CHECK(o.params.spitime.count == 1000 && !o.params.dblbuff);
+    CHECK(o.params.spitime.count == 1000 && o.params.spitime.events &&
+          !o.params.dblbuff);
+    parse(ARGV("--rearm-stamp", "spitime", "events", "10"));
+    WANT_GO_ON();
+    CHECK(o.params.rearm_stamp);
 
+    parse(ARGV("spitime", "10"));
+    WANT_USAGE("probe: spitime: '10' is not calls or events");
     parse(ARGV("spitime"));
-    WANT_USAGE("probe: spitime: needs <count>");
-    parse(ARGV("spitime", "1001"));
-    WANT_USAGE("probe: spitime: <count> '1001': a whole number, 1 to 1000");
-    parse(ARGV("--gap=5ms", "spitime", "10"));
-    WANT_USAGE("probe: spitime: --gap does not apply");
-    parse(ARGV("spitime", "10", "--lead=500us"));
-    WANT_USAGE("probe: spitime: --lead does not apply (only to dsend)");
-    parse(ARGV("spitime", "10", "--rxauto"));
-    WANT_USAGE("probe: spitime: --rxauto does not apply");
+    WANT_USAGE("probe: spitime needs calls or events");
+    parse(ARGV("spitime", "calls"));
+    WANT_USAGE("probe: spitime calls: needs <count>");
+    parse(ARGV("spitime", "events", "1001"));
+    WANT_USAGE("probe: spitime events: <count> '1001': a whole number, 1 "
+               "to 1000");
+    parse(ARGV("--gap=5ms", "spitime", "calls", "10"));
+    WANT_USAGE("probe: spitime calls: --gap does not apply");
+    parse(ARGV("spitime", "events", "10", "--lead=500us"));
+    WANT_USAGE("probe: spitime events: --lead does not apply (only to "
+               "dsend)");
+    parse(ARGV("spitime", "events", "10", "--rxauto"));
+    WANT_USAGE("probe: spitime events: --rxauto does not apply");
+    parse(ARGV("--rearm-stamp", "spitime", "calls", "10"));
+    WANT_USAGE("probe: spitime calls: --rearm-stamp does not apply (only "
+               "to twr init, twr resp, rxoffstep receive, spitime events)");
+    parse(ARGV("--rearm-stamp", "rx", "1s"));
+    WANT_USAGE("probe: rx: --rearm-stamp does not apply");
     return NULL;
 }
 
@@ -1014,8 +1030,8 @@ case_check(void)
     WANT_USAGE("probe: check: --air=1: takes no value");
     parse(ARGV("--tx", "check"));
     WANT_USAGE("probe: check: unknown option --tx");
-    parse(ARGV("--air", "spitime", "10"));
-    WANT_USAGE("probe: spitime: --air does not apply (only to check)");
+    parse(ARGV("--air", "spitime", "calls", "10"));
+    WANT_USAGE("probe: spitime calls: --air does not apply (only to check)");
     parse(ARGV("--force", "rx", "1s"));
     WANT_USAGE("probe: rx: --force does not apply (only to check)");
     return NULL;
@@ -1721,9 +1737,13 @@ case_params_line(void)
         { { "probe", "--node=N6", "rxoffstep", "receive", "30s", NULL },
           { "side=receive", "seconds=30", NULL },
           " node=N6 role=rxoffstep run=" },
-        { { "probe", "--node=N7", "spitime", "77", NULL },
-          { "count=77", "frame_wait_us=2000000", "event_wait_us=1000000",
+        { { "probe", "--node=N7", "spitime", "calls", "77", NULL },
+          { "side=calls", "count=77", "frame_wait_us=2000000",
+            "event_wait_us=1000000", NULL },
+          " node=N7 role=spitime run=" },
+        { { "probe", "--node=N7", "--rearm-stamp", "spitime", "events", "5",
             NULL },
+          { "side=events", "count=5", "rearm_stamp=1", NULL },
           " node=N7 role=spitime run=" },
         { { "probe", "--node=N8", "--air", "--force", "check", "500", NULL },
           { "reads=500", "air=1", "force=1", NULL },
@@ -1789,13 +1809,14 @@ main(void)
     step("read-backs info, config, power", case_readbacks());
     step("twr init: own, peer, count",     case_twr_init());
     step("twr resp: own, count",           case_twr_resp());
-    step("twr and rxoffstep: their second word", case_twr_end());
+    step("twr, rxoffstep, spitime: their second word", case_twr_end());
     step("twr: equal addresses, bad values, the gap", case_twr_refusals());
     step("tx: count",                      case_tx());
     step("rx: a duration, or --settle",    case_rx());
     step("temperature: a duration or none", case_temperature());
     step("rxoffstep: send cycles, receive a duration", case_rxoffstep());
-    step("spitime: count, 1 to 1000",      case_spitime());
+    step("spitime calls, spitime events: count, 1 to 1000",
+         case_spitime());
     step("check: reads positional, --air and --force its own",
          case_check());
     step("rxclear: no argument, no option of its own", case_rxclear());

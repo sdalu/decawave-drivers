@@ -63,9 +63,13 @@ dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
         "rxoffstep receive", "rxoffstep", "receive",
         DW1000_PROBE_ROLE_RXOFFSTEP, false,
         "the stamps of the sender's frames (ROSTEPRX lines)" },
-    [DW1000_PROBE_CMD_SPITIME] = {
-        "spitime", "spitime", NULL, DW1000_PROBE_ROLE_SPITIME, false,
-        "time each driver operation (SPIOP lines)" },
+    [DW1000_PROBE_CMD_SPITIME_CALLS] = {
+        "spitime calls", "spitime", "calls", DW1000_PROBE_ROLE_SPITIME,
+        false, "time each driver call, no partner (SPIOP lines)" },
+    [DW1000_PROBE_CMD_SPITIME_EVENTS] = {
+        "spitime events", "spitime", "events", DW1000_PROBE_ROLE_SPITIME,
+        false, "time the event pass and the turnaround, a sender on the "
+               "air (SPIOP lines)" },
     [DW1000_PROBE_CMD_CHECK] = {
         "check", "check", NULL, DW1000_PROBE_ROLE_CHECK, false,
         "can this node be measured? one CHECK line a check, the verdict "
@@ -100,6 +104,7 @@ dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
 /* The roles whose run is listening for frames: the receiver's own
  * switches are theirs. */
 #define LISTEN  (TWR | C(RX) | C(RXOFFSTEP_RECEIVE))
+#define SPITIME (C(SPITIME_CALLS) | C(SPITIME_EVENTS))
 
 #define F(m)    ((uint16_t)offsetof(struct dw1000_probe_params, m))
 #define Z(m)    ((uint8_t)sizeof(((struct dw1000_probe_params *)0)->m))
@@ -154,7 +159,7 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .min = 1ull * SEC, .max = (uint64_t)(UINT32_MAX / 1000u) * SEC,
       .help = "how long to listen" },
     { .name = "count", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
-      .cmds = C(SPITIME), .offset = F(spitime.count),
+      .cmds = SPITIME, .offset = F(spitime.count),
       .size = Z(spitime.count), .min = 1,
       .max = DW1000_PROBE_SPITIME_COUNT_MAX,
       .help = "the samples of each operation" },
@@ -213,9 +218,10 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .cmds = LISTEN, .offset = F(rxauto), .size = Z(rxauto),
       .help = "the driver re-enables it" },
     { .name = "rearm-stamp", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
-      .cmds = LISTEN, .offset = F(rearm_stamp), .size = Z(rearm_stamp),
+      .cmds = TWR | C(RXOFFSTEP_RECEIVE) | C(SPITIME_EVENTS),
+      .offset = F(rearm_stamp), .size = Z(rearm_stamp),
       .help = "the driver dates each re-enable, one SPI access more a "
-              "frame; rx prints them on a REARM line" },
+              "frame; spitime events prints them on a REARM line" },
 
     /* --- twr ------------------------------------------------------- */
     { .name = "ss", .type = DW1000_PROBE_ARG_FLAG, .min = 1, .cmds = TWR,
@@ -1057,6 +1063,7 @@ dw1000_probe_args_parse(int argc, char *const argv[],
     a->cmd           = cmd;
     p->role          = dw1000_probe_args_cmds[cmd].role;
     p->rxoffstep_send = dw1000_probe_args_cmds[cmd].send;
+    p->spitime.events = cmd == DW1000_PROBE_CMD_SPITIME_EVENTS;
     words            = dw1000_probe_args_cmds[cmd].word != NULL ? 2 : 1;
 
     for (int i = 0; i < argc; i++) {

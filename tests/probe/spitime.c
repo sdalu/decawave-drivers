@@ -6,10 +6,11 @@
  */
 
 /*
- * The spitime role (<dw1000/probe/spitime.h>) against port/emulation.
+ * The spitime role (<dw1000/probe/spitime.h>) against port/emulation,
+ * its two sets: spitime calls and spitime events.
  *
  *  - THE LINES. A run emits its SPITIME banner, then one SPIOP line per
- *    operation, in the role's order, each with every sample kept, its
+ *    operation of its set, empty first, in the role's order, each with every sample kept, its
  *    median no less than its minimum, its P99 no less than its median,
  *    its maximum no less than its P99. An operation whose samples put
  *    different octets on the bus (frames with a bad CRC) has a line per
@@ -33,6 +34,10 @@
  *
  *  - THE COUNT. 0 and DW1000_PROBE_SPITIME_COUNT_MAX + 1 are refused,
  *    nothing emitted.
+ *
+ *  - THE RE-ARM STAMP. The events, double buffered, with the driver's
+ *    re-arm stamp on: one REARM line last, every frame of rxpass in it;
+ *    none for the calls.
  *
  * The medium is a thread in this process, the stub of the other probe
  * tests' kind: it answers every send at once and delivers the frames the
@@ -96,6 +101,7 @@ static const struct {
     const char *call;       /* call=: the public call(s) timed         */
     uint32_t    bytes;      /* LIVE: not pinned                         */
     bool        raw;        /* a difference of two spans: net is raw    */
+    bool        events;     /* spitime events'; empty is both sets'     */
 } want_ops[] = {
     { .name = "empty",
       .call = "-", .bytes = 0 },
@@ -138,20 +144,38 @@ static const struct {
       .call = "dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_rx_get_power_estimate+dw1000_rx_get_time_tracking+dw1000_rx_get_carrier_drift+dw1000_rx_get_diagnostics", .bytes = 115 },
     { .name = "txframe",
       .call = "dw1000_tx_send", .bytes = 44 },
-    { .name = "txdone",
+    { .name = "txdone", .events = true,
       .call = "dw1000_process_events", .bytes = LIVE },
-    { .name = "rxpass",
+    { .name = "rxpass", .events = true,
       .call = "dw1000_process_events", .bytes = LIVE },
-    { .name = "rxpass_min",
+    { .name = "rxpass_min", .events = true,
       .call = "dw1000_process_events", .bytes = LIVE },
-    { .name = "eof2cb_rx",
+    { .name = "eof2cb_rx", .events = true,
       .call = "dw1000_process_events", .bytes = LIVE, .raw = true },
-    { .name = "eof2cb_tx",
+    { .name = "eof2cb_tx", .events = true,
       .call = "dw1000_process_events", .bytes = LIVE, .raw = true },
-    { .name = "turnaround",
+    { .name = "turnaround", .events = true,
       .call = "dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_tx_extended_send", .bytes = LIVE, .raw = true },
 };
 #define NOPS (sizeof(want_ops) / sizeof(want_ops[0]))
+
+/* Whether want_ops[@p i] runs in the set of @p events: empty in both. */
+static bool
+in_set(unsigned i, bool events)
+{
+    return i == 0 || want_ops[i].events == events;
+}
+
+/* The operations of a set, empty included. */
+static unsigned
+nops_of(bool events)
+{
+    unsigned n = 0;
+
+    for (unsigned i = 0; i < NOPS; i++)
+	n += in_set(i, events);
+    return n;
+}
 
 /* Frames enough for a whole run: one per receiver start. */
 #define FRAMES 100000u
@@ -489,13 +513,15 @@ static struct dw1000_probe_spitime_params params = {
 
 static struct dw1000_probe_spitime_result result;
 
-/* A run, its lines collected and printed, the hook's counts fresh. */
+/* A run of the calls, or of the events, its lines collected and
+ * printed, the hook's counts fresh. */
 static void
-run(void)
+run(bool events)
 {
     nlines    = 0;
     nhooked   = 0;
     nsamples  = 0;
+    params.events = events;
     result    = dw1000_probe_spitime_run(&dw, &params, "node", collect);
     for (unsigned i = 0; i < nlines; i++)
 	printf("%s\n", lines[i]);
@@ -519,14 +545,16 @@ check_counted(const char *l, const struct hooked *h)
     return NULL;
 }
 
-/* The lines of the last run against the hook: every operation that ran,
- * in order, every sample kept and on the bus as its line says. */
+/* The lines of the last run, of the calls or of the events, against
+ * the hook: every operation of its set, in order, every sample kept and
+ * on the bus as its line says. */
 static const char *
 check_run(void)
 {
     char head[DW1000_PROBE_RECORD_MAX];
     const char *why;
-    const unsigned nops = NOPS;
+    const bool events = params.events;
+    const unsigned nops = nops_of(events);
 
     if (result.failed || result.ops != nops ||
 	result.kept != nops * COUNT || result.dropped != 0)
@@ -545,10 +573,14 @@ check_run(void)
     if (nhooked != nops)
 	return REASON("the hook saw %u operations, want %u", nhooked, nops);
 
-    for (unsigned i = 0; i < NOPS; i++) {
-	const char *l = lines[i + 1];
-	const struct hooked *h = &hooked[i];
+    for (unsigned i = 0, k = 0; i < NOPS; i++) {
+	if (!in_set(i, events))
+	    continue;
+	const char *l = lines[k + 1];
+	const struct hooked *h = &hooked[k];
 	char op[256];
+
+	k++;
 	uint64_t bytes = 0, count, med, p99, min, max;
 
 	snprintf(op, sizeof(op), "SPIOP op=%s call=%s path=0 paths=1 ",
@@ -562,7 +594,7 @@ check_run(void)
 	    strstr(l, " raw_") != NULL ||
 	    strstr(l, " unfinished=0 other=0 aired=0 ") == NULL ||
 	    strstr(l, " refused=0 ") == NULL)
-	    return REASON("line %u: %s", i + 1, l);
+	    return REASON("line %u: %s", k, l);
 	if (count != COUNT || min > med || med > p99 || p99 > max)
 	    return REASON("count or order: %s", l);
 	if (strcmp(h->name, want_ops[i].name) != 0 ||
@@ -575,7 +607,7 @@ check_run(void)
 	if ((why = check_counted(l, h)) != NULL)
 	    return why;
     }
-    if ((why = check_eof()) != NULL)
+    if (events && (why = check_eof()) != NULL)
 	return why;
     return check_net();
 }
@@ -638,9 +670,9 @@ check_net(void)
 {
     const uint64_t empty = line_field("empty", "median_ns");
 
-    if (nsamples != NOPS * COUNT)
+    if (nsamples != nops_of(params.events) * COUNT)
 	return REASON("%u samples seen, want %u", nsamples,
-		      (unsigned)(NOPS * COUNT));
+		      nops_of(params.events) * COUNT);
     for (unsigned i = 0; i < nsamples; i++) {
 	const struct sample *x = &samples[i];
 	const uint64_t off = strcmp(x->op, "empty") != 0 && !op_raw(x->op)
@@ -850,13 +882,14 @@ step_no_frame(void)
     pthread_mutex_lock(&stub.lock);
     stub.skip = 1 + 2 * COUNT;
     pthread_mutex_unlock(&stub.lock);
-    run();
+    run(false);
     if ((why = check_run()) != NULL || (why = banner_frame(false)) != NULL)
 	return why;
     if (line_bytes("power") != 9 || line_bytes("rxframe") != 99)
 	return REASON("power %" PRIu64 ", rxframe %" PRIu64 ", want 9, 99",
 		      line_bytes("power"), line_bytes("rxframe"));
-    return NULL;
+    run(true);
+    return check_run();
 }
 
 /* After a frame, single buffered: the table, and the immediate sends
@@ -869,24 +902,27 @@ step_table(void)
 
     if ((why = receive_frames(FRAMES)) != NULL)
 	return why;
-    pthread_mutex_lock(&stub.lock);
-    stub.sent = 0;
-    pthread_mutex_unlock(&stub.lock);
-    run();
-    if ((why = check_run()) != NULL || (why = banner_frame(true)) != NULL)
-	return why;
-    for (unsigned i = 0; i < NOPS; i++)
-	if (want_ops[i].bytes != LIVE &&
-	    line_bytes(want_ops[i].name) != want_ops[i].bytes)
-	    return REASON("%s: %" PRIu64 " octets, want %" PRIu32,
-			  want_ops[i].name, line_bytes(want_ops[i].name),
-			  want_ops[i].bytes);
-    pthread_mutex_lock(&stub.lock);
-    sent = stub.sent;
-    pthread_mutex_unlock(&stub.lock);
-    if (sent != 4 * COUNT)
-	return REASON("%u frames on the air, want %d (txstart, txframe, "
-		      "txdone, eof2cb_tx)", sent, 4 * COUNT);
+    for (int events = 0; events < 2; events++) {
+	pthread_mutex_lock(&stub.lock);
+	stub.sent = 0;
+	pthread_mutex_unlock(&stub.lock);
+	run(events);
+	if ((why = check_run()) != NULL || (why = banner_frame(true)) != NULL)
+	    return why;
+	for (unsigned i = 0; i < NOPS; i++)
+	    if (in_set(i, events) && want_ops[i].bytes != LIVE &&
+		line_bytes(want_ops[i].name) != want_ops[i].bytes)
+		return REASON("%s: %" PRIu64 " octets, want %" PRIu32,
+			      want_ops[i].name, line_bytes(want_ops[i].name),
+			      want_ops[i].bytes);
+	pthread_mutex_lock(&stub.lock);
+	sent = stub.sent;
+	pthread_mutex_unlock(&stub.lock);
+	if (sent != 2 * COUNT)
+	    return REASON("%u frames on the air, want %d (%s)", sent,
+			  2 * COUNT, events ? "txdone, eof2cb_tx"
+					    : "txstart, txframe");
+    }
     return NULL;
 }
 
@@ -907,7 +943,7 @@ step_unfinished(void)
     pthread_mutex_unlock(&stub.lock);
     /* A muted send's pass waits for nothing: 20 ms, not the 1 s default */
     params.event_wait_us = 20000;
-    run();
+    run(false);
     params.event_wait_us = 0;
     pthread_mutex_lock(&stub.lock);
     stub.mute_every = 0;
@@ -952,7 +988,7 @@ step_badcrc(void)
     stub.bad_every = 2;
     stub.delivered = 0;
     pthread_mutex_unlock(&stub.lock);
-    run();
+    run(true);
     pthread_mutex_lock(&stub.lock);
     stub.bad_every = 0;
     pthread_mutex_unlock(&stub.lock);
@@ -996,7 +1032,7 @@ step_future(void)
     pthread_mutex_lock(&stub.lock);
     stub.future = true;
     pthread_mutex_unlock(&stub.lock);
-    run();
+    run(true);
     pthread_mutex_lock(&stub.lock);
     stub.future = false;
     pthread_mutex_unlock(&stub.lock);
@@ -1020,7 +1056,7 @@ step_nosender(void)
 
     receive_frames(0);
     params.event_wait_us = 20000;
-    run();
+    run(true);
     params.event_wait_us = 0;
     if (result.gave_up != nrx)
 	return REASON("%" PRIu32 " operations given up, want %u",
@@ -1049,7 +1085,7 @@ step_dblbuff(void)
 
     if ((why = receive_frames(FRAMES)) != NULL)
 	return why;
-    run();
+    run(false);
     if ((why = check_run()) != NULL || (why = banner_frame(true)) != NULL)
 	return why;
     /* Double buffered, the count is RX_FINFO of the host side buffer:
@@ -1057,6 +1093,46 @@ step_dblbuff(void)
     if (line_bytes("power") != 21 || line_bytes("rxframe") != 102)
 	return REASON("power %" PRIu64 ", rxframe %" PRIu64 ", want 21, 102",
 		      line_bytes("power"), line_bytes("rxframe"));
+    run(true);
+    return check_run();
+}
+
+static dw1000_config_t config;
+
+/* The events with the driver's re-arm stamp on, double buffered, where
+ * the event pass re-enables the receiver: one REARM line, last, holding
+ * every frame of rxpass, the one pass that takes the probe's full
+ * read-out, stamped (n) or with a stamp before its end (other); the
+ * calls, and a run without the stamp, none. The times themselves are
+ * the bench's: the stub stamps its frames on a clock of its own. */
+static const char *
+step_rearm(void)
+{
+    unsigned n, other, min, med, max;
+    const char *last;
+
+    receive_frames(FRAMES);
+    run(false);
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], "REARM ", 6) == 0)
+	    return REASON("a REARM line, no stamp: %s", lines[i]);
+    config.rx_rearm_stamp = 1;
+    run(false);
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], "REARM ", 6) == 0) {
+	    config.rx_rearm_stamp = 0;
+	    return REASON("a REARM line, the calls: %s", lines[i]);
+	}
+    run(true);
+    config.rx_rearm_stamp = 0;
+    last = nlines ? lines[nlines - 1] : "";
+    if (sscanf(last, "REARM n=%u min_us=%u median_us=%u p99_us=%*u"
+	       " max_us=%u over=%*u other=%u", &n, &min, &med, &max,
+	       &other) != 5 ||
+	strstr(last, " node=node role=spitime run=-") == NULL)
+	return REASON("the last line is not REARM: %s", last);
+    if (n + other < COUNT || max < med || med < min)
+	return REASON("REARM, at least %d frames: %s", COUNT, last);
     return NULL;
 }
 
@@ -1095,11 +1171,18 @@ stub_start(const char *path, pthread_t *thread)
  * defaults, given to the role alone, its PARAMS line says each of them,
  * its SETUP line the build, one END line closes it (tests/probe/repro.h). */
 static const char *
-step_repro(void)
+repro_side(bool events)
 {
     struct dw1000_probe_spitime_params p = params;
-    static const char *const want[] = {
-	"count=3", "frame_wait_us=1000", "event_wait_us=20000",
+    static const char *const calls[] = {
+	"side=calls", "count=3", "frame_wait_us=1000", "event_wait_us=20000",
+	"channel=5", "bitrate=6800", "prf=64", "preamble=128", "pac=8",
+	"tx_code=10", "rx_code=10", "sfd=standard", "tx_antd=16436",
+	"rx_antd=16436", "tx_power_req_db=7.5", "dblbuff=0", "rxauto=0",
+	"rearm_stamp=0", "rt=1", NULL,
+    };
+    static const char *const ev[] = {
+	"side=events", "count=3", "frame_wait_us=1000", "event_wait_us=20000",
 	"channel=5", "bitrate=6800", "prf=64", "preamble=128", "pac=8",
 	"tx_code=10", "rx_code=10", "sfd=standard", "tx_antd=16436",
 	"rx_antd=16436", "tx_power_req_db=7.5", "dblbuff=0", "rxauto=0",
@@ -1111,16 +1194,29 @@ step_repro(void)
     p.count         = 3;
     p.frame_wait_us = 1000;
     p.event_wait_us = 20000;
+    p.events        = events;
     repro_clear();
     const struct dw1000_probe_spitime_result r =
 	dw1000_probe_spitime_run(&dw, &p, "node", collect);
     if (r.failed)
 	return "refused";
     if (strstr(end_line, "END framed=") != end_line ||
-	!repro_has(end_line, "gave_up=4"))
+	!repro_has(end_line, events ? "gave_up=4" : "gave_up=0"))
 	return REASON("END: %s", end_line);
     return repro_check(setup_line, params_line, end_line, end_lines,
-		       "node", "spitime", want);
+		       "node", "spitime", events ? ev : calls);
+}
+
+/* A run's log reproduces it: the role run with values that are not the
+ * defaults, given to the role alone, its PARAMS line says each of them,
+ * its SETUP line the build, one END line closes it (tests/probe/repro.h);
+ * the calls, then the events. */
+static const char *
+step_repro(void)
+{
+    const char *why = repro_side(false);
+
+    return why != NULL ? why : repro_side(true);
 }
 
 int
@@ -1135,7 +1231,7 @@ main(void)
     static struct dw1000_ioline ioline_irq   = { .line = DW1000_IOLINE_IRQ };
     static struct dw1000_ioline ioline_reset = { .line = DW1000_IOLINE_RESET };
     static dw1000_spi_driver_t  spi;
-    static dw1000_config_t config = {
+    config = (dw1000_config_t){
 	.spi              = &spi,
 	.irq              = &ioline_irq,
 	.reset            = &ioline_reset,
@@ -1186,18 +1282,21 @@ main(void)
 
     step("count 0, above the most refused, nothing emitted",
 	 step_count_refused());
-    step("single buffered, no frame yet: every operation, its octets on"
-	 " the bus", step_no_frame());
-    step("single buffered, after a frame: the table", step_table());
-    step("a send left without its completion: counted unfinished",
+    step("single buffered, no frame yet: every operation of the calls and"
+	 " of the events, its octets on the bus", step_no_frame());
+    step("single buffered, after a frame: the table, the calls and the"
+	 " events", step_table());
+    step("calls: a send left without its completion: counted unfinished",
 	 step_unfinished());
-    step("frames with a bad CRC: counted other, the pass's time",
+    step("events: frames with a bad CRC: counted other, the pass's time",
 	 step_badcrc());
-    step("no sender: the passes give up, the run ends",
+    step("events, no sender: the passes give up, the run ends",
 	 step_nosender());
-    step("frames stamped ahead: the latency is other, the pass's time",
+    step("events: frames stamped ahead: the latency is other, the pass's"
+	 " time",
 	 step_future());
-    step("reproducible from its log: spitime", step_repro());
+    step("reproducible from its log: spitime calls, spitime events",
+	 step_repro());
 
     config.dblbuff = 1;
     dw1000_hardreset(&dw);
@@ -1209,6 +1308,8 @@ main(void)
     step("double buffered, after two frames: its octets on the bus, the"
 	 " whole power estimate and read-out",
 	 step_dblbuff());
+    step("events with the re-arm stamp: one REARM line, every rxpass frame"
+	 " in it", step_rearm());
 
     dw1000_txrx_off(&dw);
     dw1000_emulation_stop(emulation);
