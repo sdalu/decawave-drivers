@@ -14,9 +14,10 @@
 %   receiver row: on; off from rx_ok while ACC_MEM is read (about
 %                 1.7 ms), dw1000_txrx_idle() to dw1000_rx_start(); on
 %   dim:          reply1, t_rp to t_sr, longer by the read
-%   sources:      probe/src/capture.c:190-204 (cir_read), :303-314
-%                 (rx_ok), probe/include/dw1000/probe/exchange.h:186-197,
-%                 probe/README.md:572-585
+%   sources:      probe/src/capture.c (cir_read, cir_capture),
+%                 probe/include/dw1000/probe/exchange.h
+%                 (dw1000_probe_twr_params::cir), probe/README.md,
+%                 "The CIR lines"
 %
 % Requires in preamble:
 %   packages:  tikz, xcolor-solarized, siunitx

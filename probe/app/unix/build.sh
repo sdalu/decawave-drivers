@@ -124,7 +124,8 @@ done
     # ask for; the run's default stays the standard one (src/radio.c).
     set -- "$@" -DDW1000_WITH_PROPRIETARY_SFD=1
     # An instrument, so the dsend role reports the host latency on its
-    # END line; no other role makes a delayed send, so none pays for it.
+    # END line. A delayed send through the driver's send (dsend, spitime)
+    # and a delayed start the chip refuses pay one SYS_TIME read more.
     set -- "$@" -DDW1000_WITH_PROFILING=1
     # The accumulator read, so that --cir is there to ask for; a run
     # without it reads nothing, and the 8 KiB CIR mode holds cost a Pi

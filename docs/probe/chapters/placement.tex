@@ -200,13 +200,15 @@ The line is therefore three-way:
       \item Channel, PRF, PAC, preamble length, both codes, bitrate, the
         SFD bit, both antenna delays and the requested power.
       \item The sampling interval and duration.
-      \item The node name. The origin has a slot for a run id, but no API
-        carries one yet, so \texttt{run=} prints \texttt{-}.
+      \item The node name and the run's id (\texttt{run=}), which it
+        gives the roles with \texttt{dw1000\_probe\_run\_set()}.
       \item The exchange count.
       \item The settle window length and count, its threshold and its
         give-up time.
-      \item The command surface and the mapping of verbs to roles.
-      \item How the parameter struct gets filled.
+      \item The values it starts the parser from, and its own options
+        (the Pi's \texttt{--node}, \texttt{--run}, \texttt{--rt}). The
+        grammar, the mapping of verbs to roles and the usage text are the
+        library's, from one table (\texttt{probe/src/args.c}).
       \item The pin and build wiring.
     \end{itemize}
 \end{description}

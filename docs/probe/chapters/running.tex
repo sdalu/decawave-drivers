@@ -43,6 +43,73 @@ probe [options] info | config | power
   A duration takes its unit: 10ms, 1.5ms, 300us, 60s.
 \end{lstlisting}
 
+Each role answers one question (\cref{tab:running-roles}).
+A variant of a role is an option of it, not a role of its own: \texttt{twr --listen}, \texttt{seq --listen}, \texttt{--len}, \texttt{temperature --settle}.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}Xl@{}}
+    \toprule
+    Role & The question & Section \\
+    \midrule
+    \texttt{check} & can this node be measured? & \cref{sec:running-check} \\
+    \texttt{rxclear} & what does a status clear do to a frame, both buffers held? & \cref{sec:running-rxclear} \\
+    \texttt{twr init}, \texttt{twr resp} & what distance, power and clock offset does an exchange between two nodes give? & \cref{sec:running-twr} \\
+    \texttt{tx} & a plain traffic source: frames on a schedule & \cref{sec:running-settle,sec:running-deaf} \\
+    \texttt{rx} & what does a listening node receive and reject, and when has its die settled? & \cref{sec:running-settle} \\
+    \texttt{temperature} & what does the die do with the radio stopped? & \cref{sec:running-settle} \\
+    \texttt{dsend} & what delayed-send lead can this host afford under a chosen load? & \cref{sec:running-lead} \\
+    \texttt{seq send}, \texttt{seq receive} & how does a frame sent after a given radio history look to another chip? & \cref{sec:running-seq} \\
+    \texttt{spitime calls} & what does one driver call cost the host? & \cref{sec:running-spitime} \\
+    \texttt{spitime events} & what does a frame or a completion cost the host? & \cref{sec:running-spitime} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The roles and the question each answers. \texttt{info}, \texttt{config} and \texttt{power} are read-backs, not roles (\cref{sec:running-readbacks}).}\label{tab:running-roles}
+\end{table}
+
+\paragraph{The grammar.}
+The library parses the words from one table.
+The table is \texttt{probe/src/args.c}; the interface is \texttt{include/dw1000/probe/args.h}.
+So every platform that calls it accepts one grammar:
+
+\begin{lstlisting}[style=out]
+[options] <verb> [<word>] <positional>... [options]
+
+  verb word    the role: twr init, seq send, tx, dsend, info, ...
+  positional   the role's own, in table order: an address, a count,
+               a duration; a count is always positional
+  option       --name or --name=value, anywhere; -- ends them
+\end{lstlisting}
+
+Each option and each positional is one row of the table: its name, its type, the roles that take it, its range, its default and its help line.
+A name may have several rows, one per meaning: \texttt{--gap} has four (\cref{tab:running-one}).
+\Cref{tab:running-types} lists the types a value is typed as.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Type & As typed & Stored \\
+    \midrule
+    flag & \texttt{--ss} & the row's value \\
+    count & \texttt{--warmup=7}, \texttt{30} & a whole number in the row's range \\
+    duration & \texttt{--gap=10ms}, \texttt{60s} & microseconds, or seconds for a field held in seconds \\
+    durations & \texttt{--sweep=100us,0.2ms} & one to the row's most, and how many \\
+    pair & \texttt{--leads=17ms,2ms}, \texttt{--cpu=300us/1ms} & two durations \\
+    listen & \texttt{--listen=400us,100us} & a listen and an idle, the idle \texttt{0us} when left out \\
+    enum & \texttt{--io}, \texttt{--io=rearm} & the word; a bare option takes the row's \\
+    reply & \texttt{--reply-lead=3ms} & the duration, and the reply mode \\
+    address & \texttt{0xc939} & 0x0001 to 0xffff \\
+    radio & \texttt{--channel=5} & the radio's field, by the driver's rules \\
+    power & \texttt{--power=12.5} & 0 to 30.5 on the \qty{0.5}{\dB} grid, or \texttt{auto} \\
+    degrees & \texttt{--settle-threshold=0.2} & hundredths of a degree, 0.01 to 655.35 \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The types of a value.}\label{tab:running-types}
+\end{table}
+
 \begin{table}[htbp]
   \centering
   \small
@@ -71,7 +138,9 @@ probe: tx: --gap=10: a duration takes its unit, us, ms or s, 0us to 4294967295us
 \end{lstlisting}
 
 A duration is a number and its unit, \texttt{us}, \texttt{ms} or \texttt{s}, with decimals as long as it is a whole number of microseconds (\texttt{1.5ms}); a field held in seconds takes whole seconds.
-A bare number is refused.
+A bare number is refused, so that a number is never read in the wrong unit.
+A missing or extra positional is refused too, and so are the combinations a role cannot run, each with one line naming why.
+The exit status of a refused command is 1.
 The \texttt{PARAMS} keys keep their unit in their names (\texttt{gap\_us}, \texttt{seconds}), whatever unit the command was typed in.
 A count is always a positional argument.
 
@@ -84,15 +153,16 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \toprule
     Option & Meaning \\
     \midrule
-    \texttt{--power=<dB>|auto} & transmit power, \qtyrange{0}{30.5}{\dB} on the \qty{0.5}{\dB} grid (default \texttt{auto}) \\
+    \texttt{--power=DB|auto} & transmit power, \qtyrange{0}{30.5}{\dB} on the \qty{0.5}{\dB} grid (default \texttt{auto}) \\
+    \texttt{--dblbuff} & double-buffered receive (the Pi's default) \\
+    \texttt{--no-dblbuff} & single-buffered, to compare against \\
+    \midrule
     \texttt{--node=NAME} & the name emitted lines carry (default: the hostname) \\
     \texttt{--run=ID} & the run's id, \texttt{run=} on every line (default: the UTC time to the second and the node, \texttt{20261215T143201-rpi-a}) \\
-    \texttt{--dblbuff} & double-buffered receive (default) \\
-    \texttt{--no-dblbuff} & single-buffered, to compare against \\
     \texttt{--rt} & the probe's threads \texttt{SCHED\_FIFO} 48, below the kernel's interrupt threads, its memory locked; wants root (\cref{sec:running-lead}) \\
     \bottomrule
   \end{tabularx}
-  \caption{The options every role takes.}\label{tab:running-every}
+  \caption{The options every role takes. The three below the rule are the Pi shell's own, which the library's parser hands it as no row of its table names them.}\label{tab:running-every}
 \end{table}
 
 \begin{table}[htbp]
@@ -121,16 +191,16 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
 \begin{table}[htbp]
   \centering
   \small
-  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+  \begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}
     \toprule
-    Option & Meaning \\
+    Option & Roles & Meaning \\
     \midrule
-    \texttt{--rxauto} & the chip re-enables the receiver after each frame (\texttt{RXAUTR}) \\
-    \texttt{--no-rxauto} & the driver re-enables it (default) \\
-    \texttt{--rearm-stamp} & the driver dates each re-enable, one SPI access more a frame; \texttt{spitime events} prints them on a \texttt{REARM} line \\
+    \texttt{--rxauto} & \texttt{twr}, \texttt{rx}, \texttt{seq receive} & the chip re-enables the receiver after each frame (\texttt{RXAUTR}) \\
+    \texttt{--no-rxauto} & \texttt{twr}, \texttt{rx}, \texttt{seq receive} & the driver re-enables it (the Pi's default) \\
+    \texttt{--rearm-stamp} & \texttt{twr}, \texttt{seq receive}, \texttt{spitime events} & the driver dates each re-enable, one SPI access more a frame; \texttt{spitime events} prints them on a \texttt{REARM} line \\
     \bottomrule
   \end{tabularx}
-  \caption{The receiver's options, which \texttt{twr init}, \texttt{twr resp}, \texttt{rx} and \texttt{seq receive} take.}\label{tab:running-listen}
+  \caption{The receiver's options. \texttt{twr} is both ends.}\label{tab:running-listen}
 \end{table}
 
 \begin{table}[htbp]
@@ -353,8 +423,8 @@ A stress that would land at or above the kernel's threaded interrupt handlers (\
 \texttt{--rt}, which every role takes, is off unless asked for.
 Every run says which scheduling it had, as the kernel has it rather than as the options asked:
 \begin{itemize}
-  \item its \texttt{Scheduling:} line at start: \texttt{SCHED\_FIFO 48, memory locked} under \texttt{--rt}, \texttt{SCHED\_FIFO 49} under a plain \texttt{chrt -f 49}, or \texttt{ordinary};
-  \item on every \texttt{SETUP} line, \texttt{sched=}, and on every \texttt{PARAMS} line, \texttt{rt=}.
+  \item on its \texttt{SETUP} line, \texttt{sched=}: \texttt{fifo/48} under \texttt{--rt}, \texttt{fifo/49} under a plain \texttt{chrt -f 49}, \texttt{rr/}N under \texttt{SCHED\_RR}, or \texttt{other};
+  \item on its \texttt{PARAMS} line, \texttt{rt=}: 1 under \texttt{--rt}, the only case where the memory is locked.
 \end{itemize}
 Under \texttt{--rt}, the probe's threads run \texttt{SCHED\_FIFO} 48 with the memory locked.
 Those threads are the sender (which runs every role, and takes the chip's events itself) and bitters' GPIO thread.
@@ -392,7 +462,7 @@ END failed=0 attempted=5000 started=S busy=B refused=R completed=C
     late_first=F late_retry=Y lat_n=n lat_over=k lat_p50_us=a
     lat_p95_us=b lat_p99_us=c lat_max_us=d txstrt_p50_us=-
     txstrt_p95_us=- txstrt_p99_us=- txstrt_max_us=- node=rpi-c
-    role=dsend run=-
+    role=dsend run=20261215T143201-rpi-c
 \end{lstlisting}
 
 \begin{table}[htbp]
@@ -492,10 +562,8 @@ The cycle's options are the sender's (\cref{tab:running-seq}).
 \end{table}
 
 The leads and the lists are durations, each with its unit (\texttt{--leads=8ms,1.5ms}, \texttt{--sweep=100us,0.2ms}), from \qty{1}{\us} to \qty{40}{\ms}; a list holds eight values at most.
-The long lead must be above \qty{1}{\ms}, the margin by which X is taken back short of its instant.
+The short lead must be at least \qty{1}{\ms}, the least margin by which X is taken back short of its instant, and below the long lead.
 Both leads and every \texttt{--dsweep} value must be above the frame's preamble airtime, which the sender checks once the radio is up: a lead within it is refused before anything is sent (\texttt{a lead is not above the preamble airtime}).
-
-The Zephyr board does not run the role yet (\cref{tab:platforms}).
 
 \section{The spitime role}\label{sec:running-spitime}
 
@@ -541,8 +609,6 @@ The operations, in run order, \texttt{empty} first in each set:
 
 The driver call of each is the \texttt{call} of its line (\cref{tab:output-spiop}).
 
-The Zephyr board does not run the role yet.
-
 \section{The check role}\label{sec:running-check}
 
 The \texttt{check} role answers one question: can this node be measured?
@@ -556,13 +622,37 @@ probe --node=rpi-d check --force         # a chip that fails the bring-up
 \end{lstlisting}
 \end{minipage}\par
 
-Ten checks, one \texttt{CHECK check=} line each, in this order: \texttt{reset}, \texttt{spi\_read}, \texttt{spi\_write}, \texttt{spi\_long}, \texttt{speeds}, \texttt{spi\_rx}, \texttt{spi\_tx}, \texttt{irq}, \texttt{clock}, \texttt{tempvbat}.
+Ten checks, one \texttt{CHECK check=} line each, in the order of \cref{tab:running-checks}.
 Each line ends \texttt{result=ok}, \texttt{fail} or \texttt{skip}.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Check & What it proves \\
+    \midrule
+    \texttt{reset} & the reset line reaches the chip (\texttt{dw1000\_hardreset\_check()}) \\
+    \texttt{spi\_read} & \texttt{DEV\_ID} reads \texttt{0xDECA0130}, \texttt{reads} times, at the high speed \\
+    \texttt{spi\_write} & \texttt{EUI} and \texttt{DX\_TIME} take patterns and give them back \\
+    \texttt{spi\_long} & \texttt{USR\_SFD}, 41 octets, the same \\
+    \texttt{speeds} & the three above at the low speed, then at the high one, a tenth of the reads each \\
+    \texttt{spi\_rx} & \texttt{DEV\_ID} reads, \texttt{reads} times, the receiver on \\
+    \texttt{spi\_tx} & the same between sends, a frame every 32 reads; skipped without \texttt{--air} \\
+    \texttt{irq} & the IRQ line follows \texttt{SYS\_MASK} \\
+    \texttt{clock} & \texttt{SYS\_TIME} runs at its nominal rate against the host's clock \\
+    \texttt{tempvbat} & the die temperature and the supply are in the probe's bounds \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The checks of the \texttt{check} role, in run order.}\label{tab:running-checks}
+\end{table}
+
 The \texttt{CHECK result=} line is the verdict: \texttt{ok} when no check failed.
 The exit status says the same: 0 for \texttt{ok}, 2 for \texttt{fail}.
 \texttt{spi\_tx} skips without \texttt{--air}: with it, a frame every 32 reads goes on the air, some 313 frames for 10000 reads.
 \texttt{--force} goes on past a failed bring-up: the bus checks run, and the five that need an initialised chip skip with \texttt{reason=no-init}.
-What each check proves, and its keys, are in \texttt{probe/README.md} and \texttt{probe/DESIGN.md}, ``The check role''.
+A skipped check (no reset line, no IRQ line the port reads, \texttt{CPLOCK} clear, \texttt{spi\_tx} without \texttt{--air}) does not fail the verdict.
+Each check's keys are in \texttt{include/dw1000/probe/check.h} and \texttt{src/check.c}.
 
 \section{The rxclear role}\label{sec:running-rxclear}
 
@@ -580,11 +670,13 @@ probe --node=rpi-b rxclear
 Seven parts of 10 trials each, one \texttt{RXCLEAR part=} line each: \texttt{full}, \texttt{narrow}, \texttt{release}, \texttt{release\_rxoff}, \texttt{clear\_up}, \texttt{decode}, \texttt{off}.
 It is a measurement, not a verdict.
 Single buffered, with \texttt{RXAUTR} set, or with no frame in the first trial's \qty{50}{\ms}, it measures nothing: one \texttt{RXCLEAR} line with its \texttt{reason=} and \texttt{result=skip}, and the exit status 2.
-The parts and their keys are in \texttt{probe/README.md}, ``The rxclear role''.
+What each part's trial does is in \texttt{include/dw1000/probe/rxclear.h}, its keys in \texttt{src/rxclear.c}.
 
 \section{The rawest transmit: \texttt{PROBE\_TXTEST}}\label{sec:running-txtest}
 
 On the Pi, the environment variable \texttt{PROBE\_TXTEST=N} replaces the role with the rawest transmit there is.
-It sends N frames (100 when N is not a positive number), each written, started and polled until it is out.
+It sends N frames (100 when N is not a positive number), \qty{200}{\ms} apart, each written, started and polled on \texttt{TXFRS} until it is out.
 It bypasses the exchange, the receiver and the event pass.
+It ends on one line, \texttt{TXTEST: S/N started, D saw TXFRS}, and writes no \texttt{SETUP}, \texttt{PARAMS} or \texttt{END}.
 A listener that hears these and not the exchange points at the exchange; one that hears neither points at bring-up.
+It stays in the Pi application, not a role: \texttt{check --air} sends through \texttt{dw1000\_tx\_send()} and the event pass, so it does not cover a send polled on \texttt{TXFRS} with no event pass.

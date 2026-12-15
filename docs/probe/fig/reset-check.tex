@@ -14,8 +14,9 @@
 %            0xDECA0130; read 2 8 ms after the release: must be 0xDECA0130
 %   dims:    1 ms (pull to rel), 8 ms (rel to after), above the signal
 %   table:   the return values 0, -1, -2, -3 under the signal
-%   sources: hw/drivers/dw1000/src/dw1000.c:1207-1235,
-%            hw/drivers/dw1000/include/dw1000/dw1000.h:1512-1541
+%   sources: hw/drivers/dw1000/src/dw1000.c and
+%            hw/drivers/dw1000/include/dw1000/dw1000.h
+%            (dw1000_hardreset_check)
 %
 % Requires in preamble:
 %   packages:  tikz, xcolor-solarized, siunitx

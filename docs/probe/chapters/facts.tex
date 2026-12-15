@@ -102,8 +102,8 @@ four, and a steady climb is exactly what the rule is there to refuse
     that it is a pure function of what it was fed.
   \item Its output is a \texttt{SETTLE} line per window rather than a
     \texttt{TEMP} line per reading. This bounds a settle run's lines by
-    its give-up time: thirty-two at the defaults, which a board's buffer
-    holds.
+    its give-up time: thirty-two at the defaults
+    (\texttt{dw1000\_probe\_settle\_lines()}).
 \end{itemize}
 
 \section{The threshold is below one reading}\label{sec:facts-threshold}

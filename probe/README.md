@@ -13,6 +13,50 @@ This file is the *how*. [`DESIGN.md`](DESIGN.md) is the *why*: what the
 exchange looks like, what each timestamp means, and why the pieces are
 split the way they are.
 
+## The roles
+
+Each role answers one question. A variant of a question is an option of
+its role, not a role of its own (`twr --listen`, `seq --listen`,
+`--len`, `temperature --settle`).
+
+```text
+probe
+├── one node alone
+│   ├── check: can this node be measured?
+│   ├── temperature: what does the die do, the radio stopped?
+│   ├── rx: what does a listening receiver take, and the die?
+│   ├── tx: a plain traffic source, one frame a slot
+│   ├── dsend: what delayed-send lead can this host afford?
+│   └── spitime calls: what does each driver call cost?
+├── one node, a tx sender on the air
+│   ├── rxclear: what does a status clear do to a held frame?
+│   └── spitime events: what does a frame or a completion cost?
+├── two nodes, one log each
+│   ├── twr init, twr resp: the distance, every timestamp
+│   └── seq send, seq receive: a frame after a given history
+└── read-backs: info, config, power
+```
+
+| Role             | Its options                                                                   | Its lines                               |
+| :--------------- | :---------------------------------------------------------------------------- | :-------------------------------------- |
+| `check`          | `--air`, `--force`                                                            | `CHECK`                                 |
+| `temperature`    | `--settle`, `--settle-*`                                                      | `TEMP`, `SETTLE`                        |
+| `rx`             | `--settle`, `--settle-*`, `--rxauto`                                          | `TEMP`, `SETTLE`                        |
+| `tx`             | `--gap`, `--len`, `--jitter`                                                  | `TEMP`                                  |
+| `dsend`          | `--lead`, `--gap`, `--io`, `--cpu`                                            | `TEMP`                                  |
+| `spitime calls`  | none of its own                                                               | `SPITIME`, `SPIOP`                      |
+| `spitime events` | `--rearm-stamp`                                                               | `SPITIME`, `SPIOP`, `REARM`             |
+| `rxclear`        | none of its own                                                               | `RXCLEAR`                               |
+| `twr init`       | `--ss`, `--warmup`, `--cir`, `--len`, `--gap`, `--listen=poll:…`, `--rxauto`, `--rearm-stamp` | `TWR`, `CIR`, `STATS` |
+| `twr resp`       | `--ss`, `--cir`, `--len`, `--reply-lead`, `--reply-wait`, `--listen=report:…`, `--rxauto`, `--rearm-stamp` | `READY`, `TWRR`, `CIR`, `STATS` |
+| `seq send`       | `--leads`, `--gap`, `--rxon`, `--idleoff`, `--cancel`, `--len`, `--listen`, `--dsweep`, `--sweep`, `--onsweep` | `SEQ`, `TEMP`, `SEQTX` |
+| `seq receive`    | `--rxauto`, `--rearm-stamp`                                                   | `SEQ`, `SEQRX`                          |
+
+Every role also takes the radio options and writes `SETUP`, `PARAMS`
+and `END` ([A run's log reproduces it](#a-runs-log-reproduces-it)).
+`--rxauto` stands for the pair `--rxauto`, `--no-rxauto`, and
+`--settle-*` for the four `--settle-` values. `--help` is the full list.
+
 ## What is here
 
 ```text
@@ -86,9 +130,9 @@ else: sleep, wait and wake, threads and pinning, and the line sink.
 The probe's state (the capture ring, the counts, the stress) is
 file-static: one chip instance per process.
 
-The same `src/` runs under Zephyr: the Zephyr application is this code
-with a different probe OSAL and a shell around it, not a second implementation. Every role and every
-read-back lives here, so the two applications differ only in how a
+The same `src/` is what a Zephyr application builds, over
+`port/zephyr`'s probe OSAL: not a second implementation. Every role and
+every read-back lives here, so two applications differ only in how a
 value reaches the role; see [Two platforms, one instrument](#two-platforms-one-instrument).
 
 ## Running it
@@ -165,7 +209,7 @@ arguments:
   <cycles>              seq send: the cycles to send; 1 to 4294967295
   <duration>            seq receive: how long to listen; 1s to 4294967s
   <count>               spitime calls, spitime events: the samples of each
-                        operation; 1 to 1000
+                        operation; 1 to 100000
   <reads>               check: the DEV_ID reads of spi_read, spi_rx and
                         spi_tx; speeds makes a tenth at each speed; 1 to
                         10000000; default 10000
@@ -398,12 +442,26 @@ does. It separates a sender's idle state from the acquisition of its
 frame (`DW1000.md`, "A long frame sent more than about 100 µs after a
 TRXOFF loses its data"), and measures how long an idle before a long
 frame stays clean. Each end takes the frame it sends whose time the
-exchange leaves free:
+exchange leaves free: the initiator its POLL (`--listen=poll:…`),
+inside `--gap`; the responder its REPORT (`--listen=report:…`), inside
+the 2 ms pause. The frame keeps its time: the window is scheduled back
+from it, and ends where the frame's writes begin:
 
 ```text
-          ◂─ LISTEN ─▸◂─ IDLE ─▸
-receiver  ▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░
-          RXENAB      TRXOFF    the frame's time: its writes, TXSTRT
+        initiator                                     responder
+            │                                             │
+  ┬         │ the last exchange's end                     │
+  │         │                                             │
+  │ --gap   │ ▓▓▓ LISTEN: the receiver on                 │
+  │         │ ░░░ IDLE: TRXOFF, the radio idle            │
+  │         │ the POLL written, sent                      │
+  ┴         │ ── POLL ──────────────────────────────────▸ │  t_sp t_rp
+            │ ◂────────────────────────────── RESPONSE ── │  t_sr t_rr
+            │ ── FINAL ─────────────────────────────────▸ │  t_sf t_rf  ┬
+            │                 LISTEN: the receiver on ▓▓▓ │             │
+            │            IDLE: TRXOFF, the radio idle ░░░ │             │ 2 ms
+            │                    the REPORT written, sent │             │
+            │ ◂──────────────────────────────── REPORT ── │             ┴
 ```
 
 | FRAME | End | The frame's time | LISTEN + IDLE at most |
@@ -532,8 +590,10 @@ to the read after TXSTRT, under `DW1000_WITH_PROFILING_TXSTRT`. Each is
 `-` with no sample, or in a build without the histogram. A `--gap` not
 above the lead and the frame's airtime is a frame still waiting when
 the next is due, and the next is refused, not started. The Pi
-application is built with `DW1000_WITH_PROFILING` for this; `seq send`
-is the only other role that makes a delayed send.
+application is built with `DW1000_WITH_PROFILING` for this. It costs one
+`SYS_TIME` read more in a delayed send through the driver's send
+(`dsend`, `spitime`) and in a delayed start the chip refuses as too
+late (`seq send`, `twr resp` under `--reply-lead`).
 
 `behind=`, which every `tx` and `dsend` run counts, dates each frame as
 it comes to its send with the bus held. G is the gap less the lead (0
@@ -697,7 +757,7 @@ The second is the finer by a factor of thirty to fifty
 (`hw/drivers/dw1000/DESIGN.md` compares them), and it needs the
 chip's automatic receiver re-enable off when double buffered: with it
 on, the chip clears the integrator first and the field prints `-`. The
-Pi application has it off; the Zephyr application has it on. Either corrects the
+Pi application has it off (`--no-rxauto`, its default). Either corrects the
 single-sided estimate the way a ranging stack would, with `e` the
 offset as a ratio: `(round1 - reply1 × (1 - e)) / 2`, where
 `round1 = t_rr - t_sp` and `reply1 = t_sr - t_rp`. On a four-frame
@@ -773,11 +833,22 @@ Every role writes three lines besides its measurements, so that its log
 alone says what ran, how and with what result:
 
 ```text
-SETUP   the radio read back off the chip, the build, the host
-PARAMS  every value the run was given, defaults filled in, the command
-…       the role's own lines
-END     the role's results, its last line
+┌───────────────────────────────────────────────────────────────────────────┐
+│         a run's log: every line closes on node= role= [end=] run=         │
+├──────────────────┬─────────────────────────────────────┬──────────────────┤
+│ Line             │ Holds                               │ Goes out         │
+├──────────────────┼─────────────────────────────────────┼──────────────────┤
+│ SETUP            │ the radio off the chip, build, host │ at the start     │
+│ PARAMS           │ every value the role ran with       │ at the start     │
+│ PARAMS cmd_part= │ the command, 160 octets a line      │ at the start     │
+│ …                │ the role's own lines                │ the run's buffer │
+│ END              │ the role's results, by key          │ the buffer, last │
+└──────────────────┴─────────────────────────────────────┴──────────────────┘
 ```
+
+`SETUP` and `PARAMS` go straight to the line sink before anything is in
+flight; the role's lines and `END` go through the run's buffer, `END`
+last (`include/dw1000/probe/run.h`).
 
 Every role's first line is `SETUP`, the radio the run had, read back
 off the chip (`pac` apart, which the chip holds only as a tuned word, so
@@ -1091,6 +1162,31 @@ probe --node=rpi-d seq receive 60s > rx.log
 probe --node=rpi-b --listen=400us,200us --len=127 seq send 150 > tx.log
 ```
 
+One cycle, in send order, each frame after the `--gap` (10 ms) that
+follows the completion of the one before; an option adds its row:
+
+```text
+I D I X I D I     always: D at the short lead, X, D at the long lead
+Y I W I           --idleoff: Y, then W idle the long lead
+C I               --cancel
+L I               --listen
+D I …             --dsweep: one pair a lead
+W I …             --sweep: one pair an idle time
+V I …             --onsweep: one pair an on time
+I                 with the next cycle's first I, a pair with nothing between
+```
+
+The L frame's history, without `--rxon` (with it, the receiver is on
+through the gaps too):
+
+```text
+tx    I                                       L            I
+    ──┼───────────────────────────────────────┼────────────┼─▸
+      │◂─ 10 ms ──▸│◂── LISTEN ───▸│◂─ IDLE ─▸│◂─ 10 ms ──▸│
+rx    ░░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░
+                RXENAB             TRXOFF       written, sent
+```
+
 The sender's lines: `SETUP`, a `SEQ` banner, then per cycle a
 `TEMP` line and one `SEQTX` line per frame, in send order:
 
@@ -1352,8 +1448,9 @@ the system time the driver read one SPI access after the re-enable, so
 a bound from above; `other` the stamps before the frame's end, `over`
 those past the histogram's top, 1024 us.
 
-The Pi probe keeps up to 100000 samples per operation (`count`), a
-board's build 1000: at 1000 the p99 rests on the ten slowest samples,
+The Pi probe keeps up to 100000 samples per operation (`count`,
+`build.sh` sets `DW1000_PROBE_SPITIME_COUNT_MAX`), a build without the
+setting 1000: at 1000 the p99 rests on the ten slowest samples,
 too few for a scheduler's tail. Repeat whole runs to see their spread.
 
 `bytes` depends on the build and the configuration: double buffering
@@ -1544,25 +1641,29 @@ nothing, 0 otherwise. Why each part, and what the bench found, is in
 
 ## Two platforms, one instrument
 
-Both applications run the roles in `src/`; what differs is the shell
-around them. Both register the probe's four radio callbacks
-(`include/dw1000/probe/callbacks.h`) in the driver's configuration and
-no callback of their own: the re-arm and every count a role reports
-are the probe's.
+Every role and every read-back is in `src/`; what differs between
+platforms is the application around them. The Pi application registers
+the probe's four radio callbacks (`include/dw1000/probe/callbacks.h`)
+in the driver's configuration and no callback of its own: the re-arm
+and every count a role reports are the probe's.
 
-| | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
-| :-- | :-- | :-- |
-| roles | `twr init` `twr resp` `tx` `dsend` `rx` `temperature` `seq` `spitime` `check` `rxclear` | the same but `dsend`, `spitime`, `check` and `rxclear`, plus `temp` as an old name for `temperature` |
-| read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
-| radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
-| settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
-| role options | anywhere, the library's parser (`args.h`) | after them, its own parser; the two addresses are options too |
-| a setting lasts | one invocation, defaults every time | until changed: settings stick |
-| run length | unbounded: the line buffer grows | the 64-line buffer: twr counts up to 60, `rx`/`temperature` up to 62 s, the settle give-up up to 62 windows |
+| Platform          | Built by                                    | Probe OSAL            | Roles                          |
+| :---------------- | :------------------------------------------ | :-------------------- | :----------------------------- |
+| Raspberry Pi      | `app/unix/build.sh`                         | `port/posix`          | every role, and the read-backs |
+| `port/emulation`  | `make tests-probe` (`tests/tests-probe.sh`) | `port/posix`          | every role                     |
+| a Zephyr board    | its application, outside this tree          | `port/zephyr`         | the application's choice       |
 
-A board refuses a run its buffer cannot hold rather than lose its end.
-`tx` lasts as long as its frames take, so a board checks it against the
-gaps alone and says afterwards if lines were lost.
+The Pi application parses its argv with the library's parser
+(`include/dw1000/probe/args.h`); every value starts from the defaults on
+each invocation, its line buffer grows, and the antenna delays default
+to 16475 ticks each way. `PROBE_TXTEST` is the Pi application's alone.
+For a board, this tree ships the sources (`dw1000.cmake`:
+`DW1000_PROBE_SOURCES`, `DW1000_PROBE_ZEPHYR_SOURCES`) and two
+provisions: the parser starts from the params it is given and reports
+which rows the words named (`dw1000_probe_args::given`), so that a
+caller can keep its own settings; and `dw1000_probe_settle_lines()`
+counts a settle run's lines, so that a host buffering a run in fixed
+memory can refuse one that would not fit.
 
 ## What `make tests` proves
 

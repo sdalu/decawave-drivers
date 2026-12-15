@@ -42,10 +42,10 @@ TWR seq=0 t_sp=... t_rp=... t_sr=... t_rr=... t_sf=... t_rf=...
     init_ttck_ppm=-1.712 init_rxtofs=57 init_rxttcki=33292288
     init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=... ... resp_cir_pwr=... init_rxpacc=... ... init_cir_pwr=...
-    xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr end=init run=-
+    xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr end=init run=b12
 STATS tx_power_db=7.5 ... ok=30 of=30 rx_frames=70 drop_unwatched=0 ... rx_rejected=0 ...
-      init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c role=twr end=init run=-
-END attempted=30 ok=30 node=rpi-c role=twr end=init run=-
+      init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c role=twr end=init run=b12
+END attempted=30 ok=30 node=rpi-c role=twr end=init run=b12
 \end{lstlisting}
 
 The numbers in this example are illustrative.
@@ -84,9 +84,9 @@ The \texttt{rej\_} keys (\cref{tab:output-rej}) split \texttt{rx\_rejected} by t
 \end{table}
 
 \paragraph{Provenance.}
-Every line ends with its provenance: \texttt{node=} (the \texttt{--node} name) and, where there is one, \texttt{role=}, then \texttt{run=}.
-The two ends of the ranging exchange print \texttt{role=twr} and, right after it, \texttt{end=init} or \texttt{end=resp}; no other role prints \texttt{end=}.
-The \texttt{run=} value is \texttt{-} in every line, because no API carries a run id yet.
+Every line ends with its provenance: \texttt{node=} (the \texttt{--node} name) and, where there is one, \texttt{role=}, then \texttt{run=} (\cref{sec:output-setup}).
+The two ends of the ranging exchange print \texttt{role=twr} and, right after it, \texttt{end=init} or \texttt{end=resp}; the two ends of the seq role print \texttt{end=send} or \texttt{end=receive}; no other role prints \texttt{end=}.
+\texttt{run=} is the run's id, \texttt{-} only where the application gave none.
 
 \section{The responder's view: \texttt{TWRR}}\label{sec:output-twrr}
 
@@ -95,7 +95,7 @@ So a loss can be given a direction, which the initiator's record alone cannot do
 
 \begin{lstlisting}[style=out]
 TWRR xseq=2 heard=pf sent=rt final_rxpacc=... ... final_cir_pwr=...
-     reply=lead reply_us=8000 node=rpi-d role=twr end=resp run=-
+     reply=lead reply_us=8000 node=rpi-d role=twr end=resp run=b12
 \end{lstlisting}
 
 \begin{itemize}
@@ -169,7 +169,7 @@ All three are in \unit{ppm}, positive when the responder's clock runs fast.
 The second is the finer by a factor of thirty to fifty. % hw/drivers/dw1000/DESIGN.md compares them
 It needs the chip's automatic receiver re-enable off when double buffered.
 With it on, the chip clears the integrator first and the field prints \texttt{-}.
-The Pi application has it off; the Zephyr application has it on.
+The Pi application has it off unless given \texttt{--rxauto}.
 
 Either corrects the single-sided estimate the way a ranging stack would, with $e$ the offset as a ratio:
 \[
@@ -260,8 +260,17 @@ Both ends must run a probe with the same frame header (\cref{ch:record}).
 
 \section{\texttt{SETUP} and \texttt{PARAMS}}\label{sec:output-setup}
 
-A run's log alone says what ran: every role writes \texttt{SETUP} and \texttt{PARAMS} first and \texttt{END} last (\cref{sec:output-summary}).
-Every line ends with its origin, in one order: \texttt{node=}, \texttt{role=}, \texttt{end=} for the two ends of the exchange, then \texttt{run=}, the run's id: \texttt{--run}, or by default the UTC time to the second and the node (\texttt{20261215T143201-rpi-a}), so that the two ends' logs of one run join by hand.
+A run's log alone says what ran, so that every finding can be reproduced from its log: every role writes \texttt{SETUP} and \texttt{PARAMS} first and \texttt{END} last (\cref{sec:output-summary}).
+
+\begin{lstlisting}[style=out]
+SETUP ...                 the radio off the chip; the build, host, scheduling
+PARAMS ...                every value the role ran with, defaults filled in
+PARAMS cmd_part=1/N ...   the command as typed, in parts
+...                       the role's own lines
+END ...                   what the run amounted to, as keys
+\end{lstlisting}
+
+Every line ends with its origin, in one order: \texttt{node=}, \texttt{role=}, \texttt{end=} for the two ends of \texttt{twr} and of \texttt{seq}, then \texttt{run=}, the run's id: \texttt{--run}, or by default the UTC time to the second and the node (\texttt{20261215T143201-rpi-a}), so that the two ends' logs of one run join by hand.
 
 Every role's first line is \texttt{SETUP}: the radio the run had, read back off the chip.
 \texttt{pac} is the exception: the chip holds it only as a tuned word, so it comes from the driver's applied configuration.
@@ -347,12 +356,12 @@ Such a reading carries the driver's offset for it (\texttt{dw1000\_read\_temp\_v
 A settle run:
 
 \begin{lstlisting}[style=out]
-TEMP elapsed_s=0.0 temp_cdeg=3012 vbat_mv=3298 ... node=rpi-d role=rx run=-
-SETTLE window=1 elapsed=30.0 mean=3105 spread=- threshold=20 state=unsettled node=rpi-d role=rx run=-
+TEMP elapsed_s=0.0 temp_cdeg=3012 vbat_mv=3298 ... node=rpi-d role=rx run=b12
+SETTLE window=1 elapsed=30.0 mean=3105 spread=- threshold=20 state=unsettled node=rpi-d role=rx run=b12
 ...
-SETTLE window=9 elapsed=270.0 mean=3388 spread=14 threshold=20 state=settled node=rpi-d role=rx run=-
-TEMP elapsed_s=270.1 temp_cdeg=3378 vbat_mv=3297 ... node=rpi-d role=rx run=-
-END failed=0 elapsed_s=270.1 received=0 rejected=0 overruns=0 settle=settled node=rpi-d role=rx run=-
+SETTLE window=9 elapsed=270.0 mean=3388 spread=14 threshold=20 state=settled node=rpi-d role=rx run=b12
+TEMP elapsed_s=270.1 temp_cdeg=3378 vbat_mv=3297 ... node=rpi-d role=rx run=b12
+END failed=0 elapsed_s=270.1 received=0 rejected=0 overruns=0 settle=settled node=rpi-d role=rx run=b12
 \end{lstlisting}
 
 \texttt{spread} is the largest minus the smallest of the last four window means.
@@ -363,7 +372,9 @@ Why means and not readings, and why the spread and not each step, is in \cref{pa
 
 Each role's last line is \texttt{END}: what the run amounted to, the role's results as keys (\cref{tab:output-end}).
 The shell prints no summary of its own.
-\texttt{failed=1} is a run whose receiver did not start after its \texttt{SETUP} line; a run refused before it writes no line at all, says why on stderr and exits 2.
+\texttt{failed=1} is a run whose receiver did not start after its \texttt{SETUP} line (\texttt{dsend} under \texttt{--io}, \texttt{rx}, \texttt{seq receive}).
+A run refused before its \texttt{SETUP} line writes no line at all, \texttt{END} included, and says why on stderr.
+The Pi's exit status is 0 for a run, 1 for a command the parser refused, 2 for a run refused or failed once the chip was touched (and for \texttt{check}'s \texttt{fail}).
 \texttt{settle=} is the settle rule's verdict, \texttt{-} without \texttt{--settle}.
 For \texttt{rx}, \texttt{received=} and \texttt{rejected=} separate corrupt frames from no frames, and \texttt{overruns=} counts the times both buffers were held and frames were lost; the chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
 For \texttt{seq send}, the counts are those of \cref{tab:output-seqtx}'s \texttt{status}; for \texttt{tx}, \cref{sec:running-summary} gives each count's meaning.
@@ -439,7 +450,7 @@ The CIR is collected for analysis and never sent over the air.
 Each node logs what it received, and the two logs are joined afterwards on \texttt{xseq}, like the \texttt{TWRR} lines:
 
 \begin{lstlisting}[style=out]
-CIR xseq=7 frame=response fp_index=... rxpacc=... len=4064 data=... node=rpi-c role=twr end=init run=-
+CIR xseq=7 frame=response fp_index=... rxpacc=... len=4064 data=... node=rpi-c role=twr end=init run=b12
 \end{lstlisting}
 
 \begin{table}[htbp]
@@ -487,12 +498,12 @@ Both ends must be given \texttt{--cir} for the two pauses to agree.
 
 \section{The sequence lines: \texttt{SEQTX} and \texttt{SEQRX}}\label{sec:output-seq}
 
-The sender's lines are \texttt{SETUP}, a \texttt{SEQ} banner, then per cycle a \texttt{TEMP} line and one \texttt{SEQTX} line per frame, in send order:
+The sender's lines are \texttt{SETUP} and \texttt{PARAMS}, a \texttt{SEQ} banner, then per cycle a \texttt{TEMP} line and one \texttt{SEQTX} line per frame, in send order:
 
 \begin{lstlisting}[style=out]
-SEQ cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 len=0 listen_us=- listen_idle_us=- dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=seq end=send run=-
-SEQTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=seq end=send run=-
-SEQTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=seq end=send run=-
+SEQ cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 len=0 listen_us=- listen_idle_us=- dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=seq end=send run=b12
+SEQTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=seq end=send run=b12
+SEQTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=seq end=send run=b12
 \end{lstlisting}
 
 The banner repeats the cycle's values in microseconds (\texttt{first\_us} the long lead, \texttt{fired\_us} the short one) and says which code made the run:
@@ -526,7 +537,7 @@ The banner repeats the cycle's values in microseconds (\texttt{first\_us} the lo
 The receiver's banner is \texttt{SEQ seconds=...} with the same three identities, then one \texttt{SEQRX} line per frame of the role's it heard:
 
 \begin{lstlisting}[style=out]
-SEQRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=... node=rpi-d role=seq end=receive run=-
+SEQRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=... node=rpi-d role=seq end=receive run=b12
 \end{lstlisting}
 
 \texttt{kind}, \texttt{seq}, \texttt{cycle}, \texttt{index} and \texttt{lead\_us} are the frame's, as the sender sent them.
@@ -634,7 +645,7 @@ A run with the receiver never on has no off time: it is read by its advance and 
 
 \section{The operation lines: \texttt{SPITIME} and \texttt{SPIOP}}\label{sec:output-spitime}
 
-The \texttt{spitime} role (\cref{sec:running-spitime}) writes \texttt{SETUP}, a \texttt{SPITIME} banner, then per operation of its set, in run order, one \texttt{SPIOP} line per path its samples took, the most taken first; \texttt{spitime events} under \texttt{--rearm-stamp} then a \texttt{REARM} line.
+The \texttt{spitime} role (\cref{sec:running-spitime}) writes \texttt{SETUP} and \texttt{PARAMS}, a \texttt{SPITIME} banner, then per operation of its set, in run order, one \texttt{SPIOP} line per path its samples took, the most taken first; \texttt{spitime events} under \texttt{--rearm-stamp} then a \texttt{REARM} line; \texttt{END} last.
 Here the banner and one line, from the emulation, 20 samples:
 
 \begin{lstlisting}[style=out]

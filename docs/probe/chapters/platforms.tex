@@ -2,35 +2,37 @@
 
 \section{Two platforms, one instrument}\label{sec:platforms-two}
 
-Both applications run the roles in \texttt{src/}; what differs is the shell around them (\cref{tab:platforms}).
-Both register the probe's four radio callbacks (\texttt{include/dw1000/probe/callbacks.h}) in the driver's configuration, and no callback of their own.
+Every role is in \texttt{src/}; what differs between platforms is the shell around it.
+A shell registers the probe's four radio callbacks (\texttt{include/dw1000/probe/callbacks.h}) in the driver's configuration, and no callback of its own.
 The re-arm and every count a role reports are the probe's.
+\Cref{tab:platforms} is the Raspberry Pi's shell, \texttt{app/unix}.
 
 \begin{table}[htbp]
   \centering
   \small
-  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
     \toprule
-     & Raspberry Pi (\texttt{app/unix}) & Zephyr board (\texttt{probe} shell noun) \\
+     & Raspberry Pi (\texttt{app/unix}) \\
     \midrule
-    roles & \texttt{twr init} \texttt{twr resp} \texttt{tx} \texttt{dsend} \texttt{rx} \texttt{temperature} \texttt{seq} \texttt{spitime} \texttt{check} \texttt{rxclear} & the same but \texttt{dsend}, \texttt{spitime}, \texttt{check} and \texttt{rxclear}, plus \texttt{temp} as an old name for \texttt{temperature} \\
-    read-backs & \texttt{info} \texttt{config} \texttt{power} & the same, plus \texttt{radio}; \texttt{power <dB>} and \texttt{radio <options>} also set \\
-    radio & the options of \cref{tab:running-radio} & the same options, on a role or on \texttt{probe radio}; antenna delays default to 16433 \\
-    settings & node, addresses, radio, power, buffering hold for the process & \texttt{probe node}, \texttt{probe addr}, \texttt{probe radio}, \texttt{probe power}, \texttt{probe dblbuff} \\
-    role options & anywhere, the library's parser (\texttt{args.h}) & after them, its own parser; the two addresses are options too \\
-    a setting lasts & one invocation, defaults every time & until changed: settings stick \\
-    run length & unbounded: the line buffer grows & the 64-line buffer: twr counts up to 60, \texttt{rx}/\texttt{temperature} up to \qty{62}{\s}, the settle give-up up to 62 windows \\
+    roles & every one: \texttt{twr init} \texttt{twr resp} \texttt{tx} \texttt{dsend} \texttt{rx} \texttt{temperature} \texttt{seq send} \texttt{seq receive} \texttt{spitime calls} \texttt{spitime events} \texttt{check} \texttt{rxclear} \\
+    read-backs & \texttt{info} \texttt{config} \texttt{power} \\
+    grammar & the library's parser (\texttt{args.h}), the options anywhere; \texttt{--node}, \texttt{--run} and \texttt{--rt} its own \\
+    defaults & the library's, but double buffered, and antenna delays of 16475 ticks each way \\
+    a setting lasts & one invocation, defaults every time \\
+    run length & unbounded: the line buffer grows \\
     \bottomrule
   \end{tabularx}
-  \caption{The two applications.}\label{tab:platforms}
+  \caption{The Pi application.}\label{tab:platforms}
 \end{table}
 
-A board refuses a run its buffer cannot hold rather than lose its end.
-\texttt{tx} lasts as long as its frames take, so a board checks it against the gaps alone and says afterwards if lines were lost.
+A board's shell calls the same parser with its own starting values, its sticky settings, and keeps only the values the words named (\texttt{dw1000\_probe\_args::given}).
+A board holds a run's lines in fixed memory.
+It refuses a run its buffer cannot hold rather than lose its end: \texttt{dw1000\_probe\_settle\_lines()} counts a settle run's lines for that check.
 
 \section{What \texttt{make tests} proves}\label{sec:platforms-tests}
 
-\texttt{make tests-probe} runs five tests, none needing hardware.
+\texttt{make tests-probe} runs seven tests, none needing hardware.
+Each role's test runs the role once under a described run whose values are not the defaults, and checks that its log alone reproduces it: the \texttt{PARAMS} line holds each value, the \texttt{SETUP} line the build identity, one \texttt{END} line closes it, each line ending with the run's id (\texttt{tests/probe/repro.h}).
 
 \paragraph{format.}
 The line format, the arithmetic behind it, the settle rule, and the CIR line's base64, against \texttt{port/emulation}, with no radio at all.
@@ -43,11 +45,7 @@ The roles against \texttt{port/emulation}:
   \item that an initiator, against a stand-in responder, resolves a four-frame and a single-sided exchange and records the responder's numbers as REPORT brought them, and records \texttt{no-report} and \texttt{no-response} when those frames do not come;
   \item that \texttt{--len} puts each end's frames on the medium at the padded length, and at their own length without it, the far end taking them and the initiator's records unchanged but for the stub's clock;
   \item that \texttt{tx} is told of every frame it sent;
-  \item that \texttt{dsend} sends each one delayed, zeroes the driver's too-late counters first, and counts a frame whose retry was refused too;
-        counts a send refused as busy apart;
-        refuses \texttt{--io} without keep-on, and with it hears more frames than it sends, and none without \texttt{--io};
-        runs under a stress it stops after;
-        and ends on the driver's counters and latency figures;
+  \item that \texttt{dsend} sends each frame delayed, zeroes the driver's too-late counters first, counts a frame whose retry was refused too and a send refused as busy apart, refuses \texttt{--io} without keep-on, hears more frames than it sends with \texttt{--io} and none without, runs under a stress it stops after, and ends on the driver's counters and latency figures;
   \item that \texttt{rx} counts received and rejected frames apart, that \texttt{rx --settle} ends on the rule's verdict, and that \texttt{temperature} samples as asked and \texttt{temperature --settle} ends on the rule's verdict;
   \item that the radio options take what the driver takes and refuse what it refuses, the combination included, and that the \texttt{SETUP} line follows a reconfiguration;
   \item built a third time with the accumulator read, that CIR mode writes each end's two CIR lines an exchange between exchanges, with the content the model's accumulator was given, single and double buffered, and a third frame as a lost CIR, where the default build refuses the mode.
@@ -64,6 +62,13 @@ The seq role's test (\texttt{tests/probe/seq.c}), against \texttt{port/emulation
   \item then, where a Ruby is installed, \texttt{tools/seq-analyse.rb} on the two logs: every frame heard and paired, every kind a condition, every advance 0 within \qty{0.05}{\ns}, the emulation's clock having no receiver-state effect (\cref{sec:seq-emulation}).
 \end{itemize}
 
+\paragraph{spitime.}
+The test is \texttt{tests/probe/spitime.c}.
+It runs \texttt{spitime calls} and \texttt{spitime events} against \texttt{port/emulation} and checks every operation's line, and the octets each timed call puts on the bus, counted through the port's two transfers wrapped by the linker, against the line; each sample net of the \texttt{empty} median; the events' \texttt{REARM} line under \texttt{--rearm-stamp}.
+
+\paragraph{check.}
+The \texttt{check} and \texttt{rxclear} roles against \texttt{port/emulation} (\texttt{tests/probe/check.c}): the checks passing, \texttt{spi\_tx} with and without \texttt{--air}, each bus check failing on reads the model's SPI fault hook damages, the \texttt{irq} check, and a count out of range refused; the \texttt{rxclear} parts on a sender's air, and its skips.
+
 \paragraph{options.}
 The grammar. The library's table (\texttt{src/args.c}), read row by row so that a row added is checked with no line of the test: each default leaves the defaults as they were, each option accepted by the roles its rows name and refused by every other one, each range's ends taken and one past them refused, each duration refused bare, in an unknown unit or below a microsecond.
 Then the Unix shell's argv (\texttt{parse\_args()}, in \texttt{app/unix/options.c}) on it: every verb and its arguments, the checks across options, a value given twice, this host's own options, and each refusal's message and exit code.
@@ -75,7 +80,7 @@ Pinning must leave the caller and its thread on one processor and give the set b
 The test is built natively, and on FreeBSD also as a Linux binary when \texttt{/compat/linux} has a compiler, so both of the file's spellings run.
 
 \medskip
-Neither application is built by \texttt{make tests}: the Pi's needs bitters and Linux, the board's a Zephyr workspace.
+No application is built by \texttt{make tests}: the Pi's needs bitters and Linux, a board's a Zephyr workspace.
 The tests link \texttt{exchange.c}, and they build with no Zephyr tree in sight.
 That link is itself the check that \texttt{exchange.c} has no Zephyr coupling.
 

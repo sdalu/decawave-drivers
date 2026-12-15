@@ -382,10 +382,12 @@ Each item is something the bench needed and could not get from a board.
    sender is one, so the default measures the host a stack meets, and
    `--rt`, named by `rt=` and `sched=`, is a second instrument beside it, the
    stress kept one level above the sender and below the kernel's
-   interrupt threads. Only this
-   role makes a delayed send through the driver's send, so only the Pi
-   application is built with `DW1000_WITH_PROFILING`, and no other run
-   pays for it.
+   interrupt threads. The Pi
+   application is built with `DW1000_WITH_PROFILING`, and only this
+   role reports its figures. The cost is one `SYS_TIME` read more in a
+   delayed send through the driver's send (`dsend`, `spitime`) and in a
+   delayed start the chip refuses as too late (`seq send`, `twr resp`
+   under `--reply-lead`).
 
 7. **A frame after a given radio history, seen by another chip.** The
    `seq` role: a sender's fixed cycle of frames, each after its own
@@ -416,6 +418,44 @@ Each item is something the bench needed and could not get from a board.
    is what makes a board-to-host pair measurable at all. It holds for
    every role and every read-back: all of them are in `probe/src`, and
    a shell only chooses the values it hands them.
+
+## One question a role
+
+Each role answers one question, and its name says which. A variant of
+a question is an option of its role, never a role of its own: twr's
+and seq's `--listen`, `--len` on twr, tx and seq send, `temperature
+--settle`.
+
+| Role                  | Its question                                        |
+| :-------------------- | :-------------------------------------------------- |
+| `check`               | can this node be measured?                          |
+| `rxclear`             | what does a status clear do to a held frame?        |
+| `twr init`, `twr resp`| the distance, with every timestamp behind it        |
+| `tx`                  | none: a plain traffic source, the others' sender    |
+| `rx`                  | what does a listening receiver take, and the die?   |
+| `temperature`         | what does the die do, the radio stopped?            |
+| `dsend`               | what delayed-send lead can this host afford?        |
+| `seq send`, `seq receive` | how does a frame after a given history look to another chip? |
+| `spitime calls`       | what does each driver call cost?                    |
+| `spitime events`      | what does a frame or a completion cost the host?    |
+
+Where two roles look alike, what separates them:
+
+- **`tx` and `dsend`.** `tx` sends immediately, one frame a slot: the
+  sender `rxclear`, `spitime events` and `dsend --io` run beside.
+  `dsend` sends every frame delayed, and its `END` line carries the
+  driver's delayed-send counters and latency.
+- **`rx` and `seq receive`.** `rx` counts frames and logs none; `seq
+  receive` writes one `SEQRX` line per frame of the seq sender.
+- **`spitime calls` and `spitime events`.** The calls need no partner;
+  the event pass needs a sender's frames.
+- **`check` and `rxclear`.** `check` is a verdict on the node, its
+  exit status 2 when one check failed; `rxclear` measures what the chip
+  does, one line per part.
+
+`PROBE_TXTEST` stays in the Pi application, outside the roles: it
+polls `TXFRS` with no event pass, which `check --air`, sent through
+`dw1000_tx_send()` and the event pass, does not cover.
 
 ## The exchange
 
@@ -890,7 +930,7 @@ END     the role's result struct, by key
   them. A shell that passed a role something its params do not say
   still gets a true line. What only the shell holds (the radio as
   asked, the requested power, `rt`, `force`) prints `-` when it set no
-  params, so that a board not yet describing its runs prints `-`
+  params, so that an application that describes no params prints `-`
   rather than a default it did not use.
 - **One struct for every role.** `struct dw1000_probe_params` holds
   every option of every role, so one parser fills it on every platform
@@ -967,21 +1007,17 @@ its exchange is over, and neither retries.
 
 ## Interface
 
-The console shell on a board; argv and stdout on a Linux host. A
-measurement is: attach with the command that selects the role and the
-power, then capture the console for the duration. Set-then-measure is
-the order the bench already uses. On Zephyr the commands register under
-one top-level noun, `probe`, with subcommands named after the roles.
+Argv and stdout on a Linux host; a board's console is its
+application's. A measurement is: the command that selects the role and
+its values, then the output captured for the duration. On a host every
+invocation starts from the defaults, and its line buffer grows.
 
-The two shells differ in one way worth stating, because it is a
-difference of behaviour and not of spelling: **a board's settings
-stick, a host's do not.** On a board, node name, addresses, transmit
-power and double buffering hold until changed, whether by their own
-command or by a role's option, because a board is a long-lived shell
-and every console attachment is expensive. On a host every invocation
-starts from the defaults. A host's line buffer grows; a board's holds
-64 lines, and a board refuses a run that would not fit rather than lose
-its end.
+The library leaves room for a host whose settings outlive a run, as a
+long-lived console does: the parser starts from the params it is given
+and reports which rows the words named, and
+`dw1000_probe_settle_lines()` counts a settle run's lines, so that a
+host buffering a run in fixed memory refuses one that would not fit
+rather than lose its end.
 
 **Records are buffered and dumped after the run, never emitted inline.**
 The reference does this because a write that blocked between the frames

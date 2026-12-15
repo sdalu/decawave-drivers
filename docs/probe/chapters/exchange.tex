@@ -5,6 +5,8 @@
 \section{What the probe does}\label{sec:exchange-does}
 
 Each item is something the bench needs and a board does not give.
+Each role answers one question (\cref{tab:running-roles}); a variant of
+a role is an option of it, not a role of its own.
 
 \begin{enumerate}
   \item \textbf{One record per exchange attempt, machine-readable.} One
@@ -71,12 +73,17 @@ inside it, and the stress thread never touches the chip.
 
 The sender is an ordinary thread unless \texttt{--rt} makes it
 real-time. A stack's sender is an ordinary thread, so the default
-measures the host a stack meets. \texttt{--rt}, named in the summary, is
+measures the host a stack meets. \texttt{--rt}, named on the \texttt{PARAMS} line (\texttt{rt=}), is
 a second instrument beside it: the stress is kept one level above the
 sender and below the kernel's interrupt threads.
 
-Only this role makes a delayed send through the driver's send. Only the Pi application is therefore
-built with \texttt{DW1000\_WITH\_PROFILING}, and no other run pays for it.
+The Pi application is built with \texttt{DW1000\_WITH\_PROFILING}, so
+every Pi run carries it. Only \texttt{dsend} reports its figures. What it
+costs is one more \texttt{SYS\_TIME} read: in every delayed send through
+the driver's send, which \texttt{dsend} and \texttt{spitime} make, and in
+every delayed start the chip refuses as too late, which \texttt{seq send}
+and a \texttt{twr resp} under \texttt{--reply-lead} can meet. Every other
+send pays nothing.
 
 \section{The double-sided exchange}\label{sec:exchange-ds}
 
@@ -107,22 +114,27 @@ Three consequences are built in, not discovered.
   \item[Six instants, three of them carried in a frame.] $t_{sp}$,
     $t_{rr}$ and $t_{sf}$ are the initiator's own. $t_{rp}$, $t_{sr}$ and
     $t_{rf}$ are the responder's, and travel in REPORT. POLL, RESPONSE and
-    FINAL carry no payload. A frame cannot carry its own transmit instant,
-    so the instants go in a frame of their own: REPORT.
+    FINAL carry no instants. A frame cannot carry its own transmit
+    instant, so the instants go in a frame of their own: REPORT. Under
+    \texttt{--len} each end pads the frames it sends with zeros, which
+    the receiving end ignores.
   \item[REPORT is untimed, so it waits.] It takes no timestamp. The
     responder sends it after a fixed pause
     (\texttt{report\_delay\_us} in \texttt{dw1000\_probe\_twr\_params},
     \qty{2}{\ms}) that leaves the initiator all the time it needs to have
     its receiver up, on any platform and in either receive mode. Every
     combination of single and double buffering at the two ends resolves.
+    A single-sided run with \texttt{--cir} at both ends pauses
+    \texttt{report\_delay\_cir\_us} instead, \qty{4}{\ms}: the initiator
+    reads RESPONSE's CIR before it arms its receiver for REPORT.
   \item[Only the initiator emits the record.] It holds both ends' numbers
     because REPORT brought them. The responder's temperature, voltage,
     receive power and first-path power ride in REPORT beside its instants,
     so reporting \emph{both} dies' readings is a wire-format requirement,
-    not two local reads. The responder emits \texttt{READY}, a
-    \texttt{STATS} line of its own, and one \texttt{TWRR} line per POLL it
-    heard (what it heard and sent of the exchange, the FINAL's receive
-    diagnostics with it), and no records. The initiator's record cannot
+    not two local reads. The responder emits \texttt{READY}, one
+    \texttt{TWRR} line per POLL it heard (what it heard and sent of the
+    exchange, the FINAL's receive diagnostics with it), a \texttt{STATS}
+    line and an \texttt{END} line of its own, and no records. The initiator's record cannot
     tell a lost POLL from a lost RESPONSE; the two logs joined on
     \texttt{xseq} can (\cref{sec:record-xseq}).
 \end{description}
@@ -332,8 +344,10 @@ The responder's count is therefore a ceiling. It counts every POLL the
 responder answers, the initiator's warm-up included, which the responder
 cannot tell from the rest. It must be at least the initiator's count plus
 its warm-up, or the initiator's last exchanges go unanswered. The
-responder's \texttt{STATS} line, with \texttt{of=} the POLLs it answered,
-says which ended the run.
+responder's \texttt{END} line, \texttt{polled=} the POLLs it heard and
+\texttt{answered=} those it answered, says which ended the run; its
+\texttt{STATS} line carries the same two as \texttt{of=} and
+\texttt{ok=}.
 
 An unbounded wait would be the one failure this instrument could not
 report: absence, indistinguishable from a responder that was never

@@ -30,7 +30,10 @@ The public API is in \texttt{include/dw1000/probe/}; the files marked private ar
     \quad\texttt{settle.h} & the settle rule and its parameters \\
     \quad\texttt{radio.h} & the radio options, their checks and the \texttt{SETUP} line \\
     \quad\texttt{exchange.h} & \texttt{twr init}, \texttt{twr resp} and their parameters \\
-    \quad\texttt{solo.h} & \texttt{tx}, \texttt{rx}, \texttt{temperature}, the read-backs \\
+    \quad\texttt{solo.h} & \texttt{tx}, \texttt{dsend}, \texttt{rx}, \texttt{temperature}, the read-backs \\
+    \quad\texttt{args.h} & the option grammar: one table, the parser, the usage text \\
+    \quad\texttt{run.h} & the run's values and its \texttt{SETUP}, \texttt{PARAMS} and \texttt{END} records \\
+    \quad\texttt{check.h}, \texttt{rxclear.h}, \texttt{spitime.h} & the \texttt{check}, \texttt{rxclear} and \texttt{spitime} roles \\
     \quad\texttt{seq.h} & the seq role, its sender and its receiver \\
     \quad\texttt{listen.h} & a radio history before a frame, the \texttt{--listen} option's \\
     \quad\texttt{callbacks.h} & the four radio callbacks, with the receiver re-arm \\
@@ -46,7 +49,9 @@ The public API is in \texttt{include/dw1000/probe/}; the files marked private ar
     \quad\texttt{capture.c} & the event pass, the radio callbacks, the capture ring, the counts and the CIR read \\
     \quad\texttt{capture.h} & the ring and the counts (private) \\
     \quad\texttt{solo.c} & \texttt{tx}, \texttt{rx}, \texttt{temperature}, and the read-backs \\
-    \quad\texttt{stress.c} & the \texttt{tx} role's preemption stress \\
+    \quad\texttt{args.c}, \texttt{run.c} & the parser and its table; the run records \\
+    \quad\texttt{check.c}, \texttt{rxclear.c}, \texttt{spitime.c} & those three roles \\
+    \quad\texttt{stress.c} & the \texttt{dsend} role's preemption stress \\
     \quad\texttt{stress.h} & its entry points (private) \\
     \quad\texttt{seq.c} & the seq role \\
     \addlinespace

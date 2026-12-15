@@ -215,8 +215,9 @@ exchange yields is printed. The record has neither of two alternatives:
 \subsection{Provenance}\label{sec:record-provenance}
 
 The record says where it came from: \texttt{node}, \texttt{role} and
-\texttt{run}. \texttt{run} prints \texttt{-} in every line, because no API
-carries a run id yet.
+\texttt{run}. \texttt{run} is the run's id, which the application gives
+(\texttt{dw1000\_probe\_run\_set()}); it prints \texttt{-} only when none
+was given.
 
 Transmit power is not on the \texttt{TWR} line. It rides the
 \texttt{STATS} summary, as in the reference, so that one parser still

@@ -7,7 +7,7 @@
 
 \begin{document}
 
-% One X of the advance cycle, with --rxon, the default leads, to scale
+% One X of the seq cycle, with --rxon, the default leads, to scale
 %   tx row:       I (frame a), X (event s), I (frame b), each a tick on
 %                 the sender's time axis; X, re-armed at the short lead,
 %                 fires at the instant of the send armed at the long lead
@@ -19,8 +19,8 @@
 %   marks:        arm 17 ms (receiver off, X armed); TRXOFF, arm 2 ms
 %   brace:        the pair a, b around s, whose advance is measured
 %   sources:      probe/DESIGN.md, "The seq role" (the cycle figure),
-%                 probe/src/seq.c (adv_rearmed, adv_rx_off,
-%                 adv_finish)
+%                 probe/src/seq.c (ros_rearmed, ros_rx_off,
+%                 ros_finish)
 %
 % Requires in preamble:
 %   packages:  tikz, xcolor-solarized, siunitx

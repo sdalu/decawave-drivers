@@ -6,7 +6,7 @@
 
 \begin{document}
 
-% One slot of a tx --lead run, not to scale
+% One slot of a dsend run, not to scale
 %   axis:    slot i (0) to slot i+1 (gap), time to the right
 %   events:  SYS_TIME read (behind the slot), RMARKER (the lead after
 %            the read), TXSTRT (a preamble before RMARKER), frame end
@@ -16,7 +16,8 @@
 %   G row:   G = gap - lead - airtime as lengths laid end to end under
 %            the gap: a fixed threshold, not a sequence of events; a
 %            dashed mark carries G up to the axis
-%   sources: probe/src/solo.c:495-545, probe/README.md:278-299
+%   sources: probe/src/solo.c (tx_run, tx_send), probe/README.md,
+%            "Delayed sends: `dsend`"
 %
 % Requires in preamble:
 %   packages:  tikz, xcolor-solarized
@@ -104,8 +105,8 @@
         yshift=-1mm] at (bot) {%
     G = gap $-$ lead $-$ airtime, a fixed threshold: lengths, not
     events. A frame more than G behind its slot is counted in K.\\
-    Under \texttt{-{}-jitter} (a plain \texttt{tx}, never with
-    \texttt{-{}-lead}), slot $i$ itself moves later by the frame's draw.};
+    Under \texttt{tx -{}-jitter}, slot $i$ itself moves later by the
+    frame's draw; \texttt{dsend} takes no \texttt{-{}-jitter}.};
 \end{tikzpicture}
 
 \end{document}
