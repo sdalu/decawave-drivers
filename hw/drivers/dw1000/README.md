@@ -834,7 +834,7 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
-### Unreleased
+### 1.9.1
 
 - Double buffered, `RXAUTR` clear: a start of the driver's own (a
   restore, the reconcile) writes no `RXENAB` over a good frame not yet
