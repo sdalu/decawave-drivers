@@ -572,7 +572,6 @@ V and L are the exceptions: their receiver is on before them in every run, so th
 \section{The analysis: \texttt{seq-analyse.rb}}\label{sec:output-analyse}
 
 \texttt{probe/tools/seq-analyse.rb} reads the two logs, the sender's first, and skips every line but \texttt{SEQTX} and \texttt{SEQRX}.
-It also reads logs in a positional form, \texttt{TX} or \texttt{RX}, then the kind, the frame number, the lead in \unit{\ms} and the stamp; these carry no off time.
 Its output, on the emulation's logs of a run without \texttt{--listen}, where every condition is 0 (with \texttt{--listen}, an \texttt{L} line more):
 
 \begin{lstlisting}[style=out]

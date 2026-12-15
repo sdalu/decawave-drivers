@@ -35,7 +35,7 @@
 # Last, a log with one line damaged as a console damages them (a key
 # that lost its `=`, a stamp that lost a digit to a letter): those lines
 # are skipped and their numbers reported, and every other line is read,
-# a ROSTEPTX and an ADVTX line among them.
+# and a line of another tag is skipped.
 #
 # Prints one line per check, "ok: ..." or "FAIL: ...", and exits 1 on any
 # failure, as the C tests do.
@@ -99,13 +99,13 @@ DAMAGED_LOG = <<~LOG
     SEQTX kind=D seq=2 cycle=0 index lead_us=2000 tx=2000 dx=1990 status=ok
     junk SEQTX kind=I seq=3 cycle=0 index=2 lead_us=0 tx=3000 dx=- status=ok
     SEQTX kind=I seq=4 cycle=0 index=3 lead_us=0 tx=40O0 dx=- status=ok
-    ROSTEPTX kind=I seq=5 cycle=0 index=4 lead_us=0 tx=5000 dx=- status=ok
-    ADVTX kind=I seq=6 cycle=0 index=5 lead_us=0 tx=6000 dx=- status=ok
+    SEQTX kind=I seq=5 cycle=0 index=4 lead_us=0 tx=5000 dx=- status=ok
+    OTHERTX kind=I seq=6 cycle=0 index=5 lead_us=0 tx=6000 dx=- status=ok
 LOG
 damaged_frames, damaged_lines = Dir.mktmpdir do |d|
     path = File.join(d, "tx.log")
     File.write(path, DAMAGED_LOG)
-    SeqAnalyse::Log.read(path, SeqAnalyse::TX_TAGS, "TX")
+    SeqAnalyse::Log.read(path, SeqAnalyse::TX_TAG)
 end
 
 # A receiver of the run's frames: its stamps unwrapped, on a clock ppm
@@ -176,7 +176,7 @@ failed = [
               "#{together.size} of #{groups.size} conditions; " \
               "#{far_together.map { "#{it.kind} #{it.median_ns}" }.join(", ")}"),
     check("analyser: damaged lines skipped and reported",
-          damaged_frames.keys == [1, 3, 5, 6] && damaged_lines == [2, 4] ? nil :
+          damaged_frames.keys == [1, 3, 5] && damaged_lines == [2, 4] ? nil :
               "frames #{damaged_frames.keys.inspect}, " \
               "damaged #{damaged_lines.inspect}"),
     check("analyser: the interval as many ranks from either end",
@@ -215,18 +215,6 @@ failed = [
           rescue SeqAnalyse::Error => e
               e.message.include?("8.6 s") ? nil : e.message
           end),
-    check("analyser: a line that only starts with TX is no frame",
-          [%w[power: 7.5 dB (applied,], %w[W x 1 2]].filter_map do |w|
-              r = SeqAnalyse::Log.positional(w)
-              "#{w.join(" ")}: #{r.inspect}" unless r.nil?
-          rescue SeqAnalyse::Log::Damaged
-              "#{w.join(" ")}: damaged"
-          end.then { it.empty? ? nil : it.join("; ") }),
-    check("analyser: a positional lead keeps its fraction",
-          [["0.25", 250], ["17", 17_000], ["0.001", 1]].filter_map do |ms, want|
-              _, f = SeqAnalyse::Log.positional(["W", "3", ms, "12345"])
-              "#{ms} ms read as #{f.lead_us} us" unless f.lead_us == want
-          end.then { it.empty? ? nil : it.join("; ") }),
     check("analyser: control pairs that jumped are outliers",
           jumped["I"]&.outliers == jumps ? nil :
               "#{jumped["I"]&.outliers} outliers, want #{jumps}")

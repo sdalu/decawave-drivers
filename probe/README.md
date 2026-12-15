@@ -1147,8 +1147,7 @@ PHY header), `rej_rfsl` (the Reed-Solomon decoder lost sync), `rej_fce`
 frame whose timestamp was cut). A frame of the cycle that has no
 `SEQRX` line was not heard or was rejected.
 
-The analyser reads the two logs (any other line is skipped), and also
-the `TX`/`RX` logs of the older Pi harness (lead in ms, stamp fourth).
+The analyser reads the two logs (any other line is skipped).
 Its output, on the emulation's logs of a run without `--listen`, where
 every condition is 0 (with `--listen`, an `L` line more):
 
@@ -1235,8 +1234,7 @@ the whole run, the same for the events and for the immediate frames
 around them. No value would mean anything, so the sender prints `-`,
 the analyser prints `-` for `off_ms` and `rate_off_ppm`, and such a run
 is read by its advance and `rate_ppm`. V and L are the exceptions:
-their receiver is on before them in every run, so they always have one. The older
-harness's logs carry no off time, and give `-` too.
+their receiver is on before them in every run, so they always have one.
 
 ## The spitime role
 

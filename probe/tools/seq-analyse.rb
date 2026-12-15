@@ -7,12 +7,9 @@
 #   seq-analyse.rb TX.LOG RX.LOG [RX.LOG ...]
 #
 # TX.LOG holds the sender's SEQTX lines, RX.LOG the receiver's SEQRX
-# lines (other lines are skipped; ROSTEPTX, ADVTX, ROSTEPRX and ADVRX
-# lines are read as these). Given several receivers' logs of one
+# lines (other lines are skipped). Given several receivers' logs of one
 # run, each is analysed against the sender's on its own, under its path,
-# and then together (see 5). A sender log of the form
-# `TX <kind> <seq> <lead_ms> <tx_stamp> ...` and a receiver log of the
-# form `RX <kind> <seq> <lead_ms> <rx_stamp> ...` are read too.
+# and then together (see 5).
 #
 # Method, per frame number (seq):
 #
@@ -67,8 +64,8 @@ module SeqAnalyse
     OUTLIER = 5
     OUTLIER_FLOOR_NS = 1.0
     EVENTS = %w[D W C X Y V L].freeze
-    TX_TAGS = %w[SEQTX ROSTEPTX ADVTX].freeze
-    RX_TAGS = %w[SEQRX ROSTEPRX ADVRX].freeze
+    TX_TAG = "SEQTX"
+    RX_TAG = "SEQRX"
 
     class Error < StandardError; end
 
@@ -90,11 +87,11 @@ module SeqAnalyse
         # drops characters (`index=3` arriving as `index`) gives these
         class Damaged < StandardError; end
 
-        def self.read(path, tags, legacy)
+        def self.read(path, tag)
             damaged = []
             frames = File.foreach(path).with_index(1)
                          .with_object({}) do |(line, no), h|
-                seq, frame = parse(line, tags, legacy)
+                seq, frame = parse(line, tag)
                 h[seq] = frame if frame
             rescue Damaged
                 damaged << no
@@ -102,13 +99,10 @@ module SeqAnalyse
             [frames, damaged]
         end
 
-        def self.parse(line, tags, legacy)
+        def self.parse(line, tag)
             words = line.split
-            at = words.index { tags.include?(it) }
-            return keyed(words[(at + 1)..]) if at
-            return unless words.first == legacy
-
-            positional(words[1..])
+            at = words.index(tag)
+            keyed(words[(at + 1)..]) if at
         end
 
         # SEQTX / SEQRX: key=value; damaged when a word is no pair, or
@@ -137,19 +131,6 @@ module SeqAnalyse
 
         # A number of a line, nil for `-` or none
         def self.count(word) = word&.match?(/\A\d+\z/) ? word.to_i : nil
-
-        # TX / RX: kind seq lead_ms stamp ...
-        # A line that only starts with the word (the Unix probe's "TX
-        # power: ..." banner) is not one: skipped, not damaged
-        def self.positional(words)
-            kind, seq, lead, ts = words
-            return unless kind&.match?(/\A[A-Z]\z/) && count(seq)
-            return if ts.nil? || ts == "nil"
-
-            ms = Float(lead, exception: false) or raise Damaged
-
-            [seq.to_i, Frame.new(kind, (ms * 1000).round, ts.to_i, nil)]
-        end
     end
 
     # One condition's numbers
@@ -162,8 +143,8 @@ module SeqAnalyse
         attr_reader :tx, :rx, :damaged
 
         def self.load(tx_path, rx_path)
-            tx, tx_damaged = Log.read(tx_path, TX_TAGS, "TX")
-            rx, rx_damaged = Log.read(rx_path, RX_TAGS, "RX")
+            tx, tx_damaged = Log.read(tx_path, TX_TAG)
+            rx, rx_damaged = Log.read(rx_path, RX_TAG)
             new(tx, rx, damaged: { tx: tx_damaged, rx: rx_damaged })
         end
 
