@@ -33,41 +33,41 @@
 #include "run_impl.h"
 
 /* DEV_ID of a DW1000 (UM 7.2.2): what dw1000_initialise() checks. */
-#define SMK_DEV_ID       0xDECA0130u
+#define CHK_DEV_ID       0xDECA0130u
 
 /* How long the interrupt line is given to follow SYS_MASK, and how often
  * it is read meanwhile. */
-#define SMK_IRQ_WAIT_US  10000u
-#define SMK_IRQ_POLL_US  100u
+#define CHK_IRQ_WAIT_US  10000u
+#define CHK_IRQ_POLL_US  100u
 
 /* The host's sleep between the two SYS_TIME reads of `clock`: long
  * enough that the reads' dating, a bracket of some 30 us on a board's
  * bus, weighs a few hundred ppm at most. */
-#define SMK_CLOCK_US     100000u
+#define CHK_CLOCK_US     100000u
 
 /* Each SYS_TIME read of `clock` is the narrowest of this many, the host
  * clock read on each side: a read the host was preempted in is wide. */
-#define SMK_CLOCK_TRIES  5u
+#define CHK_CLOCK_TRIES  5u
 
-#define SMK_CLOCK_MASK   ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
+#define CHK_CLOCK_MASK   ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
 
 /* The largest register a pattern check writes: USR_SFD. */
-#define SMK_REG_MAX      DW1000_LEN_USR_SFD
+#define CHK_REG_MAX      DW1000_LEN_USR_SFD
 
 /* How long past its airtime a send of spi_tx is given to complete: slack
  * for the host to take the interrupt, not a measured bound. */
-#define SMK_TX_SETTLE_US 10000u
+#define CHK_TX_SETTLE_US 10000u
 
 /* spi_tx's frame: the payload, the chip appending the two octets of CRC.
  * Not const: dw1000_tx_send() takes a non-const buffer. */
-static uint8_t smk_tx_payload[DW1000_PROBE_CHECK_TX_OCTETS -
+static uint8_t chk_tx_payload[DW1000_PROBE_CHECK_TX_OCTETS -
                               DW1000_CRC_LENGTH] = {
     'P', 'R', 'O', 'B', 'E', 'C', 'H', 'E', 'C', 'K',
 };
 
-enum smk_result { SMK_OK, SMK_FAIL, SMK_SKIP };
+enum chk_result { CHK_OK, CHK_FAIL, CHK_SKIP };
 
-struct smk {
+struct chk {
     dw1000_t                          *dw;
     struct dw1000_probe_origin         origin;
     void                             (*emit_line)(const char *line);
@@ -77,12 +77,12 @@ struct smk {
 };
 
 static const char *
-smk_word(enum smk_result r)
+chk_word(enum chk_result r)
 {
     switch (r) {
-    case SMK_OK:   return "ok";
-    case SMK_FAIL: return "fail";
-    case SMK_SKIP: return "skip";
+    case CHK_OK:   return "ok";
+    case CHK_FAIL: return "fail";
+    case CHK_SKIP: return "skip";
     }
     return "invalid";
 }
@@ -90,7 +90,7 @@ smk_word(enum smk_result r)
 /* One check's line: `CHECK check=<check> <body> result=<r>` and the
  * origin. */
 __attribute__((format(printf, 4, 5))) static void
-smk_line(struct smk *s, const char *check, enum smk_result r,
+chk_line(struct chk *s, const char *check, enum chk_result r,
          const char *fmt, ...)
 {
     char    body[DW1000_PROBE_RECORD_MAX / 2];
@@ -103,36 +103,36 @@ smk_line(struct smk *s, const char *check, enum smk_result r,
     snprintf(line, sizeof(line),
              "CHECK check=%s %s result=%s node=%s role="
              DW1000_PROBE_ROLE_FMT " run=%s",
-             check, body, smk_word(r), fmt_str(s->origin.node),
+             check, body, chk_word(r), fmt_str(s->origin.node),
              DW1000_PROBE_ROLE_ARGS(s->origin.role), fmt_str(s->origin.run));
     s->emit_line(line);
 }
 
 /* A whole check's outcome, counted once. */
 static void
-smk_count(struct smk *s, enum smk_result r)
+chk_count(struct chk *s, enum chk_result r)
 {
     s->result->checks++;
     switch (r) {
-    case SMK_OK:   s->result->ok++;      break;
-    case SMK_FAIL: s->result->failed++;  break;
-    case SMK_SKIP: s->result->skipped++; break;
+    case CHK_OK:   s->result->ok++;      break;
+    case CHK_FAIL: s->result->failed++;  break;
+    case CHK_SKIP: s->result->skipped++; break;
     }
 }
 
 /* A check skipped because reset left the chip unidentified: @p keys its
  * line's keys, each `-`. */
-static enum smk_result
-smk_no_init(struct smk *s, const char *check, const char *keys)
+static enum chk_result
+chk_no_init(struct chk *s, const char *check, const char *keys)
 {
-    smk_line(s, check, SMK_SKIP, "%s reason=no-init", keys);
-    return SMK_SKIP;
+    chk_line(s, check, CHK_SKIP, "%s reason=no-init", keys);
+    return CHK_SKIP;
 }
 
-static enum smk_result
-smk_worse(enum smk_result a, enum smk_result b)
+static enum chk_result
+chk_worse(enum chk_result a, enum chk_result b)
 {
-    return a == SMK_FAIL || b == SMK_FAIL ? SMK_FAIL : a;
+    return a == CHK_FAIL || b == CHK_FAIL ? CHK_FAIL : a;
 }
 
 
@@ -142,8 +142,8 @@ smk_worse(enum smk_result a, enum smk_result b)
 
 /* The reset line checked, then the chip brought up again as a host's
  * bring-up does it, with the radio the driver held. */
-static enum smk_result
-smk_reset(struct smk *s)
+static enum chk_result
+chk_reset(struct chk *s)
 {
     dw1000_t                    *dw  = s->dw;
     const dw1000_config_t *const cfg = dw->config;
@@ -152,16 +152,16 @@ smk_reset(struct smk *s)
 
     /* Nothing to check and nothing reset: the chip stays as it is. */
     if (cfg->reset == DW1000_IOLINE_NONE) {
-        s->ready = dw->id.device == SMK_DEV_ID;
-        smk_line(s, "reset", SMK_SKIP, "held=- released=- init=-");
-        return SMK_SKIP;
+        s->ready = dw->id.device == CHK_DEV_ID;
+        chk_line(s, "reset", CHK_SKIP, "held=- released=- init=-");
+        return CHK_SKIP;
     }
 
     dw1000_init(dw, cfg);
     const int  rc   = dw1000_hardreset_check(dw, &held, &after);
     const bool init = dw1000_initialise(dw) == 0 &&
                       dw1000_configure(dw, &radio) == 0;
-    const enum smk_result r = rc == 0 && init ? SMK_OK : SMK_FAIL;
+    const enum chk_result r = rc == 0 && init ? CHK_OK : CHK_FAIL;
 
     /* dw1000_init() cleared the radio the driver held, and a chip that
      * did not come up was not configured with it: put it back, or the
@@ -171,7 +171,7 @@ smk_reset(struct smk *s)
         dw->radio = radio;
     s->ready = init;
 
-    smk_line(s, "reset", r, "held=0x%08" PRIx32 " released=0x%08" PRIx32
+    chk_line(s, "reset", r, "held=0x%08" PRIx32 " released=0x%08" PRIx32
              " init=%s", held, after, init ? "ok" : "fail");
     return r;
 }
@@ -182,7 +182,7 @@ smk_reset(struct smk *s)
 /*======================================================================*/
 
 static void
-smk_speed(struct smk *s, bool high)
+chk_speed(struct chk *s, bool high)
 {
     if (high)
         _dw1000_spi_high_speed(s->dw->config->spi);
@@ -191,7 +191,7 @@ smk_speed(struct smk *s, bool high)
 }
 
 /* DEV_ID reads, each one wrong counted by kind. */
-struct smk_reads {
+struct chk_reads {
     uint32_t count;
     uint32_t ones;
     uint32_t zeros;
@@ -199,13 +199,13 @@ struct smk_reads {
 };
 
 static void
-smk_read_id(struct smk *s, struct smk_reads *rd)
+chk_read_id(struct chk *s, struct chk_reads *rd)
 {
     const uint32_t id = _dw1000_reg_read32(s->dw, DW1000_REG_DEV_ID,
                                            DW1000_OFF_NONE);
 
     rd->count++;
-    if (id == SMK_DEV_ID)
+    if (id == CHK_DEV_ID)
         return;
     if (id == UINT32_MAX)
         rd->ones++;
@@ -216,43 +216,43 @@ smk_read_id(struct smk *s, struct smk_reads *rd)
 }
 
 static uint32_t
-smk_bad(const struct smk_reads *rd)
+chk_bad(const struct chk_reads *rd)
 {
     return rd->ones + rd->zeros + rd->other;
 }
 
 /* `count= bad= ones= zeros= other=` of @p rd, into @p buf. */
 static void
-smk_reads_format(char *buf, size_t len, const struct smk_reads *rd)
+chk_reads_format(char *buf, size_t len, const struct chk_reads *rd)
 {
     snprintf(buf, len, "count=%" PRIu32 " bad=%" PRIu32 " ones=%" PRIu32
-             " zeros=%" PRIu32 " other=%" PRIu32, rd->count, smk_bad(rd),
+             " zeros=%" PRIu32 " other=%" PRIu32, rd->count, chk_bad(rd),
              rd->ones, rd->zeros, rd->other);
 }
 
 /* @p count DEV_ID reads: each one wrong counted, by kind. */
-static enum smk_result
-smk_spi_read(struct smk *s, const char *head, uint32_t count)
+static enum chk_result
+chk_spi_read(struct chk *s, const char *head, uint32_t count)
 {
-    struct smk_reads rd = { 0 };
+    struct chk_reads rd = { 0 };
     char             reads[96];
 
     for (uint32_t i = 0; i < count; i++)
-        smk_read_id(s, &rd);
-    const enum smk_result r = smk_bad(&rd) == 0 ? SMK_OK : SMK_FAIL;
+        chk_read_id(s, &rd);
+    const enum chk_result r = chk_bad(&rd) == 0 ? CHK_OK : CHK_FAIL;
 
-    smk_reads_format(reads, sizeof(reads), &rd);
-    smk_line(s, head, r, "%s", reads);
+    chk_reads_format(reads, sizeof(reads), &rd);
+    chk_line(s, head, r, "%s", reads);
     return r;
 }
 
-struct smk_reg {
+struct chk_reg {
     uint8_t id;
     uint8_t len;
 };
 
 /* What the patterns of one check found. */
-struct smk_rw {
+struct chk_rw {
     uint32_t writes;        /* patterns written and read back          */
     uint32_t bad;           /* of them, read back otherwise            */
     bool     restored;      /* every register read back as saved       */
@@ -266,10 +266,10 @@ struct smk_rw {
 /* @p pat written to @p r and read back: true when it came back. The
  * check's first wrong octet is kept in @p rw, unless NULL. */
 static bool
-smk_write_back(struct smk *s, const struct smk_reg *r, const uint8_t *pat,
-               struct smk_rw *rw)
+chk_write_back(struct chk *s, const struct chk_reg *r, const uint8_t *pat,
+               struct chk_rw *rw)
 {
-    uint8_t out[SMK_REG_MAX], back[SMK_REG_MAX];
+    uint8_t out[CHK_REG_MAX], back[CHK_REG_MAX];
 
     memcpy(out, pat, r->len);
     _dw1000_reg_write(s->dw, r->id, DW1000_OFF_NONE, out, r->len);
@@ -289,10 +289,10 @@ smk_write_back(struct smk *s, const struct smk_reg *r, const uint8_t *pat,
 }
 
 static void
-smk_pattern(struct smk *s, const struct smk_reg *r, const uint8_t *pat,
-            struct smk_rw *rw)
+chk_pattern(struct chk *s, const struct chk_reg *r, const uint8_t *pat,
+            struct chk_rw *rw)
 {
-    if (!smk_write_back(s, r, pat, rw))
+    if (!chk_write_back(s, r, pat, rw))
         rw->bad++;
     rw->writes++;
 }
@@ -300,86 +300,86 @@ smk_pattern(struct smk *s, const struct smk_reg *r, const uint8_t *pat,
 /* 0x55..., 0xAA..., a walking one and a walking zero over every bit of
  * @p r; then the value it held put back, whatever the patterns found. */
 static void
-smk_patterns(struct smk *s, const struct smk_reg *r, struct smk_rw *rw)
+chk_patterns(struct chk *s, const struct chk_reg *r, struct chk_rw *rw)
 {
-    uint8_t saved[SMK_REG_MAX], pat[SMK_REG_MAX];
+    uint8_t saved[CHK_REG_MAX], pat[CHK_REG_MAX];
 
     _dw1000_reg_read(s->dw, r->id, DW1000_OFF_NONE, saved, r->len);
 
     memset(pat, 0x55, r->len);
-    smk_pattern(s, r, pat, rw);
+    chk_pattern(s, r, pat, rw);
     memset(pat, 0xAA, r->len);
-    smk_pattern(s, r, pat, rw);
+    chk_pattern(s, r, pat, rw);
     for (unsigned bit = 0; bit < 8u * r->len; bit++) {
         memset(pat, 0x00, r->len);
         pat[bit / 8] = (uint8_t)(1u << (bit % 8));
-        smk_pattern(s, r, pat, rw);
+        chk_pattern(s, r, pat, rw);
         memset(pat, 0xFF, r->len);
         pat[bit / 8] = (uint8_t)~(1u << (bit % 8));
-        smk_pattern(s, r, pat, rw);
+        chk_pattern(s, r, pat, rw);
     }
 
     /* Not counted in writes: the restore is no pattern. */
-    if (!smk_write_back(s, r, saved, NULL))
+    if (!chk_write_back(s, r, saved, NULL))
         rw->restored = false;
 }
 
 /* The pattern check of @p regs, one line. */
-static enum smk_result
-smk_spi_rw(struct smk *s, const char *head, const struct smk_reg *regs,
+static enum chk_result
+chk_spi_rw(struct chk *s, const char *head, const struct chk_reg *regs,
            size_t nregs)
 {
-    struct smk_rw rw = { .restored = true };
+    struct chk_rw rw = { .restored = true };
     char          first[24] = "-";
 
     for (size_t i = 0; i < nregs; i++)
-        smk_patterns(s, &regs[i], &rw);
+        chk_patterns(s, &regs[i], &rw);
     if (rw.first)
         snprintf(first, sizeof(first), "0x%02x:%u:0x%02x:0x%02x",
                  rw.first_reg, rw.first_off, rw.first_want, rw.first_got);
-    const enum smk_result r = rw.bad == 0 && rw.restored ? SMK_OK
-                                                         : SMK_FAIL;
+    const enum chk_result r = rw.bad == 0 && rw.restored ? CHK_OK
+                                                         : CHK_FAIL;
 
-    smk_line(s, head, r, "writes=%" PRIu32 " bad=%" PRIu32 " first=%s"
+    chk_line(s, head, r, "writes=%" PRIu32 " bad=%" PRIu32 " first=%s"
              " restored=%d", rw.writes, rw.bad, first, rw.restored ? 1 : 0);
     return r;
 }
 
 /* EUI and DX_TIME: two RW registers of a few octets (UM table 15). */
-static const struct smk_reg smk_short_regs[] = {
+static const struct chk_reg chk_short_regs[] = {
     { .id = DW1000_REG_EUI,     .len = DW1000_LEN_EUI     },
     { .id = DW1000_REG_DX_TIME, .len = DW1000_LEN_DX_TIME },
 };
 
 /* USR_SFD: 41 RW octets (UM table 15), one transfer each way. */
-static const struct smk_reg smk_long_regs[] = {
+static const struct chk_reg chk_long_regs[] = {
     { .id = DW1000_REG_USR_SFD, .len = DW1000_LEN_USR_SFD },
 };
 
-#define SMK_NREGS(a) (sizeof(a) / sizeof((a)[0]))
+#define CHK_NREGS(a) (sizeof(a) / sizeof((a)[0]))
 
 /* `speeds`: the three bus checks at the low speed, then at the high one,
  * which the chip is left at. */
-static enum smk_result
-smk_speeds(struct smk *s, uint32_t count)
+static enum chk_result
+chk_speeds(struct chk *s, uint32_t count)
 {
     static const char *const speed[] = { "low", "high" };
-    enum smk_result r = SMK_OK;
+    enum chk_result r = CHK_OK;
     char head[48];
 
     for (unsigned k = 0; k < 2; k++) {
-        smk_speed(s, k == 1);
+        chk_speed(s, k == 1);
         snprintf(head, sizeof(head), "speeds part=spi_read speed=%s",
                  speed[k]);
-        r = smk_worse(r, smk_spi_read(s, head, count));
+        r = chk_worse(r, chk_spi_read(s, head, count));
         snprintf(head, sizeof(head), "speeds part=spi_write speed=%s",
                  speed[k]);
-        r = smk_worse(r, smk_spi_rw(s, head, smk_short_regs,
-                                    SMK_NREGS(smk_short_regs)));
+        r = chk_worse(r, chk_spi_rw(s, head, chk_short_regs,
+                                    CHK_NREGS(chk_short_regs)));
         snprintf(head, sizeof(head), "speeds part=spi_long speed=%s",
                  speed[k]);
-        r = smk_worse(r, smk_spi_rw(s, head, smk_long_regs,
-                                    SMK_NREGS(smk_long_regs)));
+        r = chk_worse(r, chk_spi_rw(s, head, chk_long_regs,
+                                    CHK_NREGS(chk_long_regs)));
     }
     return r;
 }
@@ -393,7 +393,7 @@ smk_speeds(struct smk *s, uint32_t count)
  * rejections, overruns. Frames are apart: single buffered, the check
  * re-arms after them itself. */
 static uint32_t
-smk_rx_events(void)
+chk_rx_events(void)
 {
     return _dw1000_probe_rx_timeout_count() +
            _dw1000_probe_rx_error_count() + _dw1000_probe_rx_ovrr_count();
@@ -404,26 +404,26 @@ smk_rx_events(void)
  * between two reads, and the receiver is put back up after it: by the
  * callbacks after a timeout or a rejection, here after a frame single
  * buffered, as the rx role does. The receiver off at the end. */
-static enum smk_result
-smk_spi_rx(struct smk *s, uint32_t count)
+static enum chk_result
+chk_spi_rx(struct chk *s, uint32_t count)
 {
     dw1000_t        *dw = s->dw;
-    struct smk_reads rd = { 0 };
+    struct chk_reads rd = { 0 };
     char             reads[96];
 
     _dw1000_probe_events_start(dw);
     dw1000_txrx_off(dw);
     const uint32_t frames0 = _dw1000_probe_rx_count();
-    const uint32_t events0 = smk_rx_events();
+    const uint32_t events0 = chk_rx_events();
     uint32_t       seen    = frames0;
 
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) < 0) {
-        smk_line(s, "spi_rx speed=high", SMK_FAIL, "count=- bad=- ones=-"
+        chk_line(s, "spi_rx speed=high", CHK_FAIL, "count=- bad=- ones=-"
                  " zeros=- other=- rearms=- frames=- reason=rx-start");
-        return SMK_FAIL;
+        return CHK_FAIL;
     }
     for (uint32_t i = 0; i < count; i++) {
-        smk_read_id(s, &rd);
+        chk_read_id(s, &rd);
         _dw1000_probe_events_poll(dw);
         if (!dw->config->dblbuff && _dw1000_probe_rx_count() != seen) {
             seen = _dw1000_probe_rx_count();
@@ -434,18 +434,18 @@ smk_spi_rx(struct smk *s, uint32_t count)
     dw1000_txrx_off(dw);
 
     const uint32_t frames = _dw1000_probe_rx_count() - frames0;
-    const uint32_t rearms = smk_rx_events() - events0 + frames;
-    const enum smk_result r = smk_bad(&rd) == 0 ? SMK_OK : SMK_FAIL;
+    const uint32_t rearms = chk_rx_events() - events0 + frames;
+    const enum chk_result r = chk_bad(&rd) == 0 ? CHK_OK : CHK_FAIL;
 
-    smk_reads_format(reads, sizeof(reads), &rd);
-    smk_line(s, "spi_rx speed=high", r, "%s rearms=%" PRIu32 " frames=%"
+    chk_reads_format(reads, sizeof(reads), &rd);
+    chk_line(s, "spi_rx speed=high", r, "%s rearms=%" PRIu32 " frames=%"
              PRIu32, reads, rearms, frames);
     return r;
 }
 
 /* spi_tx's frame on the air, rounded up to the microsecond. */
 static uint32_t
-smk_tx_air_us(dw1000_t *dw)
+chk_tx_air_us(dw1000_t *dw)
 {
     const uint64_t ticks = dw1000_tx_get_frame_airtime(dw,
                                DW1000_PROBE_CHECK_TX_OCTETS);
@@ -457,7 +457,7 @@ smk_tx_air_us(dw1000_t *dw)
 /* Whether a completion beyond @p done0 came within @p wait_us, the
  * chip's events taken meanwhile. */
 static bool
-smk_tx_wait(dw1000_t *dw, uint32_t done0, uint32_t wait_us)
+chk_tx_wait(dw1000_t *dw, uint32_t done0, uint32_t wait_us)
 {
     const dw1000_time_t deadline = dw1000_now() + wait_us;
 
@@ -475,7 +475,7 @@ smk_tx_wait(dw1000_t *dw, uint32_t done0, uint32_t wait_us)
  * all ones carries TXFRS, so the completion alone proves nothing on the
  * bus this check exists to doubt. */
 static bool
-smk_tx_stamped(uint64_t stamp, uint64_t prev, bool first)
+chk_tx_stamped(uint64_t stamp, uint64_t prev, bool first)
 {
     const uint64_t mask = (1ull << DW1000_TIME_CLOCK_BITS) - 1;
     const uint64_t half = 1ull << (DW1000_TIME_CLOCK_BITS - 1);
@@ -490,33 +490,33 @@ smk_tx_stamped(uint64_t stamp, uint64_t prev, bool first)
  * to DW1000_PROBE_CHECK_TX_READS DEV_ID reads while it goes out, then
  * waited to completion, until @p count reads are made. A send refused,
  * whose completion does not come within its airtime and
- * SMK_TX_SETTLE_US, or whose TX_STAMP does not show it left
- * (smk_tx_stamped()) is lost, and the transceiver idled before the
+ * CHK_TX_SETTLE_US, or whose TX_STAMP does not show it left
+ * (chk_tx_stamped()) is lost, and the transceiver idled before the
  * next. Skips, nothing sent, without @p air. */
-static enum smk_result
-smk_spi_tx(struct smk *s, uint32_t count, bool air)
+static enum chk_result
+chk_spi_tx(struct chk *s, uint32_t count, bool air)
 {
     dw1000_t        *dw = s->dw;
-    struct smk_reads rd = { 0 };
+    struct chk_reads rd = { 0 };
     uint32_t         frames = 0, lost = 0;
     uint64_t         prev = 0;
     bool             stamped = false;
     char             reads[96];
 
     if (!air) {
-        smk_line(s, "spi_tx", SMK_SKIP, "count=- bad=- ones=- zeros=-"
+        chk_line(s, "spi_tx", CHK_SKIP, "count=- bad=- ones=- zeros=-"
                  " other=- frames=- lost=- reason=no-air");
-        return SMK_SKIP;
+        return CHK_SKIP;
     }
 
-    const uint32_t wait_us = smk_tx_air_us(dw) + SMK_TX_SETTLE_US;
+    const uint32_t wait_us = chk_tx_air_us(dw) + CHK_TX_SETTLE_US;
 
     _dw1000_probe_events_start(dw);
     dw1000_txrx_off(dw);
     while (rd.count < count) {
         const uint32_t done0 = _dw1000_probe_tx_count();
-        const int      sent  = dw1000_tx_send(dw, smk_tx_payload,
-                                              sizeof(smk_tx_payload),
+        const int      sent  = dw1000_tx_send(dw, chk_tx_payload,
+                                              sizeof(chk_tx_payload),
                                               DW1000_TX_IMMEDIATE);
         const uint32_t left  = count - rd.count;
         const uint32_t n     = left < DW1000_PROBE_CHECK_TX_READS
@@ -524,14 +524,14 @@ smk_spi_tx(struct smk *s, uint32_t count, bool air)
 
         frames++;
         for (uint32_t i = 0; i < n; i++)
-            smk_read_id(s, &rd);
-        if (sent != 0 || !smk_tx_wait(dw, done0, wait_us)) {
+            chk_read_id(s, &rd);
+        if (sent != 0 || !chk_tx_wait(dw, done0, wait_us)) {
             lost++;
             dw1000_txrx_off(dw);
             continue;
         }
         const uint64_t stamp = dw1000_tx_get_rmarker_time(dw);
-        if (!smk_tx_stamped(stamp, prev, !stamped)) {
+        if (!chk_tx_stamped(stamp, prev, !stamped)) {
             lost++;
             continue;
         }
@@ -540,11 +540,11 @@ smk_spi_tx(struct smk *s, uint32_t count, bool air)
     }
     dw1000_txrx_off(dw);
 
-    const enum smk_result r = smk_bad(&rd) == 0 && lost == 0 ? SMK_OK
-                                                             : SMK_FAIL;
+    const enum chk_result r = chk_bad(&rd) == 0 && lost == 0 ? CHK_OK
+                                                             : CHK_FAIL;
 
-    smk_reads_format(reads, sizeof(reads), &rd);
-    smk_line(s, "spi_tx speed=high", r, "%s frames=%" PRIu32 " lost=%"
+    chk_reads_format(reads, sizeof(reads), &rd);
+    chk_line(s, "spi_tx speed=high", r, "%s frames=%" PRIu32 " lost=%"
              PRIu32, reads, frames, lost);
     return r;
 }
@@ -555,51 +555,51 @@ smk_spi_tx(struct smk *s, uint32_t count, bool air)
 /*======================================================================*/
 
 /* The line's level once it reads @p want, or as it last read after
- * SMK_IRQ_WAIT_US. */
+ * CHK_IRQ_WAIT_US. */
 static int
-smk_irq_wait(dw1000_t *dw, int want)
+chk_irq_wait(dw1000_t *dw, int want)
 {
-    const dw1000_time_t deadline = dw1000_now() + SMK_IRQ_WAIT_US;
+    const dw1000_time_t deadline = dw1000_now() + CHK_IRQ_WAIT_US;
     int level;
 
     while ((level = _dw1000_ioline_get(dw->config->irq)) != want &&
            dw1000_now() < deadline)
-        dw1000_sleep(SMK_IRQ_POLL_US);
+        dw1000_sleep(CHK_IRQ_POLL_US);
     return level;
 }
 
 /* CPLOCK alone unmasked: the line must rise; nothing unmasked: it must
  * fall. SYS_MASK written whole each time, then put back from the
  * driver's copy, not from a read the bus could have damaged. */
-static enum smk_result
-smk_irq(struct smk *s)
+static enum chk_result
+chk_irq(struct chk *s)
 {
     dw1000_t *dw = s->dw;
 
     /* No line configured, or a port that cannot read it */
     if (_dw1000_ioline_get(dw->config->irq) < 0) {
-        smk_line(s, "irq", SMK_SKIP, "pin=no cplock=- high=- low=-");
-        return SMK_SKIP;
+        chk_line(s, "irq", CHK_SKIP, "pin=no cplock=- high=- low=-");
+        return CHK_SKIP;
     }
     const uint32_t status = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
                                                DW1000_OFF_NONE);
     if ((status & DW1000_FLG_SYS_STATUS_CPLOCK) == 0) {
-        smk_line(s, "irq", SMK_SKIP, "pin=yes cplock=0 high=- low=-");
-        return SMK_SKIP;
+        chk_line(s, "irq", CHK_SKIP, "pin=yes cplock=0 high=- low=-");
+        return CHK_SKIP;
     }
 
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
                         DW1000_FLG_SYS_MASK_MCPLOCK);
-    const int high = smk_irq_wait(dw, 1);
+    const int high = chk_irq_wait(dw, 1);
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
-    const int low = smk_irq_wait(dw, 0);
+    const int low = chk_irq_wait(dw, 0);
     _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
                         dw1000_interrupt_get_mask(dw));
     /* The rise latched a wake-up: taken, so no role finds it stale. */
     (void)dw1000_wait(0);
 
-    const enum smk_result r = high == 1 && low == 0 ? SMK_OK : SMK_FAIL;
-    smk_line(s, "irq", r, "pin=yes cplock=1 high=%d low=%d", high, low);
+    const enum chk_result r = high == 1 && low == 0 ? CHK_OK : CHK_FAIL;
+    chk_line(s, "irq", r, "pin=yes cplock=1 high=%d low=%d", high, low);
     return r;
 }
 
@@ -610,14 +610,14 @@ smk_irq(struct smk *s)
 
 /* SYS_TIME, and twice the host time it was read at (the sum of the
  * host clock before and after: its middle, kept in half microseconds),
- * from the narrowest of SMK_CLOCK_TRIES reads; @p width that read's. */
+ * from the narrowest of CHK_CLOCK_TRIES reads; @p width that read's. */
 static uint64_t
-smk_sys_time(dw1000_t *dw, dw1000_time_t *mid2, dw1000_time_t *width)
+chk_sys_time(dw1000_t *dw, dw1000_time_t *mid2, dw1000_time_t *width)
 {
     uint64_t sys = 0;
 
     *width = 0;
-    for (unsigned k = 0; k < SMK_CLOCK_TRIES; k++) {
+    for (unsigned k = 0; k < CHK_CLOCK_TRIES; k++) {
         const dw1000_time_t t0 = dw1000_now();
         const uint64_t      v  = dw1000_get_system_time(dw);
         const dw1000_time_t t1 = dw1000_now();
@@ -633,7 +633,7 @@ smk_sys_time(dw1000_t *dw, dw1000_time_t *mid2, dw1000_time_t *width)
 
 /* @p v rounded, held in what a long holds on every host. */
 static long
-smk_round(double v)
+chk_round(double v)
 {
     if (v > 999999999.0)
         return 999999999L;
@@ -642,19 +642,19 @@ smk_round(double v)
     return (long)(v + (v >= 0 ? 0.5 : -0.5));
 }
 
-static enum smk_result
-smk_clock(struct smk *s)
+static enum chk_result
+chk_clock(struct chk *s)
 {
     dw1000_time_t m0 = 0, m1 = 0, w0, w1;
 
-    const uint64_t c0 = smk_sys_time(s->dw, &m0, &w0);
-    dw1000_sleep(SMK_CLOCK_US);
-    const uint64_t c1 = smk_sys_time(s->dw, &m1, &w1);
+    const uint64_t c0 = chk_sys_time(s->dw, &m0, &w0);
+    dw1000_sleep(CHK_CLOCK_US);
+    const uint64_t c1 = chk_sys_time(s->dw, &m1, &w1);
 
     const double host_us = (double)(m1 - m0) / 2.0;
-    const double chip_us = (double)((c1 - c0) & SMK_CLOCK_MASK) * 1e6 /
+    const double chip_us = (double)((c1 - c0) & CHK_CLOCK_MASK) * 1e6 /
                            (double)DW1000_TIME_CLOCK_HZ;
-    const long   ppm     = host_us > 0 ? smk_round((chip_us / host_us - 1.0)
+    const long   ppm     = host_us > 0 ? chk_round((chip_us / host_us - 1.0)
                                                    * 1e6)
                                        : -999999999L;
     /* Each read is dated to within its bracket, so the rate is known to
@@ -664,12 +664,12 @@ smk_clock(struct smk *s)
     const double slack   = host_us > 0 ? 2.0 * (double)bracket * 1e6 / host_us
                                        : 0.0;
     const long   bound   = DW1000_PROBE_CHECK_CLOCK_PPM_MAX +
-                           smk_round(slack + 0.5);
-    const enum smk_result r = ppm >= -bound && ppm <= bound ? SMK_OK
-                                                            : SMK_FAIL;
+                           chk_round(slack + 0.5);
+    const enum chk_result r = ppm >= -bound && ppm <= bound ? CHK_OK
+                                                            : CHK_FAIL;
 
-    smk_line(s, "clock", r, "host_us=%ld chip_us=%ld ppm=%ld limit_ppm=%ld"
-             " bracket_us=%" PRIu64, smk_round(host_us), smk_round(chip_us),
+    chk_line(s, "clock", r, "host_us=%ld chip_us=%ld ppm=%ld limit_ppm=%ld"
+             " bracket_us=%" PRIu64, chk_round(host_us), chk_round(chip_us),
              ppm, bound, (uint64_t)bracket);
     return r;
 }
@@ -679,23 +679,23 @@ smk_clock(struct smk *s)
 /* tempvbat                                                             */
 /*======================================================================*/
 
-static enum smk_result
-smk_tempvbat(struct smk *s)
+static enum chk_result
+chk_tempvbat(struct chk *s)
 {
     int16_t  temp = 0;
     uint16_t vbat = 0;
 
     if (!dw1000_read_temp_vbat(s->dw, &temp, &vbat)) {
-        smk_line(s, "tempvbat", SMK_FAIL, "temp_cdeg=- vbat_mv=-");
-        return SMK_FAIL;
+        chk_line(s, "tempvbat", CHK_FAIL, "temp_cdeg=- vbat_mv=-");
+        return CHK_FAIL;
     }
     const bool in = temp >= DW1000_PROBE_CHECK_TEMP_MIN_CDEG &&
                     temp <= DW1000_PROBE_CHECK_TEMP_MAX_CDEG &&
                     vbat >= DW1000_PROBE_CHECK_VBAT_MIN_MV &&
                     vbat <= DW1000_PROBE_CHECK_VBAT_MAX_MV;
-    const enum smk_result r = in ? SMK_OK : SMK_FAIL;
+    const enum chk_result r = in ? CHK_OK : CHK_FAIL;
 
-    smk_line(s, "tempvbat", r, "temp_cdeg=%d vbat_mv=%u", (int)temp,
+    chk_line(s, "tempvbat", r, "temp_cdeg=%d vbat_mv=%u", (int)temp,
              (unsigned)vbat);
     return r;
 }
@@ -706,7 +706,7 @@ smk_tempvbat(struct smk *s)
 /*======================================================================*/
 
 static void
-smk_summary(struct smk *s)
+chk_summary(struct chk *s)
 {
     char line[DW1000_PROBE_RECORD_MAX];
     const struct dw1000_probe_check_result *r = s->result;
@@ -732,7 +732,7 @@ dw1000_probe_check_run(dw1000_t *dw, const struct dw1000_probe_check_params *p,
                        void (*emit_line)(const char *line))
 {
     struct dw1000_probe_check_result result = { 0 };
-    struct smk s = {
+    struct chk s = {
         .dw = dw, .emit_line = emit_line, .result = &result,
         .origin = { .node = node_name, .role = DW1000_PROBE_ROLE_CHECK,
                     .run = _dw1000_probe_run_id() },
@@ -754,37 +754,37 @@ dw1000_probe_check_run(dw1000_t *dw, const struct dw1000_probe_check_params *p,
                                   : DW1000_PROBE_SEND_NONE, false, 0);
     dw1000_txrx_off(dw);
 
-    smk_count(&s, smk_reset(&s));
+    chk_count(&s, chk_reset(&s));
     dw1000_txrx_off(dw);
-    smk_speed(&s, true);
-    smk_count(&s, smk_spi_read(&s, "spi_read speed=high", p->reads));
-    smk_count(&s, smk_spi_rw(&s, "spi_write speed=high", smk_short_regs,
-                             SMK_NREGS(smk_short_regs)));
-    smk_count(&s, smk_spi_rw(&s, "spi_long speed=high", smk_long_regs,
-                             SMK_NREGS(smk_long_regs)));
-    smk_count(&s, smk_speeds(&s, tenth));
+    chk_speed(&s, true);
+    chk_count(&s, chk_spi_read(&s, "spi_read speed=high", p->reads));
+    chk_count(&s, chk_spi_rw(&s, "spi_write speed=high", chk_short_regs,
+                             CHK_NREGS(chk_short_regs)));
+    chk_count(&s, chk_spi_rw(&s, "spi_long speed=high", chk_long_regs,
+                             CHK_NREGS(chk_long_regs)));
+    chk_count(&s, chk_speeds(&s, tenth));
     if (s.ready) {
-        smk_count(&s, smk_spi_rx(&s, p->reads));
-        smk_count(&s, smk_spi_tx(&s, p->reads, p->air));
-        smk_count(&s, smk_irq(&s));
-        smk_count(&s, smk_clock(&s));
-        smk_count(&s, smk_tempvbat(&s));
+        chk_count(&s, chk_spi_rx(&s, p->reads));
+        chk_count(&s, chk_spi_tx(&s, p->reads, p->air));
+        chk_count(&s, chk_irq(&s));
+        chk_count(&s, chk_clock(&s));
+        chk_count(&s, chk_tempvbat(&s));
     } else {
         /* A chip not identified after reset runs the bus checks above,
          * which need nothing of it but the bus; the ones below drive the
          * radio, the event mask or the SAR of an initialised chip, and
          * would only restate reset's failure. */
-        smk_count(&s, smk_no_init(&s, "spi_rx", "count=- bad=- ones=-"
+        chk_count(&s, chk_no_init(&s, "spi_rx", "count=- bad=- ones=-"
                                   " zeros=- other=- rearms=- frames=-"));
-        smk_count(&s, smk_no_init(&s, "spi_tx", "count=- bad=- ones=-"
+        chk_count(&s, chk_no_init(&s, "spi_tx", "count=- bad=- ones=-"
                                   " zeros=- other=- frames=- lost=-"));
-        smk_count(&s, smk_no_init(&s, "irq", "pin=- cplock=- high=-"
+        chk_count(&s, chk_no_init(&s, "irq", "pin=- cplock=- high=-"
                                   " low=-"));
-        smk_count(&s, smk_no_init(&s, "clock", "host_us=- chip_us=-"
+        chk_count(&s, chk_no_init(&s, "clock", "host_us=- chip_us=-"
                                   " ppm=- limit_ppm=- bracket_us=-"));
-        smk_count(&s, smk_no_init(&s, "tempvbat", "temp_cdeg=-"
+        chk_count(&s, chk_no_init(&s, "tempvbat", "temp_cdeg=-"
                                   " vbat_mv=-"));
     }
-    smk_summary(&s);
+    chk_summary(&s);
     return result;
 }
