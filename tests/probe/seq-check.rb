@@ -2,9 +2,9 @@
 # frozen_string_literal: true
 
 # The advance analyser (probe/tools/seq-analyse.rb) on the two logs
-# the seq role's test, tests/probe/rxoffstep.c, wrote:
+# the seq role's test, tests/probe/seq.c, wrote:
 #
-#   rxoffstep-check.rb DIR
+#   seq-check.rb DIR
 #
 # Every frame the sender logged was heard and every event is inside a
 # pair; every kind of the cycle shows up as a condition; and, the

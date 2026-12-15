@@ -1613,7 +1613,7 @@ option of a command line on the `PARAMS` line made from it.
   refuses the mode. It overrides the POLL budgets,
   because a gate cannot prove a wait terminates by waiting out a
   sixty-second one.
-- **rxoffstep** (the seq role's test, `tests/probe/rxoffstep.c`): the
+- **seq** (the seq role's test, `tests/probe/seq.c`): the
   seq role against `port/emulation`, one model playing the sender, then
   the receiver: that three cycles put on the air every frame of the
   cycle in its order, numbered, the X send taken back never reaching

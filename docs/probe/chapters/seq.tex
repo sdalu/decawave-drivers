@@ -128,6 +128,6 @@ A frame its chip rejects reaches no line: the \texttt{END} line counts it, \text
 \section{What the emulation proves}\label{sec:seq-emulation}
 
 The emulation's clock has no receiver-state effect.
-A medium stamps each arrival from the sender's \texttt{TX\_STAMP} on a receiver clock \qty{5}{ppm} fast, and the analyser must find every condition at 0 (\texttt{tests/probe/rxoffstep.c}, then \texttt{tests/probe/rxoffstep-check.rb}).
+A medium stamps each arrival from the sender's \texttt{TX\_STAMP} on a receiver clock \qty{5}{ppm} fast, and the analyser must find every condition at 0 (\texttt{tests/probe/seq.c}, then \texttt{tests/probe/seq-check.rb}).
 That pins the cycle, the frame numbering, the pairing, the drift and the 40-bit unwrap.
 It says nothing of a chip.

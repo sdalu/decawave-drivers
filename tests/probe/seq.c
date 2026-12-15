@@ -36,7 +36,7 @@
  * emulation's clock has no receiver-state effect, so the advance the
  * analyser finds must be 0 for every condition. The two logs are written
  * to the directory given as the one argument, for
- * tests/probe/rxoffstep-check.rb, run by tests/tests-probe.sh.
+ * tests/probe/seq-check.rb, run by tests/tests-probe.sh.
  *
  * The whole run is under alarm(20).
  */

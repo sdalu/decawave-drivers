@@ -54,8 +54,8 @@ The roles against \texttt{port/emulation}:
 \end{itemize}
 It overrides the POLL budgets, because a gate cannot prove a wait terminates by waiting out a sixty-second one.
 
-\paragraph{rxoffstep.}
-The seq role's test (\texttt{tests/probe/rxoffstep.c}), against \texttt{port/emulation}, one model playing the sender, then the receiver:
+\paragraph{seq.}
+The seq role's test (\texttt{tests/probe/seq.c}), against \texttt{port/emulation}, one model playing the sender, then the receiver:
 \begin{itemize}
   \item that three cycles put on the air every frame of the cycle in its order, numbered, the X send taken back never reaching the air;
   \item that a delayed frame's \texttt{TX\_STAMP} is its \texttt{dx} on the 512-tick grid plus the antenna delay, and that L follows at least its listen and its idle;

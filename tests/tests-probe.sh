@@ -25,8 +25,8 @@
 #             line says what the receiver heard and why none of it was
 #             used; and the roles a node runs alone (tx, dsend, rx, rx
 #             under the settle rule, temperature)
-#   rxoffstep the rxoffstep role's sender and receiver against
-#             port/emulation, then probe/tools/rxoffstep-analyse.rb on the
+#   seq       the seq role's sender and receiver against
+#             port/emulation, then probe/tools/seq-analyse.rb on the
 #             two logs they wrote: every frame paired, and an advance of
 #             0 for every condition, the emulation's clock having no
 #             receiver-state effect
@@ -59,7 +59,7 @@
 #             The real-time half wants root and is checked as root only.
 #
 # REPRODUCIBLE FROM ITS LOG, a step of each role's test (exchange: twr
-# init and resp, tx, dsend, rx, temperature; rxoffstep: both sides; spitime;
+# init and resp, tx, dsend, rx, temperature; seq: both sides; spitime;
 # check): the role run under a described run (<dw1000/probe/run.h>)
 # whose values are not the defaults, its PARAMS line holding each value,
 # its SETUP line the build identity, one END line, each ending with the
@@ -168,32 +168,32 @@ for t in format options exchange exchange_profiling exchange_cir \
     fi
 done
 
-# The rxoffstep test: the role's sender and receiver against port/emulation,
+# The seq test: the role's sender and receiver against port/emulation,
 # which write their two logs into a directory of their own; then the
-# analyser on those logs (tests/probe/rxoffstep-check.rb), where a Ruby is
+# analyser on those logs (tests/probe/seq-check.rb), where a Ruby is
 # installed. Without one the gate says the analyser was not run rather
 # than skip it quietly.
-echo "probe: building the rxoffstep test, port/emulation, rxoffstep.c, $cc"
-mkdir "$tmp/rxoffstep.out"
+echo "probe: building the seq test, port/emulation, seq.c, $cc"
+mkdir "$tmp/seq.out"
 if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
 	-Wl,--wrap=dw1000_emit \
-	-o "$tmp/rxoffstep" "$top/tests/probe/rxoffstep.c" $src $libs \
+	-o "$tmp/seq" "$top/tests/probe/seq.c" $src $libs \
 	> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"
-    echo "probe: the rxoffstep test does not build"
+    echo "probe: the seq test does not build"
     status=1
-elif ! "$tmp/rxoffstep" "$tmp/rxoffstep.out" > "$tmp/run.log" 2>&1; then
+elif ! "$tmp/seq" "$tmp/seq.out" > "$tmp/run.log" 2>&1; then
     sed 's/^/  /' "$tmp/run.log"
-    echo "probe: rxoffstep test FAILED"
+    echo "probe: seq test FAILED"
     status=1
 elif ! command -v ruby > /dev/null 2>&1; then
-    echo "probe: rxoffstep test passed; its analyser was not run: no ruby"
-elif ruby "$top/tests/probe/rxoffstep-check.rb" "$tmp/rxoffstep.out" \
+    echo "probe: seq test passed; its analyser was not run: no ruby"
+elif ruby "$top/tests/probe/seq-check.rb" "$tmp/seq.out" \
 	> "$tmp/run.log" 2>&1; then
-    echo "probe: rxoffstep test passed, and its analyser"
+    echo "probe: seq test passed, and its analyser"
 else
     sed 's/^/  /' "$tmp/run.log"
-    echo "probe: rxoffstep test's analyser FAILED"
+    echo "probe: seq test's analyser FAILED"
     status=1
 fi
 

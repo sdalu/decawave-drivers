@@ -1206,7 +1206,7 @@ by the first reason the chip gave, as the twr `STATS` line does
 **What the emulation proves.** Its clock has no receiver-state effect,
 so with a medium stamping each arrival from the sender's `TX_STAMP` on
 a receiver clock 5 ppm fast, the analyser must find every condition at
-0 (`tests/probe/rxoffstep.c`, then `tests/probe/rxoffstep-check.rb`). That
+0 (`tests/probe/seq.c`, then `tests/probe/seq-check.rb`). That
 pins the cycle, the frame numbering, the pairing, the drift and the
 40-bit unwrap; it says nothing of a chip.
 
