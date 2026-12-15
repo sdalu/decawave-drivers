@@ -295,8 +295,8 @@ preamble has begun misses it. Single-sided, there is no FINAL and the
 option does nothing; the responder refuses it.
 
 `--pre-rx-us=US`, the responder's, separates a sender's idle state from
-the acquisition of its frame (`DW1000.md`, "A long frame sent after the
-radio has idled loses its data"): US us before
+the acquisition of its frame (`DW1000.md`, "A long frame sent more than
+about 100 µs after a TRXOFF loses its data"): US us before
 REPORT's `TXSTRT`, inside the 2000 us pause, the probe enables the
 receiver (no timeout), and takes it down (`TRXOFF`) just before it
 writes REPORT, so the chip sends REPORT after listening, as the double
@@ -315,7 +315,7 @@ idle then writes a second `TRXOFF`, to a radio already down). US + G is
 at most 1900 with the defaults, refused naming that range otherwise, and
 the option is refused without `--pre-rx-us` and on twr init. It measures
 how long an idle before a long frame stays clean (`DW1000.md`, "A long
-frame sent after the radio has idled loses its data").
+frame sent more than about 100 µs after a TRXOFF loses its data").
 
 Settling a node needs no peer, since its receiver being on is what heats
 it; a transmitter heats the far end instead:
@@ -852,8 +852,8 @@ REPORT at 60, and a value above pads both:
 
 A RESPONSE of chosen length is what sizes the frame sent right after a
 reception, the one the long-frame loss (`DW1000.md`, "A long frame sent
-after the radio has idled loses its data") is measured against: sweep
-the responder's `--payload` from 14 to 60 and the REPORT stays the same
+more than about 100 µs after a TRXOFF loses its data") is measured
+against: sweep the responder's `--payload` from 14 to 60 and the REPORT stays the same
 while the RESPONSE grows. A value outside the range is refused before
 the chip is touched. Without the option every frame goes at its own
 length, as the table above says, and the `SETUP` line has no
