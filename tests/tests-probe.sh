@@ -72,8 +72,9 @@
 # that build has the model's test hooks for its fill knob, and takes the
 # CIR lines the roles write to dw1000_emit() through the linker's --wrap.
 # The plain build checks CIR mode is refused without the accumulator,
-# and takes the port's SPI writes through the linker's --wrap, for the
-# step that checks the responder's receiver window before REPORT.
+# and takes the port's SPI writes and the role's sleeps through the
+# linker's --wrap, for the step that checks the responder's receiver
+# window before REPORT: the schedule the role sets, which no load moves.
 # Every build here gets the gate's CFLAGS, the Linux variant of the osal
 # test included, so WERROR=yes reaches all of them.
 #
@@ -128,6 +129,7 @@ for t in format options exchange exchange_profiling exchange_cir \
     exchange)           file=exchange
 			extra="-DDW1000_PROBE_TEST_SPI_LOG=1
 			       -Wl,--wrap=_dw1000_spi_send
+			       -Wl,--wrap=_dw1000_probe_events_sleep
 			       -Wl,--wrap=dw1000_emit" ;;
     exchange_profiling) file=exchange
 			extra="-DDW1000_WITH_PROFILING=1

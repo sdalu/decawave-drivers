@@ -1079,18 +1079,28 @@ __wrap_dw1000_emit(const char *line)
  * the linker (-Wl,--wrap=_dw1000_spi_send, which only the plain build of
  * this file gets, tests/tests-probe.sh); every write is passed on. The
  * first four octets of each are kept: the register's low word, which is
- * all of SYS_CTRL's control byte. */
+ * all of SYS_CTRL's control byte.
+ *
+ * The role's sleeps go in the same log, in their place among the
+ * writes (-Wl,--wrap=_dw1000_probe_events_sleep): the instant each was
+ * to end, which the role computes and no load moves, and the instant it
+ * did, which any load delays. */
 void __real__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
 			     size_t hdrlen, uint8_t *data, size_t datalen);
 void __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
 			     size_t hdrlen, uint8_t *data, size_t datalen);
+void __real__dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until);
+void __wrap__dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until);
 
-#define SPI_LOG_MAX 4096
+#define SPI_LOG_MAX   4096
+#define SPI_LOG_SLEEP 0xFFu     /* reg of a sleep: no register is      */
 
 static struct {
     uint8_t  reg;
     uint32_t low;               /* data[0..3], little-endian            */
-    uint64_t at;                /* dw1000_now(), us, when it was made   */
+    uint64_t at;                /* dw1000_now(), us, when it was made;
+				   a sleep's, when it ended             */
+    uint64_t until;             /* a sleep's end as the role set it     */
 } spi_log[SPI_LOG_MAX];
 static unsigned        spi_nlog;
 static bool            spi_logging;
@@ -1113,6 +1123,21 @@ __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
     }
     pthread_mutex_unlock(&spi_log_lock);
     __real__dw1000_spi_send(spi, hdr, hdrlen, data, datalen);
+}
+
+void
+__wrap__dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until)
+{
+    __real__dw1000_probe_events_sleep(dw, until);
+    pthread_mutex_lock(&spi_log_lock);
+    if (spi_logging && spi_nlog < SPI_LOG_MAX) {
+	spi_log[spi_nlog].reg   = SPI_LOG_SLEEP;
+	spi_log[spi_nlog].low   = 0;
+	spi_log[spi_nlog].at    = dw1000_now();
+	spi_log[spi_nlog].until = until;
+	spi_nlog++;
+    }
+    pthread_mutex_unlock(&spi_log_lock);
 }
 #endif
 
@@ -1833,22 +1858,25 @@ step_init_resolves(struct stub *s)
 }
 
 #if defined(DW1000_PROBE_TEST_SPI_LOG)
-/* The responder's receiver window before REPORT (--pre-rx-us,
+/* The responder's receiver window before REPORT (--pre-rx,
  * dw1000_probe_twr_params::pre_rx_us), in the SPI writes of a four-frame
- * exchange. From RESPONSE's TXSTRT to REPORT's TXSTRT, the writes that
- * enable the receiver by hand are SYS_CTRL's RXENAB ones (a WAIT4RESP
- * start carries TXSTRT, so is not one). Default: none. With the option:
- * one, then a TRXOFF, then REPORT's TX_BUFFER and its TXSTRT, in that
- * order, the first two about pre_rx_us apart on the host's clock. With
- * pre_rx_gap_us too: the same order, the TRXOFF now the explicit one, and
- * REPORT's TX_BUFFER about the gap after it. */
+ * exchange and the role's sleeps among them. From RESPONSE's TXSTRT to
+ * REPORT's TXSTRT, the writes that enable the receiver by hand are
+ * SYS_CTRL's RXENAB ones (a WAIT4RESP start carries TXSTRT, so is not
+ * one). Default: none, one sleep, to REPORT's time. With the option:
+ * two sleeps, the second set to end pre_rx_us after the first, the
+ * RXENAB between them, a TRXOFF after the second, then REPORT's
+ * TX_BUFFER and its TXSTRT. With pre_rx_gap_us too: three sleeps, the
+ * third set to end the gap after the second, the TRXOFF between them,
+ * REPORT's TX_BUFFER after the third.
+ *
+ * What is checked is the schedule the role sets, and that no write
+ * comes before its sleep's end: both hold whatever the host's load. How
+ * long the receiver was up on the host's clock is not checked: a host
+ * that runs the role late shortens or lengthens the window by its
+ * lateness, which says nothing of the role. */
 #define WINDOW_US       400u
-#define WINDOW_LOW_US   300u   /* rx_arm()'s own writes come first */
-#define WINDOW_HIGH_US  1000u
-#define GAP_US          500u   /* --pre-rx-gap-us, with WINDOW_US       */
-#define WINDOW_SLACK_US 300u   /* what the sleeps may add to the window */
-#define GAP_LOW_US      400u   /* TRXOFF to TX_BUFFER: the gap, less    */
-#define GAP_HIGH_US     1000u  /* what the host's writes take, and more */
+#define GAP_US          500u   /* --pre-rx-gap, with WINDOW_US          */
 
 struct pre_rx_trace {
     unsigned n_rxenab;          /* RXENAB-only writes before REPORT's send */
@@ -1857,8 +1885,9 @@ struct pre_rx_trace {
     unsigned at_buffer;         /* index of REPORT's TX_BUFFER write       */
     unsigned at_start;          /* index of REPORT's TXSTRT                */
     unsigned n_start;           /* TXSTRT writes in all                    */
-    uint64_t gap_us;            /* RXENAB to that TRXOFF                   */
-    uint64_t idle_us;           /* that TRXOFF to REPORT's TX_BUFFER       */
+    unsigned n_sleep;           /* sleeps between the two TXSTRTs          */
+    unsigned at_sleep[3];       /* their indices, the first three          */
+    uint64_t until[3];          /* when each was set to end                */
 };
 
 static const char *
@@ -1898,6 +1927,14 @@ pre_rx_run(struct stub *s, uint32_t pre_rx_us, uint32_t gap_us,
     for (i = first_start; i < t->at_start; i++) {
 	const uint32_t low = spi_log[i].low;
 
+	if (spi_log[i].reg == SPI_LOG_SLEEP) {
+	    if (t->n_sleep < 3) {
+		t->at_sleep[t->n_sleep] = i;
+		t->until[t->n_sleep]    = spi_log[i].until;
+	    }
+	    t->n_sleep++;
+	    continue;
+	}
 	if (spi_log[i].reg != DW1000_REG_SYS_CTRL ||
 	    (low & DW1000_FLG_SYS_CTRL_TXSTRT) ||
 	    !(low & DW1000_FLG_SYS_CTRL_RXENAB))
@@ -1910,8 +1947,6 @@ pre_rx_run(struct stub *s, uint32_t pre_rx_us, uint32_t gap_us,
 	    if (spi_log[i].reg == DW1000_REG_SYS_CTRL &&
 		(spi_log[i].low & DW1000_FLG_SYS_CTRL_TRXOFF)) {
 		t->at_trxoff = i;
-		t->gap_us    = spi_log[i].at - spi_log[t->at_rxenab].at;
-		t->idle_us   = spi_log[t->at_buffer].at - spi_log[i].at;
 		break;
 	    }
     }
@@ -1924,6 +1959,13 @@ pre_rx_run(struct stub *s, uint32_t pre_rx_us, uint32_t gap_us,
     return NULL;
 }
 
+/* Write @p at of the log is not before sleep @p k's end. */
+static bool
+pre_rx_not_early(const struct pre_rx_trace *t, unsigned at, unsigned k)
+{
+    return spi_log[at].at >= t->until[k];
+}
+
 static const char *
 step_resp_pre_rx(struct stub *s)
 {
@@ -1931,52 +1973,70 @@ step_resp_pre_rx(struct stub *s)
     struct pre_rx_trace t;
     const char *why;
 
-    /* Default: nothing enables the receiver between the two sends. */
+    /* Default: nothing enables the receiver between the two sends, and
+     * the role sleeps once, to REPORT's time. */
     if ((why = pre_rx_run(s, 0, 0, &t, &r)) != NULL)
 	return why;
     if (t.n_rxenab != 0)
 	return REASON("default: %u RXENAB writes before REPORT", t.n_rxenab);
+    if (t.n_sleep != 1)
+	return REASON("default: %u sleeps before REPORT, wanted 1",
+		      t.n_sleep);
 
-    /* 400 us: one RXENAB, a TRXOFF after it and before REPORT's frame
-     * is written, REPORT's TXSTRT last, the window as long as asked. */
+    /* 400 us: one RXENAB after a first sleep, a second sleep set to end
+     * 400 us after the first, a TRXOFF after it and before REPORT's
+     * frame is written, REPORT's TXSTRT last; no write early. */
     if ((why = pre_rx_run(s, WINDOW_US, 0, &t, &r)) != NULL)
 	return why;
     if (t.n_rxenab != 1)
 	return REASON("400 us: %u RXENAB writes, wanted 1", t.n_rxenab);
+    if (t.n_sleep != 2)
+	return REASON("400 us: %u sleeps before REPORT, wanted 2", t.n_sleep);
     if (t.at_trxoff == 0)
 	return REASON("400 us: no TRXOFF after the RXENAB");
-    if (!(t.at_rxenab < t.at_trxoff && t.at_trxoff < t.at_buffer &&
+    if (!(t.at_sleep[0] < t.at_rxenab && t.at_rxenab < t.at_sleep[1] &&
+	  t.at_sleep[1] < t.at_trxoff && t.at_trxoff < t.at_buffer &&
 	  t.at_buffer < t.at_start))
-	return REASON("400 us: order RXENAB %u, TRXOFF %u, TX_BUFFER %u, "
-		      "TXSTRT %u", t.at_rxenab, t.at_trxoff, t.at_buffer,
-		      t.at_start);
-    if (t.gap_us < WINDOW_LOW_US || t.gap_us > WINDOW_HIGH_US)
-	return REASON("400 us: RXENAB to TRXOFF %" PRIu64 " us, wanted %u "
-		      "to %u", t.gap_us, WINDOW_LOW_US, WINDOW_HIGH_US);
+	return REASON("400 us: order sleep %u, RXENAB %u, sleep %u, TRXOFF %u,"
+		      " TX_BUFFER %u, TXSTRT %u", t.at_sleep[0], t.at_rxenab,
+		      t.at_sleep[1], t.at_trxoff, t.at_buffer, t.at_start);
+    if (t.until[1] - t.until[0] != WINDOW_US)
+	return REASON("400 us: the window set to %" PRIu64 " us",
+		      t.until[1] - t.until[0]);
+    if (!pre_rx_not_early(&t, t.at_rxenab, 0) ||
+	!pre_rx_not_early(&t, t.at_trxoff, 1))
+	return REASON("400 us: a write before its sleep's end");
 
     /* 400 us and a 500 us gap: the receiver up for the 400 us, then one
-     * explicit TRXOFF that ends it, the radio idle for the gap, and only
-     * then REPORT's frame and TXSTRT. The send's own idle follows the
-     * explicit one, a second TRXOFF, to a radio already down. */
+     * explicit TRXOFF that ends it, a third sleep set to end the gap
+     * after it, and only then REPORT's frame and TXSTRT. The send's own
+     * idle follows the explicit one, a second TRXOFF, to a radio already
+     * down. */
     if ((why = pre_rx_run(s, WINDOW_US, GAP_US, &t, &r)) != NULL)
 	return why;
     if (t.n_rxenab != 1)
 	return REASON("400+500 us: %u RXENAB writes, wanted 1", t.n_rxenab);
+    if (t.n_sleep != 3)
+	return REASON("400+500 us: %u sleeps before REPORT, wanted 3",
+		      t.n_sleep);
     if (t.at_trxoff == 0)
 	return REASON("400+500 us: no TRXOFF after the RXENAB");
-    if (!(t.at_rxenab < t.at_trxoff && t.at_trxoff < t.at_buffer &&
-	  t.at_buffer < t.at_start))
-	return REASON("400+500 us: order RXENAB %u, TRXOFF %u, TX_BUFFER %u, "
-		      "TXSTRT %u", t.at_rxenab, t.at_trxoff, t.at_buffer,
-		      t.at_start);
-    if (t.gap_us < WINDOW_LOW_US || t.gap_us > WINDOW_US + WINDOW_SLACK_US)
-	return REASON("400+500 us: RXENAB to TRXOFF %" PRIu64 " us, wanted "
-		      "%u to %u", t.gap_us, WINDOW_LOW_US,
-		      WINDOW_US + WINDOW_SLACK_US);
-    if (t.idle_us < GAP_LOW_US || t.idle_us > GAP_HIGH_US)
-	return REASON("400+500 us: TRXOFF to REPORT's TX_BUFFER %" PRIu64
-		      " us, wanted %u to %u", t.idle_us, GAP_LOW_US,
-		      GAP_HIGH_US);
+    if (!(t.at_sleep[0] < t.at_rxenab && t.at_rxenab < t.at_sleep[1] &&
+	  t.at_sleep[1] < t.at_trxoff && t.at_trxoff < t.at_sleep[2] &&
+	  t.at_sleep[2] < t.at_buffer && t.at_buffer < t.at_start))
+	return REASON("400+500 us: order sleep %u, RXENAB %u, sleep %u, "
+		      "TRXOFF %u, sleep %u, TX_BUFFER %u, TXSTRT %u",
+		      t.at_sleep[0], t.at_rxenab, t.at_sleep[1], t.at_trxoff,
+		      t.at_sleep[2], t.at_buffer, t.at_start);
+    if (t.until[1] - t.until[0] != WINDOW_US ||
+	t.until[2] - t.until[1] != GAP_US)
+	return REASON("400+500 us: the window set to %" PRIu64 " us, the gap "
+		      "to %" PRIu64 " us", t.until[1] - t.until[0],
+		      t.until[2] - t.until[1]);
+    if (!pre_rx_not_early(&t, t.at_rxenab, 0) ||
+	!pre_rx_not_early(&t, t.at_trxoff, 1) ||
+	!pre_rx_not_early(&t, t.at_buffer, 2))
+	return REASON("400+500 us: a write before its sleep's end");
 
     /* The range's ends are the parameters check's. */
     {
