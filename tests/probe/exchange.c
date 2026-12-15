@@ -1861,16 +1861,16 @@ step_init_resolves(struct stub *s)
 }
 
 #if defined(DW1000_PROBE_TEST_SPI_LOG)
-/* The responder's receiver window before REPORT (--pre-rx,
- * dw1000_probe_twr_params::pre_rx_us), in the SPI writes of a four-frame
+/* The responder's receiver window before REPORT (--listen=report:L[,G],
+ * dw1000_probe_twr_params::listen), in the SPI writes of a four-frame
  * exchange and the role's sleeps among them. From RESPONSE's TXSTRT to
  * REPORT's TXSTRT, the writes that enable the receiver by hand are
  * SYS_CTRL's RXENAB ones (a WAIT4RESP start carries TXSTRT, so is not
  * one). Default: none, one sleep, to REPORT's time. With the option:
- * two sleeps, the second set to end pre_rx_us after the first, the
+ * two sleeps, the second set to end the listen after the first, the
  * RXENAB between them, a TRXOFF after the second, then REPORT's
- * TX_BUFFER and its TXSTRT. With pre_rx_gap_us too: three sleeps, the
- * third set to end the gap after the second, the TRXOFF between them,
+ * TX_BUFFER and its TXSTRT. With an idle too: three sleeps, the
+ * third set to end the idle after the second, the TRXOFF between them,
  * REPORT's TX_BUFFER after the third.
  *
  * What is checked is the schedule the role sets, and that no write
@@ -1878,10 +1878,10 @@ step_init_resolves(struct stub *s)
  * long the receiver was up on the host's clock is not checked: a host
  * that runs the role late shortens or lengthens the window by its
  * lateness, which says nothing of the role. */
-#define WINDOW_US       400u
-#define GAP_US          500u   /* --pre-rx-gap, with WINDOW_US          */
+#define WINDOW_US       400u   /* the listen                            */
+#define GAP_US          500u   /* the idle after it                     */
 
-struct pre_rx_trace {
+struct listen_trace {
     unsigned n_rxenab;          /* RXENAB-only writes before REPORT's send */
     unsigned at_rxenab;         /* index of the first                      */
     unsigned at_trxoff;         /* index of the first TRXOFF after it      */
@@ -1894,14 +1894,16 @@ struct pre_rx_trace {
 };
 
 static const char *
-pre_rx_run(struct stub *s, uint32_t pre_rx_us, uint32_t gap_us,
-	   struct pre_rx_trace *t, struct dw1000_probe_twr_resp_result *r)
+resp_listen_run(struct stub *s, uint32_t listen_us, uint32_t idle_us,
+		struct listen_trace *t, struct dw1000_probe_twr_resp_result *r)
 {
     struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
     unsigned i, last_buffer = 0, first_start = 0;
 
-    p.pre_rx_us     = pre_rx_us;
-    p.pre_rx_gap_us = gap_us;
+    p.listen_frame     = listen_us != 0 ? DW1000_PROBE_TWR_FRAME_REPORT
+					: DW1000_PROBE_TWR_FRAME_NONE;
+    p.listen.listen_us = listen_us;
+    p.listen.idle_us   = idle_us;
     pthread_mutex_lock(&spi_log_lock);
     spi_nlog    = 0;
     spi_logging = true;
@@ -1964,21 +1966,21 @@ pre_rx_run(struct stub *s, uint32_t pre_rx_us, uint32_t gap_us,
 
 /* Write @p at of the log is not before sleep @p k's end. */
 static bool
-pre_rx_not_early(const struct pre_rx_trace *t, unsigned at, unsigned k)
+listen_not_early(const struct listen_trace *t, unsigned at, unsigned k)
 {
     return spi_log[at].at >= t->until[k];
 }
 
 static const char *
-step_resp_pre_rx(struct stub *s)
+step_resp_listen(struct stub *s)
 {
     struct dw1000_probe_twr_resp_result r;
-    struct pre_rx_trace t;
+    struct listen_trace t;
     const char *why;
 
     /* Default: nothing enables the receiver between the two sends, and
      * the role sleeps once, to REPORT's time. */
-    if ((why = pre_rx_run(s, 0, 0, &t, &r)) != NULL)
+    if ((why = resp_listen_run(s, 0, 0, &t, &r)) != NULL)
 	return why;
     if (t.n_rxenab != 0)
 	return REASON("default: %u RXENAB writes before REPORT", t.n_rxenab);
@@ -1989,7 +1991,7 @@ step_resp_pre_rx(struct stub *s)
     /* 400 us: one RXENAB after a first sleep, a second sleep set to end
      * 400 us after the first, a TRXOFF after it and before REPORT's
      * frame is written, REPORT's TXSTRT last; no write early. */
-    if ((why = pre_rx_run(s, WINDOW_US, 0, &t, &r)) != NULL)
+    if ((why = resp_listen_run(s, WINDOW_US, 0, &t, &r)) != NULL)
 	return why;
     if (t.n_rxenab != 1)
 	return REASON("400 us: %u RXENAB writes, wanted 1", t.n_rxenab);
@@ -2006,8 +2008,8 @@ step_resp_pre_rx(struct stub *s)
     if (t.until[1] - t.until[0] != WINDOW_US)
 	return REASON("400 us: the window set to %" PRIu64 " us",
 		      t.until[1] - t.until[0]);
-    if (!pre_rx_not_early(&t, t.at_rxenab, 0) ||
-	!pre_rx_not_early(&t, t.at_trxoff, 1))
+    if (!listen_not_early(&t, t.at_rxenab, 0) ||
+	!listen_not_early(&t, t.at_trxoff, 1))
 	return REASON("400 us: a write before its sleep's end");
 
     /* 400 us and a 500 us gap: the receiver up for the 400 us, then one
@@ -2015,7 +2017,7 @@ step_resp_pre_rx(struct stub *s)
      * after it, and only then REPORT's frame and TXSTRT. The send's own
      * idle follows the explicit one, a second TRXOFF, to a radio already
      * down. */
-    if ((why = pre_rx_run(s, WINDOW_US, GAP_US, &t, &r)) != NULL)
+    if ((why = resp_listen_run(s, WINDOW_US, GAP_US, &t, &r)) != NULL)
 	return why;
     if (t.n_rxenab != 1)
 	return REASON("400+500 us: %u RXENAB writes, wanted 1", t.n_rxenab);
@@ -2036,35 +2038,203 @@ step_resp_pre_rx(struct stub *s)
 	return REASON("400+500 us: the window set to %" PRIu64 " us, the gap "
 		      "to %" PRIu64 " us", t.until[1] - t.until[0],
 		      t.until[2] - t.until[1]);
-    if (!pre_rx_not_early(&t, t.at_rxenab, 0) ||
-	!pre_rx_not_early(&t, t.at_trxoff, 1) ||
-	!pre_rx_not_early(&t, t.at_buffer, 2))
+    if (!listen_not_early(&t, t.at_rxenab, 0) ||
+	!listen_not_early(&t, t.at_trxoff, 1) ||
+	!listen_not_early(&t, t.at_buffer, 2))
 	return REASON("400+500 us: a write before its sleep's end");
 
     /* The range's ends are the parameters check's. */
     {
 	struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
 
-	p.pre_rx_us = p.report_delay_us - DW1000_PROBE_TWR_PRE_RX_MARGIN_US;
+	p.listen_frame     = DW1000_PROBE_TWR_FRAME_REPORT;
+	p.listen.listen_us = p.report_delay_us -
+			     DW1000_PROBE_TWR_LISTEN_MARGIN_US;
 	if (!dw1000_probe_twr_params_valid(&p))
-	    return REASON("pre_rx_us at the range's end was refused");
-	p.pre_rx_us++;
+	    return REASON("the listen at the range's end was refused");
+	p.listen.listen_us++;
 	if (dw1000_probe_twr_params_valid(&p))
-	    return REASON("pre_rx_us past the range was accepted");
+	    return REASON("the listen past the range was accepted");
 
-	/* The gap shares the range with the window, and needs one. */
-	p.pre_rx_us     = 400;
-	p.pre_rx_gap_us = p.report_delay_us - DW1000_PROBE_TWR_PRE_RX_MARGIN_US -
-			  p.pre_rx_us;
+	/* The idle shares the range with the listen, and needs one. */
+	p.listen.listen_us = 400;
+	p.listen.idle_us   = p.report_delay_us -
+			     DW1000_PROBE_TWR_LISTEN_MARGIN_US -
+			     p.listen.listen_us;
 	if (!dw1000_probe_twr_params_valid(&p))
-	    return REASON("window and gap at the range's end were refused");
-	p.pre_rx_gap_us++;
+	    return REASON("listen and idle at the range's end were refused");
+	p.listen.idle_us++;
 	if (dw1000_probe_twr_params_valid(&p))
-	    return REASON("window and gap past the range were accepted");
-	p.pre_rx_us     = 0;
-	p.pre_rx_gap_us = 1;
+	    return REASON("listen and idle past the range were accepted");
+	p.listen.listen_us = 0;
+	p.listen.idle_us   = 1;
 	if (dw1000_probe_twr_params_valid(&p))
-	    return REASON("a gap without a window was accepted");
+	    return REASON("an idle without a listen was accepted");
+	p.listen_frame     = DW1000_PROBE_TWR_FRAME_NONE;
+	if (dw1000_probe_twr_params_valid(&p))
+	    return REASON("an idle with no frame was accepted");
+
+	/* RESPONSE and FINAL take none: the reply time is the
+	 * exchange's. */
+	p.listen.listen_us = 400;
+	p.listen.idle_us   = 0;
+	p.listen_frame     = DW1000_PROBE_TWR_FRAME_RESPONSE;
+	if (dw1000_probe_twr_params_valid(&p))
+	    return REASON("a listen before RESPONSE was accepted");
+	p.listen_frame     = DW1000_PROBE_TWR_FRAME_FINAL;
+	if (dw1000_probe_twr_params_valid(&p))
+	    return REASON("a listen before FINAL was accepted");
+	p.listen_frame     = DW1000_PROBE_TWR_FRAME__COUNT;
+	if (dw1000_probe_twr_params_valid(&p))
+	    return REASON("a listen before no frame was accepted");
+    }
+    return NULL;
+}
+
+/* The initiator's receiver window before POLL (--listen=poll:L[,G]), in
+ * the SPI writes before the first POLL's TXSTRT and the role's sleeps
+ * among them, the same schedule as REPORT's: one sleep to the listen's
+ * start, the RXENAB, a sleep set to end the listen after it, the TRXOFF,
+ * a sleep set to end the idle after that, then the POLL's TX_BUFFER and
+ * its TXSTRT; no write before its sleep's end. Then the second POLL,
+ * after the gap, one RXENAB more before it than without the option.
+ * Default: no RXENAB before the first POLL. */
+static const char *
+init_listen_run(struct stub *s, uint32_t listen_us, uint32_t idle_us,
+		struct listen_trace *t, unsigned *rxenab_second)
+{
+    struct dw1000_probe_twr_params p = *twr_params(2, false, 0);
+    struct dw1000_probe_twr_init_result r;
+    unsigned i, starts = 0, first = 0, second = 0;
+
+    p.listen_frame     = listen_us != 0 ? DW1000_PROBE_TWR_FRAME_POLL
+					: DW1000_PROBE_TWR_FRAME_NONE;
+    p.listen.listen_us = listen_us;
+    p.listen.idle_us   = idle_us;
+    model_rx(&init_diag, -1745, NULL);
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&spi_log_lock);
+    spi_nlog    = 0;
+    spi_logging = true;
+    pthread_mutex_unlock(&spi_log_lock);
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, &p, "T1", collect);
+    pthread_mutex_lock(&spi_log_lock);
+    spi_logging = false;
+    pthread_mutex_unlock(&spi_log_lock);
+    peer_set(s, PEER_OFF, false);
+    dw1000_emulation_rx_default(g_emulation, NULL);
+    if (r.failed || r.attempted != 2 || r.ok != 2)
+	return REASON("failed=%d attempted=%u ok=%u", (int)r.failed,
+		      (unsigned)r.attempted, (unsigned)r.ok);
+
+    /* The first POLL's TXSTRT, and the second's: the first TXSTRT after
+     * the first exchange's last (its FINAL, four-frame). */
+    for (i = 0; i < spi_nlog; i++)
+	if (spi_log[i].reg == DW1000_REG_SYS_CTRL &&
+	    (spi_log[i].low & DW1000_FLG_SYS_CTRL_TXSTRT)) {
+	    if (starts == 0)
+		first = i;
+	    if (starts == 2)
+		second = i;
+	    starts++;
+	}
+    if (starts != 4)
+	return REASON("%u TXSTRT writes, wanted two POLLs and two FINALs",
+		      starts);
+
+    memset(t, 0, sizeof(*t));
+    t->at_start = first;
+    for (i = 0; i < first; i++) {
+	const uint32_t low = spi_log[i].low;
+
+	if (spi_log[i].reg == DW1000_REG_TX_BUFFER)
+	    t->at_buffer = i;
+	if (spi_log[i].reg == SPI_LOG_SLEEP) {
+	    if (t->n_sleep < 3) {
+		t->at_sleep[t->n_sleep] = i;
+		t->until[t->n_sleep]    = spi_log[i].until;
+	    }
+	    t->n_sleep++;
+	    continue;
+	}
+	if (spi_log[i].reg != DW1000_REG_SYS_CTRL)
+	    continue;
+	if ((low & DW1000_FLG_SYS_CTRL_RXENAB) &&
+	    !(low & DW1000_FLG_SYS_CTRL_TXSTRT) && t->n_rxenab++ == 0)
+	    t->at_rxenab = i;
+	if ((low & DW1000_FLG_SYS_CTRL_TRXOFF) && t->n_rxenab != 0 &&
+	    t->at_trxoff == 0)
+	    t->at_trxoff = i;
+    }
+    /* The second POLL's RXENAB: after the first exchange's REPORT, the
+     * last receiver start of that exchange being FINAL's WAIT4RESP. */
+    *rxenab_second = 0;
+    for (i = second - 1; i > first; i--)
+	if (spi_log[i].reg == DW1000_REG_SYS_CTRL &&
+	    (spi_log[i].low & DW1000_FLG_SYS_CTRL_TXSTRT))
+	    break;
+    for (unsigned k = i + 1; k < second; k++)
+	if (spi_log[k].reg == DW1000_REG_SYS_CTRL &&
+	    (spi_log[k].low & DW1000_FLG_SYS_CTRL_RXENAB) &&
+	    !(spi_log[k].low & DW1000_FLG_SYS_CTRL_TXSTRT))
+	    (*rxenab_second)++;
+    return NULL;
+}
+
+static const char *
+step_init_listen(struct stub *s)
+{
+    struct listen_trace t;
+    unsigned second, second0;
+    const char *why;
+
+    if ((why = init_listen_run(s, 0, 0, &t, &second0)) != NULL)
+	return why;
+    if (t.n_rxenab != 0)
+	return REASON("default: %u RXENAB writes before the POLL",
+		      t.n_rxenab);
+
+    if ((why = init_listen_run(s, WINDOW_US, GAP_US, &t, &second)) != NULL)
+	return why;
+    if (t.n_rxenab != 1 || t.n_sleep != 3 || t.at_trxoff == 0)
+	return REASON("400+500 us: %u RXENAB writes, %u sleeps, TRXOFF %u, "
+		      "wanted 1, 3 and one", t.n_rxenab, t.n_sleep,
+		      t.at_trxoff);
+    if (!(t.at_sleep[0] < t.at_rxenab && t.at_rxenab < t.at_sleep[1] &&
+	  t.at_sleep[1] < t.at_trxoff && t.at_trxoff < t.at_sleep[2] &&
+	  t.at_sleep[2] < t.at_buffer && t.at_buffer < t.at_start))
+	return REASON("400+500 us: order sleep %u, RXENAB %u, sleep %u, "
+		      "TRXOFF %u, sleep %u, TX_BUFFER %u, TXSTRT %u",
+		      t.at_sleep[0], t.at_rxenab, t.at_sleep[1], t.at_trxoff,
+		      t.at_sleep[2], t.at_buffer, t.at_start);
+    if (t.until[1] - t.until[0] != WINDOW_US ||
+	t.until[2] - t.until[1] != GAP_US)
+	return REASON("400+500 us: the window set to %" PRIu64 " us, the "
+		      "idle to %" PRIu64 " us", t.until[1] - t.until[0],
+		      t.until[2] - t.until[1]);
+    if (!listen_not_early(&t, t.at_rxenab, 0) ||
+	!listen_not_early(&t, t.at_trxoff, 1) ||
+	!listen_not_early(&t, t.at_buffer, 2))
+	return REASON("400+500 us: a write before its sleep's end");
+    if (second != second0 + 1)
+	return REASON("400+500 us: %u RXENAB writes before the second POLL, "
+		      "wanted %u", second, second0 + 1);
+
+    /* The range: the gap holds the two and the margin. */
+    {
+	struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
+
+	p.listen_frame     = DW1000_PROBE_TWR_FRAME_POLL;
+	p.listen.listen_us = 400;
+	p.listen.idle_us   = p.gap_us - DW1000_PROBE_TWR_LISTEN_MARGIN_US -
+			     p.listen.listen_us;
+	if (!dw1000_probe_twr_params_valid(&p))
+	    return REASON("a POLL's listen and idle at the gap were refused");
+	p.listen.idle_us++;
+	if (dw1000_probe_twr_params_valid(&p))
+	    return REASON("a POLL's listen and idle past the gap were "
+			  "accepted");
     }
     return NULL;
 }
@@ -4761,12 +4931,15 @@ step_repro_twr_init(struct stub *s)
     static const char *const want[] = {
 	"count=2", "warmup=1", "ss=0", "cir=0", "payload=0",
 	"own_addr=0xc939", "peer_addr=0x000b", "gap_us=5000",
+	"listen=poll", "listen_us=300", "listen_idle_us=0",
 	"frame_timeout_us=20000", "report_delay_us=2000",
 	"report_delay_cir_us=4000", REPRO_COMMON, NULL,
     };
 
     (void)repro_begin(DW1000_PROBE_ROLE_TWR_INIT, 16436);
-    t.gap_us = 5000;
+    t.gap_us           = 5000;
+    t.listen_frame     = DW1000_PROBE_TWR_FRAME_POLL;
+    t.listen.listen_us = 300;
     model_rx(&init_diag, -1745, NULL);
     peer_set(s, PEER_ANSWERS, false);
     repro_clear();
@@ -4789,17 +4962,19 @@ step_repro_twr_resp(struct stub *s)
     struct dw1000_probe_twr_resp_result r;
     static const char *const want[] = {
 	"count=4", "ss=0", "cir=0", "payload=0", "own_addr=0xc939",
-	"reply=wait", "reply_us=8000", "pre_rx_us=500", "pre_rx_gap_us=100",
+	"reply=wait", "reply_us=8000", "listen=report", "listen_us=500",
+	"listen_idle_us=100",
 	"frame_timeout_us=20000", "first_poll_timeout_us=400000",
 	"poll_timeout_us=200000", "report_delay_us=2000",
 	"report_delay_cir_us=4000", REPRO_COMMON, NULL,
     };
 
     (void)repro_begin(DW1000_PROBE_ROLE_TWR_RESP, 16436);
-    t.reply         = DW1000_PROBE_REPLY_WAIT;
-    t.reply_us      = 8000;
-    t.pre_rx_us     = 500;
-    t.pre_rx_gap_us = 100;
+    t.reply            = DW1000_PROBE_REPLY_WAIT;
+    t.reply_us         = 8000;
+    t.listen_frame     = DW1000_PROBE_TWR_FRAME_REPORT;
+    t.listen.listen_us = 500;
+    t.listen.idle_us   = 100;
     repro_clear();
     r = resp_twrr_run_p(s, &t, true, 5);
     if (r.failed || r.polled != 1)
@@ -5455,7 +5630,9 @@ main(void)
 	 step_resp_foreign_src(&stub));
 #if defined(DW1000_PROBE_TEST_SPI_LOG)
     step("responder: the receiver window before REPORT",
-	 step_resp_pre_rx(&stub));
+	 step_resp_listen(&stub));
+    step("initiator: --listen=poll, the receiver window before POLL",
+	 step_init_listen(&stub));
 #endif
     step("responder: the three reply modes", step_resp_reply(&stub));
     step("responder: a lead already past is counted late",

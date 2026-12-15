@@ -41,6 +41,7 @@
 #include <stdint.h>
 
 #include <dw1000/dw1000.h>
+#include <dw1000/probe/listen.h>
 #include <dw1000/probe/record.h>
 
 /*===========================================================================*/
@@ -86,6 +87,28 @@ struct dw1000_probe_twr_resp_result {
 /*===========================================================================*/
 /* Parameters                                                                */
 /*===========================================================================*/
+
+/**
+ * @brief A frame of the exchange, as `--listen` names it.
+ *
+ * Which of them can take a listen before it, the exchange's timing
+ * unchanged, is dw1000_probe_twr_params_valid()'s: POLL and REPORT.
+ */
+typedef enum {
+    DW1000_PROBE_TWR_FRAME_NONE = 0,   /**< no frame: no listen          */
+    DW1000_PROBE_TWR_FRAME_POLL,       /**< `poll`, the initiator's      */
+    DW1000_PROBE_TWR_FRAME_RESPONSE,   /**< `response`, the responder's  */
+    DW1000_PROBE_TWR_FRAME_FINAL,      /**< `final`, the initiator's     */
+    DW1000_PROBE_TWR_FRAME_REPORT,     /**< `report`, the responder's    */
+    DW1000_PROBE_TWR_FRAME__COUNT
+} dw1000_probe_twr_frame_t;
+
+/**
+ * @brief The frames' names, indexed by dw1000_probe_twr_frame_t: `-`
+ *        for none, then `poll` `response` `final` `report`, then NULL.
+ */
+extern const char *const
+    dw1000_probe_twr_frame_names[DW1000_PROBE_TWR_FRAME__COUNT + 1];
 
 /**
  * @brief What a twr init or twr resp run is asked to do.
@@ -240,41 +263,41 @@ struct dw1000_probe_twr_params {
     uint32_t reply_us;    /**< the reply time of `lead` and `wait`, in
                                microseconds; 0 for `immediate`. Its range
                                is dw1000_probe_twr_reply_range()'s      */
-    uint32_t pre_rx_us;   /**< twr resp: the receiver is enabled this many
-                               microseconds before REPORT's TXSTRT and
-                               taken down just before the send, so that
-                               the chip has been listening, not idle,
-                               when REPORT goes out (the history the
-                               double-buffered path has). The wait for
-                               REPORT's time (@p report_delay_us) is the
-                               same; the receiver comes up at its end
-                               less this. 0 writes nothing new. At most
-                               @p report_delay_us less
-                               DW1000_PROBE_TWR_PRE_RX_MARGIN_US. A frame
+    uint8_t  listen_frame;
+                          /**< the frame @p listen comes before, a
+                               dw1000_probe_twr_frame_t: none, POLL
+                               (twr init) or REPORT (twr resp); each end
+                               acts on the frame it sends and ignores
+                               the other's. RESPONSE and FINAL are
+                               refused: each answers the frame its
+                               receiver just took, after the reply time
+                               the exchange measures                      */
+    struct dw1000_probe_listen listen;
+                          /**< the history before @p listen_frame: the
+                               receiver on @p listen.listen_us, then
+                               taken down @p listen.idle_us before the
+                               frame's send, the radio idle for them; 0
+                               idle leaves the send's own idle to take
+                               it down. The frame keeps its time: REPORT
+                               its pause after the exchange
+                               (@p report_delay_us), the receiver coming
+                               up at the pause's end less the two; POLL
+                               the end of @p gap_us, which holds the
+                               two, the first POLL after them. A frame
                                the receiver takes in the window is not
                                expected: it is dropped and counted in
-                               the STATS line's `drop_unwatched`.
-                               Ignored by twr init                        */
-    uint32_t pre_rx_gap_us; /**< twr resp, with @p pre_rx_us: the receiver
-                               is taken down this many microseconds
-                               before REPORT's TXSTRT, and the radio
-                               idles for them, so that REPORT goes out
-                               after an idle of this length, not
-                               straight after the listen. The receiver
-                               comes up @p pre_rx_us before that, that
-                               is @p pre_rx_us plus this before
-                               TXSTRT. 0 writes nothing new: the window
-                               then ends in the send's own idle. 0
-                               when @p pre_rx_us is; @p pre_rx_us plus
-                               this at most @p report_delay_us less
-                               DW1000_PROBE_TWR_PRE_RX_MARGIN_US.
-                               Ignored by twr init                        */
+                               the STATS line's `drop_unwatched`. The
+                               two together at most @p report_delay_us
+                               (REPORT) or @p gap_us (POLL) less
+                               DW1000_PROBE_TWR_LISTEN_MARGIN_US; 0 0
+                               with no frame                              */
 };
 
-/** @brief What @p pre_rx_us leaves of @p report_delay_us at least, in
+/** @brief What a listen and its idle leave of the time before their
+ *         frame (dw1000_probe_twr_params::listen) at least, in
  *         microseconds: the host's time to take the receiver down and
- *         write REPORT's frame and control words after the window. */
-#define DW1000_PROBE_TWR_PRE_RX_MARGIN_US 100U
+ *         write the frame and its control words after the window. */
+#define DW1000_PROBE_TWR_LISTEN_MARGIN_US 100U
 
 /** @brief The default pause before REPORT,
  *         dw1000_probe_twr_params::report_delay_us, in microseconds. */
@@ -314,8 +337,8 @@ struct dw1000_probe_twr_params {
       .payload               = 0,                                       \
       .reply                 = DW1000_PROBE_REPLY_IMMEDIATE,            \
       .reply_us              = 0,                                       \
-      .pre_rx_us             = 0,                                       \
-      .pre_rx_gap_us         = 0 }
+      .listen_frame          = DW1000_PROBE_TWR_FRAME_NONE,             \
+      .listen                = { 0, 0 } }
 
 /**
  * @brief Whether @p params describe a run that can be made.
@@ -331,9 +354,10 @@ struct dw1000_probe_twr_params {
  * REPORT that the run uses); CIR mode in a build without the
  * driver's accumulator read; and a @p payload other than 0 outside
  * DW1000_PROBE_TWR_PAYLOAD_MIN to DW1000_PROBE_TWR_PAYLOAD_MAX; a
- * @p reply out of range; a @p pre_rx_us above @p report_delay_us less
- * DW1000_PROBE_TWR_PRE_RX_MARGIN_US, and a @p pre_rx_gap_us other than 0
- * without a @p pre_rx_us, or one that takes the two over that bound;
+ * @p reply out of range; a @p listen_frame out of range, RESPONSE or
+ * FINAL, a listen of 0 with a frame or a listen or idle without one, and
+ * a listen and idle together above @p report_delay_us (REPORT) or
+ * @p gap_us (POLL) less DW1000_PROBE_TWR_LISTEN_MARGIN_US;
  * and a @p reply_us other than 0 for `immediate`,
  * or, for `lead` and `wait`, below DW1000_PROBE_TWR_REPLY_SETUP_US or
  * above @p frame_timeout_us less it (the bounds with no airtime, which

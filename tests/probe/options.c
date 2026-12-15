@@ -31,8 +31,8 @@
  *    one too many refused; a count positional for every role (check's
  *    reads too);
  *  - the cross checks: twr init's equal addresses, --reply-lead against
- *    --reply-wait and the reply time's range, --pre-rx-gap without
- *    --pre-rx and the two together, dsend without --lead or --gap,
+ *    --reply-wait and the reply time's range, twr's --listen frame and
+ *    range, dsend without --lead or --gap,
  *    --cpu's busy time against its period, rx's duration against
  *    --settle, the settle and seq values that cannot run;
  *  - an option given twice refused; two spellings of one field are not
@@ -156,8 +156,6 @@ static const struct {
     { "payload",          "60"        },
     { "reply-lead",       "3ms"       },
     { "reply-wait",       "3ms"       },
-    { "pre-rx",           "500us"     },
-    { "pre-rx-gap",       "100us"     },
     { "jitter",           "100us"     },
     { "lead",             "1ms"       },
     { "io",               "keep"      },
@@ -165,20 +163,30 @@ static const struct {
     { "dsweep",           "2ms,7ms"   },
     { "sweep",            "100us"     },
     { "onsweep",          "1ms"       },
-    { "listen",           "400us,100us" },
 };
 
-/* What an option needs beside it to be run: another option. */
-static const struct {
-    const char *name;
-    const char *with;
-} companion_of[] = {
-    { "pre-rx-gap", "--pre-rx=500us" },
-};
+
+/* The frame a twr --listen row's sample names: the one its end sends
+ * that takes a listen; "" for a row with no frame. */
+static const char *
+listen_frame_of(const struct dw1000_probe_arg *row)
+{
+    if (row->type != DW1000_PROBE_ARG_LISTEN || row->words == NULL)
+        return "";
+    return (row->cmds & (1u << DW1000_PROBE_CMD_TWR_INIT)) ? "poll:"
+                                                           : "report:";
+}
 
 static const char *
 sample(const struct dw1000_probe_arg *row)
 {
+    static char listen[48];
+
+    if (row->type == DW1000_PROBE_ARG_LISTEN) {
+        snprintf(listen, sizeof(listen), "%s400us,100us",
+                 listen_frame_of(row));
+        return listen;
+    }
     for (size_t i = 0; i < sizeof(sample_of) / sizeof(sample_of[0]); i++)
         if (strcmp(sample_of[i].name, row->name) == 0)
             return sample_of[i].value;
@@ -186,16 +194,6 @@ sample(const struct dw1000_probe_arg *row)
     if (row->def == NULL && strcmp(row->name, "gap") == 0)
         return "10ms";
     return row->def;
-}
-
-static const char *
-companion(const char *name)
-{
-    for (size_t i = 0; i < sizeof(companion_of) / sizeof(companion_of[0]);
-         i++)
-        if (strcmp(companion_of[i].name, name) == 0)
-            return companion_of[i].with;
-    return NULL;
 }
 
 /* The shortest words a command runs with: its verb, its word, its
@@ -345,8 +343,6 @@ case_table_where(void)
                 snprintf(opt, sizeof(opt), "--%s", r->name);
             n = words_of((dw1000_probe_cmd_t)c, settles, r->name, argv);
             argv[n++] = opt;
-            if (companion(r->name) != NULL)
-                argv[n++] = (char *)companion(r->name);
             fresh(&p, (dw1000_probe_cmd_t)c);
 
             const int rc = dw1000_probe_args_parse(n, argv, &every, &p, NULL,
@@ -460,13 +456,19 @@ case_table_ranges(void)
             char a[24], b[24];
 
             /* The listen alone at its least, the idle 0us; both at
-             * their most; the listen below, the idle above. */
-            in_unit(lo, sizeof(lo), r, r->min);
+             * their most; the listen below, the idle above; each after
+             * the row's frame, when it names one. */
+            const char *f = listen_frame_of(r);
+
+            in_unit(a, sizeof(a), r, r->min);
+            snprintf(lo, sizeof(lo), "%s%s", f, a);
             in_unit(b, sizeof(b), r, r->max);
-            snprintf(hi, sizeof(hi), "%s,%s", b, b);
-            in_unit(below, sizeof(below), r, r->min - 1);
-            in_unit(a, sizeof(a), r, r->max + 1);
-            snprintf(above, sizeof(above), "%s,%s", lo, a);
+            snprintf(hi, sizeof(hi), "%s%s,%s", f, b, b);
+            in_unit(a, sizeof(a), r, r->min - 1);
+            snprintf(below, sizeof(below), "%s%s", f, a);
+            in_unit(b, sizeof(b), r, r->max + 1);
+            in_unit(a, sizeof(a), r, r->min);
+            snprintf(above, sizeof(above), "%s%s,%s", f, a, b);
             if (r->min == 0)
                 below[0] = '\0';
             break;
@@ -536,7 +538,7 @@ case_table_units(void)
             if (r->type == DW1000_PROBE_ARG_PAIR)
                 snprintf(v, sizeof(v), "%s%c%s", bad[k], r->n, bad[k]);
             else
-                snprintf(v, sizeof(v), "%s", bad[k]);
+                snprintf(v, sizeof(v), "%s%s", listen_frame_of(r), bad[k]);
             if (try_row(r, v, err, sizeof(err)) == 0)
                 return REASON("%s --%s=%s taken", CMDS[c].name, r->name, v);
         }
@@ -566,8 +568,10 @@ case_table_units(void)
                 snprintf(x, sizeof(x), "%s%c2ms", same[k][0], r->n);
                 snprintf(y, sizeof(y), "%s%c2000us", same[k][1], r->n);
             } else {
-                snprintf(x, sizeof(x), "%s", same[k][0]);
-                snprintf(y, sizeof(y), "%s", same[k][1]);
+                snprintf(x, sizeof(x), "%s%s", listen_frame_of(r),
+                         same[k][0]);
+                snprintf(y, sizeof(y), "%s%s", listen_frame_of(r),
+                         same[k][1]);
             }
             fresh(&a, c);
             fresh(&b, c);
@@ -712,7 +716,9 @@ case_defaults(void)
     CHECK(o.params.twr.warmup == td.warmup && !o.params.twr.ss &&
           !o.params.twr.cir && o.params.twr.payload == 0);
     CHECK(o.params.twr.gap_us == td.gap_us &&
-          o.params.twr.pre_rx_us == 0 && o.params.twr.pre_rx_gap_us == 0);
+          o.params.twr.listen_frame == DW1000_PROBE_TWR_FRAME_NONE &&
+          o.params.twr.listen.listen_us == 0 &&
+          o.params.twr.listen.idle_us == 0);
     CHECK(o.params.twr.reply == DW1000_PROBE_REPLY_IMMEDIATE &&
           o.params.twr.reply_us == 0);
     CHECK(o.params.gap_us == DW1000_PROBE_TX_GAP_US &&
@@ -1159,51 +1165,97 @@ case_options_reply(void)
     return NULL;
 }
 
-/* --pre-rx and --pre-rx-gap: the responder's, each 1us to 1900us, the
- * two together at most that, the gap only with the window. */
+/* --listen for twr: the frame this end sends that takes one, poll at
+ * the initiator, report at the responder; FRAME:LISTEN[,IDLE], the two
+ * together at most the time before the frame less 100us (1900us before
+ * REPORT, --gap less 100us before POLL); RESPONSE and FINAL refused,
+ * and why. report:L,G is today's REPORT window, L then G. */
+static const struct twr_listen_case {
+    const char *opt;
+    uint32_t    listen_us, idle_us;
+} twr_listen_good[] = {
+    { "--listen=report:400us,500us",  400,  500 },
+    { "--listen=report:1us,1899us",   1,    1899 },
+    { "--listen=report:1.899ms,1us",  1899, 1 },
+    { "--listen=report:1900us",       1900, 0 },
+    { "--listen=report:400us,0us",    400,  0 },
+};
+
 static const char *
-case_options_pre_rx(void)
+case_options_listen(void)
 {
-    static const struct {
-        const char *rx, *gap;
-        uint32_t    want_rx, want_gap;
-    } good[] = {
-        { "--pre-rx=400us",  "--pre-rx-gap=500us",  400,  500 },
-        { "--pre-rx=1us",    "--pre-rx-gap=1899us", 1,    1899 },
-        { "--pre-rx=1.899ms", "--pre-rx-gap=1us",   1899, 1 },
-        { "--pre-rx-gap=0.5ms", "--pre-rx=400us",   400,  500 },
-    };
-    static const char *const over[][2] = {
-        { "--pre-rx=1900us", "--pre-rx-gap=1us" },
-        { "--pre-rx=1us",    "--pre-rx-gap=1900us" },
-        { "--pre-rx=1ms",    "--pre-rx-gap=901us" },
+    static const char *const over[] = {
+        "--listen=report:1900us,1us", "--listen=report:1us,1900us",
+        "--listen=report:1ms,901us",
     };
 
-    parse(ARGV("--pre-rx=1900us", "twr", "resp", "1", "3"));
-    WANT_GO_ON();
-    CHECK(o.params.twr.pre_rx_us == 1900);
-    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
-        parse(ARGV((char *)good[i].rx, (char *)good[i].gap, "twr", "resp",
-                   "1", "3"));
+    for (size_t i = 0; i < sizeof(twr_listen_good) / sizeof(twr_listen_good[0]);
+         i++) {
+        parse(ARGV((char *)twr_listen_good[i].opt, "twr", "resp", "1", "3"));
         WANT_GO_ON();
-        CHECK(o.params.twr.pre_rx_us == good[i].want_rx &&
-              o.params.twr.pre_rx_gap_us == good[i].want_gap);
+        CHECK(o.params.twr.listen_frame == DW1000_PROBE_TWR_FRAME_REPORT &&
+              o.params.twr.listen.listen_us == twr_listen_good[i].listen_us &&
+              o.params.twr.listen.idle_us == twr_listen_good[i].idle_us);
     }
     for (size_t i = 0; i < sizeof(over) / sizeof(over[0]); i++) {
-        parse(ARGV((char *)over[i][0], (char *)over[i][1], "twr", "resp",
-                   "1", "3"));
-        WANT_USAGE("probe: twr resp: --pre-rx and --pre-rx-gap together are "
-                   "at most 1900us (the report delay less 100us)");
+        parse(ARGV((char *)over[i], "twr", "resp", "1", "3"));
+        WANT_USAGE("probe: twr resp: --listen=report: LISTEN and IDLE "
+                   "together are at most 1900us (the report delay less "
+                   "100us)");
     }
-    parse(ARGV("--pre-rx=1901us", "twr", "resp", "1", "3"));
-    WANT_USAGE("probe: twr resp: --pre-rx=1901us: out of range, 1us to "
-               "1900us");
-    parse(ARGV("--pre-rx-gap=500us", "twr", "resp", "1", "3"));
-    WANT_USAGE("probe: twr resp: --pre-rx-gap needs --pre-rx");
-    parse(ARGV("--pre-rx=400us", "twr", "init", "1", "2", "3"));
-    WANT_USAGE("probe: twr init: --pre-rx does not apply (only to twr resp)");
-    parse(ARGV("--pre-rx-us=400", "twr", "resp", "1", "3"));
-    WANT_USAGE("probe: twr resp: unknown option --pre-rx-us=400");
+    parse(ARGV("--listen=report:1901us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --listen=report:1901us: FRAME:LISTEN"
+               "[,IDLE], the listen 1us to 1900us, the idle 0us to 1900us");
+    parse(ARGV("--listen=report:0us,500us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --listen=report:0us,500us: FRAME:LISTEN");
+    parse(ARGV("--listen=400us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --listen=400us: FRAME:LISTEN[,IDLE], "
+               "FRAME one of poll response final report");
+    parse(ARGV("--listen=ack:400us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --listen=ack:400us: FRAME:LISTEN[,IDLE], "
+               "FRAME one of poll response final report");
+    parse(ARGV("--listen=REPORT:400us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --listen=REPORT:400us: FRAME:LISTEN");
+
+    /* The frames that take none, and why; the frames of the other end. */
+    parse(ARGV("--listen=response:400us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --listen=response: RESPONSE answers the "
+               "frame the receiver just took, after the reply time the "
+               "exchange measures: a listen before it would change it");
+    parse(ARGV("--listen=final:400us", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --listen=final: FINAL answers the frame "
+               "the receiver just took");
+    parse(ARGV("--listen=poll:400us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --listen=poll: this end sends no POLL; it "
+               "takes report");
+    parse(ARGV("--listen=report:400us", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --listen=report: this end sends no REPORT; "
+               "it takes poll");
+
+    /* POLL: inside the gap, less 100us. */
+    parse(ARGV("--listen=poll:400us,100us", "twr", "init", "1", "2", "3"));
+    WANT_GO_ON();
+    CHECK(o.params.twr.listen_frame == DW1000_PROBE_TWR_FRAME_POLL &&
+          o.params.twr.listen.listen_us == 400 &&
+          o.params.twr.listen.idle_us == 100);
+    parse(ARGV("--gap=5ms", "--listen=poll:4ms,900us", "twr", "init", "1",
+               "2", "3"));
+    WANT_GO_ON();
+    parse(ARGV("--gap=5ms", "--listen=poll:4ms,901us", "twr", "init", "1",
+               "2", "3"));
+    WANT_USAGE("probe: twr init: --listen=poll: LISTEN and IDLE together "
+               "are at most 4900us (the gap less 100us)");
+    parse(ARGV("--listen=poll:20ms", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --listen=poll: LISTEN and IDLE together "
+               "are at most 19900us (the gap less 100us)");
+
+    parse(ARGV("--listen=report:400us", "tx", "3"));
+    WANT_USAGE("probe: tx: --listen does not apply (only to twr init, twr "
+               "resp, seq send)");
+    parse(ARGV("--pre-rx=400us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: unknown option --pre-rx=400us");
+    parse(ARGV("--pre-rx-gap=400us", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: unknown option --pre-rx-gap=400us");
     return NULL;
 }
 
@@ -1732,14 +1784,14 @@ case_params_line(void)
             "rx_antd=16000", "tx_power_req_db=12.5", "dblbuff=0",
             "rxauto=1", "rearm_stamp=1", "rt=1", NULL },
           " node=N1 role=twr end=init run=" },
-        { { "probe", "--node=N2", "--reply-wait=8ms", "--pre-rx=500us",
-            "--pre-rx-gap=100us", "--payload=60", "--tx-code=9",
+        { { "probe", "--node=N2", "--reply-wait=8ms",
+            "--listen=report:500us,100us", "--payload=60", "--tx-code=9",
             "--rx-code=11", "--tx-antenna-delay=16001",
             "--rx-antenna-delay=16002",
             "twr", "resp", "0xc939", "50", NULL },
           { "count=50", "ss=0", "payload=60", "own_addr=0xc939",
-            "reply=wait", "reply_us=8000", "pre_rx_us=500",
-            "pre_rx_gap_us=100", "tx_code=9", "rx_code=11",
+            "reply=wait", "reply_us=8000", "listen=report", "listen_us=500",
+            "listen_idle_us=100", "tx_code=9", "rx_code=11",
             "tx_antd=16001", "rx_antd=16002", "tx_power_req_db=auto",
             "dblbuff=1", "rt=0", NULL },
           " node=N2 role=twr end=resp run=" },
@@ -1869,7 +1921,7 @@ main(void)
     step("rxclear: no argument, no option of its own", case_rxclear());
     step("options: twr",                   case_options_twr());
     step("options: --reply-lead, --reply-wait", case_options_reply());
-    step("options: --pre-rx, --pre-rx-gap", case_options_pre_rx());
+    step("options: twr --listen", case_options_listen());
     step("options: tx",                    case_options_tx());
     step("options: dsend",                 case_options_dsend());
     step("options: rx --settle-*",         case_options_rx());

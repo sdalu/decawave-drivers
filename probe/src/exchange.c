@@ -65,6 +65,14 @@
  * (frame_classify()), so a padded frame is taken like any other and its
  * pad is never read.
  *
+ * LISTEN (dw1000_probe_twr_params::listen): the radio's history before
+ * one frame an end sends, the receiver on, then down and the radio
+ * idle, then the frame (listen_before()). Only a frame whose time the
+ * exchange leaves free takes one: REPORT, sent after a fixed pause, and
+ * POLL, sent at the end of the gap. RESPONSE and FINAL answer the frame
+ * the receiver just took, after the reply time the exchange measures,
+ * so a listen before them would change it.
+ *
  * What a lost frame costs, which is the price of recording at the
  * initiator: every estimate needs t_sr, and t_sr arrives only in REPORT,
  * so an attempt whose REPORT is lost has no distance at all, where one
@@ -338,6 +346,16 @@ frame_classify(const uint8_t *buf, size_t len, char want_type,
  * well under a millisecond, so this is generous slack for the host to
  * take the completion's interrupt, not a measured bound. */
 #define PROBE_EXCHANGE_TX_SETTLE_TIMEOUT_US 50000U
+
+const char *const
+dw1000_probe_twr_frame_names[DW1000_PROBE_TWR_FRAME__COUNT + 1] = {
+    [DW1000_PROBE_TWR_FRAME_NONE]     = "-",
+    [DW1000_PROBE_TWR_FRAME_POLL]     = "poll",
+    [DW1000_PROBE_TWR_FRAME_RESPONSE] = "response",
+    [DW1000_PROBE_TWR_FRAME_FINAL]    = "final",
+    [DW1000_PROBE_TWR_FRAME_REPORT]   = "report",
+    [DW1000_PROBE_TWR_FRAME__COUNT]   = NULL,
+};
 
 /* The pause before REPORT this run takes, the same at both ends: the
  * longer one when single-sided in CIR mode, where the initiator reads
@@ -987,6 +1005,36 @@ response_send(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     return frame_send_at(dw, p, buf, len, t_sr, expect_reply, NULL, 0);
 }
 
+/* The receiver listens for @p l->listen_us, ending @p l->idle_us before
+ * @p at, the frame's send. With no idle the send's own idle takes it
+ * down before the frame is written; with one it is taken down here, by
+ * one idle (the events it holds are kept), and the radio idles until
+ * @p at, the send's own idle then writing one more TRXOFF, to a radio
+ * already down. A frame the receiver took is dropped and counted
+ * unwatched: none is expected, and none is the frame's to wait for. */
+static void
+listen_before(dw1000_t *dw, dw1000_time_t at,
+              const struct dw1000_probe_listen *l)
+{
+    const uint32_t      rx_before = _dw1000_probe_rx_count();
+    const dw1000_time_t down_at   = at - l->idle_us;
+
+    _dw1000_probe_events_sleep(dw, down_at - l->listen_us);
+    rx_arm(dw, 0);
+    _dw1000_probe_events_sleep(dw, down_at);
+    if (l->idle_us != 0) {
+        dw1000_txrx_idle(dw);
+        _dw1000_probe_events_sleep(dw, at);
+    }
+    _dw1000_probe_events_pass(dw);
+    if (heard_upto == rx_before) {
+        const uint32_t took = _dw1000_probe_rx_count() - rx_before;
+
+        heard_bump(&heard.unwatched, took);
+        heard_upto += took;
+    }
+}
+
 /* Answer one POLL: the RESPONSE, then (four-frame) the FINAL, then the
  * REPORT. @p twrr arrives holding what the POLL alone says and leaves
  * holding what was heard and sent, for the line the caller emits once
@@ -1055,35 +1103,10 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     /* Not timed: see dw1000_probe_twr_params::report_delay_us. */
     const dw1000_time_t report_at = dw1000_now() + report_delay_of(p);
 
-    if (p->pre_rx_us == 0) {
+    if (p->listen_frame == DW1000_PROBE_TWR_FRAME_REPORT)
+        listen_before(dw, report_at, &p->listen);
+    else
         _dw1000_probe_events_sleep(dw, report_at);
-    } else {
-        /* The receiver listens for pre_rx_us, ending pre_rx_gap_us
-         * before REPORT's send. With no gap the send's own idle takes
-         * it down before REPORT's frame is written; with one it is taken
-         * down here, by one idle (the events it holds are kept), and the
-         * radio idles until the send, whose own idle then writes one
-         * more TRXOFF, to a radio already down. A frame the receiver
-         * took is dropped and counted unwatched: none is expected, and
-         * none is REPORT's to wait for. */
-        const uint32_t rx_before = _dw1000_probe_rx_count();
-        const dw1000_time_t down_at = report_at - p->pre_rx_gap_us;
-
-        _dw1000_probe_events_sleep(dw, down_at - p->pre_rx_us);
-        rx_arm(dw, 0);
-        _dw1000_probe_events_sleep(dw, down_at);
-        if (p->pre_rx_gap_us != 0) {
-            dw1000_txrx_idle(dw);
-            _dw1000_probe_events_sleep(dw, report_at);
-        }
-        _dw1000_probe_events_pass(dw);
-        if (heard_upto == rx_before) {
-            const uint32_t took = _dw1000_probe_rx_count() - rx_before;
-
-            heard_bump(&heard.unwatched, took);
-            heard_upto += took;
-        }
-    }
 
     /* Tested, so that a REPORT that never left the chip is told
      * apart from one the initiator did not hear: the initiator's
@@ -1152,6 +1175,32 @@ dw1000_probe_twr_reply_range(dw1000_t *dw,
            (params->reply_us >= lo && params->reply_us <= hi);
 }
 
+/* The listen before a frame: none with no frame; otherwise a frame that
+ * takes one, POLL or REPORT, a listen of 1 us at least, and the two
+ * inside the time before the frame, the gap (POLL) or the pause
+ * (REPORT), less the margin. */
+static bool
+listen_valid(const struct dw1000_probe_twr_params *params)
+{
+    const struct dw1000_probe_listen *l = &params->listen;
+    const uint64_t used = (uint64_t)l->listen_us + l->idle_us +
+                          DW1000_PROBE_TWR_LISTEN_MARGIN_US;
+
+    switch ((dw1000_probe_twr_frame_t)params->listen_frame) {
+    case DW1000_PROBE_TWR_FRAME_NONE:
+        return l->listen_us == 0 && l->idle_us == 0;
+    case DW1000_PROBE_TWR_FRAME_POLL:
+        return l->listen_us != 0 && used <= params->gap_us;
+    case DW1000_PROBE_TWR_FRAME_REPORT:
+        return l->listen_us != 0 && used <= params->report_delay_us;
+    case DW1000_PROBE_TWR_FRAME_RESPONSE:
+    case DW1000_PROBE_TWR_FRAME_FINAL:
+    case DW1000_PROBE_TWR_FRAME__COUNT:
+        break;
+    }
+    return false;
+}
+
 bool
 dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
 {
@@ -1169,9 +1218,7 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
            (params->payload == 0 ||
             (params->payload >= DW1000_PROBE_TWR_PAYLOAD_MIN &&
              params->payload <= DW1000_PROBE_TWR_PAYLOAD_MAX)) &&
-           (uint64_t)params->pre_rx_us + params->pre_rx_gap_us +
-               DW1000_PROBE_TWR_PRE_RX_MARGIN_US <= params->report_delay_us &&
-           (params->pre_rx_gap_us == 0 || params->pre_rx_us != 0) &&
+           listen_valid(params) &&
            reply_valid(params);
 }
 
@@ -1498,10 +1545,26 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     struct dw1000_probe_record   prev = { 0 };
     dw1000_time_t                prev_at = 0;
     bool                         have_prev = false;
+    const bool                   listen =
+        params->listen_frame == DW1000_PROBE_TWR_FRAME_POLL;
+    dw1000_time_t                gap_end = dw1000_now();
 
     for (i = 0; i < total; i++) {
         struct dw1000_probe_record rec;
         dw1000_time_t poll_at = 0;
+
+        /* The listen before the POLL, inside the gap, the POLL at its
+         * end; the first POLL, and one whose gap the CIR lines' write
+         * left too short for the two, after them. */
+        if (listen) {
+            const dw1000_time_t earliest = dw1000_now() +
+                                           params->listen.listen_us +
+                                           params->listen.idle_us;
+
+            listen_before(dw, gap_end > earliest ? gap_end : earliest,
+                          &params->listen);
+        }
+
         const bool counted = attempt(dw, params, i, &rec, &poll_at);
 
         if (counted) {
@@ -1518,12 +1581,14 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
         }
 
         /* The gap runs from the end of the exchange, and the CIR lines
-         * are written inside it. */
-        const dw1000_time_t gap_end = dw1000_now() + params->gap_us;
+         * are written inside it; under a listen before the POLL, its
+         * end is the listen's to wait for. */
+        gap_end = dw1000_now() + params->gap_us;
 
         if (i + 1 < total) {
             cir_between(&origin);
-            _dw1000_probe_events_sleep(dw, gap_end);
+            if (!listen)
+                _dw1000_probe_events_sleep(dw, gap_end);
         }
     }
 

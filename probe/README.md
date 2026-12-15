@@ -218,11 +218,18 @@ options:
                         twr resp: RESPONSE sent at once, once the host has
                         waited this long from taking the POLL; 1us to
                         4294967295us
-  --pre-rx=DURATION     twr resp: the receiver listens this long before
-                        REPORT's send; 1us to 1900us
-  --pre-rx-gap=DURATION
-                        twr resp: with --pre-rx: the receiver down this long
-                        before REPORT's send, the radio idle; 1us to 1900us
+  --listen=FRAME:LISTEN[,IDLE]
+                        twr init: before the frame this node sends, poll
+                        alone: the receiver on LISTEN, then off, the radio
+                        idle IDLE (from 0us, 0us when left out), then the POLL
+                        at the gap's end; LISTEN and IDLE together at most
+                        --gap less 100us; 1us to 4294967295us
+  --listen=FRAME:LISTEN[,IDLE]
+                        twr resp: before the frame this node sends, report
+                        alone: the receiver on LISTEN, then off, the radio
+                        idle IDLE (from 0us, 0us when left out), then the
+                        REPORT at its time; LISTEN and IDLE together at most
+                        the report delay less 100us; 1us to 1900us
   --gap=DURATION        tx: between two frames' slots, on an absolute
                         schedule; 0us to 4294967295us; default 10ms
   --jitter=DURATION     tx: each frame a random 0 to this less 1 us late in
@@ -306,7 +313,7 @@ probe: tx: --rxauto does not apply (only to twr init, twr resp, rx, seq receive)
 | count    | `30`, `0xc939` (an address)      | a whole number; every role's count is its positional argument |
 | list     | `--sweep=100us,0.2ms`            | durations joined by `,`                    |
 | pair     | `--leads=17ms,2ms`, `--cpu=300us/1ms` | two durations                         |
-| listen   | `--listen=400us,100us`, `--listen=400us` | a listen and the idle after it, the idle 0us when left out |
+| listen   | `--listen=report:400us,100us`, `--listen=400us` | a frame (twr), a listen and the idle after it, the idle 0us when left out |
 
 The PARAMS keys keep their unit in their names (`gap_us`, `seconds`,
 `settle_window_s`), whatever unit the command was typed in.
@@ -371,28 +378,38 @@ no RESPONSE, the initiator's record `no-response`, the TWRR line
 option: REPORT carries the mode and T, and its `TWR` line prints them.
 FINAL, the initiator's, is not affected.
 
-`--pre-rx=T`, the responder's, separates a sender's idle state from
-the acquisition of its frame (`DW1000.md`, "A long frame sent more than
-about 100 µs after a TRXOFF loses its data"): T before
-REPORT's `TXSTRT`, inside the 2ms pause, the probe enables the
-receiver (no timeout), and takes it down (`TRXOFF`) just before it
-writes REPORT, so the chip sends REPORT after listening, as the double
-buffered path does. T is at most the pause less 100us, the host's
-time to take the receiver down and write REPORT, 1900us with the defaults;
-a larger one is refused naming that range, as is the option on twr init.
-A frame the receiver takes in the window is not expected: it is dropped
-and counted in the STATS line's `drop_unwatched`. Without the option
-nothing is written.
+`--listen=FRAME:LISTEN[,IDLE]` puts a radio history before one frame
+this node sends: the receiver up for LISTEN (no timeout), then taken
+down by one `TRXOFF` and the radio idle for IDLE, then the frame
+written and sent at its time. IDLE left out is 0us: the send's own idle
+then takes the receiver down just before it writes the frame, so the
+chip sends it straight after listening, as the double buffered path
+does. It separates a sender's idle state from the acquisition of its
+frame (`DW1000.md`, "A long frame sent more than about 100 µs after a
+TRXOFF loses its data"), and measures how long an idle before a long
+frame stays clean. Each end takes the frame it sends whose time the
+exchange leaves free:
 
-`--pre-rx-gap=G`, with `--pre-rx=T`, ends the window G before
-REPORT's `TXSTRT` instead of at it: the receiver comes up T + G
-before `TXSTRT`, is taken down by one `TRXOFF` G before it, and the
-radio idles for G before REPORT's frame is written (the send's own
-idle then writes a second `TRXOFF`, to a radio already down). T + G is
-at most 1900us with the defaults, refused naming that range otherwise, and
-the option is refused without `--pre-rx` and on twr init. It measures
-how long an idle before a long frame stays clean (`DW1000.md`, "A long
-frame sent more than about 100 µs after a TRXOFF loses its data").
+```text
+          ◂─ LISTEN ─▸◂─ IDLE ─▸
+receiver  ▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░
+          RXENAB      TRXOFF    the frame's time: its writes, TXSTRT
+```
+
+| FRAME | End | The frame's time | LISTEN + IDLE at most |
+| :-- | :-- | :-- | :-- |
+| `report` | twr resp | the pause after the exchange, 2ms | the pause less 100us: 1900us |
+| `poll` | twr init | the end of `--gap`, the gap holding the two; the first POLL after them | `--gap` less 100us: 19900us at the default |
+| `response` | twr resp | refused: it answers the POLL the receiver just took, after the reply time the exchange measures | |
+| `final` | twr init | refused: it answers the RESPONSE, after the initiator's reply time | |
+
+The 100us is the host's time to take the receiver down and write the
+frame after the window (`DW1000_PROBE_TWR_LISTEN_MARGIN_US`). A value
+past the range is refused naming it, as is the frame the other end
+sends. A frame the receiver takes in the window is not expected: it is
+dropped and counted in the STATS line's `drop_unwatched`. Without the
+option nothing is written. Under `--cir` a POLL whose gap the CIR
+lines' write left too short for the listen goes after it, late.
 
 Settling a node needs no peer, since its receiver being on is what heats
 it; a transmitter heats the far end instead:
@@ -775,7 +792,7 @@ a POSIX shell reading each value gets its part back, and the parts
 joined in order give the command:
 
 ```text
-PARAMS count=30 warmup=5 ss=0 cir=0 payload=0 own_addr=0xc939 peer_addr=0x0b0b gap_us=20000 frame_timeout_us=20000 report_delay_us=2000 report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475 tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1 node=rpi-c role=twr end=init run=b12
+PARAMS count=30 warmup=5 ss=0 cir=0 payload=0 own_addr=0xc939 peer_addr=0x0b0b gap_us=20000 listen=- listen_us=- listen_idle_us=- frame_timeout_us=20000 report_delay_us=2000 report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475 tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1 node=rpi-c role=twr end=init run=b12
 PARAMS cmd_part=1/1 cmd='probe --node=rpi-c --run=b12 --rt twr init 0xc939 0x0b0b 30' node=rpi-c role=twr end=init run=b12
 ```
 
@@ -783,8 +800,8 @@ Each role's own keys come first, then the ones every role has:
 
 | Role | Its own keys |
 |---|---|
-| `twr init` | `count warmup ss cir payload own_addr peer_addr gap_us frame_timeout_us report_delay_us report_delay_cir_us` |
-| `twr resp` | `count ss cir payload own_addr reply reply_us pre_rx_us pre_rx_gap_us frame_timeout_us first_poll_timeout_us poll_timeout_us report_delay_us report_delay_cir_us` |
+| `twr init` | `count warmup ss cir payload own_addr peer_addr gap_us listen listen_us listen_idle_us frame_timeout_us report_delay_us report_delay_cir_us` |
+| `twr resp` | `count ss cir payload own_addr reply reply_us listen listen_us listen_idle_us frame_timeout_us first_poll_timeout_us poll_timeout_us report_delay_us report_delay_cir_us` |
 | `tx` | `count gap_us jitter_us interval_ms` |
 | `dsend` | `count gap_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
 | `rx` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
@@ -798,8 +815,9 @@ Each role's own keys come first, then the ones every role has:
 | every role | `channel bitrate prf preamble pac tx_code rx_code sfd tx_antd rx_antd tx_power_req_db dblbuff rxauto rearm_stamp rt` |
 
 A switch is 0 or 1; `reply_us` is `-` for `immediate`, the `settle_`
-keys `-` without `--settle`, the `listen_` keys `-` without
-`--listen`, an empty sweep `-`. The radio keys are the
+keys `-` without `--settle`, `listen` the frame of twr's `--listen`
+and it and the `listen_` keys `-` without the option, an empty sweep
+`-`. The radio keys are the
 radio as asked, `SETUP`'s as the chip holds it. The values are the ones
 the role was called with, not echoed from argv.
 
@@ -1043,7 +1061,8 @@ probe/tools/seq-analyse.rb tx.log rx.log
 `--listen=LISTEN[,IDLE]` adds the L frame to the cycle: the receiver on
 for LISTEN, then off and the radio idle for IDLE (0us when left out),
 then the frame written and sent at once. It is the history of a frame
-sent after a reception, each value up to 40ms; the receiver's `rej_`
+sent after a reception, the one twr's `--listen` puts before a frame
+of the exchange, here with no cap but 40ms each; the receiver's `rej_`
 counts say whether the frames after it decode.
 
 The sender's lines: `SETUP`, a `SEQ` banner, then per cycle a

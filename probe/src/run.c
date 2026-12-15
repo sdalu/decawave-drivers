@@ -183,6 +183,19 @@ io_name(enum dw1000_probe_io io)
     return "invalid";
 }
 
+/* The listen keys: the frame, the listen, the idle; `-` for none. */
+static void
+params_listen(struct line *l, const struct dw1000_probe_twr_params *t)
+{
+    const unsigned n = t->listen_frame != DW1000_PROBE_TWR_FRAME_NONE &&
+                       t->listen_frame < DW1000_PROBE_TWR_FRAME__COUNT;
+
+    line_put(l, " listen=%s", dw1000_probe_twr_frame_names[n != 0
+             ? t->listen_frame : DW1000_PROBE_TWR_FRAME_NONE]);
+    line_list(l, "listen_us", &t->listen.listen_us, n);
+    line_list(l, "listen_idle_us", &t->listen.idle_us, n);
+}
+
 /* The twr keys: @p init picks the initiator's set. */
 static void
 params_twr(struct line *l, const struct dw1000_probe_twr_params *t, bool init)
@@ -194,21 +207,22 @@ params_twr(struct line *l, const struct dw1000_probe_twr_params *t, bool init)
              t->ss ? 1 : 0, t->cir ? 1 : 0, (unsigned)t->payload,
              (unsigned)t->own_addr);
     if (init) {
-        line_put(l, " peer_addr=0x%04x gap_us=%" PRIu32
-                 " frame_timeout_us=%" PRIu32,
-                 (unsigned)t->peer_addr, t->gap_us, t->frame_timeout_us);
+        line_put(l, " peer_addr=0x%04x gap_us=%" PRIu32,
+                 (unsigned)t->peer_addr, t->gap_us);
+        params_listen(l, t);
+        line_put(l, " frame_timeout_us=%" PRIu32, t->frame_timeout_us);
     } else {
         line_put(l, " reply=%s reply_us=", dw1000_probe_reply_name(t->reply));
         if (t->reply == DW1000_PROBE_REPLY_IMMEDIATE)
             line_put(l, "-");
         else
             line_put(l, "%" PRIu32, t->reply_us);
-        line_put(l, " pre_rx_us=%" PRIu32 " pre_rx_gap_us=%" PRIu32
-                 " frame_timeout_us=%" PRIu32
+        params_listen(l, t);
+        line_put(l, " frame_timeout_us=%" PRIu32
                  " first_poll_timeout_us=%" PRIu32
                  " poll_timeout_us=%" PRIu32,
-                 t->pre_rx_us, t->pre_rx_gap_us, t->frame_timeout_us,
-                 t->first_poll_timeout_us, t->poll_timeout_us);
+                 t->frame_timeout_us, t->first_poll_timeout_us,
+                 t->poll_timeout_us);
     }
     line_put(l, " report_delay_us=%" PRIu32 " report_delay_cir_us=%" PRIu32,
              t->report_delay_us, t->report_delay_cir_us);

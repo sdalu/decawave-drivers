@@ -546,6 +546,31 @@ Four choices:
   what REPORT said; the responder prints its own on `READY` and on
   every `TWRR` line. FINAL, the initiator's, is not affected.
 
+### A listen before a frame
+
+`--listen=FRAME:LISTEN[,IDLE]` (`dw1000_probe_twr_params`'s
+`listen_frame` and `listen`) puts a radio history before one frame an
+end sends: the receiver on, a `TRXOFF`, the radio idle, then the
+frame. A long frame sent more than about 100 µs after a `TRXOFF` loses
+its data (`DW1000.md`, "A long frame sent more than about 100 µs after
+a TRXOFF loses its data"), and that finding came from a frame of the
+exchange: the option keeps that measurement inside a real exchange,
+where seq's L frame (The seq role) is the same history outside one.
+
+| FRAME | Takes one | Why |
+| :-- | :-- | :-- |
+| REPORT | yes | sent after a fixed pause nothing measures; the window is inside it |
+| POLL | yes | sent at the end of the gap, which the exchange does not measure; the window is inside it |
+| RESPONSE | no | answers POLL after the reply time, which the exchange measures |
+| FINAL | no | answers RESPONSE after the initiator's reply time, measured too |
+
+The frame keeps its time: the window is scheduled back from it
+(`listen_before()`), the same sleeps and writes before REPORT and
+before POLL, and the two together are at most the time before the
+frame less `DW1000_PROBE_TWR_LISTEN_MARGIN_US` (100 µs, the writes
+after the window). A POLL whose gap the CIR lines' write left too
+short goes after the window, late, rather than cut it.
+
 ### The single-sided exchange, and why three estimates
 
 ```text

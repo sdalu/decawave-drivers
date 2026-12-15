@@ -179,10 +179,12 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  * (dw1000_probe_cmd_format()):
  *
  *     twr init     count warmup ss cir payload own_addr peer_addr gap_us
- *                  frame_timeout_us report_delay_us report_delay_cir_us
- *     twr resp     count ss cir payload own_addr reply reply_us pre_rx_us
- *                  pre_rx_gap_us frame_timeout_us first_poll_timeout_us
- *                  poll_timeout_us report_delay_us report_delay_cir_us
+ *                  listen listen_us listen_idle_us frame_timeout_us
+ *                  report_delay_us report_delay_cir_us
+ *     twr resp     count ss cir payload own_addr reply reply_us listen
+ *                  listen_us listen_idle_us frame_timeout_us
+ *                  first_poll_timeout_us poll_timeout_us report_delay_us
+ *                  report_delay_cir_us
  *     tx           count gap_us jitter_us interval_ms
  *     dsend        count gap_us lead_us io cpu_busy_us cpu_period_us
  *                  interval_ms
@@ -202,7 +204,8 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  *
  * The units are in the key names; a switch is 0 or 1; `own_addr` and
  * `peer_addr` are hexadecimal (`0xc939`); `reply_us` is `-` for
- * `immediate`, the `settle_` keys `-` without `settle`, the `listen_`
+ * `immediate`, the `settle_` keys `-` without `settle`, `listen` the
+ * frame a twr listen comes before (`poll`, `report`) and the `listen`
  * keys `-` without a listen, a sweep `-` when empty and its values
  * joined by `,` otherwise; `io` is `none`,
  * `keep` or `rearm`; `tx_power_req_db` is `auto` or dB with one

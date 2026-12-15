@@ -260,19 +260,27 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .max = UINT32_MAX,
       .help = "RESPONSE sent at once, once the host has waited this long "
               "from taking the POLL" },
-    { .name = "pre-rx", .metavar = "DURATION",
-      .type = DW1000_PROBE_ARG_DURATION, .cmds = C(TWR_RESP),
-      .offset = F(twr.pre_rx_us), .size = Z(twr.pre_rx_us), .unit_us = US,
-      .min = 1, .max = DW1000_PROBE_TWR_REPORT_DELAY_US
-                       - DW1000_PROBE_TWR_PRE_RX_MARGIN_US,
-      .help = "the receiver listens this long before REPORT's send" },
-    { .name = "pre-rx-gap", .metavar = "DURATION",
-      .type = DW1000_PROBE_ARG_DURATION, .cmds = C(TWR_RESP),
-      .offset = F(twr.pre_rx_gap_us), .size = Z(twr.pre_rx_gap_us),
-      .unit_us = US, .min = 1, .max = DW1000_PROBE_TWR_REPORT_DELAY_US
-                                      - DW1000_PROBE_TWR_PRE_RX_MARGIN_US,
-      .help = "with --pre-rx: the receiver down this long before REPORT's "
-              "send, the radio idle" },
+    { .name = "listen", .metavar = "FRAME:LISTEN[,IDLE]",
+      .type = DW1000_PROBE_ARG_LISTEN, .cmds = C(TWR_INIT),
+      .words = &dw1000_probe_twr_frame_names[DW1000_PROBE_TWR_FRAME_POLL],
+      .offset = F(twr.listen), .offset2 = F(twr.listen_frame),
+      .unit_us = US, .min = 1, .max = UINT32_MAX,
+      .help = "before the frame this node sends, poll alone: the receiver "
+              "on LISTEN, then off, the radio idle IDLE (from 0us, 0us "
+              "when left out), then the POLL at the gap's end; LISTEN "
+              "and IDLE together at most --gap less 100us" },
+    { .name = "listen", .metavar = "FRAME:LISTEN[,IDLE]",
+      .type = DW1000_PROBE_ARG_LISTEN, .cmds = C(TWR_RESP),
+      .words = &dw1000_probe_twr_frame_names[DW1000_PROBE_TWR_FRAME_POLL],
+      .offset = F(twr.listen), .offset2 = F(twr.listen_frame),
+      .unit_us = US, .min = 1,
+      .max = DW1000_PROBE_TWR_REPORT_DELAY_US
+             - DW1000_PROBE_TWR_LISTEN_MARGIN_US,
+      .help = "before the frame this node sends, report alone: the "
+              "receiver on LISTEN, then off, the radio idle IDLE (from "
+              "0us, 0us when left out), then the REPORT at its time; "
+              "LISTEN and IDLE together at most the report delay less "
+              "100us" },
 
     /* --- tx: a plain traffic source -------------------------------- */
     { .name = "gap", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
@@ -460,6 +468,23 @@ fmt_dur(char *buf, size_t len, uint64_t us, uint32_t unit_us)
     return buf;
 }
 
+/* A row's words joined by ' ', into @p buf. */
+static const char *
+row_words(char *buf, size_t len, const struct dw1000_probe_arg *row)
+{
+    size_t n = 0;
+
+    buf[0] = '\0';
+    for (const char *const *w = row->words; *w != NULL; w++) {
+        int k = snprintf(buf + n, len - n, "%s%s", w == row->words
+                         ? "" : " ", *w);
+        if (k < 0 || (size_t)k >= len - n)
+            break;
+        n += (size_t)k;
+    }
+    return buf;
+}
+
 /* A row's range as messages and usage print it, or "" for none. */
 static const char *
 fmt_range(char *buf, size_t len, const struct dw1000_probe_arg *row)
@@ -491,18 +516,9 @@ fmt_range(char *buf, size_t len, const struct dw1000_probe_arg *row)
     case DW1000_PROBE_ARG_DEGREES:
         snprintf(buf, len, "0.01 to 655.35");
         break;
-    case DW1000_PROBE_ARG_ENUM: {
-        size_t n = 0;
-
-        for (const char *const *w = row->words; *w != NULL; w++) {
-            int k = snprintf(buf + n, len - n, "%s%s", w == row->words
-                             ? "" : " ", *w);
-            if (k < 0 || (size_t)k >= len - n)
-                break;
-            n += (size_t)k;
-        }
+    case DW1000_PROBE_ARG_ENUM:
+        row_words(buf, len, row);
         break;
-    }
     case DW1000_PROBE_ARG_FLAG:
     case DW1000_PROBE_ARG_RADIO:
     case DW1000_PROBE_ARG__COUNT:
@@ -612,30 +628,52 @@ put(struct dw1000_probe_params *p, uint16_t offset, uint8_t size, uint64_t v)
     }
 }
 
-/* LISTEN[,IDLE] into the row's struct dw1000_probe_listen: the listen
- * within the row's range, the idle from 0 to its most, 0 when left
- * out. */
+/* [FRAME:]LISTEN[,IDLE] into the row's struct dw1000_probe_listen: the
+ * listen within the row's range, the idle from 0 to its most, 0 when
+ * left out; with the row's words, FRAME first, one of them, its place
+ * in them plus one into the uint8_t at offset2. */
 static int
 apply_listen(const struct dw1000_probe_arg *row, dw1000_probe_cmd_t cmd,
              const char *value, struct dw1000_probe_params *p, char *err,
              size_t errlen)
 {
-    const char *sep = strchr(value, ',');
+    const char *at  = value;
     const char *end = value + strlen(value);
+    const char *sep;
     struct dw1000_probe_listen l = { 0, 0 };
     uint64_t listen = 0, idle = 0;
-    char     range[64], hi[24];
+    size_t   frame = 0;
+    char     range[64], hi[24], words[64];
 
     fmt_range(range, sizeof(range), row);
-    if (duration(value, sep != NULL ? sep : end, &listen) != 0 ||
+    if (row->words != NULL) {
+        const char *colon = strchr(value, ':');
+
+        for (frame = 0; colon != NULL && row->words[frame] != NULL; frame++)
+            if (strlen(row->words[frame]) == (size_t)(colon - value) &&
+                strncmp(row->words[frame], value, (size_t)(colon - value))
+                == 0)
+                break;
+        if (colon == NULL || row->words[frame] == NULL) {
+            row_words(words, sizeof(words), row);
+            return refuse(err, errlen, cmd, row, value, "FRAME:LISTEN"
+                          "[,IDLE], FRAME one of %s", words);
+        }
+        at = colon + 1;
+    }
+    sep = strchr(at, ',');
+    if (duration(at, sep != NULL ? sep : end, &listen) != 0 ||
         (sep != NULL && duration(sep + 1, end, &idle) != 0) ||
         listen < row->min || listen > row->max || idle > row->max)
-        return refuse(err, errlen, cmd, row, value, "LISTEN[,IDLE], the "
-                      "listen %s, the idle 0us to %s", range,
+        return refuse(err, errlen, cmd, row, value, "%sLISTEN[,IDLE], the "
+                      "listen %s, the idle 0us to %s",
+                      row->words != NULL ? "FRAME:" : "", range,
                       fmt_dur(hi, sizeof(hi), row->max, row->unit_us));
     l.listen_us = (uint32_t)listen;
     l.idle_us   = (uint32_t)idle;
     memcpy((unsigned char *)p + row->offset, &l, sizeof(l));
+    if (row->words != NULL)
+        put(p, row->offset2, 1, frame + 1);
     return 0;
 }
 
@@ -897,15 +935,56 @@ fmt_cmds(char *buf, size_t len, uint32_t set)
 /* The checks across rows                                               */
 /*======================================================================*/
 
+/* twr's --listen: the frame this end sends that takes one, and the two
+ * inside the time before it. */
+static int
+check_twr_listen(dw1000_probe_cmd_t cmd, const struct dw1000_probe_twr_params *t,
+                 char *err, size_t len)
+{
+    const bool     init = cmd == DW1000_PROBE_CMD_TWR_INIT;
+    const uint32_t room = init ? t->gap_us : t->report_delay_us;
+    const uint32_t most = room > DW1000_PROBE_TWR_LISTEN_MARGIN_US
+                          ? room - DW1000_PROBE_TWR_LISTEN_MARGIN_US : 0;
+    char d[24];
+
+    switch ((dw1000_probe_twr_frame_t)t->listen_frame) {
+    case DW1000_PROBE_TWR_FRAME_NONE:
+        return 0;
+    case DW1000_PROBE_TWR_FRAME_RESPONSE:
+    case DW1000_PROBE_TWR_FRAME_FINAL:
+        return refuse(err, len, cmd, NULL, NULL, "--listen=%s: %s answers "
+                      "the frame the receiver just took, after the reply "
+                      "time the exchange measures: a listen before it "
+                      "would change it",
+                      dw1000_probe_twr_frame_names[t->listen_frame],
+                      t->listen_frame == DW1000_PROBE_TWR_FRAME_FINAL
+                      ? "FINAL" : "RESPONSE");
+    case DW1000_PROBE_TWR_FRAME_POLL:
+    case DW1000_PROBE_TWR_FRAME_REPORT:
+        if ((t->listen_frame == DW1000_PROBE_TWR_FRAME_POLL) != init)
+            return refuse(err, len, cmd, NULL, NULL, "--listen=%s: this "
+                          "end sends no %s; it takes %s",
+                          dw1000_probe_twr_frame_names[t->listen_frame],
+                          init ? "REPORT" : "POLL", init ? "poll" : "report");
+        if ((uint64_t)t->listen.listen_us + t->listen.idle_us <= most)
+            return 0;
+        return refuse(err, len, cmd, NULL, NULL, "--listen=%s: LISTEN and "
+                      "IDLE together are at most %s (the %s less %uus)",
+                      dw1000_probe_twr_frame_names[t->listen_frame],
+                      fmt_dur(d, sizeof(d), most, US),
+                      init ? "gap" : "report delay",
+                      DW1000_PROBE_TWR_LISTEN_MARGIN_US);
+    case DW1000_PROBE_TWR_FRAME__COUNT:
+        break;
+    }
+    return refuse(err, len, cmd, NULL, NULL, "--listen: no such frame");
+}
+
 static int
 check_twr(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
           const struct dw1000_probe_params *p, char *err, size_t len)
 {
     const struct dw1000_probe_twr_params *t = &p->twr;
-    const uint32_t pre_max = t->report_delay_us >
-                             DW1000_PROBE_TWR_PRE_RX_MARGIN_US
-                             ? t->report_delay_us -
-                               DW1000_PROBE_TWR_PRE_RX_MARGIN_US : 0;
     char d[24];
 
 #if !DW1000_WITH_ACCUMULATOR
@@ -917,14 +996,8 @@ check_twr(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
         dw1000_probe_args_given(a, "reply-wait"))
         return refuse(err, len, cmd, NULL, NULL, "--reply-lead and "
                       "--reply-wait exclude each other");
-    if (t->pre_rx_gap_us != 0 && t->pre_rx_us == 0)
-        return refuse(err, len, cmd, NULL, NULL, "--pre-rx-gap needs "
-                      "--pre-rx");
-    if ((uint64_t)t->pre_rx_us + t->pre_rx_gap_us > pre_max)
-        return refuse(err, len, cmd, NULL, NULL, "--pre-rx and --pre-rx-gap "
-                      "together are at most %s (the report delay less %uus)",
-                      fmt_dur(d, sizeof(d), pre_max, US),
-                      DW1000_PROBE_TWR_PRE_RX_MARGIN_US);
+    if (check_twr_listen(cmd, t, err, len) < 0)
+        return -1;
     if (cmd == DW1000_PROBE_CMD_TWR_INIT && t->own_addr == t->peer_addr)
         return refuse(err, len, cmd, NULL, NULL, "<own_addr> and "
                       "<peer_addr> are the same: they must differ");

@@ -293,7 +293,8 @@ Then comes the command as typed, on \texttt{PARAMS cmd\_part=I/N} lines of its o
 
 \begin{lstlisting}[style=out]
 PARAMS count=30 warmup=5 ss=0 cir=0 payload=0 own_addr=0xc939 peer_addr=0x0b0b
-       gap_us=20000 frame_timeout_us=20000 report_delay_us=2000
+       gap_us=20000 listen=- listen_us=- listen_idle_us=-
+       frame_timeout_us=20000 report_delay_us=2000
        report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8
        tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475
        tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1
@@ -304,7 +305,7 @@ PARAMS cmd_part=1/1
 \end{lstlisting}
 
 \Cref{tab:output-params} lists each role's own keys, which come first; then come the keys of every role.
-A switch is 0 or 1; \texttt{reply\_us} is \texttt{-} for \texttt{immediate}, the \texttt{settle\_} keys \texttt{-} without \texttt{--settle}, the \texttt{listen\_} keys \texttt{-} without \texttt{--listen}, an empty sweep \texttt{-}.
+A switch is 0 or 1; \texttt{reply\_us} is \texttt{-} for \texttt{immediate}, the \texttt{settle\_} keys \texttt{-} without \texttt{--settle}, \texttt{listen} the frame of twr's \texttt{--listen}, and it and the \texttt{listen\_} keys \texttt{-} without the option, an empty sweep \texttt{-}.
 The radio keys are the radio as asked, \texttt{SETUP}'s as the chip holds it.
 The values are the ones the role was called with, not echoed from argv.
 
@@ -315,8 +316,8 @@ The values are the ones the role was called with, not echoed from argv.
     \toprule
     Role & Its own \texttt{PARAMS} keys \\
     \midrule
-    \texttt{twr init} & \texttt{count warmup ss cir payload own\_addr peer\_addr gap\_us frame\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
-    \texttt{twr resp} & \texttt{count ss cir payload own\_addr reply reply\_us pre\_rx\_us pre\_rx\_gap\_us frame\_timeout\_us first\_poll\_timeout\_us poll\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
+    \texttt{twr init} & \texttt{count warmup ss cir payload own\_addr peer\_addr gap\_us listen listen\_us listen\_idle\_us frame\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
+    \texttt{twr resp} & \texttt{count ss cir payload own\_addr reply reply\_us listen listen\_us listen\_idle\_us frame\_timeout\_us first\_poll\_timeout\_us poll\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
     \texttt{tx} & \texttt{count gap\_us jitter\_us interval\_ms} \\
     \texttt{dsend} & \texttt{count gap\_us lead\_us io cpu\_busy\_us cpu\_period\_us interval\_ms} \\
     \texttt{rx} & \texttt{seconds settle interval\_ms settle\_window\_s settle\_windows settle\_threshold\_cdeg settle\_give\_up\_s} \\

@@ -145,8 +145,8 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--payload=OCTETS} & \texttt{twr} & pad each frame this node sends to this many octets on the air, CRC included, 14 to 127, when it is shorter (default: no padding); each end pads what it sends (\cref{sec:running-payload}) \\
     \texttt{--reply-lead=T} & \texttt{twr resp} & RESPONSE a delayed send, its RMARKER T after the POLL's RX timestamp (\cref{sec:running-reply}) \\
     \texttt{--reply-wait=T} & \texttt{twr resp} & RESPONSE sent at once, once the host has waited T from the rx\_ok that took the POLL (\cref{sec:running-reply}) \\
-    \texttt{--pre-rx=T} & \texttt{twr resp} & the receiver listens for T before REPORT's send, \qtyrange{1}{1900}{\us} \\
-    \texttt{--pre-rx-gap=G} & \texttt{twr resp} & with \texttt{--pre-rx}: the receiver down G before REPORT's send, the radio idle; T plus G at most \qty{1900}{\us} \\
+    \texttt{--listen=F:L[,G]} & \texttt{twr resp} & before REPORT (F \texttt{report}): the receiver on L, then down and the radio idle G (\qty{0}{\us} when left out), then REPORT at its time; L plus G at most \qty{1900}{\us}, the pause less \qty{100}{\us} \\
+     & \texttt{twr init} & before POLL (F \texttt{poll}): the same, the POLL at the gap's end; L plus G at most \texttt{--gap} less \qty{100}{\us}; \texttt{response} and \texttt{final} are refused, each answering the frame just received after the reply time the exchange measures (\cref{sec:running-listen}) \\
     \texttt{--gap=T} & \texttt{tx} & between two frames' slots, on an absolute schedule (default \texttt{10ms}) \\
      & \texttt{dsend} & the same, required \\
      & \texttt{twr init} & between exchanges, from the end of one to the next (default \texttt{20ms}); refused when the responder's \qty{2}{\s} wait for the next POLL (the exchange's first frame, \cref{sec:running-twr}) cannot cover it \\
@@ -222,6 +222,36 @@ probe --node=rpi-d --reply-wait=5ms twr resp 0xd000 1000
 
 T is refused below \qty{2}{\ms} or above the frame timeout less \qty{2}{\ms} (\qty{18}{\ms}) before the chip is touched, and below one frame's airtime plus \qty{2000}{\us}, or above the frame timeout less both, once the radio is up.
 A \texttt{lead} start the chip finds already past sends nothing: the initiator records \texttt{no-response}, and the responder prints the count at the end.
+
+\subsection{A listen before a frame}\label{sec:running-listen}
+
+\texttt{--listen=FRAME:LISTEN[,IDLE]} puts a radio history before one frame this node sends: the receiver up for LISTEN, then taken down by one \texttt{TRXOFF} and the radio idle for IDLE (\qty{0}{\us} when left out), then the frame, at its time.
+With no idle the send's own idle takes the receiver down just before the frame is written, so the chip sends it straight after listening.
+It separates a sender's idle state from the acquisition of its frame, and measures how long an idle before a long frame stays clean.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    FRAME & End & LISTEN plus IDLE \\
+    \midrule
+    \texttt{report} & \texttt{twr resp} & at most the \qty{2}{\ms} pause before REPORT less \qty{100}{\us}: \qty{1900}{\us} \\
+    \texttt{poll} & \texttt{twr init} & at most \texttt{--gap} less \qty{100}{\us}; the POLL at the gap's end, the first after the two \\
+    \texttt{response} & & refused: it answers the POLL the receiver just took, after the reply time the exchange measures \\
+    \texttt{final} & & refused: it answers the RESPONSE, after the initiator's reply time \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The frames \texttt{--listen} names. The \qty{100}{\us} is the host's time to take the receiver down and write the frame.}\label{tab:running-listen-frames}
+\end{table}
+
+\begin{lstlisting}[style=sh]
+# REPORT after 400 us of listening, then 200 us idle
+probe --node=rpi-d --listen=report:400us,200us twr resp 0xd000 1000
+\end{lstlisting}
+
+A frame the receiver takes in the window is not expected: it is dropped and counted in the \texttt{STATS} line's \texttt{drop\_unwatched}.
+The seq role's L frame is the same history outside an exchange, with no cap but \qty{40}{\ms} each (\cref{sec:running-seq}).
 
 \subsection{Padded frames}\label{sec:running-payload}
 
