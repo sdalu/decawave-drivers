@@ -1268,11 +1268,27 @@ check(void)
  * other buffer behind Spank's send). The input the walk offers as
  * "tx_done", then the passes (final()). A pass may start a send of its
  * own (rx_ok sends), which holds an error behind it the same way: the
- * two alternate until no send is on the air, FINAL_ROUNDS at most. */
+ * two alternate until no send is on the air, FINAL_ROUNDS at most.
+ *
+ * A delayed send still waiting (the model's TX_WAIT, or TX before its
+ * RMARKER: E_DEADLINE_TX armed, nothing on the air yet) comes due the
+ * same way: the sim runs to that deadline, twice at most (the start,
+ * then the RMARKER), then the send completes. On a node it always
+ * comes due, and its completion's pass reports what stood behind it. */
 #define FINAL_ROUNDS	8
+static bool
+send_waiting(void)
+{
+    return !sending(false) && core()->deadline[E_DEADLINE_TX].armed;
+}
+
 static void
 final_send(void)
 {
+    for (unsigned k = 0; (k < 2) && send_waiting(); k++) {
+	dw1000_emulation_sim_run_until(sim, core()->deadline[E_DEADLINE_TX].at);
+	settle();
+    }
     for (unsigned m = 0; m < N_INPUTS; m++)
 	if ((inputs[m].run == m_tx_done) && sending(false)) {
 	    input_run(m, false);
@@ -1303,7 +1319,7 @@ final(void)
 	    if ((w = check()) != NULL)
 		return w;
 	}
-	if (!sending(false))
+	if (!sending(false) && !send_waiting())
 	    break;
 	if (r + 1 == FINAL_ROUNDS)
 	    return "a send still on the air after the end of walk's"
@@ -1496,6 +1512,10 @@ static const struct {
       "rx@good#1,rx,spank_send@bad_fcs#1" },
     { "GBM", "double-noauto-keep-event-send-masked",
       "rx@good#1,rx@bad_fcs#1,spank_send" },
+    { "GD", "double-noauto-keep-event-none",
+      "rx@good#1,rx,tx_dly@bad_fcs#1" },
+    { "GDM", "double-noauto-keep-event-none-masked",
+      "rx@good#1,rx@bad_fcs#1,tx_dly" },
 };
 
 

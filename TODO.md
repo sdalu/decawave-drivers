@@ -404,23 +404,6 @@ and restore; none is pinned by a test yet.
 | RN | `_dw1000_rx_start()`, a delayed start | keeps `rx_fce_handled` over a receiver that is up by then. Off the nodes' path: they make no delayed receive |
 | RO | `_dw1000_rx_start()`, its own double buffer sync | the sync's toggle means the buffer the start lands on is never tested. Suspected, not reproduced |
 
-## A CRC error behind a delayed send from a listening receiver
-
-**Status**: found, not designed. Met with every landing kept
-(`EXPLORE_SAMPLE=1/1`) in `double-noauto-keep-event-none`, the nodes'
-configuration; the gate's 1/32 sample does not keep it.
-
-**Problem**: `rx@good#1,rx,tx_dly@bad_fcs#1`, `…@bad_fcs#2` and
-`rx@good#1,rx,tx_dly_resp@bad_fcs#1` end with "a receive error or timeout
-standing, never reported": a good frame unreported, the receiver
-started again, and a damaged frame landing in the other buffer during
-a delayed send's idle. The walk's end completes the send and runs its
-passes (`final()`), and adding `~time` first ends the same way: the
-error is never reported. The immediate send's case (Spank's send) is
-reported by its completion's pass.
-
-**Cost**: a reproduction traced first, then a design.
-
 ## Node-config failures the sampled gate hides
 
 **Status**: found, not designed, unfixed. Met with every landing kept
@@ -434,27 +417,27 @@ buffer, and a receiver up since then (a start over it, or `WAIT4RESP`'s)
 takes a damaged frame into the other buffer. Its `RXFCE` is not in
 `SYS_STATUS` while the host is on the good frame's buffer. A later
 `RXENAB` into that buffer clears it ("a receive error or timeout cleared
-and never reported"), or a delayed send leaves it behind ("standing,
-never reported").
+and never reported"). Behind a delayed send it stands until the send's
+completion, whose pass reports it; the end of walk lets a waiting
+delayed send come due (`final_send()`).
 
-At depth 3 (the walk stops there), 30 sequences, each met in all six
+At depth 3 (the walk stops there), 10 sequences, each met in all six
 configurations unless said:
 
 | Group | Sequences | Replay (`double-noauto-keep-event-none`) | The call that loses it | Node reachability |
 | :-- | --: | :-- | :-- | :-- |
 | A. host start over the frame | 8 | `rx@good#1,rx,rx@bad_fcs#1` | a host's `dw1000_rx_start()`, immediate or delayed (`rx`, `rx_dly`, also after `spank_send`'s completion): its `RXENAB` | off: the nodes make no host start after setup |
 | C. a delayed receive's own pass | 2 (one masked only) | `rx@good#1,rx_dly@time#1,~bad_fcs` | the pass after a delayed start came up over the frame | off: no delayed receive on the nodes |
-| D. a delayed send | 20 | `rx@good#1,rx,tx_dly@bad_fcs#1` | none: the error stands behind the delayed send (the entry above) | on: a delayed send from a listening receiver |
 
 At depth 4, the `tx_resp,~tx_done` family: a response-expected send
-completed, then a call. 81 sequences (each landing in the last call
+completed, then a call. 73 sequences (each landing in the last call
 counted), found when the reordered send opened gaps after `TXSTRT`
 and replayed on this tree:
 
 | Group | Sequences | Replay (`double-noauto-keep-event-none`) | Cause | Node reachability |
 | :-- | --: | :-- | :-- | :-- |
 | E. an error or a timeout standing under `tx_resp` | 69, 15 recognised as T1E | `rx@fwto#1,tx_resp,~tx_done,rx@good#1` | inferred, T1E's: a response-expected send over an error or a timeout not reported; the signature is recognised only when the next call is a send | off: no response-expected send on the nodes |
-| F. a good frame standing under `tx_resp` | 4 cleared, 8 standing | `rx@good#1,tx_resp,~tx_done,rx@bad_fcs#1` | `WAIT4RESP`'s receiver takes the damaged frame into the other buffer; then an idle or a host start clears it, or a delayed send leaves it standing (as D) | off, as E |
+| F. a good frame standing under `tx_resp` | 4 | `rx@good#1,tx_resp,~tx_done,rx@bad_fcs#1` | `WAIT4RESP`'s receiver takes the damaged frame into the other buffer; then an idle or a host start clears it. A delayed send leaves it to its completion's pass, which reports it; a delayed response-expected send ends as T1E | off, as E |
 
 **Cost**: one design for the shape (what the driver must do before an
 `RXENAB` into a buffer it cannot see), then each group's call checked
