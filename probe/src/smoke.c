@@ -30,6 +30,7 @@
 
 #include "capture.h"
 #include "fmt.h"
+#include "run_impl.h"
 
 /* DEV_ID of a DW1000 (UM 7.2.2): what dw1000_initialise() checks. */
 #define SMK_DEV_ID       0xDECA0130u
@@ -101,9 +102,9 @@ smk_line(struct smk *s, const char *check, enum smk_result r,
     va_end(ap);
     snprintf(line, sizeof(line),
              "SMOKE check=%s %s result=%s node=%s role="
-             DW1000_PROBE_ROLE_FMT " run=-",
+             DW1000_PROBE_ROLE_FMT " run=%s",
              check, body, smk_word(r), fmt_str(s->origin.node),
-             DW1000_PROBE_ROLE_ARGS(s->origin.role));
+             DW1000_PROBE_ROLE_ARGS(s->origin.role), fmt_str(s->origin.run));
     s->emit_line(line);
 }
 
@@ -1145,11 +1146,16 @@ smk_summary(struct smk *s)
     snprintf(line, sizeof(line),
              "SMOKE result=%s checks=%" PRIu32 " ok=%" PRIu32 " failed=%"
              PRIu32 " skipped=%" PRIu32 " node=%s role="
-             DW1000_PROBE_ROLE_FMT " run=-",
+             DW1000_PROBE_ROLE_FMT " run=%s",
              r->failed == 0 ? "ok" : "fail", r->checks, r->ok, r->failed,
              r->skipped, fmt_str(s->origin.node),
-             DW1000_PROBE_ROLE_ARGS(s->origin.role));
+             DW1000_PROBE_ROLE_ARGS(s->origin.role), fmt_str(s->origin.run));
     s->emit_line(line);
+    _dw1000_probe_end_emit(s->emit_line, &s->origin,
+                           "result=%s checks=%" PRIu32 " ok=%" PRIu32
+                           " failed=%" PRIu32 " skipped=%" PRIu32,
+                           r->failed == 0 ? "ok" : "fail", r->checks, r->ok,
+                           r->failed, r->skipped);
 }
 
 struct dw1000_probe_smoke_result
@@ -1161,7 +1167,7 @@ dw1000_probe_smoke_run(dw1000_t *dw, const struct dw1000_probe_smoke_params *p,
     struct smk s = {
         .dw = dw, .emit_line = emit_line, .result = &result,
         .origin = { .node = node_name, .role = DW1000_PROBE_ROLE_SMOKE,
-                    .run = NULL },
+                    .run = _dw1000_probe_run_id() },
     };
 
     /* Refused before the SETUP line: a refused run emits nothing. */
@@ -1171,7 +1177,11 @@ dw1000_probe_smoke_run(dw1000_t *dw, const struct dw1000_probe_smoke_params *p,
     }
     const uint32_t tenth = p->count / 10 > 0 ? p->count / 10 : 1;
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_SMOKE, node_name,
+    struct dw1000_probe_params ran;
+
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_SMOKE);
+    ran.smoke = *p;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
                             p->tx ? DW1000_PROBE_SEND_IMMEDIATE
                                   : DW1000_PROBE_SEND_NONE, false, 0);
     dw1000_txrx_off(dw);

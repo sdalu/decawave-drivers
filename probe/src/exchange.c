@@ -104,6 +104,7 @@
  * per-run buffer should hold.
  */
 
+#include <inttypes.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -118,6 +119,7 @@
 #include <dw1000/probe/radio.h>
 
 #include "capture.h"
+#include "run_impl.h"
 
 
 /*======================================================================*/
@@ -1183,9 +1185,10 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
     const struct dw1000_probe_origin origin = {
         .node = node_name,
         .role = DW1000_PROBE_ROLE_TWR_RESP,
-        .run  = NULL,
+        .run  = _dw1000_probe_run_id(),
     };
     struct dw1000_probe_twr_resp_result result = { .failed = false };
+    struct dw1000_probe_params ran;
     char line[DW1000_PROBE_RECORD_MAX];
     char twrr_line[DW1000_PROBE_TWRR_MAX];
     long i;
@@ -1200,9 +1203,11 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
     heard_reset();
     cir_start(params, FRAME_TYPE_POLL, FRAME_TYPE_FINAL);
 
-    /* What radio this run has, then READY: both safe to emit directly,
-     * no exchange being in flight yet. */
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_RESP, node_name,
+    /* What radio this run has and what it was given, then READY: all
+     * safe to emit directly, no exchange being in flight yet. */
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_TWR_RESP);
+    ran.twr = *params;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_IMMEDIATE, params->cir,
                             params->payload);
     dw1000_probe_ready_reply_format(line, sizeof(line), &origin,
@@ -1257,6 +1262,11 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
 
     stats_emit(dw, result.polled, result.answered, NULL, &origin,
                emit_line);
+    _dw1000_probe_end_emit(emit_line, &origin,
+                           "polled=%" PRIu32 " answered=%" PRIu32
+                           " report_failed=%" PRIu32 " reply_late=%" PRIu32,
+                           result.polled, result.answered,
+                           result.report_failed, result.reply_late);
     cir_end(&origin);
     return result;
 }
@@ -1452,9 +1462,10 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     const struct dw1000_probe_origin origin = {
         .node = node_name,
         .role = DW1000_PROBE_ROLE_TWR_INIT,
-        .run  = NULL,
+        .run  = _dw1000_probe_run_id(),
     };
     struct dw1000_probe_twr_init_result result = { 0, 0, false };
+    struct dw1000_probe_params ran;
     char    line[DW1000_PROBE_RECORD_MAX];
     long    total;
     long    i;
@@ -1474,7 +1485,9 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     _dw1000_probe_events_start(dw);
     heard_reset();
     cir_start(params, FRAME_TYPE_RESPONSE, FRAME_TYPE_REPORT);
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TWR_INIT, node_name,
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_TWR_INIT);
+    ran.twr = *params;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_IMMEDIATE, params->cir,
                             params->payload);
 
@@ -1515,6 +1528,9 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     }
 
     stats_emit(dw, result.attempted, result.ok, &ivl, &origin, emit_line);
+    _dw1000_probe_end_emit(emit_line, &origin,
+                           "attempted=%" PRIu32 " ok=%" PRIu32,
+                           result.attempted, result.ok);
     cir_end(&origin);
     return result;
 }

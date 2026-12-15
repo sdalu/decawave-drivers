@@ -208,29 +208,26 @@ typedef enum {
  * PSDU length a twr_* role pads every frame it sends to
  * (dw1000_probe_twr_params::payload), left out otherwise so that a run
  * padding nothing prints the line a run without the option prints;
- * then, when @p origin is not NULL, `node=` `role=` `run=`. Every role emits one when it starts, before anything else, so
- * that two runs at different settings cannot be confused afterwards.
+ * then which code ran where: `driver=` (DW1000_VERSION_FULL, the
+ * release and the git description of the tree it was built from), and
+ * from @p id (NULL: every one `-`) `app=` `bitters=` `firmware=`
+ * `host=` `sched=` `governor=`; then, when @p origin is not NULL, `node=` `role=` `run=`.
+ * Every role emits one when it starts, before anything else, so that
+ * two runs at different settings cannot be confused afterwards, and its
+ * `PARAMS` line right after it (dw1000_probe_setup_emit() in
+ * <dw1000/probe/run.h>).
  *
  * SPI traffic: on the thread that owns the chip, never inside an
  * exchange.
- * Same return contract as dw1000_probe_record_format().
+ * Same return contract as dw1000_probe_record_format(), and
+ * DW1000_PROBE_RECORD_MAX holds it while each @p id string is at most
+ * 64 bytes.
  */
 size_t dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
                                  dw1000_probe_send_t send, bool cir,
                                  uint8_t payload,
+                                 const struct dw1000_probe_identity *id,
                                  const struct dw1000_probe_origin *origin);
-
-/**
- * @brief Emit the SETUP line for a role about to run, directly.
- *
- * dw1000_emit() is safe here: the role has not started, so
- * no exchange is in flight. Called by every role as its first act;
- * @p payload is 0 but for a padded twr_* run.
- */
-void dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,
-                             const char *node_name,
-                             dw1000_probe_send_t send, bool cir,
-                             uint8_t payload);
 
 /** @} */
 

@@ -32,7 +32,15 @@
  *  - the radio options reaching the probe's own parser, and its refusals;
  *  - --help and --version, and "--" ending the options;
  *  - an unknown option and an unknown verb, with their exit codes and
- *    their message's first words.
+ *    their message's first words;
+ *  - --run, one word like --node;
+ *  - the command as typed (probe_cmd_join()): a word quoted for a shell
+ *    only when it needs it, a quote in it escaped, one too long for
+ *    PARAMS refused;
+ *  - every role's PARAMS line made from a command line through
+ *    probe_params_from_options(), the params main() runs the role with:
+ *    each value the command gave, by its key, the command as typed, and
+ *    the origin with the run's id.
  *
  * One line per case; a failing case says why on its own line. Run by
  * tests/tests-probe.sh.
@@ -43,11 +51,13 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <dw1000/dw1000.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/role.h>
+#include <dw1000/probe/run.h>
 #include <dw1000/probe/settle.h>
 #include <dw1000/probe/solo.h>
 
@@ -1092,6 +1102,314 @@ case_unknown(void)
 }
 
 
+/*----------------------------------------------------------------------*/
+/* The run, as the PARAMS line records it                               */
+/*----------------------------------------------------------------------*/
+
+static const char *
+case_run_option(void)
+{
+    parse(ARGV("--run=R-12", "rx", "5"), false);
+    WANT_GO_ON();
+    CHECK(strcmp(o.run_name, "R-12") == 0);
+    /* Without --run: the UTC time to the second, a dash, the node. */
+    parse(ARGV("--node=rpi-a", "rx", "5"), false);
+    WANT_GO_ON();
+    CHECK(strlen(o.run_name) == 15 + 1 + 5 && o.run_name[8] == 'T' &&
+          strspn(o.run_name, "0123456789") == 8 &&
+          strspn(o.run_name + 9, "0123456789") == 6 &&
+          strcmp(o.run_name + 15, "-rpi-a") == 0);
+    parse(ARGV("--run=a b", "rx", "5"), true);
+    CHECK(p.status == EXIT_ERROR && starts(p.err, "invalid --run value"));
+    return NULL;
+}
+
+static const char *
+case_run_default(void)
+{
+    char buf[64];
+    char node[80];
+
+    /* 2026-12-15 14:32:01 UTC */
+    probe_run_default(buf, sizeof(buf), (time_t)1797345121, "rpi-a");
+    if (strcmp(buf, "20261215T143201-rpi-a") != 0)
+        return REASON("'%s'", buf);
+    /* A node too long for the id is cut, the id kept whole. */
+    memset(node, 'n', sizeof(node) - 1);
+    node[sizeof(node) - 1] = '\0';
+    probe_run_default(buf, sizeof(buf), (time_t)1797345121, node);
+    CHECK(strlen(buf) == sizeof(buf) - 1 &&
+          strncmp(buf, "20261215T143201-nnn", 19) == 0);
+    return NULL;
+}
+
+/* The command the `PARAMS cmd_part=` lines of @p lines (joined by
+ * newlines) carry, each part unquoted, joined in order, into @p out;
+ * false when a part is missing or out of order. */
+static bool
+cmd_of(const char *lines, char *out, size_t len)
+{
+    unsigned    want = 1, parts = 0;
+    size_t      n    = 0;
+    const char *l;
+
+    out[0] = '\0';
+    for (l = lines; l != NULL && *l != '\0';
+         l = strchr(l, '\n') != NULL ? strchr(l, '\n') + 1 : NULL) {
+        unsigned    i, of;
+        const char *c;
+
+        if (sscanf(l, "PARAMS cmd_part=%u/%u ", &i, &of) != 2)
+            continue;
+        if (i != want++ || (parts != 0 && of != parts))
+            return false;
+        parts = of;
+        if ((c = strstr(l, " cmd='")) == NULL)
+            return false;
+        for (c += 6; *c != '\0' && *c != '\n'; c++) {
+            if (strncmp(c, "'\\''", 4) == 0) {
+                c += 3;
+                if (n + 1 < len) out[n++] = '\'';
+            } else if (*c == '\'') {
+                break;
+            } else if (n + 1 < len) {
+                out[n++] = *c;
+            }
+        }
+        out[n] = '\0';
+    }
+    return parts != 0 && want == parts + 1;
+}
+
+/* A command longer than one part, quotes in it and one at a cut: the
+ * parts, each a line no longer than the others, give it back joined. */
+static const char *
+case_cmd_parts(void)
+{
+    static char cmd[DW1000_PROBE_CMD_MAX], lines[8 * DW1000_PROBE_RECORD_MAX];
+    static char back[DW1000_PROBE_CMD_MAX];
+    const struct dw1000_probe_run    run = { .run = "R", .cmd = cmd };
+    const struct dw1000_probe_origin origin = {
+        .node = "N", .role = DW1000_PROBE_ROLE_TX, .run = "R",
+    };
+    size_t n = 0;
+
+    for (size_t i = 0; i < 2 * DW1000_PROBE_CMD_PART + 40; i++)
+        cmd[i] = (i % 7 == 0 || i == DW1000_PROBE_CMD_PART - 1) ? '\''
+                                                                : 'a';
+    CHECK(dw1000_probe_cmd_parts(&run) == 3);
+    for (unsigned k = 1; k <= 3; k++) {
+        size_t w = dw1000_probe_cmd_format(lines + n, sizeof(lines) - n,
+                                           &run, k, &origin);
+        CHECK(w < DW1000_PROBE_RECORD_MAX);
+        n += w;
+        lines[n++] = '\n';
+        lines[n]   = '\0';
+    }
+    CHECK(strstr(lines, "PARAMS cmd_part=3/3 cmd='") != NULL);
+    if (!cmd_of(lines, back, sizeof(back)) || strcmp(back, cmd) != 0)
+        return REASON("back '%.60s...'", back);
+    /* No command: one part, `-`. */
+    {
+        const struct dw1000_probe_run none = { 0 };
+        char one[DW1000_PROBE_RECORD_MAX];
+
+        CHECK(dw1000_probe_cmd_parts(&none) == 1);
+        dw1000_probe_cmd_format(one, sizeof(one), &none, 1, &origin);
+        CHECK(strcmp(one, "PARAMS cmd_part=1/1 cmd=- node=N role=tx run=R")
+              == 0);
+    }
+    return NULL;
+}
+
+static const char *
+case_cmd_join(void)
+{
+    char  buf[64];
+    char *v[] = { "probe", "--node=a b", "it's", "", "tx", "3", NULL };
+
+    CHECK(probe_cmd_join(buf, sizeof(buf), ARGC(v), v));
+    if (strcmp(buf, "probe '--node=a b' 'it'\\''s' '' tx 3") != 0)
+        return REASON("joined '%s'", buf);
+    /* One octet short of the command and its NUL: refused, empty. */
+    CHECK(!probe_cmd_join(buf, strlen("probe '--node=a b' 'it'\\''s' '' tx 3"),
+                          ARGC(v), v));
+    CHECK(buf[0] == '\0');
+    return NULL;
+}
+
+/* The PARAMS lines main() would have the role print for @p argv,
+ * joined by newlines: the command joined first, as main() does before
+ * parse_args() reorders argv. NULL when parsed, the lines in @p line. */
+static const char *
+params_of(char **argv, char *line, size_t len)
+{
+    static char cmd[DW1000_PROBE_CMD_MAX];
+    struct dw1000_probe_params params;
+    struct dw1000_probe_run    run = { 0 };
+
+    if (!probe_cmd_join(cmd, sizeof(cmd), ARGC(argv), argv))
+        return "the command does not join";
+    parse(argv, false);
+    if (p.rc != PROBE_PARSE_GO_ON)
+        return REASON("rc %d, stderr '%.*s'", p.rc, LINE(p.err));
+    probe_params_from_options(&o, &params);
+    run.run    = o.run_name;
+    run.cmd    = cmd;
+    run.params = &params;
+
+    const struct dw1000_probe_origin origin = {
+        .node = o.node_name, .role = o.role, .run = o.run_name,
+    };
+    size_t n = dw1000_probe_params_format(line, len, &params, &run, &origin);
+
+    for (unsigned k = 1; k <= dw1000_probe_cmd_parts(&run) && n + 1 < len;
+         k++) {
+        line[n++] = '\n';
+        n += dw1000_probe_cmd_format(line + n, len - n, &run, k, &origin);
+    }
+    return NULL;
+}
+
+/* Every `key=value` of @p want, NULL-terminated, stands whole on @p line. */
+static const char *
+has_all(const char *line, const char *const *want)
+{
+    for (; *want != NULL; want++) {
+        char        pat[96];
+        const char *at;
+        size_t      n = (size_t)snprintf(pat, sizeof(pat), " %s", *want);
+        bool        found = false;
+
+        for (at = strstr(line, pat); at != NULL && !found;
+             at = strstr(at + 1, pat))
+            found = at[n] == ' ' || at[n] == '\0';
+        if (!found)
+            return REASON("no %s: %.160s", *want, line);
+    }
+    return NULL;
+}
+
+static const char *
+case_params_line(void)
+{
+    static char line[8 * DW1000_PROBE_RECORD_MAX];
+    static const struct {
+        char              *argv[32];
+        const char        *want[32];
+        const char        *tail;
+    } t[] = {
+        { { "probe", "--node=N1", "--run=R1", "--power=12.5", "--channel=2",
+            "--prf=16", "--code=3", "--bitrate=850", "--preamble=1024",
+            "--pac=32", "--sfd=decawave", "--antenna-delay=16000",
+            "--no-dblbuff", "--rxauto", "--rearm-stamp", "--rt", "--ss",
+            "--warmup=7", "--payload=40", "--gap=30",
+            "twr", "init", "0xc939", "0x1234", "9", NULL },
+          { "count=9", "warmup=7", "ss=1", "cir=0", "payload=40",
+            "own_addr=0xc939", "peer_addr=0x1234", "gap_us=30000",
+            "channel=2", "bitrate=850", "prf=16", "preamble=1024", "pac=32",
+            "tx_code=3", "rx_code=3", "sfd=decawave", "tx_antd=16000",
+            "rx_antd=16000", "tx_power_req_db=12.5", "dblbuff=0",
+            "rxauto=1", "rearm_stamp=1", "rt=1", NULL },
+          " node=N1 role=twr end=init run=" },
+        { { "probe", "--node=N2", "--reply-wait=8000", "--pre-rx-us=500",
+            "--pre-rx-gap-us=100", "--payload=60", "--tx-code=9",
+            "--rx-code=11", "--tx-antenna-delay=16001",
+            "--rx-antenna-delay=16002",
+            "twr", "resp", "0xc939", "50", NULL },
+          { "count=50", "ss=0", "payload=60", "own_addr=0xc939",
+            "reply=wait", "reply_us=8000", "pre_rx_us=500",
+            "pre_rx_gap_us=100", "tx_code=9", "rx_code=11",
+            "tx_antd=16001", "rx_antd=16002", "tx_power_req_db=auto",
+            "dblbuff=1", "rt=0", NULL },
+          " node=N2 role=twr end=resp run=" },
+        { { "probe", "--node=N3", "--gap=25", "--jitter=700", "tx", "40",
+            NULL },
+          { "count=40", "gap_us=25000", "jitter_us=700", "lead_us=0",
+            "io=none", "cpu_busy_us=0", "interval_ms=1000", NULL },
+          " node=N3 role=tx run=" },
+        { { "probe", "--node=N3", "--lead=3000", "--io=rearm",
+            "--cpu=100/1000", "tx", "40", NULL },
+          { "count=40", "lead_us=3000", "io=rearm", "cpu_busy_us=100",
+            "cpu_period_us=1000", NULL },
+          " node=N3 role=tx run=" },
+        { { "probe", "--node=N4", "--settle-window=10",
+            "--settle-windows=3", "--settle-threshold=0.5",
+            "--settle-give-up=300", "rx", NULL },
+          { "seconds=0", "settle=1", "settle_window_s=10",
+            "settle_windows=3", "settle_threshold_cdeg=50",
+            "settle_give_up_s=300", NULL },
+          " node=N4 role=rx run=" },
+        { { "probe", "--node=N4", "rx", "17", NULL },
+          { "seconds=17", "settle=0", "interval_ms=1000",
+            "settle_window_s=-", NULL },
+          " node=N4 role=rx run=" },
+        { { "probe", "--node=N5", "temperature", "42", NULL },
+          { "seconds=42", "interval_ms=1000", NULL },
+          " node=N5 role=temperature run=" },
+        { { "probe", "--node=N6", "rxoffstep", "send", "4", "--leads=16,3",
+            "--gap=12", "--rxon", "--idleoff", "--cancel", "--dsweep=5,6",
+            "--sweep=0.5", "--onsweep=1,2,3", NULL },
+          { "side=send", "cycles=4", "first_us=16000", "fired_us=3000",
+            "gap_us=12000", "rxon=1", "idleoff=1", "cancel=1",
+            "dsweep_us=5000,6000", "sweep_us=500",
+            "onsweep_us=1000,2000,3000", NULL },
+          " node=N6 role=rxoffstep run=" },
+        { { "probe", "--node=N6", "rxoffstep", "receive", "30", NULL },
+          { "side=receive", "seconds=30", NULL },
+          " node=N6 role=rxoffstep run=" },
+        { { "probe", "--node=N7", "spitime", "77", NULL },
+          { "count=77", "frame_wait_us=2000000", "event_wait_us=1000000",
+            NULL },
+          " node=N7 role=spitime run=" },
+        { { "probe", "--node=N8", "--count=500", "--tx", "--force", "smoke",
+            NULL },
+          { "count=500", "tx=1", "force=1", NULL },
+          " node=N8 role=smoke run=" },
+    };
+
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        char       *argv[32];
+        char        cmd[DW1000_PROBE_CMD_MAX];
+        char        want[DW1000_PROBE_CMD_MAX + 16];
+        const char *why;
+        size_t      n = 0;
+
+        /* A copy: parse_args() reorders the one it is given. */
+        for (; t[i].argv[n] != NULL; n++)
+            argv[n] = t[i].argv[n];
+        argv[n] = NULL;
+        if (!probe_cmd_join(cmd, sizeof(cmd), (int)n, argv))
+            return "a command does not join";
+
+        if ((why = params_of(argv, line, sizeof(line))) != NULL ||
+            (why = has_all(line, t[i].want)) != NULL)
+            return REASON("%s %s: %s", t[i].argv[n - 2], t[i].argv[n - 1],
+                          why);
+        if (strncmp(line, "PARAMS ", 7) != 0)
+            return REASON("not a PARAMS line: %.160s", line);
+        if (!cmd_of(line, want, sizeof(want)) || strcmp(want, cmd) != 0)
+            return REASON("command '%s', want '%s'", want, cmd);
+        /* --run given, or the default id: never `-`. */
+        if (i == 0 ? strcmp(o.run_name, "R1") != 0
+                   : strlen(o.run_name) < 17 || o.run_name[8] != 'T')
+            return REASON("run id '%s'", o.run_name);
+        /* Every line closes on the origin and that id. */
+        snprintf(want, sizeof(want), "%s%s", t[i].tail, o.run_name);
+        for (const char *l = line; l != NULL;
+             l = strchr(l, '\n') != NULL ? strchr(l, '\n') + 1 : NULL) {
+            size_t k = strchr(l, '\n') != NULL ? (size_t)(strchr(l, '\n') - l)
+                                               : strlen(l);
+
+            if (k < strlen(want) ||
+                strncmp(l + k - strlen(want), want, strlen(want)) != 0)
+                return REASON("origin, want '%s': %.*s", want, (int)k, l);
+        }
+    }
+    return NULL;
+}
+
+
 int
 main(void)
 {
@@ -1125,6 +1443,12 @@ main(void)
     step("\"--\" ends the options",        case_double_dash());
     step("options after the arguments",   case_options_after());
     step("unknown option, unknown verb",   case_unknown());
+    step("--run, one word",                case_run_option());
+    step("the command as typed",           case_cmd_join());
+    step("the default run id",             case_run_default());
+    step("a long command, cut into parts", case_cmd_parts());
+    step("every role's PARAMS line holds what its command gave",
+         case_params_line());
 
     return failures == 0 ? 0 : 1;
 }

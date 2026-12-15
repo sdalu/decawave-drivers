@@ -347,8 +347,10 @@ size_t
 dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
                           dw1000_probe_send_t send, bool cir,
                           uint8_t payload,
+                          const struct dw1000_probe_identity *id,
                           const struct dw1000_probe_origin *origin)
 {
+    static const struct dw1000_probe_identity none = { 0 };
     dw1000_radio_state_t st;
     uint8_t  pac;
     uint8_t  half_db;
@@ -394,6 +396,19 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
                          (unsigned)payload);
         total += p < 0 ? 0 : (size_t)p;
     }
+
+    /* Which build, on which host, scheduled how: the driver's own
+     * version, the rest the application's. */
+    if (id == NULL)
+        id = &none;
+    used = total < len ? total : (len > 0 ? len - 1 : 0);
+    int b = snprintf(buf + used, len - used,
+                     " driver=%s app=%s bitters=%s firmware=%s host=%s"
+                     " sched=%s governor=%s",
+                     DW1000_VERSION_FULL, fmt_str(id->app),
+                     fmt_str(id->bitters), fmt_str(id->firmware), fmt_str(id->host),
+                     fmt_str(id->sched), fmt_str(id->governor));
+    total += b < 0 ? 0 : (size_t)b;
     if (origin == NULL)
         return total;
 
@@ -404,21 +419,4 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
                      DW1000_PROBE_ROLE_ARGS(origin->role),
                      fmt_str(origin->run));
     return total + (m < 0 ? 0 : (size_t)m);
-}
-
-void
-dw1000_probe_radio_emit(dw1000_t *dw, dw1000_probe_role_t role,
-                        const char *node_name,
-                        dw1000_probe_send_t send, bool cir, uint8_t payload)
-{
-    const struct dw1000_probe_origin origin = {
-        .node = node_name,
-        .role = role,
-        .run  = NULL,
-    };
-    char line[DW1000_PROBE_RECORD_MAX];
-
-    dw1000_probe_radio_format(line, sizeof(line), dw, send, cir, payload,
-                              &origin);
-    dw1000_emit(line);
 }

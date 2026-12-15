@@ -254,8 +254,10 @@ windowed means, consecutive-window test and give-up; the set of roles
 and the identifiers they print; the four radio event callbacks the
 shell registers, with the receiver re-arm they do and the counts they
 keep (frames, completions, rejections and receiver overruns apart); the
-parameter struct's fields, units, defaults and validation; and the
-driver version on the `STATS` line.
+parameter struct's fields, units, defaults and validation; the struct
+of every value a run is given (`struct dw1000_probe_params`) and the
+three lines that make a log reproduce its run (`SETUP`, `PARAMS`,
+`END`); and the driver version on `SETUP` and `STATS`.
 
 **`probe/port/<port>/osal/` holds the host glue**, and knows nothing about any
 bench: wait for an interrupt or a timeout, a sleep, threads and pinning
@@ -265,11 +267,12 @@ written to.
 **The shell holds the values**: own and peer address; channel, PRF, PAC,
 preamble length, both codes, bitrate, the SFD bit, both antenna delays
 and the requested power; the sampling interval and duration; the node
-name (the origin has a slot for a run id, but no API carries one yet, so
-`run=` prints `-`); the exchange count; the settle window length and count,
-its threshold and its give-up time; the command surface and the mapping
-of verbs to roles; how the parameter struct gets filled; and the pin and
-build wiring.
+name and the run's id; the exchange count; the settle window length and
+count, its threshold and its give-up time; the command surface and the
+mapping of verbs to roles; how the parameter struct gets filled; what
+only it knows of the run (the command as typed, its build, its host,
+its scheduling), handed to the library once with
+`dw1000_probe_run_set()`; and the pin and build wiring.
 
 Four rows are worth their own sentence, because the obvious placement is
 the wrong one:
@@ -282,8 +285,8 @@ the wrong one:
   Buffer-then-dump is a correctness rule of the instrument, not a
   convenience of the console. The roles state it: they hand every line
   of a run to an `emit_line` callback and call `dw1000_emit()`
-  themselves only for `SETUP`, `READY` and, in CIR mode, the `CIR` lines
-  between exchanges (`<dw1000/probe/exchange.h>`). The buffer behind
+  themselves only for `SETUP`, `PARAMS`, `READY` and, in CIR mode, the
+  `CIR` lines between exchanges (`<dw1000/probe/exchange.h>`). The buffer behind
   `emit_line`, its size and its dump after the run are the shell's, a
   host memory-budget decision: the Pi's grows, a board's holds a fixed
   number of lines and refuses a run it cannot hold. A shell that wrote
@@ -375,7 +378,7 @@ Each item is something the bench needed and could not get from a board.
    stress thread never touches the chip. The sender
    is an ordinary thread unless `--rt` makes it real-time: a stack's
    sender is one, so the default measures the host a stack meets, and
-   `--rt`, named in the summary, is a second instrument beside it, the
+   `--rt`, named by `rt=` and `sched=`, is a second instrument beside it, the
    stress kept one level above the sender and below the kernel's
    interrupt threads. Only this
    role makes a delayed send through the driver's send, so only the Pi
@@ -756,11 +759,13 @@ Two deliberate departures from the reference:
   presence marks and could contradict `status=`; a partial-distance
   status was refused because `bad-distance` already keeps `ss_mm` in its
   cases.
-- **Provenance.** The record says where it came from: `node`, `role`
-  (with `end` after it for the two TWR ends) and `run`; `run` prints
-  `-` in every line, because no API carries a run id yet. Transmit power is not on the TWR line; it rides the
-  `STATS` summary, as in the reference, so that one parser still serves
-  both.
+- **Provenance.** Every line says where it came from, last and in one
+  order: `node`, `role` (with `end` after it for the two TWR ends) and
+  `run`, the id the shell gives the run: `--run`, or on the Pi by
+  default the UTC time to the second and the node, which joins the two
+  ends' logs by hand without a word passed between them.
+  Transmit power is not on the TWR line; it rides the `STATS` line, as
+  in the reference, so that one parser still serves both.
 
 ### What a transmit power read-back is worth
 
@@ -817,6 +822,65 @@ role emits before anything else, with the conditions it reads under
 than an afternoon, the next such field cannot hide by being one nobody
 thought to check, and two runs at different settings cannot be
 confused afterwards.
+
+### A run's log reproduces it
+
+A finding is worth what its re-measurement is, so a log alone must say
+what ran: which build, which values, what came of it. Three lines do
+it, written by the library, so that both shells print them the same:
+
+```text
+SETUP   radio read back │ driver= app= bitters= firmware= host= sched= governor=
+PARAMS  every value the role ran with, defaults filled in
+PARAMS  cmd_part=I/N cmd='…'   (one line per 160 octets of the command)
+…       the role's measurement lines
+END     the role's result struct, by key
+        └ each line: … node= role= [end=] run=
+```
+
+- **The values in PARAMS are the role's, not the shell's echo.** The
+  shell describes the run once (`dw1000_probe_run_set()`: its id, the
+  command, its identity, its `struct dw1000_probe_params`); each role
+  copies those params and writes in the values it was itself called
+  with, and the driver's three switches as `dw1000_init()` was given
+  them. A shell that passed a role something its params do not say
+  still gets a true line. What only the shell holds (the radio as
+  asked, the requested power, `rt`, `force`) prints `-` when it set no
+  params, so that a board not yet describing its runs prints `-`
+  rather than a default it did not use.
+- **One struct for every role.** `struct dw1000_probe_params` holds
+  every option of every role, so one parser can fill it on every
+  platform; a role reads its own fields. The Unix shell fills it from
+  argv (`probe_params_from_options()`) and calls each role with its
+  fields.
+- **PARAMS follows SETUP, straight to `dw1000_emit()`, and costs no
+  RAM.** Both are written before anything is in flight, each line made
+  in the one stack buffer SETUP is made in (`DW1000_PROBE_RECORD_MAX`)
+  after the line before it is written. The command, up to
+  `DW1000_PROBE_CMD_MAX` octets, would not fit that buffer, so it goes
+  on `PARAMS cmd_part=I/N` lines of its own, `DW1000_PROBE_CMD_PART`
+  (160) octets a line: four times that, every octet a quote, still
+  fits. A board's line sink takes whole lines, and a board has no 2 KiB
+  to spare for one long one.
+- **The build is named down to the libraries it runs on.** `driver=`
+  is the driver's version and tree; on a Pi `bitters=` is the bitters
+  library linked (`bitters_version()`), whose version a reception loss
+  has been traced to; on a board `firmware=` stands for both, its
+  commit fixing what it was built from.
+- **The command is quoted for a shell.** Each word that needs it is
+  quoted by the shell that joins them, and each part goes between
+  single quotes with each quote in it written `'\''`: one shell read of
+  each value gives its part, the parts joined the command, a second
+  read its words.
+- **END replaces the shells' summaries.** A result printed as prose by
+  each shell is written twice and drifts; END is the result struct
+  under its field names, through the same buffered `emit_line` as the
+  role's other lines, and its last. A run refused before SETUP writes
+  nothing, END included: the shell says why on stderr.
+- **One line shape.** `TAG key=value …`, the origin last on every line:
+  `TEMP` names its three values (`elapsed_s= temp_cdeg= vbat_mv=`),
+  and `TEMP`, `REARM`, `STATS` and `READY` all close on `node= role=
+  [end=] run=`.
 
 Antenna delay alone is not enough for the same reason: channel, PRF,
 preamble length, PAC size, data rate, SFD mode and preamble code all

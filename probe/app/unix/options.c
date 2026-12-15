@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <dw1000/dw1000.h>
@@ -100,6 +101,9 @@ usage(FILE *out, const char *prog)
         "                    --tx-antenna-delay=, --rx-antenna-delay=\n"
         "  --node=NAME       origin node name emitted lines carry\n"
         "                    (default: this host's hostname)\n"
+        "  --run=ID          the run's id, run= on every line (default:\n"
+        "                    UTC time to the second and the node,\n"
+        "                    20261215T143201-rpi-a)\n"
         "  --dblbuff         double-buffered receive (default)\n"
         "  --no-dblbuff      single-buffered, to compare against\n"
         "  --rxauto          the chip re-enables the receiver itself after\n"
@@ -231,6 +235,7 @@ probe_options_default(struct probe_options *o, const char *prog)
         .settle_params = DW1000_PROBE_SETTLE_PARAMS_DEFAULT,
         .power         = DW1000_TX_POWER_AUTO,
         .node_name     = {0},
+        .run_name      = {0},
         .dblbuff       = PROBE_DBLBUFF_DEFAULT,
         .rxauto        = false,
         .rearm_stamp   = false,
@@ -284,6 +289,7 @@ static struct {
     { "--force",            false },
     { "--power",            false },
     { "--node",             false },
+    { "--run",              false },
     { "--channel",          false },
     { "--bitrate",          false },
     { "--prf",              false },
@@ -504,6 +510,15 @@ parse_option(struct probe_options *o, const char *a)
             DIE("invalid --node value '%s' (at most %zu characters)", a + 7,
                 sizeof(o->node_name) - 1);
         strncpy(o->node_name, a + 7, sizeof(o->node_name) - 1);
+    } else if (strncmp(a, "--run=", 6) == 0) {
+        /* One word of a line, as the node name is. */
+        for (const char *c = a + 6; *c != '\0'; c++)
+            if (*c == ' ' || (*c >= '\t' && *c <= '\r'))
+                DIE("invalid --run value '%s' (no whitespace)", a + 6);
+        if (strlen(a + 6) >= sizeof(o->run_name))
+            DIE("invalid --run value '%s' (at most %zu characters)", a + 6,
+                sizeof(o->run_name) - 1);
+        strncpy(o->run_name, a + 6, sizeof(o->run_name) - 1);
     } else if (strcmp(a, "--dblbuff") == 0) {
         o->dblbuff = true;
     } else if (strcmp(a, "--no-dblbuff") == 0) {
@@ -874,6 +889,9 @@ parse_args(int argc, char *argv[], struct probe_options *o)
         if (gethostname(o->node_name, sizeof(o->node_name) - 1) != 0)
             strcpy(o->node_name, "-");
     }
+    if (o->run_name[0] == '\0')
+        probe_run_default(o->run_name, sizeof(o->run_name), time(NULL),
+                          o->node_name);
 
     /* The combination, by the driver's rule, before the chip is touched:
      * a refused radio is a usage error, not a run that fails half-way. */
@@ -887,4 +905,97 @@ parse_args(int argc, char *argv[], struct probe_options *o)
         }
     }
     return PROBE_PARSE_GO_ON;
+}
+
+
+/*======================================================================*/
+/* The run, as the library takes it                                      */
+/*======================================================================*/
+
+void
+probe_run_default(char *buf, size_t len, time_t now, const char *node)
+{
+    struct tm utc;
+    size_t    n = 0;
+
+    if (len == 0)
+        return;
+    buf[0] = '\0';
+    if (gmtime_r(&now, &utc) != NULL)
+        n = strftime(buf, len, "%Y%m%dT%H%M%S-", &utc);
+    snprintf(buf + n, len - n, "%s", node);
+}
+
+bool
+probe_cmd_join(char *buf, size_t len, int argc, char *const argv[])
+{
+    static const char safe[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        "0123456789_@%+=:,./-";
+    size_t pos = 0;
+
+#define PUT(c)                                                          \
+    do {                                                                \
+        if (pos + 1 >= len)                                             \
+            goto too_long;                                              \
+        buf[pos++] = (c);                                               \
+    } while (0)
+
+    for (int i = 0; i < argc; i++) {
+        const char *w     = argv[i];
+        const bool  quote = w[0] == '\0' || w[strspn(w, safe)] != '\0';
+
+        if (i > 0)
+            PUT(' ');
+        if (quote)
+            PUT('\'');
+        for (; *w != '\0'; w++) {
+            if (*w == '\'') {
+                PUT('\''); PUT('\\'); PUT('\''); PUT('\'');
+            } else {
+                PUT(*w);
+            }
+        }
+        if (quote)
+            PUT('\'');
+    }
+#undef PUT
+    if (len > 0)
+        buf[pos] = '\0';
+    return true;
+
+too_long:
+    if (len > 0)
+        buf[0] = '\0';
+    return false;
+}
+
+void
+probe_params_from_options(const struct probe_options *o,
+                          struct dw1000_probe_params *p)
+{
+    dw1000_probe_params_default(p, o->role, o->radio.tx_antenna_delay,
+                                o->radio.rx_antenna_delay);
+    p->radio          = o->radio;
+    p->power          = o->power;
+    p->dblbuff        = o->dblbuff;
+    p->rxauto         = o->rxauto;
+    p->rearm_stamp    = o->rearm_stamp;
+    p->rt             = o->rt;
+    p->twr            = o->twr;
+    p->count          = o->count;
+    p->gap_us         = o->gap_us;
+    p->jitter_us      = o->jitter_us;
+    p->delayed        = o->delayed;
+    p->seconds        = (uint32_t)o->seconds;
+    p->interval_ms    = DW1000_PROBE_SAMPLE_INTERVAL_MS;
+    p->settle         = o->settle;
+    p->settle_params  = o->settle_params;
+    p->rxoffstep_send = o->rxoffstep_send;
+    p->rxoffstep      = o->rxoffstep;
+    p->spitime.count  = (uint32_t)o->count;
+    p->spitime.frame_wait_us = DW1000_PROBE_SPITIME_FRAME_WAIT_US;
+    p->spitime.app    = "probe-unix";
+    p->smoke          = o->smoke;
+    p->force          = o->force;
 }

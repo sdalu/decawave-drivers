@@ -12,8 +12,8 @@
  * offers the same (twr init, twr resp, tx, rx, temperature, rxoffstep), the
  * spitime and smoke roles, and the
  * same three read-backs (info, config, power) as one argv-driven run:
- * bring the radio up, run the selected role once, report a summary,
- * exit. Both drive the roles in probe/src, so what is left here is
+ * bring the radio up, run the selected role once, exit; the role's
+ * lines, its END line last, are the report. Both drive the roles in probe/src, so what is left here is
  * choosing values: argv, defaults and the pin wiring. It is deliberately
  * not a daemon: there is no protocol running underneath needing a
  * long-lived process, no reset signal, no debug channel: one role, one
@@ -38,6 +38,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -57,6 +58,7 @@
 #include <dw1000/probe/osal.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
+#include <dw1000/probe/run.h>
 #include <dw1000/probe/exchange.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/settle.h>
@@ -155,6 +157,9 @@ static const dw1000_config_t dw1000_config = {
 
 static dw1000_t dw0;
 
+/* The origin `node=` every line carries: --node, or the host's name. */
+static const char *p_node;
+
 /* The radio itself is not written here: its defaults are the library's
  * (dw1000_probe_radio_default(), the same on a board), every field can
  * be changed from argv, and the antenna delays above are this platform's
@@ -251,10 +256,11 @@ print_lines(char *text)
 /* Bring-up and tear-down                                                */
 /*======================================================================*/
 
-/* --rt if asked, then the scheduling as the kernel has it, said: whether
+/* --rt if asked, then the scheduling as the kernel has it, into @p sched
+ * as the SETUP line prints it (`fifo/49`, `rr/10`, `other`): whether
  * the run is real-time. */
 static bool
-set_scheduling(bool rt)
+set_scheduling(bool rt, char *sched, size_t len)
 {
     bool realtime;
 
@@ -277,10 +283,11 @@ set_scheduling(bool rt)
             DIE_ERRNO("--rt: SCHED_FIFO %d was refused", PROBE_RT_PRIORITY);
         }
     }
-    /* Every run says how it is scheduled, as the kernel has it rather
-     * than as the options asked: a probe started under chrt is real-time
-     * without --rt, and records from the two instruments must not be
-     * mixed. Only --rt locks the memory. */
+    /* Every run says how it is scheduled, on its SETUP line, as the
+     * kernel has it rather than as the options asked: a probe started
+     * under chrt is real-time without --rt, and records from the two
+     * instruments must not be mixed. Only --rt locks the memory, which
+     * PARAMS's `rt=` says. */
     {
         struct sched_param cur;
         int policy;
@@ -291,20 +298,21 @@ set_scheduling(bool rt)
         }
         realtime = (policy == SCHED_FIFO) || (policy == SCHED_RR);
         if (realtime)
-            INFO("Scheduling: %s %d%s",
-                 policy == SCHED_FIFO ? "SCHED_FIFO" : "SCHED_RR",
-                 cur.sched_priority, rt ? ", memory locked" : "");
+            snprintf(sched, len, "%s/%d",
+                     policy == SCHED_FIFO ? "fifo" : "rr",
+                     cur.sched_priority);
         else
-            INFO("Scheduling: ordinary");
+            snprintf(sched, len, "other");
     }
     return realtime;
 }
 
 /* The Pi (bitters, scheduling, pins, bus) and the chip, configured and
- * checked against the tx options: whether the run is real-time. Any
- * failure DIEs. Not const: dw1000_configure() takes the radio so. */
+ * checked against the tx options: whether the run is real-time, its
+ * scheduling as SETUP prints it into @p sched. Any failure DIEs. Not
+ * const: dw1000_configure() takes the radio so. */
 static bool
-bring_up(struct probe_options *o)
+bring_up(struct probe_options *o, char *sched, size_t sched_len)
 {
     bool realtime;
 
@@ -317,7 +325,7 @@ bring_up(struct probe_options *o)
     if (bitters_init() < 0)
         DIE_ERRNO("bitters library initialisation failed");
 
-    realtime = set_scheduling(o->rt);
+    realtime = set_scheduling(o->rt, sched, sched_len);
 
     struct bitters_gpio_cfg reset_cfg = {
         .dir    = BITTERS_GPIO_DIR_OUTPUT,
@@ -530,40 +538,27 @@ txtest(void)
     dw1000_txrx_off(&dw0);
 }
 
+/* The roles print no summary: their END line, last of their lines, is
+ * the report. What is said here is why a run was refused or failed,
+ * on stderr, and the exit code. Every value a role is called with is
+ * the params' (probe_params_from_options()), the values its PARAMS
+ * line prints. */
+
 static int
-run_twr(const struct probe_options *o)
+run_twr(const struct dw1000_probe_params *p)
 {
-    if (o->role == DW1000_PROBE_ROLE_TWR_RESP) {
+    if (p->role == DW1000_PROBE_ROLE_TWR_RESP) {
         struct dw1000_probe_twr_resp_result result =
-            dw1000_probe_twr_resp_run(&dw0, &o->twr, o->node_name,
-                                      line_buf_append);
+            dw1000_probe_twr_resp_run(&dw0, &p->twr, p_node, line_buf_append);
         if (result.failed)
             DIE("twr resp: the parameters were refused");
-        line_buf_dump();
-        INFO("twr resp: %" PRIu32 " POLLs answered, %" PRIu32
-            " REPORTs sent", result.polled, result.answered);
-        /* A RESPONSE whose delayed start was already past never left:
-         * the initiator records no-response, as for any lost one. */
-        if (result.reply_late > 0)
-            INFO("twr resp: %" PRIu32 " RESPONSE(s) refused as too late",
-                 result.reply_late);
-        /* Only worth a line when it happened: an unconfirmed REPORT send
-         * is the difference between "the peer did not hear us" and "we
-         * never got it out", and the peer cannot tell them apart. */
-        if (result.report_failed > 0)
-            INFO("twr resp: %" PRIu32 " REPORT send(s) unconfirmed",
-                 result.report_failed);
     } else {
         struct dw1000_probe_twr_init_result result =
-            dw1000_probe_twr_init_run(&dw0, &o->twr, o->node_name,
-                                      line_buf_append);
+            dw1000_probe_twr_init_run(&dw0, &p->twr, p_node, line_buf_append);
         if (result.failed)
             DIE("twr init: the warm-up was refused");
-        line_buf_dump();
-        INFO("twr init: %" PRIu32 "/%" PRIu32
-             " ok (warmup=%ld, not counted)",
-            result.ok, result.attempted, o->twr.warmup);
     }
+    line_buf_dump();
     return EXIT_OK;
 }
 
@@ -615,39 +610,13 @@ tx_warn_refusal(const struct dw1000_probe_tx_result *result)
     }
 }
 
-/* The delayed (--lead) run's summary: the sends, the load, the driver's
- * latency line. */
+/* The delayed (--lead) run's latency: the driver's own lines, the same
+ * bytes every stack prints. Its percentiles have no accessor outside
+ * the driver's formatter, so they are not END keys. */
 static void
-tx_report_delayed(const struct probe_options *o,
-                  const struct dw1000_probe_tx_result *result, bool realtime)
+tx_report_delayed(void)
 {
-    const struct dw1000_probe_tx_delayed_params *delayed = &o->delayed;
-    const char *io = delayed->io == DW1000_PROBE_IO_KEEP  ? "io"       :
-                     delayed->io == DW1000_PROBE_IO_REARM ? "io rearm" :
-                                                            NULL;
-    char load[48];
-
-    if (delayed->cpu_busy_us)
-        snprintf(load, sizeof(load), "%s%scpu %" PRIu32 "/%" PRIu32
-                 " us", io ? io : "", io ? ", " : "",
-                 delayed->cpu_busy_us, delayed->cpu_period_us);
-    else
-        snprintf(load, sizeof(load), "%s", io ? io : "baseline");
-    INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " late, %" PRIu32
-         " busy, %" PRIu32 " refused, %" PRIu32 " completed, %"
-         PRIu32 " consumed, lead %" PRIu32 " us, load %s%s",
-         result->started, o->count, result->late, result->busy,
-         result->refused, result->completed, result->consumed,
-         delayed->lead_us, load, realtime ? ", rt" : "");
-    if (delayed->cpu_busy_us)
-        INFO("tx: %" PRIu32 " stress period%s missed",
-             result->stress_missed,
-             result->stress_missed == 1 ? "" : "s");
-    if (delayed->io)
-        INFO("tx: %" PRIu32 " frame%s heard between the sends",
-             result->received, result->received == 1 ? "" : "s");
 #if DW1000_WITH_PROFILING && DW1000_WITH_EXTENDED_SEND
-    /* The driver's own line, the same bytes every stack prints. */
     dw1000_tx_late_counters_t late;
     dw1000_tx_latency_t       lat;
     char                      text[160];
@@ -665,105 +634,63 @@ tx_report_delayed(const struct probe_options *o,
 }
 
 static int
-run_tx(const struct probe_options *o, bool realtime)
+run_tx(const struct dw1000_probe_params *p)
 {
 #if DW1000_WITH_EXTENDED_SEND
-    struct dw1000_probe_tx_result result = o->delayed.lead_us
-        ? dw1000_probe_tx_delayed_run(&dw0, o->count, o->gap_us, &o->delayed,
-                                      DW1000_PROBE_SAMPLE_INTERVAL_MS,
-                                      o->node_name, line_buf_append)
-        : dw1000_probe_tx_run(&dw0, o->count, o->gap_us, o->jitter_us,
-                              DW1000_PROBE_SAMPLE_INTERVAL_MS,
-                              o->node_name, line_buf_append);
+    struct dw1000_probe_tx_result result = p->delayed.lead_us
+        ? dw1000_probe_tx_delayed_run(&dw0, p->count, p->gap_us, &p->delayed,
+                                      p->interval_ms, p_node,
+                                      line_buf_append)
+        : dw1000_probe_tx_run(&dw0, p->count, p->gap_us, p->jitter_us,
+                              p->interval_ms, p_node, line_buf_append);
 #else
     /* --lead is refused at parsing without the extended send. */
     struct dw1000_probe_tx_result result =
-        dw1000_probe_tx_run(&dw0, o->count, o->gap_us, o->jitter_us,
-                            DW1000_PROBE_SAMPLE_INTERVAL_MS,
-                            o->node_name, line_buf_append);
+        dw1000_probe_tx_run(&dw0, p->count, p->gap_us, p->jitter_us,
+                            p->interval_ms, p_node, line_buf_append);
 #endif
     line_buf_dump();
     if (result.failed) {
         tx_warn_refusal(&result);
         return EXIT_ERROR;
     }
-    if (o->delayed.lead_us) {
-        tx_report_delayed(o, &result, realtime);
-    } else {
-        /* Busy and refused too: a send not started is one of them, and
-         * which one tells a slow host from a refusing chip. */
-        if (o->jitter_us)
-            INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " busy, %"
-                 PRIu32 " refused, %" PRIu32 " completed, %" PRIu32
-                 " consumed, jitter %" PRIu32 " us%s",
-                 result.started, o->count, result.busy, result.refused,
-                 result.completed, result.consumed, o->jitter_us,
-                 realtime ? ", rt" : "");
-        else
-            INFO("tx: %" PRIu32 "/%ld started, %" PRIu32 " busy, %"
-                 PRIu32 " refused, %" PRIu32 " completed, %" PRIu32
-                 " consumed%s", result.started, o->count, result.busy,
-                 result.refused, result.completed, result.consumed,
-                 realtime ? ", rt" : "");
-    }
-    /* Apart, so that a run says which path took them over. */
-    INFO("tx: %" PRIu32 " consumed by a send, %" PRIu32
-         " by a receiver start", result.consumed_in_send,
-         result.consumed - result.consumed_in_send);
-    INFO("tx: %" PRIu32 " frame%s more than %" PRIu32 " us behind"
-         " the slot, the furthest %" PRIu32 " us", result.behind,
-         result.behind == 1 ? "" : "s", result.behind_slack_us,
-         result.behind_max_us);
+    if (p->delayed.lead_us)
+        tx_report_delayed();
     return EXIT_OK;
 }
 
 static int
-run_rx(const struct probe_options *o)
+run_rx(const struct dw1000_probe_params *p)
 {
-    struct dw1000_probe_rx_result result = o->settle
-        ? dw1000_probe_rx_settle_run(&dw0, &o->settle_params,
-                                     o->node_name, line_buf_append)
-        : dw1000_probe_rx_run(&dw0, (uint32_t)o->seconds,
-                              DW1000_PROBE_SAMPLE_INTERVAL_MS,
-                              o->node_name, line_buf_append);
+    struct dw1000_probe_rx_result result = p->settle
+        ? dw1000_probe_rx_settle_run(&dw0, &p->settle_params, p_node,
+                                     line_buf_append)
+        : dw1000_probe_rx_run(&dw0, p->seconds, p->interval_ms, p_node,
+                              line_buf_append);
     line_buf_dump();
     if (result.failed) {
         WARN("rx: failed to start the receiver");
         return EXIT_ERROR;
     }
-    INFO("rx: %" PRIu32 " frame%s received over %" PRIu32 ".%" PRIu32 " s",
-         result.received, result.received == 1 ? "" : "s",
-         result.elapsed_ds / 10, result.elapsed_ds % 10);
-    INFO("rx: %" PRIu32 " frames REJECTED by the chip "
-         "(rx_error: bad CRC, PHR, SFD timeout)", result.rejected);
-    INFO("rx: %" PRIu32 " receiver overrun%s (rx_error: both buffers"
-         " held, frames lost)", result.overruns,
-         result.overruns == 1 ? "" : "s");
-    if (o->settle)
-        INFO("rx: %s", dw1000_probe_settle_state_name(result.settle));
     return EXIT_OK;
 }
 
 static int
-run_temperature(const struct probe_options *o)
+run_temperature(const struct dw1000_probe_params *p)
 {
-    struct dw1000_probe_temperature_result result =
-        dw1000_probe_temperature_run(&dw0, (uint32_t)o->seconds,
-                                     DW1000_PROBE_SAMPLE_INTERVAL_MS,
-                                     o->node_name, line_buf_append);
+    (void)dw1000_probe_temperature_run(&dw0, p->seconds, p->interval_ms,
+                                       p_node, line_buf_append);
     line_buf_dump();
-    INFO("temperature: %" PRIu32 " sample%s", result.samples,
-         result.samples == 1 ? "" : "s");
     return EXIT_OK;
 }
 
 static int
-run_rxoffstep(const struct probe_options *o)
+run_rxoffstep(const struct dw1000_probe_params *p)
 {
-    if (o->rxoffstep_send) {
+    if (p->rxoffstep_send) {
         struct dw1000_probe_rxoffstep_send_result result =
-            dw1000_probe_rxoffstep_send_run(&dw0, &o->rxoffstep, o->node_name,
-                                          line_buf_append);
+            dw1000_probe_rxoffstep_send_run(&dw0, &p->rxoffstep, p_node,
+                                            line_buf_append);
         line_buf_dump();
         if (result.failed) {
             WARN("rxoffstep: %s",
@@ -772,26 +699,16 @@ run_rxoffstep(const struct probe_options *o)
                  : "the cycle's values cannot run");
             return EXIT_ERROR;
         }
-        INFO("rxoffstep: %" PRIu32 " frames, %" PRIu32 " sent, %" PRIu32
-             " late, %" PRIu32 " refused, %" PRIu32 " lost, %" PRIu32
-             " cancelled, %" PRIu32 " aired", result.frames, result.sent,
-             result.late, result.refused, result.lost, result.cancelled,
-             result.aired);
     } else {
         struct dw1000_probe_rxoffstep_receive_result result =
-            dw1000_probe_rxoffstep_receive_run(&dw0, (uint32_t)o->seconds,
-                                             &o->rxoffstep, o->node_name,
-                                             line_buf_append);
+            dw1000_probe_rxoffstep_receive_run(&dw0, p->seconds,
+                                               &p->rxoffstep, p_node,
+                                               line_buf_append);
         line_buf_dump();
         if (result.failed) {
             WARN("rxoffstep: failed to start the receiver");
             return EXIT_ERROR;
         }
-        INFO("rxoffstep: %" PRIu32 " frames received over %" PRIu32 ".%"
-             PRIu32 " s, %" PRIu32 " foreign, %" PRIu32 " rejected, %"
-             PRIu32 " lost to the ring", result.received,
-             result.elapsed_ds / 10, result.elapsed_ds % 10, result.foreign,
-             result.rejected, result.overrun);
     }
     return EXIT_OK;
 }
@@ -816,61 +733,48 @@ cpu_governor(char *buf, size_t len)
 }
 
 static int
-run_spitime(const struct probe_options *o, bool realtime)
+run_spitime(const struct dw1000_probe_params *p,
+            const struct dw1000_probe_identity *id, bool realtime)
 {
-    char governor[32];
-    const struct dw1000_probe_spitime_params p = {
-        .count = (uint32_t)o->count,
-        .frame_wait_us = DW1000_PROBE_SPITIME_FRAME_WAIT_US,
-        .opt      = PROBE_BUILD_OPT,
-        .sched    = realtime ? "rt" : "other",
-        .governor = cpu_governor(governor, sizeof(governor)),
-        .app   = "probe-unix",
-    };
+    struct dw1000_probe_spitime_params sp = p->spitime;
+
+    /* The banner's own identity keys, beside SETUP's. */
+    sp.opt      = PROBE_BUILD_OPT;
+    sp.sched    = realtime ? "rt" : "other";
+    sp.governor = id->governor;
+    sp.app      = id->app;
+
     struct dw1000_probe_spitime_result result =
-        dw1000_probe_spitime_run(&dw0, &p, o->node_name, line_buf_append);
+        dw1000_probe_spitime_run(&dw0, &sp, p_node, line_buf_append);
     line_buf_dump();
     if (result.failed) {
         WARN("spitime: the count is not from 1 to %u",
              DW1000_PROBE_SPITIME_COUNT_MAX);
         return EXIT_ERROR;
     }
-    if (!result.framed)
-        WARN("spitime: too few frames in %u s: power and rxframe are the "
-             "no-frame path", DW1000_PROBE_SPITIME_FRAME_WAIT_US / 1000000u);
-    INFO("spitime: %" PRIu32 " operations, %" PRIu32 " samples kept, %"
-         PRIu32 " dropped", result.ops, result.kept, result.dropped);
-    if (result.gave_up != 0)
-        WARN("spitime: %" PRIu32 " event-pass operations given up, no event "
-             "in three waits in a row (refused= on their lines): the "
-             "reception passes need a sender for the whole run",
-             result.gave_up);
     return EXIT_OK;
 }
 
 /* The checks, and the exit code: EXIT_ERROR when one failed. */
 static int
-run_smoke(const struct probe_options *o)
+run_smoke(const struct dw1000_probe_params *p)
 {
     const struct dw1000_probe_smoke_result result =
-        dw1000_probe_smoke_run(&dw0, &o->smoke, o->node_name,
-                               line_buf_append);
+        dw1000_probe_smoke_run(&dw0, &p->smoke, p_node, line_buf_append);
     line_buf_dump();
     if (result.refused) {
         WARN("smoke: the count is not from 1 to %u",
              (unsigned)DW1000_PROBE_SMOKE_COUNT_MAX);
         return EXIT_ERROR;
     }
-    INFO("smoke: %" PRIu32 " checks, %" PRIu32 " ok, %" PRIu32 " failed, %"
-         PRIu32 " skipped", result.checks, result.ok, result.failed,
-         result.skipped);
     return result.failed == 0 ? EXIT_OK : EXIT_ERROR;
 }
 
-/* The role argv chose, on the interrupt line, then the radio shut down:
- * the exit code. */
+/* The role the params name, on the interrupt line, then the radio shut
+ * down: the exit code. */
 static int
-run_role(const struct probe_options *o, bool realtime)
+run_role(const struct dw1000_probe_params *p,
+         const struct dw1000_probe_identity *id, bool realtime)
 {
     int rc = EXIT_OK;
 
@@ -882,28 +786,28 @@ run_role(const struct probe_options *o, bool realtime)
         return rc;
     }
 
-    switch (o->role) {
+    switch (p->role) {
     case DW1000_PROBE_ROLE_TWR_RESP:
     case DW1000_PROBE_ROLE_TWR_INIT:
-        rc = run_twr(o);
+        rc = run_twr(p);
         break;
     case DW1000_PROBE_ROLE_TX:
-        rc = run_tx(o, realtime);
+        rc = run_tx(p);
         break;
     case DW1000_PROBE_ROLE_RX:
-        rc = run_rx(o);
+        rc = run_rx(p);
         break;
     case DW1000_PROBE_ROLE_TEMPERATURE:
-        rc = run_temperature(o);
+        rc = run_temperature(p);
         break;
     case DW1000_PROBE_ROLE_RXOFFSTEP:
-        rc = run_rxoffstep(o);
+        rc = run_rxoffstep(p);
         break;
     case DW1000_PROBE_ROLE_SPITIME:
-        rc = run_spitime(o, realtime);
+        rc = run_spitime(p, id, realtime);
         break;
     case DW1000_PROBE_ROLE_SMOKE:
-        rc = run_smoke(o);
+        rc = run_smoke(p);
         break;
     default:
         break;
@@ -925,10 +829,21 @@ run_role(const struct probe_options *o, bool realtime)
 int
 main(int argc, char *argv[])
 {
+    /* The command as typed, before parse_args() reorders argv. */
+    static char          cmd[DW1000_PROBE_CMD_MAX];
+    static struct dw1000_probe_params params;
+    static struct dw1000_probe_run    run;
+    static char          sched[16], governor[32], host[96];
     struct probe_options o;
+    struct utsname       uts;
     bool                 realtime;
     int                  rc;
 
+    if (!probe_cmd_join(cmd, sizeof(cmd), argc, argv)) {
+        fprintf(stderr, "%s: the command is longer than the %d octets"
+                " a PARAMS line records\n", argv[0], DW1000_PROBE_CMD_MAX);
+        return EXIT_USAGE;
+    }
     rc = parse_args(argc, argv, &o);
     if (rc == PROBE_PARSE_VERSION) {
         printf("probe (unix): dw1000 %s / bitters %s\n",
@@ -938,10 +853,27 @@ main(int argc, char *argv[])
     if (rc != PROBE_PARSE_GO_ON)
         return rc;
 
-    realtime = bring_up(&o);
+    realtime = bring_up(&o, sched, sizeof(sched));
     report_radio(o.action);
 
-    rc = o.action == ACTION_ROLE ? run_role(&o, realtime) : EXIT_OK;
+    /* The run as every line of it says: its id, the command, which
+     * build on which host, and every value the role is given. */
+    if (uname(&uts) == 0)
+        snprintf(host, sizeof(host), "%s-%s", uts.sysname, uts.release);
+    probe_params_from_options(&o, &params);
+    p_node       = o.node_name;
+    run.run      = o.run_name;
+    run.cmd      = cmd;
+    run.id.app   = "probe-unix";
+    run.id.bitters = bitters_version();
+    run.id.host  = host;
+    run.id.sched = sched;
+    run.id.governor = cpu_governor(governor, sizeof(governor));
+    run.params   = &params;
+    dw1000_probe_run_set(&run);
+
+    rc = o.action == ACTION_ROLE ? run_role(&params, &run.id, realtime)
+                                 : EXIT_OK;
 
     tear_down();
     free(line_buf);

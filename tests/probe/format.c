@@ -539,11 +539,11 @@ case_null_and_empty_origin(void)
     char buf[128];
 
     dw1000_probe_ready_format(buf, sizeof(buf), &null_o);
-    if (strcmp(buf, "READY role=rx node=- run=-") != 0)
+    if (strcmp(buf, "READY node=- role=rx run=-") != 0)
 	return REASON("NULL node/run: got '%s'", buf);
 
     dw1000_probe_ready_format(buf, sizeof(buf), &empty_o);
-    if (strcmp(buf, "READY role=rx node=- run=-") != 0)
+    if (strcmp(buf, "READY node=- role=rx run=-") != 0)
 	return REASON("empty node/run: got '%s'", buf);
 
     return NULL;
@@ -783,13 +783,14 @@ case_stats_ready_temp(void)
 
     dw1000_probe_stats_format(buf, sizeof(buf), &st, &o);
     if (strcmp(buf,
-	    "STATS role=twr end=resp tx_power_db=7.5 tx_power_req_db=auto"
+	    "STATS tx_power_db=7.5 tx_power_req_db=auto"
 	    " driver=1.1.0 ok=38 of=40"
 	    " rx_frames=97 drop_unwatched=2 drop_overrun=1 drop_foreign=11"
 	    " drop_short=0 drop_type=3 drop_dst=4 drop_src=6 drop_seq=5"
 	    " rx_rejected=7 rej_sfdto=1 rej_phe=2 rej_rfsl=0 rej_fce=3"
 	    " rej_lde=0 rej_filtered=0 rej_cut=1"
-	    " init_poll_ivl_ppm=- init_poll_pairs=0 node=D4 run=r1") != 0)
+	    " init_poll_ivl_ppm=- init_poll_pairs=0"
+	    " node=D4 role=twr end=resp run=r1") != 0)
 	return REASON("STATS: got '%s'", buf);
 
     /* The cross-exchange offset, when the initiator has one: three
@@ -832,21 +833,22 @@ case_stats_ready_temp(void)
     }
 
     dw1000_probe_ready_format(buf, sizeof(buf), &o);
-    if (strcmp(buf, "READY role=twr end=resp node=D4 run=r1") != 0)
+    if (strcmp(buf, "READY node=D4 role=twr end=resp run=r1") != 0)
 	return REASON("READY: got '%s'", buf);
     dw1000_probe_ready_reply_format(buf, sizeof(buf), &o,
 				    DW1000_PROBE_REPLY_LEAD, 8000);
-    if (strcmp(buf, "READY role=twr end=resp node=D4 run=r1"
-		    " reply=lead reply_us=8000") != 0)
+    if (strcmp(buf, "READY reply=lead reply_us=8000"
+		    " node=D4 role=twr end=resp run=r1") != 0)
 	return REASON("READY, lead: got '%s'", buf);
     dw1000_probe_ready_reply_format(buf, sizeof(buf), &o,
 				    DW1000_PROBE_REPLY_IMMEDIATE, 8000);
-    if (strcmp(buf, "READY role=twr end=resp node=D4 run=r1"
-		    " reply=immediate reply_us=-") != 0)
+    if (strcmp(buf, "READY reply=immediate reply_us=-"
+		    " node=D4 role=twr end=resp run=r1") != 0)
 	return REASON("READY, immediate: got '%s'", buf);
 
     dw1000_probe_temp_format(buf, sizeof(buf), 125, 2537, 3300, &o);
-    if (strcmp(buf, "TEMP 12.5 2537 3300 node=D4 run=r1") != 0)
+    if (strcmp(buf, "TEMP elapsed_s=12.5 temp_cdeg=2537 vbat_mv=3300"
+		    " node=D4 role=twr end=resp run=r1") != 0)
 	return REASON("TEMP: got '%s'", buf);
     {
 	struct dw1000_probe_rx_progress rx = {
@@ -855,9 +857,11 @@ case_stats_ready_temp(void)
 	};
 	dw1000_probe_temp_rx_format(buf, sizeof(buf), 125, 2537, 3300,
 				    &rx, &o);
-	if (strcmp(buf, "TEMP 12.5 2537 3300 rx_frames=1667 rx_rejected=2"
+	if (strcmp(buf, "TEMP elapsed_s=12.5 temp_cdeg=2537 vbat_mv=3300"
+			" rx_frames=1667 rx_rejected=2"
 			" rx_overruns=0 state=rx sys_state=0x00050100"
-			" sys_status=0x00806f03 node=D4 run=r1") != 0)
+			" sys_status=0x00806f03 node=D4 role=twr end=resp"
+			" run=r1") != 0)
 	    return REASON("TEMP, rx: got '%s'", buf);
 	rx.state = "idle";
 	rx.sys_state = 0x00010000;
@@ -879,7 +883,8 @@ case_stats_ready_temp(void)
 	};
 	dw1000_probe_rearm_format(buf, sizeof(buf), &r, &o);
 	if (strcmp(buf, "REARM n=4997 min_us=61 median_us=72 p99_us=90"
-			" max_us=1400 over=1 other=0 node=D4 run=r1") != 0)
+			" max_us=1400 over=1 other=0"
+			" node=D4 role=twr end=resp run=r1") != 0)
 	    return REASON("REARM: got '%s'", buf);
     }
 

@@ -34,8 +34,8 @@
  *
  * Chip mechanism, under the contract of <dw1000/probe/solo.h>: driven
  * through <dw1000/dw1000.h> and <dw1000/probe/osal.h>, fed by the
- * probe's radio callbacks, every line but `SETUP` handed to the
- * caller's @p emit_line.
+ * probe's radio callbacks, every line but `SETUP` and `PARAMS` handed
+ * to the caller's @p emit_line.
  *
  * @addtogroup PROBE
  * @{
@@ -112,14 +112,14 @@ struct dw1000_probe_spitime_result {
 /**
  * @brief Time every operation @p p->count times.
  *
- * Emits `SETUP`, then a `SPITIME` banner (`count=`, `clock=host`,
+ * Emits `SETUP` and `PARAMS`, then a `SPITIME` banner (`count=`, `clock=host`,
  * `clock_hz=`, `clock_kind=`, `frame=`, @p p->opt, @p p->sched,
  * @p p->governor, the driver's version, @p p->app and @p p->firmware),
  * then per operation, in a fixed order (the event pass's last, and the
  * two end-of-frame latencies on the chip's clock), one `SPIOP` line
  * per path its samples took, the most taken first (`path=0`). A
  * refused sample is not retried: `count=` on a line is its path's
- * samples, `refused=` the operation's refusals.
+ * samples, `refused=` the operation's refusals. Then `END`.
  */
 struct dw1000_probe_spitime_result
 dw1000_probe_spitime_run(dw1000_t *dw,

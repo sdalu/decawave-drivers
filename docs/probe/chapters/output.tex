@@ -43,15 +43,16 @@ TWR seq=0 t_sp=... t_rp=... t_sr=... t_rr=... t_sf=... t_rf=...
     init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=... ... resp_cir_pwr=... init_rxpacc=... ... init_cir_pwr=...
     xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr end=init run=-
-STATS role=twr end=init ... ok=30 of=30 rx_frames=70 drop_unwatched=0 ... rx_rejected=0 ...
-      init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c run=-
+STATS tx_power_db=7.5 ... ok=30 of=30 rx_frames=70 drop_unwatched=0 ... rx_rejected=0 ...
+      init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c role=twr end=init run=-
+END attempted=30 ok=30 node=rpi-c role=twr end=init run=-
 \end{lstlisting}
 
 The numbers in this example are illustrative.
 \texttt{reply=} is how the responder timed its RESPONSE, \texttt{immediate}, \texttt{lead} or \texttt{wait} (\cref{sec:exchange-reply}), and \texttt{reply\_us=} its reply time, \texttt{-} for \texttt{immediate}.
 Both come in REPORT, and print \texttt{-} when it did not arrive.
 
-The responder prints \texttt{READY} before it listens, ending in its own \texttt{reply=} and \texttt{reply\_us=}, one \texttt{TWRR} line per POLL it heard, and its own \texttt{STATS} line at the end.
+The responder prints \texttt{READY} before it listens, with its own \texttt{reply=} and \texttt{reply\_us=}, one \texttt{TWRR} line per POLL it heard, and its own \texttt{STATS} and \texttt{END} lines at the end.
 On the responder's \texttt{STATS} line, \texttt{of=} is the POLLs it answered (the warm-up included) and \texttt{ok=} the REPORTs it sent.
 The initiator's \texttt{ok=} is the count of its records with \texttt{status=ok}.
 
@@ -257,14 +258,22 @@ So the receive and first-path power fields (\texttt{resp\_rx}, \texttt{resp\_fp}
 So with two warm-up exchanges \texttt{seq=0} is \texttt{xseq=2}.
 Both ends must run a probe with the same frame header (\cref{ch:record}).
 
-\section{\texttt{SETUP}}\label{sec:output-setup}
+\section{\texttt{SETUP} and \texttt{PARAMS}}\label{sec:output-setup}
+
+A run's log alone says what ran: every role writes \texttt{SETUP} and \texttt{PARAMS} first and \texttt{END} last (\cref{sec:output-summary}).
+Every line ends with its origin, in one order: \texttt{node=}, \texttt{role=}, \texttt{end=} for the two ends of the exchange, then \texttt{run=}, the run's id: \texttt{--run}, or by default the UTC time to the second and the node (\texttt{20261215T143201-rpi-a}), so that the two ends' logs of one run join by hand.
 
 Every role's first line is \texttt{SETUP}: the radio the run had, read back off the chip.
 \texttt{pac} is the exception: the chip holds it only as a tuned word, so it comes from the driver's applied configuration.
 Runs at different settings so stay apart in a capture:
 
 \begin{lstlisting}[style=out]
-SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 node=rpi-d role=twr end=resp run=-
+SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10
+      sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0
+      send=immediate cir=0 driver=1.9.1+3.g2c31e29 app=probe-unix bitters=1.3.6
+      firmware=-
+      host=Linux-6.6.31+rpt-rpi-v8 sched=fifo/48 governor=performance
+      node=rpi-d role=twr end=resp run=b12
 \end{lstlisting}
 
 After the radio, the line says what the run read with:
@@ -277,11 +286,54 @@ The two-way exchanges send immediately, \texttt{tx} with \texttt{--lead} and \te
 \texttt{cir} is 1 for a two-way run given \texttt{--cir}, 0 everywhere else.
 A two-way run given \texttt{--payload} adds \texttt{payload=} after \texttt{cir=}, the padded length in octets (\cref{sec:running-payload}).
 A run without it has no \texttt{payload=} key, and its line is the one it always was.
+Then which code ran where: \texttt{driver=}, the driver's release and the \texttt{git describe} of its tree; \texttt{app=}, \texttt{bitters=} (the bitters library a Pi's application runs on, \texttt{bitters\_version()}), \texttt{firmware=} (a board's commit, which stands on a board for what it runs on), \texttt{host=} (a host's kernel), \texttt{sched=} (the scheduling as the kernel has it: \texttt{fifo/48}, \texttt{rr/10}, \texttt{other}) and \texttt{governor=} (a Pi's CPU frequency governor), \texttt{-} where the platform has none.
+
+Right after it comes \texttt{PARAMS}: every value the role ran with, the defaults filled in, units in the key names.
+Then comes the command as typed, on \texttt{PARAMS cmd\_part=I/N} lines of its own, 160 octets of it a line, each part between single quotes, a quote in it written \texttt{'\textbackslash''}; the parts joined in order give the command:
+
+\begin{lstlisting}[style=out]
+PARAMS count=30 warmup=5 ss=0 cir=0 payload=0 own_addr=0xc939 peer_addr=0x0b0b
+       gap_us=20000 frame_timeout_us=20000 report_delay_us=2000
+       report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8
+       tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475
+       tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1
+       node=rpi-c role=twr end=init run=b12
+PARAMS cmd_part=1/1
+       cmd='probe --node=rpi-c --run=b12 --rt twr init 0xc939 0x0b0b 30'
+       node=rpi-c role=twr end=init run=b12
+\end{lstlisting}
+
+\Cref{tab:output-params} lists each role's own keys, which come first; then come the keys of every role.
+A switch is 0 or 1; \texttt{reply\_us} is \texttt{-} for \texttt{immediate}, the \texttt{settle\_} keys \texttt{-} without \texttt{--settle}, an empty sweep \texttt{-}.
+The radio keys are the radio as asked, \texttt{SETUP}'s as the chip holds it.
+The values are the ones the role was called with, not echoed from argv.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Role & Its own \texttt{PARAMS} keys \\
+    \midrule
+    \texttt{twr init} & \texttt{count warmup ss cir payload own\_addr peer\_addr gap\_us frame\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
+    \texttt{twr resp} & \texttt{count ss cir payload own\_addr reply reply\_us pre\_rx\_us pre\_rx\_gap\_us frame\_timeout\_us first\_poll\_timeout\_us poll\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
+    \texttt{tx} & \texttt{count gap\_us jitter\_us lead\_us io cpu\_busy\_us cpu\_period\_us interval\_ms} \\
+    \texttt{rx} & \texttt{seconds settle interval\_ms settle\_window\_s settle\_windows settle\_threshold\_cdeg settle\_give\_up\_s} \\
+    \texttt{temperature} & \texttt{seconds interval\_ms} \\
+    \texttt{rxoffstep send} & \texttt{side=send cycles first\_us fired\_us gap\_us rxon idleoff cancel dsweep\_us sweep\_us onsweep\_us} \\
+    \texttt{rxoffstep receive} & \texttt{side=receive seconds} \\
+    \texttt{spitime} & \texttt{count frame\_wait\_us event\_wait\_us} \\
+    \texttt{smoke} & \texttt{count tx force} \\
+    every role & \texttt{channel bitrate prf preamble pac tx\_code rx\_code sfd tx\_antd rx\_antd tx\_power\_req\_db dblbuff rxauto rearm\_stamp rt} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The \texttt{PARAMS} keys, a role's own before those of every role.}\label{tab:output-params}
+\end{table}
 
 \section{\texttt{TEMP} and \texttt{SETTLE}}\label{sec:output-temp}
 
 The roles a node runs alone write no \texttt{TWR} record.
-They emit \texttt{TEMP} lines: elapsed seconds, the die in hundredths of a degree, the supply in millivolts.
+They emit \texttt{TEMP} lines: \texttt{elapsed\_s=}, the die in hundredths of a degree (\texttt{temp\_cdeg=}), the supply in millivolts (\texttt{vbat\_mv=}).
 They come at the start, once a second and at the end.
 Under \texttt{--settle}, \texttt{rx} emits a \texttt{SETTLE} line per window in their place, closing on \texttt{state=settled} or \texttt{state=gave-up}.
 
@@ -292,31 +344,47 @@ Such a reading carries the driver's offset for it (\texttt{dw1000\_read\_temp\_v
 A settle run:
 
 \begin{lstlisting}[style=out]
-TEMP 0.0 3012 3298 node=rpi-d run=-
+TEMP elapsed_s=0.0 temp_cdeg=3012 vbat_mv=3298 ... node=rpi-d role=rx run=-
 SETTLE window=1 elapsed=30.0 mean=3105 spread=- threshold=20 state=unsettled node=rpi-d role=rx run=-
 ...
 SETTLE window=9 elapsed=270.0 mean=3388 spread=14 threshold=20 state=settled node=rpi-d role=rx run=-
-TEMP 270.1 3378 3297 node=rpi-d run=-
+TEMP elapsed_s=270.1 temp_cdeg=3378 vbat_mv=3297 ... node=rpi-d role=rx run=-
+END failed=0 elapsed_s=270.1 received=0 rejected=0 overruns=0 settle=settled node=rpi-d role=rx run=-
 \end{lstlisting}
 
 \texttt{spread} is the largest minus the smallest of the last four window means.
 The die is settled when it is below the threshold.
 Why means and not readings, and why the spread and not each step, is in \cref{part:design} (\cref{sec:facts-settle,sec:facts-threshold}) and in \texttt{include/dw1000/probe/settle.h}.
 
-\section{The summary lines}\label{sec:output-summary}
+\section{\texttt{END}}\label{sec:output-summary}
 
-Each role ends with a summary line of its own.
+Each role's last line is \texttt{END}: what the run amounted to, the role's results as keys (\cref{tab:output-end}).
+The shell prints no summary of its own.
+\texttt{failed=1} is a run whose receiver did not start after its \texttt{SETUP} line; a run refused before it writes no line at all, says why on stderr and exits 2.
+\texttt{settle=} is the settle rule's verdict, \texttt{-} without \texttt{--settle}.
+For \texttt{rx}, \texttt{received=} and \texttt{rejected=} separate corrupt frames from no frames, and \texttt{overruns=} counts the times both buffers were held and frames were lost; the chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
+For \texttt{rxoffstep send}, the counts are those of \cref{tab:output-rosteptx}'s \texttt{status}; for \texttt{tx}, \cref{sec:running-summary} gives each count's meaning.
 
-\begin{itemize}
-  \item \texttt{tx}: \texttt{tx: 3000/3000 started, 3000 completed, 0 consumed}; with \texttt{--lead}, the late ones too, and the latency line; then the frames behind their slot (\cref{sec:running-summary}).
-  \item \texttt{rx}: \texttt{rx: N frames received over S s} and \texttt{rx: N frames REJECTED by the chip}, the second separating corrupt frames from no frames.
-  \item \texttt{rx}: \texttt{rx: N receiver overruns} when both buffers were held and frames were lost.
-        The chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
-        So this line counts only on a node set otherwise.
-  \item \texttt{rxoffstep send}, the counts of \cref{tab:output-rosteptx}'s \texttt{status}: \texttt{rxoffstep: N frames, S sent,} \texttt{L late, R refused, X lost,} \texttt{C cancelled, A aired}.
-  \item \texttt{rxoffstep receive}, the frames of the role's, the other frames heard, the receptions the chip rejected, and the frames the capture ring lost before they were read: \texttt{rxoffstep: N frames received over S s,} \texttt{F foreign, J rejected,} \texttt{O lost to the ring}.
-  \item \texttt{spitime}: \texttt{spitime: N operations,} \texttt{K samples kept,} \texttt{D dropped}, the operations timed, the samples kept and those dropped.
-\end{itemize}
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Role & \texttt{END} keys \\
+    \midrule
+    \texttt{twr init} & \texttt{attempted ok} \\
+    \texttt{twr resp} & \texttt{polled answered report\_failed reply\_late} \\
+    \texttt{tx} & \texttt{failed attempted started late busy refused completed consumed consumed\_in\_send received behind behind\_slack\_us behind\_max\_us stress\_missed} \\
+    \texttt{rx} & \texttt{failed elapsed\_s received rejected overruns settle} \\
+    \texttt{temperature} & \texttt{samples} \\
+    \texttt{rxoffstep send} & \texttt{frames sent late refused lost cancelled aired} \\
+    \texttt{rxoffstep receive} & \texttt{failed elapsed\_s received foreign rejected overrun} \\
+    \texttt{spitime} & \texttt{framed ops kept dropped gave\_up} \\
+    \texttt{smoke} & \texttt{result checks ok failed skipped} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The \texttt{END} keys, before the origin.}\label{tab:output-end}
+\end{table}
 
 \section{The status}\label{sec:output-status}
 

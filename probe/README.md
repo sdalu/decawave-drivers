@@ -123,6 +123,9 @@ probe [options] info | config | power
   --power=<dB>|auto transmit power, 0..30.5 on the 0.5 dB grid
                     (default auto)
   --node=NAME       the name emitted lines carry (default: hostname)
+  --run=ID          the run's id, run= on every line (default: the
+                    UTC time to the second and the node,
+                    20261215T143201-rpi-a)
   --dblbuff         double-buffered receive (default)
   --no-dblbuff      single-buffered, to compare against
   --rxauto          the chip re-enables the receiver itself after
@@ -334,11 +337,10 @@ chosen, the same on a Pi and on a board:
   handlers (`SCHED_FIFO` 50) is refused too.
 - **rt**, `--rt`, which every role takes: not a load but a change of
   instrument, so it is off unless asked for, and every run says which
-  it had, as the kernel has it rather than as the options asked: its
-  `Scheduling:` line at start (`SCHED_FIFO 48, memory locked` under
-  `--rt`, `SCHED_FIFO 49` under a plain `chrt -f 49`, or `ordinary`)
-  and, for `tx`, `, rt` at the end of the `tx:` line whenever the
-  policy is real-time. The probe's threads, the sender (which runs every
+  it had: `rt=` on its `PARAMS` line, as asked, and `sched=` on its
+  `SETUP` line, as the kernel has it (`fifo/48` under `--rt`, `fifo/49`
+  under a plain `chrt -f 49`, `other` for an ordinary thread). The
+  probe's threads, the sender (which runs every
   role, and takes the chip's events itself) and bitters' GPIO thread, run
   `SCHED_FIFO` 48 with the memory locked;
   `--cpu`'s stress, one level above, is then at 49. Without it the
@@ -365,19 +367,16 @@ probe --node=rpi-c --gap=2 --lead=300 --io tx 5000        # +io
 probe --node=rpi-c --gap=2 --lead=300 --io --cpu=300/1000 tx 5000
 ```
 
-The run ends with the role's summary, what it heard under `--io`, and
-the driver's own line (`dw1000_tx_latency_format()`, the bytes every
-stack prints), and under `DW1000_WITH_PROFILING_TXSTRT` its second
-line (`dw1000_tx_latency_to_txstrt_format()`), the latency to TXSTRT:
+The run ends with the role's `END` line, what it heard under `--io`
+(`received=`) among its counts, then, printed by the application, the
+driver's own line (`dw1000_tx_latency_format()`, the bytes every stack
+prints), and under `DW1000_WITH_PROFILING_TXSTRT` its second line
+(`dw1000_tx_latency_to_txstrt_format()`), the latency to TXSTRT:
 
 ```text
-tx: S/5000 started, L late, B busy, R refused, C completed, T consumed, lead 300 us, load io, cpu 300/1000 us
-tx: P stress periods missed
-tx: H frames heard between the sends
+END failed=0 attempted=5000 started=S late=L busy=B refused=R completed=C consumed=T consumed_in_send=X received=H behind=K behind_slack_us=G behind_max_us=M stress_missed=P node=rpi-c role=tx run=-
 Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
 Delayed send latency: to TXSTRT p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k)
-tx: X consumed by a send, Y by a receiver start
-tx: K frames more than G us behind the slot, the furthest M us
 ```
 
 Every attempt is counted once, by what the send returned: S started
@@ -385,15 +384,15 @@ Every attempt is counted once, by what the send returned: S started
 time, its retry too), B busy (`DW1000_TX_ERR_BUSY`: an earlier frame
 still on the air or armed), R refused (any other error). On the latency
 line, F counts the first attempts the chip refused as late and R the
-retries it refused too; R there is not the `tx:` line's R.
+retries it refused too; R there is not `END`'s `refused=`.
 
 C counts the completions the driver reported, T those taken over before
 they were reported (`dw1000_tx_get_consumed()`): the previous frame went
 out, and no `tx_done` came for it. C and T together are the frames that
-went out, so S less both is completions that never came. The
-`consumed by a send` line splits T by what took the completion over: X
-the next send, Y a receiver start (the `--io=rearm` callbacks re-arm
-one). The stress line comes with `--cpu`, the heard line with `--io`.
+went out, so S less both is completions that never came. X is the
+part of T a send took over, T less X the part a receiver start took
+over (the `--io=rearm` callbacks re-arm one). P counts with `--cpu`, H
+with `--io`, and both are 0 without.
 
 The percentiles are 4.1 us buckets' upper edges; the max is exact. A
 `--gap` not above the lead and the frame's airtime is a frame still
@@ -401,8 +400,8 @@ waiting when the next is due, and the next is refused, not started.
 The Pi application is built with `DW1000_WITH_PROFILING` for this;
 `rxoffstep` is the only other role that makes a delayed send.
 
-The last line, which every `tx` run prints, dates each frame as it
-comes to its send with the bus held. G is the gap less the lead and the
+`behind=`, which every `tx` run counts, dates each frame as it comes
+to its send with the bus held. G is the gap less the lead and the
 frame's airtime: a frame later than that after its slot is still
 pending when the next comes to its own slot on time, and the next is
 refused as busy. So a busy send with K at 0 is not a stall of this
@@ -472,19 +471,21 @@ TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
     xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr end=init run=-
-STATS role=twr end=init … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
-      init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c run=-
+STATS tx_power_db=7.5 … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
+      init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c role=twr end=init run=-
+END attempted=30 ok=30 node=rpi-c role=twr end=init run=-
 ```
 
 `reply=` is how the responder timed its RESPONSE, `immediate`, `lead`
 or `wait`, and `reply_us=` its reply time, `-` for `immediate`; both
 come in REPORT, and are `-` when it did not arrive.
 
-The responder prints `READY` before it listens, ending in its own
+The responder prints `READY` before it listens, with its own
 `reply=` and `reply_us=`, one `TWRR` line per
 POLL it heard, and its own `STATS` line at the end, `of=` being the
 POLLs it answered (the warm-up included) and `ok=` the REPORTs it
-sent. The initiator's `ok=` is the count of its records with
+sent, then its `END` line (`polled= answered= report_failed=
+reply_late=`). The initiator's `ok=` is the count of its records with
 `status=ok`.
 
 `STATS` also accounts for what the receiver took. `rx_frames=` counts
@@ -506,11 +507,12 @@ in the order a frame meets the checks, and sum to it:
 | `rej_filtered` | AFFREJ     | refused by frame filtering                 |
 | `rej_cut`      | none       | good, but its timestamp run was cut short  |
 
-Every line ends with its provenance, `node=` (the `--node` name) and,
-where there is one, `role=`, then `run=`. The two ends of the ranging
-exchange print `role=twr` and, right after it, `end=init` or `end=resp`;
-no other role prints `end=`. The `run=` value is `-` in every line,
-because no API carries a run id yet.
+Every line ends with its provenance, in one order: `node=` (the
+`--node` name), `role=`, `end=` for the two ends of the ranging
+exchange (`role=twr end=init`, `role=twr end=resp`; no other role
+prints `end=`), then `run=`, the run's id: `--run`, or by default the
+UTC time to the second and the node (`20261215T143201-rpi-a`), so that
+the two ends' logs of one run join by hand.
 
 The `TWRR` line says what the responder made of an exchange, so that a
 loss can be given a direction, which the initiator's record alone
@@ -629,14 +631,87 @@ User Manual section gives each one's units:
 counts the recorded exchanges, `xseq` every one, the warm-up included,
 so with two warm-up exchanges `seq=0` is `xseq=2`. Both ends must run
 a probe with the same frame header.
+
+### A run's log reproduces it
+
+Every role writes three lines besides its measurements, so that its log
+alone says what ran, how and with what result:
+
+```text
+SETUP   the radio read back off the chip, the build, the host
+PARAMS  every value the run was given, defaults filled in, the command
+…       the role's own lines
+END     the role's results, its last line
+```
+
 Every role's first line is `SETUP`, the radio the run had, read back
 off the chip (`pac` apart, which the chip holds only as a tuned word, so
 it comes from the driver's applied configuration), so that runs at
 different settings stay apart in a capture:
 
 ```text
-SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 node=rpi-d role=twr end=resp run=-
+SETUP channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=decawave tx_antd=16475 rx_antd=16475 tx_power_db=7.5 dblbuff=0 rxauto=0 send=immediate cir=0 driver=1.9.1+3.g2c31e29 app=probe-unix bitters=1.3.6 firmware=- host=Linux-6.6.31+rpt-rpi-v8 sched=fifo/48 governor=performance node=rpi-d role=twr end=resp run=b12
 ```
+
+Then which code ran where: `driver=` is the driver's release and the
+`git describe` of the tree it was built from; `app=` the application,
+`bitters=` the version of the bitters library a Pi's application runs
+on (`bitters_version()`, the library linked), `firmware=` a board's
+commit, which stands on a board for what it runs on, `host=` a host's kernel, `sched=` its
+scheduling as the kernel has it (`fifo/48`, `rr/10`, `other`), and
+`governor=` a Pi's CPU frequency governor; `-` where the platform has
+none.
+
+Right after it comes `PARAMS`: every value the role ran with, the
+defaults filled in, units in the key names; then the command as typed,
+on `PARAMS cmd_part=I/N` lines of its own, 160 octets of it a line,
+each part between single quotes (a quote inside it written `'\''`):
+a POSIX shell reading each value gets its part back, and the parts
+joined in order give the command:
+
+```text
+PARAMS count=30 warmup=5 ss=0 cir=0 payload=0 own_addr=0xc939 peer_addr=0x0b0b gap_us=20000 frame_timeout_us=20000 report_delay_us=2000 report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475 tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1 node=rpi-c role=twr end=init run=b12
+PARAMS cmd_part=1/1 cmd='probe --node=rpi-c --run=b12 --rt twr init 0xc939 0x0b0b 30' node=rpi-c role=twr end=init run=b12
+```
+
+Each role's own keys come first, then the ones every role has:
+
+| Role | Its own keys |
+|---|---|
+| `twr init` | `count warmup ss cir payload own_addr peer_addr gap_us frame_timeout_us report_delay_us report_delay_cir_us` |
+| `twr resp` | `count ss cir payload own_addr reply reply_us pre_rx_us pre_rx_gap_us frame_timeout_us first_poll_timeout_us poll_timeout_us report_delay_us report_delay_cir_us` |
+| `tx` | `count gap_us jitter_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
+| `rx` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
+| `temperature` | `seconds interval_ms` |
+| `rxoffstep send` | `side=send cycles first_us fired_us gap_us rxon idleoff cancel dsweep_us sweep_us onsweep_us` |
+| `rxoffstep receive` | `side=receive seconds` |
+| `spitime` | `count frame_wait_us event_wait_us` |
+| `smoke` | `count tx force` |
+| every role | `channel bitrate prf preamble pac tx_code rx_code sfd tx_antd rx_antd tx_power_req_db dblbuff rxauto rearm_stamp rt` |
+
+A switch is 0 or 1; `reply_us` is `-` for `immediate`, the `settle_`
+keys `-` without `--settle`, an empty sweep `-`. The radio keys are the
+radio as asked, `SETUP`'s as the chip holds it. The values are the ones
+the role was called with, not echoed from argv.
+
+Every role's last line is `END`, what the run amounted to, the role's
+results as keys:
+
+| Role | `END` keys |
+|---|---|
+| `twr init` | `attempted ok` |
+| `twr resp` | `polled answered report_failed reply_late` |
+| `tx` | `failed attempted started late busy refused completed consumed consumed_in_send received behind behind_slack_us behind_max_us stress_missed` |
+| `rx` | `failed elapsed_s received rejected overruns settle` |
+| `temperature` | `samples` |
+| `rxoffstep send` | `frames sent late refused lost cancelled aired` |
+| `rxoffstep receive` | `failed elapsed_s received foreign rejected overrun` |
+| `spitime` | `framed ops kept dropped gave_up` |
+| `smoke` | `result checks ok failed skipped` |
+
+`failed=1` is a run whose receiver did not start after its `SETUP` line;
+a run refused before it (a value the role cannot run) writes no line,
+says why on stderr and exits 2. The shell prints no summary of its own.
 
 After the radio, the line says what the run read with: `dblbuff` and
 `rxauto` from the driver's configuration, `send` (`immediate` or
@@ -649,9 +724,9 @@ before their instant), `rx`, `temperature` and `rxoffstep receive` send nothing,
 `payload=` after `cir=`, the padded length in octets; a run without
 it has no `payload=` key, and its line is the one it always was.
 
-The roles a node runs alone emit `TEMP` lines instead: elapsed seconds,
-the die in hundredths of a degree, the supply in millivolts, at the
-start, once a second and at the end. Under `--settle`, `rx` emits a
+The roles a node runs alone emit `TEMP` lines instead: `elapsed_s=`,
+the die in hundredths of a degree (`temp_cdeg=`), the supply in
+millivolts (`vbat_mv=`), at the start, once a second and at the end. Under `--settle`, `rx` emits a
 `SETTLE` line per window in their place, closing on `state=settled` or
 `state=gave-up`. The `TEMP` lines of `rx`, and of `tx` under `--io`, are
 all read with the receiver on, the first after it is started and the
@@ -680,27 +755,26 @@ pointers (`HSRBP` bit 30, `ICRBP` bit 31) that say how it stopped. A
 settle run:
 
 ```text
-TEMP 0.0 3012 3298 rx_frames=0 rx_rejected=0 rx_overruns=0 state=rx sys_state=… sys_status=… node=rpi-d run=-
+TEMP elapsed_s=0.0 temp_cdeg=3012 vbat_mv=3298 rx_frames=0 rx_rejected=0 rx_overruns=0 state=rx sys_state=… sys_status=… node=rpi-d role=rx run=-
 SETTLE window=1 elapsed=30.0 mean=3105 spread=- threshold=20 state=unsettled node=rpi-d role=rx run=-
 …
 SETTLE window=9 elapsed=270.0 mean=3388 spread=14 threshold=20 state=settled node=rpi-d role=rx run=-
-TEMP 270.1 3378 3297 rx_frames=0 rx_rejected=0 rx_overruns=0 state=rx sys_state=… sys_status=… node=rpi-d run=-
+TEMP elapsed_s=270.1 temp_cdeg=3378 vbat_mv=3297 rx_frames=0 rx_rejected=0 rx_overruns=0 state=rx sys_state=… sys_status=… node=rpi-d role=rx run=-
+END failed=0 elapsed_s=270.1 received=0 rejected=0 overruns=0 settle=settled node=rpi-d role=rx run=-
 ```
 
 `spread` is the largest minus the smallest of the last four window
 means, and the die is settled when it is below the threshold; why
 means and not readings, and why the spread and not each step, is in
 [`DESIGN.md`](DESIGN.md) and `include/dw1000/probe/settle.h`. Each role
-ends with a summary line of its own: `tx: 3000/3000 started, 0 busy,
-0 refused, 3000 completed, 0 consumed`, a send not started being busy
-(the previous frame still pending) or refused (with `--lead`, the late
-ones too, and the latency line),
-then the frames behind their slot; `rx: N frames received over S s` and `rx: N frames REJECTED
-by the chip`, the second separating corrupt frames from no frames, and
-`rx: N receiver overruns` when both buffers were held and frames were
-lost: the chip overruns only when `RXAUTR` re-enables the receiver,
-which the Unix shell leaves off, so this line counts only on a node
-set otherwise.
+ends with its `END` line. For `tx`, a send not started is `busy=` (the
+previous frame still pending) or `refused=` (with `--lead`, `late=`
+too, and the driver's latency line after it), and `behind=` the frames
+behind their slot. For `rx`, `received=` and `rejected=` separate
+corrupt frames from no frames, and `overruns=` counts the times both
+buffers were held and frames were lost: the chip overruns only when
+`RXAUTR` re-enables the receiver, which the Unix shell leaves off, so
+it counts only on a node set otherwise.
 
 `status` names the first link that failed in the chain POLL, RESPONSE,
 FINAL, REPORT, the instants, the arithmetic, so that an attempt that
@@ -900,8 +974,8 @@ recovery integrator, `DRX_CAR_INT` (UM §7.2.40.11), raw from
 
 Run the receiver with `RXAUTR` clear (`--no-rxauto`, the default) for
 the integrator. The analyser does not read `carint`. Other frames are
-counted, not logged; both ends end with a summary line
-(`rxoffstep: N frames, …`).
+counted, not logged; both ends end with their `END` line
+(`END frames= sent= …` and `END failed= elapsed_s= received= …`).
 
 The analyser reads the two logs (any other line is skipped), and also
 the `TX`/`RX` logs of the older Pi harness (lead in ms, stamp fourth).
@@ -1062,8 +1136,8 @@ SPIOP op=rxframe call=dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw100
 set of samples with the same octets and accesses: a call that took
 another branch of the driver is a line of its own rather than a sample
 lost or mixed in. The figures of a line cover every sample on it,
-those counted in `unfinished`, `other` and `aired` included. The summary line is `spitime: N operations, K samples kept, D
-dropped`. `bytes` and `accesses` are the driver's own count
+those counted in `unfinished`, `other` and `aired` included. The run
+ends with `END framed= ops= kept= dropped= gave_up=`. `bytes` and `accesses` are the driver's own count
 (`DW1000_WITH_SPI_COUNT`, which `build.sh` sets): the role needs it.
 
 The last operations time the driver's event pass,
@@ -1224,8 +1298,9 @@ host clock's own error.
 on the configured IRQ line: the Pi's through bitters, a Zephyr board's
 through `gpio_pin_get_raw()`. With no IRQ line, or a port that cannot
 read one (`port/null`, `cf2`, `chibios`, `mynewt`), it skips
-(`pin=no`). The summary line is `smoke: N checks, K ok, F failed, S skipped`; the exit
-status is 2 when one check failed, 0 otherwise.
+(`pin=no`). The run ends with `END result= checks= ok= failed=
+skipped=`, the `SMOKE result=` line's counts; the exit status is 2 when
+one check failed, 0 otherwise.
 
 ## Two platforms, one instrument
 
@@ -1251,7 +1326,12 @@ gaps alone and says afterwards if lines were lost.
 
 ## What `make tests` proves
 
-`make tests-probe` runs seven tests, none needing hardware:
+`make tests-probe` runs seven tests, none needing hardware. Every role
+is run once more in its test as a reproducibility step: with values
+that are not the defaults, its `PARAMS` line must hold each of them,
+its `SETUP` line the build identity and one `END` line close it, all
+three ending with the run's id; **options** checks the argv side, each
+option of a command line on the `PARAMS` line made from it.
 
 - **format**: the line format, the arithmetic behind it and the settle
   rule (a still die, a die dithering a whole LSB between readings, a

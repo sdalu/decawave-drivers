@@ -31,8 +31,8 @@
  *
  * Chip mechanism, under the contract of <dw1000/probe/solo.h>: driven
  * through <dw1000/dw1000.h> and <dw1000/probe/osal.h>, fed by the
- * probe's radio callbacks, every line but `SETUP` handed to the caller's
- * @p emit_line. The sender drives the transmitter by hand
+ * probe's radio callbacks, every line but `SETUP` and `PARAMS` handed to
+ * the caller's @p emit_line. The sender drives the transmitter by hand
  * (dw1000_tx_write_frame_data(), dw1000_tx_fctrl(), dw1000_txrx_set_time(),
  * dw1000_tx_start()), never through dw1000_tx_send(): a send armed and
  * taken back by TRXOFF is part of the cycle, and the driver's send has
@@ -210,9 +210,10 @@ struct dw1000_probe_rxoffstep_send_result {
 /**
  * @brief Send @p p->cycles cycles of the rxoffstep role.
  *
- * Emits `SETUP`, then an `RXOFFSTEP` banner (`side=send`, the cycle's
- * parameters, the driver's version, @p p->app and @p p->firmware), then
- * per cycle a `TEMP` line and one `ROSTEPTX` line per frame, in send order.
+ * Emits `SETUP` and `PARAMS`, then an `RXOFFSTEP` banner (`side=send`,
+ * the cycle's parameters, the driver's version, @p p->app and
+ * @p p->firmware), then per cycle a `TEMP` line and one `ROSTEPTX` line
+ * per frame, in send order, then `END`.
  */
 struct dw1000_probe_rxoffstep_send_result
 dw1000_probe_rxoffstep_send_run(dw1000_t *dw,
@@ -239,9 +240,10 @@ struct dw1000_probe_rxoffstep_receive_result {
 /**
  * @brief Listen @p seconds for the sender's frames.
  *
- * Emits `SETUP`, an `RXOFFSTEP` banner (`side=receive`, the driver's
- * version, @p p->app and @p p->firmware; the rest of @p p is the
- * sender's and unused here), then one `ROSTEPRX` line per frame of the
+ * Emits `SETUP`, `PARAMS`, an `RXOFFSTEP` banner (`side=receive`, the
+ * driver's version, @p p->app and @p p->firmware; the rest of @p p is the
+ * sender's and unused here), then `END` after one `ROSTEPRX` line per
+ * frame of the
  * role's heard, with its RX_STAMP and its raw DRX_CAR_INT (`carint`,
  * `-` when the driver reports it lost). Single buffered, the receiver is
  * re-armed after each frame from the role's loop, as the rx role does.

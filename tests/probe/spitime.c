@@ -65,10 +65,12 @@
 #include "dw1000/probe/callbacks.h"
 #include "dw1000/probe/osal.h"
 #include "dw1000/probe/record.h"
+#include "dw1000/probe/run.h"
 #include "rsvc.h"
 
 #define CHECK_REASON_MAX 512
 #include "../common/check.h"
+#include "repro.h"
 #include "../emulation/stub.h"
 
 #if !DW1000_PROBE_SPITIME_TEST_HOOK
@@ -410,11 +412,49 @@ stub_medium(void *args)
 static char     lines[LINES_MAX][DW1000_PROBE_RECORD_MAX];
 static unsigned nlines;
 
+/* A role's END line, its last, kept apart from the measurement's lines;
+ * the reproducibility step reads it. */
+static char     end_line[DW1000_PROBE_RECORD_MAX];
+static unsigned end_lines;
+
 static void
 collect(const char *line)
 {
+    if (strncmp(line, "END ", 4) == 0) {
+	snprintf(end_line, sizeof(end_line), "%s", line);
+	end_lines++;
+	return;
+    }
     if (nlines < LINES_MAX)
 	snprintf(lines[nlines++], sizeof(lines[0]), "%s", line);
+}
+
+/* The SETUP and PARAMS lines a role writes straight to dw1000_emit(),
+ * taken by the linker (-Wl,--wrap=dw1000_emit, tests/tests-probe.sh):
+ * the last SETUP kept, the PARAMS lines joined until a step clears
+ * them; every line passed on. */
+void __real_dw1000_emit(const char *line);
+void __wrap_dw1000_emit(const char *line);
+
+static char setup_line[DW1000_PROBE_RECORD_MAX];
+static char params_line[REPRO_PARAMS_MAX];
+
+void
+__wrap_dw1000_emit(const char *line)
+{
+    if (strncmp(line, "SETUP ", 6) == 0)
+	snprintf(setup_line, sizeof(setup_line), "%s", line);
+    if (strncmp(line, "PARAMS ", 7) == 0)
+	repro_params_append(params_line, sizeof(params_line), line);
+    __real_dw1000_emit(line);
+}
+
+static void
+repro_clear(void)
+{
+    setup_line[0] = params_line[0] = end_line[0] = '\0';
+    end_lines = 0;
+    nlines    = 0;
 }
 
 /* The value of " key=" in @p line, as a number; false when absent or not
@@ -1051,6 +1091,38 @@ stub_start(const char *path, pthread_t *thread)
     return pthread_create(thread, NULL, stub_medium, &stub) == 0;
 }
 
+/* A run's log reproduces it: the role run with values that are not the
+ * defaults, given to the role alone, its PARAMS line says each of them,
+ * its SETUP line the build, one END line closes it (tests/probe/repro.h). */
+static const char *
+step_repro(void)
+{
+    struct dw1000_probe_spitime_params p = params;
+    static const char *const want[] = {
+	"count=3", "frame_wait_us=1000", "event_wait_us=20000",
+	"channel=5", "bitrate=6800", "prf=64", "preamble=128", "pac=8",
+	"tx_code=10", "rx_code=10", "sfd=standard", "tx_antd=16436",
+	"rx_antd=16436", "tx_power_req_db=7.5", "dblbuff=0", "rxauto=0",
+	"rearm_stamp=0", "rt=1", NULL,
+    };
+
+    receive_frames(0);
+    (void)repro_begin(DW1000_PROBE_ROLE_SPITIME, ANTD);
+    p.count         = 3;
+    p.frame_wait_us = 1000;
+    p.event_wait_us = 20000;
+    repro_clear();
+    const struct dw1000_probe_spitime_result r =
+	dw1000_probe_spitime_run(&dw, &p, "node", collect);
+    if (r.failed)
+	return "refused";
+    if (strstr(end_line, "END framed=") != end_line ||
+	!repro_has(end_line, "gave_up=4"))
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines,
+		       "node", "spitime", want);
+}
+
 int
 main(void)
 {
@@ -1125,6 +1197,7 @@ main(void)
 	 step_nosender());
     step("frames stamped ahead: the latency is other, the pass's time",
 	 step_future());
+    step("reproducible from its log: spitime", step_repro());
 
     config.dblbuff = 1;
     dw1000_hardreset(&dw);

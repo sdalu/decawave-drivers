@@ -24,6 +24,7 @@
  * chip's events and their callbacks.
  */
 
+#include <inttypes.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -41,6 +42,7 @@
 
 #include "capture.h"
 #include "random.h"
+#include "run_impl.h"
 #include "stress.h"
 
 
@@ -231,7 +233,7 @@ sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
     s->interval_us = interval_ms * 1000u;
     s->origin.node = node_name;
     s->origin.role = role;
-    s->origin.run  = NULL;
+    s->origin.run  = _dw1000_probe_run_id();
     s->emit_line   = emit_line;
     s->lines       = 0;
     s->deferred    = false;
@@ -472,6 +474,30 @@ tx_send(dw1000_t *dw, uint32_t lead_us)
                           DW1000_TX_IMMEDIATE);
 }
 
+/* The tx role's END line: its counts, and whether it failed past its
+ * SETUP line (a receiver for io that did not start). */
+static void
+tx_end(const struct dw1000_probe_tx_result *r, const char *node_name,
+       void (*emit_line)(const char *line))
+{
+    const struct dw1000_probe_origin origin = {
+        .node = node_name,
+        .role = DW1000_PROBE_ROLE_TX,
+        .run  = _dw1000_probe_run_id(),
+    };
+
+    _dw1000_probe_end_emit(emit_line, &origin,
+        "failed=%d attempted=%" PRIu32 " started=%" PRIu32 " late=%" PRIu32
+        " busy=%" PRIu32 " refused=%" PRIu32 " completed=%" PRIu32
+        " consumed=%" PRIu32 " consumed_in_send=%" PRIu32
+        " received=%" PRIu32 " behind=%" PRIu32 " behind_slack_us=%" PRIu32
+        " behind_max_us=%" PRIu32 " stress_missed=%" PRIu32,
+        r->failed ? 1 : 0, r->attempted, r->started, r->late, r->busy,
+        r->refused, r->completed, r->consumed, r->consumed_in_send,
+        r->received, r->behind, r->behind_slack_us, r->behind_max_us,
+        r->stress_missed);
+}
+
 /* One body for both tx entry points: a lead of 0 sends each frame at
  * once, anything else as a delayed send that far ahead, under the load
  * the rest of @p p asks for; @p jitter_us offsets each frame in its
@@ -484,6 +510,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
 {
     struct dw1000_probe_tx_result result = { 0 };
     const uint32_t lead_us = p->lead_us;
+    struct dw1000_probe_params ran;
     struct sampler s;
     uint32_t tx_before, rx_before, consumed_before;
     long     i;
@@ -502,7 +529,13 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
      * path out of it below. */
     _dw1000_probe_rearm_set(p->io == DW1000_PROBE_IO_REARM);
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TX, node_name,
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_TX);
+    ran.count       = count;
+    ran.gap_us      = gap_us;
+    ran.jitter_us   = jitter_us;
+    ran.delayed     = *p;
+    ran.interval_ms = interval_ms;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
                             lead_us != 0 ? DW1000_PROBE_SEND_DELAYED
                                          : DW1000_PROBE_SEND_IMMEDIATE,
                             false, 0);
@@ -532,6 +565,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
             result.failed  = true;
             result.refusal = DW1000_PROBE_TX_REFUSED_IO_START;
             _dw1000_probe_rearm_set(false);
+            tx_end(&result, node_name, emit_line);
             return result;
         }
     }
@@ -640,6 +674,7 @@ tx_run(dw1000_t *dw, long count, uint32_t gap_us, uint32_t jitter_us,
     if (!p->io)
         sampler_end(&s);
     _dw1000_probe_rearm_set(false);
+    tx_end(&result, node_name, emit_line);
     return result;
 }
 
@@ -680,6 +715,26 @@ dw1000_probe_tx_delayed_run(dw1000_t *dw, long count, uint32_t gap_us,
 /* rx                                                                   */
 /*======================================================================*/
 
+/* The rx role's END line: its counts, the settle rule's verdict (`-`
+ * without the rule), and whether its receiver failed to start. */
+static void
+rx_end(const struct dw1000_probe_rx_result *r, bool settle,
+       const char *node_name, void (*emit_line)(const char *line))
+{
+    const struct dw1000_probe_origin origin = {
+        .node = node_name,
+        .role = DW1000_PROBE_ROLE_RX,
+        .run  = _dw1000_probe_run_id(),
+    };
+
+    _dw1000_probe_end_emit(emit_line, &origin,
+        "failed=%d elapsed_s=%" PRIu32 ".%" PRIu32 " received=%" PRIu32
+        " rejected=%" PRIu32 " overruns=%" PRIu32 " settle=%s",
+        r->failed ? 1 : 0, r->elapsed_ds / 10, r->elapsed_ds % 10,
+        r->received, r->rejected, r->overruns,
+        settle ? dw1000_probe_settle_state_name(r->settle) : "-");
+}
+
 /* One body for both rx entry points: @p settle NULL is a timed run of
  * @p seconds, sampled every @p interval_ms; otherwise the rule decides
  * the end and the sampling interval. */
@@ -690,6 +745,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
 {
     struct dw1000_probe_rx_result result;
     struct dw1000_probe_settle rule;
+    struct dw1000_probe_params ran;
     struct sampler s;
     uint32_t rx_before, err_before, ovrr_before, seen;
     bool     rearm = !dw->config->dblbuff;
@@ -706,7 +762,13 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
         return result;
     }
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_RX, node_name,
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_RX);
+    ran.seconds     = seconds;
+    ran.interval_ms = interval_ms;
+    ran.settle      = settle != NULL;
+    if (settle != NULL)
+        ran.settle_params = *settle;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_NONE, false, 0);
     _dw1000_probe_events_start(dw);
 
@@ -725,6 +787,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
 
     if (rc < 0) {
         result.failed = true;
+        rx_end(&result, settle != NULL, node_name, emit_line);
         return result;
     }
 
@@ -805,6 +868,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     }
 
     result.elapsed_ds = (uint32_t)((dw1000_now() - listen_from) / 100000u);
+    rx_end(&result, settle != NULL, node_name, emit_line);
     return result;
 }
 
@@ -836,6 +900,7 @@ dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
                              void (*emit_line)(const char *line))
 {
     struct dw1000_probe_temperature_result result = { 0 };
+    struct dw1000_probe_params ran;
     struct sampler s;
 
     /* Refused before the SETUP line: a refused run emits nothing. */
@@ -844,7 +909,10 @@ dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
         return result;
     }
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_TEMPERATURE, node_name,
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_TEMPERATURE);
+    ran.seconds     = seconds;
+    ran.interval_ms = interval_ms;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_NONE, false, 0);
     _dw1000_probe_events_start(dw);
 
@@ -861,6 +929,8 @@ dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
     }
 
     result.samples = s.lines;
+    _dw1000_probe_end_emit(emit_line, &s.origin, "samples=%" PRIu32,
+                           result.samples);
     return result;
 }
 

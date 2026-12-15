@@ -398,22 +398,23 @@ bool dw1000_probe_twr_reply_range(dw1000_t *dw,
  * buffering lives, and how big it is, is a host memory-budget decision
  * this library does not make, which is why @p emit_line is a callback
  * rather than a library-owned buffer. Both roles also emit their `SETUP`
- * line (dw1000_probe_radio_emit()) directly, first, before anything is in
- * flight.
+ * and `PARAMS` lines (dw1000_probe_setup_emit()) directly, first, before
+ * anything is in flight, and hand @p emit_line their `END` line last
+ * (<dw1000/probe/run.h>).
  */
 
 /**
  * @brief Responder role: answer up to @p count exchanges.
  *
- * Emits `SETUP` and `READY` directly, READY carrying the reply mode
- * (dw1000_probe_ready_reply_format()), then answers each POLL with a
+ * Emits `SETUP`, `PARAMS` and `READY` directly, READY carrying the reply
+ * mode (dw1000_probe_ready_reply_format()), then answers each POLL with a
  * RESPONSE, timed as @p reply says, and, once FINAL is in (or at once,
  * single-sided), a REPORT after a fixed pause; and hands @p emit_line
  * one `TWRR` line per POLL
  * it heard, once that exchange is over, then its closing `STATS` line,
  * `of=` being the POLLs it answered and `ok=` the REPORTs that left:
  * the responder records no status, so its `ok=` is not a count of
- * `status=ok` records.
+ * `status=ok` records; then its `END` line.
  *
  * IT DOES RETURN. The wait for a POLL is bounded, long until the first
  * POLL arrives (tens of seconds, a harness's head start) and short after
@@ -448,10 +449,10 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
  * @brief Initiator role: run @p warmup uncounted exchanges, then
  * @p count counted ones, and record each counted one.
  *
- * Emits `SETUP` directly, then hands @p emit_line one `TWR` line per
- * counted attempt and the closing `STATS` line, `of=` being the counted
- * attempts and `ok=` those whose record has status `ok`. Warm-up
- * attempts are run and not recorded.
+ * Emits `SETUP` and `PARAMS` directly, then hands @p emit_line one `TWR`
+ * line per counted attempt, the closing `STATS` line, `of=` being the
+ * counted attempts and `ok=` those whose record has status `ok`, and
+ * its `END` line. Warm-up attempts are run and not recorded.
  *
  * @param dw         the driver instance
  * @param params     valid (dw1000_probe_twr_params_valid()); @p warmup

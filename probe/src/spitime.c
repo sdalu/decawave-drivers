@@ -42,6 +42,7 @@
 
 #include "capture.h"
 #include "fmt.h"
+#include "run_impl.h"
 
 #if DW1000_WITH_SPI_COUNT
 
@@ -879,12 +880,12 @@ spt_banner(const struct dw1000_probe_spitime_params *p, uint32_t hz,
              "SPITIME count=%" PRIu32 " clock=host clock_hz=%" PRIu32
              " clock_kind=%s"
              " frame=%d opt=%s sched=%s governor=%s driver=%s"
-             " app=%s firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
+             " app=%s firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
              p->count, hz, spt_clock_kind(), framed ? 1 : 0, fmt_str(p->opt),
              fmt_str(p->sched), fmt_str(p->governor),
              DW1000_VERSION_FULL, fmt_str(p->app),
              fmt_str(p->firmware), fmt_str(o->node),
-             DW1000_PROBE_ROLE_ARGS(o->role));
+             DW1000_PROBE_ROLE_ARGS(o->role), fmt_str(o->run));
     emit_line(line);
 }
 
@@ -953,12 +954,12 @@ spt_line(const struct spt_op *op, uint32_t rank, uint32_t npaths,
              " count=%" PRIu32 " refused=%" PRIu32 " unfinished=%s other=%s"
              " aired=%s floored=%s"
              " median_ns=%s p99_ns=%s min_ns=%s max_ns=%s"
-             " node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
+             " node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
              op->name, op->call, v[V_RANK], npaths, v[V_BYTES], v[V_ACC],
              n, refused, v[V_UNFINISHED], v[V_OTHER], v[V_AIRED],
              v[V_FLOORED], v[V_MED], v[V_P99], v[V_MIN], v[V_MAX],
              fmt_str(o->node),
-             DW1000_PROBE_ROLE_ARGS(o->role));
+             DW1000_PROBE_ROLE_ARGS(o->role), fmt_str(o->run));
     emit_line(line);
 }
 
@@ -1061,8 +1062,10 @@ dw1000_probe_spitime_run(dw1000_t *dw,
 {
     struct dw1000_probe_spitime_result result = { 0 };
     const struct dw1000_probe_origin origin = {
-        .node = node_name, .role = DW1000_PROBE_ROLE_SPITIME, .run = NULL,
+        .node = node_name, .role = DW1000_PROBE_ROLE_SPITIME,
+        .run  = _dw1000_probe_run_id(),
     };
+    struct dw1000_probe_params ran;
     static struct spt s;
 
     /* Refused before the SETUP line: a refused run emits nothing. */
@@ -1075,7 +1078,9 @@ dw1000_probe_spitime_run(dw1000_t *dw,
 
     /* The frames on the air are the immediate ones: the delayed sends
      * are taken back before their instant. */
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_SPITIME, node_name,
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_SPITIME);
+    ran.spitime = *p;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_IMMEDIATE, false, 0);
     _dw1000_probe_events_start(dw);
 
@@ -1118,6 +1123,11 @@ dw1000_probe_spitime_run(dw1000_t *dw,
 
     spt_cur = NULL;
     dw1000_txrx_off(dw);
+    _dw1000_probe_end_emit(emit_line, &origin,
+                           "framed=%d ops=%" PRIu32 " kept=%" PRIu32
+                           " dropped=%" PRIu32 " gave_up=%" PRIu32,
+                           result.framed ? 1 : 0, result.ops, result.kept,
+                           result.dropped, result.gave_up);
     return result;
 }
 

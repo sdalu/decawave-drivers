@@ -157,11 +157,13 @@ typedef cpu_set_t cpus_t;
 #include "dw1000/probe/record.h"
 #include "dw1000/probe/role.h"
 #include "dw1000/probe/radio.h"
+#include "dw1000/probe/run.h"
 #include "dw1000/probe/settle.h"
 #include "rsvc.h"
 
 #define CHECK_REASON_MAX 512
 #include "../common/check.h"
+#include "repro.h"
 #include "../emulation/stub.h"
 
 
@@ -986,9 +988,19 @@ cb_rx_ok_hold(dw1000_t *d, uint32_t status, size_t length, bool ranging)
 static char     lines[LINES_MAX][DW1000_PROBE_RECORD_MAX];
 static unsigned nlines;
 
+/* A role's END line, its last, kept apart so that the steps count the
+ * lines of the measurement; the reproducibility steps read it. */
+static char     end_line[DW1000_PROBE_RECORD_MAX];
+static unsigned end_lines;
+
 static void
 collect(const char *line)
 {
+    if (strncmp(line, "END ", 4) == 0) {
+	snprintf(end_line, sizeof(end_line), "%s", line);
+	end_lines++;
+	return;
+    }
     if (nlines < LINES_MAX)
 	snprintf(lines[nlines], sizeof(lines[0]), "%s", line);
     nlines++;
@@ -1009,16 +1021,21 @@ field(const char *line, const char *key)
     return strtol(at + strlen(pattern), NULL, 10);
 }
 
-#if DW1000_WITH_ACCUMULATOR
-/* The lines a role writes straight to dw1000_emit(): the SETUP line and,
- * in CIR mode, the CIR lines. Taken from the probe OSAL by the linker
- * (-Wl,--wrap=dw1000_emit, which only the CIR build of this file gets,
- * tests/tests-probe.sh), every other line passed on. Each CIR line notes
- * how many sends the medium had been asked for when it was written,
- * which places it between two exchanges or inside one. */
+/* The lines a role writes straight to dw1000_emit(): its SETUP and
+ * PARAMS lines and, in CIR mode, the CIR lines. Taken from the probe
+ * OSAL by the linker (-Wl,--wrap=dw1000_emit, which every build of this
+ * file gets, tests/tests-probe.sh): the last SETUP kept, the PARAMS
+ * lines joined until a step clears them, the
+ * CIR lines taken, every other line passed on. Each CIR line notes how
+ * many sends the medium had been asked for when it was written, which
+ * places it between two exchanges or inside one. */
 void __real_dw1000_emit(const char *line);
 void __wrap_dw1000_emit(const char *line);
 
+static char setup_line[DW1000_PROBE_RECORD_MAX];
+static char params_line[REPRO_PARAMS_MAX];
+
+#if DW1000_WITH_ACCUMULATOR
 #define CIR_LINES_MAX 8
 
 static char         cir_lines[CIR_LINES_MAX][DW1000_PROBE_CIR_MAX];
@@ -1026,10 +1043,16 @@ static unsigned     cir_ntx[CIR_LINES_MAX];
 static unsigned     cir_nlines;
 static char         cir_setup[DW1000_PROBE_RECORD_MAX];
 static struct stub *cir_stub;
+#endif
 
 void
 __wrap_dw1000_emit(const char *line)
 {
+    if (strncmp(line, "SETUP ", 6) == 0)
+	snprintf(setup_line, sizeof(setup_line), "%s", line);
+    if (strncmp(line, "PARAMS ", 7) == 0)
+	repro_params_append(params_line, sizeof(params_line), line);
+#if DW1000_WITH_ACCUMULATOR
     if (strncmp(line, "SETUP ", 6) == 0)
 	snprintf(cir_setup, sizeof(cir_setup), "%s", line);
     if (strncmp(line, "CIR ", 4) != 0) {
@@ -1045,8 +1068,10 @@ __wrap_dw1000_emit(const char *line)
 	}
     }
     cir_nlines++;
-}
+#else
+    __real_dw1000_emit(line);
 #endif
+}
 
 #if defined(DW1000_PROBE_TEST_SPI_LOG)
 /* The host's SPI writes, in order, for the step that checks the
@@ -3078,7 +3103,7 @@ temp_elapsed_ds(const char *line)
 {
     unsigned whole, tenth;
 
-    if (sscanf(line, "TEMP %u.%u ", &whole, &tenth) != 2)
+    if (sscanf(line, "TEMP elapsed_s=%u.%u ", &whole, &tenth) != 2)
 	return -1;
     return (long)whole * 10 + tenth;
 }
@@ -4046,6 +4071,11 @@ collect_pmsc(const char *line)
     uint32_t v = _dw1000_reg_read32(&dw, DW1000_REG_SYS_STATE,
 				    DW1000_OFF_NONE);
 
+    /* The END line follows the receiver's stop and dates no reading. */
+    if (strncmp(line, "END ", 4) == 0) {
+	collect(line);
+	return;
+    }
     if (npmsc < PMSC_STATES_MAX)
 	pmsc_at[npmsc] = (v >> 16) & 0x1F;
     npmsc++;
@@ -4605,7 +4635,7 @@ step_radio_line(struct stub *s)
 
     (void)s;
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_IMMEDIATE, false, 0, NULL);
+			      DW1000_PROBE_SEND_IMMEDIATE, false, 0, NULL, NULL);
     if (strncmp(line, want_boot, sizeof(want_boot) - 1) != 0)
 	return REASON("boot radio: %s", line);
     /* The conditions the run reads with: the chip's configuration, after
@@ -4613,21 +4643,41 @@ step_radio_line(struct stub *s)
     if (strstr(line, " dblbuff=0 rxauto=0 send=immediate cir=0") == NULL)
 	return REASON("the run's conditions: %s", line);
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_IMMEDIATE, false, 0, &o);
+			      DW1000_PROBE_SEND_IMMEDIATE, false, 0, NULL, &o);
     if (strstr(line, " node=T1 role=rx run=-") == NULL)
 	return REASON("no origin: %s", line);
-    if (strstr(line, " send=immediate cir=0 node=T1 ") == NULL)
-	return REASON("the conditions before the origin: %s", line);
+    /* Then which code ran where: the driver's version always, the
+     * application's identity `-` when it gives none. */
+    if (strstr(line, " send=immediate cir=0 driver=" DW1000_VERSION_FULL
+		     " app=- bitters=- firmware=- host=- sched=- governor=-"
+		     " node=T1 ")
+	== NULL)
+	return REASON("the conditions, the build, the origin: %s", line);
+    {
+	const struct dw1000_probe_identity id = {
+	    .app = "A", .bitters = "B", .firmware = "F", .host = "H",
+	    .sched = "fifo/49",
+	    .governor = "G",
+	};
+	dw1000_probe_radio_format(line, sizeof(line), &dw,
+				  DW1000_PROBE_SEND_IMMEDIATE, false, 0, &id,
+				  &o);
+	if (strstr(line, " cir=0 driver=" DW1000_VERSION_FULL " app=A"
+			 " bitters=B firmware=F host=H sched=fifo/49 governor=G"
+			 " node=T1 role=rx run=-") == NULL)
+	    return REASON("the application's identity: %s", line);
+    }
     /* A padded run says so after cir=; an unpadded one, above, does not. */
     dw1000_probe_radio_format(line, sizeof(line), &dw,
 			      DW1000_PROBE_SEND_IMMEDIATE, false,
-			      PAYLOAD_TEST, &o);
-    if (strstr(line, " send=immediate cir=0 payload=100 node=T1 ") == NULL)
+			      PAYLOAD_TEST, NULL, &o);
+    if (strstr(line, " send=immediate cir=0 payload=100 driver=") == NULL)
 	return REASON("a padded run's SETUP: %s", line);
     /* A role that sends nothing prints the absent value. */
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_NONE, false, 0, &o);
-    if (strstr(line, " send=- cir=0 node=T1 role=rx ") == NULL)
+			      DW1000_PROBE_SEND_NONE, false, 0, NULL, &o);
+    if (strstr(line, " send=- cir=0 driver=") == NULL ||
+	strstr(line, " node=T1 role=rx ") == NULL)
 	return REASON("an rx origin, send=-: %s", line);
 
     /* dblbuff and rxauto are read from the configuration, send and cir
@@ -4635,7 +4685,7 @@ step_radio_line(struct stub *s)
     cfgp->dblbuff = 1;
     cfgp->rxauto  = 1;
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_DELAYED, true, 0, NULL);
+			      DW1000_PROBE_SEND_DELAYED, true, 0, NULL, NULL);
     cfgp->dblbuff = 0;
     cfgp->rxauto  = 0;
     if (strstr(line, " dblbuff=1 rxauto=1 send=delayed cir=1") == NULL)
@@ -4655,7 +4705,7 @@ step_radio_line(struct stub *s)
 	return "dw1000_configure() refused what resolve accepted";
 
     dw1000_probe_radio_format(line, sizeof(line), &dw,
-			      DW1000_PROBE_SEND_IMMEDIATE, false, 0, NULL);
+			      DW1000_PROBE_SEND_IMMEDIATE, false, 0, NULL, NULL);
     if (strncmp(line, want_new, sizeof(want_new) - 1) != 0)
 	return REASON("after reconfiguring: %s", line);
     /* What the power estimate reads: the applied PRF, and an RXPACC
@@ -4670,6 +4720,213 @@ step_radio_line(struct stub *s)
     /* Back as main() had it, for the steps after this one. */
     rc = dw1000_configure(&dw, &boot);
     return rc == 0 ? NULL : "could not restore the boot radio";
+}
+
+/*----------------------------------------------------------------------*/
+/* A run's log reproduces it                                            */
+/*----------------------------------------------------------------------*/
+
+/* The values every role's PARAMS line carries, as repro_begin() and the
+ * node set them: the radio main() configured, its antenna delays, the
+ * power and `rt` changed, single buffered, no rxauto, no stamp. */
+#define REPRO_COMMON                                                    \
+    "channel=5", "bitrate=6800", "prf=64", "preamble=128", "pac=8",     \
+    "tx_code=10", "rx_code=10", "sfd=standard", "tx_antd=16436",        \
+    "rx_antd=16436", "tx_power_req_db=7.5", "dblbuff=0", "rxauto=0",    \
+    "rearm_stamp=0", "rt=1"
+
+/* Each role run with values that are not the defaults: its PARAMS line
+ * says each of them, its SETUP line the build, one END line closes it,
+ * and every one of the three ends with the run's id. The role's own
+ * values are given to the role alone, the run's params keeping the
+ * defaults, so that a PARAMS line is seen to say what the role ran with.
+ * Before each run the lines are cleared, so that a role that wrote none
+ * is caught. */
+static void
+repro_clear(void)
+{
+    setup_line[0] = params_line[0] = end_line[0] = '\0';
+    end_lines = 0;
+    nlines    = 0;
+}
+
+static const char *
+step_repro_twr_init(struct stub *s)
+{
+    struct dw1000_probe_twr_params t = *twr_params(2, false, 1);
+    struct dw1000_probe_twr_init_result r;
+    static const char *const want[] = {
+	"count=2", "warmup=1", "ss=0", "cir=0", "payload=0",
+	"own_addr=0xc939", "peer_addr=0x000b", "gap_us=5000",
+	"frame_timeout_us=20000", "report_delay_us=2000",
+	"report_delay_cir_us=4000", REPRO_COMMON, NULL,
+    };
+
+    (void)repro_begin(DW1000_PROBE_ROLE_TWR_INIT, 16436);
+    t.gap_us = 5000;
+    model_rx(&init_diag, -1745, NULL);
+    peer_set(s, PEER_ANSWERS, false);
+    repro_clear();
+    r = dw1000_probe_twr_init_run(&dw, &t, "T1", collect);
+    peer_set(s, PEER_OFF, false);
+    dw1000_emulation_rx_default(g_emulation, NULL);
+    if (r.failed || r.attempted != 2)
+	return REASON("failed=%d attempted=%u", (int)r.failed,
+		      (unsigned)r.attempted);
+    if (!repro_has(end_line, "attempted=2") || !repro_has(end_line, "ok=2"))
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines, "T1",
+		       "twr end=init", want);
+}
+
+static const char *
+step_repro_twr_resp(struct stub *s)
+{
+    struct dw1000_probe_twr_params t = *twr_params(4, false, 0);
+    struct dw1000_probe_twr_resp_result r;
+    static const char *const want[] = {
+	"count=4", "ss=0", "cir=0", "payload=0", "own_addr=0xc939",
+	"reply=wait", "reply_us=8000", "pre_rx_us=500", "pre_rx_gap_us=100",
+	"frame_timeout_us=20000", "first_poll_timeout_us=400000",
+	"poll_timeout_us=200000", "report_delay_us=2000",
+	"report_delay_cir_us=4000", REPRO_COMMON, NULL,
+    };
+
+    (void)repro_begin(DW1000_PROBE_ROLE_TWR_RESP, 16436);
+    t.reply         = DW1000_PROBE_REPLY_WAIT;
+    t.reply_us      = 8000;
+    t.pre_rx_us     = 500;
+    t.pre_rx_gap_us = 100;
+    repro_clear();
+    r = resp_twrr_run_p(s, &t, true, 5);
+    if (r.failed || r.polled != 1)
+	return REASON("failed=%d polled=%u", (int)r.failed,
+		      (unsigned)r.polled);
+    if (!repro_has(end_line, "polled=1") ||
+	!repro_has(end_line, "reply_late=0"))
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines, "T1",
+		       "twr end=resp", want);
+}
+
+static const char *
+step_repro_tx(struct stub *s)
+{
+    struct dw1000_probe_tx_result r;
+    static const char *const want[] = {
+	"count=3", "gap_us=3000", "jitter_us=500", "lead_us=0", "io=none",
+	"cpu_busy_us=0", "cpu_period_us=0", "interval_ms=250",
+	REPRO_COMMON, NULL,
+    };
+
+    (void)s;
+    (void)repro_begin(DW1000_PROBE_ROLE_TX, 16436);
+    repro_clear();
+    r = dw1000_probe_tx_run(&dw, 3, 3000, 500, 250, "T1", collect);
+    if (r.failed || r.attempted != 3)
+	return REASON("failed=%d attempted=%u", (int)r.failed,
+		      (unsigned)r.attempted);
+    if (!repro_has(end_line, "failed=0") ||
+	!repro_has(end_line, "attempted=3"))
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines, "T1",
+		       "tx", want);
+}
+
+#if DW1000_WITH_EXTENDED_SEND
+static const char *
+step_repro_tx_delayed(struct stub *s)
+{
+    const struct dw1000_probe_tx_delayed_params d = { .lead_us = 3000 };
+    struct dw1000_probe_tx_result r;
+    static const char *const want[] = {
+	"count=2", "gap_us=10000", "jitter_us=0", "lead_us=3000", "io=none",
+	"interval_ms=1000", REPRO_COMMON, NULL,
+    };
+
+    (void)s;
+    (void)repro_begin(DW1000_PROBE_ROLE_TX, 16436);
+    repro_clear();
+    r = dw1000_probe_tx_delayed_run(&dw, 2, 10000, &d, 1000, "T1", collect);
+    if (r.failed || r.attempted != 2)
+	return REASON("failed=%d attempted=%u", (int)r.failed,
+		      (unsigned)r.attempted);
+    return repro_check(setup_line, params_line, end_line, end_lines, "T1",
+		       "tx", want);
+}
+#endif
+
+static const char *
+step_repro_rx(struct stub *s)
+{
+    static const struct dw1000_probe_settle_params settle = {
+	.interval_ms = 100, .window_s = 1, .windows = 2,
+	.threshold_cdeg = 20, .give_up_s = 4,
+    };
+    struct dw1000_probe_rx_result r;
+    static const char *const want[] = {
+	"seconds=0", "settle=1", "interval_ms=100", "settle_window_s=1",
+	"settle_windows=2", "settle_threshold_cdeg=20", "settle_give_up_s=4",
+	REPRO_COMMON, NULL,
+    };
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+    (void)repro_begin(DW1000_PROBE_ROLE_RX, 16436);
+    repro_clear();
+    r = dw1000_probe_rx_settle_run(&dw, &settle, "T1", collect);
+    if (r.failed)
+	return "the receiver did not start";
+    if (!repro_has(end_line, "failed=0") ||
+	!repro_has(end_line, "settle=settled"))
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines, "T1",
+		       "rx", want);
+}
+
+static const char *
+step_repro_temperature(struct stub *s)
+{
+    static const char *const want[] = {
+	"seconds=0", "interval_ms=500", REPRO_COMMON, NULL,
+    };
+
+    (void)s;
+    (void)repro_begin(DW1000_PROBE_ROLE_TEMPERATURE, 16436);
+    repro_clear();
+    (void)dw1000_probe_temperature_run(&dw, 0, 500, "T1", collect);
+    if (!repro_has(end_line, "samples=1"))
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines, "T1",
+		       "temperature", want);
+}
+
+/* With no run described, the lines still close on the origin, `run=-`,
+ * and PARAMS says what the role was given, `-` for the values only an
+ * application holds. */
+static const char *
+step_repro_no_run(struct stub *s)
+{
+    (void)s;
+    dw1000_probe_run_set(NULL);
+    repro_clear();
+    (void)dw1000_probe_temperature_run(&dw, 0, 500, "T1", collect);
+    if (strstr(params_line, "PARAMS seconds=0 interval_ms=500 channel=-") !=
+	params_line ||
+	strstr(params_line, " tx_power_req_db=- dblbuff=0 rxauto=0"
+		 " rearm_stamp=0 rt=- node=T1 role=temperature run=-\n"
+		 "PARAMS cmd_part=1/1 cmd=- node=T1 role=temperature run=-")
+	== NULL)
+	return REASON("PARAMS: %s", params_line);
+    if (strstr(setup_line, " app=- bitters=- firmware=- host=- sched=-"
+		 " governor=-"
+		 " node=T1 role=temperature run=-") == NULL)
+	return REASON("SETUP: %s", setup_line);
+    if (end_lines != 1 ||
+	strcmp(end_line, "END samples=1 node=T1 role=temperature run=-") != 0)
+	return REASON("END: %s", end_line);
+    return NULL;
 }
 
 /*----------------------------------------------------------------------*/
@@ -5244,6 +5501,17 @@ main(void)
     step("radio options and refusals",step_radio_options(&stub));
     step("value parsers",             step_value_parsers(&stub));
     step("SETUP line follows the chip",step_radio_line(&stub));
+    step("reproducible from its log: twr init", step_repro_twr_init(&stub));
+    step("reproducible from its log: twr resp", step_repro_twr_resp(&stub));
+    step("reproducible from its log: tx", step_repro_tx(&stub));
+#if DW1000_WITH_EXTENDED_SEND
+    step("reproducible from its log: tx --lead",
+	 step_repro_tx_delayed(&stub));
+#endif
+    step("reproducible from its log: rx --settle", step_repro_rx(&stub));
+    step("reproducible from its log: temperature",
+	 step_repro_temperature(&stub));
+    step("no run described: the lines say so", step_repro_no_run(&stub));
 #if DW1000_WITH_ACCUMULATOR
     step("initiator: CIR lines between exchanges", step_init_cir(&stub));
     step("initiator: CIR lines, double buffered",

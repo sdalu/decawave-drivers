@@ -17,12 +17,14 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include <dw1000/dw1000.h>
 #include <dw1000/probe/rxoffstep.h>
 #include <dw1000/probe/exchange.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/role.h>
+#include <dw1000/probe/run.h>
 #include <dw1000/probe/settle.h>
 #include <dw1000/probe/smoke.h>
 #include <dw1000/probe/solo.h>
@@ -87,6 +89,9 @@ struct probe_options {
     struct dw1000_probe_settle_params settle_params;
     uint8_t  power;
     char     node_name[64];
+    /* The run's id, `run=` on every line: --run, or by default the UTC
+     * time to the second and the node (probe_run_default()). */
+    char     run_name[64];
     /* Default on, as the config template has it. The switch exists so a
      * bench run can interleave the two modes without rebuilding between
      * them, which is the only way to compare them against the same air.
@@ -137,5 +142,21 @@ void probe_options_default(struct probe_options *o, const char *prog);
  * code to leave with, PROBE_PARSE_VERSION for --version, or
  * PROBE_PARSE_GO_ON for a run. A bad option value DIEs (EXIT_ERROR). */
 int  parse_args(int argc, char *argv[], struct probe_options *o);
+
+/* The command as typed, for the PARAMS line: argv's words joined by one
+ * space, each quoted for a POSIX shell when it holds anything but
+ * [A-Za-z0-9_@%+=:,./-], into buf. Called before parse_args(), which
+ * reorders argv. False, buf empty, when it does not fit len. */
+bool probe_cmd_join(char *buf, size_t len, int argc, char *const argv[]);
+
+/* The default run id, when --run is not given: @p now in UTC to the
+ * second, a dash, then @p node, cut to fit @p len (`20261215T143201-
+ * rpi-a`): the two ends of a run started together join by hand. */
+void probe_run_default(char *buf, size_t len, time_t now, const char *node);
+
+/* What o asked for, as the library's params (<dw1000/probe/run.h>):
+ * every value a role is run with comes from here. */
+void probe_params_from_options(const struct probe_options *o,
+                               struct dw1000_probe_params *p);
 
 #endif

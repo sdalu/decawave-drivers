@@ -729,15 +729,14 @@ dw1000_probe_stats_format(char *buf, size_t len,
        takes the line by key: record.h states the key set as the
        contract. */
     return (size_t)snprintf(buf, len,
-	"STATS role=" DW1000_PROBE_ROLE_FMT
-	" tx_power_db=%s tx_power_req_db=%s driver=%s"
+	"STATS tx_power_db=%s tx_power_req_db=%s driver=%s"
 	" ok=%lu of=%lu"
 	" rx_frames=%lu drop_unwatched=%lu drop_overrun=%lu drop_foreign=%lu"
 	" drop_short=%lu drop_type=%lu drop_dst=%lu drop_src=%lu drop_seq=%lu"
 	" rx_rejected=%lu rej_sfdto=%lu rej_phe=%lu rej_rfsl=%lu rej_fce=%lu"
 	" rej_lde=%lu rej_filtered=%lu rej_cut=%lu"
-	" init_poll_ivl_ppm=%s init_poll_pairs=%lu node=%s run=%s",
-	DW1000_PROBE_ROLE_ARGS(origin->role),
+	" init_poll_ivl_ppm=%s init_poll_pairs=%lu"
+	" node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
 	fmt_tx_power_applied(b_applied, sizeof(b_applied), stats->tx_power_db_x10),
 	fmt_tx_power_req(b_req, sizeof(b_req), stats->tx_power_req_db_x10),
 	fmt_str(stats->driver_version),
@@ -763,6 +762,7 @@ dw1000_probe_stats_format(char *buf, size_t len,
 	fmt_poll_ivl(b_ivl, sizeof(b_ivl), stats),
 	(unsigned long)stats->init_poll_pairs,
 	fmt_str(origin->node),
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->run));
 }
 
@@ -870,9 +870,9 @@ dw1000_probe_ready_format(char *buf, size_t len,
 		   const struct dw1000_probe_origin *origin)
 {
     return (size_t)snprintf(buf, len,
-	"READY role=" DW1000_PROBE_ROLE_FMT " node=%s run=%s",
-	DW1000_PROBE_ROLE_ARGS(origin->role),
+	"READY node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
 	fmt_str(origin->node),
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->run));
 }
 
@@ -884,12 +884,13 @@ dw1000_probe_ready_reply_format(char *buf, size_t len,
     char us[DW1000_PROBE_U32_BUFSZ];
 
     return (size_t)snprintf(buf, len,
-	"READY role=" DW1000_PROBE_ROLE_FMT " node=%s run=%s reply=%s reply_us=%s",
-	DW1000_PROBE_ROLE_ARGS(origin->role),
-	fmt_str(origin->node),
-	fmt_str(origin->run),
+	"READY reply=%s reply_us=%s node=%s role=" DW1000_PROBE_ROLE_FMT
+	" run=%s",
 	dw1000_probe_reply_name(reply),
-	fmt_reply_us(us, sizeof(us), reply, reply_us));
+	fmt_reply_us(us, sizeof(us), reply, reply_us),
+	fmt_str(origin->node),
+	DW1000_PROBE_ROLE_ARGS(origin->role),
+	fmt_str(origin->run));
 }
 
 size_t
@@ -898,10 +899,12 @@ dw1000_probe_temp_format(char *buf, size_t len,
 		  const struct dw1000_probe_origin *origin)
 {
     return (size_t)snprintf(buf, len,
-	"TEMP %u.%u %d %u node=%s run=%s",
+	"TEMP elapsed_s=%u.%u temp_cdeg=%d vbat_mv=%u"
+	" node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
 	(unsigned)(elapsed_ds / 10), (unsigned)(elapsed_ds % 10),
 	(int)temp, (unsigned)vbat,
 	fmt_str(origin->node),
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->run));
 }
 
@@ -912,11 +915,12 @@ dw1000_probe_rearm_format(char *buf, size_t len,
 {
     return (size_t)snprintf(buf, len,
 	"REARM n=%lu min_us=%lu median_us=%lu p99_us=%lu max_us=%lu"
-	" over=%lu other=%lu node=%s run=%s",
+	" over=%lu other=%lu node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
 	(unsigned long)r->n, (unsigned long)r->min_us,
 	(unsigned long)r->median_us, (unsigned long)r->p99_us,
 	(unsigned long)r->max_us, (unsigned long)r->over,
 	(unsigned long)r->other, fmt_str(origin->node),
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->run));
 }
 
@@ -929,8 +933,10 @@ dw1000_probe_temp_rx_format(char *buf, size_t len,
     /* The progress keys go before the origin, which stays last as it is
        on every other line. */
     return (size_t)snprintf(buf, len,
-	"TEMP %u.%u %d %u rx_frames=%lu rx_rejected=%lu rx_overruns=%lu"
-	" state=%s sys_state=0x%08lx sys_status=0x%08lx node=%s run=%s",
+	"TEMP elapsed_s=%u.%u temp_cdeg=%d vbat_mv=%u"
+	" rx_frames=%lu rx_rejected=%lu rx_overruns=%lu"
+	" state=%s sys_state=0x%08lx sys_status=0x%08lx"
+	" node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
 	(unsigned)(elapsed_ds / 10), (unsigned)(elapsed_ds % 10),
 	(int)temp, (unsigned)vbat,
 	(unsigned long)rx->frames,
@@ -940,6 +946,7 @@ dw1000_probe_temp_rx_format(char *buf, size_t len,
 	(unsigned long)rx->sys_state,
 	(unsigned long)rx->sys_status,
 	fmt_str(origin->node),
+	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->run));
 }
 

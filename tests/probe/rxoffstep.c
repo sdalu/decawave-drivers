@@ -62,10 +62,12 @@
 #include "dw1000/probe/callbacks.h"
 #include "dw1000/probe/osal.h"
 #include "dw1000/probe/record.h"
+#include "dw1000/probe/run.h"
 #include "rsvc.h"
 
 #define CHECK_REASON_MAX 512
 #include "../common/check.h"
+#include "repro.h"
 #include "../emulation/stub.h"
 
 #define CLOCK_MASK   ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
@@ -250,11 +252,50 @@ stub_medium(void *args)
 static char     lines[LINES_MAX][DW1000_PROBE_RECORD_MAX];
 static unsigned nlines;
 
+/* A role's END line, its last, kept apart from the measurement's lines
+ * (and so from the logs the analyser reads); the reproducibility steps
+ * read it. */
+static char     end_line[DW1000_PROBE_RECORD_MAX];
+static unsigned end_lines;
+
 static void
 collect(const char *line)
 {
+    if (strncmp(line, "END ", 4) == 0) {
+	snprintf(end_line, sizeof(end_line), "%s", line);
+	end_lines++;
+	return;
+    }
     if (nlines < LINES_MAX)
 	snprintf(lines[nlines++], sizeof(lines[0]), "%s", line);
+}
+
+/* The SETUP and PARAMS lines a role writes straight to dw1000_emit(),
+ * taken by the linker (-Wl,--wrap=dw1000_emit, tests/tests-probe.sh):
+ * the last SETUP kept, the PARAMS lines joined until a step clears
+ * them; every line passed on. */
+void __real_dw1000_emit(const char *line);
+void __wrap_dw1000_emit(const char *line);
+
+static char setup_line[DW1000_PROBE_RECORD_MAX];
+static char params_line[REPRO_PARAMS_MAX];
+
+void
+__wrap_dw1000_emit(const char *line)
+{
+    if (strncmp(line, "SETUP ", 6) == 0)
+	snprintf(setup_line, sizeof(setup_line), "%s", line);
+    if (strncmp(line, "PARAMS ", 7) == 0)
+	repro_params_append(params_line, sizeof(params_line), line);
+    __real_dw1000_emit(line);
+}
+
+static void
+repro_clear(void)
+{
+    setup_line[0] = params_line[0] = end_line[0] = '\0';
+    end_lines = 0;
+    nlines    = 0;
 }
 
 /* The lines starting with @p tag, in order, at most @p max. */
@@ -681,6 +722,61 @@ stub_start(const char *path, pthread_t *thread)
     return pthread_create(thread, NULL, stub_medium, &stub) == 0;
 }
 
+/* A run's log reproduces it: each side run with values that are not the
+ * defaults, given to the role alone, its PARAMS line says each of them,
+ * its SETUP line the build, one END line closes it (tests/probe/repro.h). */
+#define REPRO_COMMON                                                    \
+    "channel=5", "bitrate=6800", "prf=64", "preamble=128", "pac=8",     \
+    "tx_code=10", "rx_code=10", "sfd=standard", "tx_antd=16436",        \
+    "rx_antd=16436", "tx_power_req_db=7.5", "dblbuff=0", "rxauto=0",    \
+    "rearm_stamp=0", "rt=1"
+
+static const char *
+step_repro_send(void)
+{
+    struct dw1000_probe_rxoffstep_params p = params(1, true, true);
+    static const char *const want[] = {
+	"side=send", "cycles=1", "first_us=17000", "fired_us=2000",
+	"gap_us=5000", "rxon=1", "idleoff=1", "cancel=1",
+	"dsweep_us=7000,12000", "sweep_us=300,1000", "onsweep_us=500",
+	REPRO_COMMON, NULL,
+    };
+
+    (void)repro_begin(DW1000_PROBE_ROLE_RXOFFSTEP, ANTD);
+    p.gap_us = 5000;
+    stub_reset(&stub);
+    repro_clear();
+    const struct dw1000_probe_rxoffstep_send_result r =
+	dw1000_probe_rxoffstep_send_run(&dw, &p, "sender", collect);
+    if (r.failed)
+	return REASON("refused, %d", (int)r.refusal);
+    if (strstr(end_line, "END frames=") != end_line)
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines,
+		       "sender", "rxoffstep", want);
+}
+
+static const char *
+step_repro_receive(void)
+{
+    const struct dw1000_probe_rxoffstep_params p = params(0, false, false);
+    static const char *const want[] = {
+	"side=receive", "seconds=1", REPRO_COMMON, NULL,
+    };
+
+    (void)repro_begin(DW1000_PROBE_ROLE_RXOFFSTEP, ANTD);
+    stub_reset(&stub);
+    repro_clear();
+    const struct dw1000_probe_rxoffstep_receive_result r =
+	dw1000_probe_rxoffstep_receive_run(&dw, 1, &p, "receiver", collect);
+    if (r.failed)
+	return "the receiver did not start";
+    if (strstr(end_line, "END failed=0 elapsed_s=") != end_line)
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines,
+		       "receiver", "rxoffstep", want);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -754,6 +850,9 @@ main(int argc, char *argv[])
 	 step_dsweep_airtime());
     step("receiver: one ROSTEPRX line per frame, its stamp and carint",
 	 step_receive(out));
+    step("reproducible from its log: rxoffstep send", step_repro_send());
+    step("reproducible from its log: rxoffstep receive",
+	 step_repro_receive());
 
     dw1000_txrx_off(&dw);
     dw1000_emulation_stop(emulation);

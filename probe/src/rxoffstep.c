@@ -34,6 +34,7 @@
 
 #include "capture.h"
 #include "fmt.h"
+#include "run_impl.h"
 
 
 /*======================================================================*/
@@ -195,7 +196,7 @@ ros_banner(const struct dw1000_probe_rxoffstep_params *p, bool send,
                  " fired_us=%" PRIu32 " gap_us=%" PRIu32 " rxon=%d"
                  " idleoff=%d cancel=%d dsweep_us=%s sweep_us=%s onsweep_us=%s"
                  " driver=%s app=%s"
-                 " firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
+                 " firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
                  p->cycles, p->first_us, p->fired_us, p->gap_us,
                  p->rxon ? 1 : 0, p->idleoff ? 1 : 0, p->cancel ? 1 : 0,
                  ros_list(dsweep, sizeof(dsweep), p->dsweep_us, p->dsweeps),
@@ -203,14 +204,15 @@ ros_banner(const struct dw1000_probe_rxoffstep_params *p, bool send,
                  ros_list(onsweep, sizeof(onsweep), p->onsweep_us,
                           p->onsweeps),
                  DW1000_VERSION_FULL, fmt_str(p->app), fmt_str(p->firmware),
-                 fmt_str(o->node), DW1000_PROBE_ROLE_ARGS(o->role));
+                 fmt_str(o->node), DW1000_PROBE_ROLE_ARGS(o->role),
+                 fmt_str(o->run));
     else
         snprintf(line, sizeof(line),
                  "RXOFFSTEP side=receive seconds=%" PRIu32 " driver=%s app=%s"
-                 " firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
+                 " firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
                  seconds, DW1000_VERSION_FULL, fmt_str(p->app),
                  fmt_str(p->firmware), fmt_str(o->node),
-                 DW1000_PROBE_ROLE_ARGS(o->role));
+                 DW1000_PROBE_ROLE_ARGS(o->role), fmt_str(o->run));
     emit_line(line);
 }
 
@@ -377,14 +379,14 @@ ros_finish(struct sender *s, const struct attempt *a, uint32_t done_before)
     snprintf(line, sizeof(line),
              "ROSTEPTX kind=%c seq=%" PRIu32 " cycle=%" PRIu32 " index=%u"
              " lead_us=%" PRIu32 " tx=%s dx=%s off_us=%s on_us=%s status=%s"
-             " node=%s role=" DW1000_PROBE_ROLE_FMT " run=-",
+             " node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
              a->kind, s->seq, s->cycle, (unsigned)s->index, a->lead_us,
              ros_u64(b_tx, sizeof(b_tx), has_ts, ts),
              ros_u64(b_dx, sizeof(b_dx), a->armed, a->dx),
              ros_i64(b_off, sizeof(b_off), off_us),
              ros_i64(b_on, sizeof(b_on), a->on_us),
              status, fmt_str(s->origin.node),
-             DW1000_PROBE_ROLE_ARGS(s->origin.role));
+             DW1000_PROBE_ROLE_ARGS(s->origin.role), fmt_str(s->origin.run));
     s->emit_line(line);
     s->index++;
 
@@ -623,7 +625,7 @@ dw1000_probe_rxoffstep_send_run(dw1000_t *dw,
         .dw        = dw,
         .p         = p,
         .origin    = { .node = node_name, .role = DW1000_PROBE_ROLE_RXOFFSTEP,
-                       .run = NULL },
+                       .run = _dw1000_probe_run_id() },
         .emit_line = emit_line,
         .r         = &result,
     };
@@ -646,7 +648,12 @@ dw1000_probe_rxoffstep_send_run(dw1000_t *dw,
         return result;
     }
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_RXOFFSTEP, node_name,
+    struct dw1000_probe_params ran;
+
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_RXOFFSTEP);
+    ran.rxoffstep_send = true;
+    ran.rxoffstep      = *p;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_DELAYED, false, 0);
     ros_banner(p, true, 0, &s.origin, emit_line);
     _dw1000_probe_events_start(dw);
@@ -664,6 +671,13 @@ dw1000_probe_rxoffstep_send_run(dw1000_t *dw,
     }
 
     dw1000_txrx_off(dw);
+    _dw1000_probe_end_emit(emit_line, &s.origin,
+                           "frames=%" PRIu32 " sent=%" PRIu32 " late=%" PRIu32
+                           " refused=%" PRIu32 " lost=%" PRIu32
+                           " cancelled=%" PRIu32 " aired=%" PRIu32,
+                           result.frames, result.sent, result.late,
+                           result.refused, result.lost, result.cancelled,
+                           result.aired);
     return result;
 }
 
@@ -703,10 +717,11 @@ ros_frame_line(const struct receiver *v, const struct rx_capture *c)
     snprintf(line, sizeof(line),
              "ROSTEPRX kind=%c seq=%" PRIu32 " cycle=%" PRIu32 " index=%u"
              " lead_us=%" PRIu32 " rx=%" PRIu64 " carint=%s node=%s"
-             " role=" DW1000_PROBE_ROLE_FMT " run=-",
+             " role=" DW1000_PROBE_ROLE_FMT " run=%s",
              (char)f[3], get_u32le(&f[4]), get_u32le(&f[8]), (unsigned)f[12],
              get_u32le(&f[13]), (uint64_t)(c->rx_time & ROS_CLOCK_MASK), b_ci,
-             fmt_str(v->origin.node), DW1000_PROBE_ROLE_ARGS(v->origin.role));
+             fmt_str(v->origin.node), DW1000_PROBE_ROLE_ARGS(v->origin.role),
+             fmt_str(v->origin.run));
     v->emit_line(line);
     return true;
 }
@@ -733,6 +748,21 @@ ros_take(struct receiver *v)
     return came;
 }
 
+/* The receiver's END line: its counts, and whether its receiver failed
+ * to start. */
+static void
+ros_receive_end(const struct receiver *v,
+                const struct dw1000_probe_rxoffstep_receive_result *r)
+{
+    _dw1000_probe_end_emit(v->emit_line, &v->origin,
+                           "failed=%d elapsed_s=%" PRIu32 ".%" PRIu32
+                           " received=%" PRIu32 " foreign=%" PRIu32
+                           " rejected=%" PRIu32 " overrun=%" PRIu32,
+                           r->failed ? 1 : 0, r->elapsed_ds / 10,
+                           r->elapsed_ds % 10, r->received, r->foreign,
+                           r->rejected, r->overrun);
+}
+
 struct dw1000_probe_rxoffstep_receive_result
 dw1000_probe_rxoffstep_receive_run(dw1000_t *dw, uint32_t seconds,
                                  const struct dw1000_probe_rxoffstep_params *p,
@@ -742,13 +772,18 @@ dw1000_probe_rxoffstep_receive_run(dw1000_t *dw, uint32_t seconds,
     struct dw1000_probe_rxoffstep_receive_result result = { 0 };
     struct receiver v = {
         .origin    = { .node = node_name, .role = DW1000_PROBE_ROLE_RXOFFSTEP,
-                       .run = NULL },
+                       .run = _dw1000_probe_run_id() },
         .emit_line = emit_line,
         .r         = &result,
     };
     const bool rearm = !dw->config->dblbuff;
 
-    dw1000_probe_radio_emit(dw, DW1000_PROBE_ROLE_RXOFFSTEP, node_name,
+    struct dw1000_probe_params ran;
+
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_RXOFFSTEP);
+    ran.rxoffstep_send = false;
+    ran.seconds        = seconds;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_NONE, false, 0);
     ros_banner(p, false, seconds, &v.origin, emit_line);
     _dw1000_probe_events_start(dw);
@@ -764,6 +799,7 @@ dw1000_probe_rxoffstep_receive_run(dw1000_t *dw, uint32_t seconds,
     if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) < 0) {
         _dw1000_probe_capture_carrier_integrator_set(false);
         result.failed = true;
+        ros_receive_end(&v, &result);
         return result;
     }
 
@@ -790,5 +826,6 @@ dw1000_probe_rxoffstep_receive_run(dw1000_t *dw, uint32_t seconds,
 
     result.rejected   = _dw1000_probe_rx_error_count() - err_before;
     result.elapsed_ds = (uint32_t)((dw1000_now() - from) / 100000u);
+    ros_receive_end(&v, &result);
     return result;
 }

@@ -590,11 +590,36 @@ bool dw1000_probe_pack_power(double dbm, uint16_t *out);
  *
  * A NULL or empty @p node or @p run is printed `-`, like any other absent
  * value. Both should be short: see DW1000_PROBE_RECORD_MAX.
+ *
+ * Every line ends with the origin, in one order: `node=` `role=`, `end=`
+ * for the two ends of the exchange, `run=`. The roles take @p run from
+ * the run the application set (dw1000_probe_run_set() in
+ * <dw1000/probe/run.h>).
  */
 struct dw1000_probe_origin {
     const char  *node;          /**< which node emitted this             */
     dw1000_probe_role_t role;          /**< spelled by dw1000_probe_role_name()        */
     const char  *run;           /**< which run it belongs to             */
+};
+
+/**
+ * @brief Which build ran, on which host, scheduled how: what only the
+ *        application knows of a run, printed on its `SETUP` line.
+ *
+ * One word each, no whitespace; NULL or empty prints `-`, which is what
+ * a field the platform does not have prints (a board has no governor, a
+ * Linux host no firmware commit).
+ */
+struct dw1000_probe_identity {
+    const char  *app;           /**< the application, `probe-unix`        */
+    const char  *bitters;       /**< the bitters library the application
+                                     runs on, its version (a Pi); a board
+                                     has none, its `firmware` stands for
+                                     what it runs on                       */
+    const char  *firmware;      /**< the firmware's commit (a board)      */
+    const char  *host;          /**< the host's kernel, `Linux-6.6.31`    */
+    const char  *sched;         /**< policy/priority, `fifo/49`, `other`  */
+    const char  *governor;      /**< the CPU frequency governor (a Pi)    */
 };
 
 /*===========================================================================*/
@@ -816,15 +841,12 @@ size_t dw1000_probe_cir_format(char *buf, size_t len,
  * sees, so a sweep emits one run per setting rather than several lines
  * from one process.
  *
- * Printed keys, fixed because a parser reads them: `role=` `tx_power_db=`
+ * Printed keys, fixed because a parser reads them: `tx_power_db=`
  * `tx_power_req_db=` `driver=` `ok=` `of=`, then the reception account
- * below. Both ends emit one. From the initiator, `of=` is the counted
+ * below, then the origin. Both ends emit one. From the initiator, `of=` is the counted
  * attempts and `ok=` those of them whose record has status `ok`; from
  * the responder, which records no status, `of=` is the POLLs it
- * answered (warm-up included) and `ok=` the REPORTs that left. The
- * first, fourth and fifth-through-sixth are where the reference has
- * them; everything after them is an addition, appended rather than
- * interleaved for the reason the record line gives.
+ * answered (warm-up included) and `ok=` the REPORTs that left.
  *
  * THE RECEPTION ACCOUNT answers a question `ok=0 of=40` cannot:
  * whether the receiver heard nothing at all, or heard frames and threw
@@ -961,7 +983,8 @@ size_t dw1000_probe_stats_format(char *buf, size_t len,
                           const struct dw1000_probe_origin *origin);
 
 /**
- * @brief Write the `READY ...` line a responder prints before listening.
+ * @brief Write the `READY node=...` line a responder prints before
+ *        listening: the origin and nothing else.
  *
  * A marker in the capture, not a signal anything can wait for, and the
  * difference has cost a bench campaign already. A harness that buffers
@@ -982,7 +1005,7 @@ size_t dw1000_probe_ready_format(char *buf, size_t len,
 
 /**
  * @brief Write twr resp's `READY ...` line: the READY line above with
- *        `reply=` and `reply_us=` after the origin, how this responder
+ *        `reply=` and `reply_us=` before the origin, how this responder
  *        times its RESPONSE (`reply_us=-` for `immediate`). Same contract.
  */
 size_t dw1000_probe_ready_reply_format(char *buf, size_t len,
@@ -990,11 +1013,13 @@ size_t dw1000_probe_ready_reply_format(char *buf, size_t len,
                           dw1000_probe_reply_t reply, uint32_t reply_us);
 
 /**
- * @brief Write the `TEMP <elapsed> <temp> <vbat>` line.
+ * @brief Write the `TEMP elapsed_s= temp_cdeg= vbat_mv=` line, then the
+ *        origin.
  *
- * Positional, as the reference instrument prints it, and the output of
- * the temperature role: the die baseline, and the settle phase's raw
- * material. @p elapsed_ds is tenths of a second, printed with one decimal.
+ * The output of the temperature role: the die baseline, and the settle
+ * phase's raw material. @p elapsed_ds is tenths of a second, printed
+ * with one decimal; @p temp hundredths of a degree Celsius; @p vbat
+ * millivolts.
  */
 size_t dw1000_probe_temp_format(char *buf, size_t len,
                          uint32_t elapsed_ds, int16_t temp, uint16_t vbat,
@@ -1013,11 +1038,12 @@ struct dw1000_probe_rx_progress {
 };
 
 /**
- * @brief Write the rx role's `TEMP` line: the positional three, then the
- *        run's progress by key, before the origin.
+ * @brief Write the rx role's `TEMP` line: the three values of the line
+ *        above, then the run's progress, before the origin.
  *
- * `TEMP <elapsed> <temp> <vbat> rx_frames=N rx_rejected=N rx_overruns=N
- * state=S sys_state=0xXXXXXXXX sys_status=0xXXXXXXXX node= run=`, S the
+ * `TEMP elapsed_s= temp_cdeg= vbat_mv= rx_frames=N rx_rejected=N
+ * rx_overruns=N state=S sys_state=0xXXXXXXXX sys_status=0xXXXXXXXX
+ * node= role= run=`, S the
  * driver's state as the caller names it (`-` for NULL or empty). The
  * counts are cumulative from the run's start, so a receiver that stops
  * shows them flat across lines; `state=` and `sys_state=` then tell
@@ -1045,7 +1071,7 @@ struct dw1000_probe_rearm {
  *        stamped frames.
  *
  * `REARM n=N min_us= median_us= p99_us= max_us= over=N other=N node=
- * run=`. The time runs from the frame's end on the air (its RMARKER and
+ * role= run=`. The time runs from the frame's end on the air (its RMARKER and
  * the air after it) to the system time the driver read one SPI access
  * after the re-enable, so it bounds the re-arm from above.
  */

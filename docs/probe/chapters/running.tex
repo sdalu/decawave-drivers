@@ -300,19 +300,17 @@ probe --node=rpi-c --gap=2 --lead=300 --io tx 5000        # +io
 probe --node=rpi-c --gap=2 --lead=300 --io --cpu=300/1000 tx 5000
 \end{lstlisting}
 
-\section{The \texttt{tx} summary}\label{sec:running-summary}
+\section{The \texttt{tx} result}\label{sec:running-summary}
 
-The run ends with the role's summary, what it heard under \texttt{--io}, and the driver's own line (\texttt{dw1000\_tx\_latency\_\allowbreak format()}, the bytes every stack prints).
+The run ends with the role's \texttt{END} line (\cref{sec:output-summary}), what it heard under \texttt{--io} among its counts, then, printed by the application, the driver's own line (\texttt{dw1000\_tx\_latency\_\allowbreak format()}, the bytes every stack prints).
 Under \texttt{DW1000\_WITH\_\allowbreak PROFILING\_\allowbreak TXSTRT} the driver adds its second line (\texttt{dw1000\_tx\_latency\_to\_\allowbreak txstrt\_\allowbreak format()}), the latency to TXSTRT:
 
 \begin{lstlisting}[style=out]
-tx: S/5000 started, L late, B busy, R refused, C completed, T consumed, lead 300 us, load io, cpu 300/1000 us
-tx: P stress periods missed
-tx: H frames heard between the sends
+END failed=0 attempted=5000 started=S late=L busy=B refused=R completed=C
+    consumed=T consumed_in_send=X received=H behind=K behind_slack_us=G
+    behind_max_us=M stress_missed=P node=rpi-c role=tx run=-
 Delayed send latency: host p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k), sends S, late first F, late retry R
 Delayed send latency: to TXSTRT p50/p95/p99/max a/b/c/d us (N=n, over 1050 us: k)
-tx: X consumed by a send, Y by a receiver start
-tx: K frames more than G us behind the slot, the furthest M us
 \end{lstlisting}
 
 \begin{table}[htbp]
@@ -328,18 +326,17 @@ tx: K frames more than G us behind the slot, the furthest M us
     R & refused: any other error \\
     C & the completions the driver reported \\
     T & the completions taken over before they were reported (\texttt{dw1000\_tx\_get\_consumed()}): the previous frame went out, and no \texttt{tx\_done} came for it \\
-    X & of T, those a next send took over \\
-    Y & of T, those a receiver start took over (the \texttt{--io=rearm} callbacks re-arm one) \\
+    X & of T, those a next send took over; T less X, those a receiver start took over (the \texttt{--io=rearm} callbacks re-arm one) \\
     F & on the latency line: the first attempts the chip refused as late \\
-    R (latency line) & the retries the chip refused as late too; not the \texttt{tx:} line's R \\
-    P & stress periods missed; the line comes with \texttt{--cpu} \\
-    H & frames heard between the sends; the line comes with \texttt{--io} \\
+    R (latency line) & the retries the chip refused as late too; not \texttt{END}'s \texttt{refused=} \\
+    P & stress periods missed; 0 without \texttt{--cpu} \\
+    H & frames heard between the sends; 0 without \texttt{--io} \\
     K & frames more than G\,\unit{\us} behind their slot \\
     G & the gap less the lead and the frame's airtime \\
     M & the furthest a frame was behind its slot, in \unit{\us} \\
     \bottomrule
   \end{tabularx}
-  \caption{The values of the \texttt{tx} summary. Every attempt is counted once, in S, L, B or R, by what the send returned.}\label{tab:running-summary}
+  \caption{The values of the \texttt{tx} result. Every attempt is counted once, in S, L, B or R, by what the send returned.}\label{tab:running-summary}
 \end{table}
 
 C and T together are the frames that went out, so S less both is completions that never came.

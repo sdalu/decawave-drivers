@@ -68,10 +68,12 @@
 #include "dw1000/probe/callbacks.h"
 #include "dw1000/probe/osal.h"
 #include "dw1000/probe/record.h"
+#include "dw1000/probe/run.h"
 #include "rsvc.h"
 
 #define CHECK_REASON_MAX 512
 #include "../common/check.h"
+#include "repro.h"
 #include "../emulation/stub.h"
 
 #if !defined(DW1000_EMULATION_TEST_HOOKS)
@@ -260,11 +262,49 @@ stub_sent(void)
 static char     lines[LINES_MAX][DW1000_PROBE_RECORD_MAX];
 static unsigned nlines;
 
+/* A role's END line, its last, kept apart from the measurement's lines;
+ * the reproducibility step reads it. */
+static char     end_line[DW1000_PROBE_RECORD_MAX];
+static unsigned end_lines;
+
 static void
 collect(const char *line)
 {
+    if (strncmp(line, "END ", 4) == 0) {
+	snprintf(end_line, sizeof(end_line), "%s", line);
+	end_lines++;
+	return;
+    }
     if (nlines < LINES_MAX)
 	snprintf(lines[nlines++], sizeof(lines[0]), "%s", line);
+}
+
+/* The SETUP and PARAMS lines a role writes straight to dw1000_emit(),
+ * taken by the linker (-Wl,--wrap=dw1000_emit, tests/tests-probe.sh):
+ * the last SETUP kept, the PARAMS lines joined until a step clears
+ * them; every line passed on. */
+void __real_dw1000_emit(const char *line);
+void __wrap_dw1000_emit(const char *line);
+
+static char setup_line[DW1000_PROBE_RECORD_MAX];
+static char params_line[REPRO_PARAMS_MAX];
+
+void
+__wrap_dw1000_emit(const char *line)
+{
+    if (strncmp(line, "SETUP ", 6) == 0)
+	snprintf(setup_line, sizeof(setup_line), "%s", line);
+    if (strncmp(line, "PARAMS ", 7) == 0)
+	repro_params_append(params_line, sizeof(params_line), line);
+    __real_dw1000_emit(line);
+}
+
+static void
+repro_clear(void)
+{
+    setup_line[0] = params_line[0] = end_line[0] = '\0';
+    end_lines = 0;
+    nlines    = 0;
 }
 
 static struct dw1000_probe_smoke_result result;
@@ -981,6 +1021,39 @@ stub_start(const char *path, pthread_t *thread)
     return pthread_create(thread, NULL, stub_medium, &stub) == 0;
 }
 
+/* A run's log reproduces it: the role run with values that are not the
+ * defaults, its own given to the role alone, `force` the application's,
+ * its PARAMS line says each of them, its SETUP line the build, one END
+ * line closes it (tests/probe/repro.h). */
+static const char *
+step_repro(void)
+{
+    struct dw1000_probe_params *rp = repro_begin(DW1000_PROBE_ROLE_SMOKE,
+                                                 16436);
+    static const char *const want[] = {
+	"count=20", "tx=1", "force=1",
+	"channel=5", "bitrate=6800", "prf=64", "preamble=128", "pac=8",
+	"tx_code=10", "rx_code=10", "sfd=standard", "tx_antd=16436",
+	"rx_antd=16436", "tx_power_req_db=7.5", "rearm_stamp=0", "rt=1",
+	NULL,
+    };
+
+    const struct dw1000_probe_smoke_params sp = { .count = 20, .tx = true };
+
+    rp->force = true;
+    repro_clear();
+    id_reads[0] = id_reads[1] = 0;
+    const struct dw1000_probe_smoke_result r =
+	dw1000_probe_smoke_run(&dw, &sp, "node", collect);
+    if (r.refused)
+	return "refused";
+    if (strstr(end_line, "END result=") != end_line ||
+	!repro_has(end_line, "checks=11"))
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines,
+		       "node", "smoke", want);
+}
+
 static void
 steps(dw1000_ioline_t reset)
 {
@@ -999,6 +1072,7 @@ steps(dw1000_ioline_t reset)
 	 step_count_refused());
     step("DEV_ID read all ones: the bus checks run, the radio's skip",
 	 step_not_identified());
+    step("reproducible from its log: smoke", step_repro());
 
     /* No reset line from here: the reset would not damage reads, and the
      * registers the test sets would not survive it */

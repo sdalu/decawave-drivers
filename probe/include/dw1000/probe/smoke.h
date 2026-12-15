@@ -45,7 +45,7 @@
  *
  * Chip mechanism, under the contract of <dw1000/probe/solo.h>: driven
  * through <dw1000/dw1000.h> and <dw1000/probe/osal.h>, every line but
- * `SETUP` handed to the caller's @p emit_line. The lines and their keys
+ * `SETUP` and `PARAMS` handed to the caller's @p emit_line. The lines and their keys
  * are in probe/README.md, "The smoke role".
  *
  * @addtogroup PROBE
@@ -120,9 +120,10 @@ struct dw1000_probe_smoke_result {
 /**
  * @brief Run the eleven checks.
  *
- * Emits `SETUP`, one `SMOKE check=` line per check (six for `speeds`,
- * one per register check and speed), then the `SMOKE result=` line:
- * `ok` when no check failed, else `fail`. Sends nothing without
+ * Emits `SETUP` and `PARAMS`, one `SMOKE check=` line per check (six
+ * for `speeds`, one per register check and speed), then the
+ * `SMOKE result=` line: `ok` when no check failed, else `fail`; then
+ * `END`, the same counts. Sends nothing without
  * @p tx; with it, `spi_tx` sends a frame every
  * DW1000_PROBE_SMOKE_TX_READS of its reads.
  *

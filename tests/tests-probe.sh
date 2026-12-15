@@ -54,6 +54,16 @@
 #             rather than skip it quietly.
 #             The real-time half wants root and is checked as root only.
 #
+# REPRODUCIBLE FROM ITS LOG, a step of each role's test (exchange: twr
+# init and resp, tx, rx, temperature; rxoffstep: both sides; spitime;
+# smoke): the role run under a described run (<dw1000/probe/run.h>)
+# whose values are not the defaults, its PARAMS line holding each value,
+# its SETUP line the build identity, one END line, each ending with the
+# run's id (tests/probe/repro.h). Those builds take the SETUP and PARAMS
+# lines through the linker's --wrap=dw1000_emit; options checks the
+# argv side: every option of a command line on the PARAMS line made
+# from it.
+#
 # The exchange test is built three times: plain, with
 # DW1000_WITH_PROFILING, the configuration probe/app/unix/build.sh ships,
 # and with DW1000_WITH_ACCUMULATOR, so that CIR mode compiles and runs:
@@ -115,15 +125,18 @@ for t in format options exchange exchange_profiling exchange_cir \
 			       $top/probe/app/unix/options.c" ;;
     exchange)           file=exchange
 			extra="-DDW1000_PROBE_TEST_SPI_LOG=1
-			       -Wl,--wrap=_dw1000_spi_send" ;;
+			       -Wl,--wrap=_dw1000_spi_send
+			       -Wl,--wrap=dw1000_emit" ;;
     exchange_profiling) file=exchange
-			extra=-DDW1000_WITH_PROFILING=1 ;;
+			extra="-DDW1000_WITH_PROFILING=1
+			       -Wl,--wrap=dw1000_emit" ;;
     exchange_cir)       file=exchange
 			extra="-DDW1000_WITH_ACCUMULATOR=1
 			       -DDW1000_EMULATION_TEST_HOOKS=1
 			       -Wl,--wrap=dw1000_emit" ;;
     exchange_wake_always) file=exchange
-			extra=-DDW1000_EMULATION_TEST_WAKE_ALWAYS=1 ;;
+			extra="-DDW1000_EMULATION_TEST_WAKE_ALWAYS=1
+			       -Wl,--wrap=dw1000_emit" ;;
     *)                  file=$t
 			extra=         ;;
     esac
@@ -157,6 +170,7 @@ done
 echo "probe: building the rxoffstep test, port/emulation, rxoffstep.c, $cc"
 mkdir "$tmp/rxoffstep.out"
 if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
+	-Wl,--wrap=dw1000_emit \
 	-o "$tmp/rxoffstep" "$top/tests/probe/rxoffstep.c" $src $libs \
 	> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"
@@ -207,6 +221,7 @@ for spt in "counted $counted" \
     if ! $cc $cflags $sfdopt $inc $lead "$@" -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
 	    -DDW1000_PROBE_SPITIME_TEST_HOOK=1 \
 	    -Wl,--wrap=_dw1000_spi_send -Wl,--wrap=_dw1000_spi_recv \
+	    -Wl,--wrap=dw1000_emit \
 	    -o "$tmp/spitime" "$top/tests/probe/spitime.c" $src $libs \
 	    > "$tmp/build.log" 2>&1; then
 	sed 's/^/  /' "$tmp/build.log"
@@ -229,7 +244,7 @@ echo "probe: building the smoke test, port/emulation, smoke.c, $cc"
 if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
 	-DDW1000_EMULATION_TEST_HOOKS=1 \
 	-Wl,--wrap=_dw1000_spi_recv -Wl,--wrap=_dw1000_spi_low_speed \
-	-Wl,--wrap=_dw1000_spi_high_speed \
+	-Wl,--wrap=_dw1000_spi_high_speed -Wl,--wrap=dw1000_emit \
 	-o "$tmp/smoke" "$top/tests/probe/smoke.c" $src $libs \
 	> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"
