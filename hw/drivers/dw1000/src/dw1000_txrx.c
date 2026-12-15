@@ -1067,11 +1067,18 @@ static uint32_t _dw1000_event_rx_frame(dw1000_t *dw, uint32_t status,
 	// while a receiver reset is owed, or with an error or a timeout in
 	// this word, whose branch below owes one: the reset is written
 	// before the enable, by a start, with no frame held
-	// (_dw1000_rx_reset_waits()). Each is taken as beside a
-	// completion, the receiver enabled at the end of the pass, after
-	// the toggle: the reset, then the buffer pointer sync.
+	// (_dw1000_rx_reset_waits()). Nor after a start written over this
+	// frame (rx_live_kept) whose receiver a TRXOFF has taken down
+	// since (an idle, a send's): that receiver may have taken a
+	// failed frame in the other buffer, its RXFCE not in this word,
+	// and an enable here would clear it unreported (UM 7.2.17). Each
+	// is taken as beside a completion, the receiver enabled at the
+	// end of the pass, after the toggle: the reset, then the buffer
+	// pointer sync; that start finds the RXFCE the toggle lands on
+	// (_dw1000_rx_fce_unreported()).
 	const bool held_off = ! _dw1000_tx_pending(dw) &&
 	    ((both_held && ! cfg->rxauto) || dw->rx_reset_due ||
+	     (dw->rx_live_kept && ! _dw1000_rx_up(dw)) ||
 	     (status & (DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
 			DW1000_MSK_SYS_STATUS_ALL_RX_TO)));
 	if ((tx_completed && enable_late) || held_off) {

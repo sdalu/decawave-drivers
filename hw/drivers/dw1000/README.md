@@ -834,6 +834,20 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### Unreleased
+
+- Double buffered, `RXAUTR` clear: a frame's pass writes no early
+  `RXENAB` when a start was written over that frame since it landed
+  and a `TRXOFF` has taken that receiver down since
+  (`dw1000_txrx_idle()` while a send is on the air, or before the
+  pass). That receiver was on the other buffer; a bad-FCS frame it
+  took there, invisible to the pass, was cleared by the enable and
+  never reported. The receiver is now enabled at the end of the pass,
+  after the toggle, as beside a completion: that start finds the
+  `RXFCE` and the error's pass reports it through `rx_error`. A pass
+  with no start between its frame landing and the pass writes the same
+  SPI sequence as before.
+
 ### 1.9.0
 
 - The probe's `ROSTEPRX` line gains `carint=`, the frame's raw
