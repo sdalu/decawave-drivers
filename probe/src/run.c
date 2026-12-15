@@ -257,6 +257,7 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
                  p->dsend.cpu_period_us, p->interval_ms);
         break;
     case DW1000_PROBE_ROLE_RX:
+    case DW1000_PROBE_ROLE_TEMPERATURE:
         line_put(l, " seconds=%" PRIu32 " settle=%d interval_ms=%" PRIu32,
                  p->seconds, p->settle ? 1 : 0,
                  p->settle ? st->interval_ms : p->interval_ms);
@@ -268,10 +269,6 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
         else
             line_put(l, " settle_window_s=- settle_windows=-"
                      " settle_threshold_cdeg=- settle_give_up_s=-");
-        break;
-    case DW1000_PROBE_ROLE_TEMPERATURE:
-        line_put(l, " seconds=%" PRIu32 " interval_ms=%" PRIu32,
-                 p->seconds, p->interval_ms);
         break;
     case DW1000_PROBE_ROLE_SEQ_RECEIVE:
         line_put(l, " seconds=%" PRIu32, p->seconds);

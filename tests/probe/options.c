@@ -904,6 +904,28 @@ case_temperature(void)
     CHECK(o.params.seconds == 10);
     parse(ARGV("temperature", "1s", "2s"));
     WANT_USAGE("probe: temperature: one argument too many: '2s'");
+
+    /* --settle, as rx takes it: no duration with it. */
+    parse(ARGV("--settle", "temperature"));
+    WANT_GO_ON();
+    CHECK(o.params.settle && o.params.seconds == 0);
+    parse(ARGV("--settle", "temperature", "5s"));
+    WANT_USAGE("probe: temperature: <duration> does not go with --settle: "
+               "it samples until settled");
+    parse(ARGV("--settle", "temperature", "0s"));
+    WANT_USAGE("probe: temperature: <duration> does not go with --settle");
+    parse(ARGV("temperature", "--settle-window=10s", "--settle-windows=3",
+               "--settle-threshold=0.5", "--settle-give-up=1000s"));
+    WANT_GO_ON();
+    CHECK(o.params.settle && o.params.settle_params.window_s == 10 &&
+          o.params.settle_params.windows == 3 &&
+          o.params.settle_params.threshold_cdeg == 50 &&
+          o.params.settle_params.give_up_s == 1000);
+    parse(ARGV("--settle-give-up=1s", "temperature"));
+    WANT_USAGE("probe: temperature: these settle values cannot settle");
+    parse(ARGV("--settle", "tx", "3"));
+    WANT_USAGE("probe: tx: --settle does not apply (only to rx, "
+               "temperature)");
     return NULL;
 }
 
@@ -1369,9 +1391,9 @@ case_options_rx(void)
     WANT_USAGE("probe: rx: --settle-windows=17: a whole number, 2 to 16");
     parse(ARGV("--settle-give-up=1s", "rx"));
     WANT_USAGE("probe: rx: these settle values cannot settle");
-    parse(ARGV("--settle-window=5s", "temperature"));
-    WANT_USAGE("probe: temperature: --settle-window does not apply (only "
-               "to rx)");
+    parse(ARGV("--settle-window=5s", "tx", "3"));
+    WANT_USAGE("probe: tx: --settle-window does not apply (only "
+               "to rx, temperature)");
     parse(ARGV("--settle-threshold=x", "rx"));
     WANT_USAGE("probe: rx: --settle-threshold=x: degrees, two decimals at "
                "most");
@@ -1839,7 +1861,14 @@ case_params_line(void)
             "settle_window_s=-", NULL },
           " node=N4 role=rx run=" },
         { { "probe", "--node=N5", "temperature", "42s", NULL },
-          { "seconds=42", "interval_ms=1000", NULL },
+          { "seconds=42", "settle=0", "interval_ms=1000",
+            "settle_window_s=-", NULL },
+          " node=N5 role=temperature run=" },
+        { { "probe", "--node=N5", "--settle-window=10s", "temperature",
+            NULL },
+          { "seconds=0", "settle=1", "settle_window_s=10",
+            "settle_windows=4", "settle_threshold_cdeg=20",
+            "settle_give_up_s=900", NULL },
           " node=N5 role=temperature run=" },
         { { "probe", "--node=N6", "seq", "send", "4",
             "--leads=16ms,3ms", "--gap=12ms", "--rxon", "--idleoff",

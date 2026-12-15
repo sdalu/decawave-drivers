@@ -1665,7 +1665,9 @@ climbing 0.15 °C a window passes a step test indefinitely while moving
 there to refuse. The rule is `probe/src/settle.c`, free of the driver
 and tested on readings alone; it runs inside the rx role
 (`rx --settle`), because the receiver being on is what settles a die,
-and its windows are counted in readings, thirty at 1 Hz, so that it is
+and inside the temperature role (`temperature --settle`), the radio
+stopped, for the idle baseline a run starts from; its windows are
+counted in readings, thirty at 1 Hz, so that it is
 a pure function of what it was fed. Its output is a `SETTLE` line per
 window rather than a `TEMP` line per reading, which bounds a settle
 run's lines by its give-up time: thirty-two at the defaults, which a

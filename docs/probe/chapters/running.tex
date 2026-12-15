@@ -29,6 +29,7 @@ probe [options] --lead=T --gap=T dsend <count>
 probe [options] rx <duration>
 probe [options] --settle rx
 probe [options] temperature [<duration>]
+probe [options] --settle temperature
 probe [options] seq send <cycles>
 probe [options] seq receive <duration>
 probe [options] spitime calls <count>
@@ -53,7 +54,7 @@ probe [options] info | config | power
     \texttt{peer\_addr} & the responder's address; \texttt{twr init} only, and not \texttt{own\_addr}; \texttt{twr resp} answers whoever polls it and takes none \\
     \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}, \texttt{dsend}) to run; for \texttt{spitime calls} and \texttt{spitime events}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
     \texttt{reads} & \texttt{check}: the DEV\_ID reads of each bus check, 1 to 10000000, 10000 when left out (\cref{sec:running-check}) \\
-    \texttt{duration} & how long to listen (\texttt{rx}, \texttt{seq receive}) or sample (\texttt{temperature}), whole seconds with their unit (\texttt{60s}); a \texttt{temperature} run with none takes one reading \\
+    \texttt{duration} & how long to listen (\texttt{rx}, \texttt{seq receive}) or sample (\texttt{temperature}), whole seconds with their unit (\texttt{60s}); a \texttt{temperature} run with none takes one reading; none with \texttt{--settle} \\
     \texttt{cycles} & the cycles \texttt{seq send} sends (\cref{sec:running-seq}) \\
     \bottomrule
   \end{tabularx}
@@ -158,10 +159,11 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--io[=keep|rearm]} & \texttt{dsend} & listen between the sends, so that a peer's frames load this node: \texttt{keep} (the default) through the driver's keep-on, \texttt{rearm} from the callbacks, as the stacks do \\
     \texttt{--cpu=BUSY/PERIOD} & \texttt{dsend} & a thread above the sender, on its processor, busy BUSY of every PERIOD, two durations (\texttt{300us/1ms}) \\
     \texttt{--settle} & \texttt{rx} & listen until the die settles, not for \texttt{<duration>} \\
-    \texttt{--settle-window=T} & \texttt{rx} & window length, whole seconds (default \texttt{30s}) \\
-    \texttt{--settle-windows=N} & \texttt{rx} & windows whose means must agree (default 4) \\
-    \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
-    \texttt{--settle-give-up=T} & \texttt{rx} & stop trying after, whole seconds (default \texttt{900s}) \\
+     & \texttt{temperature} & sample, the radio stopped, until the die settles, not for \texttt{<duration>} \\
+    \texttt{--settle-window=T} & \texttt{rx}, \texttt{temperature} & window length, whole seconds (default \texttt{30s}) \\
+    \texttt{--settle-windows=N} & \texttt{rx}, \texttt{temperature} & windows whose means must agree (default 4) \\
+    \texttt{--settle-threshold=DEG} & \texttt{rx}, \texttt{temperature} & the spread of those means below (default 0.2) \\
+    \texttt{--settle-give-up=T} & \texttt{rx}, \texttt{temperature} & stop trying after, whole seconds (default \texttt{900s}) \\
     \texttt{--leads} \dots & \texttt{seq send} & \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--listen}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-seq}) \\
     \texttt{--air} & \texttt{check} & \texttt{spi\_tx} sends a frame every 32 reads: frames on the air \\
     \texttt{--force} & \texttt{check} & run on past a failed bring-up, to diagnose it \\
@@ -295,10 +297,12 @@ The \texttt{SETUP} line of a padded run carries \texttt{len=} (\cref{sec:output-
 
 Settling a node needs no peer, since its receiver being on is what heats it.
 A transmitter heats the far end instead.
+\texttt{temperature --settle} is the other side, the radio stopped: it samples until the die has settled idle, the baseline a run starts from.
 
 \begin{lstlisting}[style=sh]
 probe --node=rpi-d --settle rx                 # until settled, or 15 min
 probe --node=rpi-c --gap=10ms tx 3000          # 30 s of frames
+probe --node=rpi-d --settle temperature        # settled idle, or 15 min
 \end{lstlisting}
 
 \section{Delayed sends: \texttt{dsend}}\label{sec:running-lead}

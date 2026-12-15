@@ -98,7 +98,7 @@ struct dw1000_probe_params {
     uint32_t seconds;                  /**< rx, temperature, seq receive    */
     uint32_t interval_ms;              /**< between two TEMP samples        */
 
-    /* rx */
+    /* rx, temperature */
     bool     settle;                   /**< until the die settles           */
     struct dw1000_probe_settle_params settle_params;
 
@@ -192,7 +192,8 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  *                  interval_ms
  *     rx           seconds settle interval_ms settle_window_s
  *                  settle_windows settle_threshold_cdeg settle_give_up_s
- *     temperature  seconds interval_ms
+ *     temperature  seconds settle interval_ms settle_window_s
+ *                  settle_windows settle_threshold_cdeg settle_give_up_s
  *     seq send     cycles first_us fired_us gap_us rxon idleoff cancel len
  *                  listen_us listen_idle_us dsweep_us sweep_us onsweep_us
  *     seq receive  seconds
@@ -265,7 +266,7 @@ size_t dw1000_probe_cmd_format(char *buf, size_t len,
  *                  lat_p95_us lat_p99_us lat_max_us txstrt_p50_us
  *                  txstrt_p95_us txstrt_p99_us txstrt_max_us
  *     rx           failed elapsed_s received rejected overruns settle
- *     temperature  samples
+ *     temperature  samples settle
  *     seq send     frames sent late refused lost cancelled aired
  *     seq receive  failed elapsed_s received foreign rejected rej_sfdto
  *                  rej_phe rej_rfsl rej_fce rej_lde rej_filtered rej_cut

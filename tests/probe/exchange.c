@@ -106,7 +106,7 @@
  * the driver; here it only signals, because the probe's roles take the
  * events themselves, on their own thread (osal.h).
  *
- * The whole run is under alarm(20).
+ * The whole run is under alarm(40).
  */
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -4593,6 +4593,45 @@ step_temperature(struct stub *s)
     return temp_lines_increase();
 }
 
+/* temperature --settle: the radio stopped, a still die settles after
+ * two windows, the lines TEMP, two SETTLE, TEMP, the SETTLE lines the
+ * temperature role's and no sample; END says the verdict. */
+static const char *
+step_temperature_settle(struct stub *s)
+{
+    static const struct dw1000_probe_settle_params p = {
+	.interval_ms = 100, .window_s = 1, .windows = 2,
+	.threshold_cdeg = 20, .give_up_s = 4,
+    };
+    struct dw1000_probe_temperature_result r;
+
+    (void)s;
+    nlines = 0;
+    end_line[0] = '\0';
+    r = dw1000_probe_temperature_settle_run(&dw, &p, "T1", collect);
+
+    if (r.failed)
+	return "refused";
+    if (r.settle != DW1000_PROBE_SETTLE_SETTLED)
+	return REASON("a still die ended %s",
+		      dw1000_probe_settle_state_name(r.settle));
+    if (nlines != 4 || r.samples != 2)
+	return REASON("%u lines, %u samples, wanted TEMP, two SETTLE, TEMP",
+		      nlines, (unsigned)r.samples);
+    if (temp_elapsed_ds(lines[0]) != 0 || temp_elapsed_ds(lines[3]) < 0)
+	return REASON("not bracketed by TEMP: %s / %s", lines[0], lines[3]);
+    if (strstr(lines[1], "SETTLE window=1 ") != lines[1] ||
+	strstr(lines[1], " state=unsettled ") == NULL ||
+	strstr(lines[1], " role=temperature ") == NULL)
+	return REASON("first window: %s", lines[1]);
+    if (strstr(lines[2], "SETTLE window=2 ") != lines[2] ||
+	strstr(lines[2], " state=settled ") == NULL)
+	return REASON("second window: %s", lines[2]);
+    if (strstr(end_line, "END samples=2 settle=settled ") != end_line)
+	return REASON("END: %s", end_line);
+    return NULL;
+}
+
 /* An interval shorter than the roles' tick, 10 ms, is the one sampled:
  * a second's run holds about a hundred readings, where a wait bounded
  * by the 50 ms tick alone gives at most twenty-two. Forty leaves room
@@ -4676,6 +4715,10 @@ step_interval_refused(struct stub *s)
     if (!rx.failed || nlines != 0)
 	return REASON("rx under the settle rule: failed=%d, %u lines",
 		      (int)rx.failed, nlines);
+    t = dw1000_probe_temperature_settle_run(&dw, &wide, "T1", collect);
+    if (!t.failed || t.samples != 0 || nlines != 0)
+	return REASON("temperature under the settle rule: failed=%d, %u "
+		      "lines", (int)t.failed, nlines);
     return NULL;
 }
 
@@ -5138,14 +5181,38 @@ static const char *
 step_repro_temperature(struct stub *s)
 {
     static const char *const want[] = {
-	"seconds=0", "interval_ms=500", REPRO_COMMON, NULL,
+	"seconds=0", "settle=0", "interval_ms=500", "settle_window_s=-",
+	REPRO_COMMON, NULL,
     };
 
     (void)s;
     (void)repro_begin(DW1000_PROBE_ROLE_TEMPERATURE, 16436);
     repro_clear();
     (void)dw1000_probe_temperature_run(&dw, 0, 500, "T1", collect);
-    if (!repro_has(end_line, "samples=1"))
+    if (!repro_has(end_line, "samples=1") || !repro_has(end_line, "settle=-"))
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines, "T1",
+		       "temperature", want);
+}
+
+static const char *
+step_repro_temperature_settle(struct stub *s)
+{
+    static const struct dw1000_probe_settle_params settle = {
+	.interval_ms = 100, .window_s = 1, .windows = 2,
+	.threshold_cdeg = 20, .give_up_s = 4,
+    };
+    static const char *const want[] = {
+	"seconds=0", "settle=1", "interval_ms=100", "settle_window_s=1",
+	"settle_windows=2", "settle_threshold_cdeg=20", "settle_give_up_s=4",
+	REPRO_COMMON, NULL,
+    };
+
+    (void)s;
+    (void)repro_begin(DW1000_PROBE_ROLE_TEMPERATURE, 16436);
+    repro_clear();
+    (void)dw1000_probe_temperature_settle_run(&dw, &settle, "T1", collect);
+    if (!repro_has(end_line, "settle=settled"))
 	return REASON("END: %s", end_line);
     return repro_check(setup_line, params_line, end_line, end_lines, "T1",
 		       "temperature", want);
@@ -5161,8 +5228,10 @@ step_repro_no_run(struct stub *s)
     dw1000_probe_run_set(NULL);
     repro_clear();
     (void)dw1000_probe_temperature_run(&dw, 0, 500, "T1", collect);
-    if (strstr(params_line, "PARAMS seconds=0 interval_ms=500 channel=-") !=
-	params_line ||
+    if (strstr(params_line, "PARAMS seconds=0 settle=0 interval_ms=500"
+		       " settle_window_s=- settle_windows=-"
+		       " settle_threshold_cdeg=- settle_give_up_s=- channel=-")
+	!= params_line ||
 	strstr(params_line, " tx_power_req_db=- dblbuff=0 rxauto=0"
 		 " rearm_stamp=0 rt=- node=T1 role=temperature run=-\n"
 		 "PARAMS cmd_part=1/1 cmd=- node=T1 role=temperature run=-")
@@ -5173,7 +5242,7 @@ step_repro_no_run(struct stub *s)
 		 " node=T1 role=temperature run=-") == NULL)
 	return REASON("SETUP: %s", setup_line);
     if (end_lines != 1 ||
-	strcmp(end_line, "END samples=1 node=T1 role=temperature run=-") != 0)
+	strcmp(end_line, "END samples=1 settle=- node=T1 role=temperature run=-") != 0)
 	return REASON("END: %s", end_line);
     return NULL;
 }
@@ -5630,7 +5699,7 @@ main(void)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGALRM, on_alarm);
-    alarm(20);
+    alarm(40);
 
     if (!make_socket_dir("probe", dir, sizeof(dir), sockpath, sizeof(sockpath))) {
 	fprintf(stderr, "exchange: cannot make a socket directory\n");
@@ -5745,6 +5814,8 @@ main(void)
 	 step_rx_temp_receiver_on(&stub));
     step("rx ends when settled",      step_rx_settle(&stub));
     step("temperature samples",       step_temperature(&stub));
+    step("temperature ends when settled",
+	 step_temperature_settle(&stub));
     step("an interval below the tick is honoured",
 	 step_short_interval(&stub));
     step("an interval out of range is refused",
@@ -5761,6 +5832,8 @@ main(void)
     step("reproducible from its log: rx --settle", step_repro_rx(&stub));
     step("reproducible from its log: temperature",
 	 step_repro_temperature(&stub));
+    step("reproducible from its log: temperature --settle",
+	 step_repro_temperature_settle(&stub));
     step("no run described: the lines say so", step_repro_no_run(&stub));
 #if DW1000_WITH_ACCUMULATOR
     step("initiator: CIR lines between exchanges", step_init_cir(&stub));

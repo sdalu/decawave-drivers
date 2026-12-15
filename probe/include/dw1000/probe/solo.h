@@ -404,6 +404,8 @@ struct dw1000_probe_temperature_result {
     bool     failed;        /**< the sampling interval is out of range:
                                  refused before the SETUP line, nothing
                                  emitted                                   */
+    dw1000_probe_settle_state_t settle; /**< the verdict; SAMPLING when no
+                                 settle rule ran                           */
 };
 
 /**
@@ -418,6 +420,22 @@ struct dw1000_probe_temperature_result
 dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
                              uint32_t interval_ms, const char *node_name,
                              void (*emit_line)(const char *line));
+
+/**
+ * @brief Idle temperature role under the settle rule: radio stopped,
+ *        sample the die until it has settled, or the rule gives up.
+ *
+ * The same role as dw1000_probe_temperature_run(), with its end decided
+ * by @p params (which must be valid, dw1000_probe_settle_params_valid())
+ * rather than by a duration, and its readings taken every
+ * @p params->interval_ms, as dw1000_probe_rx_settle_run() does with the
+ * receiver on. Emits `TEMP` at the start, `SETTLE` per window, `TEMP` at
+ * the end; END carries `settle=`.
+ */
+struct dw1000_probe_temperature_result
+dw1000_probe_temperature_settle_run(
+    dw1000_t *dw, const struct dw1000_probe_settle_params *params,
+    const char *node_name, void (*emit_line)(const char *line));
 
 /*===========================================================================*/
 /* What the node is                                                          */

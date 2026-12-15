@@ -676,8 +676,12 @@ run_rx(const struct dw1000_probe_params *p)
 static int
 run_temperature(const struct dw1000_probe_params *p)
 {
-    (void)dw1000_probe_temperature_run(&dw0, p->seconds, p->interval_ms,
-                                       p_node, line_buf_append);
+    if (p->settle)
+        (void)dw1000_probe_temperature_settle_run(&dw0, &p->settle_params,
+                                                  p_node, line_buf_append);
+    else
+        (void)dw1000_probe_temperature_run(&dw0, p->seconds, p->interval_ms,
+                                           p_node, line_buf_append);
     line_buf_dump();
     return EXIT_OK;
 }

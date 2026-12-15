@@ -95,7 +95,9 @@ four, and a steady climb is exactly what the rule is there to refuse
   \item The rule is \texttt{probe/src/settle.c}, free of the driver and
     tested on readings alone.
   \item It runs inside the rx role (\texttt{rx --settle}), because the
-    receiver being on is what settles a die.
+    receiver being on is what settles a die; and inside the temperature
+    role (\texttt{temperature --settle}), the radio stopped, for the idle
+    baseline a run starts from, not the die a run measures with.
   \item Its windows are counted in readings, thirty at \qty{1}{\Hz}, so
     that it is a pure function of what it was fed.
   \item Its output is a \texttt{SETTLE} line per window rather than a

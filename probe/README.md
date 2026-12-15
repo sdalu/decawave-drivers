@@ -160,7 +160,8 @@ arguments:
   <duration>            rx: how long to listen; none with --settle; 1s to
                         4294967s
   <duration>            temperature: how long to sample; 0s, or none, one
-                        reading; 0s to 4294967s; default 0s
+                        reading; none with --settle; 0s to 4294967s; default
+                        0s
   <cycles>              seq send: the cycles to send; 1 to 4294967295
   <duration>            seq receive: how long to listen; 1s to 4294967s
   <count>               spitime calls, spitime events: the samples of each
@@ -247,17 +248,21 @@ options:
   --cpu=BUSY/PERIOD     dsend: a thread above the sender, on its processor,
                         busy BUSY of every PERIOD; 1us to 1s
   --settle              rx: listen until the die settles, not for <duration>
+  --settle              temperature: sample, the radio stopped, until the die
+                        settles, not for <duration>
   --settle-window=DURATION
-                        rx: a window's length, whole seconds; implies
-                        --settle; 1s to 4294967295s; default 30s
-  --settle-windows=N    rx: the windows whose means must agree; implies
-                        --settle; 2 to 16; default 4
+                        rx, temperature: a window's length, whole seconds;
+                        implies --settle; 1s to 4294967295s; default 30s
+  --settle-windows=N    rx, temperature: the windows whose means must agree;
+                        implies --settle; 2 to 16; default 4
   --settle-threshold=DEG
-                        rx: their spread below this, degrees, two decimals at
-                        most; implies --settle; 0.01 to 655.35; default 0.2
+                        rx, temperature: their spread below this, degrees, two
+                        decimals at most; implies --settle; 0.01 to 655.35;
+                        default 0.2
   --settle-give-up=DURATION
-                        rx: stop trying after this long, whole seconds;
-                        implies --settle; 1s to 4294967295s; default 900s
+                        rx, temperature: stop trying after this long, whole
+                        seconds; implies --settle; 1s to 4294967295s; default
+                        900s
   --leads=LONG,SHORT    seq send: the long and the short lead; the short at
                         least 1ms and below the long; 1us to 40ms; default
                         17ms,2ms
@@ -417,11 +422,14 @@ option nothing is written. Under `--cir` a POLL whose gap the CIR
 lines' write left too short for the listen goes after it, late.
 
 Settling a node needs no peer, since its receiver being on is what heats
-it; a transmitter heats the far end instead:
+it; a transmitter heats the far end instead. `temperature --settle` is
+the other side, the radio stopped: it samples until the die has settled
+idle, the baseline a run starts from:
 
 ```sh
 probe --node=rpi-d --settle rx                 # until settled, or 15 min
 probe --node=rpi-c --gap=10ms tx 3000          # 30 s of frames
+probe --node=rpi-d --settle temperature        # settled idle, or 15 min
 ```
 
 ### Delayed sends: `dsend`
@@ -810,7 +818,7 @@ Each role's own keys come first, then the ones every role has:
 | `tx` | `count gap_us jitter_us len interval_ms` |
 | `dsend` | `count gap_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
 | `rx` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
-| `temperature` | `seconds interval_ms` |
+| `temperature` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
 | `seq send` | `cycles first_us fired_us gap_us rxon idleoff cancel len listen_us listen_idle_us dsweep_us sweep_us onsweep_us` |
 | `seq receive` | `seconds` |
 | `spitime calls` | `side=calls count frame_wait_us event_wait_us` |
@@ -836,7 +844,7 @@ results as keys:
 | `tx` | `failed attempted started busy refused completed consumed consumed_in_send behind behind_slack_us behind_max_us` |
 | `dsend` | `tx`'s, then `late received stress_missed sends late_first late_retry lat_n lat_over lat_p50_us lat_p95_us lat_p99_us lat_max_us txstrt_p50_us txstrt_p95_us txstrt_p99_us txstrt_max_us` |
 | `rx` | `failed elapsed_s received rejected overruns settle` |
-| `temperature` | `samples` |
+| `temperature` | `samples settle` |
 | `seq send` | `frames sent late refused lost cancelled aired` |
 | `seq receive` | `failed elapsed_s received foreign rejected rej_sfdto rej_phe rej_rfsl rej_fce rej_lde rej_filtered rej_cut overrun` |
 | `spitime` | `framed ops kept dropped gave_up` |
@@ -860,7 +868,7 @@ it has no `len=` key.
 
 The roles a node runs alone emit `TEMP` lines instead: `elapsed_s=`,
 the die in hundredths of a degree (`temp_cdeg=`), the supply in
-millivolts (`vbat_mv=`), at the start, once a second and at the end. Under `--settle`, `rx` emits a
+millivolts (`vbat_mv=`), at the start, once a second and at the end. Under `--settle`, `rx` and `temperature` emit a
 `SETTLE` line per window in their place, closing on `state=settled` or
 `state=gave-up`. The `TEMP` lines of `rx`, and of `dsend` under `--io`, are
 all read with the receiver on, the first after it is started and the
@@ -1594,7 +1602,8 @@ option of a command line on the `PARAMS` line made from it.
   and none without `--io`, runs under a stress it stops after, and ends
   on the driver's counters and latency figures; that `rx` counts
   received and rejected frames apart, that `rx --settle` ends on the rule's verdict, and that
-  `temperature` samples as asked; and that the radio options take what
+  `temperature` samples as asked and `temperature --settle` ends on the
+  rule's verdict, its SETTLE lines no sample; and that the radio options take what
   the driver takes and refuse what it refuses, the combination
   included, and that the `SETUP` line follows a reconfiguration; and,
   built a third time with the accumulator read, that CIR mode writes

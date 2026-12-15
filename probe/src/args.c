@@ -106,6 +106,8 @@ dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
  * switches are theirs. */
 #define RECEIVING (TWR | C(RX) | C(SEQ_RECEIVE))
 #define SPITIME (C(SPITIME_CALLS) | C(SPITIME_EVENTS))
+/* The roles that can run until the die settles. */
+#define SETTLE  (C(RX) | C(TEMPERATURE))
 
 #define F(m)    ((uint16_t)offsetof(struct dw1000_probe_params, m))
 #define Z(m)    ((uint8_t)sizeof(((struct dw1000_probe_params *)0)->m))
@@ -149,7 +151,8 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .flags = POS | OPT, .cmds = C(TEMPERATURE), .offset = F(seconds),
       .size = Z(seconds), .unit_us = SEC, .def = "0s",
       .min = 0, .max = (uint64_t)(UINT32_MAX / 1000u) * SEC,
-      .help = "how long to sample; 0s, or none, one reading" },
+      .help = "how long to sample; 0s, or none, one reading; none with "
+              "--settle" },
     { .name = "cycles", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
       .cmds = C(SEQ_SEND), .offset = F(seq.cycles),
       .size = Z(seq.cycles), .min = 1, .max = UINT32_MAX,
@@ -322,30 +325,34 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .help = "a thread above the sender, on its processor, busy BUSY of "
               "every PERIOD" },
 
-    /* --- rx -------------------------------------------------------- */
+    /* --- rx, temperature: the settle rule -------------------------- */
     { .name = "settle", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
       .cmds = C(RX), .offset = F(settle), .size = Z(settle),
       .help = "listen until the die settles, not for <duration>" },
+    { .name = "settle", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = C(TEMPERATURE), .offset = F(settle), .size = Z(settle),
+      .help = "sample, the radio stopped, until the die settles, not for "
+              "<duration>" },
     { .name = "settle-window", .metavar = "DURATION",
       .type = DW1000_PROBE_ARG_DURATION, .flags = DW1000_PROBE_ARG_SETTLE,
-      .cmds = C(RX), .offset = F(settle_params.window_s),
+      .cmds = SETTLE, .offset = F(settle_params.window_s),
       .size = Z(settle_params.window_s), .unit_us = SEC,
       .min = 1ull * SEC, .max = (uint64_t)UINT32_MAX * SEC, .def = "30s",
       .help = "a window's length, whole seconds; implies --settle" },
     { .name = "settle-windows", .metavar = "N", .type = DW1000_PROBE_ARG_COUNT,
-      .flags = DW1000_PROBE_ARG_SETTLE, .cmds = C(RX),
+      .flags = DW1000_PROBE_ARG_SETTLE, .cmds = SETTLE,
       .offset = F(settle_params.windows), .size = Z(settle_params.windows),
       .min = 2, .max = DW1000_PROBE_SETTLE_WINDOWS_MAX, .def = "4",
       .help = "the windows whose means must agree; implies --settle" },
     { .name = "settle-threshold", .metavar = "DEG",
       .type = DW1000_PROBE_ARG_DEGREES, .flags = DW1000_PROBE_ARG_SETTLE,
-      .cmds = C(RX), .offset = F(settle_params.threshold_cdeg),
+      .cmds = SETTLE, .offset = F(settle_params.threshold_cdeg),
       .size = Z(settle_params.threshold_cdeg), .def = "0.2",
       .help = "their spread below this, degrees, two decimals at most; "
               "implies --settle" },
     { .name = "settle-give-up", .metavar = "DURATION",
       .type = DW1000_PROBE_ARG_DURATION, .flags = DW1000_PROBE_ARG_SETTLE,
-      .cmds = C(RX), .offset = F(settle_params.give_up_s),
+      .cmds = SETTLE, .offset = F(settle_params.give_up_s),
       .size = Z(settle_params.give_up_s), .unit_us = SEC,
       .min = 1ull * SEC, .max = (uint64_t)UINT32_MAX * SEC, .def = "900s",
       .help = "stop trying after this long, whole seconds; implies "
@@ -1044,6 +1051,25 @@ check_twr(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
     return refuse(err, len, cmd, NULL, NULL, "these twr values cannot run");
 }
 
+/* --settle against <duration>, and the rule's values: rx and
+ * temperature alike, @p does saying what the role does until then. */
+static int
+check_settle(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
+             const struct dw1000_probe_params *p, const char *does,
+             char *err, size_t len)
+{
+    if (!p->settle)
+        return 0;
+    if (dw1000_probe_args_given(a, "duration"))
+        return refuse(err, len, cmd, NULL, NULL, "<duration> does not go "
+                      "with --settle: it %s until settled", does);
+    if (!dw1000_probe_settle_params_valid(&p->settle_params))
+        return refuse(err, len, cmd, NULL, NULL, "these settle values "
+                      "cannot settle: the give-up must cover the windows, "
+                      "a window one reading");
+    return 0;
+}
+
 static int
 check(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
       const struct dw1000_probe_params *p, char *err, size_t len)
@@ -1075,14 +1101,10 @@ check(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
         if (!p->settle && !dw1000_probe_args_given(a, "duration"))
             return refuse(err, len, cmd, NULL, NULL, "needs <duration>, "
                           "or --settle");
-        if (p->settle && dw1000_probe_args_given(a, "duration"))
-            return refuse(err, len, cmd, NULL, NULL, "<duration> does not "
-                          "go with --settle: it listens until settled");
-        if (p->settle && !dw1000_probe_settle_params_valid(&p->settle_params))
-            return refuse(err, len, cmd, NULL, NULL, "these settle values "
-                          "cannot settle: the give-up must cover the "
-                          "windows, a window one reading");
-        return 0;
+        return check_settle(cmd, a, p, "listens", err, len);
+
+    case DW1000_PROBE_CMD_TEMPERATURE:
+        return check_settle(cmd, a, p, "samples", err, len);
 
     case DW1000_PROBE_CMD_SEQ_SEND:
         if (!dw1000_probe_seq_params_valid(&p->seq, &why))

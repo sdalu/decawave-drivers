@@ -1011,14 +1011,53 @@ dw1000_probe_rx_settle_run(dw1000_t *dw,
 /* temperature                                                          */
 /*======================================================================*/
 
-struct dw1000_probe_temperature_result
-dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
-                             uint32_t interval_ms, const char *node_name,
-                             void (*emit_line)(const char *line))
+/* Until the rule decides, the radio stopped: a reading every interval
+ * fed to the rule, not emitted, a SETTLE line per window. */
+static void
+temperature_settle(struct sampler *s,
+                   const struct dw1000_probe_settle_params *settle,
+                   struct dw1000_probe_temperature_result *r)
+{
+    struct dw1000_probe_settle rule;
+
+    dw1000_probe_settle_start(&rule, settle);
+    for (;;) {
+        dw1000_time_t at;
+        int16_t  temp;
+        uint16_t vbat;
+
+        if (sampler_due(s, &at, &temp, &vbat) &&
+            dw1000_probe_settle_feed(&rule, temp)
+            != DW1000_PROBE_SETTLE_SAMPLING) {
+            char line[DW1000_PROBE_RECORD_MAX];
+
+            dw1000_probe_settle_format(line, sizeof(line), &rule,
+                                       elapsed_ds(s, at), &s->origin);
+            s->emit_line(line);
+            r->settle = rule.state;
+            if (rule.state == DW1000_PROBE_SETTLE_SETTLED ||
+                rule.state == DW1000_PROBE_SETTLE_GAVE_UP)
+                return;
+        }
+        _dw1000_probe_events_wait(s->dw, sampler_wake(s, dw1000_now()));
+    }
+}
+
+/* One body for both temperature entry points: @p settle NULL is a run
+ * of @p seconds, sampled every @p interval_ms; otherwise the rule decides
+ * the end and the sampling interval. */
+static struct dw1000_probe_temperature_result
+temperature_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
+                const struct dw1000_probe_settle_params *settle,
+                const char *node_name, void (*emit_line)(const char *line))
 {
     struct dw1000_probe_temperature_result result = { 0 };
     struct dw1000_probe_params ran;
     struct sampler s;
+
+    result.settle = DW1000_PROBE_SETTLE_SAMPLING;
+    if (settle != NULL)
+        interval_ms = settle->interval_ms;
 
     /* Refused before the SETUP line: a refused run emits nothing. */
     if (!interval_valid(interval_ms)) {
@@ -1029,6 +1068,9 @@ dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
     _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_TEMPERATURE);
     ran.seconds     = seconds;
     ran.interval_ms = interval_ms;
+    ran.settle      = settle != NULL;
+    if (settle != NULL)
+        ran.settle_params = *settle;
     dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_NONE, false, 0);
     _dw1000_probe_events_start(dw);
@@ -1039,16 +1081,41 @@ dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
     sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_TEMPERATURE,
                   node_name, NULL, emit_line);
 
-    if (seconds > 0) {
+    if (settle != NULL) {
+        temperature_settle(&s, settle, &result);
+        sampler_end(&s);
+    } else if (seconds > 0) {
         sampler_wait_until(&s, s.start +
                            (dw1000_time_t)seconds * 1000000u, false);
         sampler_end(&s);
     }
 
+    /* TEMP lines alone: a SETTLE line is no sample. */
     result.samples = s.lines;
-    _dw1000_probe_end_emit(emit_line, &s.origin, "samples=%" PRIu32,
-                           result.samples);
+    _dw1000_probe_end_emit(emit_line, &s.origin,
+                           "samples=%" PRIu32 " settle=%s", result.samples,
+                           settle != NULL
+                           ? dw1000_probe_settle_state_name(result.settle)
+                           : "-");
     return result;
+}
+
+struct dw1000_probe_temperature_result
+dw1000_probe_temperature_run(dw1000_t *dw, uint32_t seconds,
+                             uint32_t interval_ms, const char *node_name,
+                             void (*emit_line)(const char *line))
+{
+    return temperature_run(dw, seconds, interval_ms, NULL, node_name,
+                           emit_line);
+}
+
+struct dw1000_probe_temperature_result
+dw1000_probe_temperature_settle_run(
+    dw1000_t *dw, const struct dw1000_probe_settle_params *params,
+    const char *node_name, void (*emit_line)(const char *line))
+{
+    return temperature_run(dw, 0, params->interval_ms, params, node_name,
+                           emit_line);
 }
 
 
