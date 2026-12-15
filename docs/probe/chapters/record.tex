@@ -292,7 +292,7 @@ role emits before anything else.
     codes, the SFD, both antenna delays and the transmit power.
   \item After the radio, the conditions it reads under:
     \texttt{dblbuff}, \texttt{rxauto}, \texttt{send}, \texttt{cir}, and
-    \texttt{payload} on a padded run.
+    \texttt{len} on a padded run.
 \end{itemize}
 The values are read back off the chip, the PAC apart: the chip holds a
 tuned \texttt{DRX\_TUNE2} word and not the size, so \texttt{pac} comes

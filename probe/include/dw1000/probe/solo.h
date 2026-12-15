@@ -222,15 +222,21 @@ struct dw1000_probe_tx_result {
  * schedule is deaf to the peer frames that land on its own sends"). A
  * @p jitter_us above dw1000_probe_tx_jitter_max_us() fails the run
  * before anything is sent.
+ *
+ * The frame is eight octets and the CRC, ten on the air; with @p len,
+ * DW1000_PROBE_LEN_MIN to DW1000_PROBE_LEN_MAX (`--len`), it is padded
+ * with zeros to that PSDU length, the CRC included; 0 sends it as it
+ * is. The SETUP line then says `len=`.
  */
 struct dw1000_probe_tx_result
 dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
-                    uint32_t jitter_us,
+                    uint32_t jitter_us, uint8_t len,
                     uint32_t interval_ms, const char *node_name,
                     void (*emit_line)(const char *line));
 
 /**
- * @brief The largest jitter the tx role takes at @p gap_us.
+ * @brief The largest jitter the tx role takes at @p gap_us, its frame
+ *        padded to @p len (0: its own length).
  *
  * The gap less the airtime of the role's frame
  * (dw1000_tx_get_frame_airtime(), rounded up to the microsecond), so
@@ -240,7 +246,7 @@ dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
  * airtime, which no jitter fits. Valid once the radio is configured.
  */
 uint32_t
-dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us);
+dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us, uint8_t len);
 
 /*===========================================================================*/
 /* dsend                                                                     */

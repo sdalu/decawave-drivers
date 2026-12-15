@@ -81,6 +81,9 @@ dw1000_probe_seq_params_valid(const struct dw1000_probe_seq_params *p,
         w = "the short lead from 1 ms (X's margin) and below the long one";
     else if (!ros_in_range(p->gap_us))
         w = "a gap from 1 us to 40 ms";
+    else if (p->len != 0 &&
+             (p->len < DW1000_PROBE_LEN_MIN || p->len > DW1000_PROBE_LEN_MAX))
+        w = "a frame length of 14 to 127 octets";
     else if (p->listen.listen_us == 0 && p->listen.idle_us != 0)
         w = "an idle after a listen needs the listen";
     else if (p->listen.listen_us > DW1000_PROBE_SEQ_LEAD_MAX_US ||
@@ -200,12 +203,14 @@ ros_banner(const struct dw1000_probe_seq_params *p, bool send,
         snprintf(line, sizeof(line),
                  "SEQ cycles=%" PRIu32 " first_us=%" PRIu32
                  " fired_us=%" PRIu32 " gap_us=%" PRIu32 " rxon=%d"
-                 " idleoff=%d cancel=%d listen_us=%s listen_idle_us=%s"
+                 " idleoff=%d cancel=%d len=%u listen_us=%s"
+                 " listen_idle_us=%s"
                  " dsweep_us=%s sweep_us=%s onsweep_us=%s"
                  " driver=%s app=%s"
                  " firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
                  p->cycles, p->first_us, p->fired_us, p->gap_us,
                  p->rxon ? 1 : 0, p->idleoff ? 1 : 0, p->cancel ? 1 : 0,
+                 (unsigned)p->len,
                  ros_list(listen, sizeof(listen), &p->listen.listen_us,
                           p->listen.listen_us != 0),
                  ros_list(idle, sizeof(idle), &p->listen.idle_us,
@@ -281,11 +286,17 @@ ros_rx_off(struct sender *s, struct attempt *a)
     a->t_off   = dw1000_now();
 }
 
-/* The next frame, numbered and written with its frame control. */
+/* The next frame, numbered, padded to the run's length and written
+ * with its frame control. */
 static void
 ros_load(struct sender *s, char kind, uint32_t lead_us)
 {
-    uint8_t f[DW1000_PROBE_SEQ_FRAME_LEN];
+    uint8_t      f[DW1000_PROBE_LEN_MAX - DW1000_CRC_LENGTH] = { 0 };
+    const size_t padded = s->p->len > DW1000_CRC_LENGTH
+                        ? (size_t)s->p->len - DW1000_CRC_LENGTH : 0;
+    const size_t n = padded > DW1000_PROBE_SEQ_FRAME_LEN &&
+                     padded <= sizeof(f)
+                   ? padded : DW1000_PROBE_SEQ_FRAME_LEN;
 
     s->seq++;
     f[0] = 'a'; f[1] = 'd'; f[2] = 'v';
@@ -294,8 +305,8 @@ ros_load(struct sender *s, char kind, uint32_t lead_us)
     put_u32le(&f[8], s->cycle);
     f[12] = s->index;
     put_u32le(&f[13], lead_us);
-    dw1000_tx_write_frame_data(s->dw, f, sizeof(f), 0);
-    (void)dw1000_tx_fctrl(s->dw, sizeof(f) + DW1000_CRC_LENGTH, 0,
+    dw1000_tx_write_frame_data(s->dw, f, n, 0);
+    (void)dw1000_tx_fctrl(s->dw, n + DW1000_CRC_LENGTH, 0,
                           DW1000_TX_IMMEDIATE);
 }
 
@@ -696,7 +707,7 @@ dw1000_probe_seq_send_run(dw1000_t *dw,
     _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_SEQ_SEND);
     ran.seq = *p;
     dw1000_probe_setup_emit(dw, &ran, node_name,
-                            DW1000_PROBE_SEND_DELAYED, false, 0);
+                            DW1000_PROBE_SEND_DELAYED, false, p->len);
     ros_banner(p, true, 0, &s.origin, emit_line);
     _dw1000_probe_events_start(dw);
 

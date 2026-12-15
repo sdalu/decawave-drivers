@@ -398,13 +398,37 @@ sampler_after_send(struct sampler *s)
 /* tx, dsend                                                            */
 /*======================================================================*/
 
-/* The tx and dsend roles' frame on the air, rounded up to the
- * microsecond. */
-static uint32_t
-tx_frame_air_us(dw1000_t *dw)
+/* The tx and dsend roles' frame: tx_payload, padded with zeros after it
+ * to a PSDU of @p len octets when that is longer (`--len`); the CRC the
+ * chip appends is not held. */
+struct tx_frame {
+    uint8_t data[DW1000_PROBE_LEN_MAX - DW1000_CRC_LENGTH];
+    size_t  n;
+};
+
+static void
+tx_frame_make(struct tx_frame *f, uint8_t len)
 {
+    const size_t padded = len > DW1000_CRC_LENGTH
+                        ? (size_t)len - DW1000_CRC_LENGTH : 0;
+
+    memset(f->data, 0, sizeof(f->data));
+    memcpy(f->data, tx_payload, sizeof(tx_payload));
+    f->n = padded > sizeof(tx_payload) && padded <= sizeof(f->data)
+         ? padded : sizeof(tx_payload);
+}
+
+/* The tx and dsend roles' frame of a PSDU length @p len (0: its own) on
+ * the air, rounded up to the microsecond. */
+static uint32_t
+tx_frame_air_us(dw1000_t *dw, uint8_t len)
+{
+    struct tx_frame f;
+
+    tx_frame_make(&f, len);
+
     const uint64_t ticks = dw1000_tx_get_frame_airtime(dw,
-                               sizeof(tx_payload) + DW1000_CRC_LENGTH);
+                               f.n + DW1000_CRC_LENGTH);
 
     return (uint32_t)((ticks * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
                       / DW1000_TIME_CLOCK_HZ);
@@ -424,13 +448,13 @@ tx_retry_us(uint32_t lead_us)
  * a stress the host cannot give (started otherwise, so that every frame
  * runs under it). */
 static enum dw1000_probe_tx_refusal
-tx_refusal(dw1000_t *dw, uint32_t gap_us, uint32_t jitter_us,
+tx_refusal(dw1000_t *dw, uint32_t gap_us, uint32_t jitter_us, uint8_t len,
            const struct dw1000_probe_dsend_params *p,
            uint32_t *step_us)
 {
     /* Past the gap less the airtime, a frame late in its slot and the
      * next early in its own overlap, and the second is refused. */
-    if (jitter_us > dw1000_probe_tx_jitter_max_us(dw, gap_us))
+    if (jitter_us > dw1000_probe_tx_jitter_max_us(dw, gap_us, len))
         return DW1000_PROBE_TX_REFUSED_JITTER;
 
     /* Listening between the sends the driver's way wants its keep-on:
@@ -449,19 +473,19 @@ tx_refusal(dw1000_t *dw, uint32_t gap_us, uint32_t jitter_us,
     return DW1000_PROBE_TX_REFUSED_NONE;
 }
 
-/* One frame, at once or @p lead_us ahead. */
+/* @p f, at once or @p lead_us ahead. */
 static int
-tx_send(dw1000_t *dw, uint32_t lead_us)
+tx_send(dw1000_t *dw, struct tx_frame *f, uint32_t lead_us)
 {
 #if DW1000_WITH_EXTENDED_SEND
     if (lead_us != 0) {
         /* A copy: the send writes the timestamp into the frame. */
-        uint8_t frame[sizeof(tx_payload)];
-        memcpy(frame, tx_payload, sizeof(frame));
+        uint8_t frame[sizeof(f->data)];
+        memcpy(frame, f->data, f->n);
 
         const uint32_t lead =
             (uint32_t)DW1000_USEC_TO_CLOCK((uint64_t)lead_us);
-        return dw1000_tx_extended_send(dw, frame, sizeof(frame),
+        return dw1000_tx_extended_send(dw, frame, f->n,
                      SOLO_TX_DELAYED_MODE, (size_t)0, lead,
                      dw1000_tx_retry_lead(lead));
     }
@@ -471,8 +495,7 @@ tx_send(dw1000_t *dw, uint32_t lead_us)
     /* Through the send, which refuses a busy transmitter before it
      * writes: written first, the data and frame control would land
      * under a frame still on the air (Errata TX-2). */
-    return dw1000_tx_send(dw, tx_payload, sizeof(tx_payload),
-                          DW1000_TX_IMMEDIATE);
+    return dw1000_tx_send(dw, f->data, f->n, DW1000_TX_IMMEDIATE);
 }
 
 #if DW1000_WITH_PROFILING && DW1000_WITH_EXTENDED_SEND
@@ -604,7 +627,8 @@ tx_end(dw1000_t *dw, dw1000_probe_role_t role,
  * slot. */
 static struct dw1000_probe_tx_result
 tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
-       uint32_t jitter_us, const struct dw1000_probe_dsend_params *p,
+       uint32_t jitter_us, uint8_t len,
+       const struct dw1000_probe_dsend_params *p,
        uint32_t interval_ms, const char *node_name,
        void (*emit_line)(const char *line))
 {
@@ -617,7 +641,7 @@ tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
 
     /* Refused before the SETUP line: a refused run emits nothing. */
     result.refusal = interval_valid(interval_ms)
-                   ? tx_refusal(dw, gap_us, jitter_us, p,
+                   ? tx_refusal(dw, gap_us, jitter_us, len, p,
                                 &result.stress_step_us)
                    : DW1000_PROBE_TX_REFUSED_INTERVAL;
     if (result.refusal != DW1000_PROBE_TX_REFUSED_NONE) {
@@ -633,12 +657,13 @@ tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
     ran.count       = count;
     ran.gap_us      = gap_us;
     ran.jitter_us   = jitter_us;
+    ran.len         = len;
     ran.dsend       = *p;
     ran.interval_ms = interval_ms;
     dw1000_probe_setup_emit(dw, &ran, node_name,
                             lead_us != 0 ? DW1000_PROBE_SEND_DELAYED
                                          : DW1000_PROBE_SEND_IMMEDIATE,
-                            false, 0);
+                            false, len);
     _dw1000_probe_events_start(dw);
 
     /* The receiver off, and kept off: this role heats the far end. */
@@ -677,7 +702,11 @@ tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
      * and the airtime before the frame is over. Under a jitter the next
      * slot may come early or late, so a frame below it may collide too,
      * and one above it may not. */
-    const uint32_t air_us  = tx_frame_air_us(dw);
+    struct tx_frame frame;
+
+    tx_frame_make(&frame, len);
+
+    const uint32_t air_us  = tx_frame_air_us(dw, len);
     const uint32_t busy_us = lead_us + air_us;
     result.behind_slack_us = gap_us > busy_us ? gap_us - busy_us : 0;
 
@@ -719,7 +748,7 @@ tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
          * those a receiver start takes over (the re-arm's), so that a
          * run tells the two apart. */
         const uint32_t consumed_at = dw1000_tx_get_consumed(dw);
-        const int      sent        = tx_send(dw, lead_us);
+        const int      sent        = tx_send(dw, &frame, lead_us);
         result.consumed_in_send += dw1000_tx_get_consumed(dw) - consumed_at;
         switch (sent) {
         case 0:
@@ -778,23 +807,23 @@ tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
 }
 
 uint32_t
-dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us)
+dw1000_probe_tx_jitter_max_us(dw1000_t *dw, uint32_t gap_us, uint8_t len)
 {
-    const uint32_t air_us = tx_frame_air_us(dw);
+    const uint32_t air_us = tx_frame_air_us(dw, len);
 
     return (gap_us > air_us) ? gap_us - air_us : 0;
 }
 
 struct dw1000_probe_tx_result
 dw1000_probe_tx_run(dw1000_t *dw, long count, uint32_t gap_us,
-                    uint32_t jitter_us,
+                    uint32_t jitter_us, uint8_t len,
                     uint32_t interval_ms, const char *node_name,
                     void (*emit_line)(const char *line))
 {
     static const struct dw1000_probe_dsend_params now = { 0 };
 
-    return tx_run(dw, DW1000_PROBE_ROLE_TX, count, gap_us, jitter_us, &now,
-                  interval_ms, node_name, emit_line);
+    return tx_run(dw, DW1000_PROBE_ROLE_TX, count, gap_us, jitter_us, len,
+                  &now, interval_ms, node_name, emit_line);
 }
 
 #if DW1000_WITH_EXTENDED_SEND
@@ -804,7 +833,7 @@ dw1000_probe_dsend_run(dw1000_t *dw, long count, uint32_t gap_us,
                        uint32_t interval_ms, const char *node_name,
                        void (*emit_line)(const char *line))
 {
-    return tx_run(dw, DW1000_PROBE_ROLE_DSEND, count, gap_us, 0, p,
+    return tx_run(dw, DW1000_PROBE_ROLE_DSEND, count, gap_us, 0, 0, p,
                   interval_ms, node_name, emit_line);
 }
 #endif

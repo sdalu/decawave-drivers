@@ -153,7 +153,7 @@ static const struct {
     { "antenna-delay",    "16000"     },
     { "tx-antenna-delay", "16001"     },
     { "rx-antenna-delay", "16002"     },
-    { "payload",          "60"        },
+    { "len",              "60"        },
     { "reply-lead",       "3ms"       },
     { "reply-wait",       "3ms"       },
     { "jitter",           "100us"     },
@@ -714,7 +714,8 @@ case_defaults(void)
     CHECK(strcmp(o.prog, "probe") == 0);
     CHECK(o.action == ACTION_ROLE && o.args.cmd == DW1000_PROBE_CMD_RX);
     CHECK(o.params.twr.warmup == td.warmup && !o.params.twr.ss &&
-          !o.params.twr.cir && o.params.twr.payload == 0);
+          !o.params.twr.cir && o.params.twr.len == 0 &&
+          o.params.len == 0 && o.params.seq.len == 0);
     CHECK(o.params.twr.gap_us == td.gap_us &&
           o.params.twr.listen_frame == DW1000_PROBE_TWR_FRAME_NONE &&
           o.params.twr.listen.listen_us == 0 &&
@@ -1097,26 +1098,43 @@ case_options_twr(void)
     parse(ARGV("--warmup=0", "twr", "init", "1", "2", "3"));
     WANT_GO_ON();
     CHECK(o.params.twr.warmup == 0);
-    parse(ARGV("--ss", "--payload=60", "twr", "resp", "1", "3"));
+    parse(ARGV("--ss", "--len=60", "twr", "resp", "1", "3"));
     WANT_GO_ON();
-    CHECK(o.params.twr.ss && o.params.twr.payload == 60);
+    CHECK(o.params.twr.ss && o.params.twr.len == 60);
     /* The ranges: the shortest frame's 14 octets to a standard frame's
      * 127; a warm-up up to 100000. */
-    parse(ARGV("--payload=14", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--len=14", "twr", "init", "1", "2", "3"));
     WANT_GO_ON();
-    parse(ARGV("--payload=127", "twr", "resp", "1", "3"));
+    parse(ARGV("--len=127", "twr", "resp", "1", "3"));
     WANT_GO_ON();
-    CHECK(o.params.twr.payload == 127);
-    parse(ARGV("--payload=13", "twr", "init", "1", "2", "3"));
-    WANT_USAGE("probe: twr init: --payload=13: a whole number, 14 to 127");
-    parse(ARGV("--payload=128", "twr", "resp", "1", "3"));
-    WANT_USAGE("probe: twr resp: --payload=128: a whole number, 14 to 127");
+    CHECK(o.params.twr.len == 127);
+    parse(ARGV("--len=13", "twr", "init", "1", "2", "3"));
+    WANT_USAGE("probe: twr init: --len=13: a whole number, 14 to 127");
+    parse(ARGV("--len=128", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: --len=128: a whole number, 14 to 127");
     parse(ARGV("--warmup=100001", "twr", "init", "1", "2", "3"));
     WANT_USAGE("probe: twr init: --warmup=100001: a whole number, 0 to "
                "100000");
-    parse(ARGV("--payload=100", "tx", "1"));
-    WANT_USAGE("probe: tx: --payload does not apply (only to twr init, twr "
-               "resp)");
+    /* --len is one meaning for twr, tx and seq send, each its own
+     * field; --payload is no option. */
+    parse(ARGV("--len=100", "tx", "1"));
+    WANT_GO_ON();
+    CHECK(o.params.len == 100 && o.params.twr.len == 0 &&
+          o.params.seq.len == 0);
+    parse(ARGV("--len=127", "seq", "send", "1"));
+    WANT_GO_ON();
+    CHECK(o.params.seq.len == 127 && o.params.len == 0);
+    parse(ARGV("--len=13", "tx", "1"));
+    WANT_USAGE("probe: tx: --len=13: a whole number, 14 to 127");
+    parse(ARGV("--len=128", "seq", "send", "1"));
+    WANT_USAGE("probe: seq send: --len=128: a whole number, 14 to 127");
+    parse(ARGV("--len=100", "rx", "5s"));
+    WANT_USAGE("probe: rx: --len does not apply (only to twr init, twr "
+               "resp, tx, seq send)");
+    parse(ARGV("--len=100", "dsend", "--lead=1ms", "--gap=10ms", "1"));
+    WANT_USAGE("probe: dsend: --len does not apply");
+    parse(ARGV("--payload=100", "twr", "resp", "1", "3"));
+    WANT_USAGE("probe: twr resp: unknown option --payload=100");
     parse(ARGV("--warmup=3", "twr", "resp", "1", "3"));
     WANT_USAGE("probe: twr resp: --warmup does not apply (only to twr "
                "init)");
@@ -1775,9 +1793,9 @@ case_params_line(void)
             "--prf=16", "--code=3", "--bitrate=850", "--preamble=1024",
             "--pac=32", "--sfd=decawave", "--antenna-delay=16000",
             "--no-dblbuff", "--rxauto", "--rearm-stamp", "--rt", "--ss",
-            "--warmup=7", "--payload=40", "--gap=30ms",
+            "--warmup=7", "--len=40", "--gap=30ms",
             "twr", "init", "0xc939", "0x1234", "9", NULL },
-          { "count=9", "warmup=7", "ss=1", "cir=0", "payload=40",
+          { "count=9", "warmup=7", "ss=1", "cir=0", "len=40",
             "own_addr=0xc939", "peer_addr=0x1234", "gap_us=30000",
             "channel=2", "bitrate=850", "prf=16", "preamble=1024", "pac=32",
             "tx_code=3", "rx_code=3", "sfd=decawave", "tx_antd=16000",
@@ -1785,11 +1803,11 @@ case_params_line(void)
             "rxauto=1", "rearm_stamp=1", "rt=1", NULL },
           " node=N1 role=twr end=init run=" },
         { { "probe", "--node=N2", "--reply-wait=8ms",
-            "--listen=report:500us,100us", "--payload=60", "--tx-code=9",
+            "--listen=report:500us,100us", "--len=60", "--tx-code=9",
             "--rx-code=11", "--tx-antenna-delay=16001",
             "--rx-antenna-delay=16002",
             "twr", "resp", "0xc939", "50", NULL },
-          { "count=50", "ss=0", "payload=60", "own_addr=0xc939",
+          { "count=50", "ss=0", "len=60", "own_addr=0xc939",
             "reply=wait", "reply_us=8000", "listen=report", "listen_us=500",
             "listen_idle_us=100", "tx_code=9", "rx_code=11",
             "tx_antd=16001", "rx_antd=16002", "tx_power_req_db=auto",
@@ -1797,8 +1815,11 @@ case_params_line(void)
           " node=N2 role=twr end=resp run=" },
         { { "probe", "--node=N3", "--gap=25ms", "--jitter=700us", "tx", "40",
             NULL },
-          { "count=40", "gap_us=25000", "jitter_us=700", "interval_ms=1000",
-            NULL },
+          { "count=40", "gap_us=25000", "jitter_us=700", "len=0",
+            "interval_ms=1000", NULL },
+          " node=N3 role=tx run=" },
+        { { "probe", "--node=N3", "--len=127", "tx", "40", NULL },
+          { "count=40", "len=127", NULL },
           " node=N3 role=tx run=" },
         { { "probe", "--node=N3", "--lead=3ms", "--io=rearm",
             "--cpu=100us/1ms", "--gap=4ms", "dsend", "40", NULL },
@@ -1823,9 +1844,10 @@ case_params_line(void)
         { { "probe", "--node=N6", "seq", "send", "4",
             "--leads=16ms,3ms", "--gap=12ms", "--rxon", "--idleoff",
             "--cancel", "--dsweep=5ms,6ms", "--sweep=0.5ms",
-            "--onsweep=1ms,2ms,3ms", "--listen=400us,50us", NULL },
+            "--onsweep=1ms,2ms,3ms", "--listen=400us,50us", "--len=127",
+            NULL },
           { "cycles=4", "first_us=16000", "fired_us=3000",
-            "gap_us=12000", "rxon=1", "idleoff=1", "cancel=1",
+            "gap_us=12000", "rxon=1", "idleoff=1", "cancel=1", "len=127",
             "listen_us=400", "listen_idle_us=50",
             "dsweep_us=5000,6000", "sweep_us=500",
             "onsweep_us=1000,2000,3000", NULL },

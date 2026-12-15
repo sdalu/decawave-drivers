@@ -69,7 +69,7 @@
  * anything is emitted. The initiator prints the mode REPORT brought, in
  * each of the three.
  *
- * And padding (dw1000_probe_twr_params::payload), each end on its own:
+ * And padding (dw1000_probe_twr_params::len), each end on its own:
  * the initiator's POLL and FINAL, the responder's RESPONSE and REPORT,
  * every one at the padded length on the medium and at its own length
  * without the option; padded frames from the far end taken, their pad
@@ -2343,7 +2343,7 @@ init_payload_run(struct stub *s, bool ss, uint8_t payload, size_t peer_pad)
     struct dw1000_probe_twr_params p = *twr_params(2, ss, 1);
     struct dw1000_probe_twr_init_result r;
 
-    p.payload = payload;
+    p.len = payload;
     model_rx(&init_diag, -1745, NULL);
     peer_set(s, PEER_ANSWERS, ss);
     pthread_mutex_lock(&s->lock);
@@ -2357,7 +2357,7 @@ init_payload_run(struct stub *s, bool ss, uint8_t payload, size_t peer_pad)
     return r;
 }
 
-/* --payload at the initiator, both exchanges: every POLL and FINAL it
+/* --len at the initiator, both exchanges: every POLL and FINAL it
  * puts on the medium is PAYLOAD_TEST octets, where without it they are
  * the 14 of a header and its CRC; the RESPONSE and REPORT of a stand-in
  * padding its own are taken, their pad ignored; and the records are the
@@ -2415,17 +2415,17 @@ step_init_payload(struct stub *s)
 
 	    r = init_payload_run(s, ss, want_len, 0);
 	    if (r.attempted != 2 || r.ok != 2)
-		return REASON("%s payload %u: attempted=%u ok=%u",
+		return REASON("%s len %u: attempted=%u ok=%u",
 			      ss ? "ss" : "ds", (unsigned)want_len,
 			      r.attempted, r.ok);
 	    n = tx_frames(s, 'P', want_len, &all);
 	    if (n != 3 || !all)
-		return REASON("%s payload %u: %u POLLs, not all of %u octets",
+		return REASON("%s len %u: %u POLLs, not all of %u octets",
 			      ss ? "ss" : "ds", (unsigned)want_len, n,
 			      (unsigned)want_len);
 	    n = tx_frames(s, 'F', want_len, &all);
 	    if (n != (ss ? 0u : 3u) || !all)
-		return REASON("%s payload %u: %u FINALs, not all of %u octets",
+		return REASON("%s len %u: %u FINALs, not all of %u octets",
 			      ss ? "ss" : "ds", (unsigned)want_len, n,
 			      (unsigned)want_len);
 	}
@@ -2462,7 +2462,7 @@ step_init_payload(struct stub *s)
     return NULL;
 }
 
-/* --payload at the responder: a frame is padded to L only when it is
+/* --len at the responder: a frame is padded to L only when it is
  * shorter, so its RESPONSE is max(14, L) octets on the medium and its
  * REPORT max(60, L), where without it they are 14 and 60; L is swept
  * across both frames' own lengths and either side of REPORT's. A padded
@@ -2471,7 +2471,7 @@ step_init_payload(struct stub *s)
 static const char *
 step_resp_payload(struct stub *s)
 {
-    static const struct { uint8_t payload; size_t resp, report; } t[] = {
+    static const struct { uint8_t len; size_t resp, report; } t[] = {
 	{ 0,            12 + DW1000_CRC_LENGTH, 12 + 46 + DW1000_CRC_LENGTH },
 	{ 14,           14,                     60                          },
 	{ 20,           20,                     60                          },
@@ -2486,11 +2486,11 @@ step_resp_payload(struct stub *s)
 	struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
 	struct dw1000_probe_twr_resp_result r;
 	const uint32_t xseq = 0x01020304u;
-	const size_t   pad  = t[k].payload;
+	const size_t   pad  = t[k].len;
 	unsigned n;
 	bool     all;
 
-	p.payload = t[k].payload;
+	p.len = t[k].len;
 	pthread_mutex_lock(&s->lock);
 	s->queued = s->sent = 0;
 	s->peer        = PEER_OFF;
@@ -2513,17 +2513,17 @@ step_resp_payload(struct stub *s)
 
 	if (r.polled != 1 || r.answered != 1 || nlines != 2 ||
 	    !has(lines[0], "heard=pf") || !has(lines[0], "sent=rt"))
-	    return REASON("payload %u: polled=%u answered=%u: %s",
-			  (unsigned)t[k].payload, (unsigned)r.polled,
+	    return REASON("len %u: polled=%u answered=%u: %s",
+			  (unsigned)t[k].len, (unsigned)r.polled,
 			  (unsigned)r.answered, lines[0]);
 	n = tx_frames(s, 'R', t[k].resp, &all);
 	if (n != 1 || !all)
-	    return REASON("payload %u: %u RESPONSEs, not all of %zu octets",
-			  (unsigned)t[k].payload, n, t[k].resp);
+	    return REASON("len %u: %u RESPONSEs, not all of %zu octets",
+			  (unsigned)t[k].len, n, t[k].resp);
 	n = tx_frames(s, 'T', t[k].report, &all);
 	if (n != 1 || !all)
-	    return REASON("payload %u: %u REPORTs, not all of %zu octets",
-			  (unsigned)t[k].payload, n, t[k].report);
+	    return REASON("len %u: %u REPORTs, not all of %zu octets",
+			  (unsigned)t[k].len, n, t[k].report);
     }
     return NULL;
 }
@@ -2735,9 +2735,9 @@ step_twr_params_valid(struct stub *s)
     REFUSED("gap_us = poll_timeout_us", gap_us = ok.poll_timeout_us);
     /* A padded length shorter than the shortest frame, or past a
      * standard frame. */
-    REFUSED("payload 13",               payload = DW1000_PROBE_TWR_PAYLOAD_MIN - 1);
-    REFUSED("payload 128",              payload = DW1000_PROBE_TWR_PAYLOAD_MAX + 1);
-    REFUSED("payload 1",                payload = 1);
+    REFUSED("len 13",                   len = DW1000_PROBE_LEN_MIN - 1);
+    REFUSED("len 128",                  len = DW1000_PROBE_LEN_MAX + 1);
+    REFUSED("len 1",                    len = 1);
     /* A reply mode out of range, a value for `immediate`, and a reply
      * time below the host's setup or past the frame timeout less it. */
     REFUSED("reply __COUNT",            reply = DW1000_PROBE_REPLY__COUNT);
@@ -2769,12 +2769,12 @@ step_twr_params_valid(struct stub *s)
     if (!dw1000_probe_twr_params_valid(&p))
 	return REASON("frame_timeout_us 65535 was refused");
     p = ok;
-    p.payload = DW1000_PROBE_TWR_PAYLOAD_MIN;
+    p.len = DW1000_PROBE_LEN_MIN;
     if (!dw1000_probe_twr_params_valid(&p))
-	return REASON("payload %d was refused", DW1000_PROBE_TWR_PAYLOAD_MIN);
-    p.payload = DW1000_PROBE_TWR_PAYLOAD_MAX;
+	return REASON("len %d was refused", DW1000_PROBE_LEN_MIN);
+    p.len = DW1000_PROBE_LEN_MAX;
     if (!dw1000_probe_twr_params_valid(&p))
-	return REASON("payload %d was refused", DW1000_PROBE_TWR_PAYLOAD_MAX);
+	return REASON("len %d was refused", DW1000_PROBE_LEN_MAX);
 #if DW1000_WITH_ACCUMULATOR
     p = ok;
     p.cir = true;
@@ -3370,8 +3370,8 @@ step_tx(struct stub *s)
 
     (void)s;
     nlines = 0;
-    r = dw1000_probe_tx_run(&dw, 5, 2000, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
-			    "T1", collect);
+    r = dw1000_probe_tx_run(&dw, 5, 2000, 0, 0,
+			    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1", collect);
 
     if (r.attempted != 5 || r.started != 5 || r.completed != 5)
 	return REASON("attempted=%u started=%u completed=%u, wanted 5 each",
@@ -3384,6 +3384,61 @@ step_tx(struct stub *s)
 	return REASON("first line is not TEMP at 0.0: %s", lines[0]);
     if (temp_elapsed_ds(lines[nlines - 1]) < 0)
 	return REASON("last line is not TEMP: %s", lines[nlines - 1]);
+    return NULL;
+}
+
+/* The tx role's --len: every frame on the medium the role's eight
+ * octets and the CRC, 10, without it; with it, that PSDU length, the
+ * eight octets first and zeros after them, and the SETUP line saying
+ * len=; the largest jitter is the gap less that frame's airtime. */
+static const char *
+step_tx_len(struct stub *s)
+{
+    static const uint8_t lens[] = { 0, DW1000_PROBE_LEN_MIN, 60,
+				    DW1000_PROBE_LEN_MAX };
+
+    for (size_t k = 0; k < sizeof(lens) / sizeof(lens[0]); k++) {
+	const size_t want = lens[k] != 0 ? lens[k] : 8 + DW1000_CRC_LENGTH;
+	struct dw1000_probe_tx_result r;
+	unsigned i, n;
+
+	pthread_mutex_lock(&s->lock);
+	s->ntx = 0;
+	pthread_mutex_unlock(&s->lock);
+	setup_line[0] = '\0';
+	nlines = 0;
+	r = dw1000_probe_tx_run(&dw, 3, 3000, 0, lens[k],
+				DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1",
+				collect);
+	if (r.failed || r.started != 3 || r.completed != 3)
+	    return REASON("len %u: failed=%d started=%u completed=%u",
+			  (unsigned)lens[k], (int)r.failed,
+			  (unsigned)r.started, (unsigned)r.completed);
+	pthread_mutex_lock(&s->lock);
+	n = s->ntx;
+	for (i = 0; i < n && i < TX_AT_MAX; i++)
+	    if (s->tx_len[i] != want ||
+		memcmp(s->tx_hdr[i], "PROBETX!\0\0\0\0",
+		       want > 12 ? 12 : 8) != 0)
+		break;
+	pthread_mutex_unlock(&s->lock);
+	if (n != 3 || i != n)
+	    return REASON("len %u: %u frames, frame %u not %zu octets of "
+			  "PROBETX! and zeros", (unsigned)lens[k], n, i,
+			  want);
+	if ((lens[k] != 0) != (strstr(setup_line, " len=") != NULL))
+	    return REASON("len %u: SETUP %s", (unsigned)lens[k], setup_line);
+
+	const uint64_t air = dw1000_tx_get_frame_airtime(&dw, want);
+	const uint32_t air_us =
+	    (uint32_t)((air * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
+		       / DW1000_TIME_CLOCK_HZ);
+	if (dw1000_probe_tx_jitter_max_us(&dw, 20000, lens[k]) !=
+	    20000 - air_us)
+	    return REASON("len %u: the largest jitter is not the gap less "
+			  "the %" PRIu32 " us airtime", (unsigned)lens[k],
+			  air_us);
+    }
     return NULL;
 }
 
@@ -3409,19 +3464,19 @@ step_tx_jitter(struct stub *s)
     const uint32_t air_us =
 	(uint32_t)((air * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
 		   / DW1000_TIME_CLOCK_HZ);
-    const uint32_t max  = dw1000_probe_tx_jitter_max_us(&dw, gap);
+    const uint32_t max  = dw1000_probe_tx_jitter_max_us(&dw, gap, 0);
 
     if (max != gap - air_us)
 	return REASON("largest jitter %" PRIu32 " us, want the gap less the"
 		      " %" PRIu32 " us airtime", max, air_us);
-    if (dw1000_probe_tx_jitter_max_us(&dw, air_us) != 0)
+    if (dw1000_probe_tx_jitter_max_us(&dw, air_us, 0) != 0)
 	return "a jitter was allowed at a gap no longer than the airtime";
 
     pthread_mutex_lock(&s->lock);
     s->ntx = 0;
     pthread_mutex_unlock(&s->lock);
     nlines = 0;
-    r = dw1000_probe_tx_run(&dw, n, gap, max + 1,
+    r = dw1000_probe_tx_run(&dw, n, gap, max + 1, 0,
 			    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1", collect);
     if (!r.failed || r.attempted != 0 ||
 	r.refusal != DW1000_PROBE_TX_REFUSED_JITTER)
@@ -3440,7 +3495,7 @@ step_tx_jitter(struct stub *s)
     pthread_mutex_unlock(&s->lock);
     nlines = 0;
     m0 = host_us();
-    r = dw1000_probe_tx_run(&dw, n, gap, max,
+    r = dw1000_probe_tx_run(&dw, n, gap, max, 0,
 			    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1", collect);
     pthread_mutex_lock(&s->lock);
     got = s->ntx;
@@ -3500,7 +3555,7 @@ step_tx_behind(struct stub *s)
 		   / DW1000_TIME_CLOCK_HZ);
 
     nlines = 0;
-    r = dw1000_probe_tx_run(&dw, n, gap, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+    r = dw1000_probe_tx_run(&dw, n, gap, 0, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
 			    "T1", collect);
     if (r.failed || r.started != n)
 	return REASON("alone: failed=%d started=%u, wanted %u started",
@@ -3517,7 +3572,7 @@ step_tx_behind(struct stub *s)
     stall.hold_us = 45000;
     stall.armed   = true;
     nlines = 0;
-    r = dw1000_probe_tx_run(&dw, n, gap, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+    r = dw1000_probe_tx_run(&dw, n, gap, 0, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
 			    "T1", collect);
     stall.armed = false;
     if (r.failed || r.attempted != n)
@@ -3545,7 +3600,7 @@ step_tx_behind_samples(struct stub *s)
     (void)s;
     nlines = 0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    r = dw1000_probe_tx_run(&dw, 20000, 0, 0, interval_ms, "T1", collect);
+    r = dw1000_probe_tx_run(&dw, 20000, 0, 0, 0, interval_ms, "T1", collect);
     clock_gettime(CLOCK_MONOTONIC, &t1);
 
     const long ran_ms = (long)(t1.tv_sec - t0.tv_sec) * 1000 +
@@ -3627,7 +3682,7 @@ sample_after_send_once(struct stub *s, bool *missed)
     stall.ended_us = 0;
     stall.armed    = true;
     const uint64_t due_min = host_us() + SAMPLE_SEND_INTERVAL_MS * 1000u;
-    r = dw1000_probe_tx_run(&dw, n, SAMPLE_SEND_GAP_US, 0,
+    r = dw1000_probe_tx_run(&dw, n, SAMPLE_SEND_GAP_US, 0, 0,
 			    SAMPLE_SEND_INTERVAL_MS, "T1", collect_order);
     stall.armed = false;
     if (r.failed || r.attempted != n || stall.ended_us == 0)
@@ -3682,7 +3737,7 @@ step_tx_overdue_completes(struct stub *s)
     s->done_first = true;
     pthread_mutex_unlock(&s->lock);
     nlines = 0;
-    r = dw1000_probe_tx_run(&dw, n, 0, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+    r = dw1000_probe_tx_run(&dw, n, 0, 0, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
 			    "T1", collect);
     pthread_mutex_lock(&s->lock);
     s->done_first = false;
@@ -3716,8 +3771,8 @@ step_tx_edge_lost(struct stub *s)
     (void)s;
     nlines = 0;
     atomic_store(&edges_lost, true);
-    r = dw1000_probe_tx_run(&dw, n, 5000, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
-			    "T1", collect);
+    r = dw1000_probe_tx_run(&dw, n, 5000, 0, 0,
+			    DW1000_PROBE_SAMPLE_INTERVAL_MS, "T1", collect);
     atomic_store(&edges_lost, false);
     if (r.failed || r.attempted != n)
 	return REASON("failed=%d attempted=%u, wanted %u attempted",
@@ -3752,7 +3807,7 @@ step_tx_on_air(struct stub *s)
     pthread_mutex_unlock(&s->lock);
 
     nlines = 0;
-    r = dw1000_probe_tx_run(&dw, n, 0, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
+    r = dw1000_probe_tx_run(&dw, n, 0, 0, 0, DW1000_PROBE_SAMPLE_INTERVAL_MS,
 			    "T1", collect);
 
     pthread_mutex_lock(&s->lock);
@@ -4597,7 +4652,7 @@ step_interval_refused(struct stub *s)
 			  bad[i], dw1000_probe_sampled_lines(1, bad[i]));
 
 	nlines = 0;
-	tx = dw1000_probe_tx_run(&dw, 1, 2000, 0, bad[i], "T1", collect);
+	tx = dw1000_probe_tx_run(&dw, 1, 2000, 0, 0, bad[i], "T1", collect);
 	if (!tx.failed || tx.refusal != DW1000_PROBE_TX_REFUSED_INTERVAL ||
 	    tx.attempted != 0 || nlines != 0)
 	    return REASON("tx at %" PRIu32 ": failed=%d refusal=%d"
@@ -4844,7 +4899,7 @@ step_radio_line(struct stub *s)
     dw1000_probe_radio_format(line, sizeof(line), &dw,
 			      DW1000_PROBE_SEND_IMMEDIATE, false,
 			      PAYLOAD_TEST, NULL, &o);
-    if (strstr(line, " send=immediate cir=0 payload=100 driver=") == NULL)
+    if (strstr(line, " send=immediate cir=0 len=100 driver=") == NULL)
 	return REASON("a padded run's SETUP: %s", line);
     /* A role that sends nothing prints the absent value. */
     dw1000_probe_radio_format(line, sizeof(line), &dw,
@@ -4929,7 +4984,7 @@ step_repro_twr_init(struct stub *s)
     struct dw1000_probe_twr_params t = *twr_params(2, false, 1);
     struct dw1000_probe_twr_init_result r;
     static const char *const want[] = {
-	"count=2", "warmup=1", "ss=0", "cir=0", "payload=0",
+	"count=2", "warmup=1", "ss=0", "cir=0", "len=0",
 	"own_addr=0xc939", "peer_addr=0x000b", "gap_us=5000",
 	"listen=poll", "listen_us=300", "listen_idle_us=0",
 	"frame_timeout_us=20000", "report_delay_us=2000",
@@ -4961,7 +5016,7 @@ step_repro_twr_resp(struct stub *s)
     struct dw1000_probe_twr_params t = *twr_params(4, false, 0);
     struct dw1000_probe_twr_resp_result r;
     static const char *const want[] = {
-	"count=4", "ss=0", "cir=0", "payload=0", "own_addr=0xc939",
+	"count=4", "ss=0", "cir=0", "len=0", "own_addr=0xc939",
 	"reply=wait", "reply_us=8000", "listen=report", "listen_us=500",
 	"listen_idle_us=100",
 	"frame_timeout_us=20000", "first_poll_timeout_us=400000",
@@ -4999,7 +5054,7 @@ step_repro_tx(struct stub *s)
     (void)s;
     (void)repro_begin(DW1000_PROBE_ROLE_TX, 16436);
     repro_clear();
-    r = dw1000_probe_tx_run(&dw, 3, 3000, 500, 250, "T1", collect);
+    r = dw1000_probe_tx_run(&dw, 3, 3000, 500, 0, 250, "T1", collect);
     if (r.failed || r.attempted != 3)
 	return REASON("failed=%d attempted=%u", (int)r.failed,
 		      (unsigned)r.attempted);
@@ -5642,9 +5697,9 @@ main(void)
 	 step_init_reply(&stub));
     step("initiator: four frames",    step_init_resolves(&stub));
     step("initiator: interval offset", step_init_interval(&stub));
-    step("initiator: --payload pads POLL and FINAL",
+    step("initiator: --len pads POLL and FINAL",
 	 step_init_payload(&stub));
-    step("responder: --payload pads RESPONSE and REPORT",
+    step("responder: --len pads RESPONSE and REPORT",
 	 step_resp_payload(&stub));
     step("initiator: a RESPONSE from another source",
 	 step_init_foreign_src(&stub));
@@ -5668,6 +5723,7 @@ main(void)
     step("initiator: a count past 65535", step_init_count_wide());
     step("tx sends and is told",      step_tx(&stub));
     step("tx jitter, within its slot", step_tx_jitter(&stub));
+    step("tx --len pads its frame",   step_tx_len(&stub));
     step("tx behind its slot",        step_tx_behind(&stub));
     step("a tx run behind its slots still samples",
 	 step_tx_behind_samples(&stub));

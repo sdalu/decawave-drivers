@@ -90,6 +90,8 @@ struct dw1000_probe_params {
     uint32_t gap_us;                   /**< between two frames' slots       */
     uint32_t jitter_us;                /**< each frame's offset, at most:
                                             tx                              */
+    uint8_t  len;                      /**< each frame padded to this
+                                            PSDU length, 0 for none: tx    */
     struct dw1000_probe_dsend_params dsend;
 
     /* tx, dsend, rx, temperature, seq receive */
@@ -178,20 +180,20 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  * origin; the command follows on lines of its own
  * (dw1000_probe_cmd_format()):
  *
- *     twr init     count warmup ss cir payload own_addr peer_addr gap_us
+ *     twr init     count warmup ss cir len own_addr peer_addr gap_us
  *                  listen listen_us listen_idle_us frame_timeout_us
  *                  report_delay_us report_delay_cir_us
- *     twr resp     count ss cir payload own_addr reply reply_us listen
+ *     twr resp     count ss cir len own_addr reply reply_us listen
  *                  listen_us listen_idle_us frame_timeout_us
  *                  first_poll_timeout_us poll_timeout_us report_delay_us
  *                  report_delay_cir_us
- *     tx           count gap_us jitter_us interval_ms
+ *     tx           count gap_us jitter_us len interval_ms
  *     dsend        count gap_us lead_us io cpu_busy_us cpu_period_us
  *                  interval_ms
  *     rx           seconds settle interval_ms settle_window_s
  *                  settle_windows settle_threshold_cdeg settle_give_up_s
  *     temperature  seconds interval_ms
- *     seq send     cycles first_us fired_us gap_us rxon idleoff cancel
+ *     seq send     cycles first_us fired_us gap_us rxon idleoff cancel len
  *                  listen_us listen_idle_us dsweep_us sweep_us onsweep_us
  *     seq receive  seconds
  *     spitime      side=calls|events count frame_wait_us event_wait_us
@@ -202,7 +204,8 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  *                  tx_antd rx_antd tx_power_req_db dblbuff rxauto
  *                  rearm_stamp rt
  *
- * The units are in the key names; a switch is 0 or 1; `own_addr` and
+ * The units are in the key names; a switch is 0 or 1; `len` 0 sends
+ * each frame at its own length; `own_addr` and
  * `peer_addr` are hexadecimal (`0xc939`); `reply_us` is `-` for
  * `immediate`, the `settle_` keys `-` without `settle`, `listen` the
  * frame a twr listen comes before (`poll`, `report`) and the `listen`
@@ -286,8 +289,8 @@ size_t dw1000_probe_cmd_format(char *buf, size_t len,
  *        straight to dw1000_emit().
  *
  * The role's first act, nothing being in flight yet. SETUP is
- * dw1000_probe_radio_format()'s with @p send, @p cir and @p payload (0
- * but for a padded twr run) and the run's identity; PARAMS is
+ * dw1000_probe_radio_format()'s with @p send, @p cir and @p frame_len
+ * (0 but for a padded run, `--len`) and the run's identity; PARAMS is
  * dw1000_probe_params_format()'s of @p p, then the command's
  * dw1000_probe_cmd_format() lines. Each carries the origin (@p
  * node_name, @p p's role, the run's id), and each is made in the one
@@ -298,7 +301,7 @@ void dw1000_probe_setup_emit(dw1000_t *dw,
                              const struct dw1000_probe_params *p,
                              const char *node_name,
                              dw1000_probe_send_t send, bool cir,
-                             uint8_t payload);
+                             uint8_t frame_len);
 
 /** @} */
 

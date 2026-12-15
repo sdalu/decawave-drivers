@@ -53,6 +53,7 @@
 
 #include <dw1000/dw1000.h>
 #include <dw1000/probe/listen.h>
+#include <dw1000/probe/radio.h>
 #include <dw1000/probe/record.h>
 
 /*===========================================================================*/
@@ -131,6 +132,13 @@ struct dw1000_probe_seq_params {
     bool     rxon;          /**< the receiver on between the sends         */
     bool     idleoff;       /**< the Y and W frames                        */
     bool     cancel;        /**< the C send, taken back                    */
+    uint8_t  len;           /**< every frame padded with zeros to this
+                                 PSDU length, CRC included, when it is
+                                 shorter: 0 for none, otherwise
+                                 DW1000_PROBE_LEN_MIN to
+                                 DW1000_PROBE_LEN_MAX (`--len`); the role's
+                                 own fields first, so the receiver reads
+                                 a padded frame as any other             */
     struct dw1000_probe_listen listen;
                             /**< the L frame's history; none when its
                                  listen_us is 0                            */
@@ -170,7 +178,8 @@ uint32_t dw1000_probe_seq_cycle_frames(
  *
  * At least one cycle; both leads, every sweep and on time, and the
  * listen when there is one, from 1 us to DW1000_PROBE_SEQ_LEAD_MAX_US;
- * the idle after it at most that, and 0 without a listen; the short lead
+ * the idle after it at most that, and 0 without a listen; a @p len of 0
+ * or DW1000_PROBE_LEN_MIN to DW1000_PROBE_LEN_MAX; the short lead
  * at least
  * DW1000_PROBE_SEQ_CANCEL_US and below the long lead; a gap from
  * 1 us to DW1000_PROBE_SEQ_LEAD_MAX_US; at most

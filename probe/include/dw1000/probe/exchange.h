@@ -42,6 +42,7 @@
 
 #include <dw1000/dw1000.h>
 #include <dw1000/probe/listen.h>
+#include <dw1000/probe/radio.h>
 #include <dw1000/probe/record.h>
 
 /*===========================================================================*/
@@ -229,12 +230,12 @@ struct dw1000_probe_twr_params {
                                the driver's accumulator read
                                (DW1000_WITH_ACCUMULATOR): without it the
                                parameters are refused                     */
-    uint8_t  payload;     /**< the PSDU length, in octets, CRC included,
+    uint8_t  len;         /**< the PSDU length, in octets, CRC included,
                                a frame this end sends is padded to when
                                it is shorter: 0 sends each at its own
                                length, otherwise
-                               DW1000_PROBE_TWR_PAYLOAD_MIN to
-                               DW1000_PROBE_TWR_PAYLOAD_MAX. A frame
+                               DW1000_PROBE_LEN_MIN to
+                               DW1000_PROBE_LEN_MAX (`--len`). A frame
                                already that long goes out unchanged (a
                                REPORT, 60 octets, is not cut by a smaller
                                setting). The pad is zeros after the
@@ -312,15 +313,6 @@ struct dw1000_probe_twr_params {
  *         timeout less both (dw1000_probe_twr_reply_range()). */
 #define DW1000_PROBE_TWR_REPLY_SETUP_US 2000U
 
-/** @brief The shortest padded PSDU: the shortest frame either exchange
- *         sends (POLL, RESPONSE and FINAL: a 12-octet header and the
- *         2-octet CRC). A smaller setting would pad nothing. REPORT, 60
- *         octets, is padded only by a setting above it. */
-#define DW1000_PROBE_TWR_PAYLOAD_MIN 14
-/** @brief The longest padded PSDU: a standard frame's 127 octets, the
- *         most a chip without the proprietary long-frame mode takes. */
-#define DW1000_PROBE_TWR_PAYLOAD_MAX 127
-
 /** @brief The defaults: one counted exchange, double-sided, five warm-up
  *         exchanges, and the timings the bench runs with. The addresses
  *         are 0: the caller sets them. */
@@ -334,7 +326,7 @@ struct dw1000_probe_twr_params {
       .report_delay_us       = DW1000_PROBE_TWR_REPORT_DELAY_US,        \
       .report_delay_cir_us   = 4000U,                                   \
       .cir                   = false,                                   \
-      .payload               = 0,                                       \
+      .len                   = 0,                                       \
       .reply                 = DW1000_PROBE_REPLY_IMMEDIATE,            \
       .reply_us              = 0,                                       \
       .listen_frame          = DW1000_PROBE_TWR_FRAME_NONE,             \
@@ -352,8 +344,9 @@ struct dw1000_probe_twr_params {
  * two transmit completions of the probe's settle window, POLL and
  * FINAL, two frame timeouts, RESPONSE and REPORT, and the pause before
  * REPORT that the run uses); CIR mode in a build without the
- * driver's accumulator read; and a @p payload other than 0 outside
- * DW1000_PROBE_TWR_PAYLOAD_MIN to DW1000_PROBE_TWR_PAYLOAD_MAX; a
+ * driver's accumulator read; and a @p len other than 0 outside
+ * DW1000_PROBE_LEN_MIN to DW1000_PROBE_LEN_MAX (REPORT, 60 octets, is
+ * padded only by a length above it); a
  * @p reply out of range; a @p listen_frame out of range, RESPONSE or
  * FINAL, a listen of 0 with a frame or a listen or idle without one, and
  * a listen and idle together above @p report_delay_us (REPORT) or
@@ -376,7 +369,7 @@ bool dw1000_probe_twr_params_valid(
  *     ceiling = frame_timeout_us - airtime - DW1000_PROBE_TWR_REPLY_SETUP_US
  *
  * airtime is one whole frame's (dw1000_tx_get_frame_airtime(), rounded
- * up to the microsecond) at this end's length: @p payload, or a bare
+ * up to the microsecond) at this end's length: @p len, or a bare
  * header and its CRC. The floor is what passes between POLL's RX
  * timestamp and RESPONSE's: POLL's tail after its RMARKER, the host's
  * setup, and RESPONSE's preamble before its own, which together are one

@@ -466,7 +466,7 @@ distance at all.
 
 ### Padded frames
 
-`--payload` (`dw1000_probe_twr_params`'s `payload`) sends every frame
+`--len` (`dw1000_probe_twr_params`'s `len`) sends every frame
 at one PSDU length, zeros after the frame's own fields, so that the
 length a receiver demodulates is a setting and the clock offset can be
 compared across lengths. Three choices keep it out of the way of
@@ -492,6 +492,15 @@ everything else:
   sets the length of the header-only frames and leaves REPORT at 60,
   which is how the RESPONSE sent after a reception is sized without
   moving the REPORT. The longest is 127, a standard frame.
+
+`--len` is one option for every role that sends a frame of its own:
+twr, tx and seq send take it with this meaning and this range, each
+into its own field (`dw1000_probe_params`'s `len` for tx,
+`dw1000_probe_seq_params`'s `len`), so that the long-frame question
+(`DW1000.md`, "A long frame sent more than about 100 µs after a
+TRXOFF loses its data") is asked the same way of each. dsend does not
+take it: its frame carries its timestamp, and its length is not the
+question.
 
 ### The responder's reply timing
 

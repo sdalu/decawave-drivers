@@ -142,7 +142,9 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--ss} & \texttt{twr} & single-sided exchange, three frames \\
     \texttt{--warmup=N} & \texttt{twr init} & uncounted exchanges first (default 5) \\
     \texttt{--cir} & \texttt{twr} & log the CIR of every frame of an exchange this node receives, a \texttt{CIR} line each (\cref{sec:output-cir}) \\
-    \texttt{--payload=OCTETS} & \texttt{twr} & pad each frame this node sends to this many octets on the air, CRC included, 14 to 127, when it is shorter (default: no padding); each end pads what it sends (\cref{sec:running-payload}) \\
+    \texttt{--len=OCTETS} & \texttt{twr} & pad each frame this node sends to this many octets on the air, CRC included, 14 to 127, when it is shorter (default: no padding); each end pads what it sends (\cref{sec:running-payload}) \\
+     & \texttt{tx} & the same for its frame, 10 octets unpadded \\
+     & \texttt{seq send} & the same for every frame of the cycle, 19 octets unpadded (\cref{tab:running-seq}) \\
     \texttt{--reply-lead=T} & \texttt{twr resp} & RESPONSE a delayed send, its RMARKER T after the POLL's RX timestamp (\cref{sec:running-reply}) \\
     \texttt{--reply-wait=T} & \texttt{twr resp} & RESPONSE sent at once, once the host has waited T from the rx\_ok that took the POLL (\cref{sec:running-reply}) \\
     \texttt{--listen=F:L[,G]} & \texttt{twr resp} & before REPORT (F \texttt{report}): the receiver on L, then down and the radio idle G (\qty{0}{\us} when left out), then REPORT at its time; L plus G at most \qty{1900}{\us}, the pause less \qty{100}{\us} \\
@@ -255,7 +257,7 @@ The seq role's L frame is the same history outside an exchange, with no cap but 
 
 \subsection{Padded frames}\label{sec:running-payload}
 
-With \texttt{--payload=OCTETS}, each frame a node sends is padded to that many octets on the air (the PSDU, CRC included) when it is shorter.
+With \texttt{--len=OCTETS}, each frame a node sends is padded to that many octets on the air (the PSDU, CRC included) when it is shorter.
 So the length the far receiver demodulates is a setting of the run.
 The pad is zeros after the frame's own fields.
 A receiver checks only that a frame is long enough for what it reads, so it takes a padded frame like any other and never reads the pad.
@@ -267,10 +269,10 @@ A receiver checks only that a frame is long enough for what it reads, so it take
     \toprule
     Frame & Sent by & Unpadded & Padded by \\
     \midrule
-    POLL & initiator & 14 & the initiator's \texttt{--payload} \\
-    RESPONSE & responder & 14 & the responder's \texttt{--payload} \\
-    FINAL & initiator & 14 & the initiator's \texttt{--payload} (double-sided only) \\
-    REPORT & responder & 60 & the responder's \texttt{--payload} \\
+    POLL & initiator & 14 & the initiator's \texttt{--len} \\
+    RESPONSE & responder & 14 & the responder's \texttt{--len} \\
+    FINAL & initiator & 14 & the initiator's \texttt{--len} (double-sided only) \\
+    REPORT & responder & 60 & the responder's \texttt{--len} \\
     \bottomrule
   \end{tabular}
   \caption{The frames of an exchange, their length in octets on the air, and whose option pads each.}\label{tab:running-payload}
@@ -286,7 +288,8 @@ The range is 14 to 127.
 127 is a standard frame, the most a chip takes without the proprietary long-frame mode.
 A frame already as long as the value goes out as it is: REPORT is 60 octets (the header, a 46-octet payload, the CRC), so a value below 60 pads the RESPONSE and leaves REPORT at 60.
 A value outside is refused before the chip is touched.
-The \texttt{SETUP} line of a padded run carries \texttt{payload=} (\cref{sec:output-setup}).
+The \texttt{SETUP} line of a padded run carries \texttt{len=} (\cref{sec:output-setup}).
+\texttt{tx} and \texttt{seq send} take \texttt{--len} with the same meaning and range, for every frame they send: tx's frame is 10 octets, a seq frame 19, each padded with zeros after its own octets.
 
 \section{Settling a node}\label{sec:running-settle}
 
@@ -477,6 +480,7 @@ The cycle's options are the sender's (\cref{tab:running-seq}).
     \texttt{--dsweep=T,...} & a D frame at each lead \\
     \texttt{--sweep=T,...} & a W frame after each idle time \\
     \texttt{--onsweep=T,...} & a V frame after each on time \\
+    \texttt{--len=OCTETS} & every frame padded to this PSDU length, CRC included, 14 to 127 (default: 19 octets, unpadded) \\
     \texttt{--listen=L[,G]} & an L frame: the receiver on L, then off and the radio idle G (\qty{0}{\us} when left out), then the frame at once; L from \qty{1}{\us}, G from \qty{0}{\us}, each to \qty{40}{\ms} \\
     \bottomrule
   \end{tabularx}

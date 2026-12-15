@@ -346,7 +346,7 @@ send_name(dw1000_probe_send_t send)
 size_t
 dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
                           dw1000_probe_send_t send, bool cir,
-                          uint8_t payload,
+                          uint8_t frame_len,
                           const struct dw1000_probe_identity *id,
                           const struct dw1000_probe_origin *origin)
 {
@@ -390,10 +390,10 @@ dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
 
     /* On a padded run alone, so that a run padding nothing prints the
      * line it prints without the option. */
-    if (payload != 0) {
+    if (frame_len != 0) {
         used = total < len ? total : (len > 0 ? len - 1 : 0);
-        int p = snprintf(buf + used, len - used, " payload=%u",
-                         (unsigned)payload);
+        int p = snprintf(buf + used, len - used, " len=%u",
+                         (unsigned)frame_len);
         total += p < 0 ? 0 : (size_t)p;
     }
 

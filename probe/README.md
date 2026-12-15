@@ -204,9 +204,9 @@ options:
                         to 100000; default 5
   --cir                 twr init, twr resp: a CIR line for each frame of an
                         exchange this node receives; slows the replies
-  --payload=OCTETS      twr init, twr resp: each frame this node sends padded
-                        to this PSDU length, CRC included; none by default; 14
-                        to 127
+  --len=OCTETS          twr init, twr resp: each frame this node sends padded
+                        to this PSDU length, CRC included, when shorter; none
+                        by default; 14 to 127
   --gap=DURATION        twr init: between two exchanges, from the end of one;
                         covers the CIR lines' write at both ends; 1us to
                         4294967295us; default 20ms
@@ -232,6 +232,8 @@ options:
                         the report delay less 100us; 1us to 1900us
   --gap=DURATION        tx: between two frames' slots, on an absolute
                         schedule; 0us to 4294967295us; default 10ms
+  --len=OCTETS          tx: each frame padded to this PSDU length, CRC
+                        included; 10 octets by default; 14 to 127
   --jitter=DURATION     tx: each frame a random 0 to this less 1 us late in
                         its slot; 1us to 4294967295us
   --gap=DURATION        dsend: between two frames' slots, on an absolute
@@ -264,6 +266,9 @@ options:
   --rxon                seq send: the receiver on between the sends
   --idleoff             seq send: the Y and W frames too
   --cancel              seq send: the C send too, armed and taken back
+  --len=OCTETS          seq send: every frame padded to this PSDU length, CRC
+                        included, when shorter (19 octets by default); 14 to
+                        127
   --listen=LISTEN[,IDLE]
                         seq send: the L frame too: the receiver on LISTEN,
                         then off, the radio idle IDLE (from 0us, 0us when left
@@ -792,7 +797,7 @@ a POSIX shell reading each value gets its part back, and the parts
 joined in order give the command:
 
 ```text
-PARAMS count=30 warmup=5 ss=0 cir=0 payload=0 own_addr=0xc939 peer_addr=0x0b0b gap_us=20000 listen=- listen_us=- listen_idle_us=- frame_timeout_us=20000 report_delay_us=2000 report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475 tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1 node=rpi-c role=twr end=init run=b12
+PARAMS count=30 warmup=5 ss=0 cir=0 len=0 own_addr=0xc939 peer_addr=0x0b0b gap_us=20000 listen=- listen_us=- listen_idle_us=- frame_timeout_us=20000 report_delay_us=2000 report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475 tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1 node=rpi-c role=twr end=init run=b12
 PARAMS cmd_part=1/1 cmd='probe --node=rpi-c --run=b12 --rt twr init 0xc939 0x0b0b 30' node=rpi-c role=twr end=init run=b12
 ```
 
@@ -800,13 +805,13 @@ Each role's own keys come first, then the ones every role has:
 
 | Role | Its own keys |
 |---|---|
-| `twr init` | `count warmup ss cir payload own_addr peer_addr gap_us listen listen_us listen_idle_us frame_timeout_us report_delay_us report_delay_cir_us` |
-| `twr resp` | `count ss cir payload own_addr reply reply_us listen listen_us listen_idle_us frame_timeout_us first_poll_timeout_us poll_timeout_us report_delay_us report_delay_cir_us` |
-| `tx` | `count gap_us jitter_us interval_ms` |
+| `twr init` | `count warmup ss cir len own_addr peer_addr gap_us listen listen_us listen_idle_us frame_timeout_us report_delay_us report_delay_cir_us` |
+| `twr resp` | `count ss cir len own_addr reply reply_us listen listen_us listen_idle_us frame_timeout_us first_poll_timeout_us poll_timeout_us report_delay_us report_delay_cir_us` |
+| `tx` | `count gap_us jitter_us len interval_ms` |
 | `dsend` | `count gap_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
 | `rx` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
 | `temperature` | `seconds interval_ms` |
-| `seq send` | `cycles first_us fired_us gap_us rxon idleoff cancel listen_us listen_idle_us dsweep_us sweep_us onsweep_us` |
+| `seq send` | `cycles first_us fired_us gap_us rxon idleoff cancel len listen_us listen_idle_us dsweep_us sweep_us onsweep_us` |
 | `seq receive` | `seconds` |
 | `spitime calls` | `side=calls count frame_wait_us event_wait_us` |
 | `spitime events` | `side=events count frame_wait_us event_wait_us` |
@@ -849,9 +854,9 @@ from the role, which knows them and the chip does not. The two-way
 exchanges and `tx` send immediately, `dsend` and `seq send` send
 delayed, `spitime` sends immediately (its delayed sends are taken back
 before their instant), `rx`, `temperature` and `seq receive` send nothing, and `cir` is 1 for a two-way run given
-`--cir`, 0 everywhere else. A two-way run given `--payload` adds
-`payload=` after `cir=`, the padded length in octets; a run without
-it has no `payload=` key, and its line is the one it always was.
+`--cir`, 0 everywhere else. A run given `--len` (twr, tx, seq send)
+adds `len=` after `cir=`, the padded length in octets; a run without
+it has no `len=` key.
 
 The roles a node runs alone emit `TEMP` lines instead: `elapsed_s=`,
 the die in hundredths of a degree (`temp_cdeg=`), the supply in
@@ -995,7 +1000,7 @@ both ends must be given `--cir` for the two pauses to agree.
 
 ### Padded frames
 
-With `--payload=BYTES`, a two-way run pads each frame it sends to BYTES
+With `--len=BYTES`, a two-way run pads each frame it sends to BYTES
 octets on the air (the PSDU, CRC included) when the frame is shorter,
 so that the length the far receiver demodulates is a setting of the
 run. A frame already BYTES long or longer goes out as it is. The pad
@@ -1005,10 +1010,10 @@ like any other and never reads the pad.
 
 | Frame    | Sent by   | Unpadded | Padded by            |
 | :------- | :-------- | -------: | :------------------- |
-| POLL     | initiator | 14       | the initiator's `--payload` |
-| RESPONSE | responder | 14       | the responder's `--payload` |
-| FINAL    | initiator | 14       | the initiator's `--payload` (double-sided only) |
-| REPORT   | responder | 60       | the responder's `--payload` |
+| POLL     | initiator | 14       | the initiator's `--len` |
+| RESPONSE | responder | 14       | the responder's `--len` |
+| FINAL    | initiator | 14       | the initiator's `--len` (double-sided only) |
+| REPORT   | responder | 60       | the responder's `--len` |
 
 Each end pads what it sends, by its own option: the responder does not
 copy the POLL's length. The exchange completes whatever each end is
@@ -1024,7 +1029,7 @@ without the proprietary long-frame mode. REPORT is 60 (the header, a
 46-octet payload, the CRC), so a value below 60 pads RESPONSE and leaves
 REPORT at 60, and a value above pads both:
 
-| `--payload` | POLL, FINAL (initiator) | RESPONSE, REPORT (responder) |
+| `--len`     | POLL, FINAL (initiator) | RESPONSE, REPORT (responder) |
 | ----------: | ----------------------: | ---------------------------: |
 | 0 (default) |                  14, 14 |                       14, 60 |
 |          20 |                  20, 20 |                       20, 60 |
@@ -1035,11 +1040,17 @@ REPORT at 60, and a value above pads both:
 A RESPONSE of chosen length is what sizes the frame sent right after a
 reception, the one the long-frame loss (`DW1000.md`, "A long frame sent
 more than about 100 µs after a TRXOFF loses its data") is measured
-against: sweep the responder's `--payload` from 14 to 60 and the REPORT stays the same
+against: sweep the responder's `--len` from 14 to 60 and the REPORT stays the same
 while the RESPONSE grows. A value outside the range is refused before
 the chip is touched. Without the option every frame goes at its own
 length, as the table above says, and the `SETUP` line has no
-`payload=`; with it, `payload=` follows `cir=`.
+`len=`; with it, `len=` follows `cir=`.
+
+`--len` means the same for `tx` and `seq send`, one value for every
+frame the role sends: tx's frame is 10 octets (eight and the CRC), a
+seq frame 19 (its 17 octets of fields and the CRC), each padded with
+zeros after its own octets to the length given, the same 14 to 127.
+`tx --len` moves its airtime, and the largest `--jitter` with it.
 
 ## The seq role
 
@@ -1063,13 +1074,20 @@ for LISTEN, then off and the radio idle for IDLE (0us when left out),
 then the frame written and sent at once. It is the history of a frame
 sent after a reception, the one twr's `--listen` puts before a frame
 of the exchange, here with no cap but 40ms each; the receiver's `rej_`
-counts say whether the frames after it decode.
+counts say whether the frames after it decode. With `--len` every
+frame of the cycle is that long, padded after its fields, so that the
+question is asked of a long frame:
+
+```sh
+probe --node=rpi-d seq receive 60s > rx.log
+probe --node=rpi-b --listen=400us,200us --len=127 seq send 150 > tx.log
+```
 
 The sender's lines: `SETUP`, a `SEQ` banner, then per cycle a
 `TEMP` line and one `SEQTX` line per frame, in send order:
 
 ```text
-SEQ cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 listen_us=- listen_idle_us=- dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=seq end=send run=-
+SEQ cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 len=0 listen_us=- listen_idle_us=- dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=seq end=send run=-
 SEQTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=seq end=send run=-
 SEQTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=seq end=send run=-
 ```
@@ -1559,7 +1577,7 @@ option of a command line on the `PARAMS` line made from it.
   initiator, against a stand-in responder, resolves a four-frame and a
   single-sided exchange and records the responder's numbers as REPORT
   brought them, and records `no-report` and `no-response` when those
-  frames do not come; that `--payload` puts each end's frames on the
+  frames do not come; that `--len` puts each end's frames on the
   medium at the padded length, and their own length without it, the
   far end taking them and the initiator's records unchanged but for
   the stub's clock; that the responder's three reply modes complete,

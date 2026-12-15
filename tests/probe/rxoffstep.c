@@ -697,6 +697,49 @@ step_receive_rejected(void)
     return NULL;
 }
 
+/* --len: every frame on the air that PSDU length, the role's fields
+ * first and zeros after them; the SETUP line says len=; a length out of
+ * 14 to 127 refused before anything is sent. */
+static const char *
+step_len(void)
+{
+    struct dw1000_probe_seq_params p = params(1, false, false);
+    const char *tx[FRAMES_MAX];
+    static const uint8_t zeros[DW1000_PROBE_LEN_MAX];
+
+    p.len = DW1000_PROBE_LEN_MAX;
+    stub_reset(&stub);
+    repro_clear();
+    const struct dw1000_probe_seq_send_result r =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
+    const unsigned n = tagged("SEQTX", tx, FRAMES_MAX);
+    if (r.failed || r.sent != n || n == 0 || stub.nframes != n)
+	return REASON("%" PRIu32 " sent, %u lines, %u on the air", r.sent, n,
+		      stub.nframes);
+    for (unsigned i = 0; i < stub.nframes; i++) {
+	const struct onair *f = &stub.frames[i];
+
+	if (f->len != DW1000_PROBE_LEN_MAX || memcmp(f->data, "adv", 3) != 0 ||
+	    memcmp(f->data + DW1000_PROBE_SEQ_FRAME_LEN, zeros,
+		   DW1000_PROBE_LEN_MAX - DW1000_CRC_LENGTH -
+		   DW1000_PROBE_SEQ_FRAME_LEN) != 0)
+	    return REASON("frame %u: %zu octets, not the role's padded to %u",
+			  i, f->len, DW1000_PROBE_LEN_MAX);
+    }
+    if (strstr(setup_line, " len=127 ") == NULL)
+	return REASON("SETUP: %s", setup_line);
+
+    p.len = DW1000_PROBE_LEN_MIN - 1;
+    nlines = 0;
+    const struct dw1000_probe_seq_send_result bad =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
+    if (!bad.failed || bad.refusal != DW1000_PROBE_SEQ_REFUSED_PARAMS ||
+	nlines != 0)
+	return REASON("len 13: failed=%d refusal=%d, %u lines",
+		      (int)bad.failed, (int)bad.refusal, nlines);
+    return NULL;
+}
+
 /* The frames a cycle sends, as the validation counts them, against the
  * cycle the run sends; and the cycles refused where its frame numbers
  * would wrap. */
@@ -925,6 +968,7 @@ main(int argc, char *argv[])
 	 step_cycle_frames());
     step("sender: a swept D within the airtime refused",
 	 step_dsweep_airtime());
+    step("sender: --len pads every frame", step_len());
     step("receiver: one SEQRX line per frame, its stamp and carint",
 	 step_receive(out));
     step("receiver: a frame the chip rejects counted by its reason",

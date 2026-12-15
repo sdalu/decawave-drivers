@@ -55,7 +55,7 @@
  * estimate needs t_sr, which no frame can carry when it is the frame's
  * own transmit time, so REPORT is the third frame either way.
  *
- * PADDING (dw1000_probe_twr_params::payload): a frame an end sends goes
+ * PADDING (dw1000_probe_twr_params::len): a frame an end sends goes
  * out zero-padded to the PSDU length it was given when it is shorter
  * than that, the pad after the frame's own fields; a frame already at
  * least that long goes out as it is (REPORT, 60 octets, is never cut).
@@ -182,13 +182,12 @@ _Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH <= FRAME_MAX,
  * and FINAL carry the header alone. REPORT is longer and is padded only
  * by a setting above its own length, so the setting's whole range must
  * lie past the shortest frame and reach REPORT. */
-_Static_assert(FRAME_HDR_LEN + DW1000_CRC_LENGTH ==
-                   DW1000_PROBE_TWR_PAYLOAD_MIN,
-               "DW1000_PROBE_TWR_PAYLOAD_MIN is a header-only frame's length");
+_Static_assert(FRAME_HDR_LEN + DW1000_CRC_LENGTH == DW1000_PROBE_LEN_MIN,
+               "DW1000_PROBE_LEN_MIN is a header-only frame's length");
 _Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH <=
-                   DW1000_PROBE_TWR_PAYLOAD_MAX,
+                   DW1000_PROBE_LEN_MAX,
                "a REPORT must be a length the setting can ask for");
-_Static_assert(DW1000_PROBE_TWR_PAYLOAD_MAX <= DW1000_FRAME_MAXSIZE,
+_Static_assert(DW1000_PROBE_LEN_MAX <= DW1000_FRAME_MAXSIZE,
                "a padded frame must be one the driver sends");
 
 /* Wildcard for frame_wait()'s expected_seq: legal only while waiting for
@@ -467,7 +466,7 @@ enum send_rc {
 /* Send one frame and, on success, return its RMARKER transmit time.
  * Turns the receiver off first (a caller may have left it armed from a
  * previous wait) so the transmitter is never racing an active receiver.
- * With dw1000_probe_twr_params::payload set, a frame shorter than that
+ * With dw1000_probe_twr_params::len set, a frame shorter than that
  * PSDU length goes out padded with zeros to it; a frame as long, or
  * longer, goes out as built.
  *
@@ -487,9 +486,9 @@ frame_send_at(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
               const uint8_t *buf, size_t len, uint64_t *tx_time,
               bool expect_reply, const uint64_t *dx, uint32_t dx_wait_us)
 {
-    uint8_t  txbuf[DW1000_PROBE_TWR_PAYLOAD_MAX - DW1000_CRC_LENGTH];
-    const size_t padded = params->payload != 0
-                        ? (size_t)params->payload - DW1000_CRC_LENGTH : 0;
+    uint8_t  txbuf[DW1000_PROBE_LEN_MAX - DW1000_CRC_LENGTH];
+    const size_t padded = params->len != 0
+                        ? (size_t)params->len - DW1000_CRC_LENGTH : 0;
     size_t   txlen = padded > len ? padded : len;
     uint32_t tx_done_before;
     int      rc;
@@ -1157,8 +1156,8 @@ dw1000_probe_twr_reply_range(dw1000_t *dw,
                              const struct dw1000_probe_twr_params *params,
                              uint32_t *floor_us, uint32_t *ceiling_us)
 {
-    const size_t   len   = params->payload != 0
-                         ? params->payload
+    const size_t   len   = params->len != 0
+                         ? params->len
                          : FRAME_HDR_LEN + DW1000_CRC_LENGTH;
     const uint64_t ticks = dw1000_tx_get_frame_airtime(dw, len);
     const uint64_t air   = (ticks * 1000000u + DW1000_TIME_CLOCK_HZ - 1) /
@@ -1215,9 +1214,9 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
            (uint64_t)params->gap_us + attempt_max_us(params) <
                params->poll_timeout_us &&
            (!params->cir || DW1000_WITH_ACCUMULATOR) &&
-           (params->payload == 0 ||
-            (params->payload >= DW1000_PROBE_TWR_PAYLOAD_MIN &&
-             params->payload <= DW1000_PROBE_TWR_PAYLOAD_MAX)) &&
+           (params->len == 0 ||
+            (params->len >= DW1000_PROBE_LEN_MIN &&
+             params->len <= DW1000_PROBE_LEN_MAX)) &&
            listen_valid(params) &&
            reply_valid(params);
 }
@@ -1256,7 +1255,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
     ran.twr = *params;
     dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_IMMEDIATE, params->cir,
-                            params->payload);
+                            params->len);
     dw1000_probe_ready_reply_format(line, sizeof(line), &origin,
                                     params->reply, params->reply_us);
     dw1000_emit(line);
@@ -1536,7 +1535,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     ran.twr = *params;
     dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_IMMEDIATE, params->cir,
-                            params->payload);
+                            params->len);
 
     /* The cross-exchange offset, from consecutive counted POLLs: the
      * previous record and when its POLL left, by host time, which does

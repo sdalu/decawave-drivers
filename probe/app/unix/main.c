@@ -442,10 +442,12 @@ bring_up(struct probe_options *o, char *sched, size_t sched_len)
      * two frames, the second refused. */
     if (o->params.role == DW1000_PROBE_ROLE_TX &&
         o->params.jitter_us >
-        dw1000_probe_tx_jitter_max_us(&dw0, o->params.gap_us))
+        dw1000_probe_tx_jitter_max_us(&dw0, o->params.gap_us,
+                                      o->params.len))
         DIE("--jitter=%" PRIu32 "us is above %" PRIu32 "us, the gap less"
             " the frame's airtime", o->params.jitter_us,
-            dw1000_probe_tx_jitter_max_us(&dw0, o->params.gap_us));
+            dw1000_probe_tx_jitter_max_us(&dw0, o->params.gap_us,
+                                          o->params.len));
 
     return realtime;
 }
@@ -623,7 +625,8 @@ run_tx(const struct dw1000_probe_params *p)
 {
     struct dw1000_probe_tx_result result =
         dw1000_probe_tx_run(&dw0, p->count, p->gap_us, p->jitter_us,
-                            p->interval_ms, p_node, line_buf_append);
+                            p->len, p->interval_ms, p_node,
+                            line_buf_append);
     line_buf_dump();
     if (result.failed) {
         tx_warn_refusal("tx", &result);

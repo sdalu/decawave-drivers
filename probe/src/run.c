@@ -203,8 +203,8 @@ params_twr(struct line *l, const struct dw1000_probe_twr_params *t, bool init)
     line_put(l, " count=%ld", t->count);
     if (init)
         line_put(l, " warmup=%ld", t->warmup);
-    line_put(l, " ss=%d cir=%d payload=%u own_addr=0x%04x",
-             t->ss ? 1 : 0, t->cir ? 1 : 0, (unsigned)t->payload,
+    line_put(l, " ss=%d cir=%d len=%u own_addr=0x%04x",
+             t->ss ? 1 : 0, t->cir ? 1 : 0, (unsigned)t->len,
              (unsigned)t->own_addr);
     if (init) {
         line_put(l, " peer_addr=0x%04x gap_us=%" PRIu32,
@@ -244,8 +244,9 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
         break;
     case DW1000_PROBE_ROLE_TX:
         line_put(l, " count=%ld gap_us=%" PRIu32 " jitter_us=%" PRIu32
-                 " interval_ms=%" PRIu32,
-                 p->count, p->gap_us, p->jitter_us, p->interval_ms);
+                 " len=%u interval_ms=%" PRIu32,
+                 p->count, p->gap_us, p->jitter_us, (unsigned)p->len,
+                 p->interval_ms);
         break;
     case DW1000_PROBE_ROLE_DSEND:
         line_put(l, " count=%ld gap_us=%" PRIu32 " lead_us=%" PRIu32
@@ -280,9 +281,10 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
 
         line_put(l, " cycles=%" PRIu32 " first_us=%" PRIu32
                  " fired_us=%" PRIu32 " gap_us=%" PRIu32 " rxon=%d"
-                 " idleoff=%d cancel=%d",
+                 " idleoff=%d cancel=%d len=%u",
                  ro->cycles, ro->first_us, ro->fired_us, ro->gap_us,
-                 ro->rxon ? 1 : 0, ro->idleoff ? 1 : 0, ro->cancel ? 1 : 0);
+                 ro->rxon ? 1 : 0, ro->idleoff ? 1 : 0, ro->cancel ? 1 : 0,
+                 (unsigned)ro->len);
         line_list(l, "listen_us", &ro->listen.listen_us, listens);
         line_list(l, "listen_idle_us", &ro->listen.idle_us, listens);
         line_list(l, "dsweep_us",  ro->dsweep_us,  ro->dsweeps);
@@ -409,7 +411,7 @@ dw1000_probe_cmd_format(char *buf, size_t len,
 void
 dw1000_probe_setup_emit(dw1000_t *dw, const struct dw1000_probe_params *p,
                         const char *node_name,
-                        dw1000_probe_send_t send, bool cir, uint8_t payload)
+                        dw1000_probe_send_t send, bool cir, uint8_t frame_len)
 {
     const struct dw1000_probe_run   *run    = dw1000_probe_run_get();
     const struct dw1000_probe_origin origin = {
@@ -421,7 +423,7 @@ dw1000_probe_setup_emit(dw1000_t *dw, const struct dw1000_probe_params *p,
      * no RAM beyond the SETUP line's own. */
     char line[DW1000_PROBE_RECORD_MAX];
 
-    dw1000_probe_radio_format(line, sizeof(line), dw, send, cir, payload,
+    dw1000_probe_radio_format(line, sizeof(line), dw, send, cir, frame_len,
                               &run->id, &origin);
     dw1000_emit(line);
     dw1000_probe_params_format(line, sizeof(line), p, run, &origin);

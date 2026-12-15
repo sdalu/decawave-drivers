@@ -86,6 +86,7 @@ I  D  I  X  I  D  I  [Y  I  W  I]  [C  I]  [L  I]  [D  I]...  [W  I]...  [V  I].
   \item W over a sweep of idle times says how fast the step comes; V, how fast it goes.
   \item L is the history of a frame sent after a reception, which a twr frame has: the receiver on, a \texttt{TRXOFF}, the radio idle, then the frame written and sent at once.
         Its off time, from the \texttt{TRXOFF} to the start, holds the idle and the writing, as a twr frame's does.
+        With \texttt{--len} every frame of the cycle is padded to that length, so that the receiver's \texttt{rej\_} counts say whether a long frame after that history decodes.
   \item Every value is an option (\texttt{--leads}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep}, \texttt{--listen}, \texttt{--gap}); the table has the defaults.
   \item With \texttt{--rxon} the receiver is started after each completion and stopped before the next frame is written.
         Without it, it is never on but in V and L.

@@ -188,6 +188,17 @@ typedef enum {
     DW1000_PROBE_SEND__COUNT
 } dw1000_probe_send_t;
 
+/** @brief The shortest frame length `--len` takes, in octets, the CRC
+ *         included: the shortest frame of the twr exchange (POLL,
+ *         RESPONSE, FINAL: a 12-octet header and the CRC). A frame
+ *         already as long goes out as it is: a smaller length would pad
+ *         nothing of twr's; tx's frame (10 octets) and seq's (19) pad
+ *         from it. */
+#define DW1000_PROBE_LEN_MIN 14
+/** @brief The longest: a standard frame's 127 octets, the most a chip
+ *         without the proprietary long-frame mode takes. */
+#define DW1000_PROBE_LEN_MAX 127
+
 /**
  * @brief Write the `SETUP channel=...` line: the radio this run has.
  *
@@ -204,9 +215,10 @@ typedef enum {
  * and `rxauto=` (0 or 1, from the driver's configuration), `send=`
  * (`immediate`, `delayed`, or `-` for a role that sends nothing, @p send) and `cir=` (0 or 1, @p cir), the
  * last two passed in because the role knows them and the chip does not;
- * then `payload=` (octets, @p payload) when @p payload is not 0, the
- * PSDU length a twr role pads every frame it sends to
- * (dw1000_probe_twr_params::payload), left out otherwise so that a run
+ * then `len=` (octets, @p frame_len) when @p frame_len is not 0, the
+ * PSDU length a role pads every frame it sends to (`--len`:
+ * dw1000_probe_twr_params::len, dw1000_probe_params::len for tx,
+ * dw1000_probe_seq_params::len), left out otherwise so that a run
  * padding nothing prints the line a run without the option prints;
  * then which code ran where: `driver=` (DW1000_VERSION_FULL, the
  * release and the git description of the tree it was built from), and
@@ -225,7 +237,7 @@ typedef enum {
  */
 size_t dw1000_probe_radio_format(char *buf, size_t len, dw1000_t *dw,
                                  dw1000_probe_send_t send, bool cir,
-                                 uint8_t payload,
+                                 uint8_t frame_len,
                                  const struct dw1000_probe_identity *id,
                                  const struct dw1000_probe_origin *origin);
 
