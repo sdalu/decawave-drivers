@@ -460,3 +460,61 @@ and replayed on this tree:
 **Cost**: one design for the shape (what the driver must do before an
 `RXENAB` into a buffer it cannot see), then each group's call checked
 against it; the depth-3 failures stop a full walk at depth 3.
+
+## A delayed send idles its whole lead
+
+**Status**: designed, not built: it changes the lead every host has
+sized, and it needs the bench.
+
+### Problem
+
+A delayed send (`dw1000_tx_extended_sendv()` with
+`DW1000_TX_DELAYED_EMBED_TIMESTAMP`, or `DW1000_TX_DELAYED_START`
+through any send) idles the receiver first, then writes `TX_FCTRL`,
+`TX_BUFFER`, reads `SYS_TIME`, writes `DX_TIME` and the timestamp,
+forces the TX clock (`PMSC_CTRL0`, Errata TX-1), clears the transmit
+flags, and writes `TXDLYS|TXSTRT`. The transmitter starts at `DX_TIME`
+less the preamble and SFD airtime (Ton). The radio is off from the
+`TRXOFF` to that start: the whole lead, plus the frame's writes. On the
+nodes that is about 200 to 320 µs, past the 100 to 200 µs a long frame
+survives (`DW1000.md`, "A long frame sent more than about 100 µs after
+a TRXOFF loses its data").
+
+### Design
+
+The immediate send's order, applied to the delayed one: `TX_FCTRL`,
+`TX_BUFFER`, the dating read, `DX_TIME`, the timestamp and the transmit
+flag clear with the receiver up, then `TRXOFF`, then `TXDLYS|TXSTRT`.
+
+| | Now | Moved |
+| :-- | :-- | :-- |
+| radio off before the transmitter | the writes before the dating read (4 to 6 accesses, 70 to 100 µs on a Pi) + lead − Ton | lead − Ton − the writes from the dating read to `TXSTRT` (35 µs, the measured residual, + 17 µs for the `TRXOFF`) |
+| 128-symbol preamble, Ton | 138.4 µs | 138.4 µs |
+| smallest lead accepted | 173.4 µs (Ton + 35 µs) | about 190 µs (one access more) |
+| radio off, as a function of the lead | lead − 40 to 70 µs | lead − 190 µs |
+| the nodes, off now 200 to 320 µs (a lead of about 250 to 375 µs) | 200 to 320 µs | 60 to 185 µs |
+
+So the radio still idles for the lead's slack over Ton and the host's
+writes: under 100 µs only for a lead under about 290 µs, and the 100
+to 200 µs edge leaves a lead of at most about 290 to 390 µs. A delayed
+send cannot reach the immediate send's single access by design; it can
+only shrink the idle to the slack.
+
+Open points, each a reason it is not built:
+
+- `PMSC_CTRL0`'s TX clock force (Errata TX-1) written with the receiver
+  up: undocumented. Kept after the `TRXOFF`, it is one access between
+  the `TRXOFF` and the `TXSTRT`.
+- The lead floor moves by the `TRXOFF` access (about 17 µs on a Pi):
+  `dw1000_tx_measure_lead()`, the default leads and the too-late
+  counters are sized on the current sequence.
+- A late refusal (`HPDWARN`, `TXPUTE`) then comes with the receiver
+  already down, as now; the retry writes no second `TRXOFF`.
+- Whether a `TXDLYS` start shows the same loss with the same off time:
+  not measured.
+
+### Cost
+
+One send path and its tests, the lead measurement and its statistics
+checked again, and a bench sweep of the lead against the long-frame
+loss.
