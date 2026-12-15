@@ -6,7 +6,8 @@
  */
 
 /*
- * The check role (<dw1000/probe/check.h>) against port/emulation.
+ * The check role (<dw1000/probe/check.h>) and the rxclear role
+ * (<dw1000/probe/rxclear.h>) against port/emulation.
  *
  *  - THE PASS. A sound node passes nine checks, spi_tx skipping without
  *    --air: one line each, six for speeds, then
@@ -38,6 +39,11 @@
  *  - THE COUNT. 0 and DW1000_PROBE_CHECK_READS_MAX + 1 reads are
  *    refused, nothing emitted.
  *
+ *  - RXCLEAR. Double buffered, RXAUTR clear, a sender on the air: every
+ *    part runs, and the parts the bench has measured read as it did.
+ *    Single buffered it skips (reason=single); with no sender it skips
+ *    after the first trial's wait (reason=no-frames).
+ *
  *  - THE RE-ARM STAMP. The rx role on a sender's air, the driver's
  *    re-arm stamp on, double buffered: one REARM line last, every frame
  *    received in it.
@@ -64,6 +70,7 @@
 #include <unistd.h>
 
 #include "dw1000/probe/check.h"
+#include "dw1000/probe/rxclear.h"
 #include "dw1000/probe/solo.h"
 
 #include "dw1000/dw1000.h"
@@ -179,7 +186,7 @@ stub_tx_done(struct stub *s, const struct sockaddr_un *peer,
 /* A sender on the air, when the step asks for one: a 12-octet frame and
  * its FCS for every receiver enable the node writes (RX_CONFIG: a host
  * RXENAB, not one RXAUTR makes), raising the interrupt line, stamped now.
- * The rx role's re-arm step enables once per frame. */
+ * rxclear's trials enable once per frame they wait for. */
 static void
 stub_rx(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen)
 {
@@ -388,6 +395,51 @@ want_summary(const char *word, uint32_t ok, uint32_t failed,
 	return REASON("result: %" PRIu32 " checks, %" PRIu32 " ok, %" PRIu32
 		      " failed, %" PRIu32 " skipped", result.checks,
 		      result.ok, result.failed, result.skipped);
+    return NULL;
+}
+
+static struct dw1000_probe_rxclear_result rxresult;
+
+/* An rxclear run, its lines collected and printed. */
+static void
+run_rxclear(void)
+{
+    nlines   = 0;
+    rxresult = dw1000_probe_rxclear_run(&dw, "node", collect);
+    for (unsigned i = 0; i < nlines; i++)
+	printf("%s\n", lines[i]);
+}
+
+/* The RXCLEAR line that starts with @p head and a space, or NULL. */
+static const char *
+rx_line_of(const char *head)
+{
+    char pat[96];
+
+    snprintf(pat, sizeof(pat), "RXCLEAR %s ", head);
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], pat, strlen(pat)) == 0)
+	    return lines[i];
+    return NULL;
+}
+
+/* An rxclear run that measured nothing: its one line, exactly, and its
+ * END line. */
+static const char *
+want_rxclear_skip(const char *line, const char *word)
+{
+    char want[DW1000_PROBE_RECORD_MAX];
+
+    if (nlines != 1 || strcmp(lines[0], line) != 0)
+	return REASON("%u lines, the first '%s', want '%s'", nlines,
+		      nlines ? lines[0] : "", line);
+    snprintf(want, sizeof(want), "END result=skip reason=%s parts=0"
+	     " landed=0 node=node role=rxclear run=-", word);
+    if (strcmp(end_line, want) != 0)
+	return REASON("END '%s', want '%s'", end_line, want);
+    if (rxresult.skip == DW1000_PROBE_RXCLEAR_SKIP_NONE ||
+	strcmp(dw1000_probe_rxclear_skip_name(rxresult.skip), word) != 0)
+	return REASON("skip %d, want %s", (int)rxresult.skip, word);
     return NULL;
 }
 
@@ -671,6 +723,134 @@ step_rx_rearm_air(void)
     config.rxauto  = rxauto;
     if (rearm_why[0] != '\0')
 	return REASON("%s", rearm_why);
+    return NULL;
+}
+
+/* rxclear single buffered: one line, nothing measured. */
+static const char *
+step_rxclear_single(void)
+{
+    const uint8_t dblbuff = config.dblbuff;
+
+    config.dblbuff = 0;
+    run_rxclear();
+    config.dblbuff = dblbuff;
+    return want_rxclear_skip("RXCLEAR trials=- landed=- lost=- kept=- w1=-"
+			     " w2=- w3=- reason=single result=skip node=node"
+			     " role=rxclear run=-", "single");
+}
+
+/* rxclear double buffered with RXAUTR clear and no sender: the first
+ * trial's frame never comes, and the run skips after its wait rather
+ * than measure nothing. */
+static const char *
+step_rxclear_no_sender(void)
+{
+    const uint8_t dblbuff = config.dblbuff, rxauto = config.rxauto;
+
+    config.dblbuff = 1;
+    config.rxauto  = 0;
+    run_rxclear();
+    config.dblbuff = dblbuff;
+    config.rxauto  = rxauto;
+    return want_rxclear_skip("RXCLEAR trials=10 landed=0 lost=- kept=- w1=-"
+			     " w2=- w3=- reason=no-frames result=skip"
+			     " node=node role=rxclear run=-", "no-frames");
+}
+
+/* rxclear with a sender, double buffered and RXAUTR clear (a check run's
+ * reset brings the node up so): every part runs, and the parts the bench
+ * has measured read as it did on A2 and a Pi (DW1000.md, "With both
+ * buffers held, a status clear of the swinging bits wipes the newer
+ * frame's", and the release and off measurements): the full clear loses
+ * C every trial, the narrow one keeps it, the host back on a released
+ * buffer finds IRQS up, not when that buffer was cleared with the
+ * receiver off first, and still up after a full status clear; an off
+ * with both buffers held leaves them held, the next frame an overrun and
+ * every trial after it stuck. */
+static const char *
+step_rxclear_with_sender(void)
+{
+    const uint8_t dblbuff = config.dblbuff, rxauto = config.rxauto;
+
+    config.dblbuff = 1;
+    config.rxauto  = 0;
+    pthread_mutex_lock(&stub.lock);
+    stub.sending   = true;
+    pthread_mutex_unlock(&stub.lock);
+    run(COUNT);
+    run_rxclear();
+    pthread_mutex_lock(&stub.lock);
+    stub.sending   = false;
+    pthread_mutex_unlock(&stub.lock);
+    config.dblbuff = dblbuff;
+    config.rxauto  = rxauto;
+
+    if (rxresult.skip != DW1000_PROBE_RXCLEAR_SKIP_NONE ||
+	rxresult.parts != DW1000_PROBE_RXCLEAR_PARTS ||
+	nlines != DW1000_PROBE_RXCLEAR_PARTS)
+	return REASON("skip %d, %" PRIu32 " parts, %u lines",
+		      (int)rxresult.skip, rxresult.parts, nlines);
+    if (strstr(end_line, "END result=ok reason=- parts=7 landed=") !=
+	end_line)
+	return REASON("END: %s", end_line);
+
+    /* Proportions, not counts: a trial whose frame misses its 50 ms
+     * wait (a loaded host) is left out of its part, not failed. */
+    const struct { const char *part, *key, *want; } eq[] = {
+	{ "full",          "lost",       "landed" },
+	{ "narrow",        "kept",       "landed" },
+	{ "release",       "irqs",       "landed" },
+	{ "release",       "pin",        "landed" },
+	{ "release_rxoff", "irqs",       "zero"   },
+	{ "release_rxoff", "pin",        "zero"   },
+	{ "clear_up",      "irqs",       "landed" },
+	{ "clear_up",      "after_irqs", "landed" },
+	{ "clear_up",      "after_pin",  "landed" },
+	{ "off",           "overrun",    "landed" },
+    };
+    for (size_t i = 0; i < sizeof(eq) / sizeof(eq[0]); i++) {
+	char        head[64];
+	unsigned    landed, v;
+	const char *l, *k;
+	char        key[32];
+
+	snprintf(head, sizeof(head), "part=%s", eq[i].part);
+	if ((l = rx_line_of(head)) == NULL)
+	    return REASON("no '%s' line", head);
+	if (strstr(l, " result=ok node=node role=rxclear run=-") == NULL)
+	    return REASON("'%s': its tail: %s", head, l);
+	snprintf(key, sizeof(key), " %s=", eq[i].key);
+	if ((k = strstr(l, " landed=")) == NULL ||
+	    sscanf(k, " landed=%u", &landed) != 1 || landed == 0)
+	    return REASON("'%s': nothing landed: %s", head, l);
+	if ((k = strstr(l, key)) == NULL ||
+	    sscanf(k + strlen(key), "%u", &v) != 1)
+	    return REASON("'%s': no%s: %s", head, key, l);
+	if (v != (strcmp(eq[i].want, "zero") == 0 ? 0 : landed))
+	    return REASON("'%s':%s%u, want %s (landed %u): %s", head, key, v,
+			  eq[i].want, landed, l);
+    }
+    /* decode: every trial whose frame came is counted, as a time or as
+     * one before the frame's end; the times are the bench's, the model
+     * handing a frame over with no air time. */
+    {
+	const char *l = rx_line_of("part=decode");
+	unsigned    landed = 0, other = 0;
+	const char *k;
+
+	if (l == NULL || (k = strstr(l, " landed=")) == NULL ||
+	    sscanf(k, " landed=%u other=%u", &landed, &other) != 2 ||
+	    landed + other == 0)
+	    return REASON("decode: nothing counted: %s", l ? l : "no line");
+    }
+    /* The off leaves both buffers held: one trial lands, the rest stuck. */
+    {
+	const char *l = rx_line_of("part=off");
+
+	if (l == NULL || strstr(l, " landed=1 overrun=1 free=0 ") == NULL)
+	    return REASON("off: %s", l ? l : "no line");
+    }
     return NULL;
 }
 
@@ -961,6 +1141,30 @@ step_repro(void)
 		       "node", "check", want);
 }
 
+/* rxclear's log reproduces it: its PARAMS line has the radio and the
+ * driver's switches, no key of its own; one END line closes it. */
+static const char *
+step_repro_rxclear(void)
+{
+    static const char *const want[] = {
+	"channel=5", "bitrate=6800", "prf=64", "preamble=128", "pac=8",
+	"tx_code=10", "rx_code=10", "sfd=standard", "tx_antd=16436",
+	"rx_antd=16436", "tx_power_req_db=7.5", "dblbuff=0", "rxauto=0",
+	"rearm_stamp=0", "rt=1", NULL,
+    };
+    const uint8_t dblbuff = config.dblbuff;
+
+    (void)repro_begin(DW1000_PROBE_ROLE_RXCLEAR, 16436);
+    repro_clear();
+    config.dblbuff = 0;
+    rxresult = dw1000_probe_rxclear_run(&dw, "node", collect);
+    config.dblbuff = dblbuff;
+    if (strstr(end_line, "END result=skip reason=single ") != end_line)
+	return REASON("END: %s", end_line);
+    return repro_check(setup_line, params_line, end_line, end_lines,
+		       "node", "rxclear", want);
+}
+
 static void
 steps(dw1000_ioline_t reset)
 {
@@ -971,6 +1175,8 @@ steps(dw1000_ioline_t reset)
     step("a sound node: every check, at its speed, nothing sent, the chip"
 	 " as found", step_pass());
     step("the clock and the sensors in their bounds", step_clock_tempvbat());
+    step("rxclear with a sender: every part, as the bench measured",
+	 step_rxclear_with_sender());
     step("rx with the re-arm stamp, on a sender's air: one REARM line",
 	 step_rx_rearm_air());
     step("the reset line answered while held: reset fails",
@@ -980,6 +1186,7 @@ steps(dw1000_ioline_t reset)
     step("DEV_ID read all ones: the bus checks run, the radio's skip",
 	 step_not_identified());
     step("reproducible from its log: check", step_repro());
+    step("reproducible from its log: rxclear", step_repro_rxclear());
 
     /* No reset line from here: the reset would not damage reads, and the
      * registers the test sets would not survive it */
@@ -1014,6 +1221,8 @@ steps(dw1000_ioline_t reset)
     step("the line stuck high: irq fails",
 	 step_irq(1, "pin=yes cplock=1 high=1 low=1 result=fail", 7, 1, 2));
     step("no IRQ line: irq skips", step_irq_no_line());
+    step("rxclear with no sender skips", step_rxclear_no_sender());
+    step("rxclear single buffered skips", step_rxclear_single());
     step("CPLOCK clear: irq skips", step_irq_no_cplock());
     config.reset = reset;
 }

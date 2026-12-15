@@ -43,6 +43,9 @@ typedef enum {
     DW1000_PROBE_ROLE_CHECK,           /**< can this node be measured: the
                                             wiring and the bus checked
                                             (check.h)                           */
+    DW1000_PROBE_ROLE_RXCLEAR,         /**< what a status clear does to a
+                                            frame, both buffers held
+                                            (rxclear.h)                         */
     DW1000_PROBE_ROLE__COUNT
 } dw1000_probe_role_t;
 
@@ -52,6 +55,7 @@ typedef enum {
  * These spellings and no others:
  *
  *     "twr"  "tx"  "rx"  "temperature"  "rxoffstep"  "spitime"  "check"
+ *     "rxclear"
  *
  * Both ends of the ranging exchange are "twr"; dw1000_probe_role_end()
  * tells them apart.

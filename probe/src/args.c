@@ -70,6 +70,10 @@ dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
         "check", "check", NULL, DW1000_PROBE_ROLE_CHECK, false,
         "can this node be measured? one CHECK line a check, the verdict "
         "the exit status; sends nothing without --air" },
+    [DW1000_PROBE_CMD_RXCLEAR] = {
+        "rxclear", "rxclear", NULL, DW1000_PROBE_ROLE_RXCLEAR, false,
+        "what a status clear does to a frame, both buffers held, a sender "
+        "on the air (RXCLEAR lines)" },
     [DW1000_PROBE_CMD_INFO] = {
         "info", "info", NULL, DW1000_PROBE_ROLE__COUNT, false,
         "read-back: chip and lot id, OTP references, radio, power" },

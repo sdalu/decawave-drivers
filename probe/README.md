@@ -32,6 +32,7 @@ probe/
                                       its receiver
                          spitime.h    the spitime role
                          check.h      the check role
+                         rxclear.h    the rxclear role
                          run.h        a run's values (struct
                                       dw1000_probe_params), its PARAMS
                                       and END lines
@@ -60,6 +61,7 @@ probe/
                          rxoffstep.c    the rxoffstep role
                          spitime.c    the spitime role
                          check.c      the check role
+                         rxclear.c    the rxclear role
                          run.c        the run's values and lines
                          args.c       the grammar's two tables, the
                                       parser and the usage text
@@ -72,7 +74,8 @@ The split is the point. `record.c`, `role.c`, `settle.c`, `fmt.h` and
 `random.h` are free of `<dw1000/dw1000.h>`, so the line format and the
 settle rule can be proved with no chip, no driver and no radio at all,
 which is what `make tests` does. `radio.c`, `exchange.c`, `capture.c`,
-`solo.c`, `stress.c`, `rxoffstep.c`, `spitime.c`, `check.c`, `run.c`
+`solo.c`, `stress.c`, `rxoffstep.c`, `spitime.c`, `check.c`,
+`rxclear.c`, `run.c`
 and `args.c` are not free of it: they drive the chip, or take its
 configuration. The
 probe's OSAL implements `include/dw1000/probe/osal.h` and nothing
@@ -127,6 +130,8 @@ roles:
   spitime <count>       time each driver operation (SPIOP lines)
   check [<reads>]       can this node be measured? one CHECK line a check, the
                         verdict the exit status; sends nothing without --air
+  rxclear               what a status clear does to a frame, both buffers
+                        held, a sender on the air (RXCLEAR lines)
   info                  read-back: chip and lot id, OTP references, radio,
                         power
   config                read-back: the radio configuration off the chip
@@ -760,6 +765,7 @@ Each role's own keys come first, then the ones every role has:
 | `rxoffstep receive` | `side=receive seconds` |
 | `spitime` | `count frame_wait_us event_wait_us` |
 | `check` | `reads air force` |
+| `rxclear` | none |
 | every role | `channel bitrate prf preamble pac tx_code rx_code sfd tx_antd rx_antd tx_power_req_db dblbuff rxauto rearm_stamp rt` |
 
 A switch is 0 or 1; `reply_us` is `-` for `immediate`, the `settle_`
@@ -781,6 +787,7 @@ results as keys:
 | `rxoffstep receive` | `failed elapsed_s received foreign rejected overrun` |
 | `spitime` | `framed ops kept dropped gave_up` |
 | `check` | `result checks ok failed skipped` |
+| `rxclear` | `result reason parts landed` |
 
 `failed=1` is a run whose receiver did not start after its `SETUP` line;
 a run refused before it (a value the role cannot run) writes no line,
@@ -1365,6 +1372,61 @@ read one (`port/null`, `cf2`, `chibios`, `mynewt`), it skips
 skipped=`, the `CHECK result=` line's counts; the exit status is 2 when
 one check failed, 0 otherwise: a node a script may measure exits 0.
 
+## The rxclear role
+
+What the event pass's status clear does to a frame that completed after
+its receiver enable, both buffers held: a measurement of the chip, not
+a verdict. One node, double buffered with `RXAUTR` clear (the default,
+`--dblbuff --no-rxauto`), and a sender on the air: run `probe tx` on
+another node, at a short gap, for the whole run.
+
+```sh
+probe --node=rpi-a --gap=2ms tx 100000      # the sender
+probe --node=rpi-b rxclear
+```
+
+Seven parts, 10 trials each, one `RXCLEAR part=` line each:
+
+| `part`          | A trial                                                   |
+|-----------------|-----------------------------------------------------------|
+| `full`          | frame B lands; the receiver enabled again without reading B; frame C lands (both buffers held, the chip idle); the event pass's clear of every good-frame bit written, the host pointer toggled onto C |
+| `narrow`        | the same, the clear leaving out the four bits that swing with the buffer: `RXDFR`, `RXFCG`, `LDEDONE`, `RXFCE` |
+| `release`       | B's buffer toggled off with its swinging bits set; C's cleared in full with the receiver off; the host back on B's buffer; `IRQS` and the pin read, `RXFCG` alone unmasked |
+| `release_rxoff` | the same, B's buffer cleared in full, receiver off, before the first toggle |
+| `clear_up`      | `release`, then a full clear in that state and `IRQS` and the pin read again |
+| `decode`        | `SYS_STATUS` polled until `RXDFR`, `SYS_TIME` read at once, against the frame's end on the air |
+| `off`           | the off `dw1000_txrx_off()` writes (`SYS_MASK` 0, `TRXOFF`, a clear of every event, the pointers aligned only when apart with no frame), with both buffers held; then an enable and a frame D waited for: the chip's answer, not the driver's |
+
+A frame not there within 50 ms leaves its trial out of its part. With
+none in the first trial's wait, the run measures nothing; nor does it
+single buffered, or with `RXAUTR` set. Such a run writes one line, its
+`reason=`, `result=skip`:
+
+```text
+RXCLEAR trials=10 landed=0 lost=- kept=- w1=- w2=- w3=- reason=no-frames result=skip node=node role=rxclear run=-
+```
+
+| Key          | Line         | What it is                                                  |
+|--------------|--------------|-------------------------------------------------------------|
+| `part`       | every part   | the part, as in the table above                             |
+| `trials`     | every part | trials made per part, 10; `-` when skipped before the first  |
+| `landed`     | every part | trials in which both frames landed                          |
+| `lost`, `kept` | `full`, `narrow` | of them, those whose frame C shows no `RXFCG` once the host is on it (lost to the clear, the stalled receiver's state) and those where it does |
+| `w1`, `w2`, `w3` | `full`, `narrow`, `off` | `full`, `narrow`: the part's first landed trial's `SYS_STATUS` low 32 bits, before the clear, after it, after the toggle; `off`: after the off, and once D came or the wait ended; `-` when none landed |
+| `irqs`, `pin` | `release`, `release_rxoff`, `clear_up` | trials in which `SYS_STATUS` `IRQS`, and the IRQ pin within 10 ms, read high back on B's buffer; `pin=-` with no pin the port reads. `release`: B's flags outlived the toggle; `release_rxoff`, B's buffer cleared first: high says the line comes from the chip's live record of C, not from the buffer |
+| `w`          | `release`, `release_rxoff`, `clear_up` | the first landed trial's `SYS_STATUS` low 32 bits back on B's buffer, `RXFCG` alone unmasked |
+| `after_irqs`, `after_pin`, `w_after` | `clear_up` | after the full clear in that state: trials in which `IRQS`, and the pin after 10 ms, still read high, and the first trial's word; both 0 says a status clear lets the line fall |
+| `min_us`, `median_us`, `max_us`, `other` | `decode` | from the frame's end (its RMARKER and the air after it) to `SYS_TIME` read once `RXDFR` was seen: the chip's own delay before the frame is in, to one status read and the `SYS_TIME` read; `other` the trials whose time came out before the end |
+| `overrun`, `free`, `none` | `off` | trials whose frame D raised `RXOVRR` (both buffers still held after the off), landed (the off released them), or did not come within 50 ms |
+| `reason`     | a skip       | `single` (single buffered), `rxauto` (`RXAUTR` set), `no-frames` (no sender) |
+| `result`     | every line   | `ok` on a part's line, `skip` on a run that measured nothing |
+
+The run ends with `END result= reason= parts= landed=`: `ok` or `skip`,
+the reason or `-`, the `part=` lines written (7, or 0), and the trials
+landed over every part. The exit status is 2 when the run measured
+nothing, 0 otherwise. Why each part, and what the bench found, is in
+[`DESIGN.md`](DESIGN.md#the-rxclear-role).
+
 ## Two platforms, one instrument
 
 Both applications run the roles in `src/`; what differs is the shell
@@ -1375,7 +1437,7 @@ are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |
-| roles | `twr init` `twr resp` `tx` `rx` `temperature` `rxoffstep` `spitime` `check` | the same but `spitime` and `check`, plus `temp` as an old name for `temperature` |
+| roles | `twr init` `twr resp` `tx` `rx` `temperature` `rxoffstep` `spitime` `check` `rxclear` | the same but `spitime`, `check` and `rxclear`, plus `temp` as an old name for `temperature` |
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
@@ -1453,10 +1515,11 @@ option of a command line on the `PARAMS` line made from it.
   sample, seen raw and net through a second hook, is net of the `empty`
   median, floored at 0; that a count of 0 or above 1000 is refused,
   nothing emitted.
-- **check**: the check role against `port/emulation`, built with the
-  model's test hooks and the port's speed switch and SPI read wrapped
-  by the linker: that a sound node passes the checks in order,
-  `spi_tx` skipped, each DEV_ID read at the speed its line names,
+- **check**: the check and rxclear roles against `port/emulation`,
+  built with the model's test hooks and the port's speed switch and
+  SPI read wrapped by the linker: that a sound node passes the checks
+  in order, `spi_tx` skipped, each DEV_ID read at the speed its line
+  names,
   nothing sent, the chip's mask, configuration and radio as found, and with no reset
   line `reset` skipped and EUI, DX_TIME and USR_SFD restored; that
   DEV_ID read all ones, all zeros or with a bit stuck fails `spi_read`
@@ -1476,7 +1539,9 @@ option of a command line on the `PARAMS` line made from it.
   fault hook, conditioned on its state); that 0 reads or more than
   10000000 are refused, nothing emitted; and, on a sender's air, that
   `rx` with the driver's re-arm stamp ends on one `REARM` line holding
-  every frame it received.
+  every frame it received; that `rxclear` on a sender's air runs every
+  part, each reading as the bench measured, and skips single buffered
+  and with no sender.
 - **options**: the grammar. The library's table (`src/args.c`), read
   row by row so that a row added is checked with no line of the test:
   each default leaves the defaults as they were, each option accepted

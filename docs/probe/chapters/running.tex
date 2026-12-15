@@ -32,6 +32,7 @@ probe [options] rxoffstep send <cycles>
 probe [options] rxoffstep receive <duration>
 probe [options] spitime <count>
 probe [options] check [<reads>]
+probe [options] rxclear
 probe [options] info | config | power
 
   The options go anywhere: before the role, between its arguments or
@@ -506,6 +507,24 @@ The exit status says the same: 0 for \texttt{ok}, 2 for \texttt{fail}.
 \texttt{spi\_tx} skips without \texttt{--air}: with it, a frame every 32 reads goes on the air, some 313 frames for 10000 reads.
 \texttt{--force} goes on past a failed bring-up: the bus checks run, and the five that need an initialised chip skip with \texttt{reason=no-init}.
 What each check proves, and its keys, are in \texttt{probe/README.md} and \texttt{probe/DESIGN.md}, ``The check role''.
+
+\section{The rxclear role}\label{sec:running-rxclear}
+
+The \texttt{rxclear} role measures what a status clear does to a frame that completed after its receiver enable, both buffers held.
+It takes one node, double buffered with \texttt{RXAUTR} clear, and a sender on the air: \texttt{probe tx} on another node, at a short gap, for the whole run.
+It has no argument and no option of its own.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=sh]
+probe --node=rpi-a --gap=2ms tx 100000      # the sender
+probe --node=rpi-b rxclear
+\end{lstlisting}
+\end{minipage}\par
+
+Seven parts of 10 trials each, one \texttt{RXCLEAR part=} line each: \texttt{full}, \texttt{narrow}, \texttt{release}, \texttt{release\_rxoff}, \texttt{clear\_up}, \texttt{decode}, \texttt{off}.
+It is a measurement, not a verdict.
+Single buffered, with \texttt{RXAUTR} set, or with no frame in the first trial's \qty{50}{\ms}, it measures nothing: one \texttt{RXCLEAR} line with its \texttt{reason=} and \texttt{result=skip}, and the exit status 2.
+The parts and their keys are in \texttt{probe/README.md}, ``The rxclear role''.
 
 \section{The rawest transmit: \texttt{PROBE\_TXTEST}}\label{sec:running-txtest}
 

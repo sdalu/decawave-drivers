@@ -402,7 +402,12 @@ Each item is something the bench needed and could not get from a board.
    sensors, one line each, nothing sent, then a verdict that is also
    the exit status. See [The check role](#the-check-role).
 
-10. **The same core on Zephyr and on Linux.** Not a reimplementation:
+10. **What a status clear does to a frame, both buffers held.** The
+   `rxclear` role: the chip's answer to the clears and toggles a
+   double-buffered event pass writes, measured on a sender's air, one
+   line per part. See [The rxclear role](#the-rxclear-role).
+
+11. **The same core on Zephyr and on Linux.** Not a reimplementation:
    the same `probe/` sources, over `OSAL=zephyr` and `OSAL=unix`. This
    is what makes a board-to-host pair measurable at all. It holds for
    every role and every read-back: all of them are in `probe/src`, and
@@ -1513,6 +1518,41 @@ What still escapes them:
 saved is wrong, the restore writes it back, and its read-back matches
 (`restored=1`): the register now holds the damaged value. `bad=` and
 `first=` still fail the check.
+
+## The rxclear role
+
+What the chip does to a frame that completed after its receiver enable,
+both buffers held, when the host writes the clears and toggles a
+double-buffered event pass writes. A measurement, not a verdict: each
+part counts its trials by outcome, and the bench's findings are in
+`DW1000.md` ("With both buffers held, a status clear of the swinging
+bits wipes the newer frame's", "A released buffer keeps its swinging
+status bits past the toggle"). It answers one question, so it is its
+own role: a node that passes `check` needs no sender, and this one
+needs one.
+
+**Driven on the registers.** Every part writes `SYS_CTRL`,
+`SYS_STATUS` and `SYS_MASK` through the driver's internal accessors,
+the driver's own state untouched: what is measured is the chip's
+answer to a sequence, not the driver's. The off of `part=off` is the
+one `dw1000_txrx_off()` wrote before it gave both buffers back, written
+by hand. `SYS_MASK` is put back from the driver's copy after each
+release trial, and the run ends as `dw1000_txrx_off()` leaves the chip.
+
+**When it measures nothing.** Single buffered there is no second
+buffer to hold; with `RXAUTR` set the chip re-enables on its own and no
+trial can hold both. With no frame in the first trial's 50 ms the run
+has no sender. Each writes one line with its `reason=` and exits 2, so
+that a script does not read an empty run as a measurement.
+
+**What the emulation proves.** `tests/probe/check.c` runs the role
+against `port/emulation` with a medium that delivers a frame for every
+receiver enable: every part lands its trials, and the parts the model
+implements read as the bench measured (the full clear loses C, the
+narrow one keeps it, the released buffer holds `IRQS` and the pin up
+unless cleared with the receiver off first, the off leaves both buffers
+held). The times of `part=decode` are the bench's: the model hands a
+frame over with no air time.
 
 ## Facts worth not rediscovering
 

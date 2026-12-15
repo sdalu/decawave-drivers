@@ -954,6 +954,27 @@ case_spitime(void)
     return NULL;
 }
 
+/* rxclear takes no argument, and no option of its own. */
+static const char *
+case_rxclear(void)
+{
+    parse(ARGV("rxclear"));
+    WANT_GO_ON();
+    CHECK(o.action == ACTION_ROLE &&
+          o.params.role == DW1000_PROBE_ROLE_RXCLEAR);
+    parse(ARGV("--no-dblbuff", "--channel=2", "rxclear"));
+    WANT_GO_ON();
+    CHECK(!o.params.dblbuff && o.params.radio.channel == 2);
+
+    parse(ARGV("rxclear", "1"));
+    WANT_USAGE("probe: rxclear: one argument too many: '1'");
+    parse(ARGV("--air", "rxclear"));
+    WANT_USAGE("probe: rxclear: --air does not apply (only to check)");
+    parse(ARGV("--rxauto", "rxclear"));
+    WANT_USAGE("probe: rxclear: --rxauto does not apply");
+    return NULL;
+}
+
 /* check's reads are its positional, as every role's count is. */
 static const char *
 case_check(void)
@@ -1674,6 +1695,9 @@ case_params_line(void)
         { { "probe", "--node=N8", "--air", "--force", "check", "500", NULL },
           { "reads=500", "air=1", "force=1", NULL },
           " node=N8 role=check run=" },
+        { { "probe", "--node=N9", "--channel=2", "rxclear", NULL },
+          { "channel=2", "dblbuff=1", "rxauto=0", NULL },
+          " node=N9 role=rxclear run=" },
     };
 
     for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
@@ -1741,6 +1765,7 @@ main(void)
     step("spitime: count, 1 to 1000",      case_spitime());
     step("check: reads positional, --air and --force its own",
          case_check());
+    step("rxclear: no argument, no option of its own", case_rxclear());
     step("options: twr",                   case_options_twr());
     step("options: --reply-lead, --reply-wait", case_options_reply());
     step("options: --pre-rx, --pre-rx-gap", case_options_pre_rx());

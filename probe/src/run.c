@@ -279,6 +279,8 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
         line_put(l, " reads=%" PRIu32 " air=%d", p->check.reads,
                  p->check.air ? 1 : 0);
         break;
+    case DW1000_PROBE_ROLE_RXCLEAR:
+        break;
     case DW1000_PROBE_ROLE__COUNT:
         break;
     }

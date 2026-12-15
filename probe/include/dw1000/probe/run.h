@@ -194,6 +194,7 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  *                  side=receive seconds
  *     spitime      count frame_wait_us event_wait_us
  *     check        reads air force
+ *     rxclear      (none)
  *
  *     every role   channel bitrate prf preamble pac tx_code rx_code sfd
  *                  tx_antd rx_antd tx_power_req_db dblbuff rxauto
@@ -259,6 +260,7 @@ size_t dw1000_probe_cmd_format(char *buf, size_t len,
  *                  (receive)
  *     spitime      framed ops kept dropped gave_up
  *     check        result checks ok failed skipped
+ *     rxclear      result reason parts landed
  *
  * The fields of the role's result struct, under their names. `failed=1`
  * is a run whose receiver did not start after its SETUP line (tx under

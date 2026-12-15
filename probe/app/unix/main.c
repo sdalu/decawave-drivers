@@ -10,7 +10,7 @@
  *
  * Where a board's shell offers the roles as `probe` commands, this
  * offers the same (twr init, twr resp, tx, rx, temperature, rxoffstep), the
- * spitime and check roles, and the
+ * spitime, check and rxclear roles, and the
  * same three read-backs (info, config, power) as one argv-driven run:
  * bring the radio up, run the selected role once, exit; the role's
  * lines, its END line last, are the report. Both drive the roles in probe/src, so what is left here is
@@ -53,6 +53,7 @@
 #include <dw1000/dw1000_send.h>
 #include <dw1000/dw1000_state.h>
 #include <dw1000/dw1000_version.h>
+#include <dw1000/probe/rxclear.h>
 #include <dw1000/probe/rxoffstep.h>
 #include <dw1000/probe/callbacks.h>
 #include <dw1000/probe/check.h>
@@ -776,6 +777,31 @@ run_check(const struct dw1000_probe_params *p)
     return result.failed == 0 ? EXIT_OK : EXIT_ERROR;
 }
 
+/* The parts, and EXIT_ERROR when the run measured nothing: single
+ * buffered, RXAUTR set, or no sender on the air. */
+static int
+run_rxclear(void)
+{
+    const struct dw1000_probe_rxclear_result result =
+        dw1000_probe_rxclear_run(&dw0, p_node, line_buf_append);
+    line_buf_dump();
+    switch (result.skip) {
+    case DW1000_PROBE_RXCLEAR_SKIP_NONE:
+        return EXIT_OK;
+    case DW1000_PROBE_RXCLEAR_SKIP_SINGLE:
+        WARN("rxclear: double buffered only, not with --no-dblbuff");
+        break;
+    case DW1000_PROBE_RXCLEAR_SKIP_RXAUTO:
+        WARN("rxclear: not with RXAUTR set");
+        break;
+    case DW1000_PROBE_RXCLEAR_SKIP_NO_FRAMES:
+        WARN("rxclear: no frame in %u ms: it wants a sender on the air",
+             (unsigned)(DW1000_PROBE_RXCLEAR_WAIT_US / 1000u));
+        break;
+    }
+    return EXIT_ERROR;
+}
+
 /* The role the params name, on the interrupt line, then the radio shut
  * down: the exit code. */
 static int
@@ -814,6 +840,9 @@ run_role(const struct dw1000_probe_params *p,
         break;
     case DW1000_PROBE_ROLE_CHECK:
         rc = run_check(p);
+        break;
+    case DW1000_PROBE_ROLE_RXCLEAR:
+        rc = run_rxclear();
         break;
     default:
         break;
