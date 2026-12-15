@@ -10,7 +10,7 @@
  *
  * Where a board's shell offers the roles as `probe` commands, this
  * offers the same (twr init, twr resp, tx, rx, temperature, rxoffstep), the
- * spitime and smoke roles, and the
+ * spitime and check roles, and the
  * same three read-backs (info, config, power) as one argv-driven run:
  * bring the radio up, run the selected role once, exit; the role's
  * lines, its END line last, are the report. Both drive the roles in probe/src, so what is left here is
@@ -55,6 +55,7 @@
 #include <dw1000/dw1000_version.h>
 #include <dw1000/probe/rxoffstep.h>
 #include <dw1000/probe/callbacks.h>
+#include <dw1000/probe/check.h>
 #include <dw1000/probe/osal.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
@@ -62,7 +63,6 @@
 #include <dw1000/probe/exchange.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/settle.h>
-#include <dw1000/probe/smoke.h>
 #include <dw1000/probe/solo.h>
 #include <dw1000/probe/spitime.h>
 
@@ -372,41 +372,41 @@ bring_up(struct probe_options *o, char *sched, size_t sched_len)
      * (sniffer/app/unix/uwb_dw1000.c). The reset is the checked one: a
      * chip the reset line does not reach starts each run in whatever
      * state the last one left it, which no measurement may rest on. */
-    /* smoke --force goes on past a failed bring-up, as a warning: it is
+    /* check --force goes on past a failed bring-up, as a warning: it is
      * the role that diagnoses one, and its own reset check reports the
      * failure and runs the bus checks that need no identified chip. */
-    const bool smoke = o->params.role == DW1000_PROBE_ROLE_SMOKE &&
+    const bool force = o->params.role == DW1000_PROBE_ROLE_CHECK &&
                        o->params.force;
     {
         uint32_t held_id = 0, after_id = 0;
         int      rc = dw1000_hardreset_check(&dw0, &held_id, &after_id);
 
         /* Nothing was read: without a reset line there is no check. */
-        if (rc == -3 && !smoke)
+        if (rc == -3 && !force)
             DIE("no reset line configured: the reset cannot be checked");
         if (rc != -3)
             INFO("reset: held DEV_ID=0x%08" PRIx32
                  " released DEV_ID=0x%08" PRIx32, held_id, after_id);
-        if (rc == -1 && !smoke)
+        if (rc == -1 && !force)
             DIE("the reset line does not reach the DW1000: it answered"
                 " while held");
-        if (rc == -2 && !smoke)
+        if (rc == -2 && !force)
             DIE("DW1000 not identified after reset");
-        if (rc < 0 && rc != -3 && smoke)
-            WARN("reset check failed (%d): smoke runs on", rc);
+        if (rc < 0 && rc != -3 && force)
+            WARN("reset check failed (%d): check runs on", rc);
     }
     if (dw1000_initialise(&dw0) < 0) {
-        if (!smoke)
+        if (!force)
             DIE("DW1000 not identified");
-        WARN("DW1000 not identified: smoke runs on");
-        /* Never configured, the driver holds no radio, and smoke's reset
+        WARN("DW1000 not identified: check runs on");
+        /* Never configured, the driver holds no radio, and check's reset
          * would have none to bring up a chip that answers by then: it is
          * given the probe's, as dw1000_configure() would have kept it. */
         dw0.radio = o->probe_radio;
     } else if (dw1000_configure(&dw0, &o->probe_radio) < 0) {
-        if (!smoke)
+        if (!force)
             DIE("DW1000 radio configuration rejected");
-        WARN("DW1000 radio configuration rejected: smoke runs on");
+        WARN("DW1000 radio configuration rejected: check runs on");
     }
 
     /* Only now is the airtime known, and a lead within it is one the
@@ -760,16 +760,17 @@ run_spitime(const struct dw1000_probe_params *p,
     return EXIT_OK;
 }
 
-/* The checks, and the exit code: EXIT_ERROR when one failed. */
+/* The checks, and the verdict as the exit code: EXIT_ERROR when one
+ * failed. */
 static int
-run_smoke(const struct dw1000_probe_params *p)
+run_check(const struct dw1000_probe_params *p)
 {
-    const struct dw1000_probe_smoke_result result =
-        dw1000_probe_smoke_run(&dw0, &p->smoke, p_node, line_buf_append);
+    const struct dw1000_probe_check_result result =
+        dw1000_probe_check_run(&dw0, &p->check, p_node, line_buf_append);
     line_buf_dump();
     if (result.refused) {
-        WARN("smoke: the count is not from 1 to %u",
-             (unsigned)DW1000_PROBE_SMOKE_COUNT_MAX);
+        WARN("check: the reads are not from 1 to %u",
+             (unsigned)DW1000_PROBE_CHECK_READS_MAX);
         return EXIT_ERROR;
     }
     return result.failed == 0 ? EXIT_OK : EXIT_ERROR;
@@ -811,8 +812,8 @@ run_role(const struct dw1000_probe_params *p,
     case DW1000_PROBE_ROLE_SPITIME:
         rc = run_spitime(p, id, realtime);
         break;
-    case DW1000_PROBE_ROLE_SMOKE:
-        rc = run_smoke(p);
+    case DW1000_PROBE_ROLE_CHECK:
+        rc = run_check(p);
         break;
     default:
         break;

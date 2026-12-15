@@ -6,11 +6,11 @@
  */
 
 /**
- * The smoke role: the reset line, the SPI bus idle and beside the
- * radio, the interrupt line, the chip's clock and its sensors, one SMOKE
- * line per check. See <dw1000/probe/smoke.h> for the contract and
- * probe/DESIGN.md, "The smoke role", for what each check can and cannot
- * see.
+ * The check role: the reset line, the SPI bus idle and beside the
+ * radio, the interrupt line, the chip's clock and its sensors, one CHECK
+ * line per check, then the verdict. See <dw1000/probe/check.h> for the
+ * contract and probe/DESIGN.md, "The check role", for what each check
+ * can and cannot see.
  */
 
 #include <inttypes.h>
@@ -26,7 +26,7 @@
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
-#include <dw1000/probe/smoke.h>
+#include <dw1000/probe/check.h>
 
 #include "capture.h"
 #include "fmt.h"
@@ -60,9 +60,9 @@
 
 /* spi_tx's frame: the payload, the chip appending the two octets of CRC.
  * Not const: dw1000_tx_send() takes a non-const buffer. */
-static uint8_t smk_tx_payload[DW1000_PROBE_SMOKE_TX_OCTETS -
+static uint8_t smk_tx_payload[DW1000_PROBE_CHECK_TX_OCTETS -
                               DW1000_CRC_LENGTH] = {
-    'P', 'R', 'O', 'B', 'E', 'S', 'M', 'O', 'K', 'E',
+    'P', 'R', 'O', 'B', 'E', 'C', 'H', 'E', 'C', 'K',
 };
 
 enum smk_result { SMK_OK, SMK_FAIL, SMK_SKIP };
@@ -71,7 +71,7 @@ struct smk {
     dw1000_t                          *dw;
     struct dw1000_probe_origin         origin;
     void                             (*emit_line)(const char *line);
-    struct dw1000_probe_smoke_result  *result;
+    struct dw1000_probe_check_result  *result;
     bool                               ready; /* the chip identified and
                                                  initialised after reset */
 };
@@ -87,7 +87,7 @@ smk_word(enum smk_result r)
     return "invalid";
 }
 
-/* One check's line: `SMOKE check=<check> <body> result=<r>` and the
+/* One check's line: `CHECK check=<check> <body> result=<r>` and the
  * origin. */
 __attribute__((format(printf, 4, 5))) static void
 smk_line(struct smk *s, const char *check, enum smk_result r,
@@ -101,7 +101,7 @@ smk_line(struct smk *s, const char *check, enum smk_result r,
     vsnprintf(body, sizeof(body), fmt, ap);
     va_end(ap);
     snprintf(line, sizeof(line),
-             "SMOKE check=%s %s result=%s node=%s role="
+             "CHECK check=%s %s result=%s node=%s role="
              DW1000_PROBE_ROLE_FMT " run=%s",
              check, body, smk_word(r), fmt_str(s->origin.node),
              DW1000_PROBE_ROLE_ARGS(s->origin.role), fmt_str(s->origin.run));
@@ -448,7 +448,7 @@ static uint32_t
 smk_tx_air_us(dw1000_t *dw)
 {
     const uint64_t ticks = dw1000_tx_get_frame_airtime(dw,
-                               DW1000_PROBE_SMOKE_TX_OCTETS);
+                               DW1000_PROBE_CHECK_TX_OCTETS);
 
     return (uint32_t)((ticks * 1000000 + DW1000_TIME_CLOCK_HZ - 1)
                       / DW1000_TIME_CLOCK_HZ);
@@ -487,14 +487,14 @@ smk_tx_stamped(uint64_t stamp, uint64_t prev, bool first)
 }
 
 /* `spi_tx`: back-to-back sends of a 12-octet frame, each followed by up
- * to DW1000_PROBE_SMOKE_TX_READS DEV_ID reads while it goes out, then
+ * to DW1000_PROBE_CHECK_TX_READS DEV_ID reads while it goes out, then
  * waited to completion, until @p count reads are made. A send refused,
  * whose completion does not come within its airtime and
  * SMK_TX_SETTLE_US, or whose TX_STAMP does not show it left
  * (smk_tx_stamped()) is lost, and the transceiver idled before the
- * next. Skips, nothing sent, without @p tx. */
+ * next. Skips, nothing sent, without @p air. */
 static enum smk_result
-smk_spi_tx(struct smk *s, uint32_t count, bool tx)
+smk_spi_tx(struct smk *s, uint32_t count, bool air)
 {
     dw1000_t        *dw = s->dw;
     struct smk_reads rd = { 0 };
@@ -503,9 +503,9 @@ smk_spi_tx(struct smk *s, uint32_t count, bool tx)
     bool             stamped = false;
     char             reads[96];
 
-    if (!tx) {
+    if (!air) {
         smk_line(s, "spi_tx", SMK_SKIP, "count=- bad=- ones=- zeros=-"
-                 " other=- frames=- lost=- reason=no-tx");
+                 " other=- frames=- lost=- reason=no-air");
         return SMK_SKIP;
     }
 
@@ -519,8 +519,8 @@ smk_spi_tx(struct smk *s, uint32_t count, bool tx)
                                               sizeof(smk_tx_payload),
                                               DW1000_TX_IMMEDIATE);
         const uint32_t left  = count - rd.count;
-        const uint32_t n     = left < DW1000_PROBE_SMOKE_TX_READS
-                             ? left : DW1000_PROBE_SMOKE_TX_READS;
+        const uint32_t n     = left < DW1000_PROBE_CHECK_TX_READS
+                             ? left : DW1000_PROBE_CHECK_TX_READS;
 
         frames++;
         for (uint32_t i = 0; i < n; i++)
@@ -663,7 +663,7 @@ smk_clock(struct smk *s)
     const dw1000_time_t bracket = w0 > w1 ? w0 : w1;
     const double slack   = host_us > 0 ? 2.0 * (double)bracket * 1e6 / host_us
                                        : 0.0;
-    const long   bound   = DW1000_PROBE_SMOKE_CLOCK_PPM_MAX +
+    const long   bound   = DW1000_PROBE_CHECK_CLOCK_PPM_MAX +
                            smk_round(slack + 0.5);
     const enum smk_result r = ppm >= -bound && ppm <= bound ? SMK_OK
                                                             : SMK_FAIL;
@@ -679,438 +679,6 @@ smk_clock(struct smk *s)
 /* tempvbat                                                             */
 /*======================================================================*/
 
-/* rx_clear: what the event pass's status clear does to a frame that
- * completed after its receiver enable. Double buffered with RXAUTR
- * clear, a trial lets frame B land, enables the receiver again without
- * reading B (the pass's in-pass RXENAB), lets frame C land, which leaves
- * both buffers held and the chip idle, then writes a clear and toggles
- * the host pointer onto C. W1 is the status word before the clear, W2
- * after it, W3 after the toggle: C is lost when W3 shows no RXFCG, the
- * bench's stalled receiver (pointers apart, nothing to report), and kept
- * when it does. Two parts of the same trials: `full` writes the pass's
- * clear of every good-frame bit, `narrow` leaves out the four that swing
- * with the buffer (RXDFR, RXFCG, LDEDONE, RXFCE). Measured, not judged:
- * the check passes once a trial has landed both frames, and skips with no
- * sender. Driven on the registers, the driver's state untouched, and left
- * as dw1000_txrx_off() leaves it. */
-static bool
-smk_rxclr_landed(dw1000_t *dw, uint32_t from, uint32_t *st)
-{
-    const dw1000_time_t deadline = dw1000_now() +
-                                   DW1000_PROBE_SMOKE_RXCLR_WAIT_US;
-
-    do {
-        *st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        if ((*st ^ from) & DW1000_FLG_SYS_STATUS_ICRBP)
-            return true;
-    } while (dw1000_now() < deadline);
-    return false;
-}
-
-#define SMK_RXCLR_SWING (DW1000_FLG_SYS_STATUS_RXDFR   | \
-                         DW1000_FLG_SYS_STATUS_RXFCG   | \
-                         DW1000_FLG_SYS_STATUS_LDEDONE | \
-                         DW1000_FLG_SYS_STATUS_RXFCE)
-
-struct smk_rxclr {
-    uint32_t landed, lost, kept;
-    uint32_t w1, w2, w3;        /* the first landed trial's */
-};
-
-/* One part's trials, @p clear the bits its clear writes. False when the
- * first trial's first frame never came: no sender. */
-static bool
-smk_rxclr_part(dw1000_t *dw, uint32_t clear, struct smk_rxclr *r)
-{
-    for (uint32_t i = 0; i < DW1000_PROBE_SMOKE_RXCLR_TRIALS; i++) {
-        uint32_t st0, stb, a, b, c;
-
-        dw1000_txrx_off(dw);
-        st0 = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                            DW1000_FLG_SYS_CTRL_RXENAB);
-        if (!smk_rxclr_landed(dw, st0, &stb)) {
-            if (i == 0)
-                return false;
-            continue;
-        }
-        _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                            DW1000_FLG_SYS_CTRL_RXENAB);
-        if (!smk_rxclr_landed(dw, stb, &a))
-            continue;
-        _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-                            clear);
-        b = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
-                           1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24));
-        c = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        if (r->landed++ == 0) {
-            r->w1 = a;
-            r->w2 = b;
-            r->w3 = c;
-        }
-        if (c & DW1000_FLG_SYS_STATUS_RXFCG)
-            r->kept++;
-        else
-            r->lost++;
-    }
-    return true;
-}
-
-static void
-smk_rxclr_line(struct smk *s, const char *part, const struct smk_rxclr *r)
-{
-    char words[64] = "w1=- w2=- w3=-";
-
-    if (r->landed > 0)
-        snprintf(words, sizeof(words), "w1=0x%08" PRIx32 " w2=0x%08" PRIx32
-                 " w3=0x%08" PRIx32, r->w1, r->w2, r->w3);
-    smk_line(s, "rx_clear", SMK_OK, "part=%s trials=%u landed=%" PRIu32
-             " lost=%" PRIu32 " kept=%" PRIu32 " %s", part,
-             (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, r->landed, r->lost,
-             r->kept, words);
-}
-
-/* rx_clear's `release` part: whether a buffer the host toggled off with
- * its swinging bits still set holds the interrupt line up once the host
- * comes back onto it, the pointers aligned, nothing pending and the
- * receiver off. A trial lets B land, enables again, writes the clear
- * without the swinging bits and toggles off B's buffer, lets C land in
- * the other, clears it in full with the receiver off and toggles back
- * onto B's buffer; then RXFCG alone is unmasked, and the status word and
- * the pin are read. IRQS or the pin high: B's flags outlived the toggle
- * and stand until an enable into that buffer. Both low: they went with
- * the toggle. SYS_MASK is put back from the driver's copy. */
-struct smk_rxrel {
-    uint32_t landed, irqs, pin;
-    uint32_t after_irqs, after_pin;   /* clear_up: after the clear     */
-    int      pin_read;          /* the port reads the line: 1, else 0 */
-    uint32_t w, w_after;        /* the first landed trial's words     */
-};
-
-/* How a release trial runs: `release` as above; `release_rxoff` clears
- * B's buffer in full with the receiver off before the first toggle, so
- * that buffer holds no flag of its own when the host comes back (IRQS
- * then high says the chip's live record of C raises it, low that the
- * buffer's own flags did); `clear_up` is `release`, then a full clear in
- * the line-high state and IRQS and the pin read again (low says a status
- * clear is enough to let the line fall). */
-enum smk_rxrel_mode { SMK_REL, SMK_REL_RXOFF, SMK_REL_CLEAR };
-
-static void
-smk_rxclr_release(dw1000_t *dw, struct smk_rxrel *r, enum smk_rxrel_mode m)
-{
-    r->pin_read = _dw1000_ioline_get(dw->config->irq) >= 0;
-    for (uint32_t i = 0; i < DW1000_PROBE_SMOKE_RXCLR_TRIALS; i++) {
-        uint32_t st0, stb, stc, w;
-
-        dw1000_txrx_off(dw);
-        st0 = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                            DW1000_FLG_SYS_CTRL_RXENAB);
-        if (!smk_rxclr_landed(dw, st0, &stb))
-            continue;
-        if (m == SMK_REL_RXOFF) {
-            /* B's buffer cleared with the receiver off, where the clear
-             * takes, then the toggle, then the enable for C. */
-            _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-                                DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
-            _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
-                               1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24));
-            stb = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
-                                     DW1000_OFF_NONE);
-            _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                                DW1000_FLG_SYS_CTRL_RXENAB);
-        } else {
-            _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                                DW1000_FLG_SYS_CTRL_RXENAB);
-            _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-                                DW1000_MSK_SYS_STATUS_ALL_RX_GOOD &
-                                ~SMK_RXCLR_SWING);
-            _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
-                               1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24));
-        }
-        if (!smk_rxclr_landed(dw, stb, &stc))
-            continue;
-        _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-                            DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
-        _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
-                           1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24));
-        _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
-                            DW1000_FLG_SYS_MASK_MRXFCG);
-        w = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        if (r->pin_read && smk_irq_wait(dw, 1) == 1)
-            r->pin++;
-        if (m == SMK_REL_CLEAR) {
-            uint32_t wa;
-
-            _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-                                DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
-            wa = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
-                                    DW1000_OFF_NONE);
-            if (r->pin_read && smk_irq_wait(dw, 0) == 1)
-                r->after_pin++;
-            if (wa & DW1000_FLG_SYS_STATUS_IRQS)
-                r->after_irqs++;
-            if (r->landed == 0)
-                r->w_after = wa;
-        }
-        _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
-                            dw1000_interrupt_get_mask(dw));
-        if (r->landed++ == 0)
-            r->w = w;
-        if (w & DW1000_FLG_SYS_STATUS_IRQS)
-            r->irqs++;
-    }
-    /* A rise latched a wake-up: taken, so no role finds it stale. */
-    (void)dw1000_wait(0);
-}
-
-/* rx_clear's `decode` part: how long after a frame's end on the air the
- * chip says it is in (RXDFR), the time a receiver is idle before any host
- * can know. A trial enables the receiver and polls SYS_STATUS until RXDFR
- * sets, reads SYS_TIME at once, then the frame's RMARKER (RX_STAMP with
- * the receive antenna delay put back) and length: the end is the RMARKER
- * and the air after it. The resolution is one status read and the
- * SYS_TIME read; a time before the end is counted in `other`. */
-struct smk_rxdec {
-    uint32_t landed, other;
-    uint32_t us[DW1000_PROBE_SMOKE_RXCLR_TRIALS];
-};
-
-static void
-smk_rxclr_decode(dw1000_t *dw, struct smk_rxdec *r)
-{
-    const uint64_t mask = (UINT64_C(1) << DW1000_TIME_CLOCK_BITS) - 1;
-
-    for (uint32_t i = 0; i < DW1000_PROBE_SMOKE_RXCLR_TRIALS; i++) {
-        const dw1000_time_t deadline = dw1000_now() +
-                                       DW1000_PROBE_SMOKE_RXCLR_WAIT_US;
-        uint32_t st;
-        bool     in = false;
-
-        dw1000_txrx_off(dw);
-        _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                            DW1000_FLG_SYS_CTRL_RXENAB);
-        do {
-            st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS,
-                                    DW1000_OFF_NONE);
-            if (st & DW1000_FLG_SYS_STATUS_RXDFR) {
-                in = true;
-                break;
-            }
-        } while (dw1000_now() < deadline);
-        if (!in)
-            continue;
-        const uint64_t now    = dw1000_get_system_time(dw);
-        const uint64_t rx     = dw1000_rx_get_rmarker_time(dw);
-        const size_t   length = dw1000_rx_get_frame_length(dw);
-        const uint64_t end    = rx + dw->config->rx_antenna_delay +
-                                dw1000_tx_get_frame_airtime(dw, length) -
-                                dw1000_tx_get_preamble_airtime(dw);
-        const uint64_t ticks  = (now - end) & mask;
-
-        if (ticks > mask / 2) {
-            r->other++;
-            continue;
-        }
-        r->us[r->landed++] = (uint32_t)((ticks * 1000000u) /
-                                        DW1000_TIME_CLOCK_HZ);
-    }
-}
-
-/* rx_clear's `off` part: whether a TRXOFF and a clear of every event with
- * both buffers held release them. A trial lets B land, enables again,
- * lets C land (both buffers held), writes the off (smk_rxclr_raw_off()),
- * enables again and waits for a frame D: an overrun (RXOVRR) says both
- * are still held, a frame landed (ICRBP moved, no RXOVRR) that the off
- * released them. A measurement of the chip, not of the driver, whose
- * dw1000_txrx_off() gives both buffers back there. */
-struct smk_rxoff {
-    uint32_t landed, overrun, free, none;
-    uint32_t w1, w2;            /* the first landed trial's: after the
-                                   off, and after D                     */
-};
-
-static bool
-smk_rxclr_next(dw1000_t *dw, uint32_t from, uint32_t *st)
-{
-    const dw1000_time_t deadline = dw1000_now() +
-                                   DW1000_PROBE_SMOKE_RXCLR_WAIT_US;
-
-    do {
-        *st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        if ((*st & DW1000_FLG_SYS_STATUS_RXOVRR) ||
-            ((*st ^ from) & DW1000_FLG_SYS_STATUS_ICRBP))
-            return true;
-    } while (dw1000_now() < deadline);
-    return false;
-}
-
-/* The register writes of the off the part measures: SYS_MASK 0, TRXOFF,
- * a clear of every transmit and receive event, the buffer pointers
- * aligned unless a frame shows (one status read, HRBPT if they are
- * apart with no RXFCG nor RXDFR), SYS_MASK back without the swinging
- * group. No HRBPT with the pointers on one buffer: what is measured is
- * whether the off alone releases both buffers. The driver's own state
- * is not touched. */
-static void
-smk_rxclr_raw_off(dw1000_t *dw)
-{
-    const uint32_t swing = DW1000_FLG_SYS_MASK_MRXDFR |
-                           DW1000_FLG_SYS_MASK_MRXFCG |
-                           DW1000_FLG_SYS_MASK_MRXFCE |
-                           DW1000_FLG_SYS_MASK_MLDEDONE;
-    uint32_t st;
-
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE, 0);
-    _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                       DW1000_FLG_SYS_CTRL_TRXOFF);
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE,
-                        DW1000_MSK_SYS_STATUS_ALL_TX     |
-                        DW1000_MSK_SYS_STATUS_ALL_RX_ERR |
-                        DW1000_MSK_SYS_STATUS_ALL_RX_TO  |
-                        DW1000_MSK_SYS_STATUS_ALL_RX_GOOD);
-    st = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-    if ((((st & DW1000_FLG_SYS_STATUS_ICRBP) != 0) !=
-         ((st & DW1000_FLG_SYS_STATUS_HSRBP) != 0)) &&
-        !(st & (DW1000_FLG_SYS_STATUS_RXFCG | DW1000_FLG_SYS_STATUS_RXDFR)))
-        _dw1000_reg_write8(dw, DW1000_REG_SYS_CTRL, 3,
-                           (1 << (DW1000_SFT_SYS_CTRL_HRBPT - 24)));
-    _dw1000_reg_write32(dw, DW1000_REG_SYS_MASK, DW1000_OFF_NONE,
-                        dw->sys_mask & ~swing);
-}
-
-static void
-smk_rxclr_off(dw1000_t *dw, struct smk_rxoff *r)
-{
-    for (uint32_t i = 0; i < DW1000_PROBE_SMOKE_RXCLR_TRIALS; i++) {
-        uint32_t st0, stb, stc, off, d;
-
-        smk_rxclr_raw_off(dw);
-        st0 = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                            DW1000_FLG_SYS_CTRL_RXENAB);
-        if (!smk_rxclr_landed(dw, st0, &stb))
-            continue;
-        _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                            DW1000_FLG_SYS_CTRL_RXENAB);
-        if (!smk_rxclr_landed(dw, stb, &stc))
-            continue;
-        smk_rxclr_raw_off(dw);
-        off = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATUS, DW1000_OFF_NONE);
-        _dw1000_reg_write16(dw, DW1000_REG_SYS_CTRL, DW1000_OFF_NONE,
-                            DW1000_FLG_SYS_CTRL_RXENAB);
-        const bool came = smk_rxclr_next(dw, off, &d);
-        if (r->landed++ == 0) {
-            r->w1 = off;
-            r->w2 = d;
-        }
-        if (!came)
-            r->none++;
-        else if (d & DW1000_FLG_SYS_STATUS_RXOVRR)
-            r->overrun++;
-        else
-            r->free++;
-    }
-}
-
-static void
-smk_rxrel_line(struct smk *s, const char *part, const struct smk_rxrel *r,
-               bool after)
-{
-    char pin[16] = "-", apin[16] = "-", tail[96] = "";
-
-    if (r->landed == 0) {
-        smk_line(s, "rx_clear", SMK_OK, "part=%s trials=%u landed=0 irqs=-"
-                 " pin=- w=-%s", part,
-                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS,
-                 after ? " after_irqs=- after_pin=- w_after=-" : "");
-        return;
-    }
-    if (r->pin_read) {
-        snprintf(pin, sizeof(pin), "%" PRIu32, r->pin);
-        snprintf(apin, sizeof(apin), "%" PRIu32, r->after_pin);
-    }
-    if (after)
-        snprintf(tail, sizeof(tail), " after_irqs=%" PRIu32 " after_pin=%s"
-                 " w_after=0x%08" PRIx32, r->after_irqs, apin, r->w_after);
-    smk_line(s, "rx_clear", SMK_OK, "part=%s trials=%u landed=%" PRIu32
-             " irqs=%" PRIu32 " pin=%s w=0x%08" PRIx32 "%s", part,
-             (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, r->landed, r->irqs,
-             pin, r->w, tail);
-}
-
-static enum smk_result
-smk_rx_clear(struct smk *s)
-{
-    dw1000_t        *dw = s->dw;
-    struct smk_rxclr full = { 0 }, narrow = { 0 };
-    struct smk_rxrel release = { 0 }, rel_rxoff = { 0 }, clear_up = { 0 };
-    struct smk_rxoff off = { 0 };
-    struct smk_rxdec decode = { 0 };
-    bool             sender;
-
-    if (!dw->config->dblbuff || dw->config->rxauto) {
-        smk_line(s, "rx_clear", SMK_SKIP, "trials=- landed=- lost=- kept=-"
-                 " w1=- w2=- w3=- reason=%s",
-                 !dw->config->dblbuff ? "single" : "rxauto");
-        return SMK_SKIP;
-    }
-    sender = smk_rxclr_part(dw, DW1000_MSK_SYS_STATUS_ALL_RX_GOOD, &full);
-    if (sender) {
-        (void)smk_rxclr_part(dw, DW1000_MSK_SYS_STATUS_ALL_RX_GOOD &
-                                 ~SMK_RXCLR_SWING, &narrow);
-        smk_rxclr_release(dw, &release, SMK_REL);
-        smk_rxclr_release(dw, &rel_rxoff, SMK_REL_RXOFF);
-        smk_rxclr_release(dw, &clear_up, SMK_REL_CLEAR);
-        smk_rxclr_decode(dw, &decode);
-        smk_rxclr_off(dw, &off);
-    }
-    dw1000_txrx_off(dw);
-
-    if (full.landed + narrow.landed == 0) {
-        smk_line(s, "rx_clear", SMK_SKIP, "trials=%u landed=0 lost=- kept=-"
-                 " w1=- w2=- w3=- reason=no-frames",
-                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS);
-        return SMK_SKIP;
-    }
-    smk_rxclr_line(s, "full", &full);
-    smk_rxclr_line(s, "narrow", &narrow);
-    smk_rxrel_line(s, "release", &release, false);
-    smk_rxrel_line(s, "release_rxoff", &rel_rxoff, false);
-    smk_rxrel_line(s, "clear_up", &clear_up, true);
-    if (decode.landed > 0) {
-        /* Insertion sort of at most DW1000_PROBE_SMOKE_RXCLR_TRIALS */
-        for (uint32_t i = 1; i < decode.landed; i++)
-            for (uint32_t j = i; j > 0 && decode.us[j - 1] > decode.us[j]; j--) {
-                const uint32_t t = decode.us[j];
-                decode.us[j] = decode.us[j - 1];
-                decode.us[j - 1] = t;
-            }
-        smk_line(s, "rx_clear", SMK_OK, "part=decode trials=%u landed=%"
-                 PRIu32 " other=%" PRIu32 " min_us=%" PRIu32 " median_us=%"
-                 PRIu32 " max_us=%" PRIu32,
-                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, decode.landed,
-                 decode.other, decode.us[0], decode.us[decode.landed / 2],
-                 decode.us[decode.landed - 1]);
-    } else
-        smk_line(s, "rx_clear", SMK_OK, "part=decode trials=%u landed=0"
-                 " other=%" PRIu32 " min_us=- median_us=- max_us=-",
-                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, decode.other);
-    if (off.landed > 0)
-        smk_line(s, "rx_clear", SMK_OK, "part=off trials=%u landed=%" PRIu32
-                 " overrun=%" PRIu32 " free=%" PRIu32 " none=%" PRIu32
-                 " w1=0x%08" PRIx32 " w2=0x%08" PRIx32,
-                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS, off.landed,
-                 off.overrun, off.free, off.none, off.w1, off.w2);
-    else
-        smk_line(s, "rx_clear", SMK_OK, "part=off trials=%u landed=0"
-                 " overrun=- free=- none=- w1=- w2=-",
-                 (unsigned)DW1000_PROBE_SMOKE_RXCLR_TRIALS);
-    return SMK_OK;
-}
-
 static enum smk_result
 smk_tempvbat(struct smk *s)
 {
@@ -1121,10 +689,10 @@ smk_tempvbat(struct smk *s)
         smk_line(s, "tempvbat", SMK_FAIL, "temp_cdeg=- vbat_mv=-");
         return SMK_FAIL;
     }
-    const bool in = temp >= DW1000_PROBE_SMOKE_TEMP_MIN_CDEG &&
-                    temp <= DW1000_PROBE_SMOKE_TEMP_MAX_CDEG &&
-                    vbat >= DW1000_PROBE_SMOKE_VBAT_MIN_MV &&
-                    vbat <= DW1000_PROBE_SMOKE_VBAT_MAX_MV;
+    const bool in = temp >= DW1000_PROBE_CHECK_TEMP_MIN_CDEG &&
+                    temp <= DW1000_PROBE_CHECK_TEMP_MAX_CDEG &&
+                    vbat >= DW1000_PROBE_CHECK_VBAT_MIN_MV &&
+                    vbat <= DW1000_PROBE_CHECK_VBAT_MAX_MV;
     const enum smk_result r = in ? SMK_OK : SMK_FAIL;
 
     smk_line(s, "tempvbat", r, "temp_cdeg=%d vbat_mv=%u", (int)temp,
@@ -1141,10 +709,10 @@ static void
 smk_summary(struct smk *s)
 {
     char line[DW1000_PROBE_RECORD_MAX];
-    const struct dw1000_probe_smoke_result *r = s->result;
+    const struct dw1000_probe_check_result *r = s->result;
 
     snprintf(line, sizeof(line),
-             "SMOKE result=%s checks=%" PRIu32 " ok=%" PRIu32 " failed=%"
+             "CHECK result=%s checks=%" PRIu32 " ok=%" PRIu32 " failed=%"
              PRIu32 " skipped=%" PRIu32 " node=%s role="
              DW1000_PROBE_ROLE_FMT " run=%s",
              r->failed == 0 ? "ok" : "fail", r->checks, r->ok, r->failed,
@@ -1158,47 +726,46 @@ smk_summary(struct smk *s)
                            r->failed, r->skipped);
 }
 
-struct dw1000_probe_smoke_result
-dw1000_probe_smoke_run(dw1000_t *dw, const struct dw1000_probe_smoke_params *p,
+struct dw1000_probe_check_result
+dw1000_probe_check_run(dw1000_t *dw, const struct dw1000_probe_check_params *p,
                        const char *node_name,
                        void (*emit_line)(const char *line))
 {
-    struct dw1000_probe_smoke_result result = { 0 };
+    struct dw1000_probe_check_result result = { 0 };
     struct smk s = {
         .dw = dw, .emit_line = emit_line, .result = &result,
-        .origin = { .node = node_name, .role = DW1000_PROBE_ROLE_SMOKE,
+        .origin = { .node = node_name, .role = DW1000_PROBE_ROLE_CHECK,
                     .run = _dw1000_probe_run_id() },
     };
 
     /* Refused before the SETUP line: a refused run emits nothing. */
-    if (p->count < 1 || p->count > DW1000_PROBE_SMOKE_COUNT_MAX) {
+    if (p->reads < 1 || p->reads > DW1000_PROBE_CHECK_READS_MAX) {
         result.refused = true;
         return result;
     }
-    const uint32_t tenth = p->count / 10 > 0 ? p->count / 10 : 1;
+    const uint32_t tenth = p->reads / 10 > 0 ? p->reads / 10 : 1;
 
     struct dw1000_probe_params ran;
 
-    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_SMOKE);
-    ran.smoke = *p;
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_CHECK);
+    ran.check = *p;
     dw1000_probe_setup_emit(dw, &ran, node_name,
-                            p->tx ? DW1000_PROBE_SEND_IMMEDIATE
+                            p->air ? DW1000_PROBE_SEND_IMMEDIATE
                                   : DW1000_PROBE_SEND_NONE, false, 0);
     dw1000_txrx_off(dw);
 
     smk_count(&s, smk_reset(&s));
     dw1000_txrx_off(dw);
     smk_speed(&s, true);
-    smk_count(&s, smk_spi_read(&s, "spi_read speed=high", p->count));
+    smk_count(&s, smk_spi_read(&s, "spi_read speed=high", p->reads));
     smk_count(&s, smk_spi_rw(&s, "spi_write speed=high", smk_short_regs,
                              SMK_NREGS(smk_short_regs)));
     smk_count(&s, smk_spi_rw(&s, "spi_long speed=high", smk_long_regs,
                              SMK_NREGS(smk_long_regs)));
     smk_count(&s, smk_speeds(&s, tenth));
     if (s.ready) {
-        smk_count(&s, smk_spi_rx(&s, p->count));
-        smk_count(&s, smk_spi_tx(&s, p->count, p->tx));
-        smk_count(&s, smk_rx_clear(&s));
+        smk_count(&s, smk_spi_rx(&s, p->reads));
+        smk_count(&s, smk_spi_tx(&s, p->reads, p->air));
         smk_count(&s, smk_irq(&s));
         smk_count(&s, smk_clock(&s));
         smk_count(&s, smk_tempvbat(&s));
@@ -1211,8 +778,6 @@ dw1000_probe_smoke_run(dw1000_t *dw, const struct dw1000_probe_smoke_params *p,
                                   " zeros=- other=- rearms=- frames=-"));
         smk_count(&s, smk_no_init(&s, "spi_tx", "count=- bad=- ones=-"
                                   " zeros=- other=- frames=- lost=-"));
-        smk_count(&s, smk_no_init(&s, "rx_clear", "trials=- landed=-"
-                                  " lost=- kept=- w1=- w2=- w3=-"));
         smk_count(&s, smk_no_init(&s, "irq", "pin=- cplock=- high=-"
                                   " low=-"));
         smk_count(&s, smk_no_init(&s, "clock", "host_us=- chip_us=-"

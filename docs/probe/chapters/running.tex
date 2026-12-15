@@ -31,7 +31,7 @@ probe [options] temperature [<duration>]
 probe [options] rxoffstep send <cycles>
 probe [options] rxoffstep receive <duration>
 probe [options] spitime <count>
-probe [options] smoke [<count>]
+probe [options] check [<reads>]
 probe [options] info | config | power
 
   The options go anywhere: before the role, between its arguments or
@@ -48,7 +48,8 @@ probe [options] info | config | power
     \midrule
     \texttt{own\_addr} & this node's address; hex accepted (\texttt{0xc939}) \\
     \texttt{peer\_addr} & the responder's address; \texttt{twr init} only, and not \texttt{own\_addr}; \texttt{twr resp} answers whoever polls it and takes none \\
-    \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}) to run; for \texttt{spitime}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}); for \texttt{smoke}, the DEV\_ID reads of each bus check, 1 to 10000000, 10000 when left out \\
+    \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}) to run; for \texttt{spitime}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
+    \texttt{reads} & \texttt{check}: the DEV\_ID reads of each bus check, 1 to 10000000, 10000 when left out (\cref{sec:running-check}) \\
     \texttt{duration} & how long to listen (\texttt{rx}, \texttt{rxoffstep receive}) or sample (\texttt{temperature}), whole seconds with their unit (\texttt{60s}); a \texttt{temperature} run with none takes one reading \\
     \texttt{cycles} & the cycles \texttt{rxoffstep send} sends (\cref{sec:running-rxoffstep}) \\
     \bottomrule
@@ -156,8 +157,8 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=T} & \texttt{rx} & stop trying after, whole seconds (default \texttt{900s}) \\
     \texttt{--leads} \dots & \texttt{rxoffstep send} & \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-rxoffstep}) \\
-    \texttt{--tx} & \texttt{smoke} & \texttt{spi\_tx} sends a frame every 32 reads: frames on the air \\
-    \texttt{--force} & \texttt{smoke} & run on past a failed bring-up, to diagnose it \\
+    \texttt{--air} & \texttt{check} & \texttt{spi\_tx} sends a frame every 32 reads: frames on the air \\
+    \texttt{--force} & \texttt{check} & run on past a failed bring-up, to diagnose it \\
     \bottomrule
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
@@ -484,6 +485,27 @@ The operations, in run order:
 The driver call of each is the \texttt{call} of its line (\cref{tab:output-spiop}).
 
 The Zephyr board does not run the role yet.
+
+\section{The check role}\label{sec:running-check}
+
+The \texttt{check} role answers one question: can this node be measured?
+It takes one node and no partner, and sends nothing unless \texttt{--air} asks.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=sh]
+probe --node=rpi-b check                 # 10000 DEV_ID reads a check
+probe --node=rpi-b check --air           # spi_tx sends: frames on the air
+probe --node=rpi-d check --force         # a chip that fails the bring-up
+\end{lstlisting}
+\end{minipage}\par
+
+Ten checks, one \texttt{CHECK check=} line each, in this order: \texttt{reset}, \texttt{spi\_read}, \texttt{spi\_write}, \texttt{spi\_long}, \texttt{speeds}, \texttt{spi\_rx}, \texttt{spi\_tx}, \texttt{irq}, \texttt{clock}, \texttt{tempvbat}.
+Each line ends \texttt{result=ok}, \texttt{fail} or \texttt{skip}.
+The \texttt{CHECK result=} line is the verdict: \texttt{ok} when no check failed.
+The exit status says the same: 0 for \texttt{ok}, 2 for \texttt{fail}.
+\texttt{spi\_tx} skips without \texttt{--air}: with it, a frame every 32 reads goes on the air, some 313 frames for 10000 reads.
+\texttt{--force} goes on past a failed bring-up: the bus checks run, and the five that need an initialised chip skip with \texttt{reason=no-init}.
+What each check proves, and its keys, are in \texttt{probe/README.md} and \texttt{probe/DESIGN.md}, ``The check role''.
 
 \section{The rawest transmit: \texttt{PROBE\_TXTEST}}\label{sec:running-txtest}
 

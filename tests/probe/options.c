@@ -28,7 +28,8 @@
  * THE UNIX PROBE'S ARGV, parse_args() on argv arrays:
  *  - the defaults a bare run starts from;
  *  - every verb and role, and the positionals each takes, one too few and
- *    one too many refused; a count positional for every role (smoke too);
+ *    one too many refused; a count positional for every role (check's
+ *    reads too);
  *  - the cross checks: twr init's equal addresses, --reply-lead against
  *    --reply-wait and the reply time's range, --pre-rx-gap without
  *    --pre-rx and the two together, --jitter with --lead, --io and --cpu
@@ -696,7 +697,7 @@ case_defaults(void)
     CHECK(memcmp(&o.params.settle_params, &sd, sizeof(sd)) == 0);
     CHECK(o.params.power == DW1000_TX_POWER_AUTO);
     CHECK(o.params.dblbuff && !o.params.rxauto && !o.params.rearm_stamp);
-    CHECK(o.params.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT);
+    CHECK(o.params.check.reads == DW1000_PROBE_CHECK_READS_DEFAULT);
     CHECK(strcmp(o.params.rxoffstep.app, "probe-unix") == 0 &&
           strcmp(o.params.spitime.app, "probe-unix") == 0);
     /* 154.6 m round trip: 16475 ticks each way. */
@@ -953,39 +954,41 @@ case_spitime(void)
     return NULL;
 }
 
-/* smoke's count is its positional, as every role's is. */
+/* check's reads are its positional, as every role's count is. */
 static const char *
-case_smoke(void)
+case_check(void)
 {
-    parse(ARGV("smoke"));
+    parse(ARGV("check"));
     WANT_GO_ON();
-    CHECK(o.params.role == DW1000_PROBE_ROLE_SMOKE &&
-          o.params.smoke.count == DW1000_PROBE_SMOKE_COUNT_DEFAULT &&
-          !o.params.smoke.tx && !o.params.force);
-    parse(ARGV("smoke", "1"));
+    CHECK(o.params.role == DW1000_PROBE_ROLE_CHECK &&
+          o.params.check.reads == DW1000_PROBE_CHECK_READS_DEFAULT &&
+          !o.params.check.air && !o.params.force);
+    parse(ARGV("check", "1"));
     WANT_GO_ON();
-    CHECK(o.params.smoke.count == 1);
-    parse(ARGV("smoke", "10000000", "--tx", "--force"));
+    CHECK(o.params.check.reads == 1);
+    parse(ARGV("check", "10000000", "--air", "--force"));
     WANT_GO_ON();
-    CHECK(o.params.smoke.count == 10000000 && o.params.smoke.tx &&
+    CHECK(o.params.check.reads == 10000000 && o.params.check.air &&
           o.params.force);
 
-    parse(ARGV("smoke", "--count=10"));
-    WANT_USAGE("probe: smoke: unknown option --count=10");
-    parse(ARGV("smoke", "0"));
-    WANT_USAGE("probe: smoke: <count> '0': a whole number, 1 to 10000000");
-    parse(ARGV("smoke", "10000001"));
-    WANT_USAGE("probe: smoke: <count> '10000001': a whole number");
-    parse(ARGV("smoke", "1", "2"));
-    WANT_USAGE("probe: smoke: one argument too many: '2'");
-    parse(ARGV("--tx", "--tx", "smoke"));
-    WANT_USAGE("probe: smoke: --tx given twice");
-    parse(ARGV("--tx=1", "smoke"));
-    WANT_USAGE("probe: smoke: --tx=1: takes no value");
-    parse(ARGV("--tx", "spitime", "10"));
-    WANT_USAGE("probe: spitime: --tx does not apply (only to smoke)");
+    parse(ARGV("check", "--reads=10"));
+    WANT_USAGE("probe: check: unknown option --reads=10");
+    parse(ARGV("check", "0"));
+    WANT_USAGE("probe: check: <reads> '0': a whole number, 1 to 10000000");
+    parse(ARGV("check", "10000001"));
+    WANT_USAGE("probe: check: <reads> '10000001': a whole number");
+    parse(ARGV("check", "1", "2"));
+    WANT_USAGE("probe: check: one argument too many: '2'");
+    parse(ARGV("--air", "--air", "check"));
+    WANT_USAGE("probe: check: --air given twice");
+    parse(ARGV("--air=1", "check"));
+    WANT_USAGE("probe: check: --air=1: takes no value");
+    parse(ARGV("--tx", "check"));
+    WANT_USAGE("probe: check: unknown option --tx");
+    parse(ARGV("--air", "spitime", "10"));
+    WANT_USAGE("probe: spitime: --air does not apply (only to check)");
     parse(ARGV("--force", "rx", "1s"));
-    WANT_USAGE("probe: rx: --force does not apply (only to smoke)");
+    WANT_USAGE("probe: rx: --force does not apply (only to check)");
     return NULL;
 }
 
@@ -1229,8 +1232,8 @@ case_options_any(void)
     parse(ARGV("--rxauto", "tx", "1"));
     WANT_USAGE("probe: tx: --rxauto does not apply (only to twr init, twr "
                "resp, rx, rxoffstep receive)");
-    parse(ARGV("--rearm-stamp", "smoke"));
-    WANT_USAGE("probe: smoke: --rearm-stamp does not apply");
+    parse(ARGV("--rearm-stamp", "check"));
+    WANT_USAGE("probe: check: --rearm-stamp does not apply");
 
     parse(ARGV("--power=31", "tx", "1"));
     WANT_USAGE("probe: tx: --power=31: dB, 0 to 30.5");
@@ -1668,9 +1671,9 @@ case_params_line(void)
           { "count=77", "frame_wait_us=2000000", "event_wait_us=1000000",
             NULL },
           " node=N7 role=spitime run=" },
-        { { "probe", "--node=N8", "--tx", "--force", "smoke", "500", NULL },
-          { "count=500", "tx=1", "force=1", NULL },
-          " node=N8 role=smoke run=" },
+        { { "probe", "--node=N8", "--air", "--force", "check", "500", NULL },
+          { "reads=500", "air=1", "force=1", NULL },
+          " node=N8 role=check run=" },
     };
 
     for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
@@ -1736,8 +1739,8 @@ main(void)
     step("temperature: a duration or none", case_temperature());
     step("rxoffstep: send cycles, receive a duration", case_rxoffstep());
     step("spitime: count, 1 to 1000",      case_spitime());
-    step("smoke: count positional, --tx and --force its own",
-         case_smoke());
+    step("check: reads positional, --air and --force its own",
+         case_check());
     step("options: twr",                   case_options_twr());
     step("options: --reply-lead, --reply-wait", case_options_reply());
     step("options: --pre-rx, --pre-rx-gap", case_options_pre_rx());

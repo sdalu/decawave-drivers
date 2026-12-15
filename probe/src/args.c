@@ -23,13 +23,13 @@
 
 #include <dw1000/dw1000.h>
 #include <dw1000/probe/args.h>
+#include <dw1000/probe/check.h>
 #include <dw1000/probe/exchange.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/run.h>
 #include <dw1000/probe/rxoffstep.h>
 #include <dw1000/probe/settle.h>
-#include <dw1000/probe/smoke.h>
 #include <dw1000/probe/solo.h>
 #include <dw1000/probe/spitime.h>
 
@@ -66,10 +66,10 @@ dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
     [DW1000_PROBE_CMD_SPITIME] = {
         "spitime", "spitime", NULL, DW1000_PROBE_ROLE_SPITIME, false,
         "time each driver operation (SPIOP lines)" },
-    [DW1000_PROBE_CMD_SMOKE] = {
-        "smoke", "smoke", NULL, DW1000_PROBE_ROLE_SMOKE, false,
-        "check the wiring and the bus, one SMOKE line a check; sends "
-        "nothing without --tx" },
+    [DW1000_PROBE_CMD_CHECK] = {
+        "check", "check", NULL, DW1000_PROBE_ROLE_CHECK, false,
+        "can this node be measured? one CHECK line a check, the verdict "
+        "the exit status; sends nothing without --air" },
     [DW1000_PROBE_CMD_INFO] = {
         "info", "info", NULL, DW1000_PROBE_ROLE__COUNT, false,
         "read-back: chip and lot id, OTP references, radio, power" },
@@ -150,9 +150,9 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .size = Z(spitime.count), .min = 1,
       .max = DW1000_PROBE_SPITIME_COUNT_MAX,
       .help = "the samples of each operation" },
-    { .name = "count", .type = DW1000_PROBE_ARG_COUNT, .flags = POS | OPT,
-      .cmds = C(SMOKE), .offset = F(smoke.count), .size = Z(smoke.count),
-      .min = 1, .max = DW1000_PROBE_SMOKE_COUNT_MAX, .def = "10000",
+    { .name = "reads", .type = DW1000_PROBE_ARG_COUNT, .flags = POS | OPT,
+      .cmds = C(CHECK), .offset = F(check.reads), .size = Z(check.reads),
+      .min = 1, .max = DW1000_PROBE_CHECK_READS_MAX, .def = "10000",
       .help = "the DEV_ID reads of spi_read, spi_rx and spi_tx; speeds "
               "makes a tenth at each speed" },
 
@@ -358,12 +358,12 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US,
       .help = "a V frame after each time the receiver is on" },
 
-    /* --- smoke ----------------------------------------------------- */
-    { .name = "tx", .type = DW1000_PROBE_ARG_FLAG, .min = 1, .cmds = C(SMOKE),
-      .offset = F(smoke.tx), .size = Z(smoke.tx),
+    /* --- check ----------------------------------------------------- */
+    { .name = "air", .type = DW1000_PROBE_ARG_FLAG, .min = 1, .cmds = C(CHECK),
+      .offset = F(check.air), .size = Z(check.air),
       .help = "spi_tx sends a frame every 32 reads: frames on the air" },
     { .name = "force", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
-      .cmds = C(SMOKE), .offset = F(force), .size = Z(force),
+      .cmds = C(CHECK), .offset = F(force), .size = Z(force),
       .help = "run on past a failed bring-up, to diagnose it" },
 };
 

@@ -82,7 +82,7 @@ dw1000_probe_params_default(struct dw1000_probe_params *p,
     p->settle_params = settle;
     p->rxoffstep     = rxoffstep;
     p->spitime.frame_wait_us = DW1000_PROBE_SPITIME_FRAME_WAIT_US;
-    p->smoke.count   = DW1000_PROBE_SMOKE_COUNT_DEFAULT;
+    p->check.reads   = DW1000_PROBE_CHECK_READS_DEFAULT;
 }
 
 void
@@ -275,9 +275,9 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
                  ? p->spitime.event_wait_us
                  : DW1000_PROBE_SPITIME_EVENT_WAIT_US);
         break;
-    case DW1000_PROBE_ROLE_SMOKE:
-        line_put(l, " count=%" PRIu32 " tx=%d", p->smoke.count,
-                 p->smoke.tx ? 1 : 0);
+    case DW1000_PROBE_ROLE_CHECK:
+        line_put(l, " reads=%" PRIu32 " air=%d", p->check.reads,
+                 p->check.air ? 1 : 0);
         break;
     case DW1000_PROBE_ROLE__COUNT:
         break;
@@ -298,8 +298,8 @@ dw1000_probe_params_format(char *buf, size_t len,
         buf[0] = '\0';
     line_put(&l, "PARAMS");
     params_role(&l, p);
-    /* Smoke's last key is the application's. */
-    if (p->role == DW1000_PROBE_ROLE_SMOKE)
+    /* check's last key is the application's. */
+    if (p->role == DW1000_PROBE_ROLE_CHECK)
         line_put(&l, " force=%s", known ? (p->force ? "1" : "0") : "-");
 
     if (known) {

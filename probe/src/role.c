@@ -48,8 +48,8 @@ static const struct role_entry role_table[] = {
       .role = DW1000_PROBE_ROLE_RXOFFSTEP   },
     { .name = "spitime",     .end = NULL,
       .role = DW1000_PROBE_ROLE_SPITIME     },
-    { .name = "smoke",       .end = NULL,
-      .role = DW1000_PROBE_ROLE_SMOKE       },
+    { .name = "check",       .end = NULL,
+      .role = DW1000_PROBE_ROLE_CHECK       },
 };
 
 #define ROLE_TABLE_COUNT (sizeof(role_table) / sizeof(role_table[0]))

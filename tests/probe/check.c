@@ -6,18 +6,18 @@
  */
 
 /*
- * The smoke role (<dw1000/probe/smoke.h>) against port/emulation.
+ * The check role (<dw1000/probe/check.h>) against port/emulation.
  *
  *  - THE PASS. A sound node passes nine checks, spi_tx skipping without
- *    --tx and rx_clear with no sender: one line each, six for speeds,
- *    then `SMOKE result=ok checks=11 ok=9 skipped=2`. The reset line reads DEV_ID 0xffffffff
+ *    --air: one line each, six for speeds, then
+ *    `CHECK result=ok checks=10 ok=9 skipped=1`. The reset line reads DEV_ID 0xffffffff
  *    held and 0xdeca0130 released. The DEV_ID reads are made at the
  *    speed their line names, counted on the bus through the port's speed
  *    switch and transfers, wrapped by the linker. Nothing is sent. The
  *    chip is left as it was found: SYS_MASK, SYS_CFG, and with no reset
  *    line EUI, DX_TIME and USR_SFD.
  *
- *  - THE RADIO. spi_rx reads with the receiver on and passes; with --tx
+ *  - THE RADIO. spi_rx reads with the receiver on and passes; with --air
  *    spi_tx sends, each send completed, and passes, the medium counting
  *    as many frames as its line. A fault armed only while the receiver
  *    is on fails spi_rx alone, the idle checks passing; one armed only
@@ -35,8 +35,12 @@
  *    configured, or CPLOCK cleared, it skips. With SYS_MASK read back
  *    all ones, the mask is still restored: from the driver's copy.
  *
- *  - THE COUNT. 0 and DW1000_PROBE_SMOKE_COUNT_MAX + 1 are refused,
- *    nothing emitted.
+ *  - THE COUNT. 0 and DW1000_PROBE_CHECK_READS_MAX + 1 reads are
+ *    refused, nothing emitted.
+ *
+ *  - THE RE-ARM STAMP. The rx role on a sender's air, the driver's
+ *    re-arm stamp on, double buffered: one REARM line last, every frame
+ *    received in it.
  *
  * The medium is a thread in this process that answers every request,
  * counts the sends and reports each complete STUB_AIR_US after it. The
@@ -59,7 +63,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#include "dw1000/probe/smoke.h"
+#include "dw1000/probe/check.h"
 #include "dw1000/probe/solo.h"
 
 #include "dw1000/dw1000.h"
@@ -77,7 +81,7 @@
 #include "../emulation/stub.h"
 
 #if !defined(DW1000_EMULATION_TEST_HOOKS)
-#error "the smoke test damages reads through the model's test hooks"
+#error "the check test damages reads through the model's test hooks"
 #endif
 
 #define COUNT      1000u
@@ -88,9 +92,9 @@
  * spi_tx makes after the send fall in it. */
 #define STUB_AIR_US 2000u
 
-/* spi_tx's frames for COUNT reads, DW1000_PROBE_SMOKE_TX_READS a frame */
-#define TX_FRAMES  ((COUNT + DW1000_PROBE_SMOKE_TX_READS - 1) /	\
-		    DW1000_PROBE_SMOKE_TX_READS)
+/* spi_tx's frames for COUNT reads, DW1000_PROBE_CHECK_TX_READS a frame */
+#define TX_FRAMES  ((COUNT + DW1000_PROBE_CHECK_TX_READS - 1) /	\
+		    DW1000_PROBE_CHECK_TX_READS)
 
 static dw1000_t                 dw;
 static struct dw1000_emulation *emulation;
@@ -175,12 +179,12 @@ stub_tx_done(struct stub *s, const struct sockaddr_un *peer,
 /* A sender on the air, when the step asks for one: a 12-octet frame and
  * its FCS for every receiver enable the node writes (RX_CONFIG: a host
  * RXENAB, not one RXAUTR makes), raising the interrupt line, stamped now.
- * rx_clear's trials enable once per frame they wait for. */
+ * The rx role's re-arm step enables once per frame. */
 static void
 stub_rx(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen)
 {
     static const uint8_t frame[12] = {
-	'S', 'M', 'O', 'K', 'E', 'R', 'X', 'C', 'L', 'E', 'A', 'R',
+	'P', 'R', 'O', 'B', 'E', 'R', 'X', 'F', 'R', 'A', 'M', 'E',
     };
     struct dw1000_driver_iopkt out;
     const uint16_t fcs = crc16_ccitt(frame, sizeof(frame));
@@ -307,18 +311,18 @@ repro_clear(void)
     nlines    = 0;
 }
 
-static struct dw1000_probe_smoke_result result;
+static struct dw1000_probe_check_result result;
 
-/* A run of @p count, spi_tx sending with @p tx, its lines collected and
+/* A run of @p count reads, spi_tx sending with @p tx, its lines collected and
  * printed, the bus counts fresh. */
 static void
 run_tx(uint32_t count, bool tx)
 {
-    const struct dw1000_probe_smoke_params p = { .count = count, .tx = tx };
+    const struct dw1000_probe_check_params p = { .reads = count, .air = tx };
 
     nlines      = 0;
     id_reads[0] = id_reads[1] = 0;
-    result = dw1000_probe_smoke_run(&dw, &p, "node", collect);
+    result = dw1000_probe_check_run(&dw, &p, "node", collect);
     for (unsigned i = 0; i < nlines; i++)
 	printf("%s\n", lines[i]);
 }
@@ -329,14 +333,14 @@ run(uint32_t count)
     run_tx(count, false);
 }
 
-/* The line that starts with @p head (`SMOKE check=spi_read speed=high`
+/* The line that starts with @p head (`CHECK check=spi_read speed=high`
  * and a space), or NULL. */
 static const char *
 line_of(const char *head)
 {
     char pat[96];
 
-    snprintf(pat, sizeof(pat), "SMOKE %s ", head);
+    snprintf(pat, sizeof(pat), "CHECK %s ", head);
     for (unsigned i = 0; i < nlines; i++)
 	if (strncmp(lines[i], pat, strlen(pat)) == 0)
 	    return lines[i];
@@ -361,7 +365,7 @@ want_line(const char *head, const char *want)
 	if (strstr(l, pat) == NULL)
 	    return REASON("'%s' lacks %s: %s", head, kv, l);
     }
-    if (strstr(l, " node=node role=smoke run=-") == NULL)
+    if (strstr(l, " node=node role=check run=-") == NULL)
 	return REASON("'%s': origin: %s", head, l);
     return NULL;
 }
@@ -373,13 +377,13 @@ want_summary(const char *word, uint32_t ok, uint32_t failed,
 {
     char want[128];
 
-    snprintf(want, sizeof(want), "SMOKE result=%s checks=11 ok=%" PRIu32
+    snprintf(want, sizeof(want), "CHECK result=%s checks=10 ok=%" PRIu32
 	     " failed=%" PRIu32 " skipped=%" PRIu32
-	     " node=node role=smoke run=-", word, ok, failed, skipped);
+	     " node=node role=check run=-", word, ok, failed, skipped);
     if (nlines == 0 || strcmp(lines[nlines - 1], want) != 0)
 	return REASON("summary: '%s', want '%s'",
 		      nlines ? lines[nlines - 1] : "", want);
-    if (result.refused || result.checks != 11 || result.ok != ok ||
+    if (result.refused || result.checks != 10 || result.ok != ok ||
 	result.failed != failed || result.skipped != skipped)
 	return REASON("result: %" PRIu32 " checks, %" PRIu32 " ok, %" PRIu32
 		      " failed, %" PRIu32 " skipped", result.checks,
@@ -407,8 +411,7 @@ step_pass(void)
 	"check=speeds part=spi_read speed=high",
 	"check=speeds part=spi_write speed=high",
 	"check=speeds part=spi_long speed=high",
-	"check=spi_rx speed=high", "check=spi_tx", "check=rx_clear",
-	"check=irq", "check=clock", "check=tempvbat", "result=ok",
+	"check=spi_rx speed=high", "check=spi_tx", "check=irq", "check=clock", "check=tempvbat", "result=ok",
     };
     const unsigned sent = stub_sent();
     const uint32_t mask = _dw1000_reg_read32(&dw, DW1000_REG_SYS_MASK, 0);
@@ -423,9 +426,8 @@ step_pass(void)
     for (unsigned i = 0; i < nlines; i++) {
 	char pat[96];
 
-	snprintf(pat, sizeof(pat), "SMOKE %s ", order[i]);
-	const char *word = (strcmp(order[i], "check=spi_tx") == 0 ||
-			    strcmp(order[i], "check=rx_clear") == 0)
+	snprintf(pat, sizeof(pat), "CHECK %s ", order[i]);
+	const char *word = strcmp(order[i], "check=spi_tx") == 0
 			 ? " result=skip " : " result=ok ";
 
 	if (strncmp(lines[i], pat, strlen(pat)) != 0 ||
@@ -446,13 +448,10 @@ step_pass(void)
 	(why = want_line("check=spi_rx speed=high", "count=1000 bad=0 ones=0"
 			 " zeros=0 other=0 rearms=0 frames=0")) != NULL ||
 	(why = want_line("check=spi_tx", "count=- bad=- frames=- lost=-"
-			 " reason=no-tx result=skip")) != NULL ||
-	(why = want_line("check=rx_clear", "trials=- landed=- lost=-"
-			 " kept=- w1=- w2=- w3=- reason=single result=skip"))
-	    != NULL ||
+			 " reason=no-air result=skip")) != NULL ||
 	(why = want_line("check=irq", "pin=yes cplock=1 high=1 low=0"))
 	    != NULL ||
-	(why = want_summary("ok", 9, 0, 2)) != NULL)
+	(why = want_summary("ok", 9, 0, 1)) != NULL)
 	return why;
     /* The reset's two reads and dw1000_initialise()'s at the low speed;
      * spi_read's and spi_rx's at the high one */
@@ -495,20 +494,20 @@ step_clock_tempvbat(void)
 	return REASON("clock: %s", l);
     /* The limit: the bound, widened by the dating's share over the
      * window, rounded up; the window the long one, 100 ms. */
-    const long want = DW1000_PROBE_SMOKE_CLOCK_PPM_MAX +
+    const long want = DW1000_PROBE_CHECK_CLOCK_PPM_MAX +
 		      (long)((2.0 * (double)bracket * 1e6) / (double)host_us
 			     + 1.0);
-    if (host_us < 100000 || limit < DW1000_PROBE_SMOKE_CLOCK_PPM_MAX ||
+    if (host_us < 100000 || limit < DW1000_PROBE_CHECK_CLOCK_PPM_MAX ||
 	limit > want)
 	return REASON("clock: limit_ppm %ld, host_us %ld, want a window of"
 		      " 100 ms and at most %ld", limit, host_us, want);
     p = strstr(t, " temp_cdeg=");
     if (p == NULL ||
 	sscanf(p, " temp_cdeg=%d vbat_mv=%u", &temp, &vbat) != 2 ||
-	temp < DW1000_PROBE_SMOKE_TEMP_MIN_CDEG ||
-	temp > DW1000_PROBE_SMOKE_TEMP_MAX_CDEG ||
-	vbat < DW1000_PROBE_SMOKE_VBAT_MIN_MV ||
-	vbat > DW1000_PROBE_SMOKE_VBAT_MAX_MV)
+	temp < DW1000_PROBE_CHECK_TEMP_MIN_CDEG ||
+	temp > DW1000_PROBE_CHECK_TEMP_MAX_CDEG ||
+	vbat < DW1000_PROBE_CHECK_VBAT_MIN_MV ||
+	vbat > DW1000_PROBE_CHECK_VBAT_MAX_MV)
 	return REASON("tempvbat: %s", t);
     return NULL;
 }
@@ -534,7 +533,7 @@ step_no_reset(void)
     if ((why = want_line("check=reset", "held=- released=- init=-"))
 	    != NULL ||
 	strstr(line_of("check=reset"), " result=skip ") == NULL ||
-	(why = want_summary("ok", 8, 0, 3)) != NULL)
+	(why = want_summary("ok", 8, 0, 2)) != NULL)
 	return why != NULL ? why : "reset: no result=skip";
     _dw1000_reg_read(&dw, DW1000_REG_EUI, 0, back, sizeof(eui));
     if (memcmp(back, eui, sizeof(eui)) != 0)
@@ -581,7 +580,7 @@ step_dev_id(struct dw1000_emulation_spi_fault f, const char *kind)
 	     kind);
     if ((why = want_line("check=spi_rx speed=high", want)) != NULL)
 	return why;
-    return want_summary("fail", 5, 3, 3);
+    return want_summary("fail", 5, 3, 2);
 }
 
 /* A bit stuck in every read of @p reg: the check of @p head and speeds
@@ -605,7 +604,7 @@ step_stuck(int reg, uint8_t set, uint8_t clear, const char *head,
 	(why = want_line("check=spi_read speed=high", "bad=0 result=ok"))
 	    != NULL)
 	return why;
-    return want_summary("fail", 6, 2, 3);
+    return want_summary("fail", 6, 2, 2);
 }
 
 /* The model answering with RSTn held: reset fails, the chip comes up. */
@@ -620,45 +619,19 @@ step_reset_unwired(void)
     if ((why = want_line("check=reset", "held=0xdeca0130"
 			 " released=0xdeca0130 init=ok result=fail")) != NULL)
 	return why;
-    return want_summary("fail", 8, 1, 2);
+    return want_summary("fail", 8, 1, 1);
 }
 
-/* rx_clear double buffered with RXAUTR clear and no sender: the first
- * trial's frame never comes, and the check skips after its wait rather
- * than measure nothing. */
+/* The rx role with the driver's re-arm stamp, on a sender's air, double
+ * buffered with RXAUTR clear (a check run's reset brings the node up so):
+ * one REARM line, every frame received in it, stamped (n) or with a
+ * stamp before its end (other). The times themselves are the bench's:
+ * the model hands a frame over at its timestamp, with no air time, so
+ * its end computed from the radio may fall after the stamp. */
 static const char *
-step_rx_clear_no_sender(void)
+step_rx_rearm_air(void)
 {
     const uint8_t dblbuff = config.dblbuff, rxauto = config.rxauto;
-    const char   *why;
-
-    config.dblbuff = 1;
-    config.rxauto  = 0;
-    run(COUNT);
-    config.dblbuff = dblbuff;
-    config.rxauto  = rxauto;
-    if ((why = want_line("check=rx_clear", "trials=10 landed=0 lost=-"
-			 " kept=- w1=- w2=- w3=- reason=no-frames"
-			 " result=skip")) != NULL)
-	return why;
-    /* Run after the reset line is gone: reset skips too. */
-    return want_summary("ok", 8, 0, 3);
-}
-
-/* rx_clear with a sender, double buffered and RXAUTR clear: every part
- * runs, and the parts the bench has measured read as it did on A2 and a
- * Pi (DW1000.md, "With both buffers held, a status clear of the swinging
- * bits wipes the newer frame's", and the release and off measurements):
- * the full clear loses C every trial, the narrow one keeps it, the host
- * back on a released buffer finds IRQS up, not when that buffer was
- * cleared with the receiver off first, and still up after a full status
- * clear; an off with both buffers held leaves them held, the next frame
- * an overrun and every trial after it stuck. */
-static const char *
-step_rx_clear_with_sender(void)
-{
-    const uint8_t dblbuff = config.dblbuff, rxauto = config.rxauto;
-    const char   *why;
 
     config.dblbuff = 1;
     config.rxauto  = 0;
@@ -667,16 +640,6 @@ step_rx_clear_with_sender(void)
     pthread_mutex_unlock(&stub.lock);
     run(COUNT);
 
-    /* The rx role with the driver's re-arm stamp, on the same air, run
-     * here while smoke's reset has the node double buffered: one REARM
-     * line, every frame received in it, stamped (n) or with a stamp
-     * before its end (other). The times themselves are the bench's: the
-     * model hands a frame over at its timestamp, with no air time, so
-     * its end computed from the radio may fall after the stamp. */
-    static char    kept[LINES_MAX][DW1000_PROBE_RECORD_MAX];
-    const unsigned kept_n = nlines;
-
-    memcpy(kept, lines, sizeof(kept));
     config.rx_rearm_stamp = 1;
     nlines = 0;
     const struct dw1000_probe_rx_result rx =
@@ -701,10 +664,6 @@ step_rx_clear_with_sender(void)
 		 " %u frames received, REARM '%s'", (unsigned)rx.received,
 		 rl);
 
-    /* smoke's lines back, for the parts below */
-    memcpy(lines, kept, sizeof(kept));
-    nlines = kept_n;
-
     pthread_mutex_lock(&stub.lock);
     stub.sending   = false;
     pthread_mutex_unlock(&stub.lock);
@@ -712,58 +671,6 @@ step_rx_clear_with_sender(void)
     config.rxauto  = rxauto;
     if (rearm_why[0] != '\0')
 	return REASON("%s", rearm_why);
-
-    /* Proportions, not counts: a trial whose frame misses its 50 ms
-     * wait (a loaded host) is left out of its part, not failed. */
-    const struct { const char *part, *key, *want; } eq[] = {
-	{ "full",          "lost",       "landed" },
-	{ "narrow",        "kept",       "landed" },
-	{ "release",       "irqs",       "landed" },
-	{ "release",       "pin",        "landed" },
-	{ "release_rxoff", "irqs",       "zero"   },
-	{ "release_rxoff", "pin",        "zero"   },
-	{ "clear_up",      "irqs",       "landed" },
-	{ "clear_up",      "after_irqs", "landed" },
-	{ "clear_up",      "after_pin",  "landed" },
-	{ "off",           "overrun",    "landed" },
-    };
-    for (size_t i = 0; i < sizeof(eq) / sizeof(eq[0]); i++) {
-	char        head[64];
-	unsigned    landed, v;
-	const char *l, *k;
-	char        key[32];
-
-	snprintf(head, sizeof(head), "check=rx_clear part=%s", eq[i].part);
-	if ((l = line_of(head)) == NULL)
-	    return REASON("no '%s' line", head);
-	snprintf(key, sizeof(key), " %s=", eq[i].key);
-	if ((k = strstr(l, " landed=")) == NULL ||
-	    sscanf(k, " landed=%u", &landed) != 1 || landed == 0)
-	    return REASON("'%s': nothing landed: %s", head, l);
-	if ((k = strstr(l, key)) == NULL ||
-	    sscanf(k + strlen(key), "%u", &v) != 1)
-	    return REASON("'%s': no%s: %s", head, key, l);
-	if (v != (strcmp(eq[i].want, "zero") == 0 ? 0 : landed))
-	    return REASON("'%s':%s%u, want %s (landed %u): %s", head, key, v,
-			  eq[i].want, landed, l);
-    }
-    /* decode: every trial whose frame came is counted, as a time or as
-     * one before the frame's end; the times are the bench's, the model
-     * handing a frame over with no air time. */
-    {
-	const char *l = line_of("check=rx_clear part=decode");
-	unsigned    landed = 0, other = 0;
-	const char *k;
-
-	if (l == NULL || (k = strstr(l, " landed=")) == NULL ||
-	    sscanf(k, " landed=%u other=%u", &landed, &other) != 2 ||
-	    landed + other == 0)
-	    return REASON("decode: nothing counted: %s", l ? l : "no line");
-    }
-    /* The off leaves both buffers held: one trial lands, the rest stuck. */
-    if ((why = want_line("check=rx_clear part=off", "landed=1 overrun=1"
-			 " free=0")) != NULL)
-	return why;
     return NULL;
 }
 
@@ -799,7 +706,7 @@ step_irq_no_line(void)
 
     config.irq = DW1000_IOLINE_NONE;
     const char *why = step_irq_run("pin=no cplock=- high=- low=-"
-				   " result=skip", 7, 0, 4);
+				   " result=skip", 7, 0, 3);
     config.irq = irq;
     return why;
 }
@@ -815,7 +722,7 @@ step_irq_mask_copy(void)
     const char *why;
 
     dw1000_emulation_spi_fault(emulation, &f);
-    why = step_irq_run("pin=yes cplock=1 high=1 low=0 result=ok", 8, 0, 3);
+    why = step_irq_run("pin=yes cplock=1 high=1 low=0 result=ok", 8, 0, 2);
     dw1000_emulation_spi_fault(emulation, NULL);
     if (why != NULL)
 	return why;
@@ -835,20 +742,20 @@ step_irq_no_cplock(void)
     if (_dw1000_reg_read32(&dw, DW1000_REG_SYS_STATUS, 0) &
 	DW1000_FLG_SYS_STATUS_CPLOCK)
 	return "the model keeps CPLOCK set";
-    return step_irq_run("pin=yes cplock=0 high=- low=- result=skip", 7, 0, 4);
+    return step_irq_run("pin=yes cplock=0 high=- low=- result=skip", 7, 0, 3);
 }
 
 static const char *
 step_count_refused(void)
 {
-    const uint32_t counts[] = { 0, DW1000_PROBE_SMOKE_COUNT_MAX + 1 };
+    const uint32_t counts[] = { 0, DW1000_PROBE_CHECK_READS_MAX + 1 };
 
     for (unsigned k = 0; k < 2; k++) {
-	const struct dw1000_probe_smoke_params p = { .count = counts[k] };
+	const struct dw1000_probe_check_params p = { .reads = counts[k] };
 
 	nlines = 0;
-	const struct dw1000_probe_smoke_result r =
-	    dw1000_probe_smoke_run(&dw, &p, "node", collect);
+	const struct dw1000_probe_check_result r =
+	    dw1000_probe_check_run(&dw, &p, "node", collect);
 	if (!r.refused || r.checks != 0 || nlines != 0)
 	    return REASON("count %" PRIu32 " taken, %u lines", counts[k],
 			  nlines);
@@ -856,7 +763,7 @@ step_count_refused(void)
     return NULL;
 }
 
-/* --tx: spi_tx sends TX_FRAMES frames, each completed, and passes; the
+/* --air: spi_tx sends TX_FRAMES frames, each completed, and passes; the
  * medium counts them; the receiver's check passes beside it. */
 static const char *
 step_tx(void)
@@ -871,7 +778,7 @@ step_tx(void)
     if ((why = want_line("check=spi_tx speed=high", want)) != NULL ||
 	(why = want_line("check=spi_rx speed=high", "bad=0 result=ok"))
 	    != NULL ||
-	(why = want_summary("ok", 9, 0, 2)) != NULL)
+	(why = want_summary("ok", 9, 0, 1)) != NULL)
 	return why;
     if (stub_sent() - sent != TX_FRAMES)
 	return REASON("%u frames sent, want %u", stub_sent() - sent,
@@ -881,7 +788,7 @@ step_tx(void)
 
 /* Every DEV_ID read all ones, the chip unidentified after reset: reset,
  * spi_read and speeds fail, spi_write and spi_long still run and pass,
- * and the six checks that need an initialised chip skip with
+ * and the five checks that need an initialised chip skip with
  * reason=no-init rather than restate the failure. */
 static const char *
 step_not_identified(void)
@@ -890,8 +797,8 @@ step_not_identified(void)
 	.reg = DW1000_REG_DEV_ID, .set = 0xff,
     };
     static const char *const skipped[] = {
-	"check=spi_rx", "check=spi_tx", "check=rx_clear", "check=irq",
-	"check=clock", "check=tempvbat",
+	"check=spi_rx", "check=spi_tx", "check=irq", "check=clock",
+	"check=tempvbat",
     };
     const char *why;
 
@@ -904,7 +811,7 @@ step_not_identified(void)
      * run's lines are kept for the checks below. */
     static char    kept[LINES_MAX][DW1000_PROBE_RECORD_MAX];
     const unsigned kept_n = nlines;
-    const struct dw1000_probe_smoke_result kept_result = result;
+    const struct dw1000_probe_check_result kept_result = result;
 
     memcpy(kept, lines, sizeof(lines));
     run(COUNT);
@@ -927,10 +834,10 @@ step_not_identified(void)
 	if ((why = want_line(skipped[i], "reason=no-init result=skip"))
 	    != NULL)
 	    return why;
-    return want_summary("fail", 2, 3, 6);
+    return want_summary("fail", 2, 3, 5);
 }
 
-/* --tx with TX_TIME read all ones, as a silent bus reads it: the
+/* --air with TX_TIME read all ones, as a silent bus reads it: the
  * completions still come (the model sends and reports each one), but no
  * TX_STAMP shows a frame that left, so every send is lost and spi_tx
  * fails though every DEV_ID read is good. A completion counted on its
@@ -952,11 +859,11 @@ step_tx_unstamped(void)
 	     " frames=%u lost=%u result=fail", TX_FRAMES, TX_FRAMES);
     if ((why = want_line("check=spi_tx speed=high", want)) != NULL)
 	return why;
-    return want_summary("fail", 8, 1, 2);
+    return want_summary("fail", 8, 1, 1);
 }
 
 /* DEV_ID read all ones while the model is in @p when, and only then,
- * with --tx: the check of @p head fails, every bad read all ones, and
+ * with --air: the check of @p head fails, every bad read all ones, and
  * every other bus check passes, @p other_head's among them. */
 static const char *
 step_radio_fault(enum dw1000_emulation_spi_fault_when when,
@@ -987,7 +894,7 @@ step_radio_fault(enum dw1000_emulation_spi_fault_when when,
     if (p == NULL || sscanf(p, " bad=%u ones=%u", &bad, &ones) != 2 ||
 	bad == 0 || ones != bad)
 	return REASON("'%s': bad and ones: %s", head, l);
-    return want_summary("fail", 8, 1, 2);
+    return want_summary("fail", 8, 1, 1);
 }
 
 
@@ -1028,30 +935,30 @@ stub_start(const char *path, pthread_t *thread)
 static const char *
 step_repro(void)
 {
-    struct dw1000_probe_params *rp = repro_begin(DW1000_PROBE_ROLE_SMOKE,
+    struct dw1000_probe_params *rp = repro_begin(DW1000_PROBE_ROLE_CHECK,
                                                  16436);
     static const char *const want[] = {
-	"count=20", "tx=1", "force=1",
+	"reads=20", "air=1", "force=1",
 	"channel=5", "bitrate=6800", "prf=64", "preamble=128", "pac=8",
 	"tx_code=10", "rx_code=10", "sfd=standard", "tx_antd=16436",
 	"rx_antd=16436", "tx_power_req_db=7.5", "rearm_stamp=0", "rt=1",
 	NULL,
     };
 
-    const struct dw1000_probe_smoke_params sp = { .count = 20, .tx = true };
+    const struct dw1000_probe_check_params sp = { .reads = 20, .air = true };
 
     rp->force = true;
     repro_clear();
     id_reads[0] = id_reads[1] = 0;
-    const struct dw1000_probe_smoke_result r =
-	dw1000_probe_smoke_run(&dw, &sp, "node", collect);
+    const struct dw1000_probe_check_result r =
+	dw1000_probe_check_run(&dw, &sp, "node", collect);
     if (r.refused)
 	return "refused";
     if (strstr(end_line, "END result=") != end_line ||
-	!repro_has(end_line, "checks=11"))
+	!repro_has(end_line, "checks=10"))
 	return REASON("END: %s", end_line);
     return repro_check(setup_line, params_line, end_line, end_lines,
-		       "node", "smoke", want);
+		       "node", "check", want);
 }
 
 static void
@@ -1064,15 +971,15 @@ steps(dw1000_ioline_t reset)
     step("a sound node: every check, at its speed, nothing sent, the chip"
 	 " as found", step_pass());
     step("the clock and the sensors in their bounds", step_clock_tempvbat());
-    step("rx_clear with a sender: every part, as the bench measured",
-	 step_rx_clear_with_sender());
+    step("rx with the re-arm stamp, on a sender's air: one REARM line",
+	 step_rx_rearm_air());
     step("the reset line answered while held: reset fails",
 	 step_reset_unwired());
     step("count 0, above the most: refused, nothing emitted",
 	 step_count_refused());
     step("DEV_ID read all ones: the bus checks run, the radio's skip",
 	 step_not_identified());
-    step("reproducible from its log: smoke", step_repro());
+    step("reproducible from its log: check", step_repro());
 
     /* No reset line from here: the reset would not damage reads, and the
      * registers the test sets would not survive it */
@@ -1091,8 +998,8 @@ steps(dw1000_ioline_t reset)
 		    "0x21:0:0xaa:0x2a"));
     step("SYS_MASK read all ones: put back from the driver's copy",
 	 step_irq_mask_copy());
-    step("--tx: spi_tx sends, every send complete, and passes", step_tx());
-    step("--tx, TX_TIME read all ones: every send lost, spi_tx fails",
+    step("--air: spi_tx sends, every send complete, and passes", step_tx());
+    step("--air, TX_TIME read all ones: every send lost, spi_tx fails",
 	 step_tx_unstamped());
     step("DEV_ID read all ones only while receiving: spi_rx alone fails",
 	 step_radio_fault(DW1000_EMULATION_SPI_FAULT_RX,
@@ -1103,11 +1010,10 @@ steps(dw1000_ioline_t reset)
 			  "check=spi_tx speed=high",
 			  "check=spi_rx speed=high"));
     step("the line stuck low: irq fails",
-	 step_irq(0, "pin=yes cplock=1 high=0 low=0 result=fail", 7, 1, 3));
+	 step_irq(0, "pin=yes cplock=1 high=0 low=0 result=fail", 7, 1, 2));
     step("the line stuck high: irq fails",
-	 step_irq(1, "pin=yes cplock=1 high=1 low=1 result=fail", 7, 1, 3));
+	 step_irq(1, "pin=yes cplock=1 high=1 low=1 result=fail", 7, 1, 2));
     step("no IRQ line: irq skips", step_irq_no_line());
-    step("rx_clear with no sender skips", step_rx_clear_no_sender());
     step("CPLOCK clear: irq skips", step_irq_no_cplock());
     config.reset = reset;
 }
@@ -1151,11 +1057,11 @@ main(void)
     signal(SIGALRM, on_alarm);
     alarm(60);
 
-    if (!make_socket_dir("smoke", dir, sizeof(dir), sockpath,
+    if (!make_socket_dir("check", dir, sizeof(dir), sockpath,
 			 sizeof(sockpath)) ||
 	!stub_start(sockpath, &stub_thread) ||
-	(rsvc = rsvc_open(sockpath, (char *)"smoke", NULL)) == NULL) {
-	fprintf(stderr, "smoke: cannot start the medium: %s\n",
+	(rsvc = rsvc_open(sockpath, (char *)"check", NULL)) == NULL) {
+	fprintf(stderr, "check: cannot start the medium: %s\n",
 		strerror(errno));
 	return 1;
     }
@@ -1167,7 +1073,7 @@ main(void)
     dw1000_init(&dw, &config);
     dw1000_hardreset(&dw);
     if (dw1000_initialise(&dw) != 0 || dw1000_configure(&dw, &radio) != 0) {
-	fprintf(stderr, "smoke: the chip does not come up\n");
+	fprintf(stderr, "check: the chip does not come up\n");
 	return 1;
     }
 

@@ -103,7 +103,7 @@ typedef enum {
     DW1000_PROBE_CMD_RXOFFSTEP_SEND,
     DW1000_PROBE_CMD_RXOFFSTEP_RECEIVE,
     DW1000_PROBE_CMD_SPITIME,
-    DW1000_PROBE_CMD_SMOKE,
+    DW1000_PROBE_CMD_CHECK,
     DW1000_PROBE_CMD_INFO,             /**< read-back: no role runs     */
     DW1000_PROBE_CMD_CONFIG,           /**< read-back                   */
     DW1000_PROBE_CMD_POWER,            /**< read-back                   */

@@ -396,10 +396,11 @@ Each item is something the bench needed and could not get from a board.
    clock or the chip's, and the octets it puts on the bus. See
    [The spitime role](#the-spitime-role).
 
-9. **A node checked before it is measured.** The `smoke` role: the
-   reset line, the SPI bus at both speeds, the interrupt line, the
-   chip's clock and its sensors, one line each, nothing sent. See
-   [The smoke role](#the-smoke-role).
+9. **A node checked before it is measured.** The `check` role answers
+   one question, can this node be measured: the reset line, the SPI bus
+   at both speeds, the interrupt line, the chip's clock and its
+   sensors, one line each, nothing sent, then a verdict that is also
+   the exit status. See [The check role](#the-check-role).
 
 10. **The same core on Zephyr and on Linux.** Not a reimplementation:
    the same `probe/` sources, over `OSAL=zephyr` and `OSAL=unix`. This
@@ -1021,7 +1022,7 @@ argv ─► dw1000_probe_args_parse() ─► struct dw1000_probe_params ─► r
   off the value, never off the option's name, and the PARAMS keys
   keep theirs (`gap_us`, `seconds`).
 - **A count is positional.** Every role's count is its argument
-  (`tx 3000`, `smoke 100000`), never an option.
+  (`tx 3000`, `check 100000`), never an option.
 - **Refused, not ignored.** An option a command does not take, a value
   outside its row's range, an option given twice, a positional too
   many or missing, and the combinations a role cannot run (each
@@ -1361,24 +1362,26 @@ suite each sample raw and net, which it checks against the `empty`
 median. That pins `bytes` and the subtraction; the times are the
 host's and the emulation's, not a chip's.
 
-## The smoke role
+## The check role
 
-Whether a node can be measured with: the wiring between host and chip,
-checked before any run rests on it. One node, no partner, nothing on
-the air unless `--tx` asks for `spi_tx`'s frames, so without it the
-role runs on a bench with no peer and disturbs none.
+Can this node be measured? The wiring between host and chip, checked
+before any run rests on it, and one verdict: `ok` when no check
+failed, which is the exit status too, so that a script measures only a
+node that passed. One node, no partner, nothing on the air unless
+`--air` asks for `spi_tx`'s frames, so without it the role runs on a
+bench with no peer and disturbs none.
 
 **What each check proves, and what it cannot see.**
 
 | Check      | Proves                                                    | Cannot see                                              |
 |------------|-----------------------------------------------------------|---------------------------------------------------------|
 | `reset`    | RSTn reaches the chip: DEV_ID silent while held, `0xDECA0130` 8 ms after the release | a line that holds the chip in reset for good: `spi_read` sees that |
-| `spi_read` | MISO, SCLK and CS carry a known 32-bit word, `<count>` times | MOSI beyond the header: DEV_ID is read-only           |
+| `spi_read` | MISO, SCLK and CS carry a known 32-bit word, `<reads>` times | MOSI beyond the header: DEV_ID is read-only           |
 | `spi_write`| MOSI and MISO carry every bit both ways, and at each position in the word | a fault both directions share: written and read back alike |
 | `spi_long` | the same over a 41-octet transfer, one CS assertion       | a fault past 41 octets: the frame buffers are the receiver's |
 | `speeds`   | the bus at the low speed, which the reset and the bring-up use, and at the high one, which the run uses | a speed between the two |
-| `spi_rx`   | `spi_read`'s word, `<count>` times, with the receiver on and its events taken between reads | a fault the receiver's activity on a frame brings (preamble, demodulation): with no traffic, it only hunts |
-| `spi_tx`   | `spi_read`'s word, `<count>` times, 32 reads after each send while it goes out; every send completed, its `TX_STAMP` past the previous one: a status word read all ones carries TXFRS, so a completion alone proves nothing on a silent bus | a read late in a burst, once the frame is over: only the reads within its airtime overlap it |
+| `spi_rx`   | `spi_read`'s word, `<reads>` times, with the receiver on and its events taken between reads | a fault the receiver's activity on a frame brings (preamble, demodulation): with no traffic, it only hunts |
+| `spi_tx`   | `spi_read`'s word, `<reads>` times, 32 reads after each send while it goes out; every send completed, its `TX_STAMP` past the previous one: a status word read all ones carries TXFRS, so a completion alone proves nothing on a silent bus | a read late in a burst, once the frame is over: only the reads within its airtime overlap it |
 | `irq`      | the pin follows the chip's IRQ output, up and down        | the edge the host's handler takes: a pin read is a level |
 | `clock`    | the chip's 38.4 MHz crystal and PLL run at their nominal rate | an error under its limit, 1000 ppm and the dating's share: 100 ms of host time |
 | `tempvbat` | the SAR, its OTP references and the supply read plausibly | a sensor off by less than the bounds                   |
@@ -1441,7 +1444,7 @@ reset and the check skips.
 
 **A chip that fails the bring-up.** The probe stops before any role
 when the reset check or the identification fails, which is right for a
-measurement and leaves nothing to diagnose. `--force` lets `smoke` go
+measurement and leaves nothing to diagnose. `--force` lets `check` go
 on. The bus checks need only the bus: they run, and they are what
 characterises the fault (which reads fail, and how). The five that drive
 the radio, the event mask or the SAR need an initialised chip, and skip
@@ -1449,7 +1452,7 @@ with `reason=no-init` rather than restate `reset`'s failure. A reset
 that leaves the chip down puts back the radio `dw1000_init()` cleared,
 so that the next run's reset can configure a chip that comes up.
 
-**What the emulation proves.** `tests/probe/smoke.c` runs the role
+**What the emulation proves.** `tests/probe/check.c` runs the role
 against `port/emulation`, whose SPI fault hook damages the host's reads
 (all ones, all zeros, a stuck bit, on one register or all, always or
 only while the model receives or transmits). It pins the pass path,
@@ -1480,7 +1483,7 @@ has passed them on 130 000 reads at both speeds. `spi_rx` and
 | Check    | The radio during the reads                       | On the air            |
 |----------|--------------------------------------------------|-----------------------|
 | `spi_rx` | the receiver on throughout, hunting preamble      | nothing               |
-| `spi_tx` | a 12-octet frame going out, back to back, completed between bursts | a frame every 32 reads (`--tx` only) |
+| `spi_tx` | a 12-octet frame going out, back to back, completed between bursts | a frame every 32 reads (`--air` only) |
 
 `spi_rx` sends nothing, so it is in every run. Whatever the receiver
 reports while it reads (a timeout, a rejection, another node's frame)
@@ -1488,8 +1491,8 @@ goes through the probe's own event pass and callbacks, as in the rx
 role, and the receiver is put back up: `rearms=` counts those,
 `frames=` the frames among them. The receive timeout is left as the
 run found it. `spi_tx` puts frames on the air, which another run on
-the channel hears, so it waits for `--tx`, and skips without it. 32
-reads a frame make a count of 10000 some 313 frames.
+the channel hears, so it waits for `--air`, and skips without it. 32
+reads a frame make 10000 reads some 313 frames.
 
 What still escapes them:
 

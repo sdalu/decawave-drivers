@@ -35,7 +35,7 @@
  * the driver's configuration (`dblbuff`, `rxauto`, `rearm_stamp`) as
  * dw1000_init() was given it: what a PARAMS line says is what ran. The
  * values only the application holds (the radio as asked, the requested
- * power, `rt`, smoke's `force`) print `-` when it set no params.
+ * power, `rt`, check's `force`) print `-` when it set no params.
  *
  * @addtogroup PROBE
  * @{
@@ -47,13 +47,13 @@
 
 #include <dw1000/dw1000.h>
 #include <dw1000/dw1000_send.h>
+#include <dw1000/probe/check.h>
 #include <dw1000/probe/exchange.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/rxoffstep.h>
 #include <dw1000/probe/settle.h>
-#include <dw1000/probe/smoke.h>
 #include <dw1000/probe/solo.h>
 #include <dw1000/probe/spitime.h>
 
@@ -107,8 +107,8 @@ struct dw1000_probe_params {
     /* spitime */
     struct dw1000_probe_spitime_params spitime;
 
-    /* smoke */
-    struct dw1000_probe_smoke_params smoke;
+    /* check */
+    struct dw1000_probe_check_params check;
     bool     force;                    /**< run on past a failed bring-up   */
 };
 
@@ -193,7 +193,7 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  *                  cancel dsweep_us sweep_us onsweep_us
  *                  side=receive seconds
  *     spitime      count frame_wait_us event_wait_us
- *     smoke        count tx force
+ *     check        reads air force
  *
  *     every role   channel bitrate prf preamble pac tx_code rx_code sfd
  *                  tx_antd rx_antd tx_power_req_db dblbuff rxauto
@@ -258,7 +258,7 @@ size_t dw1000_probe_cmd_format(char *buf, size_t len,
  *                  failed elapsed_s received foreign rejected overrun
  *                  (receive)
  *     spitime      framed ops kept dropped gave_up
- *     smoke        result checks ok failed skipped
+ *     check        result checks ok failed skipped
  *
  * The fields of the role's result struct, under their names. `failed=1`
  * is a run whose receiver did not start after its SETUP line (tx under

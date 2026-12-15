@@ -323,7 +323,7 @@ The values are the ones the role was called with, not echoed from argv.
     \texttt{rxoffstep send} & \texttt{side=send cycles first\_us fired\_us gap\_us rxon idleoff cancel dsweep\_us sweep\_us onsweep\_us} \\
     \texttt{rxoffstep receive} & \texttt{side=receive seconds} \\
     \texttt{spitime} & \texttt{count frame\_wait\_us event\_wait\_us} \\
-    \texttt{smoke} & \texttt{count tx force} \\
+    \texttt{check} & \texttt{reads air force} \\
     every role & \texttt{channel bitrate prf preamble pac tx\_code rx\_code sfd tx\_antd rx\_antd tx\_power\_req\_db dblbuff rxauto rearm\_stamp rt} \\
     \bottomrule
   \end{tabularx}
@@ -380,7 +380,7 @@ For \texttt{rxoffstep send}, the counts are those of \cref{tab:output-rosteptx}'
     \texttt{rxoffstep send} & \texttt{frames sent late refused lost cancelled aired} \\
     \texttt{rxoffstep receive} & \texttt{failed elapsed\_s received foreign rejected overrun} \\
     \texttt{spitime} & \texttt{framed ops kept dropped gave\_up} \\
-    \texttt{smoke} & \texttt{result checks ok failed skipped} \\
+    \texttt{check} & \texttt{result checks ok failed skipped} \\
     \bottomrule
   \end{tabularx}
   \caption{The \texttt{END} keys, before the origin.}\label{tab:output-end}

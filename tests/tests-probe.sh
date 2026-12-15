@@ -35,8 +35,8 @@
 #             the bus, counted through the port's two transfers wrapped
 #             by the linker, against the line and the table; each
 #             sample net of the empty median
-#   smoke     the smoke role against port/emulation: the checks
-#             passing, spi_tx with and without --tx, each bus check
+#   check     the check role against port/emulation: the checks
+#             passing, spi_tx with and without --air, each bus check
 #             failing on reads the model's SPI fault hook damages (spi_rx
 #             and spi_tx on reads damaged only while receiving or
 #             transmitting), the irq check through the test's own
@@ -58,7 +58,7 @@
 #
 # REPRODUCIBLE FROM ITS LOG, a step of each role's test (exchange: twr
 # init and resp, tx, rx, temperature; rxoffstep: both sides; spitime;
-# smoke): the role run under a described run (<dw1000/probe/run.h>)
+# check): the role run under a described run (<dw1000/probe/run.h>)
 # whose values are not the defaults, its PARAMS line holding each value,
 # its SETUP line the build identity, one END line, each ending with the
 # run's id (tests/probe/repro.h). Those builds take the SETUP and PARAMS
@@ -240,25 +240,25 @@ for spt in "counted $counted" \
     fi
 done
 
-# The smoke test: the role against port/emulation, built with the model's
+# The check test: the role against port/emulation, built with the model's
 # test hooks, whose SPI fault damages the reads, and the port's speed
 # switch and SPI read wrapped by the linker, so that the test sees at
 # which speed each DEV_ID read is made.
-echo "probe: building the smoke test, port/emulation, smoke.c, $cc"
+echo "probe: building the check test, port/emulation, check.c, $cc"
 if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
 	-DDW1000_EMULATION_TEST_HOOKS=1 \
 	-Wl,--wrap=_dw1000_spi_recv -Wl,--wrap=_dw1000_spi_low_speed \
 	-Wl,--wrap=_dw1000_spi_high_speed -Wl,--wrap=dw1000_emit \
-	-o "$tmp/smoke" "$top/tests/probe/smoke.c" $src $libs \
+	-o "$tmp/check" "$top/tests/probe/check.c" $src $libs \
 	> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"
-    echo "probe: the smoke test does not build"
+    echo "probe: the check test does not build"
     status=1
-elif "$tmp/smoke" > "$tmp/run.log" 2>&1; then
-    echo "probe: smoke test passed"
+elif "$tmp/check" > "$tmp/run.log" 2>&1; then
+    echo "probe: check test passed"
 else
     sed 's/^/  /' "$tmp/run.log"
-    echo "probe: smoke test FAILED"
+    echo "probe: check test FAILED"
     status=1
 fi
 

@@ -31,7 +31,7 @@ probe/
                          rxoffstep.h    the rxoffstep role, its sender and
                                       its receiver
                          spitime.h    the spitime role
-                         smoke.h      the smoke role
+                         check.h      the check role
                          run.h        a run's values (struct
                                       dw1000_probe_params), its PARAMS
                                       and END lines
@@ -59,7 +59,7 @@ probe/
                          stress.h     its entry points (private)
                          rxoffstep.c    the rxoffstep role
                          spitime.c    the spitime role
-                         smoke.c      the smoke role
+                         check.c      the check role
                          run.c        the run's values and lines
                          args.c       the grammar's two tables, the
                                       parser and the usage text
@@ -72,7 +72,7 @@ The split is the point. `record.c`, `role.c`, `settle.c`, `fmt.h` and
 `random.h` are free of `<dw1000/dw1000.h>`, so the line format and the
 settle rule can be proved with no chip, no driver and no radio at all,
 which is what `make tests` does. `radio.c`, `exchange.c`, `capture.c`,
-`solo.c`, `stress.c`, `rxoffstep.c`, `spitime.c`, `smoke.c`, `run.c`
+`solo.c`, `stress.c`, `rxoffstep.c`, `spitime.c`, `check.c`, `run.c`
 and `args.c` are not free of it: they drive the chip, or take its
 configuration. The
 probe's OSAL implements `include/dw1000/probe/osal.h` and nothing
@@ -125,8 +125,8 @@ roles:
   rxoffstep receive <duration>
                         the stamps of the sender's frames (ROSTEPRX lines)
   spitime <count>       time each driver operation (SPIOP lines)
-  smoke [<count>]       check the wiring and the bus, one SMOKE line a check;
-                        sends nothing without --tx
+  check [<reads>]       can this node be measured? one CHECK line a check, the
+                        verdict the exit status; sends nothing without --air
   info                  read-back: chip and lot id, OTP references, radio,
                         power
   config                read-back: the radio configuration off the chip
@@ -150,7 +150,7 @@ arguments:
   <cycles>              rxoffstep send: the cycles to send; 1 to 4294967295
   <duration>            rxoffstep receive: how long to listen; 1s to 4294967s
   <count>               spitime: the samples of each operation; 1 to 100000
-  <count>               smoke: the DEV_ID reads of spi_read, spi_rx and
+  <reads>               check: the DEV_ID reads of spi_read, spi_rx and
                         spi_tx; speeds makes a tenth at each speed; 1 to
                         10000000; default 10000
 
@@ -247,9 +247,9 @@ options:
   --onsweep=DURATION,...
                         rxoffstep send: a V frame after each time the receiver
                         is on; 1us to 40ms
-  --tx                  smoke: spi_tx sends a frame every 32 reads: frames on
+  --air                 check: spi_tx sends a frame every 32 reads: frames on
                         the air
-  --force               smoke: run on past a failed bring-up, to diagnose it
+  --force               check: run on past a failed bring-up, to diagnose it
 
 this host's options, every role:
   --node=NAME           the origin node= every line carries;
@@ -759,7 +759,7 @@ Each role's own keys come first, then the ones every role has:
 | `rxoffstep send` | `side=send cycles first_us fired_us gap_us rxon idleoff cancel dsweep_us sweep_us onsweep_us` |
 | `rxoffstep receive` | `side=receive seconds` |
 | `spitime` | `count frame_wait_us event_wait_us` |
-| `smoke` | `count tx force` |
+| `check` | `reads air force` |
 | every role | `channel bitrate prf preamble pac tx_code rx_code sfd tx_antd rx_antd tx_power_req_db dblbuff rxauto rearm_stamp rt` |
 
 A switch is 0 or 1; `reply_us` is `-` for `immediate`, the `settle_`
@@ -780,7 +780,7 @@ results as keys:
 | `rxoffstep send` | `frames sent late refused lost cancelled aired` |
 | `rxoffstep receive` | `failed elapsed_s received foreign rejected overrun` |
 | `spitime` | `framed ops kept dropped gave_up` |
-| `smoke` | `result checks ok failed skipped` |
+| `check` | `result checks ok failed skipped` |
 
 `failed=1` is a run whose receiver did not start after its `SETUP` line;
 a run refused before it (a value the role cannot run) writes no line,
@@ -1242,41 +1242,41 @@ estimate and `rxframe` read 16 octets fewer when the chip holds no
 frame's preamble count (`frame=0`: no frame since the reset, or
 double buffered fewer than two).
 
-## The smoke role
+## The check role
 
-Whether a node is wired and its bus sound, before any measurement. One
-node, no partner. Without `--tx` no frame is sent, and the run disturbs
-no other node's. With `--tx`, `spi_tx` puts some 313 frames on the air
-(a count of 10000), which other runs on the channel hear: give it a
-channel to itself. Why each check and what it cannot see is in
-[`DESIGN.md`](DESIGN.md#the-smoke-role).
+Can this node be measured? Its wiring and its bus checked, before any
+measurement: one line per check, then the verdict, which is also the
+exit status. One node, no partner. Without `--air` no frame is sent,
+and the run disturbs no other node's. With `--air`, `spi_tx` puts some
+313 frames on the air (10000 reads), which other runs on the channel
+hear: give it a channel to itself. Why each check and what it cannot
+see is in [`DESIGN.md`](DESIGN.md#the-check-role).
 
 ```sh
-probe --node=rpi-b smoke                 # 10000 DEV_ID reads a check
-probe --node=rpi-b smoke 100000
-probe --node=rpi-b smoke --tx            # spi_tx sends: frames on the air
-probe --node=rpi-d smoke --force         # a chip that fails the bring-up
+probe --node=rpi-b check                 # 10000 DEV_ID reads a check
+probe --node=rpi-b check 100000
+probe --node=rpi-b check --air           # spi_tx sends: frames on the air
+probe --node=rpi-d check --force         # a chip that fails the bring-up
 ```
 
 The probe checks the reset line and identifies the chip before any role
 ("Reading the output"), and stops when either fails. `--force` makes
-`smoke` go on past that, with a warning, so that a node whose bring-up
+`check` go on past that, with a warning, so that a node whose bring-up
 fails can still be diagnosed: `reset` then fails, the bus checks run,
-and the six that need an initialised chip (`spi_rx`, `spi_tx`,
-`rx_clear`, `irq`, `clock`, `tempvbat`) skip with `reason=no-init`.
+and the five that need an initialised chip (`spi_rx`, `spi_tx`, `irq`,
+`clock`, `tempvbat`) skip with `reason=no-init`.
 
 The checks, in this order:
 
 | `check`    | Does                                                       | Fails when                                    | Skips when                 |
 |------------|------------------------------------------------------------|-----------------------------------------------|----------------------------|
 | `reset`    | `dw1000_hardreset_check()`, then the chip brought up again | DEV_ID answers held, or not after the release; the bring-up refused | no reset line |
-| `spi_read` | DEV_ID read `<count>` times at the high speed              | one read is not `0xDECA0130`                  |                            |
+| `spi_read` | DEV_ID read `<reads>` times at the high speed              | one read is not `0xDECA0130`                  |                            |
 | `spi_write`| EUI (8 octets) and DX_TIME (5): save, patterns, restore    | one pattern or the restore reads back otherwise |                          |
 | `spi_long` | USR_SFD (41 octets), the same                              | the same                                      |                            |
-| `speeds`   | the three above at the low speed, then at the high one, DEV_ID a tenth of `<count>` | one of the six fails |                   |
-| `spi_rx`   | the receiver on, nothing sent: DEV_ID read `<count>` times at the high speed; what the receiver reports meanwhile taken by the probe's callbacks, the receiver put back up | one read is not `0xDECA0130`; the receiver does not start | the chip not initialised |
-| `spi_tx`   | a 12-octet frame (`PROBESMOKE` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `<count>` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--tx`; the chip not initialised |
-| `rx_clear` | double buffered, `RXAUTR` clear, a sender on the air: trials each letting frame B land, enabling the receiver again without reading B, letting frame C land (both buffers held, chip idle), then writing a clear and toggling the host pointer onto C; 10 trials with the event pass's clear of every good-frame bit (`part=full`), 10 with the four that swing with the buffer left out (`part=narrow`: `RXDFR`, `RXFCG`, `LDEDONE`, `RXFCE`); then 10 that toggle off B's buffer with its swinging bits set, clear C's in full with the receiver off and toggle back, and read `IRQS` and the pin with `RXFCG` alone unmasked (`part=release`); 10 the same with B's buffer cleared in full, receiver off, before the first toggle (`part=release_rxoff`); 10 the same as `release`, then a full clear in that state and `IRQS` and the pin read again (`part=clear_up`); 10 that poll `SYS_STATUS` until `RXDFR` and read `SYS_TIME` at once, against the frame's end on the air (`part=decode`); then 10 that write the off `dw1000_txrx_off()` wrote before it gave both buffers back (`SYS_MASK` 0, `TRXOFF`, a clear of every event, the pointers aligned only when apart with no frame), with both buffers held, enable again and wait for a frame D (`part=off`: the chip's answer, not the driver's); a measurement, not a verdict, one line per part | never | single buffered; `RXAUTR` set; no frame within 50 ms; the chip not initialised |
+| `speeds`   | the three above at the low speed, then at the high one, DEV_ID a tenth of `<reads>` | one of the six fails |                   |
+| `spi_rx`   | the receiver on, nothing sent: DEV_ID read `<reads>` times at the high speed; what the receiver reports meanwhile taken by the probe's callbacks, the receiver put back up | one read is not `0xDECA0130`; the receiver does not start | the chip not initialised |
+| `spi_tx`   | a 12-octet frame (`PROBECHECK` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `<reads>` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--air`; the chip not initialised |
 | `irq`      | SYS_MASK CPLOCK alone: the pin must rise; SYS_MASK 0: fall; then the driver's mask written back | the pin does not, within 10 ms | no pin to read; CPLOCK clear; the chip not initialised |
 | `clock`    | SYS_TIME across a 100 ms host sleep                        | off the nominal rate by more than `limit_ppm` | the chip not initialised   |
 | `tempvbat` | `dw1000_read_temp_vbat()`, the receiver off                | outside -40..+85 °C or 2.5..3.8 V             | the chip not initialised   |
@@ -1293,43 +1293,42 @@ what it wrote, SYS_MASK included; `spi_rx` leaves the receive timeout
 as it is. The chip is left as the run found it, the receiver off and
 the bus at the high speed.
 
-The lines: `SETUP`, one `SMOKE check=` line per check (six for
-`speeds`, `part=` naming the check repeated), and the `SMOKE result=`
-line:
+The lines: `SETUP`, one `CHECK check=` line per check (six for
+`speeds`, `part=` naming the check repeated), and the `CHECK result=`
+line, the verdict:
 
 ```text
-SMOKE check=reset held=0xffffffff released=0xdeca0130 init=ok result=ok node=node role=smoke run=-
-SMOKE check=spi_read speed=high count=1000 bad=0 ones=0 zeros=0 other=0 result=ok node=node role=smoke run=-
-SMOKE check=spi_write speed=high writes=212 bad=0 first=- restored=1 result=ok node=node role=smoke run=-
-SMOKE check=spi_long speed=high writes=658 bad=0 first=- restored=1 result=ok node=node role=smoke run=-
-SMOKE check=speeds part=spi_read speed=low count=100 bad=0 ones=0 zeros=0 other=0 result=ok node=node role=smoke run=-
-SMOKE check=speeds part=spi_write speed=low writes=212 bad=0 first=- restored=1 result=ok node=node role=smoke run=-
-SMOKE check=speeds part=spi_long speed=low writes=658 bad=0 first=- restored=1 result=ok node=node role=smoke run=-
-SMOKE check=speeds part=spi_read speed=high count=100 bad=0 ones=0 zeros=0 other=0 result=ok node=node role=smoke run=-
-SMOKE check=speeds part=spi_write speed=high writes=212 bad=0 first=- restored=1 result=ok node=node role=smoke run=-
-SMOKE check=speeds part=spi_long speed=high writes=658 bad=0 first=- restored=1 result=ok node=node role=smoke run=-
-SMOKE check=spi_rx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 rearms=0 frames=0 result=ok node=node role=smoke run=-
-SMOKE check=spi_tx count=- bad=- ones=- zeros=- other=- frames=- lost=- reason=no-tx result=skip node=node role=smoke run=-
-SMOKE check=rx_clear trials=- landed=- lost=- kept=- w1=- w2=- w3=- reason=single result=skip node=node role=smoke run=-
-SMOKE check=irq pin=yes cplock=1 high=1 low=0 result=ok node=node role=smoke run=-
-SMOKE check=clock host_us=100012 chip_us=100010 ppm=-20 limit_ppm=1120 bracket_us=6 result=ok node=node role=smoke run=-
-SMOKE check=tempvbat temp_cdeg=2300 vbat_mv=3300 result=ok node=node role=smoke run=-
-SMOKE result=ok checks=11 ok=9 failed=0 skipped=2 node=node role=smoke run=-
+CHECK check=reset held=0xffffffff released=0xdeca0130 init=ok result=ok node=node role=check run=-
+CHECK check=spi_read speed=high count=1000 bad=0 ones=0 zeros=0 other=0 result=ok node=node role=check run=-
+CHECK check=spi_write speed=high writes=212 bad=0 first=- restored=1 result=ok node=node role=check run=-
+CHECK check=spi_long speed=high writes=658 bad=0 first=- restored=1 result=ok node=node role=check run=-
+CHECK check=speeds part=spi_read speed=low count=100 bad=0 ones=0 zeros=0 other=0 result=ok node=node role=check run=-
+CHECK check=speeds part=spi_write speed=low writes=212 bad=0 first=- restored=1 result=ok node=node role=check run=-
+CHECK check=speeds part=spi_long speed=low writes=658 bad=0 first=- restored=1 result=ok node=node role=check run=-
+CHECK check=speeds part=spi_read speed=high count=100 bad=0 ones=0 zeros=0 other=0 result=ok node=node role=check run=-
+CHECK check=speeds part=spi_write speed=high writes=212 bad=0 first=- restored=1 result=ok node=node role=check run=-
+CHECK check=speeds part=spi_long speed=high writes=658 bad=0 first=- restored=1 result=ok node=node role=check run=-
+CHECK check=spi_rx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 rearms=0 frames=0 result=ok node=node role=check run=-
+CHECK check=spi_tx count=- bad=- ones=- zeros=- other=- frames=- lost=- reason=no-air result=skip node=node role=check run=-
+CHECK check=irq pin=yes cplock=1 high=1 low=0 result=ok node=node role=check run=-
+CHECK check=clock host_us=100012 chip_us=100010 ppm=-20 limit_ppm=1120 bracket_us=6 result=ok node=node role=check run=-
+CHECK check=tempvbat temp_cdeg=2300 vbat_mv=3300 result=ok node=node role=check run=-
+CHECK result=ok checks=10 ok=9 failed=0 skipped=1 node=node role=check run=-
 ```
 
-With `--tx`, `spi_tx`'s line instead:
+With `--air`, `spi_tx`'s line instead:
 
 ```text
-SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 lost=0 result=ok node=node role=smoke run=-
+CHECK check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 lost=0 result=ok node=node role=check run=-
 ```
 
-(From the emulation, `make tests`, a count of 1000: not a Pi's.)
+(From the emulation, `make tests`, 1000 reads: not a Pi's.)
 
 | Key          | Line         | What it is                                                  |
 |--------------|--------------|-------------------------------------------------------------|
 | `check`      | every check  | the check, as in the table above                            |
 | `speed`      | bus checks   | `low` or `high`: the bus speed the reads and writes ran at  |
-| `result`     | every line   | `ok`, `fail` or `skip`; on the last line, `ok` when no check failed |
+| `result`     | every line   | `ok`, `fail` or `skip`; on the last line, the verdict: `ok` when no check failed |
 | `held`       | `reset`      | DEV_ID read with RSTn held low; `-` when skipped            |
 | `released`   | `reset`      | DEV_ID read after the release; must be `0xdeca0130`         |
 | `init`       | `reset`      | `ok` when `dw1000_initialise()` and `dw1000_configure()` took the chip again, else `fail` |
@@ -1339,20 +1338,11 @@ SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 
 | `rearms`     | `spi_rx`     | receiver events taken during the reads (timeouts, rejections, overruns, frames), each followed by the receiver put back up |
 | `frames`     | `spi_rx`, `spi_tx` | `spi_rx`: frames received (another node's); `spi_tx`: sends made, one per 32 reads |
 | `lost`       | `spi_tx`     | of the sends, those refused, whose completion did not come within the frame's airtime and 10 ms, or whose `TX_STAMP` does not show a frame that left (read all ones, or not past the previous send's) |
-| `reason`     | `spi_rx`, `spi_tx`, `rx_clear`, `irq`, `clock`, `tempvbat` | why the reads were not made: `no-tx` (`spi_tx` without `--tx`), `rx-start` (the receiver refused to start), `single` and `rxauto` (`rx_clear` single buffered, or with `RXAUTR` set), `no-frames` (`rx_clear` with no sender), `no-init` (reset left the chip unidentified or unconfigured: `spi_rx`, `spi_tx`, `rx_clear`, `irq`, `clock`, `tempvbat`); only on such a line |
+| `reason`     | `spi_rx`, `spi_tx`, `irq`, `clock`, `tempvbat` | why the reads were not made: `no-air` (`spi_tx` without `--air`), `rx-start` (the receiver refused to start), `no-init` (reset left the chip unidentified or unconfigured: `spi_rx`, `spi_tx`, `irq`, `clock`, `tempvbat`); only on such a line |
 | `writes`     | `spi_write`, `spi_long` | patterns written and read back, the restore not counted |
 | `first`      | `spi_write`, `spi_long` | the first wrong octet, `reg:offset:wrote:read`, or `-` |
 | `restored`   | `spi_write`, `spi_long` | 1 when every register read back its saved value after the patterns |
-| `part`       | `speeds`, `rx_clear` | `speeds`: the check repeated, `spi_read`, `spi_write`, `spi_long`; `rx_clear`: `full` or `narrow`, the clear the part writes, then `release`, `release_rxoff`, `clear_up`, `decode` and `off` |
-| `trials`     | `rx_clear`   | trials made per part, 10; `-` when skipped before the first  |
-| `landed`     | `rx_clear`   | trials in which both frames landed                          |
-| `lost`, `kept` | `rx_clear` | of them, those whose frame C shows no `RXFCG` once the host is on it (lost to the clear, the stalled receiver's state) and those where it does |
-| `w1`, `w2`, `w3` | `rx_clear` | `full`, `narrow`: the part's first landed trial's `SYS_STATUS` low 32 bits, before the clear, after it, after the toggle; `off`: after the off, and once D came or the wait ended; `-` when none landed |
-| `irqs`, `pin` | `rx_clear` `part=release`, `release_rxoff`, `clear_up` | trials in which `SYS_STATUS` `IRQS`, and the IRQ pin within 10 ms, read high back on B's buffer; `pin=-` with no pin the port reads. `release`: B's flags outlived the toggle; `release_rxoff`, B's buffer cleared first: high says the line comes from the chip's live record of C, not from the buffer |
-| `w`          | `rx_clear` `part=release`, `release_rxoff`, `clear_up` | the first landed trial's `SYS_STATUS` low 32 bits back on B's buffer, `RXFCG` alone unmasked |
-| `after_irqs`, `after_pin`, `w_after` | `rx_clear` `part=clear_up` | after the full clear in that state: trials in which `IRQS`, and the pin after 10 ms, still read high, and the first trial's word; both 0 says a status clear lets the line fall |
-| `min_us`, `median_us`, `max_us`, `other` | `rx_clear` `part=decode` | from the frame's end (its RMARKER and the air after it) to `SYS_TIME` read once `RXDFR` was seen: the chip's own delay before the frame is in, to one status read and the `SYS_TIME` read; `other` the trials whose time came out before the end |
-| `overrun`, `free`, `none` | `rx_clear` `part=off` | trials whose frame D raised `RXOVRR` (both buffers still held after the off), landed (the off released them), or did not come within 50 ms |
+| `part`       | `speeds`     | the check repeated, `spi_read`, `spi_write`, `spi_long` |
 | `pin`        | `irq`        | `yes` when the port reads the IRQ line, `no` when it cannot or none is configured |
 | `cplock`     | `irq`        | SYS_STATUS CPLOCK before the check; `-` with no pin         |
 | `high`, `low`| `irq`        | the pin's level after CPLOCK was unmasked, and after SYS_MASK was cleared; `-` when skipped |
@@ -1361,7 +1351,7 @@ SMOKE check=spi_tx speed=high count=1000 bad=0 ones=0 zeros=0 other=0 frames=32 
 | `limit_ppm`  | `clock`      | the bound on `ppm`: 1000, plus twice `bracket_us` over `host_us`, in ppm, rounded up |
 | `bracket_us` | `clock`      | the wider of the two reads' host brackets: the uncertainty of `host_us` |
 | `temp_cdeg`, `vbat_mv` | `tempvbat` | the die in 1/100 °C, the supply in mV; `-` when the read was refused |
-| `checks`, `ok`, `failed`, `skipped` | last line | the eleven checks, by outcome; `spi_tx` without `--tx`, and `rx_clear` with no sender, each one skipped |
+| `checks`, `ok`, `failed`, `skipped` | last line | the ten checks, by outcome; `spi_tx` without `--air` one skipped |
 
 The bounds of `clock` and `tempvbat` are the probe's sanity bounds, wide
 of any working node: not the datasheet's limits. `ppm` includes the
@@ -1372,8 +1362,8 @@ on the configured IRQ line: the Pi's through bitters, a Zephyr board's
 through `gpio_pin_get_raw()`. With no IRQ line, or a port that cannot
 read one (`port/null`, `cf2`, `chibios`, `mynewt`), it skips
 (`pin=no`). The run ends with `END result= checks= ok= failed=
-skipped=`, the `SMOKE result=` line's counts; the exit status is 2 when
-one check failed, 0 otherwise.
+skipped=`, the `CHECK result=` line's counts; the exit status is 2 when
+one check failed, 0 otherwise: a node a script may measure exits 0.
 
 ## Two platforms, one instrument
 
@@ -1385,7 +1375,7 @@ are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |
-| roles | `twr init` `twr resp` `tx` `rx` `temperature` `rxoffstep` `spitime` `smoke` | the same but `spitime` and `smoke`, plus `temp` as an old name for `temperature` |
+| roles | `twr init` `twr resp` `tx` `rx` `temperature` `rxoffstep` `spitime` `check` | the same but `spitime` and `check`, plus `temp` as an old name for `temperature` |
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
@@ -1463,7 +1453,7 @@ option of a command line on the `PARAMS` line made from it.
   sample, seen raw and net through a second hook, is net of the `empty`
   median, floored at 0; that a count of 0 or above 1000 is refused,
   nothing emitted.
-- **smoke**: the smoke role against `port/emulation`, built with the
+- **check**: the check role against `port/emulation`, built with the
   model's test hooks and the port's speed switch and SPI read wrapped
   by the linker: that a sound node passes the checks in order,
   `spi_tx` skipped, each DEV_ID read at the speed its line names,
@@ -1478,13 +1468,15 @@ option of a command line on the `PARAMS` line made from it.
   clear skips it, through the emulation port's own line read and a
   model hook that holds the line; that with SYS_MASK read back all
   ones the mask written back is still the driver's; that `spi_rx`
-  passes on a sound model and `spi_tx` skips without `--tx`, nothing
-  sent; that with `--tx` `spi_tx` passes, every send completed by the
+  passes on a sound model and `spi_tx` skips without `--air`, nothing
+  sent; that with `--air` `spi_tx` passes, every send completed by the
   test's medium and counted by it; that DEV_ID damaged only while the
   model receives fails `spi_rx` alone, and only while it transmits
   `spi_tx` alone, `spi_read` and `speeds` passing (the model's SPI
-  fault hook, conditioned on its state); that a count of 0 or above
-  10000000 is refused, nothing emitted.
+  fault hook, conditioned on its state); that 0 reads or more than
+  10000000 are refused, nothing emitted; and, on a sender's air, that
+  `rx` with the driver's re-arm stamp ends on one `REARM` line holding
+  every frame it received.
 - **options**: the grammar. The library's table (`src/args.c`), read
   row by row so that a row added is checked with no line of the test:
   each default leaves the defaults as they were, each option accepted
