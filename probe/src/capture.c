@@ -205,7 +205,7 @@ _dw1000_probe_rearm_get(struct dw1000_probe_rearm *out)
 				   (((uint64_t)rearm_n * 99) / 100)) : 0;
 }
 
-/* rxoffstep's receiver: the raw carrier integrator in each slot, one
+/* seq's receiver: the raw carrier integrator in each slot, one
  * register read more per frame single buffered (capture.h). Defined
  * here, above its one reader. */
 static bool capture_carrier_integrator;

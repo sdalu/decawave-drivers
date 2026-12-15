@@ -25,10 +25,11 @@
 #include <dw1000/probe/args.h>
 #include <dw1000/probe/check.h>
 #include <dw1000/probe/exchange.h>
+#include <dw1000/probe/listen.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/role.h>
 #include <dw1000/probe/run.h>
-#include <dw1000/probe/rxoffstep.h>
+#include <dw1000/probe/seq.h>
 #include <dw1000/probe/settle.h>
 #include <dw1000/probe/solo.h>
 #include <dw1000/probe/spitime.h>
@@ -41,55 +42,55 @@
 const struct dw1000_probe_args_cmd
 dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
     [DW1000_PROBE_CMD_TWR_INIT] = {
-        "twr init", "twr", "init", DW1000_PROBE_ROLE_TWR_INIT, false,
+        "twr init", "twr", "init", DW1000_PROBE_ROLE_TWR_INIT,
         "the exchange's initiator: it records (TWR lines)" },
     [DW1000_PROBE_CMD_TWR_RESP] = {
-        "twr resp", "twr", "resp", DW1000_PROBE_ROLE_TWR_RESP, false,
+        "twr resp", "twr", "resp", DW1000_PROBE_ROLE_TWR_RESP,
         "the exchange's responder: it answers whoever polls it" },
     [DW1000_PROBE_CMD_TX] = {
-        "tx", "tx", NULL, DW1000_PROBE_ROLE_TX, false,
+        "tx", "tx", NULL, DW1000_PROBE_ROLE_TX,
         "send frames, one a slot: a plain traffic source" },
     [DW1000_PROBE_CMD_RX] = {
-        "rx", "rx", NULL, DW1000_PROBE_ROLE_RX, false,
+        "rx", "rx", NULL, DW1000_PROBE_ROLE_RX,
         "listen, counting the frames received and rejected" },
     [DW1000_PROBE_CMD_TEMPERATURE] = {
         "temperature", "temperature", NULL, DW1000_PROBE_ROLE_TEMPERATURE,
-        false, "the radio stopped, sample the die" },
-    [DW1000_PROBE_CMD_RXOFFSTEP_SEND] = {
-        "rxoffstep send", "rxoffstep", "send", DW1000_PROBE_ROLE_RXOFFSTEP,
-        true, "the cycles of frames whose stamps measure the counter's "
-              "advance, receiver off against on (ROSTEPTX lines)" },
-    [DW1000_PROBE_CMD_RXOFFSTEP_RECEIVE] = {
-        "rxoffstep receive", "rxoffstep", "receive",
-        DW1000_PROBE_ROLE_RXOFFSTEP, false,
-        "the stamps of the sender's frames (ROSTEPRX lines)" },
+        "the radio stopped, sample the die" },
+    [DW1000_PROBE_CMD_SEQ_SEND] = {
+        "seq send", "seq", "send", DW1000_PROBE_ROLE_SEQ_SEND,
+        "how does a frame sent after a given radio history look to "
+        "another chip? cycles of frames, each after its own (SEQTX lines)" },
+    [DW1000_PROBE_CMD_SEQ_RECEIVE] = {
+        "seq receive", "seq", "receive", DW1000_PROBE_ROLE_SEQ_RECEIVE,
+        "the stamps of the sender's frames (SEQRX lines), the rejected "
+        "counted by reason" },
     [DW1000_PROBE_CMD_SPITIME_CALLS] = {
         "spitime calls", "spitime", "calls", DW1000_PROBE_ROLE_SPITIME,
-        false, "time each driver call, no partner (SPIOP lines)" },
+        "time each driver call, no partner (SPIOP lines)" },
     [DW1000_PROBE_CMD_SPITIME_EVENTS] = {
         "spitime events", "spitime", "events", DW1000_PROBE_ROLE_SPITIME,
-        false, "time the event pass and the turnaround, a sender on the "
-               "air (SPIOP lines)" },
+        "time the event pass and the turnaround, a sender on the "
+        "air (SPIOP lines)" },
     [DW1000_PROBE_CMD_CHECK] = {
-        "check", "check", NULL, DW1000_PROBE_ROLE_CHECK, false,
+        "check", "check", NULL, DW1000_PROBE_ROLE_CHECK,
         "can this node be measured? one CHECK line a check, the verdict "
         "the exit status; sends nothing without --air" },
     [DW1000_PROBE_CMD_RXCLEAR] = {
-        "rxclear", "rxclear", NULL, DW1000_PROBE_ROLE_RXCLEAR, false,
+        "rxclear", "rxclear", NULL, DW1000_PROBE_ROLE_RXCLEAR,
         "what a status clear does to a frame, both buffers held, a sender "
         "on the air (RXCLEAR lines)" },
     [DW1000_PROBE_CMD_DSEND] = {
-        "dsend", "dsend", NULL, DW1000_PROBE_ROLE_DSEND, false,
+        "dsend", "dsend", NULL, DW1000_PROBE_ROLE_DSEND,
         "what delayed-send lead can this host afford under a chosen load? "
         "every frame a delayed send; the END line says" },
     [DW1000_PROBE_CMD_INFO] = {
-        "info", "info", NULL, DW1000_PROBE_ROLE__COUNT, false,
+        "info", "info", NULL, DW1000_PROBE_ROLE__COUNT,
         "read-back: chip and lot id, OTP references, radio, power" },
     [DW1000_PROBE_CMD_CONFIG] = {
-        "config", "config", NULL, DW1000_PROBE_ROLE__COUNT, false,
+        "config", "config", NULL, DW1000_PROBE_ROLE__COUNT,
         "read-back: the radio configuration off the chip" },
     [DW1000_PROBE_CMD_POWER] = {
-        "power", "power", NULL, DW1000_PROBE_ROLE__COUNT, false,
+        "power", "power", NULL, DW1000_PROBE_ROLE__COUNT,
         "read-back: the applied transmit power off the chip" },
 };
 
@@ -103,7 +104,7 @@ dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
 #define EVERY   DW1000_PROBE_CMDS_ALL
 /* The roles whose run is listening for frames: the receiver's own
  * switches are theirs. */
-#define LISTEN  (TWR | C(RX) | C(RXOFFSTEP_RECEIVE))
+#define RECEIVING (TWR | C(RX) | C(SEQ_RECEIVE))
 #define SPITIME (C(SPITIME_CALLS) | C(SPITIME_EVENTS))
 
 #define F(m)    ((uint16_t)offsetof(struct dw1000_probe_params, m))
@@ -150,11 +151,11 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .min = 0, .max = (uint64_t)(UINT32_MAX / 1000u) * SEC,
       .help = "how long to sample; 0s, or none, one reading" },
     { .name = "cycles", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
-      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.cycles),
-      .size = Z(rxoffstep.cycles), .min = 1, .max = UINT32_MAX,
+      .cmds = C(SEQ_SEND), .offset = F(seq.cycles),
+      .size = Z(seq.cycles), .min = 1, .max = UINT32_MAX,
       .help = "the cycles to send" },
     { .name = "duration", .type = DW1000_PROBE_ARG_DURATION, .flags = POS,
-      .cmds = C(RXOFFSTEP_RECEIVE), .offset = F(seconds),
+      .cmds = C(SEQ_RECEIVE), .offset = F(seconds),
       .size = Z(seconds), .unit_us = SEC,
       .min = 1ull * SEC, .max = (uint64_t)(UINT32_MAX / 1000u) * SEC,
       .help = "how long to listen" },
@@ -212,13 +213,13 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
 
     /* --- the roles that listen: the receiver's switches ------------ */
     { .name = "rxauto", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
-      .cmds = LISTEN, .offset = F(rxauto), .size = Z(rxauto),
+      .cmds = RECEIVING, .offset = F(rxauto), .size = Z(rxauto),
       .help = "the chip re-enables the receiver after each frame (RXAUTR)" },
     { .name = "no-rxauto", .type = DW1000_PROBE_ARG_FLAG, .min = 0,
-      .cmds = LISTEN, .offset = F(rxauto), .size = Z(rxauto),
+      .cmds = RECEIVING, .offset = F(rxauto), .size = Z(rxauto),
       .help = "the driver re-enables it" },
     { .name = "rearm-stamp", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
-      .cmds = TWR | C(RXOFFSTEP_RECEIVE) | C(SPITIME_EVENTS),
+      .cmds = TWR | C(SEQ_RECEIVE) | C(SPITIME_EVENTS),
       .offset = F(rearm_stamp), .size = Z(rearm_stamp),
       .help = "the driver dates each re-enable, one SPI access more a "
               "frame; spitime events prints them on a REARM line" },
@@ -337,46 +338,53 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .help = "stop trying after this long, whole seconds; implies "
               "--settle" },
 
-    /* --- rxoffstep send -------------------------------------------- */
+    /* --- seq send -------------------------------------------------- */
     { .name = "leads", .metavar = "LONG,SHORT", .type = DW1000_PROBE_ARG_PAIR,
-      .n = ',', .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.first_us),
-      .offset2 = F(rxoffstep.fired_us), .unit_us = US,
-      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US, .def = "17ms,2ms",
+      .n = ',', .cmds = C(SEQ_SEND), .offset = F(seq.first_us),
+      .offset2 = F(seq.fired_us), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_SEQ_LEAD_MAX_US, .def = "17ms,2ms",
       .help = "the long and the short lead; the short at least 1ms and "
               "below the long" },
     { .name = "gap", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
-      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.gap_us),
-      .size = Z(rxoffstep.gap_us), .unit_us = US,
-      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US, .def = "10ms",
+      .cmds = C(SEQ_SEND), .offset = F(seq.gap_us),
+      .size = Z(seq.gap_us), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_SEQ_LEAD_MAX_US, .def = "10ms",
       .help = "after each frame's completion, before the next frame" },
     { .name = "rxon", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
-      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.rxon),
-      .size = Z(rxoffstep.rxon),
+      .cmds = C(SEQ_SEND), .offset = F(seq.rxon),
+      .size = Z(seq.rxon),
       .help = "the receiver on between the sends" },
     { .name = "idleoff", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
-      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.idleoff),
-      .size = Z(rxoffstep.idleoff), .help = "the Y and W frames too" },
+      .cmds = C(SEQ_SEND), .offset = F(seq.idleoff),
+      .size = Z(seq.idleoff), .help = "the Y and W frames too" },
     { .name = "cancel", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
-      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.cancel),
-      .size = Z(rxoffstep.cancel),
+      .cmds = C(SEQ_SEND), .offset = F(seq.cancel),
+      .size = Z(seq.cancel),
       .help = "the C send too, armed and taken back" },
+    { .name = "listen", .metavar = "LISTEN[,IDLE]",
+      .type = DW1000_PROBE_ARG_LISTEN, .cmds = C(SEQ_SEND),
+      .offset = F(seq.listen), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_SEQ_LEAD_MAX_US,
+      .help = "the L frame too: the receiver on LISTEN, then off, the radio "
+              "idle IDLE (from 0us, 0us when left out), then the frame at "
+              "once" },
     { .name = "dsweep", .metavar = "DURATION,...",
-      .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_RXOFFSTEP_SWEEP_MAX,
-      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.dsweep_us),
-      .offset2 = F(rxoffstep.dsweeps), .unit_us = US,
-      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US,
+      .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_SEQ_SWEEP_MAX,
+      .cmds = C(SEQ_SEND), .offset = F(seq.dsweep_us),
+      .offset2 = F(seq.dsweeps), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_SEQ_LEAD_MAX_US,
       .help = "a D frame at each lead" },
     { .name = "sweep", .metavar = "DURATION,...",
-      .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_RXOFFSTEP_SWEEP_MAX,
-      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.sweep_us),
-      .offset2 = F(rxoffstep.sweeps), .unit_us = US,
-      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US,
+      .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_SEQ_SWEEP_MAX,
+      .cmds = C(SEQ_SEND), .offset = F(seq.sweep_us),
+      .offset2 = F(seq.sweeps), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_SEQ_LEAD_MAX_US,
       .help = "a W frame after each idle time" },
     { .name = "onsweep", .metavar = "DURATION,...",
-      .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_RXOFFSTEP_SWEEP_MAX,
-      .cmds = C(RXOFFSTEP_SEND), .offset = F(rxoffstep.onsweep_us),
-      .offset2 = F(rxoffstep.onsweeps), .unit_us = US,
-      .min = 1, .max = DW1000_PROBE_RXOFFSTEP_LEAD_MAX_US,
+      .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_SEQ_SWEEP_MAX,
+      .cmds = C(SEQ_SEND), .offset = F(seq.onsweep_us),
+      .offset2 = F(seq.onsweeps), .unit_us = US,
+      .min = 1, .max = DW1000_PROBE_SEQ_LEAD_MAX_US,
       .help = "a V frame after each time the receiver is on" },
 
     /* --- check ----------------------------------------------------- */
@@ -466,6 +474,7 @@ fmt_range(char *buf, size_t len, const struct dw1000_probe_arg *row)
     case DW1000_PROBE_ARG_DURATION:
     case DW1000_PROBE_ARG_DURATIONS:
     case DW1000_PROBE_ARG_PAIR:
+    case DW1000_PROBE_ARG_LISTEN:
     case DW1000_PROBE_ARG_REPLY:
         snprintf(buf, len, "%s to %s",
                  fmt_dur(lo, sizeof(lo),
@@ -603,6 +612,33 @@ put(struct dw1000_probe_params *p, uint16_t offset, uint8_t size, uint64_t v)
     }
 }
 
+/* LISTEN[,IDLE] into the row's struct dw1000_probe_listen: the listen
+ * within the row's range, the idle from 0 to its most, 0 when left
+ * out. */
+static int
+apply_listen(const struct dw1000_probe_arg *row, dw1000_probe_cmd_t cmd,
+             const char *value, struct dw1000_probe_params *p, char *err,
+             size_t errlen)
+{
+    const char *sep = strchr(value, ',');
+    const char *end = value + strlen(value);
+    struct dw1000_probe_listen l = { 0, 0 };
+    uint64_t listen = 0, idle = 0;
+    char     range[64], hi[24];
+
+    fmt_range(range, sizeof(range), row);
+    if (duration(value, sep != NULL ? sep : end, &listen) != 0 ||
+        (sep != NULL && duration(sep + 1, end, &idle) != 0) ||
+        listen < row->min || listen > row->max || idle > row->max)
+        return refuse(err, errlen, cmd, row, value, "LISTEN[,IDLE], the "
+                      "listen %s, the idle 0us to %s", range,
+                      fmt_dur(hi, sizeof(hi), row->max, row->unit_us));
+    l.listen_us = (uint32_t)listen;
+    l.idle_us   = (uint32_t)idle;
+    memcpy((unsigned char *)p + row->offset, &l, sizeof(l));
+    return 0;
+}
+
 int
 dw1000_probe_args_apply(const struct dw1000_probe_arg *row,
                         dw1000_probe_cmd_t cmd, const char *value,
@@ -663,6 +699,11 @@ dw1000_probe_args_apply(const struct dw1000_probe_arg *row,
         put(p, row->offset2, 4, w / row->unit_us);
         break;
     }
+
+    case DW1000_PROBE_ARG_LISTEN:
+        if (apply_listen(row, cmd, value, p, err, errlen) < 0)
+            return -1;
+        break;
 
     case DW1000_PROBE_ARG_DURATIONS:
         /* Read twice: checked whole, then stored, so that a refused
@@ -960,9 +1001,9 @@ check(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
                           "windows, a window one reading");
         return 0;
 
-    case DW1000_PROBE_CMD_RXOFFSTEP_SEND:
-        if (!dw1000_probe_rxoffstep_params_valid(&p->rxoffstep, &why))
-            return refuse(err, len, cmd, NULL, NULL, "these rxoffstep values "
+    case DW1000_PROBE_CMD_SEQ_SEND:
+        if (!dw1000_probe_seq_params_valid(&p->seq, &why))
+            return refuse(err, len, cmd, NULL, NULL, "these seq values "
                           "cannot run: %s", why);
         return 0;
 
@@ -1060,11 +1101,10 @@ dw1000_probe_args_parse(int argc, char *const argv[],
 
     if (select_cmd(argc, argv, cfg, &cmd, err, len) < 0)
         return -1;
-    a->cmd           = cmd;
-    p->role          = dw1000_probe_args_cmds[cmd].role;
-    p->rxoffstep_send = dw1000_probe_args_cmds[cmd].send;
+    a->cmd            = cmd;
+    p->role           = dw1000_probe_args_cmds[cmd].role;
     p->spitime.events = cmd == DW1000_PROBE_CMD_SPITIME_EVENTS;
-    words            = dw1000_probe_args_cmds[cmd].word != NULL ? 2 : 1;
+    words             = dw1000_probe_args_cmds[cmd].word != NULL ? 2 : 1;
 
     for (int i = 0; i < argc; i++) {
         const char *w = argv[i];

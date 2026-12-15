@@ -1,8 +1,8 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# The advance analyser (probe/tools/rxoffstep-analyse.rb) on the two logs
-# tests/probe/rxoffstep.c wrote:
+# The advance analyser (probe/tools/seq-analyse.rb) on the two logs
+# the seq role's test, tests/probe/rxoffstep.c, wrote:
 #
 #   rxoffstep-check.rb DIR
 #
@@ -35,17 +35,17 @@
 # Last, a log with one line damaged as a console damages them (a key
 # that lost its `=`, a stamp that lost a digit to a letter): those lines
 # are skipped and their numbers reported, and every other line is read,
-# an older log's ADVTX line among them.
+# a ROSTEPTX and an ADVTX line among them.
 #
 # Prints one line per check, "ok: ..." or "FAIL: ...", and exits 1 on any
 # failure, as the C tests do.
 
 require "stringio"
 require "tmpdir"
-require_relative "../../probe/tools/rxoffstep-analyse"
+require_relative "../../probe/tools/seq-analyse"
 
 TOLERANCE_NS = 0.05
-KINDS        = %w[C D I V W X Y].freeze
+KINDS        = %w[C D I L V W X Y].freeze
 GAIN_NS      = 40.0
 JUMP_EVERY   = 6
 DRIFT_PPM    = -5.0
@@ -58,13 +58,13 @@ def check(what, failure)
 end
 
 dir = ARGV.fetch(0)
-run = RxoffstepAnalyse::Run.load(File.join(dir, "tx.log"),
-                               File.join(dir, "rx.log"))
+run = SeqAnalyse::Run.load(File.join(dir, "tx.log"),
+                         File.join(dir, "rx.log"))
 # The built run: cycles of I, D, I, I; every gap 10 ms on the sender's
 # counter, plus the gains; the receiver stamps at the drift, rounded to
 # a tick
 def jumped_run
-    hz = RxoffstepAnalyse::HZ
+    hz = SeqAnalyse::HZ
     gap = (0.010 * hz).round
     gain = (GAIN_NS * 1e-9 * hz).round
     tx = {}
@@ -84,28 +84,28 @@ def jumped_run
                 counter += gain if (base_pairs % JUMP_EVERY).zero?
             end
         end
-        stamp = counter & RxoffstepAnalyse::MASK
-        heard = (true_t * (1 + (DRIFT_PPM * 1e-6))).round & RxoffstepAnalyse::MASK
-        tx[seq] = RxoffstepAnalyse::Frame.new(kind, kind == "D" ? 16_000 : 0,
-                                            stamp, nil)
-        rx[seq] = RxoffstepAnalyse::Frame.new(kind, 0, heard, nil)
+        stamp = counter & SeqAnalyse::MASK
+        heard = (true_t * (1 + (DRIFT_PPM * 1e-6))).round & SeqAnalyse::MASK
+        tx[seq] = SeqAnalyse::Frame.new(kind, kind == "D" ? 16_000 : 0,
+                                      stamp, nil)
+        rx[seq] = SeqAnalyse::Frame.new(kind, 0, heard, nil)
     end
-    RxoffstepAnalyse::Run.new(tx, rx)
+    SeqAnalyse::Run.new(tx, rx)
 end
 
 # The damaged log: three good lines, two damaged
 DAMAGED_LOG = <<~LOG
-    ROSTEPTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=1000 dx=- status=ok
-    ROSTEPTX kind=D seq=2 cycle=0 index lead_us=2000 tx=2000 dx=1990 status=ok
-    junk ROSTEPTX kind=I seq=3 cycle=0 index=2 lead_us=0 tx=3000 dx=- status=ok
-    ROSTEPTX kind=I seq=4 cycle=0 index=3 lead_us=0 tx=40O0 dx=- status=ok
+    SEQTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=1000 dx=- status=ok
+    SEQTX kind=D seq=2 cycle=0 index lead_us=2000 tx=2000 dx=1990 status=ok
+    junk SEQTX kind=I seq=3 cycle=0 index=2 lead_us=0 tx=3000 dx=- status=ok
+    SEQTX kind=I seq=4 cycle=0 index=3 lead_us=0 tx=40O0 dx=- status=ok
     ROSTEPTX kind=I seq=5 cycle=0 index=4 lead_us=0 tx=5000 dx=- status=ok
     ADVTX kind=I seq=6 cycle=0 index=5 lead_us=0 tx=6000 dx=- status=ok
 LOG
 damaged_frames, damaged_lines = Dir.mktmpdir do |d|
     path = File.join(d, "tx.log")
     File.write(path, DAMAGED_LOG)
-    RxoffstepAnalyse::Log.read(path, RxoffstepAnalyse::TX_TAGS, "TX")
+    SeqAnalyse::Log.read(path, SeqAnalyse::TX_TAGS, "TX")
 end
 
 # A receiver of the run's frames: its stamps unwrapped, on a clock ppm
@@ -116,22 +116,22 @@ def receiver(run, ppm, offset, late_after)
     prev = nil
     rx2 = seqs.to_h do |seq|
         f = run.rx[seq]
-        t += RxoffstepAnalyse.diff(prev, f.ts) if prev
+        t += SeqAnalyse.diff(prev, f.ts) if prev
         prev = f.ts
         before = run.tx[seq - 1]
         late = before&.kind == late_after && before.lead_us == 17_000 ?
                    LATE_TICKS : 0
         ts = ((t * (1 + (ppm * 1e-6))).round + offset + late) &
-             RxoffstepAnalyse::MASK
-        [seq, RxoffstepAnalyse::Frame.new(f.kind, f.lead_us, ts, f.off_us)]
+             SeqAnalyse::MASK
+        [seq, SeqAnalyse::Frame.new(f.kind, f.lead_us, ts, f.off_us)]
     end
-    RxoffstepAnalyse::Run.new(run.tx, rx2)
+    SeqAnalyse::Run.new(run.tx, rx2)
 end
 
 groups = run.groups
-together = RxoffstepAnalyse.together([receiver(run, 0.0, 0, "D"),
-                                     receiver(run, RX2_PPM, 123_456_789, "W")])
-late_ns = LATE_TICKS * RxoffstepAnalyse::NS
+together = SeqAnalyse.together([receiver(run, 0.0, 0, "D"),
+                               receiver(run, RX2_PPM, 123_456_789, "W")])
+late_ns = LATE_TICKS * SeqAnalyse::NS
 far_together = together.reject do |d|
     long = d.lead_us == 17_000
     want = if d.kind == "D" && long then late_ns
@@ -164,12 +164,12 @@ failed = [
     check("analyser: every kind a condition",
           seen == KINDS ? nil : "conditions #{seen.inspect}"),
     check("analyser: advance 0 within #{TOLERANCE_NS} ns, every condition",
-          far.empty? ? nil : far.map { RxoffstepAnalyse.line(it) }.join("; ")),
+          far.empty? ? nil : far.map { SeqAnalyse.line(it) }.join("; ")),
     check("analyser: rate over the off time 0, every event",
-          off_far.empty? ? nil : off_far.map { RxoffstepAnalyse.line(it) }
+          off_far.empty? ? nil : off_far.map { SeqAnalyse.line(it) }
                                         .join("; ")),
     check("analyser: control pairs that jumped move no advance",
-          jump_far.empty? ? nil : jumped.values.map { RxoffstepAnalyse.line(it) }
+          jump_far.empty? ? nil : jumped.values.map { SeqAnalyse.line(it) }
                                         .join("; ")),
     check("analyser: receivers together, a stamp late on each",
           together.size == groups.size && far_together.empty? ? nil :
@@ -182,54 +182,54 @@ failed = [
     check("analyser: the interval as many ranks from either end",
           [[(1..100).to_a, 9.5], [(1..20).to_a, 4.5], [[7.0], 0.0],
            [(1..5).to_a, 2.0]].filter_map do |v, want|
-              got = RxoffstepAnalyse.stats(v)[:ci95]
+              got = SeqAnalyse.stats(v)[:ci95]
               "n #{v.size}: #{got}, want #{want}" unless got == want
           end.then { it.empty? ? nil : it.join("; ") }),
     check("analyser: an outlier at the floor is one",
           [[[0.0, 0.0, 1.0], 1], [[0.0, 0.0, 0.99], 0],
            [[0.0, 0.1, 0.2, 0.3, 9.0], 1]].filter_map do |v, want|
-              got = RxoffstepAnalyse.stats(v)[:outliers]
+              got = SeqAnalyse.stats(v)[:outliers]
               "#{v.inspect}: #{got}, want #{want}" unless got == want
           end.then { it.empty? ? nil : it.join("; ") }),
     check("analyser: no control pair is its own error, not a crash",
           begin
-              RxoffstepAnalyse.report(RxoffstepAnalyse::Run.new(run.tx, {}),
+              SeqAnalyse.report(SeqAnalyse::Run.new(run.tx, {}),
                                     StringIO.new)
               "no error raised"
-          rescue RxoffstepAnalyse::Error
+          rescue SeqAnalyse::Error
               nil
           rescue StandardError => e
               "#{e.class}: #{e.message}"
           end),
     check("analyser: a gap past half the wrap is refused, not misread",
           begin
-              gap = (9.0 * RxoffstepAnalyse::HZ).round
+              gap = (9.0 * SeqAnalyse::HZ).round
               mid = run.tx.keys.sort[run.tx.size / 2]
               tx2 = run.tx.to_h do |seq, f|
                   next [seq, f] unless f.ts && seq >= mid
 
-                  [seq, f.with(ts: (f.ts + gap) & RxoffstepAnalyse::MASK)]
+                  [seq, f.with(ts: (f.ts + gap) & SeqAnalyse::MASK)]
               end
-              RxoffstepAnalyse::Run.new(tx2, run.rx).groups
+              SeqAnalyse::Run.new(tx2, run.rx).groups
               "no error raised"
-          rescue RxoffstepAnalyse::Error => e
+          rescue SeqAnalyse::Error => e
               e.message.include?("8.6 s") ? nil : e.message
           end),
     check("analyser: a line that only starts with TX is no frame",
           [%w[power: 7.5 dB (applied,], %w[W x 1 2]].filter_map do |w|
-              r = RxoffstepAnalyse::Log.positional(w)
+              r = SeqAnalyse::Log.positional(w)
               "#{w.join(" ")}: #{r.inspect}" unless r.nil?
-          rescue RxoffstepAnalyse::Log::Damaged
+          rescue SeqAnalyse::Log::Damaged
               "#{w.join(" ")}: damaged"
           end.then { it.empty? ? nil : it.join("; ") }),
     check("analyser: a positional lead keeps its fraction",
           [["0.25", 250], ["17", 17_000], ["0.001", 1]].filter_map do |ms, want|
-              _, f = RxoffstepAnalyse::Log.positional(["W", "3", ms, "12345"])
+              _, f = SeqAnalyse::Log.positional(["W", "3", ms, "12345"])
               "#{ms} ms read as #{f.lead_us} us" unless f.lead_us == want
           end.then { it.empty? ? nil : it.join("; ") }),
     check("analyser: control pairs that jumped are outliers",
           jumped["I"]&.outliers == jumps ? nil :
               "#{jumped["I"]&.outliers} outliers, want #{jumps}")
 ].any?
-RxoffstepAnalyse.report(run) if failed
+SeqAnalyse.report(run) if failed
 exit(failed ? 1 : 0)

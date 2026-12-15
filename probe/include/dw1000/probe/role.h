@@ -15,9 +15,9 @@
  * The set of roles is the instrument's definition, so it is here. How a
  * particular host spells the verb that selects one (a shell subcommand,
  * an argv word, a key in a config file) is the application's, and may
- * differ. What must not differ is what is printed: `role=` and, for the
- * two ends of the ranging exchange, `end=` right after it. That is read
- * by one parser, and a board saying `role=resp` where a Linux host says
+ * differ. What must not differ is what is printed: `role=` and, for a
+ * role of two ends (the ranging exchange, the sequence), `end=` right
+ * after it. That is read by one parser, and a board saying `role=resp` where a Linux host says
  * `role=twr end=resp` would make the parser need to know which it was
  * reading.
  *
@@ -37,8 +37,10 @@ typedef enum {
                                             plain traffic source                */
     DW1000_PROBE_ROLE_RX,              /**< receive only: heats this end          */
     DW1000_PROBE_ROLE_TEMPERATURE,     /**< radio stopped, sample the die         */
-    DW1000_PROBE_ROLE_RXOFFSTEP,         /**< the counter's advance, receiver off
-                                            against on (rxoffstep.h)            */
+    DW1000_PROBE_ROLE_SEQ_SEND,        /**< a sequence of frames, each after
+                                            a chosen radio history (seq.h)    */
+    DW1000_PROBE_ROLE_SEQ_RECEIVE,     /**< the stamps of the sequence's
+                                            frames, another chip's (seq.h)    */
     DW1000_PROBE_ROLE_SPITIME,         /**< the host time of each driver
                                             operation (spitime.h)               */
     DW1000_PROBE_ROLE_CHECK,           /**< can this node be measured: the
@@ -58,11 +60,11 @@ typedef enum {
  *
  * These spellings and no others:
  *
- *     "twr"  "tx"  "rx"  "temperature"  "rxoffstep"  "spitime"  "check"
+ *     "twr"  "tx"  "rx"  "temperature"  "seq"  "spitime"  "check"
  *     "rxclear"  "dsend"
  *
- * Both ends of the ranging exchange are "twr"; dw1000_probe_role_end()
- * tells them apart.
+ * Both ends of the ranging exchange are "twr", both of the sequence
+ * "seq"; dw1000_probe_role_end() tells them apart.
  *
  * They are written out here because this is where a `resp`-versus-`twr`
  * drift would otherwise happen unseen, inside an implementation nobody
@@ -73,11 +75,12 @@ typedef enum {
 const char *dw1000_probe_role_name(dw1000_probe_role_t role);
 
 /**
- * @brief The end of the exchange a role is, as printed in `end=`.
+ * @brief The end a role is, as printed in `end=`.
  *
  * "init" for DW1000_PROBE_ROLE_TWR_INIT, "resp" for
- * DW1000_PROBE_ROLE_TWR_RESP, NULL for every other role (and for an
- * out-of-range one): those print no `end=`.
+ * DW1000_PROBE_ROLE_TWR_RESP, "send" for DW1000_PROBE_ROLE_SEQ_SEND,
+ * "receive" for DW1000_PROBE_ROLE_SEQ_RECEIVE, NULL for every other role
+ * (and for an out-of-range one): those print no `end=`.
  */
 const char *dw1000_probe_role_end(dw1000_probe_role_t role);
 
@@ -102,8 +105,8 @@ const char *dw1000_probe_role_end(dw1000_probe_role_t role);
  * The inverse of dw1000_probe_role_name() and dw1000_probe_role_end().
  * Matching is exact: a shell that wants to accept abbreviations does that
  * itself, because which abbreviations are acceptable is a question about
- * that shell's users. For "twr" the end must be "init" or "resp"; for
- * every other role it must be NULL.
+ * that shell's users. For "twr" the end must be "init" or "resp", for
+ * "seq" "send" or "receive"; for every other role it must be NULL.
  *
  * @param[in]  name  a canonical name
  * @param[in]  end   the end word, or NULL for a role that has none

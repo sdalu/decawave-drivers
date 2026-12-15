@@ -29,8 +29,8 @@ probe [options] --lead=T --gap=T dsend <count>
 probe [options] rx <duration>
 probe [options] --settle rx
 probe [options] temperature [<duration>]
-probe [options] rxoffstep send <cycles>
-probe [options] rxoffstep receive <duration>
+probe [options] seq send <cycles>
+probe [options] seq receive <duration>
 probe [options] spitime calls <count>
 probe [options] spitime events <count>
 probe [options] check [<reads>]
@@ -38,7 +38,7 @@ probe [options] rxclear
 probe [options] info | config | power
 
   The options go anywhere: before the role, between its arguments or
-  after them (probe rxoffstep send 150 --rxon); -- ends them.
+  after them (probe seq send 150 --rxon); -- ends them.
   A duration takes its unit: 10ms, 1.5ms, 300us, 60s.
 \end{lstlisting}
 
@@ -53,8 +53,8 @@ probe [options] info | config | power
     \texttt{peer\_addr} & the responder's address; \texttt{twr init} only, and not \texttt{own\_addr}; \texttt{twr resp} answers whoever polls it and takes none \\
     \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}, \texttt{dsend}) to run; for \texttt{spitime calls} and \texttt{spitime events}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
     \texttt{reads} & \texttt{check}: the DEV\_ID reads of each bus check, 1 to 10000000, 10000 when left out (\cref{sec:running-check}) \\
-    \texttt{duration} & how long to listen (\texttt{rx}, \texttt{rxoffstep receive}) or sample (\texttt{temperature}), whole seconds with their unit (\texttt{60s}); a \texttt{temperature} run with none takes one reading \\
-    \texttt{cycles} & the cycles \texttt{rxoffstep send} sends (\cref{sec:running-rxoffstep}) \\
+    \texttt{duration} & how long to listen (\texttt{rx}, \texttt{seq receive}) or sample (\texttt{temperature}), whole seconds with their unit (\texttt{60s}); a \texttt{temperature} run with none takes one reading \\
+    \texttt{cycles} & the cycles \texttt{seq send} sends (\cref{sec:running-seq}) \\
     \bottomrule
   \end{tabularx}
   \caption{The positional arguments.}\label{tab:running-args}
@@ -129,7 +129,7 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--rearm-stamp} & the driver dates each re-enable, one SPI access more a frame; \texttt{spitime events} prints them on a \texttt{REARM} line \\
     \bottomrule
   \end{tabularx}
-  \caption{The receiver's options, which \texttt{twr init}, \texttt{twr resp}, \texttt{rx} and \texttt{rxoffstep receive} take.}\label{tab:running-listen}
+  \caption{The receiver's options, which \texttt{twr init}, \texttt{twr resp}, \texttt{rx} and \texttt{seq receive} take.}\label{tab:running-listen}
 \end{table}
 
 \begin{table}[htbp]
@@ -150,7 +150,7 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--gap=T} & \texttt{tx} & between two frames' slots, on an absolute schedule (default \texttt{10ms}) \\
      & \texttt{dsend} & the same, required \\
      & \texttt{twr init} & between exchanges, from the end of one to the next (default \texttt{20ms}); refused when the responder's \qty{2}{\s} wait for the next POLL (the exchange's first frame, \cref{sec:running-twr}) cannot cover it \\
-     & \texttt{rxoffstep send} & after each frame's completion (\cref{tab:running-rxoffstep}) \\
+     & \texttt{seq send} & after each frame's completion (\cref{tab:running-seq}) \\
     \texttt{--jitter=J} & \texttt{tx} & each frame a random \qty{0}{\us} to J less \qty{1}{\us} late in its slot (\cref{sec:running-deaf}) \\
     \texttt{--lead=T} & \texttt{dsend} & each frame a delayed send T after the read that dates it, its timestamp embedded, a late one retried at 1.5 times the lead; above the preamble airtime, at most \qty{40}{\ms}; required \\
     \texttt{--io[=keep|rearm]} & \texttt{dsend} & listen between the sends, so that a peer's frames load this node: \texttt{keep} (the default) through the driver's keep-on, \texttt{rearm} from the callbacks, as the stacks do \\
@@ -160,7 +160,7 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--settle-windows=N} & \texttt{rx} & windows whose means must agree (default 4) \\
     \texttt{--settle-threshold=DEG} & \texttt{rx} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=T} & \texttt{rx} & stop trying after, whole seconds (default \texttt{900s}) \\
-    \texttt{--leads} \dots & \texttt{rxoffstep send} & \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-rxoffstep}) \\
+    \texttt{--leads} \dots & \texttt{seq send} & \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--listen}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-seq}) \\
     \texttt{--air} & \texttt{check} & \texttt{spi\_tx} sends a frame every 32 reads: frames on the air \\
     \texttt{--force} & \texttt{check} & run on past a failed bring-up, to diagnose it \\
     \bottomrule
@@ -411,11 +411,11 @@ Under \texttt{--jitter} the next frame may come early in its own slot, so a fram
 G is a fixed threshold: the gap less the lead and the frame's whole airtime.
 Under \texttt{tx --jitter}, slot $i$ itself moves by the frame's draw.
 
-\section{The rxoffstep role}\label{sec:running-rxoffstep}
+\section{The seq role}\label{sec:running-seq}
 
-The \texttt{rxoffstep} role measures how far a sender's counter moves, seen by another chip's clock, while its receiver is off against on.
-The cycle and the method are in \cref{ch:rxoffstep}.
-It takes two nodes: \texttt{rxoffstep send} on one, \texttt{rxoffstep receive} on the other.
+The \texttt{seq} role asks how a frame sent after a given radio history looks to another chip: its stamp, and whether it decodes.
+The cycle and the method are in \cref{ch:seq}.
+It takes two nodes: \texttt{seq send} on one, \texttt{seq receive} on the other.
 Each writes its log; the analysis runs on the host (\cref{sec:output-analyse}).
 
 Start the receiver first.
@@ -423,14 +423,14 @@ Give it longer than the sender's cycles take: about \qty{0.12}{\s} a cycle at th
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
-probe --node=rpi-d rxoffstep receive 60s > rx.log
-probe --node=rpi-b --rxon --idleoff rxoffstep send 150 > tx.log
-probe/tools/rxoffstep-analyse.rb tx.log rx.log
+probe --node=rpi-d seq receive 60s > rx.log
+probe --node=rpi-b --rxon --idleoff seq send 150 > tx.log
+probe/tools/seq-analyse.rb tx.log rx.log
 \end{lstlisting}
 \end{minipage}\par
 
-The cycle's options are the sender's (\cref{tab:running-rxoffstep}).
-\texttt{rxoffstep receive} refuses every one of them, \texttt{--gap} included.
+The cycle's options are the sender's (\cref{tab:running-seq}).
+\texttt{seq receive} refuses every one of them, \texttt{--gap} included.
 
 \begin{table}[htbp]
   \centering
@@ -447,9 +447,10 @@ The cycle's options are the sender's (\cref{tab:running-rxoffstep}).
     \texttt{--dsweep=T,...} & a D frame at each lead \\
     \texttt{--sweep=T,...} & a W frame after each idle time \\
     \texttt{--onsweep=T,...} & a V frame after each on time \\
+    \texttt{--listen=L[,G]} & an L frame: the receiver on L, then off and the radio idle G (\qty{0}{\us} when left out), then the frame at once; L from \qty{1}{\us}, G from \qty{0}{\us}, each to \qty{40}{\ms} \\
     \bottomrule
   \end{tabularx}
-  \caption{The options of \texttt{rxoffstep send}. The kinds I, D, X, Y, W, V and C are those of \cref{tab:rxoffstep-cycle}.}\label{tab:running-rxoffstep}
+  \caption{The options of \texttt{seq send}. The kinds I, D, X, Y, W, V, C and L are those of \cref{tab:seq-cycle}.}\label{tab:running-seq}
 \end{table}
 
 The leads and the lists are durations, each with its unit (\texttt{--leads=8ms,1.5ms}, \texttt{--sweep=100us,0.2ms}), from \qty{1}{\us} to \qty{40}{\ms}; a list holds eight values at most.

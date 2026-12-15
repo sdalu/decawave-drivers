@@ -67,8 +67,8 @@ dw1000_probe_params_default(struct dw1000_probe_params *p,
         DW1000_PROBE_TWR_PARAMS_DEFAULT;
     static const struct dw1000_probe_settle_params settle =
         DW1000_PROBE_SETTLE_PARAMS_DEFAULT;
-    static const struct dw1000_probe_rxoffstep_params rxoffstep =
-        DW1000_PROBE_RXOFFSTEP_PARAMS_DEFAULT;
+    static const struct dw1000_probe_seq_params seq =
+        DW1000_PROBE_SEQ_PARAMS_DEFAULT;
 
     memset(p, 0, sizeof(*p));
     p->role = role;
@@ -80,7 +80,7 @@ dw1000_probe_params_default(struct dw1000_probe_params *p,
     p->gap_us        = DW1000_PROBE_TX_GAP_US;
     p->interval_ms   = DW1000_PROBE_SAMPLE_INTERVAL_MS;
     p->settle_params = settle;
-    p->rxoffstep     = rxoffstep;
+    p->seq           = seq;
     p->spitime.frame_wait_us = DW1000_PROBE_SPITIME_FRAME_WAIT_US;
     p->check.reads   = DW1000_PROBE_CHECK_READS_DEFAULT;
 }
@@ -218,8 +218,8 @@ params_twr(struct line *l, const struct dw1000_probe_twr_params *t, bool init)
 static void
 params_role(struct line *l, const struct dw1000_probe_params *p)
 {
-    const struct dw1000_probe_settle_params    *st = &p->settle_params;
-    const struct dw1000_probe_rxoffstep_params *ro = &p->rxoffstep;
+    const struct dw1000_probe_settle_params *st = &p->settle_params;
+    const struct dw1000_probe_seq_params    *ro = &p->seq;
 
     switch (p->role) {
     case DW1000_PROBE_ROLE_TWR_INIT:
@@ -258,20 +258,24 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
         line_put(l, " seconds=%" PRIu32 " interval_ms=%" PRIu32,
                  p->seconds, p->interval_ms);
         break;
-    case DW1000_PROBE_ROLE_RXOFFSTEP:
-        if (!p->rxoffstep_send) {
-            line_put(l, " side=receive seconds=%" PRIu32, p->seconds);
-            break;
-        }
-        line_put(l, " side=send cycles=%" PRIu32 " first_us=%" PRIu32
+    case DW1000_PROBE_ROLE_SEQ_RECEIVE:
+        line_put(l, " seconds=%" PRIu32, p->seconds);
+        break;
+    case DW1000_PROBE_ROLE_SEQ_SEND: {
+        const unsigned listens = ro->listen.listen_us != 0 ? 1u : 0u;
+
+        line_put(l, " cycles=%" PRIu32 " first_us=%" PRIu32
                  " fired_us=%" PRIu32 " gap_us=%" PRIu32 " rxon=%d"
                  " idleoff=%d cancel=%d",
                  ro->cycles, ro->first_us, ro->fired_us, ro->gap_us,
                  ro->rxon ? 1 : 0, ro->idleoff ? 1 : 0, ro->cancel ? 1 : 0);
+        line_list(l, "listen_us", &ro->listen.listen_us, listens);
+        line_list(l, "listen_idle_us", &ro->listen.idle_us, listens);
         line_list(l, "dsweep_us",  ro->dsweep_us,  ro->dsweeps);
         line_list(l, "sweep_us",   ro->sweep_us,   ro->sweeps);
         line_list(l, "onsweep_us", ro->onsweep_us, ro->onsweeps);
         break;
+    }
     case DW1000_PROBE_ROLE_SPITIME:
         line_put(l, " side=%s count=%" PRIu32 " frame_wait_us=%" PRIu32
                  " event_wait_us=%" PRIu32,

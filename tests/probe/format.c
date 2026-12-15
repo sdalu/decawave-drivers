@@ -590,11 +590,12 @@ static const char *
 case_role_names(void)
 {
     static const char *want[] = {
-	"twr", "twr", "tx", "rx", "temperature", "rxoffstep",
+	"twr", "twr", "tx", "rx", "temperature", "seq", "seq",
 	"spitime", "check", "rxclear", "dsend",
     };
     static const char *const want_end[] = {
-	"init", "resp", NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+	"init", "resp", NULL, NULL, NULL, "send", "receive", NULL, NULL,
+	NULL, NULL,
     };
     size_t i;
     const char *got, *end;
@@ -653,6 +654,9 @@ case_role_lookup(void)
 	return "lookup('twr', 'resp') should give TWR_RESP";
     if (dw1000_probe_role_lookup("twr", "bogus", &r))
 	return "lookup('twr', 'bogus') should have failed";
+    if (dw1000_probe_role_lookup("seq", NULL, &r) ||
+	dw1000_probe_role_lookup("seq", "init", &r))
+	return "lookup('seq') alone or with init should have failed";
     if (dw1000_probe_role_lookup("twr_init", NULL, &r) ||
 	dw1000_probe_role_lookup("twr_init", "init", &r) ||
 	dw1000_probe_role_lookup("twr_resp", NULL, &r))

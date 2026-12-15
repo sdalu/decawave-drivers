@@ -52,7 +52,7 @@
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/record.h>
 #include <dw1000/probe/role.h>
-#include <dw1000/probe/rxoffstep.h>
+#include <dw1000/probe/seq.h>
 #include <dw1000/probe/settle.h>
 #include <dw1000/probe/solo.h>
 #include <dw1000/probe/spitime.h>
@@ -92,18 +92,16 @@ struct dw1000_probe_params {
                                             tx                              */
     struct dw1000_probe_dsend_params dsend;
 
-    /* tx, dsend, rx, temperature, rxoffstep receive */
-    uint32_t seconds;                  /**< rx, temperature, rxoffstep
-                                            receive                         */
+    /* tx, dsend, rx, temperature, seq receive */
+    uint32_t seconds;                  /**< rx, temperature, seq receive    */
     uint32_t interval_ms;              /**< between two TEMP samples        */
 
     /* rx */
     bool     settle;                   /**< until the die settles           */
     struct dw1000_probe_settle_params settle_params;
 
-    /* rxoffstep */
-    bool     rxoffstep_send;           /**< the sending side                */
-    struct dw1000_probe_rxoffstep_params rxoffstep;
+    /* seq send */
+    struct dw1000_probe_seq_params seq;
 
     /* spitime */
     struct dw1000_probe_spitime_params spitime;
@@ -191,9 +189,9 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  *     rx           seconds settle interval_ms settle_window_s
  *                  settle_windows settle_threshold_cdeg settle_give_up_s
  *     temperature  seconds interval_ms
- *     rxoffstep    side=send cycles first_us fired_us gap_us rxon idleoff
- *                  cancel dsweep_us sweep_us onsweep_us
- *                  side=receive seconds
+ *     seq send     cycles first_us fired_us gap_us rxon idleoff cancel
+ *                  listen_us listen_idle_us dsweep_us sweep_us onsweep_us
+ *     seq receive  seconds
  *     spitime      side=calls|events count frame_wait_us event_wait_us
  *     check        reads air force
  *     rxclear      (none)
@@ -204,8 +202,9 @@ const struct dw1000_probe_run *dw1000_probe_run_get(void);
  *
  * The units are in the key names; a switch is 0 or 1; `own_addr` and
  * `peer_addr` are hexadecimal (`0xc939`); `reply_us` is `-` for
- * `immediate`, the `settle_` keys `-` without `settle`, a sweep `-`
- * when empty and its values joined by `,` otherwise; `io` is `none`,
+ * `immediate`, the `settle_` keys `-` without `settle`, the `listen_`
+ * keys `-` without a listen, a sweep `-` when empty and its values
+ * joined by `,` otherwise; `io` is `none`,
  * `keep` or `rearm`; `tx_power_req_db` is `auto` or dB with one
  * decimal. The radio keys, `tx_power_req_db`, `rt` and `force` are
  * `-` when @p run has no params.
@@ -261,16 +260,17 @@ size_t dw1000_probe_cmd_format(char *buf, size_t len,
  *                  txstrt_p95_us txstrt_p99_us txstrt_max_us
  *     rx           failed elapsed_s received rejected overruns settle
  *     temperature  samples
- *     rxoffstep    frames sent late refused lost cancelled aired (send)
- *                  failed elapsed_s received foreign rejected overrun
- *                  (receive)
+ *     seq send     frames sent late refused lost cancelled aired
+ *     seq receive  failed elapsed_s received foreign rejected rej_sfdto
+ *                  rej_phe rej_rfsl rej_fce rej_lde rej_filtered rej_cut
+ *                  overrun
  *     spitime      framed ops kept dropped gave_up
  *     check        result checks ok failed skipped
  *     rxclear      result reason parts landed
  *
  * The fields of the role's result struct, under their names. `failed=1`
  * is a run whose receiver did not start after its SETUP line (dsend
- * under io, rx, rxoffstep receive); `settle=` is the settle rule's
+ * under io, rx, seq receive); `settle=` is the settle rule's
  * verdict, `-` without the rule; `elapsed_s=` has one decimal; dsend's
  * `lat_*` keys are the driver's latency histogram (DW1000_WITH_PROFILING),
  * `txstrt_*` its histogram to TXSTRT (DW1000_WITH_PROFILING_TXSTRT), each

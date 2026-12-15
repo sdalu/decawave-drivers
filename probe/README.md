@@ -28,8 +28,10 @@ probe/
                          exchange.h   twr init, twr resp and their
                                       parameters
                          solo.h       tx, rx, temperature, the read-backs
-                         rxoffstep.h    the rxoffstep role, its sender and
-                                      its receiver
+                         seq.h        the seq role, its sender and its
+                                      receiver
+                         listen.h     a radio history before a frame,
+                                      the --listen option's
                          spitime.h    the spitime role
                          check.h      the check role
                          rxclear.h    the rxclear role
@@ -58,14 +60,14 @@ probe/
                                       read-backs
                          stress.c     the tx role's preemption stress
                          stress.h     its entry points (private)
-                         rxoffstep.c    the rxoffstep role
+                         seq.c        the seq role
                          spitime.c    the spitime role
                          check.c      the check role
                          rxclear.c    the rxclear role
                          run.c        the run's values and lines
                          args.c       the grammar's two tables, the
                                       parser and the usage text
-  tools/rxoffstep-analyse.rb  the rxoffstep role's analysis, on the host
+  tools/seq-analyse.rb   the seq role's analysis, on the host
   port/{posix,zephyr}/osal/src/osal.c
   app/unix/              the Raspberry Pi application, and build.sh
 ```
@@ -74,7 +76,7 @@ The split is the point. `record.c`, `role.c`, `settle.c`, `fmt.h` and
 `random.h` are free of `<dw1000/dw1000.h>`, so the line format and the
 settle rule can be proved with no chip, no driver and no radio at all,
 which is what `make tests` does. `radio.c`, `exchange.c`, `capture.c`,
-`solo.c`, `stress.c`, `rxoffstep.c`, `spitime.c`, `check.c`,
+`solo.c`, `stress.c`, `seq.c`, `spitime.c`, `check.c`,
 `rxclear.c`, `run.c`
 and `args.c` are not free of it: they drive the chip, or take its
 configuration. The
@@ -120,12 +122,12 @@ roles:
   rx [<duration>]       listen, counting the frames received and rejected
   temperature [<duration>]
                         the radio stopped, sample the die
-  rxoffstep send <cycles>
-                        the cycles of frames whose stamps measure the
-                        counter's advance, receiver off against on (ROSTEPTX
-                        lines)
-  rxoffstep receive <duration>
-                        the stamps of the sender's frames (ROSTEPRX lines)
+  seq send <cycles>     how does a frame sent after a given radio history look
+                        to another chip? cycles of frames, each after its own
+                        (SEQTX lines)
+  seq receive <duration>
+                        the stamps of the sender's frames (SEQRX lines), the
+                        rejected counted by reason
   spitime calls <count>
                         time each driver call, no partner (SPIOP lines)
   spitime events <count>
@@ -159,10 +161,10 @@ arguments:
                         4294967s
   <duration>            temperature: how long to sample; 0s, or none, one
                         reading; 0s to 4294967s; default 0s
-  <cycles>              rxoffstep send: the cycles to send; 1 to 4294967295
-  <duration>            rxoffstep receive: how long to listen; 1s to 4294967s
+  <cycles>              seq send: the cycles to send; 1 to 4294967295
+  <duration>            seq receive: how long to listen; 1s to 4294967s
   <count>               spitime calls, spitime events: the samples of each
-                        operation; 1 to 100000
+                        operation; 1 to 1000
   <reads>               check: the DEV_ID reads of spi_read, spi_rx and
                         spi_tx; speeds makes a tenth at each speed; 1 to
                         10000000; default 10000
@@ -189,12 +191,12 @@ options:
                         0.5 dB grid, or auto; default auto
   --dblbuff             every role: double-buffered receive
   --no-dblbuff          every role: single-buffered receive
-  --rxauto              twr init, twr resp, rx, rxoffstep receive: the chip
+  --rxauto              twr init, twr resp, rx, seq receive: the chip
                         re-enables the receiver after each frame (RXAUTR)
-  --no-rxauto           twr init, twr resp, rx, rxoffstep receive: the driver
+  --no-rxauto           twr init, twr resp, rx, seq receive: the driver
                         re-enables it
-  --rearm-stamp         twr init, twr resp, rxoffstep receive, spitime events:
-                        the driver dates each re-enable, one SPI access more a
+  --rearm-stamp         twr init, twr resp, seq receive, spitime events: the
+                        driver dates each re-enable, one SPI access more a
                         frame; spitime events prints them on a REARM line
   --ss                  twr init, twr resp: single-sided, three frames; both
                         ends must agree
@@ -247,21 +249,24 @@ options:
   --settle-give-up=DURATION
                         rx: stop trying after this long, whole seconds;
                         implies --settle; 1s to 4294967295s; default 900s
-  --leads=LONG,SHORT    rxoffstep send: the long and the short lead; the short
-                        at least 1ms and below the long; 1us to 40ms; default
+  --leads=LONG,SHORT    seq send: the long and the short lead; the short at
+                        least 1ms and below the long; 1us to 40ms; default
                         17ms,2ms
-  --gap=DURATION        rxoffstep send: after each frame's completion, before
-                        the next frame; 1us to 40ms; default 10ms
-  --rxon                rxoffstep send: the receiver on between the sends
-  --idleoff             rxoffstep send: the Y and W frames too
-  --cancel              rxoffstep send: the C send too, armed and taken back
+  --gap=DURATION        seq send: after each frame's completion, before the
+                        next frame; 1us to 40ms; default 10ms
+  --rxon                seq send: the receiver on between the sends
+  --idleoff             seq send: the Y and W frames too
+  --cancel              seq send: the C send too, armed and taken back
+  --listen=LISTEN[,IDLE]
+                        seq send: the L frame too: the receiver on LISTEN,
+                        then off, the radio idle IDLE (from 0us, 0us when left
+                        out), then the frame at once; 1us to 40ms
   --dsweep=DURATION,...
-                        rxoffstep send: a D frame at each lead; 1us to 40ms
-  --sweep=DURATION,...  rxoffstep send: a W frame after each idle time; 1us to
-                        40ms
+                        seq send: a D frame at each lead; 1us to 40ms
+  --sweep=DURATION,...  seq send: a W frame after each idle time; 1us to 40ms
   --onsweep=DURATION,...
-                        rxoffstep send: a V frame after each time the receiver
-                        is on; 1us to 40ms
+                        seq send: a V frame after each time the receiver is
+                        on; 1us to 40ms
   --air                 check: spi_tx sends a frame every 32 reads: frames on
                         the air
   --force               check: run on past a failed bring-up, to diagnose it
@@ -292,7 +297,7 @@ refusal is one line naming the role, the option and what it takes:
 
 ```text
 probe: tx: --gap=10: a duration takes its unit, us, ms or s, 0us to 4294967295us
-probe: tx: --rxauto does not apply (only to twr init, twr resp, rx, rxoffstep receive)
+probe: tx: --rxauto does not apply (only to twr init, twr resp, rx, seq receive)
 ```
 
 | Value    | Typed as                         | Read as                                    |
@@ -301,12 +306,13 @@ probe: tx: --rxauto does not apply (only to twr init, twr resp, rx, rxoffstep re
 | count    | `30`, `0xc939` (an address)      | a whole number; every role's count is its positional argument |
 | list     | `--sweep=100us,0.2ms`            | durations joined by `,`                    |
 | pair     | `--leads=17ms,2ms`, `--cpu=300us/1ms` | two durations                         |
+| listen   | `--listen=400us,100us`, `--listen=400us` | a listen and the idle after it, the idle 0us when left out |
 
 The PARAMS keys keep their unit in their names (`gap_us`, `seconds`,
 `settle_window_s`), whatever unit the command was typed in.
 `--gap` is one name for four values, each its role's: between two
 exchanges (twr init), between two frames' slots (tx, and dsend, which
-requires it), after each frame (rxoffstep send). The radio options are the sniffer's
+requires it), after each frame (seq send). The radio options are the sniffer's
 too, spelt and valued the same (`make check` holds the two together),
 so a radio set up for a probe run is given to the sniffer unchanged.
 `build.sh` compiles the Decawave SFD in, and a run uses it only when
@@ -496,7 +502,7 @@ to the read after TXSTRT, under `DW1000_WITH_PROFILING_TXSTRT`. Each is
 `-` with no sample, or in a build without the histogram. A `--gap` not
 above the lead and the frame's airtime is a frame still waiting when
 the next is due, and the next is refused, not started. The Pi
-application is built with `DW1000_WITH_PROFILING` for this; `rxoffstep`
+application is built with `DW1000_WITH_PROFILING` for this; `seq send`
 is the only other role that makes a delayed send.
 
 `behind=`, which every `tx` and `dsend` run counts, dates each frame as
@@ -783,8 +789,8 @@ Each role's own keys come first, then the ones every role has:
 | `dsend` | `count gap_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
 | `rx` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
 | `temperature` | `seconds interval_ms` |
-| `rxoffstep send` | `side=send cycles first_us fired_us gap_us rxon idleoff cancel dsweep_us sweep_us onsweep_us` |
-| `rxoffstep receive` | `side=receive seconds` |
+| `seq send` | `cycles first_us fired_us gap_us rxon idleoff cancel listen_us listen_idle_us dsweep_us sweep_us onsweep_us` |
+| `seq receive` | `seconds` |
 | `spitime calls` | `side=calls count frame_wait_us event_wait_us` |
 | `spitime events` | `side=events count frame_wait_us event_wait_us` |
 | `check` | `reads air force` |
@@ -792,7 +798,8 @@ Each role's own keys come first, then the ones every role has:
 | every role | `channel bitrate prf preamble pac tx_code rx_code sfd tx_antd rx_antd tx_power_req_db dblbuff rxauto rearm_stamp rt` |
 
 A switch is 0 or 1; `reply_us` is `-` for `immediate`, the `settle_`
-keys `-` without `--settle`, an empty sweep `-`. The radio keys are the
+keys `-` without `--settle`, the `listen_` keys `-` without
+`--listen`, an empty sweep `-`. The radio keys are the
 radio as asked, `SETUP`'s as the chip holds it. The values are the ones
 the role was called with, not echoed from argv.
 
@@ -807,8 +814,8 @@ results as keys:
 | `dsend` | `tx`'s, then `late received stress_missed sends late_first late_retry lat_n lat_over lat_p50_us lat_p95_us lat_p99_us lat_max_us txstrt_p50_us txstrt_p95_us txstrt_p99_us txstrt_max_us` |
 | `rx` | `failed elapsed_s received rejected overruns settle` |
 | `temperature` | `samples` |
-| `rxoffstep send` | `frames sent late refused lost cancelled aired` |
-| `rxoffstep receive` | `failed elapsed_s received foreign rejected overrun` |
+| `seq send` | `frames sent late refused lost cancelled aired` |
+| `seq receive` | `failed elapsed_s received foreign rejected rej_sfdto rej_phe rej_rfsl rej_fce rej_lde rej_filtered rej_cut overrun` |
 | `spitime` | `framed ops kept dropped gave_up` |
 | `check` | `result checks ok failed skipped` |
 | `rxclear` | `result reason parts landed` |
@@ -821,9 +828,9 @@ After the radio, the line says what the run read with: `dblbuff` and
 `rxauto` from the driver's configuration, `send` (`immediate` or
 `delayed`, or `-` for a role that sends nothing) and `cir` (0 or 1)
 from the role, which knows them and the chip does not. The two-way
-exchanges and `tx` send immediately, `dsend` and `rxoffstep send` send
+exchanges and `tx` send immediately, `dsend` and `seq send` send
 delayed, `spitime` sends immediately (its delayed sends are taken back
-before their instant), `rx`, `temperature` and `rxoffstep receive` send nothing, and `cir` is 1 for a two-way run given
+before their instant), `rx`, `temperature` and `seq receive` send nothing, and `cir` is 1 for a two-way run given
 `--cir`, 0 everywhere else. A two-way run given `--payload` adds
 `payload=` after `cir=`, the padded length in octets; a run without
 it has no `payload=` key, and its line is the one it always was.
@@ -1016,51 +1023,59 @@ the chip is touched. Without the option every frame goes at its own
 length, as the table above says, and the `SETUP` line has no
 `payload=`; with it, `payload=` follows `cir=`.
 
-## The rxoffstep role
+## The seq role
 
-How far a sender's counter moves, seen by another chip's clock, while
-its receiver is off against on; the cycle and the method are in
-[`DESIGN.md`](DESIGN.md#the-rxoffstep-role). Two nodes: start the
+How does a frame sent after a given radio history look to another
+chip: its stamp, and does it decode? The sender sends cycles of
+frames, each after its own history; the receiver stamps them and
+counts what its chip rejected. The cycle and the method are in
+[`DESIGN.md`](DESIGN.md#the-seq-role). Two nodes: start the
 receiver first, for longer than the sender's cycles take (about 0.12 s
 a cycle at the defaults, 0.2 s with `--idleoff` and a few sweeps), then the
 sender. Each writes its log; the analysis runs on the host.
 
 ```sh
-probe --node=rpi-d rxoffstep receive 60s > rx.log
-probe --node=rpi-b --rxon --idleoff rxoffstep send 150 > tx.log
-probe/tools/rxoffstep-analyse.rb tx.log rx.log
+probe --node=rpi-d seq receive 60s > rx.log
+probe --node=rpi-b --rxon --idleoff seq send 150 > tx.log
+probe/tools/seq-analyse.rb tx.log rx.log
 ```
 
-The sender's lines: `SETUP`, a `RXOFFSTEP` banner, then per cycle a
-`TEMP` line and one `ROSTEPTX` line per frame, in send order:
+`--listen=LISTEN[,IDLE]` adds the L frame to the cycle: the receiver on
+for LISTEN, then off and the radio idle for IDLE (0us when left out),
+then the frame written and sent at once. It is the history of a frame
+sent after a reception, each value up to 40ms; the receiver's `rej_`
+counts say whether the frames after it decode.
+
+The sender's lines: `SETUP`, a `SEQ` banner, then per cycle a
+`TEMP` line and one `SEQTX` line per frame, in send order:
 
 ```text
-RXOFFSTEP side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=rxoffstep run=-
-ROSTEPTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=rxoffstep run=-
-ROSTEPTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=rxoffstep run=-
+SEQ cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 listen_us=- listen_idle_us=- dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=seq end=send run=-
+SEQTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=seq end=send run=-
+SEQTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=seq end=send run=-
 ```
 
 | Key       | What it is                                                    |
 |-----------|---------------------------------------------------------------|
-| `kind`    | `I` `D` `X` `Y` `W` `V` `C`, as `DESIGN.md` tabulates them     |
+| `kind`    | `I` `D` `X` `Y` `W` `V` `C` `L`, as `DESIGN.md` tabulates them |
 | `seq`     | the frame's number in the run, from 1; the analyser pairs on it |
 | `cycle`, `index` | the cycle, from 0, and the frame's place in it, from 0 |
-| `lead_us` | D, X, Y: the lead of the send that fired; C: the lead it was armed at; W: the idle time; V: the on time; I: 0 |
+| `lead_us` | D, X, Y: the lead of the send that fired; C: the lead it was armed at; W: the idle time; V: the on time; L: the listen; I: 0 |
 | `tx`      | `TX_STAMP`, 40-bit ticks; `-` when the frame did not go       |
 | `dx`      | the programmed `DX_TIME` of a delayed frame or of C, else `-` |
 | `off_us`  | how long the receiver was off before the frame, below; `-` when it was never on |
-| `on_us`   | V: the on time the host measured, else `-`                    |
+| `on_us`   | V, L: the on time the host measured, else `-`                 |
 | `status`  | `ok`; `cancelled` (C, never on the air); `aired` (X or C out at its first instant, before the `TRXOFF` that was to take it back; left out of the analysis); `late`, `busy`, `refused` (the start refused); `lost` (no completion) |
 
 The banner says which code made the run: `driver` is the driver's
 version with its commit (`DW1000_VERSION_FULL`), `app` the
 application's build (`probe-unix` here), `firmware` a firmware's commit
 where the application has one, `-` otherwise. The receiver's banner is
-`RXOFFSTEP side=receive seconds=…` with the same three, then one `ROSTEPRX`
+`SEQ seconds=…` with the same three, then one `SEQRX`
 line per frame of the role's it heard:
 
 ```text
-ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=… node=rpi-d role=rxoffstep run=-
+SEQRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=… node=rpi-d role=seq end=receive run=-
 ```
 
 `rx` is `RX_STAMP`, 40-bit ticks. `carint` is the frame's carrier
@@ -1078,12 +1093,19 @@ recovery integrator, `DRX_CAR_INT` (UM §7.2.40.11), raw from
 Run the receiver with `RXAUTR` clear (`--no-rxauto`, the default) for
 the integrator. The analyser does not read `carint`. Other frames are
 counted, not logged; both ends end with their `END` line
-(`END frames= sent= …` and `END failed= elapsed_s= received= …`).
+(`END frames= sent= …` and `END failed= elapsed_s= received= …`). The
+receiver's counts the receptions its chip rejected, `rejected=`, then
+the same by the first reason the chip gave, the `STATS` line's seven
+`rej_` keys, which sum to it: `rej_sfdto` (no SFD), `rej_phe` (the
+PHY header), `rej_rfsl` (the Reed-Solomon decoder lost sync), `rej_fce`
+(the CRC), `rej_lde` (the leading edge), `rej_filtered`, `rej_cut` (a
+frame whose timestamp was cut). A frame of the cycle that has no
+`SEQRX` line was not heard or was rejected.
 
 The analyser reads the two logs (any other line is skipped), and also
 the `TX`/`RX` logs of the older Pi harness (lead in ms, stamp fourth).
-Its output, on the emulation's logs (`make tests`), where every
-condition is 0:
+Its output, on the emulation's logs of a run without `--listen`, where
+every condition is 0 (with `--listen`, an `L` line more):
 
 ```text
 frames: sent 69, cancelled 3, received 69, unreceived -, unpaired -, damaged tx - rx -
@@ -1133,8 +1155,8 @@ from either end. A condition with many outliers, or an
 interval wider than its spread, is a run to look at before its median
 is quoted.
 
-Several receivers can listen to one sender (`rxoffstep receive` on each);
-their logs follow the sender's, `rxoffstep-analyse.rb tx.log rx1.log
+Several receivers can listen to one sender (`seq receive` on each);
+their logs follow the sender's, `seq-analyse.rb tx.log rx1.log
 rx2.log`. Each is analysed on its own, under its path, then together:
 per further receiver and condition, its advance less the first's, pair
 by pair over the pairs both made, with the same columns (`rx` the
@@ -1160,14 +1182,15 @@ Per kind, with `--rxon`:
 | C    | the long lead less the short, to the `TRXOFF` (15 ms) |
 | W    | the idle time                                        |
 | V    | from the `TRXOFF` that ends its on time: tens of us   |
+| L    | the idle time, and the frame's writing: tens of us more |
 
 With the receiver never on there is no `TRXOFF` to count from: the
 receiver has been off since the run began, so every frame's off time is
 the whole run, the same for the events and for the immediate frames
 around them. No value would mean anything, so the sender prints `-`,
 the analyser prints `-` for `off_ms` and `rate_off_ppm`, and such a run
-is read by its advance and `rate_ppm`. V is the exception: its
-receiver is on before it in every run, so it always has one. The older
+is read by its advance and `rate_ppm`. V and L are the exceptions:
+their receiver is on before them in every run, so they always have one. The older
 harness's logs carry no off time, and give `-` too.
 
 ## The spitime role
@@ -1246,7 +1269,7 @@ SPIOP op=rxframe call=dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw100
 | `median_ns`, `p99_ns` | net of the `empty` median, nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
 | `min_ns`, `max_ns` | the fastest and the slowest sample, net             |
 
-`driver`, `app` and `firmware` are the rxoffstep banner's. A path is a
+`driver`, `app` and `firmware` are the seq banner's. A path is a
 set of samples with the same octets and accesses: a call that took
 another branch of the driver is a line of its own rather than a sample
 lost or mixed in. The figures of a line cover every sample on it,
@@ -1486,7 +1509,7 @@ are the probe's.
 
 | | Raspberry Pi (`app/unix`) | Zephyr board (`probe` shell noun) |
 | :-- | :-- | :-- |
-| roles | `twr init` `twr resp` `tx` `dsend` `rx` `temperature` `rxoffstep` `spitime` `check` `rxclear` | the same but `dsend`, `spitime`, `check` and `rxclear`, plus `temp` as an old name for `temperature` |
+| roles | `twr init` `twr resp` `tx` `dsend` `rx` `temperature` `seq` `spitime` `check` `rxclear` | the same but `dsend`, `spitime`, `check` and `rxclear`, plus `temp` as an old name for `temperature` |
 | read-backs | `info` `config` `power` | the same, plus `radio`; `power <dB>` and `radio <options>` also set |
 | radio | the options above | the same options, on a role or on `probe radio`; antenna delays default to 16433 |
 | settings | node, addresses, radio, power, buffering hold for the process | `probe node`, `probe addr`, `probe radio`, `probe power`, `probe dblbuff` |
@@ -1544,16 +1567,19 @@ option of a command line on the `PARAMS` line made from it.
   refuses the mode. It overrides the POLL budgets,
   because a gate cannot prove a wait terminates by waiting out a
   sixty-second one.
-- **rxoffstep**: the rxoffstep role against `port/emulation`, one model
-  playing the sender, then the receiver: that three cycles put on the
-  air every frame of the cycle in its order, numbered, the X send taken
-  back never reaching the air, with a delayed frame's `TX_STAMP` its
-  `dx` on the 512-tick grid plus the antenna delay; that without
-  `--rxon` the receiver is never started; that the receiver logs every
-  frame with the stamp the medium gave it; then, where a Ruby is
-  installed, `tools/rxoffstep-analyse.rb` on the two logs: every frame
-  heard and paired, every kind a condition, every advance 0 within
-  0.05 ns, the emulation's clock having no receiver-state effect.
+- **rxoffstep** (the seq role's test, `tests/probe/rxoffstep.c`): the
+  seq role against `port/emulation`, one model playing the sender, then
+  the receiver: that three cycles put on the air every frame of the
+  cycle in its order, numbered, the X send taken back never reaching
+  the air, with a delayed frame's `TX_STAMP` its `dx` on the 512-tick
+  grid plus the antenna delay, and L after at least its listen and its
+  idle; that without `--rxon` the receiver is never started but by L;
+  that the receiver logs every frame with the stamp the medium gave it,
+  and counts a frame with a damaged CRC under `rej_fce`, no line for
+  it; then, where a Ruby is installed, `tools/seq-analyse.rb` on the
+  two logs: every frame heard and paired, every kind a condition, every
+  advance 0 within 0.05 ns, the emulation's clock having no
+  receiver-state effect.
 - **spitime**: the spitime role against `port/emulation`, built with
   its test hook and the port's two SPI transfers wrapped by the
   linker: that in `spitime calls` and in `spitime events` every

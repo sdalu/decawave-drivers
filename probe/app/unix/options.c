@@ -90,7 +90,7 @@ probe_options_default(struct probe_options *o, const char *prog)
     dw1000_probe_params_default(&o->params, DW1000_PROBE_ROLE__COUNT,
                                 antd, antd);
     o->params.dblbuff       = PROBE_DBLBUFF_DEFAULT;
-    o->params.rxoffstep.app = "probe-unix";
+    o->params.seq.app       = "probe-unix";
     o->params.spitime.app   = "probe-unix";
 }
 

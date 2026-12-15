@@ -128,13 +128,13 @@ timing tracking's went from +0.63 to +0.18 (`DW1000.md`, "The two
 per-frame clock offsets"; one run per cell). So it may be the witness
 the timing tracking failed to be, but those were frames sent straight
 after a reception, not the off-state frames this entry is about.
-**Next** for it: a receiver of the probe's rxoffstep role reading
+**Next** for it: a receiver of the probe's seq role reading
 `DRX_CAR_INT` on the off-state and on-state frames, with its `RXAUTR`
 clear, which the integrator needs (`DW1000.md`, "RXAUTR clears the
 carrier integrator"). The role's receiver logs it, raw, as `carint=` on
-each `ROSTEPRX` line (`probe/README.md`, "The rxoffstep role"): run
-`probe --node=rpi-d rxoffstep receive 60 > rx.log` (`--no-rxauto`, the
-default) against `probe --node=rpi-b --rxon --idleoff rxoffstep send
+each `SEQRX` line (`probe/README.md`, "The seq role"): run
+`probe --node=rpi-d seq receive 60s > rx.log` (`--no-rxauto`, the
+default) against `probe --node=rpi-b --rxon --idleoff seq send
 150 > tx.log`, and compare `carint` on the off-state frames (D, X, Y,
 W) with the on-state ones (I, V), by `kind` and `lead_us`; the analyser
 does not read it yet.

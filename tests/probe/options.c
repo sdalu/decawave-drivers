@@ -34,7 +34,7 @@
  *    --reply-wait and the reply time's range, --pre-rx-gap without
  *    --pre-rx and the two together, dsend without --lead or --gap,
  *    --cpu's busy time against its period, rx's duration against
- *    --settle, the settle and rxoffstep values that cannot run;
+ *    --settle, the settle and seq values that cannot run;
  *  - an option given twice refused; two spellings of one field are not
  *    a repeat;
  *  - options after the role's arguments, and "--" ending them;
@@ -165,6 +165,7 @@ static const struct {
     { "dsweep",           "2ms,7ms"   },
     { "sweep",            "100us"     },
     { "onsweep",          "1ms"       },
+    { "listen",           "400us,100us" },
 };
 
 /* What an option needs beside it to be run: another option. */
@@ -209,8 +210,8 @@ words_of(dw1000_probe_cmd_t cmd, bool settles, const char *except,
         [DW1000_PROBE_CMD_TWR_RESP]          = { "1", "3" },
         [DW1000_PROBE_CMD_TX]                = { "3" },
         [DW1000_PROBE_CMD_RX]                = { "5s" },
-        [DW1000_PROBE_CMD_RXOFFSTEP_SEND]    = { "3" },
-        [DW1000_PROBE_CMD_RXOFFSTEP_RECEIVE] = { "60s" },
+        [DW1000_PROBE_CMD_SEQ_SEND]          = { "3" },
+        [DW1000_PROBE_CMD_SEQ_RECEIVE]       = { "60s" },
         [DW1000_PROBE_CMD_SPITIME_CALLS]     = { "10" },
         [DW1000_PROBE_CMD_SPITIME_EVENTS]    = { "10" },
         [DW1000_PROBE_CMD_DSEND]             = { "3" },
@@ -247,6 +248,7 @@ case_table_shape(void)
         if ((r->type == DW1000_PROBE_ARG_DURATION ||
              r->type == DW1000_PROBE_ARG_DURATIONS ||
              r->type == DW1000_PROBE_ARG_PAIR ||
+             r->type == DW1000_PROBE_ARG_LISTEN ||
              r->type == DW1000_PROBE_ARG_REPLY) &&
             (r->unit_us == 0 || r->max < r->min || r->max % r->unit_us != 0 ||
              (r->type != DW1000_PROBE_ARG_REPLY && r->min % r->unit_us != 0)))
@@ -454,6 +456,21 @@ case_table_ranges(void)
                 return REASON("--%s=%s taken", r->name, more);
             break;
         }
+        case DW1000_PROBE_ARG_LISTEN: {
+            char a[24], b[24];
+
+            /* The listen alone at its least, the idle 0us; both at
+             * their most; the listen below, the idle above. */
+            in_unit(lo, sizeof(lo), r, r->min);
+            in_unit(b, sizeof(b), r, r->max);
+            snprintf(hi, sizeof(hi), "%s,%s", b, b);
+            in_unit(below, sizeof(below), r, r->min - 1);
+            in_unit(a, sizeof(a), r, r->max + 1);
+            snprintf(above, sizeof(above), "%s,%s", lo, a);
+            if (r->min == 0)
+                below[0] = '\0';
+            break;
+        }
         case DW1000_PROBE_ARG_PAIR: {
             char a[24], b[24];
 
@@ -510,7 +527,8 @@ case_table_units(void)
         if (r->type != DW1000_PROBE_ARG_DURATION &&
             r->type != DW1000_PROBE_ARG_REPLY &&
             r->type != DW1000_PROBE_ARG_DURATIONS &&
-            r->type != DW1000_PROBE_ARG_PAIR)
+            r->type != DW1000_PROBE_ARG_PAIR &&
+            r->type != DW1000_PROBE_ARG_LISTEN)
             continue;
         for (size_t k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
             char v[64];
@@ -707,7 +725,7 @@ case_defaults(void)
     CHECK(o.params.power == DW1000_TX_POWER_AUTO);
     CHECK(o.params.dblbuff && !o.params.rxauto && !o.params.rearm_stamp);
     CHECK(o.params.check.reads == DW1000_PROBE_CHECK_READS_DEFAULT);
-    CHECK(strcmp(o.params.rxoffstep.app, "probe-unix") == 0 &&
+    CHECK(strcmp(o.params.seq.app, "probe-unix") == 0 &&
           strcmp(o.params.spitime.app, "probe-unix") == 0);
     /* 154.6 m round trip: 16475 ticks each way. */
     CHECK(o.params.radio.tx_antenna_delay == 16475 &&
@@ -797,7 +815,7 @@ case_twr_refusals(void)
     return NULL;
 }
 
-/* twr and rxoffstep take their second word: neither alone, nor another
+/* twr, seq and spitime take their second word: neither alone, nor another
  * word, nor the one-word forms. */
 static const char *
 case_twr_end(void)
@@ -808,10 +826,12 @@ case_twr_end(void)
     WANT_USAGE("probe: twr: 'bogus' is not init or resp");
     parse(ARGV("twr_init", "1", "2", "3"));
     WANT_USAGE("probe: unknown role 'twr_init'");
-    parse(ARGV("rxoffstep"));
-    WANT_USAGE("probe: rxoffstep needs send or receive");
-    parse(ARGV("rxoffstep", "both", "3"));
-    WANT_USAGE("probe: rxoffstep: 'both' is not send or receive");
+    parse(ARGV("seq"));
+    WANT_USAGE("probe: seq needs send or receive");
+    parse(ARGV("seq", "both", "3"));
+    WANT_USAGE("probe: seq: 'both' is not send or receive");
+    parse(ARGV("rxoffstep", "send", "3"));
+    WANT_USAGE("probe: unknown role 'rxoffstep'");
     /* An end word given to a role that has none is not its count. */
     parse(ARGV("tx", "init", "3"));
     WANT_USAGE("probe: tx: <count> 'init': a whole number");
@@ -881,21 +901,22 @@ case_temperature(void)
 }
 
 static const char *
-case_rxoffstep(void)
+case_seq(void)
 {
-    const struct dw1000_probe_rxoffstep_params *r = &o.params.rxoffstep;
+    const struct dw1000_probe_seq_params *r = &o.params.seq;
 
-    parse(ARGV("rxoffstep", "send", "3"));
+    parse(ARGV("seq", "send", "3"));
     WANT_GO_ON();
-    CHECK(o.params.role == DW1000_PROBE_ROLE_RXOFFSTEP &&
-          o.params.rxoffstep_send);
+    CHECK(o.params.role == DW1000_PROBE_ROLE_SEQ_SEND);
     CHECK(r->cycles == 3 && r->first_us == 17000 && r->fired_us == 2000 &&
           r->gap_us == 10000 && !r->rxon && !r->idleoff && !r->cancel);
     CHECK(r->sweeps == 0 && r->onsweeps == 0 && r->dsweeps == 0);
+    CHECK(r->listen.listen_us == 0 && r->listen.idle_us == 0);
 
     parse(ARGV("--leads=8ms,1.5ms", "--gap=5ms", "--rxon", "--idleoff",
                "--sweep=100us,0.2ms", "--onsweep=500us", "--cancel",
-               "--dsweep=2ms,7ms,12ms,17ms", "rxoffstep", "send", "2"));
+               "--dsweep=2ms,7ms,12ms,17ms", "--listen=400us,0.1ms", "seq",
+               "send", "2"));
     WANT_GO_ON();
     CHECK(r->cancel && r->dsweeps == 4 && r->dsweep_us[0] == 2000 &&
           r->dsweep_us[1] == 7000 && r->dsweep_us[2] == 12000 &&
@@ -904,36 +925,57 @@ case_rxoffstep(void)
           r->rxon && r->idleoff);
     CHECK(r->sweeps == 2 && r->sweep_us[0] == 100 && r->sweep_us[1] == 200 &&
           r->onsweeps == 1 && r->onsweep_us[0] == 500);
+    CHECK(r->listen.listen_us == 400 && r->listen.idle_us == 100);
 
-    parse(ARGV("rxoffstep", "receive", "60s"));
+    parse(ARGV("seq", "receive", "60s"));
     WANT_GO_ON();
-    CHECK(!o.params.rxoffstep_send && o.params.seconds == 60);
+    CHECK(o.params.role == DW1000_PROBE_ROLE_SEQ_RECEIVE &&
+          o.params.seconds == 60);
 
-    parse(ARGV("rxoffstep", "send"));
-    WANT_USAGE("probe: rxoffstep send: needs <cycles>");
-    parse(ARGV("rxoffstep", "send", "0"));
-    WANT_USAGE("probe: rxoffstep send: <cycles> '0': a whole number, 1 to ");
-    parse(ARGV("--rxon", "rxoffstep", "receive", "60s"));
-    WANT_USAGE("probe: rxoffstep receive: --rxon does not apply (only to "
-               "rxoffstep send)");
-    parse(ARGV("--gap=5ms", "rxoffstep", "receive", "60s"));
-    WANT_USAGE("probe: rxoffstep receive: --gap does not apply (only to "
-               "twr init, tx, rxoffstep send, dsend)");
-    parse(ARGV("--leads=1ms,2ms", "rxoffstep", "send", "3"));
-    WANT_USAGE("probe: rxoffstep send: these rxoffstep values cannot run");
+    parse(ARGV("seq", "send"));
+    WANT_USAGE("probe: seq send: needs <cycles>");
+    parse(ARGV("seq", "send", "0"));
+    WANT_USAGE("probe: seq send: <cycles> '0': a whole number, 1 to ");
+    parse(ARGV("--rxon", "seq", "receive", "60s"));
+    WANT_USAGE("probe: seq receive: --rxon does not apply (only to "
+               "seq send)");
+    parse(ARGV("--gap=5ms", "seq", "receive", "60s"));
+    WANT_USAGE("probe: seq receive: --gap does not apply (only to "
+               "twr init, tx, seq send, dsend)");
+    parse(ARGV("--leads=1ms,2ms", "seq", "send", "3"));
+    WANT_USAGE("probe: seq send: these seq values cannot run");
     /* The short lead is X's margin ahead of its first instant: from
      * 1 ms, and below the long lead, which X and Y span in all */
-    parse(ARGV("--leads=8ms,0.5ms", "rxoffstep", "send", "3"));
-    WANT_USAGE("probe: rxoffstep send: these rxoffstep values cannot run");
-    parse(ARGV("--leads=2ms,2ms", "rxoffstep", "send", "3"));
-    WANT_USAGE("probe: rxoffstep send: these rxoffstep values cannot run");
-    parse(ARGV("--leads=17,2", "rxoffstep", "send", "3"));
-    WANT_USAGE("probe: rxoffstep send: --leads=17,2: two durations joined "
+    parse(ARGV("--leads=8ms,0.5ms", "seq", "send", "3"));
+    WANT_USAGE("probe: seq send: these seq values cannot run");
+    parse(ARGV("--leads=2ms,2ms", "seq", "send", "3"));
+    WANT_USAGE("probe: seq send: these seq values cannot run");
+    parse(ARGV("--leads=17,2", "seq", "send", "3"));
+    WANT_USAGE("probe: seq send: --leads=17,2: two durations joined "
                "by ','");
-    parse(ARGV("--sweep=41ms", "rxoffstep", "send", "1"));
-    WANT_USAGE("probe: rxoffstep send: --sweep=41ms: 1 to 8 durations");
-    parse(ARGV("--dsweep=2ms,41ms", "rxoffstep", "send", "1"));
-    WANT_USAGE("probe: rxoffstep send: --dsweep=2ms,41ms: 1 to 8 durations");
+    parse(ARGV("--sweep=41ms", "seq", "send", "1"));
+    WANT_USAGE("probe: seq send: --sweep=41ms: 1 to 8 durations");
+    parse(ARGV("--dsweep=2ms,41ms", "seq", "send", "1"));
+    WANT_USAGE("probe: seq send: --dsweep=2ms,41ms: 1 to 8 durations");
+    /* The listen: from 1us, its idle from 0us, each to 40ms; the idle
+     * alone is no listen. */
+    parse(ARGV("--listen=40ms,40ms", "seq", "send", "1"));
+    WANT_GO_ON();
+    CHECK(r->listen.listen_us == 40000 && r->listen.idle_us == 40000);
+    parse(ARGV("--listen=1us,0us", "seq", "send", "1"));
+    WANT_GO_ON();
+    CHECK(r->listen.listen_us == 1 && r->listen.idle_us == 0);
+    parse(ARGV("--listen=0us,100us", "seq", "send", "1"));
+    WANT_USAGE("probe: seq send: --listen=0us,100us: LISTEN[,IDLE], the "
+               "listen 1us to 40ms, the idle 0us to 40ms");
+    parse(ARGV("--listen=400us,40001us", "seq", "send", "1"));
+    WANT_USAGE("probe: seq send: --listen=400us,40001us: LISTEN[,IDLE]");
+    parse(ARGV("--listen=400", "seq", "send", "1"));
+    WANT_USAGE("probe: seq send: --listen=400: LISTEN[,IDLE]");
+    parse(ARGV("--listen=400us,", "seq", "send", "1"));
+    WANT_USAGE("probe: seq send: --listen=400us,: LISTEN[,IDLE]");
+    parse(ARGV("--listen=400us", "seq", "receive", "60s"));
+    WANT_USAGE("probe: seq receive: --listen does not apply");
     parse(ARGV("--rxon", "tx", "3"));
     WANT_USAGE("probe: tx: --rxon does not apply");
     return NULL;
@@ -972,7 +1014,7 @@ case_spitime(void)
     WANT_USAGE("probe: spitime events: --rxauto does not apply");
     parse(ARGV("--rearm-stamp", "spitime", "calls", "10"));
     WANT_USAGE("probe: spitime calls: --rearm-stamp does not apply (only "
-               "to twr init, twr resp, rxoffstep receive, spitime events)");
+               "to twr init, twr resp, seq receive, spitime events)");
     parse(ARGV("--rearm-stamp", "rx", "1s"));
     WANT_USAGE("probe: rx: --rearm-stamp does not apply");
     return NULL;
@@ -1298,7 +1340,7 @@ case_options_any(void)
     CHECK(o.params.rearm_stamp);
     parse(ARGV("--rxauto", "tx", "1"));
     WANT_USAGE("probe: tx: --rxauto does not apply (only to twr init, twr "
-               "resp, rx, rxoffstep receive)");
+               "resp, rx, seq receive)");
     parse(ARGV("--rearm-stamp", "check"));
     WANT_USAGE("probe: check: --rearm-stamp does not apply");
 
@@ -1425,8 +1467,8 @@ case_double_dash(void)
     /* After "--", an option is a word. */
     parse(ARGV("--", "--settle", "rx"));
     WANT_USAGE("probe: unknown role '--settle'");
-    parse(ARGV("--", "rxoffstep", "send", "3", "--rxon"));
-    WANT_USAGE("probe: rxoffstep send: one argument too many: '--rxon'");
+    parse(ARGV("--", "seq", "send", "3", "--rxon"));
+    WANT_USAGE("probe: seq send: one argument too many: '--rxon'");
     return NULL;
 }
 
@@ -1435,20 +1477,21 @@ case_double_dash(void)
 static const char *
 case_options_after(void)
 {
-    const struct dw1000_probe_rxoffstep_params *r = &o.params.rxoffstep;
+    const struct dw1000_probe_seq_params *r = &o.params.seq;
 
-    parse(ARGV("rxoffstep", "send", "2", "--leads=8ms,1.5ms", "--gap=5ms",
+    parse(ARGV("seq", "send", "2", "--leads=8ms,1.5ms", "--gap=5ms",
                "--rxon", "--idleoff", "--sweep=100us,200us",
                "--onsweep=500us"));
     WANT_GO_ON();
-    CHECK(o.params.rxoffstep_send && r->cycles == 2 && r->first_us == 8000 &&
+    CHECK(o.params.role == DW1000_PROBE_ROLE_SEQ_SEND && r->cycles == 2 &&
+          r->first_us == 8000 &&
           r->fired_us == 1500 && r->gap_us == 5000 && r->rxon && r->idleoff);
     CHECK(r->sweeps == 2 && r->sweep_us[1] == 200 && r->onsweeps == 1 &&
           r->onsweep_us[0] == 500);
 
     /* Split between the two places, the radio's and the host's among
      * them */
-    parse(ARGV("--rxon", "rxoffstep", "send", "3", "--idleoff",
+    parse(ARGV("--rxon", "seq", "send", "3", "--idleoff",
                "--node=B2", "--sfd=decawave"));
     WANT_GO_ON();
     CHECK(r->cycles == 3 && r->rxon && r->idleoff);
@@ -1460,8 +1503,8 @@ case_options_after(void)
     CHECK(o.params.twr.ss && o.params.twr.own_addr == 0x0b &&
           o.params.twr.peer_addr == 0x0d && o.params.twr.count == 5);
 
-    parse(ARGV("--gap=5ms", "rxoffstep", "send", "2", "--gap=6ms"));
-    WANT_USAGE("probe: rxoffstep send: --gap given twice: one value "
+    parse(ARGV("--gap=5ms", "seq", "send", "2", "--gap=6ms"));
+    WANT_USAGE("probe: seq send: --gap given twice: one value "
                "decides");
     return NULL;
 }
@@ -1725,18 +1768,22 @@ case_params_line(void)
         { { "probe", "--node=N5", "temperature", "42s", NULL },
           { "seconds=42", "interval_ms=1000", NULL },
           " node=N5 role=temperature run=" },
-        { { "probe", "--node=N6", "rxoffstep", "send", "4",
+        { { "probe", "--node=N6", "seq", "send", "4",
             "--leads=16ms,3ms", "--gap=12ms", "--rxon", "--idleoff",
             "--cancel", "--dsweep=5ms,6ms", "--sweep=0.5ms",
-            "--onsweep=1ms,2ms,3ms", NULL },
-          { "side=send", "cycles=4", "first_us=16000", "fired_us=3000",
+            "--onsweep=1ms,2ms,3ms", "--listen=400us,50us", NULL },
+          { "cycles=4", "first_us=16000", "fired_us=3000",
             "gap_us=12000", "rxon=1", "idleoff=1", "cancel=1",
+            "listen_us=400", "listen_idle_us=50",
             "dsweep_us=5000,6000", "sweep_us=500",
             "onsweep_us=1000,2000,3000", NULL },
-          " node=N6 role=rxoffstep run=" },
-        { { "probe", "--node=N6", "rxoffstep", "receive", "30s", NULL },
-          { "side=receive", "seconds=30", NULL },
-          " node=N6 role=rxoffstep run=" },
+          " node=N6 role=seq end=send run=" },
+        { { "probe", "--node=N6", "seq", "send", "4", NULL },
+          { "cycles=4", "listen_us=-", "listen_idle_us=-", NULL },
+          " node=N6 role=seq end=send run=" },
+        { { "probe", "--node=N6", "seq", "receive", "30s", NULL },
+          { "seconds=30", NULL },
+          " node=N6 role=seq end=receive run=" },
         { { "probe", "--node=N7", "spitime", "calls", "77", NULL },
           { "side=calls", "count=77", "frame_wait_us=2000000",
             "event_wait_us=1000000", NULL },
@@ -1809,12 +1856,12 @@ main(void)
     step("read-backs info, config, power", case_readbacks());
     step("twr init: own, peer, count",     case_twr_init());
     step("twr resp: own, count",           case_twr_resp());
-    step("twr, rxoffstep, spitime: their second word", case_twr_end());
+    step("twr, seq, spitime: their second word", case_twr_end());
     step("twr: equal addresses, bad values, the gap", case_twr_refusals());
     step("tx: count",                      case_tx());
     step("rx: a duration, or --settle",    case_rx());
     step("temperature: a duration or none", case_temperature());
-    step("rxoffstep: send cycles, receive a duration", case_rxoffstep());
+    step("seq: send cycles, receive a duration", case_seq());
     step("spitime calls, spitime events: count, 1 to 1000",
          case_spitime());
     step("check: reads positional, --air and --force its own",

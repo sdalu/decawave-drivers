@@ -22,7 +22,6 @@
 #include <dw1000/dw1000.h>
 #include <dw1000/probe/args.h>
 #include <dw1000/probe/check.h>
-#include <dw1000/probe/rxoffstep.h>
 #include <dw1000/probe/exchange.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/role.h>

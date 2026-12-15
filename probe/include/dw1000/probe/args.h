@@ -18,7 +18,7 @@
  *     [options] <verb> [<word>] <positional>... [options]
  *
  *     verb word   the command (dw1000_probe_args_cmds[]): `twr init`,
- *                 `rxoffstep send`, `tx`, `dsend`, `info`, ...
+ *                 `seq send`, `tx`, `dsend`, `info`, ...
  *     positional  the command's own, in table order: an address, a
  *                 count, a duration; a count is always positional
  *     option      `--name`, `--name=value`; anywhere; `--` ends them
@@ -36,6 +36,9 @@
  *     durations  --sweep=100us,0.2ms      one to n durations, and n
  *     pair       --leads=17ms,2ms         two durations, two fields
  *                --cpu=300us/1ms
+ *     listen     --listen=400us,100us     a listen and an idle, the
+ *                --listen=400us           idle 0us when left out, in a
+ *                                         struct dw1000_probe_listen
  *     enum       --io, --io=rearm         the word's index
  *     reply      --reply-lead=3ms         the duration, and the row's
  *                                         reply mode
@@ -53,7 +56,7 @@
  * ONE MEANING PER ROW. A name may have several rows, each for other
  * commands (`--gap` is four: between two exchanges for twr init,
  * between two frames' slots for tx and for dsend, after each frame for
- * rxoffstep send): each row says what the option means for its
+ * seq send): each row says what the option means for its
  * commands.
  *
  * THE CHECKS. An option a command does not take is refused, not
@@ -101,8 +104,8 @@ typedef enum {
     DW1000_PROBE_CMD_TX,
     DW1000_PROBE_CMD_RX,
     DW1000_PROBE_CMD_TEMPERATURE,
-    DW1000_PROBE_CMD_RXOFFSTEP_SEND,
-    DW1000_PROBE_CMD_RXOFFSTEP_RECEIVE,
+    DW1000_PROBE_CMD_SEQ_SEND,
+    DW1000_PROBE_CMD_SEQ_RECEIVE,
     DW1000_PROBE_CMD_SPITIME_CALLS,
     DW1000_PROBE_CMD_SPITIME_EVENTS,
     DW1000_PROBE_CMD_CHECK,
@@ -129,7 +132,6 @@ struct dw1000_probe_args_cmd {
     const char         *word;   /**< the second, or NULL: "init"        */
     dw1000_probe_role_t role;   /**< DW1000_PROBE_ROLE__COUNT for a
                                      read-back                          */
-    bool                send;   /**< dw1000_probe_params::rxoffstep_send */
     const char         *help;   /**< one line                           */
 };
 
@@ -151,6 +153,7 @@ typedef enum {
     DW1000_PROBE_ARG_DURATION,
     DW1000_PROBE_ARG_DURATIONS,
     DW1000_PROBE_ARG_PAIR,
+    DW1000_PROBE_ARG_LISTEN,
     DW1000_PROBE_ARG_ENUM,
     DW1000_PROBE_ARG_REPLY,
     DW1000_PROBE_ARG_ADDRESS,
@@ -181,16 +184,20 @@ struct dw1000_probe_arg {
                                 starts from, which the test holds to
                                 dw1000_probe_params_default()        */
     const char *const *words; /**< enum: its words, NULL-terminated   */
-    uint64_t    min;       /**< count: the least; duration(s), pair:
-                                microseconds; flag: the value set;
-                                enum: the index a bare option takes;
-                                reply: the dw1000_probe_reply_t       */
-    uint64_t    max;       /**< count: the most; duration(s), pair:
-                                microseconds                          */
+    uint64_t    min;       /**< count: the least; duration(s), pair,
+                                listen: microseconds (listen: the
+                                listen's, the idle's being 0); flag:
+                                the value set; enum: the index a bare
+                                option takes; reply: the
+                                dw1000_probe_reply_t                  */
+    uint64_t    max;       /**< count: the most; duration(s), pair,
+                                listen: microseconds (listen: each)   */
     uint32_t    cmds;      /**< the commands that take it, by
                                 DW1000_PROBE_CMD_BIT()                */
-    uint32_t    unit_us;   /**< duration(s), pair: the field's unit   */
-    uint16_t    offset;    /**< its field in struct dw1000_probe_params */
+    uint32_t    unit_us;   /**< duration(s), pair, listen: the field's
+                                unit                                  */
+    uint16_t    offset;    /**< its field in struct dw1000_probe_params;
+                                listen: a struct dw1000_probe_listen   */
     uint16_t    offset2;   /**< durations: the count's field (uint8_t);
                                 pair: the second value's field;
                                 reply: the mode's                     */

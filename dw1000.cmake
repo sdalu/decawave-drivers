@@ -227,7 +227,7 @@ set(DW1000_PROBE_INCLUDE_DIR
 # Two layers, the same shape as DW1000_SOURCES_CORE / _SEND above. CORE is
 # the record, the role names and the settle rule, free of
 # <dw1000/dw1000.h>; EXCHANGE drives the chip: the two-node exchange,
-# the capture and event pass every role shares, the roles a node runs alone (tx, rx, temperature), the rxoffstep role, the spitime role, the check role, the rxclear role, the run's radio, the run itself (its PARAMS and END lines) and the words that describe it (args.c: one grammar, one table, for every shell).
+# the capture and event pass every role shares, the roles a node runs alone (tx, rx, temperature), the seq role, the spitime role, the check role, the rxclear role, the run's radio, the run itself (its PARAMS and END lines) and the words that describe it (args.c: one grammar, one table, for every shell).
 # EXCHANGE also needs DW1000_SOURCES_STATE, which the SETUP line reads the
 # chip back through. A consumer wanting the format with no driver takes
 # CORE alone.
@@ -242,7 +242,7 @@ set(DW1000_PROBE_SOURCES_EXCHANGE
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/stress.c
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/radio.c
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/run.c
-    ${CMAKE_CURRENT_LIST_DIR}/probe/src/rxoffstep.c
+    ${CMAKE_CURRENT_LIST_DIR}/probe/src/seq.c
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/spitime.c
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/check.c
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/rxclear.c

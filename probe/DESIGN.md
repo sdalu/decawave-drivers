@@ -387,11 +387,13 @@ Each item is something the bench needed and could not get from a board.
    application is built with `DW1000_WITH_PROFILING`, and no other run
    pays for it.
 
-7. **The counter's advance with the receiver off against on.** The
-   `rxoffstep` role: a sender's fixed cycle of immediate and delayed
-   frames, and a receiver that timestamps them, so that a script on the
-   host can say how far the sender's counter moved across each event,
-   seen by another chip's clock. See [The rxoffstep role](#the-rxoffstep-role).
+7. **A frame after a given radio history, seen by another chip.** The
+   `seq` role: a sender's fixed cycle of frames, each after its own
+   history (receiver off or on, idle, a send taken back), and a
+   receiver that timestamps them and counts what its chip rejects, so
+   that a script on the host can say how far the sender's counter moved
+   across each event, and the receiver's counts whether the frame
+   decoded. See [The seq role](#the-seq-role).
 
 8. **The time of each driver operation.** The `spitime` role: per
    low-level operation, the time one driver call takes, on the host's
@@ -1008,7 +1010,7 @@ must mean the same on the other.
 
 ```text
 argv ─► dw1000_probe_args_parse() ─► struct dw1000_probe_params ─► role
-           │  dw1000_probe_args_cmds[]   verb [word]  → role, side
+           │  dw1000_probe_args_cmds[]   verb [word]  → role
            │  dw1000_probe_args_table[]  one row per option or positional
            └─ the shell's hook           what no row names (--node, --rt)
 ```
@@ -1022,7 +1024,7 @@ argv ─► dw1000_probe_args_parse() ─► struct dw1000_probe_params ─► r
 - **One meaning a row.** A name may have several rows, each for other
   commands: `--gap` is four, between two exchanges (twr init),
   between two frames' slots (tx; dsend, where it is required), after
-  each frame (rxoffstep send), each with its own range and default.
+  each frame (seq send), each with its own range and default.
 - **A duration carries its unit.** `us`, `ms` or `s`, decimals allowed
   as long as the value is whole microseconds (whole seconds for a
   field held in seconds); a bare number is refused. The unit is read
@@ -1045,25 +1047,31 @@ argv ─► dw1000_probe_args_parse() ─► struct dw1000_probe_params ─► r
 - **The receiver's switches are the listening roles'.** `--rxauto`
   and `--no-rxauto` change how the receiver is re-enabled, so the
   roles that listen for frames take them (twr init, twr resp, rx,
-  rxoffstep receive) and the others refuse them. `--rearm-stamp` is
+  seq receive) and the others refuse them. `--rearm-stamp` is
   the ones that report it or listen in an exchange: twr init, twr
-  resp, rxoffstep receive, and spitime events, which writes the
+  resp, seq receive, and spitime events, which writes the
   `REARM` line.
 - **No RAM of its own.** The tables are `const`, in flash on a board;
   a parse holds a `struct dw1000_probe_args` (four words) and the
   caller's error buffer, and the usage text is written one line at a
   time.
 
-## The rxoffstep role
+## The seq role
 
-A DW1000's counter runs at one rate with its receiver on and another
-with it off (`DW1000.md`, "The clock runs at one rate with the receiver
-on and another with it off"). The chip cannot see this in its own
-stamps: a delayed frame's `TX_STAMP` is its programmed instant by
-construction (UM §3.3). Only a second chip timestamping the frames over
-the air can. The role is that measurement, in the probe's core, so that
-a Pi and a board run the same cycle and their logs go through one
-script.
+How does a frame sent after a given radio history look to another
+chip: its stamp, and does it decode? Two findings ask it. A DW1000's
+counter runs at one rate with its receiver on and another with it off
+(`DW1000.md`, "The clock runs at one rate with the receiver on and
+another with it off"): the chip cannot see this in its own stamps, a
+delayed frame's `TX_STAMP` being its programmed instant by
+construction (UM §3.3), and only a second chip timestamping the frames
+over the air can. And a long frame sent more than about 100 µs after a
+`TRXOFF` loses its data (`DW1000.md`, "A long frame sent more than
+about 100 µs after a TRXOFF loses its data"), which only the receiving
+chip's rejections show. The role is both measurements, in the probe's
+core, so that a Pi and a board run the same cycle and their logs go
+through one script. Its two ends are `seq send` and `seq receive`,
+`role=seq` with `end=send` and `end=receive`, as twr's.
 
 **The method.** Frames carry their number; the sender logs each one's
 `TX_STAMP`, the receiver each one's `RX_STAMP`. For two immediate
@@ -1084,7 +1092,7 @@ times the pair's length. The pairs with nothing between are the control
 and come out at 0. The rate is the median advance over the lead the
 frame carries, in ppm, as the first measurement had it; a second rate is
 over the time the sender's receiver was off before the frame, which the
-sender measures on its host clock under `--rxon` (README, "The rxoffstep
+sender measures on its host clock under `--rxon` (README, "The seq
 role"). The second is the one the finding is about: X and Y carry a
 2 ms lead, W none and the long D 17 ms, and all four follow the same
 17 ms off. Time is the 40-bit counter unwrapped by accumulation (it
@@ -1106,6 +1114,7 @@ the chip does before a frame from how long its receiver was off:
 | W    | 17 ms idle (`--idleoff`), or t (`--sweep`)         | at once    |
 | V    | 17 ms idle, the receiver on t, then off (`--onsweep`) | at once |
 | C    | armed at 17 ms, `TRXOFF` at 15 ms (`--cancel`)      | none       |
+| L    | the receiver on LISTEN, then off IDLE (`--listen`)  | at once    |
 
 X, Y, W and the long D share one receiver-off time, the long lead
 (17 ms): X and Y differ in what was armed, W and D in whether the frame
@@ -1122,11 +1131,16 @@ of the analysis. D over a sweep of leads puts every lead in one run, so
 the advance against the off time is one line whose slope is the rate
 and whose intercept is the part per event: separate runs each move all
 their points by an amount of their own. W over a sweep of idle
-times says how fast the step comes; V, how fast it goes. Every value is
-an option (`--leads`, `--dsweep`, `--sweep`, `--onsweep`, `--gap`); the
-table has the defaults. With `--rxon` the receiver is started after each
-completion and stopped before the next frame is written; without it, it
-is never on but in V. One X, with `--rxon`:
+times says how fast the step comes; V, how fast it goes. L is the
+history of a frame sent after a reception, which a twr frame has: the
+receiver on, a `TRXOFF`, the radio idle, then the frame written and
+sent at once, so that its off time, from the `TRXOFF` to the start,
+holds the idle and the writing, as a twr frame's does. Every value is
+an option (`--leads`, `--dsweep`, `--sweep`, `--onsweep`, `--listen`,
+`--gap`); the table has the defaults. With `--rxon` the receiver is
+started after each completion and stopped before the next frame is
+written; without it, it is never on but in V and L. One X, with
+`--rxon`:
 
 ```text
 tx    I                                               X            I
@@ -1148,9 +1162,12 @@ interrupt asks for.
 **The receiver** is the role's own, not `rx`: `rx` counts frames and
 logs none. It reads each frame from the capture ring with its
 `RX_STAMP`, 40 bits, and its carrier integrator, `DRX_CAR_INT`, and
-writes one `ROSTEPRX` line per frame of the role's. `rx_ok` reads the
+writes one `SEQRX` line per frame of the role's. `rx_ok` reads the
 integrator for this role alone (a switch in `capture.c`), so the other
-roles' read-out keeps its cost.
+roles' read-out keeps its cost. A frame its chip rejects reaches no
+line: the END line counts it, `rejected=` and the seven `rej_` keys,
+by the first reason the chip gave, as the twr `STATS` line does
+(`record.h`, `dw1000_probe_reject_t`).
 
 **What the emulation proves.** Its clock has no receiver-state effect,
 so with a medium stamping each arrival from the sender's `TX_STAMP` on

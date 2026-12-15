@@ -80,7 +80,7 @@ void _dw1000_probe_rx_ok_hook_set(void (*hook)(bool begin));
 void _dw1000_probe_tx_done_hook_set(void (*hook)(bool begin));
 void _dw1000_probe_capture_minimal_set(bool minimal);
 
-/* rxoffstep's receiver, for its run alone: while @p on, rx_ok reads the
+/* seq's receiver, for its run alone: while @p on, rx_ok reads the
  * raw carrier integrator into each slot. Single buffered that is one
  * register read more per frame (DRX_CAR_INT, 3 octets); double buffered
  * the driver's own sample, no read. */

@@ -6,25 +6,28 @@
  */
 
 /*
- * The rxoffstep role (<dw1000/probe/rxoffstep.h>) against port/emulation.
+ * The seq role (<dw1000/probe/seq.h>) against port/emulation.
  *
- *  - THE CYCLE. A sender run of a few cycles, every kind of frame in
+ *  - THE CYCLE. A seq send run of a few cycles, every kind of frame in
  *    them, puts on the air exactly the frames of the cycle, in its order,
  *    each numbered, in its cycle and at its place; the X send taken back
  *    by TRXOFF never reaches the air, nor does the C send, taken back
- *    and never re-armed. Its ROSTEPTX lines say the same, C's with no
+ *    and never re-armed. Its SEQTX lines say the same, C's with no
  *    stamp, status cancelled, its instant and its off time, and
  *    a delayed frame's TX_STAMP is its programmed instant on the 512-tick
- *    grid plus the antenna delay.
+ *    grid plus the antenna delay. The L frame's line holds its listen
+ *    and its off time, each at least what the run was given.
  *
  *  - THE RECEIVER STATE. With rxon the receiver is started after every
  *    send, and every frame carries the time it was off before it;
- *    without it, and with no V frame, it is never started, and no frame
- *    has an off time.
+ *    without it, and with no V or L frame, it is never started, and no
+ *    frame has an off time. The L frame alone starts it once a cycle.
  *
  *  - THE RECEIVER. The frames the sender put on the air, delivered to a
- *    receiver run, each give one ROSTEPRX line with the stamp the medium
- *    gave it and the carrier integrator the model wrote for it.
+ *    seq receive run, each give one SEQRX line with the stamp the medium
+ *    gave it and the carrier integrator the model wrote for it; one of
+ *    them delivered with its CRC damaged is no line, and the END line
+ *    counts it under rej_fce.
  *
  * The medium is a thread in this process, the stub of the other probe
  * tests' kind, so one model plays the sender, then the receiver. It
@@ -54,7 +57,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#include "dw1000/probe/rxoffstep.h"
+#include "dw1000/probe/seq.h"
 
 #include "dw1000/dw1000.h"
 #include "dw1000/emulation.h"
@@ -84,13 +87,17 @@
 #define RX_CARINT    8725
 
 /* The cycle the run sends, every kind in it. */
-static const char cycle_kinds[] = "IDIXIDIYIWICIDIDIWIWIVII";
+static const char cycle_kinds[] = "IDIXIDIYIWICILIDIDIWIWIVII";
 
 /* The lead of each D of a cycle, by its place: the short, the long,
  * then the swept ones (params()). */
 static const struct { unsigned index; uint32_t lead_us; } d_leads[] = {
-    { 1, 2000 }, { 5, 17000 }, { 13, 7000 }, { 15, 12000 },
+    { 1, 2000 }, { 5, 17000 }, { 15, 7000 }, { 17, 12000 },
 };
+
+/* The L frame's history (params()). */
+#define LISTEN_US    400u
+#define IDLE_US      100u
 #define CYCLES 3
 
 /* The frames of one cycle that go on the air: all but C. */
@@ -375,10 +382,10 @@ write_lines(const char *dir, const char *name)
 static dw1000_t dw;
 static struct dw1000_emulation *g_emulation;  /* the model, for its plans */
 
-static struct dw1000_probe_rxoffstep_params
+static struct dw1000_probe_seq_params
 params(uint32_t cycles, bool rxon, bool everything)
 {
-    struct dw1000_probe_rxoffstep_params p = DW1000_PROBE_RXOFFSTEP_PARAMS_DEFAULT;
+    struct dw1000_probe_seq_params p = DW1000_PROBE_SEQ_PARAMS_DEFAULT;
 
     p.cycles = cycles;
     p.rxon   = rxon;
@@ -394,6 +401,8 @@ params(uint32_t cycles, bool rxon, bool everything)
 	p.sweep_us[1]   = 1000;
 	p.onsweeps      = 1;
 	p.onsweep_us[0] = 500;
+	p.listen.listen_us = LISTEN_US;
+	p.listen.idle_us   = IDLE_US;
     }
     return p;
 }
@@ -419,7 +428,7 @@ frame_check(const struct onair *f, unsigned a)
     const uint8_t *d = f->data;
     uint32_t seq, cycle;
 
-    if (f->len != DW1000_PROBE_RXOFFSTEP_FRAME_LEN + DW1000_CRC_LENGTH ||
+    if (f->len != DW1000_PROBE_SEQ_FRAME_LEN + DW1000_CRC_LENGTH ||
 	memcmp(d, "adv", 3) != 0)
 	return REASON("frame %u: not the role's (%zu octets)", a, f->len);
     seq   = (uint32_t)d[4] | (uint32_t)d[5] << 8 | (uint32_t)d[6] << 16 |
@@ -434,9 +443,10 @@ frame_check(const struct onair *f, unsigned a)
     return NULL;
 }
 
-/* An ROSTEPTX line of an rxon run against its place, an off time in it, and
+/* An SEQTX line of an rxon run against its place, an off time in it, and
  * a delayed frame's stamp against its instant; C's with no stamp, its
- * instant and its off time. */
+ * instant and its off time; L's listen and off time at least the
+ * run's. */
 static const char *
 line_check(const char *l, unsigned i)
 {
@@ -457,6 +467,14 @@ line_check(const char *l, unsigned i)
     }
     if (strstr(l, " status=ok ") == NULL || !field_u64(l, "tx", &tx))
 	return REASON("line %u: %s", i, l);
+    if (cycle_kinds[i % per] == 'L') {
+	uint64_t on;
+
+	if (!field_u64(l, "lead_us", &lead) || lead != LISTEN_US ||
+	    !field_u64(l, "on_us", &on) || on < LISTEN_US || off < IDLE_US)
+	    return REASON("line %u: L not after %u us on, %u us off: %s", i,
+			  LISTEN_US, IDLE_US, l);
+    }
     if (strchr("DXY", cycle_kinds[i % per]) != NULL &&
 	(!field_u64(l, "dx", &dx) ||
 	 tx != (((dx & ~(uint64_t)0x1FF) + ANTD) & CLOCK_MASK)))
@@ -478,14 +496,14 @@ step_cycle(void)
 {
     const unsigned want = CYCLES * (sizeof(cycle_kinds) - 1);
     const unsigned air  = CYCLES * per_air();
-    const struct dw1000_probe_rxoffstep_params p = params(CYCLES, true, true);
+    const struct dw1000_probe_seq_params p = params(CYCLES, true, true);
     const char *tx[FRAMES_MAX];
     const char *why;
 
     stub_reset(&stub);
     nlines = 0;
-    const struct dw1000_probe_rxoffstep_send_result r =
-	dw1000_probe_rxoffstep_send_run(&dw, &p, "sender", collect);
+    const struct dw1000_probe_seq_send_result r =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
 
     if (r.failed)
 	return REASON("refused, %d", (int)r.refusal);
@@ -499,9 +517,9 @@ step_cycle(void)
     for (unsigned i = 0; i < air; i++)
 	if ((why = frame_check(&stub.frames[i], i)) != NULL)
 	    return why;
-    if (tagged("ROSTEPTX", tx, FRAMES_MAX) != want)
-	return REASON("%u ROSTEPTX lines, want %u",
-		      tagged("ROSTEPTX", tx, FRAMES_MAX), want);
+    if (tagged("SEQTX", tx, FRAMES_MAX) != want)
+	return REASON("%u SEQTX lines, want %u",
+		      tagged("SEQTX", tx, FRAMES_MAX), want);
     for (unsigned i = 0; i < want; i++)
 	if ((why = line_check(tx[i], i)) != NULL)
 	    return why;
@@ -511,19 +529,22 @@ step_cycle(void)
     return NULL;
 }
 
-/* The receiver never on, and V, which turns it on, left out. */
+/* The receiver never on, and V and L, which turn it on, left out; then
+ * L alone, which turns it on once a cycle. */
 static const char *
 step_never_on(void)
 {
-    struct dw1000_probe_rxoffstep_params p = params(1, false, true);
+    struct dw1000_probe_seq_params p = params(1, false, true);
     const char *tx[FRAMES_MAX];
 
     p.onsweeps = 0;
+    p.listen.listen_us = 0;
+    p.listen.idle_us   = 0;
     stub_reset(&stub);
     nlines = 0;
-    const struct dw1000_probe_rxoffstep_send_result r =
-	dw1000_probe_rxoffstep_send_run(&dw, &p, "sender", collect);
-    const unsigned n = tagged("ROSTEPTX", tx, FRAMES_MAX);
+    const struct dw1000_probe_seq_send_result r =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
+    const unsigned n = tagged("SEQTX", tx, FRAMES_MAX);
     if (r.failed || r.sent + r.cancelled != n || r.sent == 0 ||
 	r.cancelled != 1)
 	return REASON("%" PRIu32 " sent, %" PRIu32 " cancelled, %u lines",
@@ -533,6 +554,22 @@ step_never_on(void)
     for (unsigned i = 0; i < n; i++)
 	if (strstr(tx[i], " off_us=- ") == NULL)
 	    return REASON("an off time with the receiver never on: %s", tx[i]);
+
+    p = params(2, false, false);
+    p.listen.listen_us = LISTEN_US;
+    stub_reset(&stub);
+    nlines = 0;
+    const struct dw1000_probe_seq_send_result l =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
+    const unsigned m = tagged("SEQTX", tx, FRAMES_MAX);
+    if (l.failed || l.sent != m || m != 2 * 10)
+	return REASON("L alone: %" PRIu32 " sent, %u lines, want 20",
+		      l.sent, m);
+    if (stub.rx_configs != 2)
+	return REASON("L alone: %u receiver starts, want 2", stub.rx_configs);
+    for (unsigned i = 0; i < m; i++)
+	if ((field_kind(tx[i]) == 'L') == (strstr(tx[i], " off_us=- ") != NULL))
+	    return REASON("L alone: an off time where L is not: %s", tx[i]);
     return NULL;
 }
 
@@ -569,17 +606,17 @@ step_receive(const char *dir)
     static char txlines[FRAMES_MAX][DW1000_PROBE_RECORD_MAX];
     const char *tx[FRAMES_MAX];
     const char *rx[FRAMES_MAX];
-    const struct dw1000_probe_rxoffstep_params p = params(CYCLES, true, true);
+    const struct dw1000_probe_seq_params p = params(CYCLES, true, true);
     unsigned n;
 
     /* The sender's run, again: its lines and its frames. */
     stub_reset(&stub);
     nlines = 0;
-    (void)dw1000_probe_rxoffstep_send_run(&dw, &p, "sender", collect);
+    (void)dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
     if (dir != NULL && !write_lines(dir, "tx.log"))
 	return REASON("cannot write %s/tx.log", dir);
     /* The lines of the frames on the air: C's stays in tx.log only. */
-    const unsigned all = tagged("ROSTEPTX", tx, FRAMES_MAX);
+    const unsigned all = tagged("SEQTX", tx, FRAMES_MAX);
     n = 0;
     for (unsigned i = 0; i < all; i++)
 	if (strstr(tx[i], " status=cancelled ") == NULL)
@@ -590,7 +627,7 @@ step_receive(const char *dir)
     for (unsigned i = 0; i < n; i++)
 	tx[i] = txlines[i];
     if (!stamp_arrivals(tx, n))
-	return "an ROSTEPTX line without its stamp or out of order";
+	return "an SEQTX line without its stamp or out of order";
 
     pthread_mutex_lock(&stub.lock);
     stub.replay = true;
@@ -598,8 +635,8 @@ step_receive(const char *dir)
     dw1000_emulation_rx_default(g_emulation,
 	&(struct dw1000_emulation_rx_plan){ .carrier_integrator = RX_CARINT });
     nlines = 0;
-    const struct dw1000_probe_rxoffstep_receive_result r =
-	dw1000_probe_rxoffstep_receive_run(&dw, 2, &p, "receiver", collect);
+    const struct dw1000_probe_seq_receive_result r =
+	dw1000_probe_seq_receive_run(&dw, 2, &p, "receiver", collect);
     dw1000_emulation_rx_default(g_emulation, NULL);
     if (dir != NULL && !write_lines(dir, "rx.log"))
 	return REASON("cannot write %s/rx.log", dir);
@@ -607,8 +644,8 @@ step_receive(const char *dir)
     if (r.failed || r.received != n || r.foreign != 0 || r.overrun != 0)
 	return REASON("%" PRIu32 " received, %" PRIu32 " foreign, %" PRIu32
 		      " overrun, want %u", r.received, r.foreign, r.overrun, n);
-    if (tagged("ROSTEPRX", rx, FRAMES_MAX) != n)
-	return "an ROSTEPRX line short";
+    if (tagged("SEQRX", rx, FRAMES_MAX) != n)
+	return "an SEQRX line short";
     for (unsigned i = 0; i < n; i++) {
 	uint64_t seq, want, ts;
 	int64_t  ci;
@@ -623,23 +660,60 @@ step_receive(const char *dir)
     return NULL;
 }
 
+/* The frames of the last sender run, replayed with the first one's CRC
+ * damaged: that one no line, the chip's rejection counted under rej_fce
+ * and no other reason, every other frame received. */
+static const char *
+step_receive_rejected(void)
+{
+    const struct dw1000_probe_seq_params p = params(CYCLES, true, true);
+    const char *rx[FRAMES_MAX];
+    unsigned n;
+
+    pthread_mutex_lock(&stub.lock);
+    n = stub.nframes;
+    stub.delivered = 0;
+    stub.replay    = true;
+    if (n > 0)
+	stub.frames[0].data[stub.frames[0].len - 1] ^= 0xff;
+    pthread_mutex_unlock(&stub.lock);
+    if (n == 0)
+	return "no frames to replay";
+    nlines = 0;
+    end_line[0] = '\0';
+    const struct dw1000_probe_seq_receive_result r =
+	dw1000_probe_seq_receive_run(&dw, 2, &p, "receiver", collect);
+    if (r.failed || r.received != n - 1 || r.foreign != 0 ||
+	r.rejected != 1 || r.rejected_by[DW1000_PROBE_REJECT_FCE] != 1)
+	return REASON("%" PRIu32 " received, %" PRIu32 " rejected, %" PRIu32
+		      " by its CRC, want %u, 1, 1", r.received, r.rejected,
+		      r.rejected_by[DW1000_PROBE_REJECT_FCE], n - 1);
+    if (tagged("SEQRX", rx, FRAMES_MAX) != n - 1)
+	return "a SEQRX line for the damaged frame";
+    if (strstr(end_line, " rejected=1 rej_sfdto=0 rej_phe=0 rej_rfsl=0"
+			 " rej_fce=1 rej_lde=0 rej_filtered=0 rej_cut=0 ")
+	== NULL)
+	return REASON("END: %s", end_line);
+    return NULL;
+}
+
 /* The frames a cycle sends, as the validation counts them, against the
  * cycle the run sends; and the cycles refused where its frame numbers
  * would wrap. */
 static const char *
 step_cycle_frames(void)
 {
-    struct dw1000_probe_rxoffstep_params p = params(1, true, true);
-    const uint32_t per = dw1000_probe_rxoffstep_cycle_frames(&p);
+    struct dw1000_probe_seq_params p = params(1, true, true);
+    const uint32_t per = dw1000_probe_seq_cycle_frames(&p);
 
     if (per != sizeof(cycle_kinds) - 1)
 	return REASON("%" PRIu32 " frames a cycle, the cycle sends %zu",
 		      per, sizeof(cycle_kinds) - 1);
     p.cycles = UINT32_MAX / per;
-    if (!dw1000_probe_rxoffstep_params_valid(&p, NULL))
+    if (!dw1000_probe_seq_params_valid(&p, NULL))
 	return REASON("%" PRIu32 " cycles refused", p.cycles);
     p.cycles++;
-    if (dw1000_probe_rxoffstep_params_valid(&p, NULL))
+    if (dw1000_probe_seq_params_valid(&p, NULL))
 	return REASON("%" PRIu32 " cycles of %" PRIu32 " frames taken",
 		      p.cycles, per);
     return NULL;
@@ -651,16 +725,16 @@ step_cycle_frames(void)
 static const char *
 step_dsweep_airtime(void)
 {
-    struct dw1000_probe_rxoffstep_params p = params(1, true, false);
+    struct dw1000_probe_seq_params p = params(1, true, false);
 
     p.dsweeps      = 2;
     p.dsweep_us[0] = 7000;
     p.dsweep_us[1] = 100;
     nlines = 0;
-    const struct dw1000_probe_rxoffstep_send_result r =
-	dw1000_probe_rxoffstep_send_run(&dw, &p, "sender", collect);
+    const struct dw1000_probe_seq_send_result r =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
 
-    if (!r.failed || r.refusal != DW1000_PROBE_RXOFFSTEP_REFUSED_LEAD)
+    if (!r.failed || r.refusal != DW1000_PROBE_SEQ_REFUSED_LEAD)
 	return REASON("a 100 us swept D was not refused (%d)",
 		      (int)r.refusal);
     if (nlines != 0)
@@ -674,19 +748,19 @@ step_parse_ms(void)
 {
     uint32_t v[4];
 
-    if (dw1000_probe_rxoffstep_parse_ms("16,2", v, 4) != 2 ||
+    if (dw1000_probe_seq_parse_ms("16,2", v, 4) != 2 ||
 	v[0] != 16000 || v[1] != 2000)
 	return "16,2";
-    if (dw1000_probe_rxoffstep_parse_ms("0.1,0.25,5", v, 4) != 3 ||
+    if (dw1000_probe_seq_parse_ms("0.1,0.25,5", v, 4) != 3 ||
 	v[0] != 100 || v[1] != 250 || v[2] != 5000)
 	return "0.1,0.25,5";
-    if (dw1000_probe_rxoffstep_parse_ms("", v, 4) != 0 ||
-	dw1000_probe_rxoffstep_parse_ms("1,", v, 4) != 0 ||
-	dw1000_probe_rxoffstep_parse_ms("0", v, 4) != 0 ||
-	dw1000_probe_rxoffstep_parse_ms("0.0001", v, 4) != 0 ||
-	dw1000_probe_rxoffstep_parse_ms("41", v, 4) != 0 ||
-	dw1000_probe_rxoffstep_parse_ms("1,2,3", v, 2) != 0 ||
-	dw1000_probe_rxoffstep_parse_ms(".5", v, 4) != 0)
+    if (dw1000_probe_seq_parse_ms("", v, 4) != 0 ||
+	dw1000_probe_seq_parse_ms("1,", v, 4) != 0 ||
+	dw1000_probe_seq_parse_ms("0", v, 4) != 0 ||
+	dw1000_probe_seq_parse_ms("0.0001", v, 4) != 0 ||
+	dw1000_probe_seq_parse_ms("41", v, 4) != 0 ||
+	dw1000_probe_seq_parse_ms("1,2,3", v, 2) != 0 ||
+	dw1000_probe_seq_parse_ms(".5", v, 4) != 0)
 	return "a value refused was taken";
     return NULL;
 }
@@ -734,47 +808,50 @@ stub_start(const char *path, pthread_t *thread)
 static const char *
 step_repro_send(void)
 {
-    struct dw1000_probe_rxoffstep_params p = params(1, true, true);
+    struct dw1000_probe_seq_params p = params(1, true, true);
     static const char *const want[] = {
-	"side=send", "cycles=1", "first_us=17000", "fired_us=2000",
-	"gap_us=5000", "rxon=1", "idleoff=1", "cancel=1",
-	"dsweep_us=7000,12000", "sweep_us=300,1000", "onsweep_us=500",
-	REPRO_COMMON, NULL,
+	"cycles=1", "first_us=17000", "fired_us=2000",
+	"gap_us=5000", "rxon=1", "idleoff=1", "cancel=1", "listen_us=400",
+	"listen_idle_us=100", "dsweep_us=7000,12000", "sweep_us=300,1000",
+	"onsweep_us=500", REPRO_COMMON, NULL,
     };
 
-    (void)repro_begin(DW1000_PROBE_ROLE_RXOFFSTEP, ANTD);
+    (void)repro_begin(DW1000_PROBE_ROLE_SEQ_SEND, ANTD);
     p.gap_us = 5000;
     stub_reset(&stub);
     repro_clear();
-    const struct dw1000_probe_rxoffstep_send_result r =
-	dw1000_probe_rxoffstep_send_run(&dw, &p, "sender", collect);
+    const struct dw1000_probe_seq_send_result r =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
     if (r.failed)
 	return REASON("refused, %d", (int)r.refusal);
     if (strstr(end_line, "END frames=") != end_line)
 	return REASON("END: %s", end_line);
     return repro_check(setup_line, params_line, end_line, end_lines,
-		       "sender", "rxoffstep", want);
+		       "sender", "seq end=send", want);
 }
 
 static const char *
 step_repro_receive(void)
 {
-    const struct dw1000_probe_rxoffstep_params p = params(0, false, false);
+    const struct dw1000_probe_seq_params p = params(0, false, false);
     static const char *const want[] = {
-	"side=receive", "seconds=1", REPRO_COMMON, NULL,
+	"seconds=1", REPRO_COMMON, NULL,
     };
 
-    (void)repro_begin(DW1000_PROBE_ROLE_RXOFFSTEP, ANTD);
+    (void)repro_begin(DW1000_PROBE_ROLE_SEQ_RECEIVE, ANTD);
     stub_reset(&stub);
     repro_clear();
-    const struct dw1000_probe_rxoffstep_receive_result r =
-	dw1000_probe_rxoffstep_receive_run(&dw, 1, &p, "receiver", collect);
+    const struct dw1000_probe_seq_receive_result r =
+	dw1000_probe_seq_receive_run(&dw, 1, &p, "receiver", collect);
     if (r.failed)
 	return "the receiver did not start";
-    if (strstr(end_line, "END failed=0 elapsed_s=") != end_line)
+    if (strstr(end_line, "END failed=0 elapsed_s=") != end_line ||
+	strstr(end_line, " rejected=0 rej_sfdto=0 rej_phe=0 rej_rfsl=0"
+			 " rej_fce=0 rej_lde=0 rej_filtered=0 rej_cut=0"
+			 " overrun=0 ") == NULL)
 	return REASON("END: %s", end_line);
     return repro_check(setup_line, params_line, end_line, end_lines,
-		       "receiver", "rxoffstep", want);
+		       "receiver", "seq end=receive", want);
 }
 
 int
@@ -820,11 +897,11 @@ main(int argc, char *argv[])
     signal(SIGALRM, on_alarm);
     alarm(20);
 
-    if (!make_socket_dir("rxoffstep", dir, sizeof(dir), sockpath,
+    if (!make_socket_dir("seq", dir, sizeof(dir), sockpath,
 			 sizeof(sockpath)) ||
 	!stub_start(sockpath, &stub_thread) ||
-	(rsvc = rsvc_open(sockpath, (char *)"rxoffstep", NULL)) == NULL) {
-	fprintf(stderr, "rxoffstep: cannot start the medium: %s\n",
+	(rsvc = rsvc_open(sockpath, (char *)"seq", NULL)) == NULL) {
+	fprintf(stderr, "seq: cannot start the medium: %s\n",
 		strerror(errno));
 	return 1;
     }
@@ -837,7 +914,7 @@ main(int argc, char *argv[])
     dw1000_init(&dw, &config);
     dw1000_hardreset(&dw);
     if (dw1000_initialise(&dw) != 0 || dw1000_configure(&dw, &radio) != 0) {
-	fprintf(stderr, "rxoffstep: the chip does not come up\n");
+	fprintf(stderr, "seq: the chip does not come up\n");
 	return 1;
     }
 
@@ -848,10 +925,12 @@ main(int argc, char *argv[])
 	 step_cycle_frames());
     step("sender: a swept D within the airtime refused",
 	 step_dsweep_airtime());
-    step("receiver: one ROSTEPRX line per frame, its stamp and carint",
+    step("receiver: one SEQRX line per frame, its stamp and carint",
 	 step_receive(out));
-    step("reproducible from its log: rxoffstep send", step_repro_send());
-    step("reproducible from its log: rxoffstep receive",
+    step("receiver: a frame the chip rejects counted by its reason",
+	 step_receive_rejected());
+    step("reproducible from its log: seq send", step_repro_send());
+    step("reproducible from its log: seq receive",
 	 step_repro_receive());
 
     dw1000_txrx_off(&dw);

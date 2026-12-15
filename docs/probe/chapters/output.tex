@@ -281,7 +281,7 @@ After the radio, the line says what the run read with:
   \item \texttt{dblbuff} and \texttt{rxauto}, from the driver's configuration;
   \item \texttt{send} (\texttt{immediate} or \texttt{delayed}, or \texttt{-} for a role that sends nothing) and \texttt{cir} (0 or 1), from the role, which knows them and the chip does not.
 \end{itemize}
-The two-way exchanges and \texttt{tx} send immediately, \texttt{dsend} and \texttt{rxoffstep send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{rxoffstep receive} send nothing.
+The two-way exchanges and \texttt{tx} send immediately, \texttt{dsend} and \texttt{seq send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{seq receive} send nothing.
 \texttt{spitime} sends immediately: its delayed sends are taken back before their instant.
 \texttt{cir} is 1 for a two-way run given \texttt{--cir}, 0 everywhere else.
 A two-way run given \texttt{--payload} adds \texttt{payload=} after \texttt{cir=}, the padded length in octets (\cref{sec:running-payload}).
@@ -304,7 +304,7 @@ PARAMS cmd_part=1/1
 \end{lstlisting}
 
 \Cref{tab:output-params} lists each role's own keys, which come first; then come the keys of every role.
-A switch is 0 or 1; \texttt{reply\_us} is \texttt{-} for \texttt{immediate}, the \texttt{settle\_} keys \texttt{-} without \texttt{--settle}, an empty sweep \texttt{-}.
+A switch is 0 or 1; \texttt{reply\_us} is \texttt{-} for \texttt{immediate}, the \texttt{settle\_} keys \texttt{-} without \texttt{--settle}, the \texttt{listen\_} keys \texttt{-} without \texttt{--listen}, an empty sweep \texttt{-}.
 The radio keys are the radio as asked, \texttt{SETUP}'s as the chip holds it.
 The values are the ones the role was called with, not echoed from argv.
 
@@ -321,8 +321,8 @@ The values are the ones the role was called with, not echoed from argv.
     \texttt{dsend} & \texttt{count gap\_us lead\_us io cpu\_busy\_us cpu\_period\_us interval\_ms} \\
     \texttt{rx} & \texttt{seconds settle interval\_ms settle\_window\_s settle\_windows settle\_threshold\_cdeg settle\_give\_up\_s} \\
     \texttt{temperature} & \texttt{seconds interval\_ms} \\
-    \texttt{rxoffstep send} & \texttt{side=send cycles first\_us fired\_us gap\_us rxon idleoff cancel dsweep\_us sweep\_us onsweep\_us} \\
-    \texttt{rxoffstep receive} & \texttt{side=receive seconds} \\
+    \texttt{seq send} & \texttt{cycles first\_us fired\_us gap\_us rxon idleoff cancel listen\_us listen\_idle\_us dsweep\_us sweep\_us onsweep\_us} \\
+    \texttt{seq receive} & \texttt{seconds} \\
     \texttt{spitime} & \texttt{side=calls} or \texttt{side=events}, \texttt{count frame\_wait\_us event\_wait\_us} \\
     \texttt{check} & \texttt{reads air force} \\
     \texttt{rxclear} & none \\
@@ -365,7 +365,7 @@ The shell prints no summary of its own.
 \texttt{failed=1} is a run whose receiver did not start after its \texttt{SETUP} line; a run refused before it writes no line at all, says why on stderr and exits 2.
 \texttt{settle=} is the settle rule's verdict, \texttt{-} without \texttt{--settle}.
 For \texttt{rx}, \texttt{received=} and \texttt{rejected=} separate corrupt frames from no frames, and \texttt{overruns=} counts the times both buffers were held and frames were lost; the chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
-For \texttt{rxoffstep send}, the counts are those of \cref{tab:output-rosteptx}'s \texttt{status}; for \texttt{tx}, \cref{sec:running-summary} gives each count's meaning.
+For \texttt{seq send}, the counts are those of \cref{tab:output-seqtx}'s \texttt{status}; for \texttt{tx}, \cref{sec:running-summary} gives each count's meaning.
 
 \begin{table}[htbp]
   \centering
@@ -380,8 +380,8 @@ For \texttt{rxoffstep send}, the counts are those of \cref{tab:output-rosteptx}'
     \texttt{dsend} & \texttt{tx}'s, then \texttt{late received stress\_missed sends late\_first late\_retry lat\_n lat\_over lat\_p50\_us lat\_p95\_us lat\_p99\_us lat\_max\_us txstrt\_p50\_us txstrt\_p95\_us txstrt\_p99\_us txstrt\_max\_us} (\cref{sec:running-summary}) \\
     \texttt{rx} & \texttt{failed elapsed\_s received rejected overruns settle} \\
     \texttt{temperature} & \texttt{samples} \\
-    \texttt{rxoffstep send} & \texttt{frames sent late refused lost cancelled aired} \\
-    \texttt{rxoffstep receive} & \texttt{failed elapsed\_s received foreign rejected overrun} \\
+    \texttt{seq send} & \texttt{frames sent late refused lost cancelled aired} \\
+    \texttt{seq receive} & \texttt{failed elapsed\_s received foreign rejected rej\_sfdto rej\_phe rej\_rfsl rej\_fce rej\_lde rej\_filtered rej\_cut overrun} \\
     \texttt{spitime} & \texttt{framed ops kept dropped gave\_up} \\
     \texttt{check} & \texttt{result checks ok failed skipped} \\
     \texttt{rxclear} & \texttt{result reason parts landed} \\
@@ -484,14 +484,14 @@ A gap too short shows as \texttt{no-response} records.
 A single-sided CIR run pauses \qty{4}{\ms} before REPORT instead of \qty{2}{\ms}, at both ends, so the initiator's CIR read is done before the REPORT comes.
 Both ends must be given \texttt{--cir} for the two pauses to agree.
 
-\section{The advance lines: \texttt{ROSTEPTX} and \texttt{ROSTEPRX}}\label{sec:output-rxoffstep}
+\section{The sequence lines: \texttt{SEQTX} and \texttt{SEQRX}}\label{sec:output-seq}
 
-The sender's lines are \texttt{SETUP}, a \texttt{RXOFFSTEP} banner, then per cycle a \texttt{TEMP} line and one \texttt{ROSTEPTX} line per frame, in send order:
+The sender's lines are \texttt{SETUP}, a \texttt{SEQ} banner, then per cycle a \texttt{TEMP} line and one \texttt{SEQTX} line per frame, in send order:
 
 \begin{lstlisting}[style=out]
-RXOFFSTEP side=send cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=rxoffstep run=-
-ROSTEPTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=rxoffstep run=-
-ROSTEPTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=rxoffstep run=-
+SEQ cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 listen_us=- listen_idle_us=- dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=seq end=send run=-
+SEQTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=seq end=send run=-
+SEQTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=seq end=send run=-
 \end{lstlisting}
 
 The banner repeats the cycle's values in microseconds (\texttt{first\_us} the long lead, \texttt{fired\_us} the short one) and says which code made the run:
@@ -508,24 +508,24 @@ The banner repeats the cycle's values in microseconds (\texttt{first\_us} the lo
     \toprule
     Key & What it is \\
     \midrule
-    \texttt{kind} & \texttt{I} \texttt{D} \texttt{X} \texttt{Y} \texttt{W} \texttt{V} \texttt{C}, as \cref{tab:rxoffstep-cycle} has them \\
+    \texttt{kind} & \texttt{I} \texttt{D} \texttt{X} \texttt{Y} \texttt{W} \texttt{V} \texttt{C} \texttt{L}, as \cref{tab:seq-cycle} has them \\
     \texttt{seq} & the frame's number in the run, from 1; the analyser pairs on it \\
     \texttt{cycle}, \texttt{index} & the cycle, from 0, and the frame's place in it, from 0 \\
-    \texttt{lead\_us} & D, X, Y: the lead of the send that fired; C: the lead it was armed at; W: the idle time; V: the on time; I: 0 \\
+    \texttt{lead\_us} & D, X, Y: the lead of the send that fired; C: the lead it was armed at; W: the idle time; V: the on time; L: the listen; I: 0 \\
     \texttt{tx} & \texttt{TX\_STAMP}, 40-bit ticks; \texttt{-} when the frame did not go \\
     \texttt{dx} & the programmed \texttt{DX\_TIME} of a delayed frame or of C, else \texttt{-} \\
     \texttt{off\_us} & how long the receiver was off before the frame (\cref{tab:output-off}); \texttt{-} when it was never on \\
-    \texttt{on\_us} & V: the on time the host measured, else \texttt{-} \\
+    \texttt{on\_us} & V, L: the on time the host measured, else \texttt{-} \\
     \texttt{status} & \texttt{ok}; \texttt{cancelled} (C, never on the air); \texttt{aired} (X or C out at its first instant, before the \texttt{TRXOFF} that was to take it back; left out of the analysis); \texttt{late}, \texttt{busy}, \texttt{refused} (the start refused); \texttt{lost} (no completion) \\
     \bottomrule
   \end{tabularx}
-  \caption{The keys of an \texttt{ROSTEPTX} line.}\label{tab:output-rosteptx}
+  \caption{The keys of a \texttt{SEQTX} line.}\label{tab:output-seqtx}
 \end{table}
 
-The receiver's banner is \texttt{RXOFFSTEP side=receive seconds=...} with the same three identities, then one \texttt{ROSTEPRX} line per frame of the role's it heard:
+The receiver's banner is \texttt{SEQ seconds=...} with the same three identities, then one \texttt{SEQRX} line per frame of the role's it heard:
 
 \begin{lstlisting}[style=out]
-ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=... node=rpi-d role=rxoffstep run=-
+SEQRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=... node=rpi-d role=seq end=receive run=-
 \end{lstlisting}
 
 \texttt{kind}, \texttt{seq}, \texttt{cycle}, \texttt{index} and \texttt{lead\_us} are the frame's, as the sender sent them.
@@ -534,6 +534,8 @@ ROSTEPRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=... node
 It is read in \texttt{rx\_ok}, one register read more per frame single buffered, none double buffered; \texttt{-} when the driver reports it lost (double buffered with \texttt{--rxauto}, or a frame reported with both buffers held).
 The analyser does not read it.
 Other frames are counted, not logged.
+The receptions the chip rejected are counted too, on the \texttt{END} line: \texttt{rejected=}, then the same by the first reason the chip gave, the seven \texttt{rej\_} keys of the \texttt{STATS} line, which sum to it.
+A frame of the cycle with no \texttt{SEQRX} line was not heard or was rejected.
 
 \paragraph{The off time.}
 The sender measures \texttt{off\_us} on its own host clock.
@@ -556,20 +558,21 @@ A delayed frame the chip refused (\texttt{late}, \texttt{busy}, \texttt{refused}
     C & the long lead less the short, to the \texttt{TRXOFF} (\qty{15}{\ms}) \\
     W & the idle time \\
     V & from the \texttt{TRXOFF} that ends its on time: tens of \unit{\us} \\
+    L & the idle time, and the frame's writing: tens of \unit{\us} more \\
     \bottomrule
   \end{tabularx}
   \caption{The off time of each kind of frame, with \texttt{--rxon} at the default leads.}\label{tab:output-off}
 \end{table}
 
 With the receiver never on there is no \texttt{TRXOFF} to count from, and \texttt{off\_us} is \texttt{-}.
-V is the exception: its receiver is on before it in every run, so it always has one.
-\Cref{sec:rxoffstep-off} says why.
+V and L are the exceptions: their receiver is on before them in every run, so they always have one.
+\Cref{sec:seq-off} says why.
 
-\section{The analysis: \texttt{rxoffstep-analyse.rb}}\label{sec:output-analyse}
+\section{The analysis: \texttt{seq-analyse.rb}}\label{sec:output-analyse}
 
-\texttt{probe/tools/rxoffstep-analyse.rb} reads the two logs, the sender's first, and skips every line but \texttt{ROSTEPTX} and \texttt{ROSTEPRX}.
+\texttt{probe/tools/seq-analyse.rb} reads the two logs, the sender's first, and skips every line but \texttt{SEQTX} and \texttt{SEQRX}.
 It also reads logs in a positional form, \texttt{TX} or \texttt{RX}, then the kind, the frame number, the lead in \unit{\ms} and the stamp; these carry no off time.
-Its output, on the emulation's logs (\texttt{make tests}), where every condition is 0:
+Its output, on the emulation's logs of a run without \texttt{--listen}, where every condition is 0 (with \texttt{--listen}, an \texttt{L} line more):
 
 \begin{lstlisting}[style=out]
 frames: sent 69, cancelled 3, received 69, unreceived -, unpaired -, damaged tx - rx -
@@ -591,7 +594,7 @@ Y      2.000     3   0     +0.00    0.01      0.01   +0.000  17.087       +0.000
 
 The first line counts the frames of each log.
 \texttt{unreceived} lists the frame numbers the receiver missed; \texttt{unpaired}, the events left outside a pair; \texttt{damaged}, the numbers of the lines of each log skipped because they do not parse (a key that lost its \texttt{=}, a stamp that lost a digit), which a console that drops characters produces.
-The second is the drift of the two clocks over the whole run, from the pairs with nothing between (\cref{sec:rxoffstep-method}).
+The second is the drift of the two clocks over the whole run, from the pairs with nothing between (\cref{sec:seq-method}).
 Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the control, the pairs with nothing between.
 
 \begin{table}[htbp]
@@ -619,12 +622,12 @@ X is listed at the lead it fired with.
 So its \texttt{rate\_ppm} is over \qty{2}{\ms}, though its receiver was off about \qty{17}{\ms}; its \texttt{rate\_off\_ppm} is over the \qty{17}{\ms}.
 A short off time magnifies the stamps' noise: V's \qty{113}{\us} above turns \qty{0.01}{\ns} into \qty{0.09}{ppm}.
 
-Every figure is a median, and so is the drift each pair takes (\cref{sec:rxoffstep-method}).
+Every figure is a median, and so is the drift each pair takes (\cref{sec:seq-method}).
 A few pairs per run are far off: a stamp taken on a wrong edge, or a control gap the sender's receiver spent off because a frame it heard stopped it, which gains the whole effect.
 A mean carries them: two runs a minute apart whose medians agree to \qty{0.2}{\ns} gave means \qty{20}{\ns} apart, and control pairs that jumped, averaged into the drift, took a quarter off every advance.
 A condition with many outliers, or an interval wider than its spread, is a run to look at before its median is quoted.
 
-Several receivers can listen to one sender, \texttt{rxoffstep receive} on each; their logs follow the sender's: \texttt{rxoffstep-analyse.rb tx.log rx1.log rx2.log}.
+Several receivers can listen to one sender, \texttt{seq receive} on each; their logs follow the sender's: \texttt{seq-analyse.rb tx.log rx1.log rx2.log}.
 Each is analysed on its own, under its path, then together: per further receiver and condition, its advance less the first's, pair by pair over the pairs both made, with the same columns (\texttt{rx} the receiver's place).
 The advance is the sender's, so the difference is 0 within the stamps' noise; one that is not is on a receiver's side.
 A run with the receiver never on has no off time: it is read by its advance and \texttt{rate\_ppm}.
@@ -644,7 +647,7 @@ The host clock's rate is the port's cycle clock's, or 1000000 for \texttt{dw1000
 \texttt{clock\_kind} is \texttt{elapsed} when the clock runs while the core sleeps, \texttt{cpu} when it counts the CPU's own time only, as a Cortex-M DWT does, stopped in WFI: a board's \texttt{cpu} figures are not comparable with a Pi's.
 \texttt{frame} is 1 when a frame was received before the operations, else 0.
 \texttt{opt} is the build's optimisation, \texttt{sched} \texttt{rt} under a real-time policy and \texttt{other} not, \texttt{governor} the CPU frequency governor; \texttt{-} when unknown.
-\texttt{driver}, \texttt{app} and \texttt{firmware} are the \texttt{RXOFFSTEP} banner's (\cref{sec:output-rxoffstep}).
+\texttt{driver}, \texttt{app} and \texttt{firmware} are the \texttt{SEQ} banner's (\cref{sec:output-seq}).
 
 \begin{table}[htbp]
   \centering

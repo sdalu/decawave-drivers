@@ -9,7 +9,7 @@
  * DW1000 probe: Linux/Raspberry Pi application.
  *
  * Where a board's shell offers the roles as `probe` commands, this
- * offers the same (twr init, twr resp, tx, rx, temperature, rxoffstep), the
+ * offers the same (twr init, twr resp, tx, rx, temperature, seq), the
  * dsend, spitime, check and rxclear roles, and the
  * same three read-backs (info, config, power) as one argv-driven run:
  * bring the radio up, run the selected role once, exit; the role's
@@ -54,7 +54,7 @@
 #include <dw1000/dw1000_state.h>
 #include <dw1000/dw1000_version.h>
 #include <dw1000/probe/rxclear.h>
-#include <dw1000/probe/rxoffstep.h>
+#include <dw1000/probe/seq.h>
 #include <dw1000/probe/callbacks.h>
 #include <dw1000/probe/check.h>
 #include <dw1000/probe/osal.h>
@@ -680,30 +680,33 @@ run_temperature(const struct dw1000_probe_params *p)
 }
 
 static int
-run_rxoffstep(const struct dw1000_probe_params *p)
+run_seq_send(const struct dw1000_probe_params *p)
 {
-    if (p->rxoffstep_send) {
-        struct dw1000_probe_rxoffstep_send_result result =
-            dw1000_probe_rxoffstep_send_run(&dw0, &p->rxoffstep, p_node,
-                                            line_buf_append);
-        line_buf_dump();
-        if (result.failed) {
-            WARN("rxoffstep: %s",
-                 result.refusal == DW1000_PROBE_RXOFFSTEP_REFUSED_LEAD
-                 ? "a lead is not above the preamble airtime"
-                 : "the cycle's values cannot run");
-            return EXIT_ERROR;
-        }
-    } else {
-        struct dw1000_probe_rxoffstep_receive_result result =
-            dw1000_probe_rxoffstep_receive_run(&dw0, p->seconds,
-                                               &p->rxoffstep, p_node,
-                                               line_buf_append);
-        line_buf_dump();
-        if (result.failed) {
-            WARN("rxoffstep: failed to start the receiver");
-            return EXIT_ERROR;
-        }
+    struct dw1000_probe_seq_send_result result =
+        dw1000_probe_seq_send_run(&dw0, &p->seq, p_node, line_buf_append);
+
+    line_buf_dump();
+    if (result.failed) {
+        WARN("seq send: %s",
+             result.refusal == DW1000_PROBE_SEQ_REFUSED_LEAD
+             ? "a lead is not above the preamble airtime"
+             : "the cycle's values cannot run");
+        return EXIT_ERROR;
+    }
+    return EXIT_OK;
+}
+
+static int
+run_seq_receive(const struct dw1000_probe_params *p)
+{
+    struct dw1000_probe_seq_receive_result result =
+        dw1000_probe_seq_receive_run(&dw0, p->seconds, &p->seq, p_node,
+                                     line_buf_append);
+
+    line_buf_dump();
+    if (result.failed) {
+        WARN("seq receive: failed to start the receiver");
+        return EXIT_ERROR;
     }
     return EXIT_OK;
 }
@@ -824,8 +827,11 @@ run_role(const struct dw1000_probe_params *p,
     case DW1000_PROBE_ROLE_TEMPERATURE:
         rc = run_temperature(p);
         break;
-    case DW1000_PROBE_ROLE_RXOFFSTEP:
-        rc = run_rxoffstep(p);
+    case DW1000_PROBE_ROLE_SEQ_SEND:
+        rc = run_seq_send(p);
+        break;
+    case DW1000_PROBE_ROLE_SEQ_RECEIVE:
+        rc = run_seq_receive(p);
         break;
     case DW1000_PROBE_ROLE_SPITIME:
         rc = run_spitime(p, id, realtime);
