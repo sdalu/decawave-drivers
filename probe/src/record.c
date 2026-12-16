@@ -36,7 +36,7 @@ _Static_assert(DW1000_PROBE_F_RESP_DIAG   == UINT64_C(0x007f80000),
 	       "DW1000_PROBE_F_RESP_DIAG");
 _Static_assert(DW1000_PROBE_F_INIT_DIAG   == UINT64_C(0x7f8000000),
 	       "DW1000_PROBE_F_INIT_DIAG");
-_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0x7fffffffff),
+_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0x1ffffffffff),
 	       "DW1000_PROBE_F_ALL");
 
 /*===========================================================================*/
@@ -506,6 +506,10 @@ static const struct field twr_fields[] = {
 	  DW1000_PROBE_F_INIT_STD_NOISE, init_std_noise),
     FIELD("init_cir_pwr",      FIELD_U16,
 	  DW1000_PROBE_F_INIT_CIR_PWR, init_cir_pwr),
+    FIELD("resp_max_noise",    FIELD_U16,
+	  DW1000_PROBE_F_RESP_MAX_NOISE, resp_max_noise),
+    FIELD("init_max_noise",    FIELD_U16,
+	  DW1000_PROBE_F_INIT_MAX_NOISE, init_max_noise),
     FIELD("xseq",              FIELD_U32,
 	  0, xseq),
     FIELD("reply",             FIELD_REPLY,
@@ -675,14 +679,14 @@ dw1000_probe_twrr_format(char *buf, size_t len,
                          const struct dw1000_probe_origin *origin)
 {
     const uint64_t p = twrr->present;
-    char b[8][DW1000_PROBE_U16_BUFSZ];
+    char b[9][DW1000_PROBE_U16_BUFSZ];
     char us[DW1000_PROBE_U32_BUFSZ];
 
     return (size_t)snprintf(buf, len,
 	"TWRR xseq=%lu heard=%s sent=%s"
 	" final_rxpacc=%s final_rxpacc_nosat=%s final_fp_index=%s"
 	" final_fp_ampl1=%s final_fp_ampl2=%s final_fp_ampl3=%s"
-	" final_std_noise=%s final_cir_pwr=%s"
+	" final_std_noise=%s final_cir_pwr=%s final_max_noise=%s"
 	" reply=%s reply_us=%s"
 	" node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
 	(unsigned long)twrr->xseq,
@@ -696,6 +700,7 @@ dw1000_probe_twrr_format(char *buf, size_t len,
 	FMT_FINAL(b[5], DW1000_PROBE_TWRR_F_FP_AMPL3,     final_fp_ampl3),
 	FMT_FINAL(b[6], DW1000_PROBE_TWRR_F_STD_NOISE,    final_std_noise),
 	FMT_FINAL(b[7], DW1000_PROBE_TWRR_F_CIR_PWR,      final_cir_pwr),
+	FMT_FINAL(b[8], DW1000_PROBE_TWRR_F_MAX_NOISE,    final_max_noise),
 	dw1000_probe_reply_name(twrr->reply),
 	fmt_reply_us(us, sizeof(us), twrr->reply, twrr->reply_us),
 	fmt_str(origin->node),

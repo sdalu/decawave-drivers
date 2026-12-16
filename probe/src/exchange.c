@@ -58,7 +58,7 @@
  * PADDING (dw1000_probe_twr_params::len): a frame an end sends goes
  * out zero-padded to the PSDU length it was given when it is shorter
  * than that, the pad after the frame's own fields; a frame already at
- * least that long goes out as it is (REPORT, 60 octets, is never cut).
+ * least that long goes out as it is (REPORT, 62 octets, is never cut).
  * So the length the receiver demodulates is the run's setting for every
  * frame the setting reaches. Each end pads what it sends, by its own
  * setting. A receiver asks a frame only for a minimum length
@@ -149,9 +149,9 @@
  * POLL's eight receive diagnostics, dw1000_rx_get_diagnostics(), raw,
  * in the order the record prints them, under one presence bit), then
  * how the responder timed its RESPONSE, one octet (the
- * dw1000_probe_reply_t), and its reply time in microseconds, 4. The
- * reply fields come last so that every field before them keeps its
- * offset. The
+ * dw1000_probe_reply_t), its reply time in microseconds, 4, and the
+ * POLL's LDE threshold, 2 (dw1000_rx_get_lde_threshold(), raw, under
+ * its own presence bit). The
  * presence word says which of the optional fields carry a value: t_rf
  * is absent from a single-sided exchange, and either power when the
  * chip had no estimate for the POLL (see dw1000_probe_pack_power()). A
@@ -168,13 +168,15 @@
 #define REPORT_OFF_DIAG     25  /* the first of the eight, 2 bytes each */
 #define REPORT_OFF_REPLY    41
 #define REPORT_OFF_REPLY_US 42
-#define REPORT_LEN          46
+#define REPORT_OFF_MAX_NOISE 46
+#define REPORT_LEN          48
 
 #define REPORT_HAS_T_RF   (1u << 0)
 #define REPORT_HAS_RX     (1u << 1)
 #define REPORT_HAS_FP     (1u << 2)
 #define REPORT_HAS_DIE    (1u << 3)
 #define REPORT_HAS_DIAG   (1u << 4)
+#define REPORT_HAS_MAX_NOISE (1u << 5)
 
 _Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH <= FRAME_MAX,
                "a REPORT and its CRC must fit FRAME_MAX");
@@ -764,6 +766,7 @@ report_encode(uint8_t *buf, uint32_t xseq, uint16_t dst, uint16_t src,
     put_u16le(&w[REPORT_OFF_DIAG + 7 * 2], poll->diag.cir_pwr);
     w[REPORT_OFF_REPLY] = (uint8_t)f->reply;
     put_u32le(&w[REPORT_OFF_REPLY_US], f->reply_us);
+    put_u16le(&w[REPORT_OFF_MAX_NOISE], poll->max_noise);
 }
 
 /* Read the payload of a REPORT capture into @p rec and set the
@@ -811,6 +814,10 @@ report_decode(struct dw1000_probe_record *rec,
         rec->resp_std_noise    = get_u16le(&d[6 * 2]);
         rec->resp_cir_pwr      = get_u16le(&d[7 * 2]);
         rec->present          |= DW1000_PROBE_F_RESP_DIAG;
+    }
+    if (present & REPORT_HAS_MAX_NOISE) {
+        rec->resp_max_noise = get_u16le(&w[REPORT_OFF_MAX_NOISE]);
+        rec->present       |= DW1000_PROBE_F_RESP_MAX_NOISE;
     }
     /* A mode this end does not know is no mode: absent, not invalid. */
     if (w[REPORT_OFF_REPLY] < DW1000_PROBE_REPLY__COUNT) {
@@ -942,8 +949,8 @@ enum resp_outcome {
     RESP_REPORT_FAILED,  /* the REPORT could not be sent                   */
 };
 
-/* The FINAL's eight receive diagnostics into the TWRR line, which then
- * says the POLL and the FINAL were heard. */
+/* The FINAL's eight receive diagnostics and LDE threshold into the TWRR
+ * line, which then says the POLL and the FINAL were heard. */
 static void
 twrr_from_final(struct dw1000_probe_twrr *twrr,
                 const struct rx_capture *final)
@@ -957,6 +964,7 @@ twrr_from_final(struct dw1000_probe_twrr *twrr,
     twrr->final_fp_ampl3     = final->diag.fp_ampl3;
     twrr->final_std_noise    = final->diag.std_noise;
     twrr->final_cir_pwr      = final->diag.cir_pwr;
+    twrr->final_max_noise    = final->max_noise;
     twrr->present            = DW1000_PROBE_TWRR_F_ALL;
 }
 
@@ -972,9 +980,9 @@ report_poll_fields(const struct rx_capture *poll, uint16_t *rx,
         present |= REPORT_HAS_RX;
     if (dw1000_probe_pack_power(poll->power_firstpath_dbm, fp))
         present |= REPORT_HAS_FP;
-    /* The POLL's diagnostics, taken with it: a void read, so always
-     * there. */
-    present |= REPORT_HAS_DIAG;
+    /* The POLL's diagnostics and LDE threshold, taken with it: void
+     * reads, so always there. */
+    present |= REPORT_HAS_DIAG | REPORT_HAS_MAX_NOISE;
     return present;
 }
 
@@ -1285,6 +1293,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
     _dw1000_probe_events_start(dw);
     heard_reset();
     cir_start(params, FRAME_TYPE_POLL, FRAME_TYPE_FINAL);
+    _dw1000_probe_capture_max_noise_set(true);
 
     /* What radio this run has and what it was given, then READY: all
      * safe to emit directly, no exchange being in flight yet. */
@@ -1351,6 +1360,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
                            result.polled, result.answered,
                            result.report_failed, result.reply_late);
     cir_end(&origin);
+    _dw1000_probe_capture_max_noise_set(false);
     return result;
 }
 
@@ -1390,6 +1400,8 @@ record_from_response(struct dw1000_probe_record *rec,
     rec->init_std_noise    = response->diag.std_noise;
     rec->init_cir_pwr      = response->diag.cir_pwr;
     rec->present          |= DW1000_PROBE_F_INIT_DIAG;
+    rec->init_max_noise    = response->max_noise;
+    rec->present          |= DW1000_PROBE_F_INIT_MAX_NOISE;
 
     /* The two registers the timing tracking offset below is computed
      * from, raw: RXTOFS sign-extended by the driver, RXTTCKI as read, 0
@@ -1568,6 +1580,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     _dw1000_probe_events_start(dw);
     heard_reset();
     cir_start(params, FRAME_TYPE_RESPONSE, FRAME_TYPE_REPORT);
+    _dw1000_probe_capture_max_noise_set(true);
     _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_TWR_INIT);
     ran.twr = *params;
     dw1000_probe_setup_emit(dw, &ran, node_name,
@@ -1633,5 +1646,6 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
                            "attempted=%" PRIu32 " ok=%" PRIu32,
                            result.attempted, result.ok);
     cir_end(&origin);
+    _dw1000_probe_capture_max_noise_set(false);
     return result;
 }

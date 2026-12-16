@@ -138,6 +138,8 @@ struct dw1000_emulation_rx_diagnostics {
     uint16_t fp_ampl3;          /* RX_FQUAL.FP_AMPL3 (UM 7.2.20)        */
     uint16_t std_noise;         /* RX_FQUAL.STD_NOISE (UM 7.2.20)       */
     uint16_t cir_pwr;           /* RX_FQUAL.CIR_PWR (UM 7.2.20)         */
+    uint16_t lde_thresh;        /* LDE_THRESH (UM 7.2.47.1), outside the
+                                   swinging set, as rxpacc_nosat       */
 };
 
 /**

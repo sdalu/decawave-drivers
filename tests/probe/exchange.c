@@ -360,6 +360,7 @@ struct stub {
 #define PEER_TEMP   (-150)          /* -1.50 degrees: sign extension */
 #define PEER_VBAT   3296
 #define PEER_RX     8125            /* -81.25 dBm                    */
+#define PEER_MAX_NOISE 3201         /* REPORT's LDE_THRESH            */
 
 /* The responder's eight receive diagnostics, as REPORT's payload octets
  * 25 to 40 carry them, and the initiator's own, the model's for every frame it
@@ -374,11 +375,13 @@ static const struct dw1000_emulation_rx_diagnostics final_diag = {
     .rxpacc   = 881,   .rxpacc_nosat = 882,
     .fp_index = 46100, .fp_ampl1 = 10001, .fp_ampl2 = 10002,
     .fp_ampl3 = 10003, .std_noise = 71,   .cir_pwr = 21001,
+    .lde_thresh = 3301,
 };
 static const struct dw1000_emulation_rx_diagnostics init_diag = {
     .rxpacc   = 993,   .rxpacc_nosat = 994,
     .fp_index = 47900, .fp_ampl1 = 11001, .fp_ampl2 = 11002,
     .fp_ampl3 = 11003, .std_noise = 59,   .cir_pwr = 22001,
+    .lde_thresh = 3401,
 };
 
 /* The accumulator content the CIR steps give every frame, NULL for
@@ -509,8 +512,9 @@ frame_xseq(const uint8_t *f)
  * at 0, t_sr at 5, t_rf at 10 (5 bytes each), then 2 bytes each:
  * temperature at 15, voltage 17, receive power 19, first-path power 21,
  * presence 23 (bit 0 t_rf, bit 1 rx, bit 2 fp, bit 3 die, bit 4
- * diagnostics), then the eight receive diagnostics from 25, the reply
- * mode at 41 (1 byte) and the reply time at 42 (4 bytes). 46 bytes.
+ * diagnostics, bit 5 LDE threshold), then the eight receive diagnostics
+ * from 25, the reply mode at 41 (1 byte), the reply time at 42 (4 bytes)
+ * and the LDE threshold at 46 (2 bytes). 48 bytes.
  * The first-path power is left absent, to see it printed `-`. */
 /* The length, without the FCS, the stand-in sends a frame of @p len
  * octets at: padded to peer_pad when that is set. Its frame buffers are
@@ -555,7 +559,7 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
     put_u16le(&f[n + 19], PEER_RX);
     put_u16le(&f[n + 21], 0);
     put_u16le(&f[n + 23],
-	      (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u) | 16u);
+	      (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u) | 16u | 32u);
     for (i = 0; i < 8; i++)
 	put_u16le(&f[n + 25 + i * 2], peer_diag[i]);
     pthread_mutex_lock(&s->lock);
@@ -563,7 +567,8 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
     put_u16le(&f[n + 42], (uint16_t)s->report_reply_us);
     put_u16le(&f[n + 44], (uint16_t)(s->report_reply_us >> 16));
     pthread_mutex_unlock(&s->lock);
-    stub_deliver(s, peer, peerlen, f, peer_len(s, 12 + 46));
+    put_u16le(&f[n + 46], PEER_MAX_NOISE);
+    stub_deliver(s, peer, peerlen, f, peer_len(s, 12 + 48));
 }
 
 /* A host that does not drain its receive buffers: armed by a step, the
@@ -1805,6 +1810,28 @@ step_resp_twrr_full(struct stub *s)
 	    return REASON("%s=%ld, want %u: %s", key, field(lines[0], key),
 			  (unsigned)mine[k], lines[0]);
     }
+    /* And the FINAL's LDE threshold, the model's for it. */
+    if (field(lines[0], "final_max_noise") != (long)final_diag.lde_thresh)
+	return REASON("final_max_noise, want %u: %s",
+		      (unsigned)final_diag.lde_thresh, lines[0]);
+    /* The REPORT carries the POLL's, at 46, the model's for it. */
+    {
+	uint8_t  f[FRAME_MAX];
+	size_t   len;
+	unsigned got;
+
+	pthread_mutex_lock(&s->lock);
+	len = s->report_len;
+	memcpy(f, s->report_frame, sizeof(f));
+	pthread_mutex_unlock(&s->lock);
+	got = len >= 12 + 48 ? (unsigned)f[12 + 46] |
+			       ((unsigned)f[12 + 47] << 8) : 0;
+	if (len < 12 + 48 || got != init_diag.lde_thresh ||
+	    !(f[12 + 23] & 32u))
+	    return REASON("REPORT's LDE threshold %u (%zu octets, presence"
+			  " 0x%02x), want %u", got, len, f[12 + 23],
+			  (unsigned)init_diag.lde_thresh);
+    }
     return NULL;
 }
 
@@ -1953,6 +1980,11 @@ step_init_resolves(struct stub *s)
 				  field(l, key), (unsigned)mine[k], l);
 	    }
 	}
+	/* The two LDE thresholds: REPORT's for the POLL, the model's
+	 * for the RESPONSE. */
+	if (field(l, "resp_max_noise") != PEER_MAX_NOISE ||
+	    field(l, "init_max_noise") != (long)init_diag.lde_thresh)
+	    return REASON("record %u, the max_noise pair: %s", i, l);
     }
     if (field(lines[3], "of") != 3 || field(lines[3], "ok") != 3 ||
 	!has(lines[3], "role=twr end=init"))
@@ -2402,7 +2434,7 @@ step_init_interval(struct stub *s)
     return NULL;
 }
 
-/* The padded length the steps below run at: between REPORT's 60 and a
+/* The padded length the steps below run at: between REPORT's 62 and a
  * standard frame's 127, and no frame's own length. */
 #define PAYLOAD_TEST 100
 
@@ -2580,7 +2612,7 @@ step_init_payload(struct stub *s)
 
 /* --len at the responder: a frame is padded to L only when it is
  * shorter, so its RESPONSE is max(14, L) octets on the medium and its
- * REPORT max(60, L), where without it they are 14 and 60; L is swept
+ * REPORT max(62, L), where without it they are 14 and 62; L is swept
  * across both frames' own lengths and either side of REPORT's. A padded
  * POLL and a padded FINAL are taken, their pad ignored; and the
  * exchange completes, the REPORT sent. */
@@ -2588,12 +2620,12 @@ static const char *
 step_resp_payload(struct stub *s)
 {
     static const struct { uint8_t len; size_t resp, report; } t[] = {
-	{ 0,            12 + DW1000_CRC_LENGTH, 12 + 46 + DW1000_CRC_LENGTH },
-	{ 14,           14,                     60                          },
-	{ 20,           20,                     60                          },
-	{ 59,           59,                     60                          },
-	{ 60,           60,                     60                          },
-	{ 61,           61,                     61                          },
+	{ 0,            12 + DW1000_CRC_LENGTH, 12 + 48 + DW1000_CRC_LENGTH },
+	{ 14,           14,                     62                          },
+	{ 20,           20,                     62                          },
+	{ 61,           61,                     62                          },
+	{ 62,           62,                     62                          },
+	{ 63,           63,                     63                          },
 	{ PAYLOAD_TEST, PAYLOAD_TEST,           PAYLOAD_TEST                },
 	{ 127,          127,                    127                         },
     };
@@ -2966,9 +2998,9 @@ reply_holds(struct stub *s, const char *line, dw1000_probe_reply_t reply,
     len = s->report_len;
     memcpy(f, s->report_frame, sizeof(f));
     pthread_mutex_unlock(&s->lock);
-    if (len < 12 + 46)
+    if (len < 12 + 48)
 	return REASON("REPORT of %zu octets, wanted %d at least", len,
-		      12 + 46);
+		      12 + 48);
     for (b = 0; b < 5; b++) {
 	t_rp |= (uint64_t)f[12 + b] << (8 * b);
 	t_sr |= (uint64_t)f[12 + 5 + b] << (8 * b);

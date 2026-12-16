@@ -82,6 +82,7 @@ case_complete_record(void)
 	" init_rxpacc=993 init_rxpacc_nosat=994 init_fp_index=47900"
 	" init_fp_ampl1=11001 init_fp_ampl2=11002 init_fp_ampl3=11003"
 	" init_std_noise=59 init_cir_pwr=22001"
+	" resp_max_noise=3001 init_max_noise=3002"
 	" xseq=4100 reply=lead reply_us=8000"
 	" status=ok node=D4 role=twr end=resp run=r1";
     struct dw1000_probe_record r = {
@@ -104,6 +105,7 @@ case_complete_record(void)
 	.init_fp_index = 47900, .init_fp_ampl1 = 11001,
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
+	.resp_max_noise = 3001, .init_max_noise = 3002,
 	.xseq = 4100,
 	.reply = DW1000_PROBE_REPLY_LEAD, .reply_us = 8000,
     };
@@ -195,6 +197,7 @@ case_cleared_bits(void)
 	.init_fp_index = 47900, .init_fp_ampl1 = 11001,
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
+	.resp_max_noise = 3001, .init_max_noise = 3002,
 	.reply = DW1000_PROBE_REPLY_LEAD, .reply_us = 8000,
     };
     struct dw1000_probe_origin o = {
@@ -244,6 +247,8 @@ case_cleared_bits(void)
 	{ DW1000_PROBE_F_INIT_FP_AMPL3,     "init_fp_ampl3"     },
 	{ DW1000_PROBE_F_INIT_STD_NOISE,    "init_std_noise"    },
 	{ DW1000_PROBE_F_INIT_CIR_PWR,      "init_cir_pwr"      },
+	{ DW1000_PROBE_F_RESP_MAX_NOISE,    "resp_max_noise"    },
+	{ DW1000_PROBE_F_INIT_MAX_NOISE,    "init_max_noise"    },
     };
     char full[DW1000_PROBE_RECORD_MAX];
     char want[DW1000_PROBE_RECORD_MAX];
@@ -309,6 +314,7 @@ case_each_field_alone(void)
 	" init_rxpacc=- init_rxpacc_nosat=- init_fp_index=-"
 	" init_fp_ampl1=- init_fp_ampl2=- init_fp_ampl3=-"
 	" init_std_noise=- init_cir_pwr=-"
+	" resp_max_noise=- init_max_noise=-"
 	" xseq=4100 reply=- reply_us=-"
 	" status=no-final node=D4 role=twr end=init run=r1";
     const struct dw1000_probe_record base = {
@@ -331,6 +337,7 @@ case_each_field_alone(void)
 	.init_fp_index = 47900, .init_fp_ampl1 = 11001,
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
+	.resp_max_noise = 3001, .init_max_noise = 3002,
 	.xseq = 4100,
 	.reply = DW1000_PROBE_REPLY_WAIT, .reply_us = 7001,
     };
@@ -378,6 +385,8 @@ case_each_field_alone(void)
 	{ DW1000_PROBE_F_INIT_FP_AMPL3,     "init_fp_ampl3",     "11003"   },
 	{ DW1000_PROBE_F_INIT_STD_NOISE,    "init_std_noise",    "59"      },
 	{ DW1000_PROBE_F_INIT_CIR_PWR,      "init_cir_pwr",      "22001"   },
+	{ DW1000_PROBE_F_RESP_MAX_NOISE,    "resp_max_noise",    "3001"    },
+	{ DW1000_PROBE_F_INIT_MAX_NOISE,    "init_max_noise",    "3002"    },
     };
     char want[DW1000_PROBE_RECORD_MAX];
     char buf[DW1000_PROBE_RECORD_MAX];
@@ -1309,6 +1318,7 @@ case_record_widest(void)
     r.init_rxpacc = r.init_rxpacc_nosat = r.init_fp_index = UINT16_MAX;
     r.init_fp_ampl1 = r.init_fp_ampl2 = r.init_fp_ampl3 = UINT16_MAX;
     r.init_std_noise = r.init_cir_pwr = UINT16_MAX;
+    r.resp_max_noise = r.init_max_noise = UINT16_MAX;
     r.reply_us       = UINT32_MAX;
 
     for (role = 0; role < DW1000_PROBE_ROLE__COUNT; role++)
@@ -1344,6 +1354,7 @@ static const struct dw1000_probe_twrr twrr_base = {
     .final_fp_index = 48000, .final_fp_ampl1 = 12001,
     .final_fp_ampl2 = 12002, .final_fp_ampl3 = 12003,
     .final_std_noise = 61, .final_cir_pwr = 23001,
+    .final_max_noise = 3003,
     .reply = DW1000_PROBE_REPLY_LEAD, .reply_us = 8000,
 };
 
@@ -1354,14 +1365,14 @@ case_twrr_complete(void)
 	"TWRR xseq=4100 heard=pf sent=rt"
 	" final_rxpacc=1021 final_rxpacc_nosat=1022 final_fp_index=48000"
 	" final_fp_ampl1=12001 final_fp_ampl2=12002 final_fp_ampl3=12003"
-	" final_std_noise=61 final_cir_pwr=23001"
+	" final_std_noise=61 final_cir_pwr=23001 final_max_noise=3003"
 	" reply=lead reply_us=8000"
 	" node=D4 role=twr end=resp run=r1";
     static const char poll_only[] =
 	"TWRR xseq=4100 heard=p sent=none"
 	" final_rxpacc=- final_rxpacc_nosat=- final_fp_index=-"
 	" final_fp_ampl1=- final_fp_ampl2=- final_fp_ampl3=-"
-	" final_std_noise=- final_cir_pwr=-"
+	" final_std_noise=- final_cir_pwr=- final_max_noise=-"
 	" reply=immediate reply_us=-"
 	" node=D4 role=twr end=resp run=r1";
     static const char response[] = " heard=p sent=r final_rxpacc=- ";
@@ -1416,6 +1427,7 @@ case_twrr_cleared_bits(void)
 	{ DW1000_PROBE_TWRR_F_FP_AMPL3,     "final_fp_ampl3"     },
 	{ DW1000_PROBE_TWRR_F_STD_NOISE,    "final_std_noise"    },
 	{ DW1000_PROBE_TWRR_F_CIR_PWR,      "final_cir_pwr"      },
+	{ DW1000_PROBE_TWRR_F_MAX_NOISE,    "final_max_noise"    },
     };
     char full[DW1000_PROBE_TWRR_MAX];
     char want[DW1000_PROBE_TWRR_MAX];
@@ -1466,7 +1478,7 @@ case_twrr_widest(void)
     r.present = DW1000_PROBE_TWRR_F_ALL;
     r.final_rxpacc = r.final_rxpacc_nosat = r.final_fp_index = UINT16_MAX;
     r.final_fp_ampl1 = r.final_fp_ampl2 = r.final_fp_ampl3 = UINT16_MAX;
-    r.final_std_noise = r.final_cir_pwr = UINT16_MAX;
+    r.final_std_noise = r.final_cir_pwr = r.final_max_noise = UINT16_MAX;
     r.reply_us        = UINT32_MAX;
 
     for (role = 0; role < DW1000_PROBE_ROLE__COUNT; role++)

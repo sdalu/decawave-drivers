@@ -693,6 +693,7 @@ TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     init_ttck_ppm=-1.712 init_rxtofs=57 init_rxttcki=33292288
     init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
+    resp_max_noise=… init_max_noise=…
     xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr end=init run=-
 STATS tx_power_db=7.5 … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
       init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c role=twr end=init run=-
@@ -756,14 +757,14 @@ loss can be given a direction, which the initiator's record alone
 cannot do:
 
 ```text
-TWRR xseq=2 heard=pf sent=rt final_rxpacc=… … final_cir_pwr=… reply=lead reply_us=8000 node=rpi-d role=twr end=resp run=-
+TWRR xseq=2 heard=pf sent=rt final_rxpacc=… … final_cir_pwr=… final_max_noise=… reply=lead reply_us=8000 node=rpi-d role=twr end=resp run=-
 ```
 
 `heard` is `p` for the POLL alone and `pf` when the FINAL came too
 (single-sided, `p` always); `sent` is `none` for nothing, `r` for the
-RESPONSE and `rt` for the RESPONSE and the REPORT. The eight `final_`
-values are the FINAL's receive diagnostics, as the `resp_` and `init_`
-ones of the `TWR` line, and `-` when no FINAL was heard. `reply=` and
+RESPONSE and `rt` for the RESPONSE and the REPORT. The nine `final_`
+values are the FINAL's receive diagnostics and `LDE_THRESH`, as the
+`resp_` and `init_` ones of the `TWR` line, and `-` when no FINAL was heard. `reply=` and
 `reply_us=` are this responder's reply timing, as on the `TWR` line.
 Each node logs
 what it heard under the exchange number, and the two logs are joined
@@ -864,7 +865,12 @@ User Manual section gives each one's units:
 | `cir_pwr`                | `RX_FQUAL.CIR_PWR`   | 7.2.20 |
 
 `rxpacc` is before the SFD adjustment the power estimate applies, so
-`X_rx` and `X_fp` can be recomputed from the six they rest on.
+`X_rx` and `X_fp` can be recomputed from the six they rest on. After
+the sixteen, `resp_max_noise` and `init_max_noise` are `LDE_THRESH`
+(UM 7.2.47.1) on the same two frames, raw: the driver's `max_noise`
+(`dw1000_rx_get_lde_threshold()`). Like `rxpacc_nosat` it is outside
+the double buffered swinging set, the driver's sample for the frame,
+0 when the driver reports it lost.
 
 `xseq` is the exchange number the frames carried, 32 bits: `seq`
 counts the recorded exchanges, `xseq` every one, the warm-up included,
@@ -1159,7 +1165,7 @@ like any other and never reads the pad.
 | POLL     | initiator | 14       | the initiator's `--len` |
 | RESPONSE | responder | 14       | the responder's `--len` |
 | FINAL    | initiator | 14       | the initiator's `--len` (double-sided only) |
-| REPORT   | responder | 60       | the responder's `--len` |
+| REPORT   | responder | 62       | the responder's `--len` |
 
 Each end pads what it sends, by its own option: the responder does not
 copy the POLL's length. The exchange completes whatever each end is
@@ -1171,22 +1177,22 @@ RESPONSE, on which the initiator reads `init_ttck_ppm` and
 The range is 14 to 127. 14 is the shortest frame either exchange sends
 (POLL, RESPONSE and FINAL: a 12-octet header and the CRC), so a smaller
 value would pad nothing; 127 is a standard frame, the most a chip takes
-without the proprietary long-frame mode. REPORT is 60 (the header, a
-46-octet payload, the CRC), so a value below 60 pads RESPONSE and leaves
-REPORT at 60, and a value above pads both:
+without the proprietary long-frame mode. REPORT is 62 (the header, a
+48-octet payload, the CRC), so a value below 62 pads RESPONSE and leaves
+REPORT at 62, and a value above pads both:
 
 | `--len`     | POLL, FINAL (initiator) | RESPONSE, REPORT (responder) |
 | ----------: | ----------------------: | ---------------------------: |
-| 0 (default) |                  14, 14 |                       14, 60 |
-|          20 |                  20, 20 |                       20, 60 |
-|          59 |                  59, 59 |                       59, 60 |
-|          60 |                  60, 60 |                       60, 60 |
+| 0 (default) |                  14, 14 |                       14, 62 |
+|          20 |                  20, 20 |                       20, 62 |
+|          61 |                  61, 61 |                       61, 62 |
+|          62 |                  62, 62 |                       62, 62 |
 |         100 |                100, 100 |                     100, 100 |
 
 A RESPONSE of chosen length is what sizes the frame sent right after a
 reception, the one the long-frame loss (`DW1000.md`, "A long frame sent
 more than about 100 µs after a TRXOFF loses its data") is measured
-against: sweep the responder's `--len` from 14 to 60 and the REPORT stays the same
+against: sweep the responder's `--len` from 14 to 62 and the REPORT stays the same
 while the RESPONSE grows. A value outside the range is refused before
 the chip is touched. Without the option every frame goes at its own
 length, as the table above says, and the `SETUP` line has no

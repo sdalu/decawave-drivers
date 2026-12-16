@@ -603,9 +603,9 @@ Four choices:
   stands for the initiator's, which the shell does not change.
   `dw1000_probe_twr_params_valid()` checks the part with no airtime,
   `dw1000_probe_twr_reply_range()` the rest once the radio is up.
-- **REPORT carries the mode, last.** One octet of mode and four of
-  `reply_us` after the receive diagnostics: every field before keeps
-  its offset. REPORT is 60 octets with them, so 60 is the shortest
+- **REPORT carries the mode.** One octet of mode and four of
+  `reply_us` after the receive diagnostics, then the POLL's LDE
+  threshold. REPORT is 62 octets with them, so 62 is the shortest
   `--len` that gives every frame of the exchange one length. The initiator, which takes no option, prints
   what REPORT said; the responder prints its own on `READY` and on
   every `TWRR` line. FINAL, the initiator's, is not affected.
@@ -817,6 +817,12 @@ compute another. Each has its own presence bit and prints `-` when its
 frame's values never reached the record. The responder's eight travel
 in REPORT, payload octets 25 to 40 after the presence word at 23,
 taken when the POLL was captured.
+
+Two more follow, `resp_max_noise= init_max_noise=`: `LDE_THRESH` (UM
+7.2.47.1) on the same frames, raw, read only while a twr role runs (one
+register read more a frame single buffered, the driver's sample double
+buffered). The responder's travels in REPORT's last two payload octets,
+under a presence bit of its own.
 
 The last of the probe's own fields are the exchange number the frames
 carried and the responder's reply timing, as REPORT stated it:

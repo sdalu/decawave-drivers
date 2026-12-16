@@ -227,6 +227,8 @@ const char *dw1000_probe_reply_name(dw1000_probe_reply_t reply);
 #define DW1000_PROBE_F_INIT_RXTOFS       (UINT64_C(1) << 36)
 #define DW1000_PROBE_F_INIT_RXTTCKI      (UINT64_C(1) << 37)
 #define DW1000_PROBE_F_REPLY             (UINT64_C(1) << 38)
+#define DW1000_PROBE_F_RESP_MAX_NOISE    (UINT64_C(1) << 39)
+#define DW1000_PROBE_F_INIT_MAX_NOISE    (UINT64_C(1) << 40)
 
 /** @brief The four instants a single-sided exchange yields: t_sp, t_rp,
  *         t_sr, t_rr. */
@@ -264,6 +266,7 @@ const char *dw1000_probe_reply_name(dw1000_probe_reply_t reply);
      DW1000_PROBE_F_INIT_IVL |                                           \
      DW1000_PROBE_F_INIT_RXTOFS | DW1000_PROBE_F_INIT_RXTTCKI |          \
      DW1000_PROBE_F_RESP_DIAG | DW1000_PROBE_F_INIT_DIAG |               \
+     DW1000_PROBE_F_RESP_MAX_NOISE | DW1000_PROBE_F_INIT_MAX_NOISE |     \
      DW1000_PROBE_F_REPLY)
 
 /*===========================================================================*/
@@ -352,6 +355,12 @@ const char *dw1000_probe_reply_name(dw1000_probe_reply_t reply);
  * redo the estimate, or another one. Neither side's is the reference
  * instrument's; all sixteen are appended.
  *
+ * After them, `resp_max_noise` and `init_max_noise`: LDE_THRESH (UM
+ * 7.2.47.1), raw, on the same two frames, from
+ * dw1000_rx_get_lde_threshold(), the driver's `max_noise`. Like
+ * `X_rxpacc_nosat`, it is outside the double buffered swinging set: the
+ * driver's sample for the frame, 0 when it reports it lost.
+ *
  * @p xseq is the exchange number the frames carried: the initiator's
  * attempt count, warm-up attempts included, 32 bits, where @p seq counts
  * the recorded attempts alone. It joins this record to a line the
@@ -425,6 +434,8 @@ struct dw1000_probe_record {
     uint16_t init_fp_ampl3;
     uint16_t init_std_noise;
     uint16_t init_cir_pwr;
+    uint16_t resp_max_noise;    /**< LDE_THRESH on the POLL, raw        */
+    uint16_t init_max_noise;    /**< LDE_THRESH on the RESPONSE, raw    */
 
     uint32_t xseq;              /**< exchange number on the wire         */
 
@@ -648,13 +659,13 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  *        origin's `node` and `run` are each at most 64 bytes.
  *
  * Every numeric field at its widest plus slack: the widest line is a
- * TWR one, 1004 bytes with its NUL left out, under the role, status and
+ * TWR one, 1048 bytes with its NUL left out, under the role, status and
  * reply names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and
  * truncation is visible in the return value.
  */
-#define DW1000_PROBE_RECORD_MAX 1018
+#define DW1000_PROBE_RECORD_MAX 1062
 
 /*===========================================================================*/
 /* The responder's per-exchange line                                         */
@@ -688,7 +699,7 @@ const char *dw1000_probe_twrr_sent_name(dw1000_probe_twrr_sent_t sent);
 
 /**
  * @brief Which of a TWRR line's FINAL values were heard: one bit per
- *        field, a clear bit printing `-`. All eight are absent together
+ *        field, a clear bit printing `-`. All nine are absent together
  *        when no FINAL came, and each has its own bit all the same, so
  *        that a field is absent in the one way every other field is.
  */
@@ -700,8 +711,9 @@ const char *dw1000_probe_twrr_sent_name(dw1000_probe_twrr_sent_t sent);
 #define DW1000_PROBE_TWRR_F_FP_AMPL3      UINT32_C(0x20)
 #define DW1000_PROBE_TWRR_F_STD_NOISE     UINT32_C(0x40)
 #define DW1000_PROBE_TWRR_F_CIR_PWR       UINT32_C(0x80)
-/** @brief All eight. */
-#define DW1000_PROBE_TWRR_F_ALL           UINT32_C(0xff)
+#define DW1000_PROBE_TWRR_F_MAX_NOISE     UINT32_C(0x100)
+/** @brief All nine. */
+#define DW1000_PROBE_TWRR_F_ALL           UINT32_C(0x1ff)
 
 /**
  * @brief One exchange as the responder saw it: a POLL it heard.
@@ -711,7 +723,8 @@ const char *dw1000_probe_twrr_sent_name(dw1000_probe_twrr_sent_t sent);
  * #DW1000_PROBE_STATUS_NO_RESPONSE): the initiator's record joined to
  * this line by @p xseq, the exchange number the frames carried. The
  * `final_` values are dw1000_rx_get_diagnostics() of the FINAL, raw, in
- * the units of the `resp_` and `init_` ones of the TWR line.
+ * the units of the `resp_` and `init_` ones of the TWR line, and its
+ * LDE_THRESH (`final_max_noise`), as `resp_max_noise` is the POLL's.
  */
 struct dw1000_probe_twrr {
     uint32_t xseq;              /**< exchange number on the wire         */
@@ -727,6 +740,7 @@ struct dw1000_probe_twrr {
     uint16_t final_fp_ampl3;
     uint16_t final_std_noise;
     uint16_t final_cir_pwr;
+    uint16_t final_max_noise;   /**< LDE_THRESH, raw                     */
 
     dw1000_probe_reply_t reply; /**< how this responder timed RESPONSE */
     uint32_t reply_us;          /**< ... its reply time, us; 0 for
@@ -737,7 +751,7 @@ struct dw1000_probe_twrr {
  * @brief Write the `TWRR xseq=...` line for one exchange the responder
  *        heard.
  *
- * Keys, in order: `xseq=` `heard=` `sent=` the eight `final_` values,
+ * Keys, in order: `xseq=` `heard=` `sent=` the nine `final_` values,
  * `reply=` `reply_us=` (`-` for `immediate`), then `node=` `role=`
  * `run=`. Same contract as
  * dw1000_probe_record_format(), and the same reason for it living here.
@@ -750,9 +764,9 @@ size_t dw1000_probe_twrr_format(char *buf, size_t len,
  * @brief Enough for any TWRR line, PROVIDED the origin's `node` and
  *        `run` are each at most 64 bytes: every value at 65535, `xseq`
  *        at 4294967295, `reply_us` too, the longest role name, and
- *        slack: 397 bytes with its NUL left out.
+ *        slack: 421 bytes with its NUL left out.
  */
-#define DW1000_PROBE_TWRR_MAX 416
+#define DW1000_PROBE_TWRR_MAX 440
 
 /*===========================================================================*/
 /* The channel impulse response of a frame                                   */

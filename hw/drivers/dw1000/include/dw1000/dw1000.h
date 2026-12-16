@@ -3633,6 +3633,23 @@ void dw1000_rx_get_info(dw1000_t *dw, dw1000_rxinfo_t *rxinfo);
  */
 void dw1000_rx_get_diagnostics(dw1000_t *dw, dw1000_rxdiag_t *diag);
 
+/**
+ * @brief Read the frame's LDE threshold, LDE_THRESH (UM §7.2.47.1)
+ *
+ * @details What @p dw1000_rx_get_info() gives as @p max_noise, without
+ *          the other registers it reads: in double buffered mode the
+ *          value dw1000_process_events() sampled for the frame, no SPI
+ *          access; single buffered, one register read.
+ *
+ * @note   It is lost, and reads 0, as @p dw1000_rx_get_info() says of
+ *         @p max_noise.
+ *
+ * @param [in]  dw      driver context
+ *
+ * @return LDE_THRESH, raw
+ */
+uint16_t dw1000_rx_get_lde_threshold(dw1000_t *dw);
+
 
 /**
  * @brief Get the receiver's time tracking of the frame, raw

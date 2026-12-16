@@ -15,7 +15,8 @@ groups, in this order:
     (\cref{tab:record-reference});
   \item seven fields of the probe's own (\cref{tab:record-own});
   \item sixteen receive diagnostics, eight per side
-    (\cref{tab:record-diag});
+    (\cref{tab:record-diag}), then \texttt{resp\_max\_noise} and
+    \texttt{init\_max\_noise} (\cref{sec:record-diag});
   \item \texttt{xseq} (\cref{sec:record-xseq}), then \texttt{reply} and
     \texttt{reply\_us} (\cref{sec:output-twr});
   \item \texttt{status=} and the provenance (\cref{sec:record-departures}).
@@ -145,6 +146,14 @@ eight \texttt{resp\_} fields first.
   \item The responder's eight travel in REPORT, payload octets 25 to 40, right
     after the presence word at 23, taken when the POLL was captured.
 \end{itemize}
+
+Two more follow, \texttt{resp\_max\_noise} and \texttt{init\_max\_noise}:
+\texttt{LDE\_THRESH} (UM 7.2.47.1) on the same two frames, raw, read with
+\texttt{dw1000\_rx\_get\_lde\_threshold()} only while a twr role runs. Like
+\texttt{rxpacc\_nosat} it is outside the double buffered swinging set: the
+driver's sample for the frame, 0 when the driver reports it lost. The
+responder's travels in REPORT's last two payload octets, under a presence
+bit of its own.
 
 \section{The exchange number: \texttt{xseq}}\label{sec:record-xseq}
 

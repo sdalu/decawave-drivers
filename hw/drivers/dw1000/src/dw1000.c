@@ -1938,12 +1938,17 @@ void dw1000_rx_get_info(dw1000_t *dw, dw1000_rxinfo_t *rxinfo) {
 	_dw1000_reg_read16(dw, DW1000_REG_RX_FQUAL, DW1000_OFF_RX_FQUAL_STD_NOISE);
 
     // LDE threshold (UM §7.2.47.1)
+    rxinfo->max_noise = dw1000_rx_get_lde_threshold(dw);
+}
+
+
+uint16_t dw1000_rx_get_lde_threshold(dw1000_t *dw) {
     // Not part of the double buffered swinging set of UM table 7: in
-    // double buffered mode the receiver is re-enabled before this
+    // double buffered mode the receiver is re-enabled before the
     // callback runs, so the live register may already hold the next
     // frame's LDE result. Use the value sampled for this frame, as
     // _dw1000_rx_get_pacc_count() does for DRX_RXPACC_NOSAT.
-    rxinfo->max_noise = dw->config->dblbuff
+    return dw->config->dblbuff
 	? dw->lde_thresh
 	: _dw1000_reg_read16(dw, DW1000_REG_LDE_IF, DW1000_OFF_LDE_THRESH);
 }

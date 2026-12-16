@@ -218,6 +218,15 @@ _dw1000_probe_capture_carrier_integrator_set(bool on)
     capture_carrier_integrator = on;
 }
 
+/* The twr roles: the LDE threshold in each slot, likewise. */
+static bool capture_max_noise;
+
+void
+_dw1000_probe_capture_max_noise_set(bool on)
+{
+    capture_max_noise = on;
+}
+
 /* Called from rx_ok, before the receiver is re-armed: single buffered,
  * a restart is free to disturb the frame data, its RMARKER time and its
  * power estimate, all three read here. */
@@ -246,6 +255,8 @@ capture_rx_frame(dw1000_t *dw, size_t length)
     /* Here for the same reason: DRX_RXPACC_NOSAT is the driver's
      * sample of this frame only until rx_ok returns. */
     dw1000_rx_get_diagnostics(dw, &slot->diag);
+    if (capture_max_noise)
+        slot->max_noise = dw1000_rx_get_lde_threshold(dw);
     /* Published last: a consumer reads the entry only once the count
      * that indexes it has advanced past it. */
     rx_frame_seq++;

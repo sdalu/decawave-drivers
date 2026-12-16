@@ -237,7 +237,7 @@ struct dw1000_probe_twr_params {
                                DW1000_PROBE_LEN_MIN to
                                DW1000_PROBE_LEN_MAX (`--len`). A frame
                                already that long goes out unchanged (a
-                               REPORT, 60 octets, is not cut by a smaller
+                               REPORT, 62 octets, is not cut by a smaller
                                setting). The pad is zeros after the
                                frame's own fields, and the receiving end
                                ignores it. Each end pads what it sends:
@@ -345,7 +345,7 @@ struct dw1000_probe_twr_params {
  * FINAL, two frame timeouts, RESPONSE and REPORT, and the pause before
  * REPORT that the run uses); CIR mode in a build without the
  * driver's accumulator read; and a @p len other than 0 outside
- * DW1000_PROBE_LEN_MIN to DW1000_PROBE_LEN_MAX (REPORT, 60 octets, is
+ * DW1000_PROBE_LEN_MIN to DW1000_PROBE_LEN_MAX (REPORT, 62 octets, is
  * padded only by a length above it); a
  * @p reply out of range; a @p listen_frame out of range, RESPONSE or
  * FINAL, a listen of 0 with a frame or a listen or idle without one, and

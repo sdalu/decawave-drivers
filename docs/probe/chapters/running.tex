@@ -347,7 +347,7 @@ A receiver checks only that a frame is long enough for what it reads, so it take
     POLL & initiator & 14 & the initiator's \texttt{--len} \\
     RESPONSE & responder & 14 & the responder's \texttt{--len} \\
     FINAL & initiator & 14 & the initiator's \texttt{--len} (double-sided only) \\
-    REPORT & responder & 60 & the responder's \texttt{--len} \\
+    REPORT & responder & 62 & the responder's \texttt{--len} \\
     \bottomrule
   \end{tabular}
   \caption{The frames of an exchange, their length in octets on the air, and whose option pads each.}\label{tab:running-payload}
@@ -361,7 +361,7 @@ The RESPONSE, on which the initiator reads \texttt{init\_ttck\_ppm} and \texttt{
 The range is 14 to 127.
 14 is the shortest frame either exchange sends (POLL, RESPONSE and FINAL: a 12-octet header and the CRC), so a smaller value would pad nothing.
 127 is a standard frame, the most a chip takes without the proprietary long-frame mode.
-A frame already as long as the value goes out as it is: REPORT is 60 octets (the header, a 46-octet payload, the CRC), so a value below 60 pads the RESPONSE and leaves REPORT at 60.
+A frame already as long as the value goes out as it is: REPORT is 62 octets (the header, a 48-octet payload, the CRC), so a value below 62 pads the RESPONSE and leaves REPORT at 62.
 A value outside is refused before the chip is touched.
 The \texttt{SETUP} line of a padded run carries \texttt{len=} (\cref{sec:output-setup}).
 \texttt{tx} and \texttt{seq send} take \texttt{--len} with the same meaning and range, for every frame they send: tx's frame is 10 octets, a seq frame 19, each padded with zeros after its own octets.

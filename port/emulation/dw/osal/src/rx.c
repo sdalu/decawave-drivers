@@ -958,6 +958,8 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
     // instance, outside the swinging set.
     E_REG_IC_WRITE16_KEY(c, plan->diag.rxpacc_nosat,
 			 DRX_CONF, DRX_RXPACC_NOSAT);
+    // And LDE_THRESH, the plan's, likewise (UM 7.2.47.1).
+    E_REG_IC_WRITE16_KEY(c, plan->diag.lde_thresh, LDE_IF, LDE_THRESH);
 
     // Update RX_BUFFER
     memcpy(E_REG_DATA_KEY(c, RX_BUFFER), rx->frame, framelen);

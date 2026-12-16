@@ -51,6 +51,9 @@ struct rx_capture {
                                   * DRX_CAR_INT; read only while the switch
                                   * below is on, stale otherwise             */
     dw1000_rxdiag_t diag;        /* dw1000_rx_get_diagnostics(), raw          */
+    uint16_t max_noise;          /* dw1000_rx_get_lde_threshold(), raw
+                                  * LDE_THRESH; read only while its switch
+                                  * below is on, stale otherwise             */
     dw1000_time_t host_at;       /* dw1000_now() as rx_ok took the frame,
                                   * before its first read: a host clock,
                                   * no SPI                                   */
@@ -97,6 +100,12 @@ void _dw1000_probe_capture_minimal_set(bool minimal);
  * register read more per frame (DRX_CAR_INT, 3 octets); double buffered
  * the driver's own sample, no read. */
 void _dw1000_probe_capture_carrier_integrator_set(bool on);
+
+/* The twr roles, for their runs alone: while @p on, rx_ok reads the
+ * LDE threshold into each slot. Single buffered that is one register
+ * read more per frame (LDE_THRESH, 2 octets); double buffered the
+ * driver's own sample, no read. */
+void _dw1000_probe_capture_max_noise_set(bool on);
 
 /* How many of the frames delivered after sequence number @p upto the
  * ring has already overwritten, for a reader that has examined
