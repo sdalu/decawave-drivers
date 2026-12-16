@@ -13,6 +13,7 @@ applications that consume it: a ranging probe and a UWB sniffer.
 - `DW1000.md` — what the chip itself has been found to do
 - `INVESTIGATE.md` — open questions about the chip and the bench
 - `TODO.md` — designs not built yet: the problem, the design, the cost
+- `CHECKLIST.md` — what closes a round, and a release
 - `probe/README.md`, `probe/DESIGN.md` — the ranging probe
 - `sniffer/README.md`, `sniffer/DESIGN.md` — the UWB sniffer
 - `port/emulation/README.md` — the chip model the suite runs against
@@ -50,9 +51,9 @@ it: a text figure, a table.
   the driver's own `dw1000_validate.c`, so it moved from `check` to
   `tests` in the 2026-10-02 split, cheap as it is. `check` runs none of
   the driver's code.
-- **`make tag` now runs both `check` and `tests` before tagging**, not
-  only `check` — the split moved the emulation, probe and sniffer runs
-  out of `check`, and the full pre-tag suite still has to cover them.
+- **`make tag` runs `check`, `tests` and `manuals` before tagging**:
+  the split moved the emulation, probe and sniffer runs out of `check`,
+  and the manuals fail on an undefined reference.
 - **There is no `make install`.** The compile-time options change the
   public headers, so the driver is vendored into each consumer instead
   (`make sources`, `dw1000.cmake`); see the note atop the `Makefile`.

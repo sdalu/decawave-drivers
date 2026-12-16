@@ -499,8 +499,10 @@ git push origin v1.1.1
 ```
 
 `make tag` refuses an unclean worktree or an existing tag, then asks,
-then runs the whole check suite, the full option matrix included, before it tags, so declining costs
-nothing and nothing gets tagged that the suite has not passed. `YES=1`
+then runs the whole check suite, the full option matrix included, and
+builds the manuals, a LaTeX error or an undefined reference failing it,
+before it tags, so declining costs nothing and nothing gets tagged that
+the suite and the manuals have not passed. `YES=1`
 answers yes for a script, and a non-interactive run without it declines,
 which is the safe way round. It pushes nothing.
 

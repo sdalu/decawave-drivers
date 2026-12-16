@@ -313,7 +313,7 @@ tag: $(VERSIONHDR)				## tag this release, from the version header
 	    echo 'make: v$(VERSION) exists already; bump $(VERSIONHDR) first' >&2; \
 	    exit 1; fi
 	@if [ "$(YES)" != 1 ]; then \
-	    printf 'tag v%s at %s? (the full check and suite run first) [y/N] ' \
+	    printf 'tag v%s at %s? (the full check, the suite and the manuals run first) [y/N] ' \
 		'$(VERSION)' "`git rev-parse --short HEAD`"; \
 	    read -r ans || ans=; \
 	    case "$$ans" in \
@@ -323,6 +323,7 @@ tag: $(VERSIONHDR)				## tag this release, from the version header
 	fi
 	@$(MAKE) check FULL=yes
 	@$(MAKE) tests
+	@$(MAKE) manuals
 	git tag -a -m '$(NAME) $(VERSION)' 'v$(VERSION)'
 	@sh scripts/checktag.sh '$(VERSION)'
 	@echo 'tagged v$(VERSION) -- push it with: git push origin v$(VERSION)'
@@ -386,11 +387,16 @@ doc:						## generate the Doxygen documentation
 	    | $(DOXYGEN) -
 
 # One manual per docs/<app>/ that has a latexmkrc; each builds into its
-# own build/, which the repository ignores.
+# own build/, which the repository ignores. A reference left undefined
+# fails the build: LaTeX prints `??` for it and exits 0.
 manuals:					## build the LaTeX manuals, docs/<app>/build/<app>-manual.pdf
 	@for rc in docs/*/latexmkrc; do \
 	    dir=$${rc%/latexmkrc}; echo "manuals: $$dir"; \
 	    (cd "$$dir" && $(LATEXMK) -quiet) || exit 1; \
+	    if grep -E 'undefined references|(Reference|Citation) .* undefined' \
+		    "$$dir"/build/*.log >/dev/null; then \
+		echo "manuals: $$dir: undefined references" >&2; exit 1; \
+	    fi; \
 	done
 
 clean:						## remove build products
