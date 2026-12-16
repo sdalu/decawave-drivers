@@ -134,6 +134,9 @@ done
     # The SPI octet count, so that spitime reports the octets each call
     # put on the bus as counted, not as computed: two adds per access.
     set -- "$@" -DDW1000_WITH_SPI_COUNT=1
+    # The forced blocks, so that seq send --force is there to ask for:
+    # one byte in dw1000_t, and nothing written unless asked.
+    set -- "$@" -DDW1000_WITH_TEST_FORCE=1
 
     set -- "$@" -DBITTERS_WITH_GPIO -DBITTERS_WITH_SPI
     set -- "$@" -DBITTERS_WITH_GPIO_IRQ -DBITTERS_WITH_THREADS

@@ -87,6 +87,29 @@
 /** @brief The most values a sweep takes. */
 #define DW1000_PROBE_SEQ_SWEEP_MAX  8u
 
+/** @name The blocks `--force` holds on for a sender run
+ *  The bits of DW1000_TEST_FORCE_* (<dw1000/dw1000.h>), which only a
+ *  driver built with DW1000_WITH_TEST_FORCE defines.
+ *  @{ */
+#define DW1000_PROBE_SEQ_FORCE_SYS  0x01u /**< the system clock, `sys`   */
+#define DW1000_PROBE_SEQ_FORCE_RX   0x02u /**< the receive clock, `rx`   */
+#define DW1000_PROBE_SEQ_FORCE_PLL  0x04u /**< the PLLs, `pll`           */
+#define DW1000_PROBE_SEQ_FORCE_LDO  0x08u /**< the regulators, `ldo`     */
+#define DW1000_PROBE_SEQ_FORCE_ALL  0x0Fu /**< the four                  */
+/** @} */
+
+/** @brief The blocks' names, `--force`'s words, in the bits' order,
+ *         NULL-terminated: `sys`, `rx`, `pll`, `ldo`. */
+extern const char *const dw1000_probe_seq_force_words[];
+
+/**
+ * @brief @p force's blocks by name, joined by `,` (`sys,ldo`), into
+ *        @p buf; `-` for none.
+ * @return @p buf, or the string `-`
+ */
+const char *dw1000_probe_seq_force_format(char *buf, size_t len,
+                                          uint8_t force);
+
 /** @brief The octets of the role's frame, the CRC the chip appends not
  *         included: `adv`, the kind, the frame number (u32), the cycle
  *         (u32), the place in the cycle (u8), the lead in us (u32),
@@ -151,6 +174,9 @@ struct dw1000_probe_seq_params {
                             /**< the receiver on before a V, one V each    */
     uint32_t dsweep_us[DW1000_PROBE_SEQ_SWEEP_MAX];
                             /**< the lead of a D, one D each               */
+    uint8_t  force;         /**< DW1000_PROBE_SEQ_FORCE_* held on from
+                                 before the first frame to after the
+                                 last (`--force`), 0 for none           */
     const char *app;        /**< the application's build identity, one
                                  word (`probe-unix`); NULL prints `-`      */
     const char *firmware;   /**< the firmware's commit, one word, when the
@@ -191,7 +217,9 @@ uint32_t dw1000_probe_seq_cycles_max(const struct dw1000_probe_seq_params *p);
  * DW1000_PROBE_SEQ_CANCEL_US and below the long lead; a gap from
  * 1 us to DW1000_PROBE_SEQ_LEAD_MAX_US; at most
  * DW1000_PROBE_SEQ_SWEEP_MAX values per sweep; no more cycles than
- * keep the run's frame numbers within 32 bits. The leads against
+ * keep the run's frame numbers within 32 bits; forced blocks within
+ * DW1000_PROBE_SEQ_FORCE_ALL, and none from a driver built without
+ * DW1000_WITH_TEST_FORCE. The leads against
  * the preamble airtime are the run's to check, once the radio is known.
  *
  * @param[out] why  the reason when false, NULL to ignore
@@ -223,6 +251,8 @@ enum dw1000_probe_seq_refusal {
                                             said no                      */
     DW1000_PROBE_SEQ_REFUSED_LEAD,     /**< a lead not above the
                                             preamble airtime             */
+    DW1000_PROBE_SEQ_REFUSED_FORCE,    /**< dw1000_test_force() refused
+                                            the blocks                   */
 };
 
 /** @brief What one sender run produced. */
@@ -246,7 +276,10 @@ struct dw1000_probe_seq_send_result {
  * Emits `SETUP` and `PARAMS`, then a `SEQ` banner (the cycle's
  * parameters, the driver's version, @p p->app and
  * @p p->firmware), then per cycle a `TEMP` line and one `SEQTX` line
- * per frame, in send order, then `END`.
+ * per frame, in send order, then `END`. With @p p->force, the blocks
+ * are forced before `SETUP` and given back after `END`; the banner and
+ * `END` carry PMSC_CTRL0's octet 0 and RF_CONF as read back then
+ * (`pmsc_ctrl0=`, `rf_conf=`), `-` without.
  */
 struct dw1000_probe_seq_send_result
 dw1000_probe_seq_send_run(dw1000_t *dw,

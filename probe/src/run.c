@@ -275,6 +275,7 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
         break;
     case DW1000_PROBE_ROLE_SEQ_SEND: {
         const unsigned listens = ro->listen.listen_us != 0 ? 1u : 0u;
+        char           force[24];
 
         line_put(l, " cycles=%" PRIu32 " first_us=%" PRIu32
                  " fired_us=%" PRIu32 " gap_us=%" PRIu32 " rxon=%d"
@@ -287,6 +288,8 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
         line_list(l, "dsweep_us",  ro->dsweep_us,  ro->dsweeps);
         line_list(l, "sweep_us",   ro->sweep_us,   ro->sweeps);
         line_list(l, "onsweep_us", ro->onsweep_us, ro->onsweeps);
+        line_put(l, " force=%s", dw1000_probe_seq_force_format(force, sizeof(force),
+                                               ro->force));
         break;
     }
     case DW1000_PROBE_ROLE_SPITIME:

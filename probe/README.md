@@ -49,7 +49,7 @@ probe
 | `rxclear`        | none of its own                                                               | `RXCLEAR`                               |
 | `twr init`       | `--ss`, `--warmup`, `--cir`, `--len`, `--gap`, `--listen=poll:…`, `--rxauto`, `--rearm-stamp` | `TWR`, `CIR`, `STATS` |
 | `twr resp`       | `--ss`, `--cir`, `--len`, `--reply-lead`, `--reply-wait`, `--listen=report:…`, `--rxauto`, `--rearm-stamp` | `READY`, `TWRR`, `CIR`, `STATS` |
-| `seq send`       | `--leads`, `--gap`, `--rxon`, `--idleoff`, `--cancel`, `--len`, `--listen`, `--dsweep`, `--sweep`, `--onsweep` | `SEQ`, `TEMP`, `SEQTX` |
+| `seq send`       | `--leads`, `--gap`, `--rxon`, `--idleoff`, `--cancel`, `--len`, `--listen`, `--dsweep`, `--sweep`, `--onsweep`, `--force` | `SEQ`, `TEMP`, `SEQTX` |
 | `seq receive`    | `--rxauto`, `--rearm-stamp`                                                   | `SEQ`, `SEQRX`                          |
 
 Every role also takes the radio options and writes `SETUP`, `PARAMS`
@@ -325,6 +325,9 @@ options:
   --dsweep=DURATION,...
                         seq send: a D frame at each lead; 1us to 40ms
   --sweep=DURATION,...  seq send: a W frame after each idle time; 1us to 40ms
+  --force=BLOCK,...     seq send: hold these blocks on for the run, the idle
+                        included: the system clock (sys), the receive clock
+                        (rx), the PLLs (pll), the regulators (ldo)
   --onsweep=DURATION,...
                         seq send: a V frame after each time the receiver is
                         on; 1us to 40ms
@@ -355,6 +358,7 @@ Rules across options and values narrow some of the ranges above:
 | `--reply-lead`, `--reply-wait` | 2ms to 18ms (the host's setup to the frame timeout less it); once the radio is up, narrower by the frame's airtime at each end; the two exclude each other |
 | `seq send <cycles>`          | at most 4294967295 over the frames a cycle sends: 536870911 for the 8-frame cycle, fewer with each option that adds frames |
 | `--dsweep`, `--sweep`, `--onsweep` | eight values at most                                      |
+| `--force`                    | `sys`, `rx`, `pll`, `ldo`, each once, joined by `,`; refused by a probe whose driver lacks `DW1000_WITH_TEST_FORCE` |
 | `--io`                       | `none`, `keep` or `rearm`; `--io` alone is `keep`; without the option, `none` |
 | `--cpu`                      | BUSY below PERIOD                                               |
 | `--settle-*`                 | `--settle-window` times `--settle-windows` at most `--settle-give-up` |
@@ -936,7 +940,7 @@ Each role's own keys come first, then the ones every role has:
 | `dsend` | `count gap_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
 | `rx` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
 | `temperature` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
-| `seq send` | `cycles first_us fired_us gap_us rxon idleoff cancel len listen_us listen_idle_us dsweep_us sweep_us onsweep_us` |
+| `seq send` | `cycles first_us fired_us gap_us rxon idleoff cancel len listen_us listen_idle_us dsweep_us sweep_us onsweep_us force` |
 | `seq receive` | `seconds` |
 | `spitime calls` | `side=calls count frame_wait_us event_wait_us` |
 | `spitime events` | `side=events count frame_wait_us event_wait_us` |
@@ -1251,11 +1255,18 @@ rx    ░░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓�
                 RXENAB             TRXOFF       written, sent
 ```
 
+`--force=sys,rx,pll,ldo` holds those blocks on from before `SETUP` to
+after `END`, the idle included, through the driver's
+`dw1000_test_force()` (`hw/drivers/dw1000/README.md`, "Holding blocks
+on"): the system clock and the receive clock on the 125 MHz PLL, the
+PLLs, the regulators. A run with the receiver-off step unchanged under
+a block says the step does not come from it.
+
 The sender's lines: `SETUP`, a `SEQ` banner, then per cycle a
 `TEMP` line and one `SEQTX` line per frame, in send order:
 
 ```text
-SEQ cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 len=0 listen_us=- listen_idle_us=- dsweep_us=- sweep_us=- onsweep_us=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=seq end=send run=-
+SEQ cycles=150 first_us=17000 fired_us=2000 gap_us=10000 rxon=1 idleoff=1 cancel=0 len=0 listen_us=- listen_idle_us=- dsweep_us=- sweep_us=- onsweep_us=- force=- pmsc_ctrl0=- rf_conf=- driver=1.5.0+274.gabcdef0 app=probe-unix firmware=- node=rpi-b role=seq end=send run=-
 SEQTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=487696671796 dx=- off_us=67 on_us=- status=ok node=rpi-b role=seq end=send run=-
 SEQTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 off_us=2015 on_us=- status=ok node=rpi-b role=seq end=send run=-
 ```
@@ -1275,7 +1286,12 @@ SEQTX kind=D seq=2 cycle=0 index=1 lead_us=2000 tx=488475750452 dx=488475734296 
 The banner says which code made the run: `driver` is the driver's
 version with its commit (`DW1000_VERSION_FULL`), `app` the
 application's build (`probe-unix` here), `firmware` a firmware's commit
-where the application has one, `-` otherwise. The receiver's banner is
+where the application has one, `-` otherwise. `force` names the blocks
+`--force` held on (`-` for none); `pmsc_ctrl0` and `rf_conf` are
+`PMSC_CTRL0`'s octet 0 and `RF_CONF` as read back once they were
+forced, and the sender's `END` carries the same two as read back after
+the last frame, before they are given back (`-` without `--force`). The
+receiver's banner is
 `SEQ seconds=…` with the same three, then one `SEQRX`
 line per frame of the role's it heard:
 

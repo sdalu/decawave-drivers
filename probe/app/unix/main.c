@@ -697,6 +697,8 @@ run_seq_send(const struct dw1000_probe_params *p)
         WARN("seq send: %s",
              result.refusal == DW1000_PROBE_SEQ_REFUSED_LEAD
              ? "a lead is not above the preamble airtime"
+             : result.refusal == DW1000_PROBE_SEQ_REFUSED_FORCE
+             ? "the driver refused the forced blocks"
              : "the cycle's values cannot run");
         return EXIT_ERROR;
     }

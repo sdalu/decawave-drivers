@@ -92,6 +92,9 @@ I  D  I  X  I  D  I  [Y  I  W  I]  [C  I]  [L  I]  [D  I]...  [W  I]...  [V  I].
   \item Every value is an option (\texttt{--leads}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep}, \texttt{--listen}, \texttt{--gap}); the table has the defaults.
   \item With \texttt{--rxon} the receiver is started after each completion and stopped before the next frame is written.
         Without it, it is never on but in V and L.
+  \item With \texttt{--force} the blocks it names stay on for the whole run, the idle included: the system clock, the receive clock, the PLLs, the regulators.
+        A step that is the same with a block held on does not come from that block switching.
+        The driver writes them (\texttt{dw1000\_test\_force()}), and the banner and \texttt{END} carry the two registers as read back.
 \end{itemize}
 
 \Cref{fig:seq-cycle} shows one X, with \texttt{--rxon}, to scale.

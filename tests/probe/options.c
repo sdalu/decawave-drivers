@@ -163,6 +163,7 @@ static const struct {
     { "dsweep",           "2ms,7ms"   },
     { "sweep",            "100us"     },
     { "onsweep",          "1ms"       },
+    { "force",            "sys,ldo"   },
 };
 
 
@@ -364,6 +365,14 @@ case_table_where(void)
             if (strcmp(r->name, "cir") == 0 && row != NULL) {
                 if (rc == 0 || strstr(err, "DW1000_WITH_ACCUMULATOR") == NULL)
                     return REASON("%s --cir: '%s'", CMDS[c].name, err);
+                continue;
+            }
+#endif
+#if !DW1000_WITH_TEST_FORCE
+            if (row != NULL && row->type == DW1000_PROBE_ARG_WORDS &&
+                strcmp(r->name, "force") == 0) {
+                if (rc == 0 || strstr(err, "DW1000_WITH_TEST_FORCE") == NULL)
+                    return REASON("%s %s: '%s'", CMDS[c].name, opt, err);
                 continue;
             }
 #endif
@@ -927,6 +936,40 @@ case_tx(void)
     return NULL;
 }
 
+/* --force: a set of words, in any order, each once, stored one bit per
+ * word; the rest refused naming the row. Applied to the row alone: the
+ * build's own refusal without DW1000_WITH_TEST_FORCE comes after. */
+static const char *
+case_force_words(void)
+{
+    static const struct { const char *v; int bits; } t[] = {
+        { "sys,ldo", 0x09 }, { "ldo,sys", 0x09 }, { "rx", 0x02 },
+        { "sys,rx,pll,ldo", 0x0f }, { "pll", 0x04 },
+        { "", -1 }, { "sys,", -1 }, { ",sys", -1 }, { "bogus", -1 },
+        { "sys,sys", -1 }, { "SYS", -1 }, { "sys,,ldo", -1 },
+    };
+    const struct dw1000_probe_arg *r =
+        dw1000_probe_args_find("force", DW1000_PROBE_CMD_SEQ_SEND);
+    char err[256];
+
+    if (r == NULL || r->type != DW1000_PROBE_ARG_WORDS)
+        return "seq send has no --force of words";
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        struct dw1000_probe_params p;
+
+        fresh(&p, DW1000_PROBE_CMD_SEQ_SEND);
+        const int rc = dw1000_probe_args_apply(r, DW1000_PROBE_CMD_SEQ_SEND,
+                                               t[i].v, &p, err, sizeof(err));
+        if (t[i].bits < 0 ? rc == 0 : (rc != 0 || p.seq.force != t[i].bits))
+            return REASON("--force=%s: rc %d, 0x%02x, want %d", t[i].v, rc,
+                          (unsigned)p.seq.force, t[i].bits);
+        if (rc != 0 && strstr(err, "--force") == NULL)
+            return REASON("--force=%s: '%s' does not name the row",
+                          t[i].v, err);
+    }
+    return NULL;
+}
+
 static const char *
 case_rx(void)
 {
@@ -1181,7 +1224,7 @@ case_check(void)
     parse(ARGV("--air", "spitime", "calls", "10"));
     WANT_USAGE("probe: spitime calls: --air does not apply (only to check)");
     parse(ARGV("--force", "rx", "1s"));
-    WANT_USAGE("probe: rx: --force does not apply (only to check)");
+    WANT_USAGE("probe: rx: --force does not apply (only to seq send, check)");
     return NULL;
 }
 
@@ -2057,6 +2100,7 @@ main(void)
     step("twr: equal addresses, bad values, the gap", case_twr_refusals());
     step("tx: count",                      case_tx());
     step("rx: a duration, or --settle",    case_rx());
+    step("seq send: --force's words",     case_force_words());
     step("temperature: a duration or none", case_temperature());
     step("seq: send cycles, receive a duration", case_seq());
     step("spitime calls, spitime events: count, 1 to 1000",

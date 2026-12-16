@@ -740,6 +740,64 @@ step_len(void)
     return NULL;
 }
 
+#if DW1000_WITH_TEST_FORCE
+/* --force: the blocks held from before SETUP to after END, the SEQ
+ * banner and END with the registers as read back then, PARAMS with the
+ * names; given back after the run, and a run without them reads `-`. */
+static const char *
+step_force(void)
+{
+    struct dw1000_probe_seq_params p = params(1, false, false);
+    const char *seq[1];
+    uint8_t     pm;
+    uint32_t    rf;
+
+    p.force = DW1000_PROBE_SEQ_FORCE_SYS | DW1000_PROBE_SEQ_FORCE_LDO;
+    stub_reset(&stub);
+    repro_clear();
+    nlines = 0;
+    const struct dw1000_probe_seq_send_result r =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
+    if (r.failed || r.sent == 0)
+	return REASON("failed=%d refusal=%d sent=%" PRIu32, (int)r.failed,
+		      (int)r.refusal, r.sent);
+    if (tagged("SEQ", seq, 1) != 1 ||
+	strstr(seq[0], " force=sys,ldo pmsc_ctrl0=0x02 rf_conf=0x001f0000 ")
+	== NULL)
+	return REASON("SEQ: %s", tagged("SEQ", seq, 1) ? seq[0] : "none");
+    if (strstr(end_line, " pmsc_ctrl0=0x02 rf_conf=0x001f0000 ") == NULL)
+	return REASON("END: %s", end_line);
+    if (strstr(params_line, " force=sys,ldo ") == NULL)
+	return REASON("PARAMS: %s", params_line);
+    dw1000_test_force_read(&dw, &pm, &rf);
+    if ((pm & 0x0f) != 0 || (rf & 0x001fe000) != 0)
+	return REASON("after the run: PMSC_CTRL0 0x%02x, RF_CONF 0x%08" PRIx32,
+		      pm, rf);
+
+    p.force = 0;
+    stub_reset(&stub);
+    repro_clear();
+    nlines = 0;
+    (void)dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
+    if (tagged("SEQ", seq, 1) != 1 ||
+	strstr(seq[0], " force=- pmsc_ctrl0=- rf_conf=- ") == NULL)
+	return REASON("SEQ, none forced: %s",
+		      tagged("SEQ", seq, 1) ? seq[0] : "none");
+    if (strstr(end_line, " pmsc_ctrl0=- rf_conf=- ") == NULL)
+	return REASON("END, none forced: %s", end_line);
+
+    p.force = 0x10;
+    nlines = 0;
+    const struct dw1000_probe_seq_send_result bad =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
+    if (!bad.failed || bad.refusal != DW1000_PROBE_SEQ_REFUSED_PARAMS ||
+	nlines != 0)
+	return REASON("force 0x10: failed=%d refusal=%d, %u lines",
+		      (int)bad.failed, (int)bad.refusal, nlines);
+    return NULL;
+}
+#endif
+
 /* The frames a cycle sends, as the validation counts them, against the
  * cycle the run sends; and the cycles refused where its frame numbers
  * would wrap. */
@@ -969,6 +1027,9 @@ main(int argc, char *argv[])
     step("sender: a swept D within the airtime refused",
 	 step_dsweep_airtime());
     step("sender: --len pads every frame", step_len());
+#if DW1000_WITH_TEST_FORCE
+    step("sender: --force holds the blocks for the run", step_force());
+#endif
     step("receiver: one SEQRX line per frame, its stamp and carint",
 	 step_receive(out));
     step("receiver: a frame the chip rejects counted by its reason",

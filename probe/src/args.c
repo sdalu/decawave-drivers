@@ -441,6 +441,12 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .offset2 = F(seq.sweeps), .unit_us = US,
       .min = 1, .max = DW1000_PROBE_SEQ_LEAD_MAX_US,
       .help = "a W frame after each idle time" },
+    { .name = "force", .metavar = "BLOCK,...", .type = DW1000_PROBE_ARG_WORDS,
+      .cmds = C(SEQ_SEND), .words = dw1000_probe_seq_force_words,
+      .offset = F(seq.force), .size = Z(seq.force),
+      .help = "hold these blocks on for the run, the idle included: the "
+              "system clock (sys), the receive clock (rx), the PLLs (pll), "
+              "the regulators (ldo)" },
     { .name = "onsweep", .metavar = "DURATION,...",
       .type = DW1000_PROBE_ARG_DURATIONS, .n = DW1000_PROBE_SEQ_SWEEP_MAX,
       .cmds = C(SEQ_SEND), .offset = F(seq.onsweep_us),
@@ -593,6 +599,12 @@ fmt_range(char *buf, size_t len, const struct dw1000_probe_arg *row)
     case DW1000_PROBE_ARG_ENUM:
         row_words(buf, len, row);
         break;
+    case DW1000_PROBE_ARG_WORDS: {
+        size_t n = strlen(row_words(buf, len, row));
+
+        snprintf(buf + n, len - n, ", joined by ,");
+        break;
+    }
     case DW1000_PROBE_ARG_FLAG:
     case DW1000_PROBE_ARG_RADIO:
     case DW1000_PROBE_ARG__COUNT:
@@ -859,8 +871,33 @@ dw1000_probe_args_apply(const struct dw1000_probe_arg *row,
                 return refuse(err, errlen, cmd, row, value, "one of %s",
                               range);
         }
-        put(p, row->offset, row->size, v);
-        break;
+    put(p, row->offset, row->size, v);
+    break;
+
+case DW1000_PROBE_ARG_WORDS: {
+    const char *s = value != NULL ? value : "";
+    uint64_t    set = 0;
+
+    for (;;) {
+        const char  *comma = strchr(s, ',');
+        const size_t k = comma != NULL ? (size_t)(comma - s) : strlen(s);
+        unsigned     i;
+
+        for (i = 0; row->words[i] != NULL; i++)
+            if (strlen(row->words[i]) == k &&
+                strncmp(row->words[i], s, k) == 0)
+                break;
+        if (row->words[i] == NULL || (set & (1ull << i)))
+            return refuse(err, errlen, cmd, row, value, "%s, each "
+                          "once", range);
+        set |= 1ull << i;
+        if (comma == NULL)
+            break;
+        s = comma + 1;
+    }
+    put(p, row->offset, row->size, set);
+    break;
+}
 
     case DW1000_PROBE_ARG_ADDRESS: {
         uint16_t addr;
@@ -1458,7 +1495,8 @@ dw1000_probe_args_usage(void (*put_line)(void *ctx, const char *line),
                                  row->help);
             fmt_range(range, sizeof(range), row);
             if (range[0] != '\0' && n < sizeof(text) &&
-                row->type != DW1000_PROBE_ARG_ENUM)
+                row->type != DW1000_PROBE_ARG_ENUM &&
+                row->type != DW1000_PROBE_ARG_WORDS)
                 n += (size_t)snprintf(text + n, sizeof(text) - n, "; %s",
                                       range);
             if (row->def != NULL && n < sizeof(text))

@@ -173,10 +173,12 @@ done
 # analyser on those logs (tests/probe/seq-check.rb), where a Ruby is
 # installed. Without one the gate says the analyser was not run rather
 # than skip it quietly.
+# Built with DW1000_WITH_TEST_FORCE, as probe/app/unix/build.sh ships
+# it, for --force; the options test, built without, sees it refused.
 echo "probe: building the seq test, port/emulation, seq.c, $cc"
 mkdir "$tmp/seq.out"
 if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
-	-Wl,--wrap=dw1000_emit \
+	-DDW1000_WITH_TEST_FORCE=1 -Wl,--wrap=dw1000_emit \
 	-o "$tmp/seq" "$top/tests/probe/seq.c" $src $libs \
 	> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"

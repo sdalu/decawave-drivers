@@ -234,7 +234,7 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--settle-windows=N} & \texttt{rx}, \texttt{temperature} & windows whose means must agree (default 4) \\
     \texttt{--settle-threshold=DEG} & \texttt{rx}, \texttt{temperature} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=T} & \texttt{rx}, \texttt{temperature} & stop trying after, whole seconds (default \texttt{900s}) \\
-    \texttt{--leads} \dots & \texttt{seq send} & \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--listen}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep} (\cref{tab:running-seq}) \\
+    \texttt{--leads} \dots & \texttt{seq send} & \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--listen}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep}, \texttt{--force} (\cref{tab:running-seq}) \\
     \texttt{--air} & \texttt{check} & \texttt{spi\_tx} sends a frame every 32 reads: frames on the air \\
     \texttt{--force} & \texttt{check} & run on past a failed bring-up, to diagnose it \\
     \bottomrule
@@ -559,6 +559,7 @@ The cycle's options are the sender's (\cref{tab:running-seq}).
     \texttt{--dsweep=T,...} & a D frame at each lead \\
     \texttt{--sweep=T,...} & a W frame after each idle time \\
     \texttt{--onsweep=T,...} & a V frame after each on time \\
+    \texttt{--force=B,...} & hold the blocks B on for the run, the idle included: \texttt{sys}, the system clock, and \texttt{rx}, the receive clock, on the \qty{125}{\MHz} PLL; \texttt{pll}, the PLLs; \texttt{ldo}, the regulators; each once, joined by \texttt{,}; needs a driver built with \texttt{DW1000\_WITH\_TEST\_FORCE} \\
     \texttt{--len=OCTETS} & every frame padded to this PSDU length, CRC included, 14 to 127; a frame is never shorter than its 19 octets, so 14 to 19 leave it as it is (default: 19 octets, unpadded) \\
     \texttt{--listen=L[,G]} & an L frame: the receiver on L, then off and the radio idle G (\qty{0}{\us} when left out), then the frame at once; L from \qty{1}{\us}, G from \qty{0}{\us}, each to \qty{40}{\ms} \\
     \bottomrule

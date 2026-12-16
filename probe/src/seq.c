@@ -50,6 +50,19 @@
 /* The kinds a frame of the role's carries. */
 static const char ros_kinds[] = "IDXYWVCL";
 
+const char *const dw1000_probe_seq_force_words[] = {
+    "sys", "rx", "pll", "ldo", NULL
+};
+
+#if DW1000_WITH_TEST_FORCE
+/* The probe's bits are the driver's, passed through as they are. */
+_Static_assert(DW1000_PROBE_SEQ_FORCE_SYS == DW1000_TEST_FORCE_SYS &&
+               DW1000_PROBE_SEQ_FORCE_RX  == DW1000_TEST_FORCE_RX  &&
+               DW1000_PROBE_SEQ_FORCE_PLL == DW1000_TEST_FORCE_PLL &&
+               DW1000_PROBE_SEQ_FORCE_LDO == DW1000_TEST_FORCE_LDO,
+               "the forced blocks' bits differ from the driver's");
+#endif
+
 static bool
 ros_in_range(uint32_t us)
 {
@@ -112,6 +125,13 @@ dw1000_probe_seq_params_valid(const struct dw1000_probe_seq_params *p,
     if (w == NULL &&
         p->cycles > dw1000_probe_seq_cycles_max(p))
         w = "too many cycles: the frame numbers would wrap";
+    if (w == NULL && (p->force & ~DW1000_PROBE_SEQ_FORCE_ALL) != 0)
+        w = "forced blocks among sys, rx, pll and ldo";
+#if !DW1000_WITH_TEST_FORCE
+    if (w == NULL && p->force != 0)
+        w = "--force needs the driver's forced blocks "
+            "(DW1000_WITH_TEST_FORCE)";
+#endif
 
     if (why != NULL)
         *why = w;
@@ -196,15 +216,52 @@ ros_list(char *buf, size_t len, const uint32_t *v, unsigned n)
     return fmt_str(buf);
 }
 
+const char *
+dw1000_probe_seq_force_format(char *buf, size_t len, uint8_t force)
+{
+    size_t n = 0;
+
+    buf[0] = '\0';
+    for (unsigned i = 0; dw1000_probe_seq_force_words[i] != NULL; i++)
+        if ((force & (1u << i)) && n < len)
+            n += (size_t)snprintf(buf + n, len - n, "%s%s", n ? "," : "",
+                                  dw1000_probe_seq_force_words[i]);
+    return n != 0 ? buf : "-";
+}
+
+/* PMSC_CTRL0's octet 0 and RF_CONF as read back, `-` for both when no
+ * block is forced. */
+static const char *
+ros_force_regs(char *buf, size_t len, dw1000_t *dw, uint8_t force)
+{
+#if DW1000_WITH_TEST_FORCE
+    if (force != 0) {
+        uint8_t  pm;
+        uint32_t rf;
+
+        dw1000_test_force_read(dw, &pm, &rf);
+        snprintf(buf, len, "pmsc_ctrl0=0x%02x rf_conf=0x%08" PRIx32, pm, rf);
+        return buf;
+    }
+#else
+    (void)dw;
+    (void)force;
+#endif
+    snprintf(buf, len, "pmsc_ctrl0=- rf_conf=-");
+    return buf;
+}
+
 /* The driver's version, the application's identity and the firmware's
  * commit: which code produced the run, on every platform. */
 static void
 ros_banner(const struct dw1000_probe_seq_params *p, bool send,
-           uint32_t seconds, const struct dw1000_probe_origin *o,
+           uint32_t seconds, const char *regs,
+           const struct dw1000_probe_origin *o,
            void (*emit_line)(const char *line))
 {
     char line[DW1000_PROBE_RECORD_MAX];
     char sweep[96], onsweep[96], dsweep[96], listen[16], idle[16];
+    char force[24];
 
     if (send)
         snprintf(line, sizeof(line),
@@ -212,7 +269,7 @@ ros_banner(const struct dw1000_probe_seq_params *p, bool send,
                  " fired_us=%" PRIu32 " gap_us=%" PRIu32 " rxon=%d"
                  " idleoff=%d cancel=%d len=%u listen_us=%s"
                  " listen_idle_us=%s"
-                 " dsweep_us=%s sweep_us=%s onsweep_us=%s"
+                 " dsweep_us=%s sweep_us=%s onsweep_us=%s force=%s %s"
                  " driver=%s app=%s"
                  " firmware=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
                  p->cycles, p->first_us, p->fired_us, p->gap_us,
@@ -226,6 +283,7 @@ ros_banner(const struct dw1000_probe_seq_params *p, bool send,
                  ros_list(sweep, sizeof(sweep), p->sweep_us, p->sweeps),
                  ros_list(onsweep, sizeof(onsweep), p->onsweep_us,
                           p->onsweeps),
+                 dw1000_probe_seq_force_format(force, sizeof(force), p->force), regs,
                  DW1000_VERSION_FULL, fmt_str(p->app), fmt_str(p->firmware),
                  fmt_str(o->node), DW1000_PROBE_ROLE_ARGS(o->role),
                  fmt_str(o->run));
@@ -704,18 +762,28 @@ dw1000_probe_seq_send_run(dw1000_t *dw,
          i++)
         if (DW1000_USEC_TO_CLOCK((uint64_t)p->dsweep_us[i]) <= air)
             result.refusal = DW1000_PROBE_SEQ_REFUSED_LEAD;
+#if DW1000_WITH_TEST_FORCE
+    /* Forced from IDLE, before SETUP: a refusal still emits nothing. */
+    if (result.refusal == DW1000_PROBE_SEQ_REFUSED_NONE && p->force != 0) {
+        dw1000_txrx_off(dw);
+        if (!dw1000_test_force(dw, p->force))
+            result.refusal = DW1000_PROBE_SEQ_REFUSED_FORCE;
+    }
+#endif
     if (result.refusal != DW1000_PROBE_SEQ_REFUSED_NONE) {
         result.failed = true;
         return result;
     }
 
     struct dw1000_probe_params ran;
+    char regs[48];
 
     _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_SEQ_SEND);
     ran.seq = *p;
     dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_DELAYED, false, p->len);
-    ros_banner(p, true, 0, &s.origin, emit_line);
+    ros_banner(p, true, 0, ros_force_regs(regs, sizeof(regs), dw, p->force),
+               &s.origin, emit_line);
     _dw1000_probe_events_start(dw);
 
     /* From IDLE; a receiver started by rxon, V or L listens with no
@@ -734,10 +802,16 @@ dw1000_probe_seq_send_run(dw1000_t *dw,
     _dw1000_probe_end_emit(emit_line, &s.origin,
                            "frames=%" PRIu32 " sent=%" PRIu32 " late=%" PRIu32
                            " refused=%" PRIu32 " lost=%" PRIu32
-                           " cancelled=%" PRIu32 " aired=%" PRIu32,
+                           " cancelled=%" PRIu32 " aired=%" PRIu32 " %s",
                            result.frames, result.sent, result.late,
                            result.refused, result.lost, result.cancelled,
-                           result.aired);
+                           result.aired,
+                           ros_force_regs(regs, sizeof(regs), dw, p->force));
+#if DW1000_WITH_TEST_FORCE
+    /* Given back from IDLE, which cannot be refused. */
+    if (p->force != 0)
+        (void)dw1000_test_force(dw, 0);
+#endif
     return result;
 }
 
@@ -857,7 +931,7 @@ dw1000_probe_seq_receive_run(dw1000_t *dw, uint32_t seconds,
     ran.seconds = seconds;
     dw1000_probe_setup_emit(dw, &ran, node_name,
                             DW1000_PROBE_SEND_NONE, false, 0);
-    ros_banner(p, false, seconds, &v.origin, emit_line);
+    ros_banner(p, false, seconds, NULL, &v.origin, emit_line);
     _dw1000_probe_events_start(dw);
 
     const uint32_t err_before = _dw1000_probe_rx_error_count();

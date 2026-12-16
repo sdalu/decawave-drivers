@@ -1266,6 +1266,19 @@ before writing the next frame (Errata TX-2), on the capture's latch
 like every role, with no SPI traffic in a lead but the pass an
 interrupt asks for.
 
+**`--force` writes through the driver.** Holding the clocks, the PLLs
+or the regulators on is `dw1000_test_force()`, under
+`DW1000_WITH_TEST_FORCE`, not register writes of the probe's own: the
+driver holds every register layout, and it alone knows the two paths
+that write `PMSC_CTRL0` behind the role's back (the accumulator read
+puts a forced receive clock back, the delayed send's TX clock leaves
+the other fields alone). The blocks are forced before `SETUP`, so that
+a refusal still emits nothing, and given back after `END`, which
+carries the registers as read back before the give-back: the log says
+what was held, not only what was asked. The transmitter's own enable
+is not offered: forced on outside a frame it could radiate into the
+measurement.
+
 **The receiver** is the role's own, not `rx`: `rx` counts frames and
 logs none. It reads each frame from the capture ring with its
 `RX_STAMP`, 40 bits, and its carrier integrator, `DRX_CAR_INT`, and

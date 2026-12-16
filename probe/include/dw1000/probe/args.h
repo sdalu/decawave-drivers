@@ -40,6 +40,8 @@
  *                --listen=400us           idle 0us when left out, in a
  *                                         struct dw1000_probe_listen
  *     enum       --io, --io=rearm         the word's index
+ *     words      --force=sys,ldo          one bit per word given, by
+ *                                         the word's index
  *     reply      --reply-lead=3ms         the duration, and the row's
  *                                         reply mode
  *     address    0xc939                   dw1000_probe_parse_addr()
@@ -160,6 +162,7 @@ typedef enum {
     DW1000_PROBE_ARG_RADIO,
     DW1000_PROBE_ARG_POWER,
     DW1000_PROBE_ARG_DEGREES,
+    DW1000_PROBE_ARG_WORDS,
     DW1000_PROBE_ARG__COUNT
 } dw1000_probe_arg_type_t;
 
@@ -183,7 +186,8 @@ struct dw1000_probe_arg {
                                 row's value in the params the caller
                                 starts from, which the test holds to
                                 dw1000_probe_params_default()        */
-    const char *const *words; /**< enum: its words, NULL-terminated   */
+    const char *const *words; /**< enum, words: its words,
+                                   NULL-terminated                   */
     uint64_t    min;       /**< count: the least; duration(s), pair,
                                 listen: microseconds (listen: the
                                 listen's, the idle's being 0); flag:
