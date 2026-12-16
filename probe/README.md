@@ -1387,8 +1387,9 @@ banner says whether they came (`frame=`). The chip resets with the
 probe, and until a frame the power estimate and `rxframe` stop at a
 preamble count of 0, 16 octets short; double buffered the count is the
 host side buffer's, which after one frame is the other one. Without
-them the run goes on and warns: the calls need no frame, but with none
-`power` and `rxframe` time the short path.
+them the run goes on and warns on stderr, exit 0: the calls need no
+frame, but with none `power` and `rxframe` time the short path. Read
+`frame=` on the banner, and `framed=`, `refused=` and `gave_up=`.
 
 The lines: `SETUP`, a `SPITIME` banner, then per operation of the set,
 `empty` first, in a fixed order, one `SPIOP` line per path its samples
@@ -1448,8 +1449,9 @@ latencies: `eof2cb_rx` and `eof2cb_tx`, a frame's end on the air to its callback
 table pins none of their octets. A reception pass waits up to 1 s
 for each frame: `count` frames each, four times, so at a 10 ms gap
 1000 samples take 40 s. Three waits in a row with no event (no
-sender) give the operation up, the rest of its samples refused, and
-the run warns: a run without a sender ends in seconds. A pass that
+sender) give the operation up, the rest of its samples refused, counted
+in `END`'s `gave_up=`: a run without a sender ends in seconds, warns
+on stderr and exits 0. A pass that
 reported something else than its event is counted in `other`, its
 time the pass's own on the host clock.
 

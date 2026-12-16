@@ -757,6 +757,14 @@ run_spitime(const struct dw1000_probe_params *p,
              DW1000_PROBE_SPITIME_COUNT_MAX);
         return EXIT_ERROR;
     }
+    /* No sender: the run still times what needs none, so it says so
+     * rather than fail. */
+    if (sp.frame_wait_us > 0 && !result.framed)
+        WARN("spitime: no frame before the operations (frame=0): is a "
+             "sender on the air?");
+    if (result.gave_up > 0)
+        WARN("spitime: %" PRIu32 " operation(s) given up with no event "
+             "(gave_up=%" PRIu32 ")", result.gave_up, result.gave_up);
     return EXIT_OK;
 }
 

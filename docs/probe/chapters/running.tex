@@ -595,10 +595,11 @@ Before its operations either set listens up to \qty{2}{\s} for one frame, two do
 \texttt{rxpass\_min} takes the minimal read-out of a ranging stack, the frame and its RMARKER time: it is the per-frame driver figure to set beside the driver's SPI profile.
 \texttt{eof2cb\_rx} and \texttt{eof2cb\_tx} are a frame's end on the air to its callback, on the chip's clock, and \texttt{turnaround} \texttt{rx\_ok}'s start to its reply accepted.
 A reception pass waits up to \qty{1}{\s} for its frame: at a \qty{10}{\ms} gap, 1000 samples of the four take \qty{40}{\s}.
-Three waits in a row with no event give the operation up, its other samples refused, and the run warns.
+Three waits in a row with no event give the operation up, its other samples refused, counted in \texttt{END}'s \texttt{gave\_up=}.
 The chip resets with the probe, and until a frame the power estimate and \texttt{rxframe} stop at a preamble count of 0, 16 octets short.
-The banner's \texttt{frame} says whether one came; with none the run goes on and warns.
-With \texttt{--rearm-stamp} the driver dates each receiver re-enable its event pass makes, and \texttt{spitime events} ends on one \texttt{REARM} line over the frames the probe's full read-out took: from each frame's end to the stamp, \texttt{n}, \texttt{min\_us}, \texttt{median\_us}, \texttt{p99\_us}, \texttt{max\_us}, \texttt{over} and \texttt{other}; the median and the 99th percentile are nearest rank, the $\lceil n/2 \rceil$-th and the $\lceil 0.99\,n \rceil$-th, to the histogram's bin.
+The banner's \texttt{frame} says whether they came; with none the run goes on.
+Either case warns on stderr and leaves the exit status 0: read \texttt{frame=}, \texttt{refused=} and \texttt{gave\_up=}.
+With \texttt{--rearm-stamp} the driver dates each receiver re-enable its event pass makes, and \texttt{spitime events} ends, before \texttt{END}, on at most one \texttt{REARM} line, written when the driver dated any re-enable, over the frames the probe's full read-out took: from each frame's end to the stamp, \texttt{n}, \texttt{min\_us}, \texttt{median\_us}, \texttt{p99\_us}, \texttt{max\_us}, \texttt{over} and \texttt{other}; the median and the 99th percentile are nearest rank, the $\lceil n/2 \rceil$-th and the $\lceil 0.99\,n \rceil$-th, to the histogram's bin.
 The lines are in \cref{sec:output-spitime}.
 
 The operations, in run order, \texttt{empty} first in each set:
