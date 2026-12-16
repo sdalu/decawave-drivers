@@ -119,25 +119,6 @@ carrier drift).
 refuse the configure there; the board probe's `probe_apply()` expects
 no refusal but a bad radio's. **Cost**: a design first.
 
-### Radio combinations checked field by field
-
-**Problem**: `dw1000_radio_is_valid()` checks each field alone, where
-three tables of UM 2.12 pair them:
-
-| Table | Pairs | Set |
-| :-- | :-- | :-- |
-| 6 | PAC, preamble length | 64, 128: 8; 256, 512: 16; 1024: 32; 1536 to 4096: 64 |
-| 57 | bit rate, preamble length | 6.8 Mb/s: 64 to 256; 850 kb/s: 256 to 1024; 110 kb/s: 2048, 4096 |
-| 32 | bit rate, preamble length (DRX_TUNE1b) | 110 kb/s: above 1024; 850 kb/s: 128 to 1024; 6.8 Mb/s: 64 to 1024; none for 850 kb/s at 64 (`AUDIT.md`) |
-
-Tables 6 and 57 recommend, they do not limit; a bad pair fails at
-bring-up, not silently.
-
-**Design**: undecided: which tables refuse. A refusal also redesigns
-`tests/validate/values.c`, which asserts the per-field API accepts
-exactly what `dw1000_radio_is_valid()` does. **Cost**: a table, a
-lookup at configure, the validate test.
-
 ### The single buffered start's buffer sync
 
 **Problem**: `_dw1000_rx_sync_dblbuff()` runs on every start, single

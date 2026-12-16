@@ -349,6 +349,32 @@ static const uint16_t plen_symbol_size[] = {
 #endif
 };
 
+/* UM 2.12 Table 32: DRX_TUNE1b by bit rate and preamble length, its
+ * three rows and no others, the manual warning that another value "may
+ * cause the DW1000 to malfunction". 0 where no row covers the pair
+ * (850 kbps at 64 symbols, 110 kbps at 1024 or fewer, the two faster
+ * rates above 1024), which dw1000_radio_is_valid() refuses: the driver
+ * would otherwise have to choose a value the manual does not give.
+ * @p radio's bit rate and preamble length are valid indices. */
+static uint16_t
+_dw1000_drx_tune1b(const struct dw1000_radio *radio)
+{
+    const uint16_t symbols = plen_symbol_size[radio->tx_plen];
+
+    switch (radio->bitrate) {
+    case DW1000_BITRATE_110KBPS:
+	return symbols > 1024 ? 0x0064 : 0;
+    case DW1000_BITRATE_850KBPS:
+	return (symbols >= 128 && symbols <= 1024) ? 0x0020 : 0;
+    case DW1000_BITRATE_6800KBPS:
+	if (symbols == 64)
+	    return 0x0010;
+	return (symbols >= 128 && symbols <= 1024) ? 0x0020 : 0;
+    default:
+	return 0;
+    }
+}
+
 
 
 /*===========================================================================*/
@@ -806,20 +832,9 @@ void _dw1000_radio_tuning(dw1000_t *dw) {
     //  (Using prf_tunning)
     const uint16_t drx_tune1a = pi->drx_tune1a;
 	
-    // UM §7.2.40.4: DRX_TUNE1b
-    // NOTE: Table 32 leaves one combination uncovered: a 64 symbol
-    //  preamble at 850kbps. It scopes 0x0010 to 6.8Mbps and 0x0020 to
-    //  preamble lengths 128..1024, so neither row claims that case.
-    //  Ours takes 0x0020, reading the bitrate as the deciding term;
-    //  deca_device.c and uwb-dw1000 both take 0x0010, their PLEN_64
-    //  test not being gated on the bitrate. Unreachable in practice,
-    //  a 64 symbol preamble being a 6.8Mbps instrument. See AUDIT.md.
-    uint16_t drx_tune1b = 0x0020;
-    if       (radio->bitrate == DW1000_BITRATE_110KBPS)
-	drx_tune1b = 0x0064;
-    else if ((radio->bitrate == DW1000_BITRATE_6800KBPS) && 
-	     (radio->tx_plen == DW1000_PLEN_64))
-	drx_tune1b = 0x0010;
+    // UM §7.2.40.4: DRX_TUNE1b, Table 32's row for the pair; a pair
+    //  with no row was refused by dw1000_radio_is_valid(). See AUDIT.md.
+    const uint16_t drx_tune1b = _dw1000_drx_tune1b(radio);
 
     // UM §7.2.40.5: DRX_TUNE2
     //  (Using prf_tunning)
@@ -1691,6 +1706,11 @@ bool dw1000_radio_is_valid(dw1000_radio_t radio) {
     }
 
     // radio->proprietary.sfd is a one bit field, it cannot be out of range
+
+    // UM Table 32: the bit rate and the preamble length must have a
+    // DRX_TUNE1b row (_dw1000_drx_tune1b())
+    if (_dw1000_drx_tune1b(radio) == 0)
+	return false;
 
     return true;
 }

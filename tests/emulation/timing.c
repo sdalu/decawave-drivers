@@ -5906,8 +5906,9 @@ step_tx_lead_measure(dw1000_t *dw, struct fx *f)
 
 /* A whole frame's airtime, at each bit rate, against figures worked out
  * by hand from the chip counts, the preamble included: 128 ticks a
- * chip; the preamble 128 symbols of 508 chips at 64 MHz PRF, and the
- * SFD 8 more (64 at 110 kbps); the header 21 bits of 512 chips (4096 at
+ * chip; the preamble 128 symbols of 508 chips at 64 MHz PRF (4096 at
+ * 110 kbps, the length UM Table 32 covers there), and the SFD 8 more
+ * (64 at 110 kbps); the header 21 bits of 512 chips (4096 at
  * 110 kbps), the data 64, 512 or 4096 chips a bit, and 48 parity bits
  * for each block of up to 330 data bits. A 10 octet frame is 80 bits,
  * one block, 128 coded; 42 octets are 336 bits, two blocks; 165 octets
@@ -5918,28 +5919,29 @@ step_tx_lead_measure(dw1000_t *dw, struct fx *f)
  * is configured at each bit rate, so the preamble airtime the driver
  * keeps from the configuration moves with it, and is put back after.
  */
-#define AIR_PRE(sfd)    (((128 + (sfd)) * 508) * 128ull)
+#define AIR_PRE(plen, sfd) ((((plen) + (sfd)) * 508) * 128ull)
 
 static const char *
 step_tx_frame_airtime(dw1000_t *dw, struct fx *f)
 {
     static const struct {
 	uint8_t  bitrate;
+	uint8_t  plen;
 	size_t   length;
 	uint64_t ticks;         /* the whole frame, preamble and SFD too */
     } cases[] = {
-	{ DW1000_BITRATE_6800KBPS,   10,
-	  AIR_PRE(8)  + (21 *  512 +  128 *   64) * 128ull },
-	{ DW1000_BITRATE_6800KBPS,   42,
-	  AIR_PRE(8)  + (21 *  512 +  432 *   64) * 128ull },
-	{ DW1000_BITRATE_6800KBPS,  165,
-	  AIR_PRE(8)  + (21 *  512 + 1512 *   64) * 128ull },
-	{ DW1000_BITRATE_850KBPS,    10,
-	  AIR_PRE(8)  + (21 *  512 +  128 *  512) * 128ull },
-	{ DW1000_BITRATE_110KBPS,    10,
-	  AIR_PRE(64) + (21 * 4096 +  128 * 4096) * 128ull },
-	{ DW1000_BITRATE_110KBPS, 1023,
-	  AIR_PRE(64) + (21 * 4096 + 9384 * 4096) * 128ull },
+	{ DW1000_BITRATE_6800KBPS, DW1000_PLEN_128,    10,
+	  AIR_PRE(128, 8)   + (21 *  512 +  128 *   64) * 128ull },
+	{ DW1000_BITRATE_6800KBPS, DW1000_PLEN_128,    42,
+	  AIR_PRE(128, 8)   + (21 *  512 +  432 *   64) * 128ull },
+	{ DW1000_BITRATE_6800KBPS, DW1000_PLEN_128,   165,
+	  AIR_PRE(128, 8)   + (21 *  512 + 1512 *   64) * 128ull },
+	{ DW1000_BITRATE_850KBPS,  DW1000_PLEN_128,    10,
+	  AIR_PRE(128, 8)   + (21 *  512 +  128 *  512) * 128ull },
+	{ DW1000_BITRATE_110KBPS,  DW1000_PLEN_4096,   10,
+	  AIR_PRE(4096, 64) + (21 * 4096 +  128 * 4096) * 128ull },
+	{ DW1000_BITRATE_110KBPS,  DW1000_PLEN_4096, 1023,
+	  AIR_PRE(4096, 64) + (21 * 4096 + 9384 * 4096) * 128ull },
     };
     struct dw1000_radio r   = radio;
     const char         *why = NULL;
@@ -5947,6 +5949,7 @@ step_tx_frame_airtime(dw1000_t *dw, struct fx *f)
     (void)f;
     for (size_t i = 0 ; i < sizeof(cases) / sizeof(cases[0]) ; i++) {
 	r.bitrate = cases[i].bitrate;
+	r.tx_plen = cases[i].plen;
 	if (dw1000_configure(dw, &r) != 0) {
 	    why = REASON("bit rate %u refused by dw1000_configure",
 			 cases[i].bitrate);

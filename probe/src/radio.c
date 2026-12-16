@@ -323,12 +323,14 @@ dw1000_probe_radio_resolve(const struct dw1000_probe_radio *radio,
     out->tx_power = tx_power;
 
     /* Every field passed on its own, so a refusal here is the
-     * combination's. The message names the one rule across fields the
+     * combination's. The message names the two rules across fields the
      * driver has; the verdict is the driver's, whatever the message. */
     if (!dw1000_radio_is_valid(out)) {
         say(errmsg, "the driver refuses this combination: a preamble code "
                     "must suit the PRF (1..8 at 16 MHz, 9..24 at 64 MHz, "
-                    "UM 10.5)");
+                    "UM 10.5), and the preamble length the bit rate (64 at "
+                    "6.8M, 128 to 1024 at 850k and 6.8M, above 1024 at "
+                    "110k, UM table 32)");
         return false;
     }
     return true;

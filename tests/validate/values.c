@@ -308,9 +308,61 @@ typedef bool (*validate_fn)(int, uint8_t *, const char **);
 typedef void (*set_fn)(struct dw1000_radio *, uint8_t);
 
 static void set_channel(struct dw1000_radio *r, uint8_t v) { r->channel = v; }
-static void set_bitrate(struct dw1000_radio *r, uint8_t v) { r->bitrate = v; }
 static void set_pac(struct dw1000_radio *r, uint8_t v)     { r->rx_pac = v; }
-static void set_plen(struct dw1000_radio *r, uint8_t v)    { r->tx_plen = v; }
+
+/* A preamble length's symbols, 0 for a byte that names none in this
+ * build. */
+static int
+plen_symbols(uint8_t v)
+{
+    switch (v) {
+    case DW1000_PLEN_64:   return 64;
+    case DW1000_PLEN_1024: return 1024;
+    case DW1000_PLEN_4096: return 4096;
+#if DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH
+    case DW1000_PLEN_128:  return 128;
+    case DW1000_PLEN_256:  return 256;
+    case DW1000_PLEN_512:  return 512;
+    case DW1000_PLEN_1536: return 1536;
+    case DW1000_PLEN_2048: return 2048;
+#endif
+    default:               return 0;
+    }
+}
+
+/* UM 2.12 Table 32, written from the manual: whether a DRX_TUNE1b row
+ * covers the pair. The oracle the driver's refusal is held to. */
+static bool
+table32_covers(uint8_t bitrate, int symbols)
+{
+    switch (bitrate) {
+    case DW1000_BITRATE_110KBPS:  return symbols > 1024;
+    case DW1000_BITRATE_850KBPS:  return symbols >= 128 && symbols <= 1024;
+    case DW1000_BITRATE_6800KBPS: return symbols == 64 ||
+                                         (symbols >= 128 && symbols <= 1024);
+    default:                      return false;
+    }
+}
+
+/* Each with a partner Table 32 covers, as set_pcode() picks the PRF, so
+ * that the field alone decides: the bit rate with a standard length its
+ * row covers, the length with a rate that covers it. */
+static void
+set_bitrate(struct dw1000_radio *r, uint8_t v)
+{
+    r->bitrate = v;
+    r->tx_plen = v == DW1000_BITRATE_110KBPS ? DW1000_PLEN_4096
+               : v == DW1000_BITRATE_850KBPS ? DW1000_PLEN_1024
+               :                               DW1000_PLEN_64;
+}
+
+static void
+set_plen(struct dw1000_radio *r, uint8_t v)
+{
+    r->tx_plen = v;
+    r->bitrate = plen_symbols(v) > 1024 ? DW1000_BITRATE_110KBPS
+                                        : DW1000_BITRATE_6800KBPS;
+}
 
 static void
 set_pcode(struct dw1000_radio *r, uint8_t v)
@@ -364,6 +416,36 @@ test_agrees_with_radio_is_valid(void)
     agree("prf",     dw1000_validate_prf,     set_prf,     -2, 100);
 }
 
+/* Every bit rate against every preamble length this build has: valid
+ * exactly where Table 32 has a DRX_TUNE1b row for the pair. */
+static void
+test_table32(void)
+{
+    static const uint8_t rates[] = {
+        DW1000_BITRATE_110KBPS, DW1000_BITRATE_850KBPS,
+        DW1000_BITRATE_6800KBPS,
+    };
+
+    for (size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); i++)
+        for (unsigned v = 0; v < 16; v++) {
+            const int symbols = plen_symbols((uint8_t)v);
+            struct dw1000_radio r = {
+                .channel = 5, .prf = DW1000_PRF_64MHZ,
+                .rx_pac = DW1000_PAC8, .tx_plen = (uint8_t)v,
+                .tx_pcode = 9, .rx_pcode = 9, .bitrate = rates[i],
+            };
+
+            if (symbols == 0)
+                continue;
+            if (dw1000_radio_is_valid(&r) != table32_covers(rates[i], symbols))
+                FAIL("bit rate %u, %d symbols: dw1000_radio_is_valid()"
+                     " says %s, Table 32 %s", (unsigned)rates[i], symbols,
+                     dw1000_radio_is_valid(&r) ? "valid" : "invalid",
+                     table32_covers(rates[i], symbols) ? "has a row"
+                                                        : "has none");
+        }
+}
+
 #else  /* VALUES_SPEED_OF_LIGHT_OVERRIDDEN */
 
 /* dw1000.h guards DW1000_SPEED_OF_LIGHT_MPS so a caller can define its
@@ -403,6 +485,7 @@ main(void)
     test_antenna_delay();
     test_null_out_params();
     test_agrees_with_radio_is_valid();
+    test_table32();
 
     printf("validate: proprietary preamble lengths %s, %d failure(s)\n",
 #if DW1000_WITH_PROPRIETARY_PREAMBLE_LENGTH

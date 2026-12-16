@@ -2136,7 +2136,10 @@ int dw1000_initialise(dw1000_t *dw);
  *
  * The check @p dw1000_configure() makes before it writes anything, on
  * its own: every field in range, and the fields consistent with one
- * another (a preamble code that goes with the PRF, UM §10.5). No chip,
+ * another: a preamble code that goes with the PRF (UM §10.5), and a
+ * bit rate and preamble length that Table 32 gives a DRX_TUNE1b value
+ * for (64 symbols at 6.8 Mbps, 128 to 1024 at 850 kbps and 6.8 Mbps,
+ * above 1024 at 110 kbps; UM §7.2.40.4). No chip,
  * no driver context: a host that has to do something irreversible before
  * configuring (bring the chip up again to change an antenna delay, say)
  * asks here first, rather than keep a second copy of the rules.

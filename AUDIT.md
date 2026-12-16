@@ -233,7 +233,7 @@ re-check, TNSSFD/RNSSFD, the late delayed receive).
 | Item | uwb-dw1000 | Ours |
 | :--- | :--------- | :--- |
 | AGC_TUNE3 | never written (constant 0x0055, unused) | 0x0035, Table 26 |
-| DRX_TUNE1b | 0x0010 for any rate with a 64-symbol preamble | Table 32: 0x0010 only at 6.8 Mbps |
+| DRX_TUNE1b | 0x0010 for any rate with a 64-symbol preamble | Table 32's three rows; a pair with no row refused |
 | DRX_SFDTOC | fixed 129 from its config default | 1 + preamble + SFD − PAC (§7.2.40.7) |
 | TC_PGDELAY | the channel 5 value for every channel, from its default config | per-channel table |
 | XTAL trim | OTP value applied only when the config says 0xFF; its default is 0x10, so never | OTP first, config override, 0x10 fallback |
@@ -254,11 +254,13 @@ The DRX_TUNE1b row is the one in that table both vendor generations
 share: deca_device.c 05.01.00 gates its PLEN_64 test on the preamble
 length alone, exactly as uwb-dw1000 does, so both write 0x0010 at
 850 kbps where Table 32 scopes that value to 6.8 Mbps. The table has no
-row for a 64 symbol preamble at 850 kbps at all, so ours reads the
-bitrate as the deciding term and writes 0x0020. The combination is
-unreachable in practice, a 64 symbol preamble being a 6.8 Mbps
-instrument, and the choice rests on that reading rather than on a stated
-rule. `dw1000.c` carries the same note where the value is chosen.
+row for a 64 symbol preamble at 850 kbps at all, nor for 110 kbps at
+1024 symbols or fewer, nor for either faster rate above 1024, and warns
+that another value "may cause the DW1000 to malfunction". So ours
+writes the table's value where it has a row, and
+`dw1000_radio_is_valid()`, hence `dw1000_configure()`, refuses the
+other pairs rather than choose a value the manual does not give
+(`_dw1000_drx_tune1b()` in `dw1000.c`, both from one function).
 
 **Where ours follows deca_device.c rather than uwb-dw1000**: the SAR
 temperature read (RF_CONF 0x80, 0x0A, 0x0F then TC_SARC; uwb-dw1000 only
