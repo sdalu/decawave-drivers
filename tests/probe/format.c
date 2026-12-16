@@ -892,6 +892,23 @@ case_stats_ready_temp(void)
 	    return REASON("REARM: got '%s'", buf);
     }
 
+    /* The nearest rank, ceil(pct n / 100), from 1: an even count's
+       median is its lower middle, and 100 samples' p99 the 99th. */
+    {
+	static const struct { uint32_t n; unsigned pct; uint32_t want; }
+	    rank[] = {
+	    { 0, 50, 0 }, { 1, 50, 1 }, { 1, 99, 1 }, { 2, 50, 1 },
+	    { 4, 50, 2 }, { 5, 50, 3 }, { 100, 99, 99 }, { 101, 99, 100 },
+	    { 1000, 99, 990 }, { UINT32_MAX, 99, 4252017623u },
+	};
+	for (size_t i = 0; i < sizeof(rank) / sizeof(rank[0]); i++)
+	    if (dw1000_probe_rank(rank[i].n, rank[i].pct) != rank[i].want)
+		return REASON("rank of %" PRIu32 " at %u: %" PRIu32
+			      ", want %" PRIu32, rank[i].n, rank[i].pct,
+			      dw1000_probe_rank(rank[i].n, rank[i].pct),
+			      rank[i].want);
+    }
+
     /* DW1000_PROBE_RECORD_MAX claims to hold any line these formatters
        produce, given a node and a run of 64 bytes each. STATS is the
        line that grew when the reception account was added to it, so the

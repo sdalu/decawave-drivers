@@ -908,6 +908,12 @@ dw1000_probe_temp_format(char *buf, size_t len,
 	fmt_str(origin->run));
 }
 
+uint32_t
+dw1000_probe_rank(uint32_t n, unsigned pct)
+{
+    return (uint32_t)(((uint64_t)n * pct + 99) / 100);
+}
+
 size_t
 dw1000_probe_rearm_format(char *buf, size_t len,
 		  const struct dw1000_probe_rearm *r,

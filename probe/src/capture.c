@@ -21,6 +21,7 @@
 #include <dw1000/dw1000.h>
 #include <dw1000/probe/callbacks.h>
 #include <dw1000/probe/osal.h>
+#include <dw1000/probe/record.h>
 
 #include "capture.h"
 
@@ -200,9 +201,10 @@ _dw1000_probe_rearm_get(struct dw1000_probe_rearm *out)
     out->other  = rearm_other;
     out->min_us = rearm_min_us;
     out->max_us = rearm_max_us;
-    out->median_us = rearm_n ? rearm_rank_us(rearm_n / 2) : 0;
-    out->p99_us    = rearm_n ? rearm_rank_us((uint32_t)
-				   (((uint64_t)rearm_n * 99) / 100)) : 0;
+    out->median_us = rearm_n ? rearm_rank_us(dw1000_probe_rank(rearm_n, 50) - 1)
+			     : 0;
+    out->p99_us    = rearm_n ? rearm_rank_us(dw1000_probe_rank(rearm_n, 99) - 1)
+			     : 0;
 }
 
 /* seq's receiver: the raw carrier integrator in each slot, one

@@ -1448,7 +1448,9 @@ REARM n=N min_us= median_us= p99_us= max_us= over=N other=N node= role=spitime r
 From each frame's end on the air (its RMARKER and the air after it) to
 the system time the driver read one SPI access after the re-enable, so
 a bound from above; `other` the stamps before the frame's end, `over`
-those past the histogram's top, 1024 us.
+those past the histogram's top, 1024 us. The median and the p99 are
+nearest rank (the ceil(n/2)-th and the ceil(0.99 n)-th), to the
+histogram's bin.
 
 The Pi probe keeps up to 100000 samples per operation (`count`,
 `build.sh` sets `DW1000_PROBE_SPITIME_COUNT_MAX`), a build without the
@@ -1630,7 +1632,7 @@ RXCLEAR trials=10 landed=0 lost=- kept=- w1=- w2=- w3=- reason=no-frames result=
 | `irqs`, `pin` | `release`, `release_rxoff`, `clear_up` | trials in which `SYS_STATUS` `IRQS`, and the IRQ pin within 10 ms, read high back on B's buffer; `pin=-` with no pin the port reads. `release`: B's flags outlived the toggle; `release_rxoff`, B's buffer cleared first: high says the line comes from the chip's live record of C, not from the buffer |
 | `w`          | `release`, `release_rxoff`, `clear_up` | the first landed trial's `SYS_STATUS` low 32 bits back on B's buffer, `RXFCG` alone unmasked |
 | `after_irqs`, `after_pin`, `w_after` | `clear_up` | after the full clear in that state: trials in which `IRQS`, and the pin after 10 ms, still read high, and the first trial's word; both 0 says a status clear lets the line fall |
-| `min_us`, `median_us`, `max_us`, `other` | `decode` | from the frame's end (its RMARKER and the air after it) to `SYS_TIME` read once `RXDFR` was seen: the chip's own delay before the frame is in, to one status read and the `SYS_TIME` read; `other` the trials whose time came out before the end |
+| `min_us`, `median_us`, `max_us`, `other` | `decode` | from the frame's end (its RMARKER and the air after it) to `SYS_TIME` read once `RXDFR` was seen: the chip's own delay before the frame is in, to one status read and the `SYS_TIME` read; `other` the trials whose time came out before the end; the median nearest rank, the ceil(n/2)-th |
 | `overrun`, `free`, `none` | `off` | trials whose frame D raised `RXOVRR` (both buffers still held after the off), landed (the off released them), or did not come within 50 ms |
 | `reason`     | a skip       | `single` (single buffered), `rxauto` (`RXAUTR` set), `no-frames` (no sender) |
 | `result`     | every line   | `ok` on a part's line, `skip` on a run that measured nothing |

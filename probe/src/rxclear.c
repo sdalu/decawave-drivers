@@ -459,7 +459,8 @@ rxc_dec_line(struct rxc *s, struct rxc_dec *d)
     rxc_line(s, "part=decode trials=%u landed=%" PRIu32 " other=%" PRIu32
              " min_us=%" PRIu32 " median_us=%" PRIu32 " max_us=%" PRIu32,
              (unsigned)DW1000_PROBE_RXCLEAR_TRIALS, d->landed, d->other,
-             d->us[0], d->us[d->landed / 2], d->us[d->landed - 1]);
+             d->us[0], d->us[dw1000_probe_rank(d->landed, 50) - 1],
+             d->us[d->landed - 1]);
 }
 
 static void

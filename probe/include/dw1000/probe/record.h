@@ -1052,6 +1052,13 @@ struct dw1000_probe_rx_progress {
  * pointers hold while it is stopped.
  */
 /**
+ * @brief The nearest rank of the @p pct-th percentile of @p n sorted
+ *        samples, from 1: ceil(pct n / 100), 0 with no sample. The
+ *        median is pct 50: the lower middle of an even count.
+ */
+uint32_t dw1000_probe_rank(uint32_t n, unsigned pct);
+
+/**
  * @brief The re-arm times of a spitime events run: from a frame's end
  *        to the event pass's receiver re-enable, as the driver stamped
  *        it (dw1000_config_t::rx_rearm_stamp), over the frames of a run.
