@@ -54,6 +54,8 @@ struct rx_capture {
     dw1000_time_t host_at;       /* dw1000_now() as rx_ok took the frame,
                                   * before its first read: a host clock,
                                   * no SPI                                   */
+    bool     unwatched;          /* taken by a listen, no wait's to examine:
+                                  * _dw1000_probe_rx_mark_unwatched()        */
 };
 
 uint32_t _dw1000_probe_rx_count(void);         /* frames delivered      */
@@ -75,6 +77,11 @@ void _dw1000_probe_rearm_set(bool on);
  * down: for a radio idled on purpose (exchange.c's listen_before()),
  * whose idle keeps an error or a timeout for a later pass. */
 void _dw1000_probe_rx_rearm_hold(bool hold);
+
+/* Mark the captured frames with sequence numbers @p from to @p to - 1
+ * as taken by a listen (struct rx_capture's unwatched): a wait counts
+ * them unwatched rather than examine them. */
+void _dw1000_probe_rx_mark_unwatched(uint32_t from, uint32_t to);
 
 /* spitime's, for its pass operations, and NULL or false otherwise:
  * @p hook is called as rx_ok (or tx_done) begins (true) and as it ends

@@ -611,17 +611,22 @@ frame_wait(dw1000_t *dw, char want_type, int64_t expected_seq, uint16_t own_addr
         }
 
         if (got) {
-            enum frame_verdict verdict =
-                frame_classify(snap.data, snap.length, want_type,
-                               expected_seq, own_addr, expected_src,
-                               min_len);
+            /* A frame a listen took is no wait's (listen_before()). */
+            if (snap.unwatched) {
+                heard_bump(&heard.unwatched, 1);
+            } else {
+                enum frame_verdict verdict =
+                    frame_classify(snap.data, snap.length, want_type,
+                                   expected_seq, own_addr, expected_src,
+                                   min_len);
 
-            if (verdict == FRAME_MATCH) {
-                *out    = snap;
-                matched = true;
-                break;
+                if (verdict == FRAME_MATCH) {
+                    *out    = snap;
+                    matched = true;
+                    break;
+                }
+                heard_bump(&heard.drop[verdict], 1);
             }
-            heard_bump(&heard.drop[verdict], 1);
             if (!dw->config->dblbuff && heard_upto == _dw1000_probe_rx_count() &&
                 _dw1000_probe_rx_count() != rx_armed_seq) {
                 rx_armed_seq = _dw1000_probe_rx_count();
@@ -1030,11 +1035,16 @@ listen_before(dw1000_t *dw, dw1000_time_t at,
     }
     _dw1000_probe_events_pass(dw);
     _dw1000_probe_rx_rearm_hold(false);
-    if (heard_upto == rx_before) {
-        const uint32_t took = _dw1000_probe_rx_count() - rx_before;
 
-        heard_bump(&heard.unwatched, took);
-        heard_upto += took;
+    const uint32_t rx_after = _dw1000_probe_rx_count();
+
+    if (heard_upto == rx_before) {
+        heard_bump(&heard.unwatched, rx_after - rx_before);
+        heard_upto = rx_after;
+    } else {
+        /* Frames from before the listen still wait to be examined: the
+         * listen's own are marked, and a wait counts them unwatched. */
+        _dw1000_probe_rx_mark_unwatched(rx_before, rx_after);
     }
 }
 

@@ -4463,6 +4463,84 @@ step_init_listen_idle_error(struct stub *s)
 		      " want 1 (IDLE) and 1", idle_pmsc, t.n_rxenab);
     return NULL;
 }
+
+static bool listen_stray;           /* a frame in the reply wait too */
+static bool listen_landed_stray, listen_landed_poll;
+
+/* The responder's sleeps, reply=wait and --listen=report: the reply
+ * wait, then the listen before REPORT. */
+static void
+listen_land_hook(unsigned n, bool after)
+{
+    uint8_t f[12];
+    const uint32_t rx = DW1000_FLG_SYS_STATUS_RXFCG |
+			DW1000_FLG_SYS_STATUS_ICRBP;
+
+    if (after)
+	return;
+    if (n == 1 && listen_stray) {
+	peer_header(f, 'P', 0);
+	memcpy(f, "xyz", 3);            /* a frame not the probe's */
+	listen_landed_stray = land_frame(f, sizeof(f), false, rx);
+    }
+    if (n == 3) {
+	peer_header(f, 'P', 1);         /* exchange 1's POLL, early */
+	listen_landed_poll = land_frame(f, sizeof(f), false, rx);
+    }
+}
+
+static struct dw1000_probe_twr_resp_result
+listen_unwatched_run(struct stub *s, bool stray, long *unwatched)
+{
+    struct dw1000_probe_twr_params p = *twr_params(2, true, 0);
+    struct dw1000_probe_twr_resp_result r;
+
+    p.reply            = DW1000_PROBE_REPLY_WAIT;
+    p.reply_us         = 3000;
+    p.listen_frame     = DW1000_PROBE_TWR_FRAME_REPORT;
+    p.listen.listen_us = 1500;
+    p.listen.idle_us   = 0;
+    land_stub           = s;
+    listen_stray        = stray;
+    listen_landed_stray = listen_landed_poll = false;
+    sleep_n             = 0;
+    sleep_hook          = listen_land_hook;
+    r = resp_twrr_run_p(s, &p, false, 0);
+    sleep_hook          = NULL;
+    *unwatched = -1;
+    for (unsigned i = 0; i < nlines && i < LINES_MAX; i++)
+	if (strncmp(lines[i], "STATS ", 6) == 0)
+	    *unwatched = field(lines[i], "drop_unwatched");
+    return r;
+}
+
+/* Double buffered, --listen=report: a POLL heard during the listen is
+ * counted unwatched and not answered, whether or not a frame from before
+ * the listen still waits to be examined. */
+static const char *
+step_resp_listen_unwatched(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result rc, rs;
+    long uw_c, uw_s;
+    const char *why;
+
+    if ((why = node_dblbuff(true)) != NULL)
+	return why;
+    rc = listen_unwatched_run(s, false, &uw_c);
+    const bool control = listen_landed_poll;
+    rs = listen_unwatched_run(s, true, &uw_s);
+    if ((why = node_dblbuff(false)) != NULL)
+	return why;
+    if (!control || !listen_landed_stray || !listen_landed_poll)
+	return "a frame never stood: the case did not arise";
+    if (rc.polled != 1 || uw_c != 1)
+	return REASON("control: polled=%" PRIu32 " unwatched=%ld, want 1 and"
+		      " 1", rc.polled, uw_c);
+    if (rs.polled != 1 || uw_s != 1)
+	return REASON("a frame unexamined before the listen: polled=%" PRIu32
+		      " unwatched=%ld, want 1 and 1", rs.polled, uw_s);
+    return NULL;
+}
 #endif
 
 /* The probe's start: the reset line held, the chip silent; released,
@@ -5870,6 +5948,8 @@ main(void)
 	 step_init_listen(&stub));
     step("initiator: an error reported in the idle after the listen",
 	 step_init_listen_idle_error(&stub));
+    step("responder: a POLL heard in the listen is unwatched",
+	 step_resp_listen_unwatched(&stub));
 #endif
     step("responder: the three reply modes", step_resp_reply(&stub));
     step("responder: a lead already past is counted late",

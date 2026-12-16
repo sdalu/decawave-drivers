@@ -225,7 +225,8 @@ capture_rx_frame(dw1000_t *dw, size_t length)
     struct rx_capture *slot = &rx_ring[rx_frame_seq % RX_RING];
     size_t copy_len = length < sizeof(slot->data) ? length : sizeof(slot->data);
 
-    slot->host_at = dw1000_now();
+    slot->host_at   = dw1000_now();
+    slot->unwatched = false;
     dw1000_rx_read_frame_data(dw, slot->data, copy_len, 0);
     slot->length  = length;
     slot->rx_time = dw1000_rx_get_rmarker_time(dw);
@@ -256,7 +257,8 @@ capture_rx_minimal(dw1000_t *dw, size_t length)
     struct rx_capture *slot = &rx_ring[rx_frame_seq % RX_RING];
     size_t copy_len = length < sizeof(slot->data) ? length : sizeof(slot->data);
 
-    slot->host_at = dw1000_now();
+    slot->host_at   = dw1000_now();
+    slot->unwatched = false;
     dw1000_rx_read_frame_data(dw, slot->data, copy_len, 0);
     slot->length  = length;
     slot->rx_time = dw1000_rx_get_rmarker_time(dw);
@@ -572,4 +574,14 @@ void
 _dw1000_probe_rx_frame_at(uint32_t seq, struct rx_capture *out)
 {
     *out = rx_ring[seq % RX_RING];
+}
+
+void
+_dw1000_probe_rx_mark_unwatched(uint32_t from, uint32_t to)
+{
+    /* Only what the ring still holds: no more than its depth back. */
+    if (to - from > RX_RING)
+        from = to - RX_RING;
+    for (uint32_t seq = from; seq != to; seq++)
+        rx_ring[seq % RX_RING].unwatched = true;
 }

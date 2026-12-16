@@ -623,6 +623,10 @@ short goes after the window, late, rather than cut it.
 The idle keeps the events the chip raised before it, and the history
 holds through them: a receive error or timeout reported during the idle
 counts but does not restart the receiver (`_dw1000_probe_rx_rearm_hold()`).
+A frame the window takes is no wait's: it is counted unwatched at once,
+or, when frames from before the window still wait in the ring, marked
+there (`struct rx_capture`'s `unwatched`) and counted when a wait
+reaches it, never matched.
 
 ### The single-sided exchange, and why three estimates
 
