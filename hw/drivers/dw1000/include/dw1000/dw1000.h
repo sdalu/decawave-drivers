@@ -298,6 +298,22 @@
 #endif
 
 /**
+ * @brief Build with the forced blocks, a test of the chip
+ *
+ * @details @p dw1000_test_force() holds the system clock, the receive
+ *          clock, the PLLs or the regulators on until it is called
+ *          again, the idle included: an experiment on what the chip's
+ *          clock depends on, not a mode to run a node in. The
+ *          transmitter's own enable is not offered: forced on outside
+ *          a frame it could radiate.
+ *
+ *          Cost: the code, and one byte in @p dw1000_t.
+ */
+#if !defined(DW1000_WITH_TEST_FORCE) || defined(__DOXYGEN__)
+#define DW1000_WITH_TEST_FORCE 0
+#endif
+
+/**
  * @brief Value for default SFD timeout
  *
  * @details Value can be between 1 and 65535, but useful values
@@ -1258,6 +1274,10 @@ struct dw1000 {
                             //  Past the airtime it is a
                             //  dropped send.
     uint8_t  tx_clk_forced; // TX clock forced on (errata 1.4 3.1, TX-1)
+#if DW1000_WITH_TEST_FORCE
+    uint8_t  test_forced;   // DW1000_TEST_FORCE_* held by
+                            //  dw1000_test_force(), 0 after a reset
+#endif
     uint8_t  tx_kept;       // A TRXOFF keeping the events ended a send
                             //  in progress: its TXFRS may stand, no
                             //  send pending, until the next start
@@ -2241,6 +2261,57 @@ dw1000_get_system_time(dw1000_t *dw)
  *                they were.
  */
 bool dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat);
+
+#if DW1000_WITH_TEST_FORCE || defined(__DOXYGEN__)
+/** @brief PMSC_CTRL0 SYSCLKS at 2: the system clock on the 125 MHz PLL */
+#define DW1000_TEST_FORCE_SYS  0x01u
+/** @brief PMSC_CTRL0 RXCLKS at 2: the receive clock on the 125 MHz PLL */
+#define DW1000_TEST_FORCE_RX   0x02u
+/** @brief RF_CONF PLLFEN at 0x7: the clock PLL and the RF PLL on */
+#define DW1000_TEST_FORCE_PLL  0x04u
+/** @brief RF_CONF LDOFEN at 0x1F: every regulator on */
+#define DW1000_TEST_FORCE_LDO  0x08u
+/** @brief Every block dw1000_test_force() takes */
+#define DW1000_TEST_FORCE_ALL  0x0Fu
+
+/**
+ * @brief Hold blocks of the chip on, the idle included
+ *        (DW1000_WITH_TEST_FORCE)
+ *
+ * @details The fields of the blocks in @p force are set to the values
+ *          the DW1000_TEST_FORCE_* flags give (UM §7.2.50.1 for
+ *          PMSC_CTRL0, §7.2.41.1 for RF_CONF), and those of the others
+ *          to 0, the sequencer's; the rest of both registers keeps its
+ *          value. 0 gives every block back to the sequencer. The
+ *          driver keeps the set: the accumulator read, which returns
+ *          the receive clock to the sequencer, puts a forced one back,
+ *          and the delayed send's TX clock (Errata TX-1) leaves both
+ *          fields alone. A reset gives every block back.
+ *
+ * @note  Called with the transceiver idle: a block switched under a
+ *        frame changes what the frame measures.
+ *
+ * @param[in]  dw       driver context
+ * @param[in]  force    DW1000_TEST_FORCE_* or-ed, 0 for none
+ *
+ * @retval true   written
+ * @retval false  a flag outside DW1000_TEST_FORCE_ALL, or a send is
+ *                pending: nothing written
+ */
+bool dw1000_test_force(dw1000_t *dw, uint8_t force);
+
+/**
+ * @brief Read the two registers dw1000_test_force() writes
+ *        (DW1000_WITH_TEST_FORCE)
+ *
+ * @param[in]  dw          driver context
+ * @param[out] pmsc_ctrl0  PMSC_CTRL0's octet 0 (SYSCLKS, RXCLKS,
+ *                         TXCLKS), or NULL
+ * @param[out] rf_conf     RF_CONF's first four octets, or NULL
+ */
+void dw1000_test_force_read(dw1000_t *dw, uint8_t *pmsc_ctrl0,
+			    uint32_t *rf_conf);
+#endif
 
 
 /**

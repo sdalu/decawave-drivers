@@ -106,6 +106,12 @@
 #define DW1000_WITH_PROFILING_SPI			0
 #endif
 
+#if defined(CONFIG_DW1000_TEST_FORCE)
+#define DW1000_WITH_TEST_FORCE				1
+#else
+#define DW1000_WITH_TEST_FORCE				0
+#endif
+
 #if defined(CONFIG_DW1000_SPI_COUNT)
 #define DW1000_WITH_SPI_COUNT				1
 #else

@@ -183,6 +183,7 @@ the compiler command line. `make options` prints this table.
 | `PROFILING_TXSTRT`             | 0       | delayed-send latency to TXSTRT, with PROFILING |
 | `PROFILING_SPI`                | 0       | SPI time, accesses and octets per frame: rx, tx, completion |
 | `SPI_COUNT`                    | 0       | SPI octets and accesses, as two counters |
+| `TEST_FORCE`                   | 0       | clocks, PLLs and regulators held on, a test of the chip |
 
 One more takes a value rather than a flag:
 `DW1000_SFD_TIMEOUT_DEFAULT` (default `DW1000_SFD_TIMEOUT_MAX`).

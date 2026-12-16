@@ -122,6 +122,16 @@ config DW1000_SPI_COUNT
 	  octets each driver call put on the bus from them. Two adds
 	  per access, 8 bytes in dw1000_t, no clock read.
 
+config DW1000_TEST_FORCE
+        bool "Hold blocks of the chip on, a test"
+	default n
+	help
+	  dw1000_test_force() holds the system clock, the receive
+	  clock, the PLLs or the regulators on, the idle included, and
+	  dw1000_test_force_read() reads the two registers back: an
+	  experiment on what the chip's clock depends on, not a mode to
+	  run a node in. One byte in dw1000_t.
+
 config DW1000_PROPRIETARY_PREAMBLE_LENGTH
         bool "Add support for proprietary preamble length"
 	default y

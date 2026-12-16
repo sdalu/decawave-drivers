@@ -32,7 +32,8 @@
  * hooks (tests/tests-emulation.sh), it reads the accumulator as well:
  * the content a receive plan gives a frame, zeros while the
  * receiver is on, and the frame's content again once a receiver that
- * heard nothing is turned off.
+ * heard nothing is turned off. With DW1000_WITH_TEST_FORCE beside it,
+ * the forced blocks hold through the TX clock and the accumulator read.
  *
  * The whole run is under alarm(20) for the hangs that remain possible.
  */
@@ -863,6 +864,108 @@ done:
 }
 
 
+#if DW1000_WITH_TEST_FORCE
+/*----------------------------------------------------------------------*/
+/* The forced blocks                                                    */
+/*----------------------------------------------------------------------*/
+
+#define FORCE_PMSC_FIELDS  (DW1000_MSK_PMSC_CTRL0_SYSCLKS | \
+			    DW1000_MSK_PMSC_CTRL0_RXCLKS)
+#define FORCE_RF_FIELDS    (DW1000_MSK_RF_CONF_PLLFEN | \
+			    DW1000_MSK_RF_CONF_LDOFEN)
+
+/* The two registers against @p force, and every other bit against the
+ * reading before the first force. */
+static const char *
+force_check(dw1000_t *dw, uint8_t force, uint8_t pm_before,
+	    uint32_t rf_before, const char *when)
+{
+    uint8_t  pm, want_pm = 0;
+    uint32_t rf, want_rf = 0;
+
+    if (force & DW1000_TEST_FORCE_SYS)
+	want_pm |= DW1000_VAL_PMSC_CTRL0_SYSCLKS_125M
+		       << DW1000_OFF_PMSC_CTRL0_SYSCLKS;
+    if (force & DW1000_TEST_FORCE_RX)
+	want_pm |= DW1000_VAL_PMSC_CTRL0_RXCLKS_125M
+		       << DW1000_OFF_PMSC_CTRL0_RXCLKS;
+    if (force & DW1000_TEST_FORCE_PLL)
+	want_rf |= DW1000_MSK_RF_CONF_PLLFEN;
+    if (force & DW1000_TEST_FORCE_LDO)
+	want_rf |= DW1000_MSK_RF_CONF_LDOFEN;
+
+    dw1000_test_force_read(dw, &pm, &rf);
+    if ((pm & FORCE_PMSC_FIELDS) != want_pm ||
+	(rf & FORCE_RF_FIELDS) != want_rf)
+	return REASON("%s: PMSC_CTRL0 0x%02x, RF_CONF 0x%08" PRIx32
+		      ", want fields 0x%02x and 0x%08" PRIx32, when, pm, rf,
+		      want_pm, want_rf);
+    if ((pm & ~FORCE_PMSC_FIELDS & ~DW1000_MSK_PMSC_CTRL0_TXCLKS) !=
+	    (pm_before & ~FORCE_PMSC_FIELDS & ~DW1000_MSK_PMSC_CTRL0_TXCLKS) ||
+	(rf & ~FORCE_RF_FIELDS) != (rf_before & ~FORCE_RF_FIELDS))
+	return REASON("%s: other bits moved, PMSC_CTRL0 0x%02x from 0x%02x,"
+		      " RF_CONF 0x%08" PRIx32 " from 0x%08" PRIx32, when, pm,
+		      pm_before, rf, rf_before);
+    return NULL;
+}
+
+/* Every block forced, then through the two driver paths that write
+ * PMSC_CTRL0 on their own (the delayed send's TX clock, the
+ * accumulator read), then a smaller set, then none. */
+static const char *
+step_test_force(dw1000_t *dw)
+{
+    uint8_t     pm0;
+    uint32_t    rf0;
+    const char *why;
+
+    dw1000_test_force_read(dw, &pm0, &rf0);
+
+    if (!dw1000_test_force(dw, DW1000_TEST_FORCE_ALL))
+	return "forcing every block was refused";
+    if ((why = force_check(dw, DW1000_TEST_FORCE_ALL, pm0, rf0,
+			   "all")) != NULL)
+	return why;
+
+    if (dw1000_test_force(dw, 0x10))
+	return "a flag outside DW1000_TEST_FORCE_ALL was taken";
+    if ((why = force_check(dw, DW1000_TEST_FORCE_ALL, pm0, rf0,
+			   "after a refusal")) != NULL)
+	return why;
+
+    /* The TX clock forced and released, as a delayed send does
+     * (Errata TX-1): SYSCLKS and RXCLKS stay. */
+    _dw1000_tx_clock_force(dw, true);
+    _dw1000_tx_clock_force(dw, false);
+    if ((why = force_check(dw, DW1000_TEST_FORCE_ALL, pm0, rf0,
+			   "after the TX clock")) != NULL)
+	return why;
+
+#if DW1000_WITH_ACCUMULATOR
+    /* The accumulator read gives the receive clock back to the
+     * sequencer, unless it is forced. */
+    uint8_t buf[9];
+    (void)dw1000_rx_read_accumulator(dw, 0, buf, sizeof(buf));
+    if ((why = force_check(dw, DW1000_TEST_FORCE_ALL, pm0, rf0,
+			   "after an accumulator read")) != NULL)
+	return why;
+#endif
+
+    if (!dw1000_test_force(dw, DW1000_TEST_FORCE_SYS |
+			       DW1000_TEST_FORCE_LDO))
+	return "forcing two blocks was refused";
+    if ((why = force_check(dw, DW1000_TEST_FORCE_SYS |
+			       DW1000_TEST_FORCE_LDO, pm0, rf0,
+			   "two")) != NULL)
+	return why;
+
+    if (!dw1000_test_force(dw, 0))
+	return "giving every block back was refused";
+    return force_check(dw, 0, pm0, rf0, "none");
+}
+#endif
+
+
 #if DW1000_WITH_ACCUMULATOR
 /*----------------------------------------------------------------------*/
 /* The accumulator                                                      */
@@ -1511,6 +1614,10 @@ main(void)
 			step_acc_receiver_on(&live.dw, f));
     step("accumulator after an enable with nothing received",
 			step_acc_enable_then_off(&live.dw, f));
+#endif
+#if DW1000_WITH_TEST_FORCE
+    step("forced blocks held through the TX clock and the accumulator",
+			step_test_force(&live.dw));
 #endif
 
     step("interrupt mask from the driver's copy",

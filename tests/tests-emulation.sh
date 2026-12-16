@@ -11,7 +11,8 @@
 #   smoke   a frame out and a frame back, the four callbacks, a bad FCS,
 #           the teardown of a connection (its descriptor, the model
 #           destroyed before the connection is closed), and in its
-#           second build the accumulator; its air steps run in a sim,
+#           second build the accumulator and the forced blocks; its
+#           air steps run in a sim,
 #           the virtual runtime of sim/src/rt_virtual.c, which every
 #           build here compiles with the rest of `simsrc`
 #   timing  the parts that need a clock (SYS_TIME, delayed send and
@@ -47,8 +48,8 @@
 #           as the nodes run it (EXPLORE_MASKED)
 #
 # smoke is built twice: the second build turns on the driver's
-# accumulator read and the model's test hooks, whose fill knob gives the
-# accumulator a content, and runs three more steps on it.
+# accumulator read, the forced blocks and the model's test hooks, whose
+# fill knob gives the accumulator a content, and runs four more steps.
 # smoke is built a third time as smoke_asan with -fsanitize=address
 # and undefined: the destroy-before-close step fails there, and only
 # there, when the reader calls into the freed model; undefined behaviour
@@ -141,7 +142,7 @@ for t in $tests; do
 		       extra="-DSMOKE_COUNT_CONTEXTS=1
 			      -Wl,--wrap=rsvc_open -Wl,--wrap=free" ;;
     smoke_accumulator) file=smoke
-		       extra="-DDW1000_WITH_ACCUMULATOR=1
+		       extra="-DDW1000_WITH_ACCUMULATOR=1 -DDW1000_WITH_TEST_FORCE=1
 			      -DDW1000_EMULATION_TEST_HOOKS=1" ;;
     dblbuff_longframe) file=dblbuff
 		       extra="-DDW1000_WITH_PROPRIETARY_LONG_FRAME=1 -DDW1000_WITH_SPI_COUNT=1" ;;

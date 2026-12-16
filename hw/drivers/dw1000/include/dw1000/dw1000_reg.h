@@ -550,6 +550,10 @@
 #define DW1000_OFF_RF_CONF                      0x00
 #define DW1000_MSK_RF_CONF_TXPOW          0x001F0000
 #define DW1000_MSK_RF_CONF_PGMIXBIASEN    0x0000A700
+/* UM §7.2.41.1 by its own names: PLLFEN [15:13] forces the PLLs on,
+   LDOFEN [20:16] the regulators (deca_device.c's TXPOW above). */
+#define DW1000_MSK_RF_CONF_PLLFEN         0x0000E000
+#define DW1000_MSK_RF_CONF_LDOFEN         0x001F0000
 #define DW1000_OFF_RF_RXCTRLH                   0x0B
 #define DW1000_OFF_RF_TXCTRL                    0x0C
 #define DW1000_OFF_RF_STATUS                    0x2C

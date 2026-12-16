@@ -790,6 +790,31 @@ waiting for an SPI transfer sleeps: a transfer then counts only the
 CPU's own time around it. A counter that is not ready or not 32 bits
 wide stops the node with `k_panic()` at the first `dw1000_initialise()`.
 
+## Holding blocks on: a test of the chip
+
+`DW1000_WITH_TEST_FORCE` (default 0; Zephyr `CONFIG_DW1000_TEST_FORCE`)
+adds `dw1000_test_force()`, which holds blocks on until it is called
+again, the idle included, and `dw1000_test_force_read()`, which reads
+the two registers back. It is an experiment on what the chip's clock
+depends on, not a mode to run a node in.
+
+| Flag                    | Register, field (UM)                  | Value                 |
+| :---------------------- | :------------------------------------ | :-------------------- |
+| `DW1000_TEST_FORCE_SYS` | `PMSC_CTRL0` `SYSCLKS` [1:0] (§7.2.50.1) | 2, the 125 MHz PLL |
+| `DW1000_TEST_FORCE_RX`  | `PMSC_CTRL0` `RXCLKS` [3:2] (§7.2.50.1)  | 2, the 125 MHz PLL |
+| `DW1000_TEST_FORCE_PLL` | `RF_CONF` `PLLFEN` [15:13] (§7.2.41.1)   | 0x7                |
+| `DW1000_TEST_FORCE_LDO` | `RF_CONF` `LDOFEN` [20:16] (§7.2.41.1)   | 0x1F               |
+
+A block left out of the flags goes back to the sequencer (its field at
+0); 0 gives every block back. The transmitter's own enable is not
+offered: forced on outside a frame, it could radiate. The call is
+refused while a send is pending. The driver keeps the set: the
+accumulator read, which returns the receive clock to the sequencer,
+puts a forced one back, and the delayed send's TX clock (Errata TX-1)
+leaves the other fields alone. A reset gives every block back first,
+since the manual does not say whether it clears `RF_CONF`. The probe's
+`seq send --force` uses it.
+
 ## What the driver does not do
 
 Absences worth knowing before you design around them:

@@ -497,6 +497,12 @@ void _dw1000_clocks(dw1000_t *dw, int mode) {
 	pmsc_ctrl0[0] &= ~DW1000_MSK_PMSC_CTRL0_RXCLKS;
 	pmsc_ctrl0[0] &= ~DW1000_FLG_PMSC_CTRL0_FACE;
 	pmsc_ctrl0[1] &= ~(DW1000_FLG_PMSC_CTRL0_AMCE >> 8);
+#if DW1000_WITH_TEST_FORCE
+	// A receive clock dw1000_test_force() holds stays held.
+	if (dw->test_forced & DW1000_TEST_FORCE_RX)
+	    pmsc_ctrl0[0] |= DW1000_VAL_PMSC_CTRL0_RXCLKS_125M
+		                 << DW1000_OFF_PMSC_CTRL0_RXCLKS;
+#endif
 	break;
 
     default:
@@ -554,6 +560,64 @@ void _dw1000_tx_clock_release(dw1000_t *dw) {
 }
 
 
+#if DW1000_WITH_TEST_FORCE
+/**
+ * @internal
+ * @brief Write the forced blocks, the others back to the sequencer
+ *
+ * @details Both registers read-modify-written: TXCLKS, which the
+ *          delayed send forces (_dw1000_tx_clock_force()), and the
+ *          other RF_CONF fields keep their value.
+ */
+static
+void _dw1000_test_force_write(dw1000_t *dw, uint8_t force) {
+    uint8_t pmsc_ctrl0 =
+	_dw1000_reg_read8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0);
+    pmsc_ctrl0 &= ~(DW1000_MSK_PMSC_CTRL0_SYSCLKS |
+		    DW1000_MSK_PMSC_CTRL0_RXCLKS);
+    if (force & DW1000_TEST_FORCE_SYS)
+	pmsc_ctrl0 |= DW1000_VAL_PMSC_CTRL0_SYSCLKS_125M
+	                  << DW1000_OFF_PMSC_CTRL0_SYSCLKS;
+    if (force & DW1000_TEST_FORCE_RX)
+	pmsc_ctrl0 |= DW1000_VAL_PMSC_CTRL0_RXCLKS_125M
+	                  << DW1000_OFF_PMSC_CTRL0_RXCLKS;
+    _dw1000_reg_write8(dw, DW1000_REG_PMSC, DW1000_OFF_PMSC_CTRL0,
+		       pmsc_ctrl0);
+
+    uint32_t rf_conf =
+	_dw1000_reg_read32(dw, DW1000_REG_RF_CONF, DW1000_OFF_RF_CONF);
+    rf_conf &= ~(DW1000_MSK_RF_CONF_PLLFEN | DW1000_MSK_RF_CONF_LDOFEN);
+    if (force & DW1000_TEST_FORCE_PLL)
+	rf_conf |= DW1000_MSK_RF_CONF_PLLFEN;
+    if (force & DW1000_TEST_FORCE_LDO)
+	rf_conf |= DW1000_MSK_RF_CONF_LDOFEN;
+    _dw1000_reg_write32(dw, DW1000_REG_RF_CONF, DW1000_OFF_RF_CONF,
+			rf_conf);
+
+    dw->test_forced = force;
+}
+
+
+bool dw1000_test_force(dw1000_t *dw, uint8_t force) {
+    if ((force & ~DW1000_TEST_FORCE_ALL) || _dw1000_tx_pending(dw))
+	return false;
+    _dw1000_test_force_write(dw, force);
+    return true;
+}
+
+
+void dw1000_test_force_read(dw1000_t *dw, uint8_t *pmsc_ctrl0,
+			    uint32_t *rf_conf) {
+    if (pmsc_ctrl0)
+	*pmsc_ctrl0 = _dw1000_reg_read8(dw, DW1000_REG_PMSC,
+					DW1000_OFF_PMSC_CTRL0);
+    if (rf_conf)
+	*rf_conf    = _dw1000_reg_read32(dw, DW1000_REG_RF_CONF,
+					 DW1000_OFF_RF_CONF);
+}
+#endif
+
+
 /**
  * @internal
  * @brief Perform software reset of the DW1000
@@ -565,6 +629,13 @@ void _dw1000_tx_clock_release(dw1000_t *dw) {
  */
 static
 void _dw1000_softreset(dw1000_t *dw) {
+#if DW1000_WITH_TEST_FORCE
+    // The manual does not say whether the reset clears RF_CONF: the
+    // forced blocks are given back by hand, before it.
+    if (dw->test_forced)
+	_dw1000_test_force_write(dw, 0);
+#endif
+
     // Switch to XTAL
     _dw1000_clocks(dw, DW1000_CLOCK_SYS_XTI);
 

@@ -382,7 +382,7 @@ nothing built.
 None of them needs hardware, which is the point: a check that needs a
 DW1000 on a bench is a check that does not run.
 
-`check-options` compiles the core over the fourteen boolean options,
+`check-options` compiles the core over the fifteen boolean options,
 against `port/null` and with `-fsyntax-only`. Nothing
 in this tree selects any of them (whoever vendors the driver does),
 so without this an option that stopped compiling would be found by the
@@ -407,6 +407,7 @@ with the defaults:
 | TEMP     | `TEMP_COMPENSATION`                                                | 2      |
 | DEBUG    | `DEBUG`                                                            | 2      |
 | SPIC     | `SPI_COUNT`                                                        | 2      |
+| FORCE    | `TEST_FORCE`                                                       | 2      |
 
 P has 6 values, not 8: `PROFILING_TXSTRT` without `PROFILING` is an
 `#error` (`NEEDS` in the script), so it is not a value. `PROFILING_SPI`
@@ -416,8 +417,8 @@ hooks no-ops without it (`dw1000.h`), so no `#if` of it nests in
 
 | Run                   | Compiles                                    | Time  |
 | --------------------- | ------------------------------------------- | ----- |
-| `make check`          | 264: at most two factors off the defaults   | 28 s   |
-| `make check FULL=yes` | 12288: all 16384 combinations, 4096 skipped | 32 min |
+| `make check`          | 292: at most two factors off the defaults   | 41 s   |
+| `make check FULL=yes` | 24576: all 32768 combinations, 8192 skipped | not timed; 32 min at half as many |
 
 The base point is the defaults, as the README's table gives them. The
 default run compiles the base, each factor through all its values, and
@@ -425,7 +426,7 @@ each pair of factors through all their value pairs. A failure caused by
 options in at most two factors is caught by every `make check`. One that
 needs three or more factors off their defaults at once is caught only by
 the full run, which `make tag` makes. Times are with `JOBS=4` at idle
-priority; the 55 s is the whole `make check`.
+priority; the 44 s is the whole `make check`.
 
 That guarantee holds only while the factors are independent, so a
 nesting guard runs first, over `hw/drivers/dw1000` and `port/null`. It

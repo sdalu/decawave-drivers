@@ -1004,7 +1004,7 @@ server away as an exiting process does.
 | Build               | Source          | Adds                                                |
 |---------------------|-----------------|-----------------------------------------------------|
 | `smoke`             | `smoke.c`       | wraps `rsvc_open` and `free` to count contexts      |
-| `smoke_accumulator` | `smoke.c`       | `DW1000_WITH_ACCUMULATOR`, test hooks               |
+| `smoke_accumulator` | `smoke.c`       | `DW1000_WITH_ACCUMULATOR`, `DW1000_WITH_TEST_FORCE`, test hooks |
 | `smoke_asan`        | `smoke.c`       | `-fsanitize=address` (destroy before close)         |
 | `smoke_tsan`        | `smoke.c`       | `-fsanitize=thread`, any report fails it            |
 | `timing`            | `timing.c`      | —                                                   |
