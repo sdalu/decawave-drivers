@@ -5169,7 +5169,7 @@ step_value_parsers(struct stub *s)
 	{ "0.2",    20     }, { "1",      100    }, { "0.01",  1     },
 	{ "12.34",  1234   }, { "655.35", 65535  }, { "0",     0     },
 	{ "0.00",   0      }, { "656",    0      }, { ".5",    0     },
-	{ "1x",     0      }, { "",       0      },
+	{ "1x",     0      }, { "",       0      }, { "12.",   0     },
     };
     static const struct { const char *in; int want; } power[] = {
 	{ "auto",   DW1000_TX_POWER_AUTO       },

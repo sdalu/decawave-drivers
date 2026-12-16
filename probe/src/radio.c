@@ -271,9 +271,13 @@ dw1000_probe_parse_cdeg(const char *s, uint16_t *out)
 
     for (; *p >= '0' && *p <= '9' && v < 1000; p++, digits++)
         v = v * 10 + (unsigned long)(*p - '0');
-    if (*p == '.')
+    if (*p == '.') {
+        /* A digit after the point, as dw1000_probe_parse_power() asks. */
+        if (p[1] < '0' || p[1] > '9')
+            return false;
         for (p++; *p >= '0' && *p <= '9' && decimals < 2; p++, decimals++)
             v = v * 10 + (unsigned long)(*p - '0');
+    }
     if (digits == 0 || *p != '\0')
         return false;
     for (; decimals < 2; decimals++)
