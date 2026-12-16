@@ -44,6 +44,9 @@
  *    Single buffered it skips (reason=single); with no sender it skips
  *    after the first trial's wait (reason=no-frames).
  *
+ *  - THE SENSORS REFUSED. Every SAR read refused: a temperature run
+ *    writes no TEMP line, and its settle rule gives up on the clock.
+ *
  * The medium is a thread in this process that answers every request,
  * counts the sends and reports each complete STUB_AIR_US after it. The
  * whole run is under alarm(60).
@@ -557,6 +560,44 @@ step_clock_tempvbat(void)
 	vbat < DW1000_PROBE_CHECK_VBAT_MIN_MV ||
 	vbat > DW1000_PROBE_CHECK_VBAT_MAX_MV)
 	return REASON("tempvbat: %s", t);
+    return NULL;
+}
+
+/* Every SAR read refused (TC_SARL read as zeros, which
+ * dw1000_read_temp_vbat() refuses, its outputs untouched): a temperature
+ * run emits no TEMP line, and its settle rule, fed nothing, gives up on
+ * the clock at its give-up time, no window closed. */
+static const char *
+step_sar_refused(void)
+{
+    static const struct dw1000_probe_settle_params settle = {
+	.interval_ms = 100, .window_s = 1, .windows = 2,
+	.threshold_cdeg = 20, .give_up_s = 3,
+    };
+    const struct dw1000_emulation_spi_fault f = {
+	.reg = DW1000_REG_TX_CAL, .clear = 0xff,
+    };
+    struct dw1000_probe_temperature_result r, s;
+    unsigned temp_lines = 0;
+
+    dw1000_emulation_spi_fault(emulation, &f);
+    repro_clear();
+    r = dw1000_probe_temperature_run(&dw, 1, 100, "node", collect);
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], "TEMP ", 5) == 0)
+	    temp_lines++;
+    repro_clear();
+    s = dw1000_probe_temperature_settle_run(&dw, &settle, "node", collect);
+    dw1000_emulation_spi_fault(emulation, NULL);
+
+    if (r.samples != 0 || temp_lines != 0)
+	return REASON("samples=%" PRIu32 ", %u TEMP lines, want none",
+		      r.samples, temp_lines);
+    if (s.settle != DW1000_PROBE_SETTLE_GAVE_UP || nlines == 0 ||
+	strstr(lines[nlines - 1], "SETTLE window=0 ") != lines[nlines - 1] ||
+	strstr(lines[nlines - 1], " state=gave-up ") == NULL)
+	return REASON("want the rule given up on the clock, no window closed:"
+		      " %s", nlines > 0 ? lines[nlines - 1] : "no line");
     return NULL;
 }
 
@@ -1119,6 +1160,8 @@ steps(dw1000_ioline_t reset)
     step("a sound node: every check, at its speed, nothing sent, the chip"
 	 " as found", step_pass());
     step("the clock and the sensors in their bounds", step_clock_tempvbat());
+    step("every SAR read refused: no TEMP line, the settle rule gives up",
+	 step_sar_refused());
     step("rxclear with a sender: every part, as the bench measured",
 	 step_rxclear_with_sender());
     step("the reset line answered while held: reset fails",

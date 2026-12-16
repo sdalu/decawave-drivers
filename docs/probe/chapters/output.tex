@@ -348,6 +348,7 @@ The roles a node runs alone write no \texttt{TWR} record.
 They emit \texttt{TEMP} lines: \texttt{elapsed\_s=}, the die in hundredths of a degree (\texttt{temp\_cdeg=}), the supply in millivolts (\texttt{vbat\_mv=}).
 They come at the start, once a second and at the end.
 Under \texttt{--settle}, \texttt{rx} and \texttt{temperature} emit a \texttt{SETTLE} line per window in their place, closing on \texttt{state=settled} or \texttt{state=gave-up}.
+A reading the driver refuses is no line and feeds no window; a settle run still gives up at its give-up time, by the clock.
 
 The \texttt{TEMP} lines of \texttt{rx}, and of \texttt{dsend} under \texttt{--io}, are all read with the receiver on.
 The first is read after the receiver is started, the last before it is stopped, so the series has no step.

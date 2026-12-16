@@ -1704,7 +1704,10 @@ and tested on readings alone; it runs inside the rx role
 and inside the temperature role (`temperature --settle`), the radio
 stopped, for the idle baseline a run starts from; its windows are
 counted in readings, thirty at 1 Hz, so that it is
-a pure function of what it was fed. Its output is a `SETTLE` line per
+a pure function of what it was fed. A read the driver refuses feeds it
+nothing, so the role also gives up by the clock: once the give-up time
+has passed with the rule still open, it ends on a `state=gave-up` line
+naming the last window closed. Its output is a `SETTLE` line per
 window rather than a `TEMP` line per reading, which bounds a settle
 run's lines by its give-up time: thirty-two at the defaults, which a
 board's buffer holds.

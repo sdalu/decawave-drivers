@@ -142,6 +142,14 @@ dw1000_probe_settle_feed(struct dw1000_probe_settle *s, int16_t temp)
     return s->state;
 }
 
+dw1000_probe_settle_state_t
+dw1000_probe_settle_give_up(struct dw1000_probe_settle *s)
+{
+    if (s->state != DW1000_PROBE_SETTLE_SETTLED)
+	s->state = DW1000_PROBE_SETTLE_GAVE_UP;
+    return s->state;
+}
+
 /*===========================================================================*/
 /* The line                                                                  */
 /*===========================================================================*/

@@ -166,6 +166,17 @@ void dw1000_probe_settle_start(struct dw1000_probe_settle *settle,
 dw1000_probe_settle_state_t
 dw1000_probe_settle_feed(struct dw1000_probe_settle *settle, int16_t temp);
 
+/**
+ * @brief End an attempt the readings have not: its give-up time has
+ *        passed by the clock, the readings it needed refused or missed.
+ *
+ * Returns GAVE_UP, or the verdict if it was already final. The line
+ * then names the last window closed, as it stood (window=0 and
+ * spread=- when none had).
+ */
+dw1000_probe_settle_state_t
+dw1000_probe_settle_give_up(struct dw1000_probe_settle *settle);
+
 /*===========================================================================*/
 /* The line                                                                  */
 /*===========================================================================*/

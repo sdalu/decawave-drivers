@@ -941,7 +941,9 @@ The roles a node runs alone emit `TEMP` lines instead: `elapsed_s=`,
 the die in hundredths of a degree (`temp_cdeg=`), the supply in
 millivolts (`vbat_mv=`), at the start, once a second and at the end. Under `--settle`, `rx` and `temperature` emit a
 `SETTLE` line per window in their place, closing on `state=settled` or
-`state=gave-up`. The `TEMP` lines of `rx`, and of `dsend` under `--io`, are
+`state=gave-up`. A reading the driver refuses is no line and feeds no
+window; a settle run gives up at its give-up time by the clock all the
+same. The `TEMP` lines of `rx`, and of `dsend` under `--io`, are
 all read with the receiver on, the first after it is started and the
 last before it is stopped, so the series has no step; such a reading
 carries the driver's offset for it (`dw1000_read_temp_vbat()`:

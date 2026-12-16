@@ -158,17 +158,17 @@ read_die(dw1000_t *dw, int16_t *temp, uint16_t *vbat)
  * pending query reads the driver's record, which only a sighting ends:
  * a dropped send raises no interrupt, so a last send dropped with
  * nothing after it would put the sample off for ever. A pass sights
- * it. */
+ * it. @p read says whether the driver gave a reading: it refuses a
+ * failed SAR read or SPI transfer, and leaves the outputs as they were. */
 static bool
-read_die_idle(dw1000_t *dw, int16_t *temp, uint16_t *vbat)
+read_die_idle(dw1000_t *dw, int16_t *temp, uint16_t *vbat, bool *read)
 {
     bool idle;
 
     if (dw1000_tx_is_pending(dw))
         _dw1000_probe_events_pass(dw);
     idle = !dw1000_tx_is_pending(dw);
-    if (idle)
-        dw1000_read_temp_vbat(dw, temp, vbat);
+    *read = idle && dw1000_read_temp_vbat(dw, temp, vbat);
     return idle;
 }
 
@@ -254,18 +254,21 @@ sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
  * becomes a TEMP line or feeds the settle rule. One reading however many
  * intervals have passed, so that every line's elapsed time is when it was
  * read; the intervals it missed are skipped, not made up. A sample due
- * while a send is pending is put off (s->deferred), still due. */
+ * while a send is pending is put off (s->deferred), still due. A read
+ * the driver refuses is no reading: its interval is skipped, as a missed
+ * one is, rather than retried at once. */
 static bool
 sampler_due(struct sampler *s, dw1000_time_t *at,
             int16_t *temp, uint16_t *vbat)
 {
     dw1000_time_t now = dw1000_now();
+    bool          read;
 
     s->deferred = false;
     if (now < s->next)
         return false;
 
-    if (!read_die_idle(s->dw, temp, vbat)) {
+    if (!read_die_idle(s->dw, temp, vbat, &read)) {
         s->deferred = true;
         return false;
     }
@@ -273,7 +276,7 @@ sampler_due(struct sampler *s, dw1000_time_t *at,
     do {
         s->next += s->interval_us;
     } while (s->next <= now);
-    return true;
+    return read;
 }
 
 /* When a wait from @p now ends with nothing coming: at the tick, or at
@@ -285,6 +288,28 @@ sampler_wake(const struct sampler *s, dw1000_time_t now)
     const dw1000_time_t tick = now + SOLO_TICK_US;
 
     return s->next < tick ? s->next : tick;
+}
+
+/* Whether the settle rule's verdict changed, at @p at: a window closed
+ * by a reading, or the give-up time passed by the clock with the rule
+ * still open, readings refused or missed. Without the clock, a run
+ * whose every read is refused would never end. */
+static bool
+settle_closed(struct sampler *s, const struct dw1000_probe_settle_params *p,
+              struct dw1000_probe_settle *rule, dw1000_time_t *at,
+              int16_t *temp, uint16_t *vbat)
+{
+    if (sampler_due(s, at, temp, vbat) &&
+        dw1000_probe_settle_feed(rule, *temp) != DW1000_PROBE_SETTLE_SAMPLING)
+        return true;
+
+    const dw1000_time_t now = dw1000_now();
+
+    if (now - s->start < (dw1000_time_t)p->give_up_s * 1000000u)
+        return false;
+    *at = now;
+    dw1000_probe_settle_give_up(rule);
+    return true;
 }
 
 static void
@@ -952,22 +977,20 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
             }
         }
 
-        if (sampler_due(&s, &at, &temp, &vbat)) {
-            if (settle == NULL) {
+        if (settle == NULL) {
+            if (sampler_due(&s, &at, &temp, &vbat))
                 sample_emit(&s, at, temp, vbat);
-            } else if (dw1000_probe_settle_feed(&rule, temp)
-                       != DW1000_PROBE_SETTLE_SAMPLING) {
-                char line[DW1000_PROBE_RECORD_MAX];
+        } else if (settle_closed(&s, settle, &rule, &at, &temp, &vbat)) {
+            char line[DW1000_PROBE_RECORD_MAX];
 
-                dw1000_probe_settle_format(line, sizeof(line), &rule,
-                                           elapsed_ds(&s, at), &s.origin);
-                emit_line(line);
-                s.lines++;
-                result.settle = rule.state;
-                if (rule.state == DW1000_PROBE_SETTLE_SETTLED ||
-                    rule.state == DW1000_PROBE_SETTLE_GAVE_UP)
-                    break;
-            }
+            dw1000_probe_settle_format(line, sizeof(line), &rule,
+                                       elapsed_ds(&s, at), &s.origin);
+            emit_line(line);
+            s.lines++;
+            result.settle = rule.state;
+            if (rule.state == DW1000_PROBE_SETTLE_SETTLED ||
+                rule.state == DW1000_PROBE_SETTLE_GAVE_UP)
+                break;
         }
         dw1000_time_t until = sampler_wake(&s, dw1000_now());
         if (settle == NULL && end < until)
@@ -1026,9 +1049,7 @@ temperature_settle(struct sampler *s,
         int16_t  temp;
         uint16_t vbat;
 
-        if (sampler_due(s, &at, &temp, &vbat) &&
-            dw1000_probe_settle_feed(&rule, temp)
-            != DW1000_PROBE_SETTLE_SAMPLING) {
+        if (settle_closed(s, settle, &rule, &at, &temp, &vbat)) {
             char line[DW1000_PROBE_RECORD_MAX];
 
             dw1000_probe_settle_format(line, sizeof(line), &rule,
