@@ -149,6 +149,25 @@ The release is written in one place and is usable from the preprocessor:
 #endif
 ```
 
+### A bit rate and preamble length with no Table 32 row are refused
+
+`dw1000_configure()` and `dw1000_radio_is_valid()` refuse a bit rate and
+preamble length that UM 2.12 Table 32 gives no `DRX_TUNE1b` value for.
+Covered:
+
+| Bit rate | Preamble length, symbols |
+| :------- | :----------------------- |
+| 110 kbps | above 1024               |
+| 850 kbps | 128 to 1024              |
+| 6.8 Mbps | 64, and 128 to 1024      |
+
+`dw1000_configure()` returns `-1` and writes nothing. Only Table 32
+refuses: its missing rows leave the chip without a register value the
+manual allows ("Please take care not to write other values... may cause
+the DW1000 to malfunction", UM 2.12 p.147). Tables 6 (PAC) and 57
+(bit rate and preamble) are recommendations, not limits, and are not
+checked.
+
 ### Smart transmit power is off
 
 The driver sets `DIS_STXP` at initialisation, where Decawave's leaves
@@ -624,6 +643,15 @@ them. The driver samples both for the frame being reported, and the
 accessors that need them (`dw1000_rx_get_power_estimate()` and
 `dw1000_rx_get_info()`) use the sampled values. Nothing for a caller
 to do, but it explains why `max_noise` is not a live read in this mode.
+`dw1000_rx_get_lde_threshold()` is the getter for `LDE_THRESH` alone
+(`max_noise`), without the other registers
+`dw1000_rx_get_info()` reads.
+
+Double buffered with `rxauto` set, `DRX_RXPACC_NOSAT` is not sampled:
+the chip clears it when it re-enables the receiver. Both power
+estimates are then `-INFINITY`, unknown rather than computed, because
+assuming no saturation would rest on what the manual leaves unsaid
+(see "What the driver does not do").
 
 ### `rx_rearm_stamp`: dating the re-arm, for the probe
 

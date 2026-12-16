@@ -364,6 +364,11 @@ Rules across options and values narrow some of the ranges above:
 | `--settle-*`                 | `--settle-window` times `--settle-windows` at most `--settle-give-up` |
 | `--node`, `--run`            | 1 to 63 octets, no whitespace                                   |
 
+With `--rxauto` double buffered, the receive and first-path power
+fields of the lines (`init_rx`, `init_fp`, `resp_rx`, `resp_fp`) print
+`-` (unknown), as `carint` does: the driver reports both powers as
+`-INFINITY`, which the probe drops.
+
 `--rxauto`'s "after each frame" is not the single-buffered case: there
 `RXAUTR` re-enables the receiver after a failed reception only, and the
 probe re-enables it after a good frame.
@@ -402,7 +407,14 @@ so a radio set up for a probe run is given to the sniffer unchanged.
 given `--sfd=decawave`: the default is the standard SFD in every build,
 and the two do not hear each other. The radio is validated by the
 driver's own rules before the chip is touched, so a preamble code that
-does not suit the PRF, say, is a usage error that names the reason. An
+does not suit the PRF, say, is a usage error that names the reason. So
+is a bit rate and preamble length with no UM 2.12 Table 32 row: 64
+symbols at 6.8 Mbps, 128 to 1024 at 850 kbps and 6.8 Mbps, and above 1024
+at 110 kbps are the covered pairs. The command is refused before the chip
+is touched, with the words "the driver refuses this combination: a
+preamble code must suit the PRF (1..8 at 16 MHz, 9..24 at 64 MHz, UM
+10.5), and the preamble length the bit rate (64 at 6.8M, 128 to 1024 at
+850k and 6.8M, above 1024 at 110k, UM table 32)". An
 antenna delay is calibrated on one channel: on another, give the run
 its own. `info`, `config` and `power` bring
 the radio up, print what the chip holds and exit: the chip and lot id

@@ -54,7 +54,11 @@ The radio options are the probe's, with the same names, values and
 units (`probe/README.md`), so a radio set up for a probe run is given to
 the sniffer as it stands, antenna delays in ticks included. `make check`
 holds the two to each other. An antenna delay is 0 to 65535 ticks; one
-left unset keeps the driver configuration's own (16475).
+left unset keeps the driver configuration's own (16475). The radio is
+checked by `dw1000_radio_is_valid()`, so a bit rate and preamble length
+with no UM 2.12 Table 32 row are refused at start-up: 64 symbols at 6.8
+Mbps, 128 to 1024 at 850 kbps and 6.8 Mbps, and above 1024 at 110 kbps
+are the covered pairs.
 
 `--sfd=decawave` is how to hear nodes that use the Decawave SFD; with it
 the receiver hears only the Decawave sequence. `build.sh` compiles it in

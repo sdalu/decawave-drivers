@@ -780,7 +780,9 @@ int main(int argc, const char* argv[]) {
 #endif
     if (!dw1000_radio_is_valid(&dw1000_radio)) {
 	DIE("the driver refuses this combination: a preamble code must suit"
-	    " the PRF (1..8 at 16 MHz, 9..24 at 64 MHz, UM 10.5)");
+	    " the PRF (1..8 at 16 MHz, 9..24 at 64 MHz, UM 10.5), and the"
+	    " preamble length the bit rate (64 at 6.8M, 128 to 1024 at 850k"
+	    " and 6.8M, above 1024 at 110k, UM table 32)");
     }
 
     /* Initialize network interface

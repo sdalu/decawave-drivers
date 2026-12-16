@@ -2203,8 +2203,11 @@ bool dw1000_radio_is_valid(dw1000_radio_t radio);
  *                  channel not one of 1, 2, 3, 4, 5, 7; unknown bitrate,
  *                  PAC or preamble length; preamble code outside 1..24
  *                  or not matching the PRF (1..8 for 16MHz, 9..24 for
- *                  64MHz); PRF of 4MHz, which the receiver does not
- *                  support; or @p radio being NULL.
+ *                  64MHz); a bit rate and preamble length with no UM
+ *                  Table 32 row (64 symbols at 6.8Mbps, 128 to 1024 at
+ *                  850kbps and 6.8Mbps, above 1024 at 110kbps); PRF of
+ *                  4MHz, which the receiver does not support; or
+ *                  @p radio being NULL.
  */
 int dw1000_configure(dw1000_t *dw, dw1000_radio_t radio);
 
