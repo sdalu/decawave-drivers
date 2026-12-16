@@ -3628,6 +3628,14 @@ void dw1000_rx_get_info(dw1000_t *dw, dw1000_rxinfo_t *rxinfo);
  *         @p rxauto (see dw1000_rx_get_info()): @p rxpacc_nosat reads
  *         0.
  *
+ * @note   With @p rxauto set, double buffered, @p rxpacc_nosat reads 0
+ *         on every frame: the chip's own re-enable clears the register
+ *         before a host can read it (measured, DW1000.md, "RXAUTR
+ *         clears DRX_RXPACC_NOSAT"), and the driver no longer reads it.
+ *         Without it the SFD adjustment cannot be decided (UM §4.7.2),
+ *         and dw1000_rx_get_power_estimate() reports both estimates
+ *         -INFINITY.
+ *
  * @param [in]  dw      driver context
  * @param [out] diag    the frame's register values
  */
@@ -3680,7 +3688,10 @@ void dw1000_rx_get_time_tracking(dw1000_t *dw,
  *        is 0, which leaves no usable estimate (a frame shorter than the
  *        SFD adjustment, or a failed SPI read), and in double buffered
  *        mode for a frame whose DRX_RXPACC_NOSAT was lost, which decides
- *        the SFD adjustment (see dw1000_rx_get_diagnostics()).
+ *        the SFD adjustment (see dw1000_rx_get_diagnostics()): so on
+ *        every frame with @p rxauto set, double buffered. The raw
+ *        values (dw1000_rx_get_diagnostics()) stay, for a caller that
+ *        takes the saturation question on itself.
  *
  * @param[in]  dw         driver context
  * @param[out] signal     received signal power in dBm

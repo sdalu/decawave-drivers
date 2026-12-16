@@ -981,6 +981,13 @@ uint32_t _dw1000_rx_configure_drops(dw1000_t *dw) {
  * DW1000.md). Nothing is read; the getters report them unknown
  * (dw1000.h). Also taken by _dw1000_rx_start() for the frame it
  * enables over (dw->rx_live_kept).
+ *
+ * With RXAUTR set, double buffered, the chip's own re-enable has cleared
+ * DRX_CAR_INT and DRX_RXPACC_NOSAT before any pass can read them, or a
+ * reception since has written its own (DW1000.md, "RXAUTR clears the
+ * carrier integrator" and "RXAUTR clears DRX_RXPACC_NOSAT"): neither
+ * is read, and both are reported lost, on every frame. LDE_THRESH is
+ * still read: the re-enable does not clear it (DW1000.md).
  */
 static void
 _dw1000_rx_sample_live(dw1000_t *dw, bool lost)
@@ -992,9 +999,14 @@ _dw1000_rx_sample_live(dw1000_t *dw, bool lost)
 	dw->lde_thresh   = 0;
 	return;
     }
-    dw->rxpacc_nosat = _dw1000_reg_read16(dw, DW1000_REG_DRX_CONF,
-					  DW1000_OFF_DRX_RXPACC_NOSAT);
-    dw->car_int      = _dw1000_rx_read_car_int(dw);
+    if (dw->config->dblbuff && dw->config->rxauto) {
+	dw->rxpacc_nosat = 0;
+	dw->car_int      = 0;
+    } else {
+	dw->rxpacc_nosat = _dw1000_reg_read16(dw, DW1000_REG_DRX_CONF,
+					      DW1000_OFF_DRX_RXPACC_NOSAT);
+	dw->car_int      = _dw1000_rx_read_car_int(dw);
+    }
     dw->lde_thresh   = _dw1000_reg_read16(dw, DW1000_REG_LDE_IF,
 					  DW1000_OFF_LDE_THRESH);
 }

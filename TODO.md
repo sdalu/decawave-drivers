@@ -138,16 +138,6 @@ bring-up, not silently.
 exactly what `dw1000_radio_is_valid()` does. **Cost**: a table, a
 lookup at configure, the validate test.
 
-### The carrier integrator under RXAUTR
-
-**Problem**: under RXAUTR the chip may re-enable the receiver before
-the pass samples `DRX_CAR_INT`, `DRX_RXPACC_NOSAT` and `LDE_THRESH`;
-whether a new preamble updates them is not documented (`DESIGN.md`,
-the samples). They may be the next reception's.
-
-**Design**: none without the chip's answer. **Cost**: an hour on the
-bench, reading `DRX_CAR_INT` during a preamble.
-
 ### The single buffered start's buffer sync
 
 **Problem**: `_dw1000_rx_sync_dblbuff()` runs on every start, single

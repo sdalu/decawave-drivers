@@ -835,7 +835,11 @@ Absences worth knowing before you design around them:
   the integrator is the driver's sample for this frame only until the
   callback returns. With `rxauto` set, double buffered, the chip clears
   the integrator before it can be read, and
-  `dw1000_rx_get_carrier_drift()` returns NAN.
+  `dw1000_rx_get_carrier_drift()` returns NAN. It clears
+  `DRX_RXPACC_NOSAT` too, which decides the SFD adjustment of the
+  preamble count, so `dw1000_rx_get_power_estimate()` gives -INFINITY
+  for both powers there; the raw values of `dw1000_rx_get_diagnostics()`
+  remain, for a host that takes the saturation question on itself.
 - **The event counters, the accumulator read and the temperature
   corrections are compile-time options, off by default**
   (`DW1000_WITH_EVENT_COUNTERS`, `DW1000_WITH_ACCUMULATOR`,

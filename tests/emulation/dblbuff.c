@@ -305,6 +305,15 @@ static struct {
     dw1000_rxdiag_t second;     /* reported for that frame, next pass    */
 } diag_probe;
 
+/* step_nosat_lost_under_rxauto: what rx_ok is handed, read there, where
+ * the swinging registers are still the frame's. */
+static struct {
+    bool     active;
+    unsigned rx_ok;
+    uint16_t nosat;
+    double   signal, firstpath;
+} nosat_probe;
+
 /* What step_held_samples_*() records: what the getters reported in each
  * rx_ok of passes entered with both buffers held, [0] the older frame,
  * [1] the newer.
@@ -726,6 +735,18 @@ cb_rx_probe(dw1000_t *dw, uint32_t status, size_t len, bool rng)
 
     if (err_probe.active) {
 	err_probe_rx_ok(dw, status);
+	return;
+    }
+
+    if (nosat_probe.active) {
+	dw1000_rxdiag_t d;
+
+	if (nosat_probe.rx_ok++ == 0) {
+	    dw1000_rx_get_diagnostics(dw, &d);
+	    nosat_probe.nosat = d.rxpacc_nosat;
+	    dw1000_rx_get_power_estimate(dw, &nosat_probe.signal,
+					 &nosat_probe.firstpath);
+	}
 	return;
     }
 
@@ -2938,6 +2959,77 @@ step_carrier_integrator_is_the_frames(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+/* DRX_RXPACC_NOSAT under RXAUTR: the chip's own re-enable clears it, or a
+ * reception since writes its own, before a pass can read it (DW1000.md),
+ * so with rxauto set, double buffered, the driver reports it lost, 0,
+ * whatever the register holds. The model leaves the plan's value in the
+ * register either way, so a driver that read it would hand it over.
+ * With rxauto clear the frame's own comes through. Without it the SFD
+ * adjustment cannot be decided, so the power estimates are -INFINITY;
+ * with it, numbers. Read inside rx_ok, while the buffer is the frame's. */
+static const char *
+nosat_of_one_frame(dw1000_t *dw, struct fx *f, uint16_t *got,
+		   double *signal, double *firstpath)
+{
+    uint32_t        st;
+    const char     *why;
+
+    if ((why = restart(dw, f)) != NULL)
+	return why;
+    dw1000_emulation_rx_default(g_emulation,
+	&(struct dw1000_emulation_rx_plan){
+	    .diag = { .rxpacc = 777, .rxpacc_nosat = 777, .fp_ampl1 = 2001,
+		      .fp_ampl2 = 2002, .fp_ampl3 = 2003, .cir_pwr = 1001 } });
+    why = deliver(dw, f);
+    if (why == NULL && ! status_stands(dw, DW1000_FLG_SYS_STATUS_RXFCG, &st))
+	why = REASON("no RXFCG once handled (status 0x%08" PRIx32 ")", st);
+    if (why == NULL) {
+	memset(&nosat_probe, 0, sizeof(nosat_probe));
+	nosat_probe.active = true;
+	dw1000_process_events(dw);
+	nosat_probe.active = false;
+	if (nosat_probe.rx_ok == 0)
+	    why = "rx_ok never ran";
+	*got       = nosat_probe.nosat;
+	*signal    = nosat_probe.signal;
+	*firstpath = nosat_probe.firstpath;
+    }
+    dw1000_emulation_rx_default(g_emulation, NULL);
+    return why;
+}
+
+static const char *
+step_nosat_lost_under_rxauto(dw1000_t *dw, struct fx *f)
+{
+    uint16_t    got = 0xFFFF;
+    double      sig = 0, fp = 0;
+    const char *why;
+
+    g_config->rxauto = 0;
+    why = nosat_of_one_frame(dw, f, &got, &sig, &fp);
+    g_config->rxauto = 1;
+    if (why != NULL)
+	return why;
+    if (got != 777)
+	return REASON("rxauto clear: rxpacc_nosat %u, want the frame's 777",
+		      (unsigned)got);
+    if (! (sig > -INFINITY && fp > -INFINITY))
+	return REASON("rxauto clear: power estimates %g and %g, want numbers",
+		      sig, fp);
+
+    got = 0xFFFF;
+    if ((why = nosat_of_one_frame(dw, f, &got, &sig, &fp)) != NULL)
+	return why;
+    if (got != 0)
+	return REASON("rxauto set, double buffered: rxpacc_nosat %u, want 0"
+		      " (lost)", (unsigned)got);
+    /* Without it the SFD adjustment cannot be decided: no estimate. */
+    if (! (isinf(sig) && sig < 0 && isinf(fp) && fp < 0))
+	return REASON("rxauto set, double buffered: power estimates %g and"
+		      " %g, want -INFINITY", sig, fp);
+    return NULL;
+}
+
 /* The re-arm stamp, for the probe (dw1000_config_t::rx_rearm_stamp): set,
  * a good frame's pass enables the receiver again before rx_ok and dates
  * that enable, so rx_ok sees a stamp not before the frame's RMARKER and
@@ -3174,9 +3266,12 @@ diag_is(const dw1000_rxdiag_t *got,
  * sampled for the first. Every field differs between the two sets, so
  * a value read from the wrong frame cannot pass for the right one. The
  * pass after it must report the second set.
+ *
+ * Run with rxauto clear: set, double buffered, the driver reports
+ * DRX_RXPACC_NOSAT lost and samples nothing (step_nosat_lost_under_rxauto).
  */
 static const char *
-step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct fx *f)
+rx_diagnostics_are_the_frames(dw1000_t *dw, struct fx *f)
 {
     static const struct dw1000_emulation_rx_diagnostics first = {
 	.rxpacc   = 0x101, .rxpacc_nosat = 0x102,
@@ -3239,6 +3334,17 @@ step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct fx *f)
 		      DIAG_FMT, DIAG_ARGS(diag_probe.second),
 		      DIAG_ARGS(second));
     return NULL;
+}
+
+static const char *
+step_rx_diagnostics_are_the_frames(dw1000_t *dw, struct fx *f)
+{
+    const char *why;
+
+    g_config->rxauto = 0;
+    why = rx_diagnostics_are_the_frames(dw, f);
+    g_config->rxauto = 1;
+    return why;
 }
 
 /* A pass entered with both buffers held: the older frame is reported
@@ -3336,13 +3442,19 @@ held_samples_run(dw1000_t *dw, struct fx *f, bool rxauto)
 		     isinf(o->firstpath) && o->firstpath < 0))
 	return REASON("the older frame's power estimates are %g and %g, not"
 		      " -INFINITY", o->signal, o->firstpath);
-    if (n->diag.rxpacc_nosat != p2.diag.rxpacc_nosat ||
-	n->cint != p2.carrier_integrator)
+    /* Under RXAUTR the two are lost on every frame, the newer's too. */
+    if (rxauto ? (n->diag.rxpacc_nosat != 0 || n->cint != 0)
+	       : (n->diag.rxpacc_nosat != p2.diag.rxpacc_nosat ||
+		  n->cint != p2.carrier_integrator))
 	return REASON("the newer frame was handed rxpacc_nosat 0x%x,"
-		      " integrator %" PRId32 ", not its own",
-		      (unsigned)n->diag.rxpacc_nosat, n->cint);
-    if (! (n->signal > -INFINITY))
-	return "the newer frame has no power estimate";
+		      " integrator %" PRId32 ", not %s",
+		      (unsigned)n->diag.rxpacc_nosat, n->cint,
+		      rxauto ? "the unknown 0s" : "its own");
+    /* Under RXAUTR no frame has one: its DRX_RXPACC_NOSAT is lost. */
+    if (rxauto ? ! (isinf(n->signal) && n->signal < 0)
+	       : ! (n->signal > -INFINITY))
+	return REASON("the newer frame's power estimate is %g, want %s",
+		      n->signal, rxauto ? "-INFINITY" : "a number");
     if (! rxauto && isnan(n->drift))
 	return "the newer frame has no carrier drift";
     return NULL;
@@ -5146,6 +5258,8 @@ main(void)
                                     step_trxoff_cancels_rxto_on_its_way(&wired));
     step("the carrier integrator is the frame's",
                                     step_carrier_integrator_is_the_frames(&dw, f));
+    step("DRX_RXPACC_NOSAT and the power estimates lost under rxauto",
+                                    step_nosat_lost_under_rxauto(&dw, f));
     step("the receive diagnostics are the frame's",
                                     step_rx_diagnostics_are_the_frames(&dw, f));
     step("both held at entry, RXAUTR: the older frame's samples unknown",

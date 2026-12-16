@@ -2081,8 +2081,11 @@ void dw1000_rx_get_power_estimate(dw1000_t *dw,
 
     // Reported with both buffers held, the frame's DRX_RXPACC_NOSAT is
     // lost (_dw1000_rx_sample_live()), and with it whether N takes the
-    // SFD adjustment: no usable estimate either
-    if (dw->config->dblbuff && dw->rx_live_lost)
+    // SFD adjustment: no usable estimate either. So under RXAUTR, double
+    // buffered, on every frame: the chip's re-enable clears the register
+    // (DW1000.md), and assuming no saturation would rest on what the
+    // manual leaves unsaid.
+    if (dw->config->dblbuff && (dw->rx_live_lost || dw->config->rxauto))
 	N = 0.0;
 
     // N divides both estimates below. The SFD adjustment in
