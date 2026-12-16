@@ -250,6 +250,10 @@ dw1000_pin(void)
     os_cpuset_t one;
     int         cpu;
 
+    /* Pinned already: saving again would keep the one-processor set,
+     * and the unpin would put that back instead of the caller's. */
+    if (os_pinned)
+	return true;
     if ((cpu = sched_getcpu()) < 0 ||
 	pthread_getaffinity_np(pthread_self(), sizeof(os_unpinned),
 			       &os_unpinned) != 0)

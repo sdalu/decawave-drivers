@@ -383,6 +383,44 @@ restore:
     return why;
 }
 
+/* A pin while pinned: the one unpin after it gives back the set from
+ * before the first pin, not the one processor the first pin left. Needs
+ * two processors to tell. */
+static const char *
+case_pin_twice(void)
+{
+    cpus_t      original, start, after;
+    const char *why = NULL;
+
+    CPU_ZERO(&original);
+    pthread_getaffinity_np(pthread_self(), sizeof(original), &original);
+    if (CPU_COUNT(&original) < 2)
+	return NULL;
+    first_cpus(&start, &original);
+    if (pthread_setaffinity_np(pthread_self(), sizeof(start), &start) != 0)
+	return "cannot set the caller's starting processors";
+
+    if (!dw1000_pin()) {
+	why = "pinning was refused";
+	goto restore;
+    }
+    if (!dw1000_pin()) {
+	why = "a pin while pinned was refused";
+	dw1000_unpin();
+	goto restore;
+    }
+    dw1000_unpin();
+    CPU_ZERO(&after);
+    pthread_getaffinity_np(pthread_self(), sizeof(after), &after);
+    if (!CPU_EQUAL(&start, &after))
+	why = REASON("pinned twice, unpinned to %d processor(s), had %d",
+		     CPU_COUNT(&after), CPU_COUNT(&start));
+
+restore:
+    pthread_setaffinity_np(pthread_self(), sizeof(original), &original);
+    return why;
+}
+
 /* An unpin with no pin before it on this thread, after one that took
  * and was undone: the caller's set is left as it is, not put back to
  * the set the earlier pin saved. Needs two processors to tell. */
@@ -427,6 +465,14 @@ case_pin(void)
 			: NULL;
 }
 
+/* Refused twice: nothing to restore. */
+static const char *
+case_pin_twice(void)
+{
+    return dw1000_pin() ? "pinning was accepted with no way to do it"
+			: NULL;
+}
+
 /* Nothing to restore: an unpin with no pin does nothing. */
 static const char *
 case_unpin_without_pin(void)
@@ -452,6 +498,7 @@ main(void)
     step("two starts racing for one thread", case_thread_race());
     step("a thread above the caller",      case_thread_above());
     step("pin, a thread beside, unpin",    case_pin());
+    step("pin twice, unpin once",          case_pin_twice());
     step("an unpin with no pin",           case_unpin_without_pin());
     return failures == 0 ? 0 : 1;
 }

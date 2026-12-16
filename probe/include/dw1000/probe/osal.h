@@ -180,6 +180,8 @@ void dw1000_thread_join(dw1000_thread_t *t);
  * @brief Keep the caller on the processor it is running on.
  *
  * Until dw1000_unpin(). An OSAL with one processor has nothing to do.
+ * A pin while pinned changes nothing and returns true: the
+ * dw1000_unpin() after it gives back the set from before the first.
  *
  * @return false when the caller cannot be pinned (a host with no way to
  *         say so); nothing changed then.
