@@ -891,6 +891,35 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.9.2
+
+- `dw1000_configure()` and `dw1000_radio_is_valid()` refuse a bit rate
+  and preamble length with no UM Table 32 `DRX_TUNE1b` row: 850 kbps at
+  64 symbols, 110 kbps at 1024 or fewer, 850 kbps and 6.8 Mbps above
+  1024. A configuration that took one now gets -1.
+- Double buffered with `rxauto` set, `rxpacc_nosat` reads 0 on every
+  frame and `dw1000_rx_get_power_estimate()` gives -INFINITY for both
+  powers: the chip clears `DRX_RXPACC_NOSAT`, which decides the SFD
+  adjustment (`DW1000.md`). The carrier drift was NAN there already. A
+  host that needs either keeps `rxauto` clear.
+- `port/cf2`, `port/chibios`, `port/mynewt` and `port/zephyr` define
+  `DW1000_SPI_ERROR()` and `DW1000_SPI_ERROR_CLEAR()` over their
+  `spi->error`. The driver clears it at the start of
+  `dw1000_read_temp_vbat()` and `dw1000_tx_measure_lead()`: a host that
+  reads the field itself reads it before those calls.
+- `dw1000_rx_get_lde_threshold()` is new: `LDE_THRESH` alone, the
+  `max_noise` of `dw1000_rx_get_info()`.
+- `DW1000_WITH_TEST_FORCE` (Zephyr `CONFIG_DW1000_TEST_FORCE`, default
+  off) adds `dw1000_test_force()` and `dw1000_test_force_read()`.
+- The probe is reworked, with no compatibility with earlier commands or
+  logs: one option grammar, from a table in the library; every run's
+  log names its options, its build and its results (`SETUP`, `PARAMS`,
+  `END`); `rxoffstep` becomes `seq send` and `seq receive`, `smoke`
+  becomes `check`, `spitime` splits into `calls` and `events`, `dsend`
+  and `rxclear` are new; a short address is hex only. REPORT is 62
+  octets, carrying `LDE_THRESH` as `max_noise`: both ends of a twr pair
+  run the same build. `seq send --force` needs `DW1000_WITH_TEST_FORCE`.
+
 ### 1.9.1
 
 - Double buffered, `RXAUTR` clear: a start of the driver's own (a
