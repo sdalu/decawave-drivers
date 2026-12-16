@@ -171,6 +171,11 @@ typedef struct dw1000_spi_driver {
     int error;
 } dw1000_spi_driver_t;
 
+/* The driver's optional SPI error hook (<dw1000/dw1000.h>): @p error,
+ * the first failure since the driver last cleared it. */
+#define DW1000_SPI_ERROR(spi)        ((spi)->error != 0)
+#define DW1000_SPI_ERROR_CLEAR(spi)  ((void)((spi)->error = 0))
+
 void _dw1000_spi_send(dw1000_spi_driver_t *spi,
 	      uint8_t *hdr, size_t hdrlen, uint8_t *data, size_t datalen);
 void _dw1000_spi_recv(dw1000_spi_driver_t *spi,

@@ -124,7 +124,12 @@ untouched is read back as register content.
 
 **The first failure is latched in `spi->error` and left for the caller
 to clear.** The core has no error path of its own to carry it, so a port
-that clears the field itself loses the only report there is.
+that clears the field itself loses the only report there is. Every port
+but `port/null` hands it to the driver through `DW1000_SPI_ERROR()` and
+`DW1000_SPI_ERROR_CLEAR()`, which the driver clears at the start of
+`dw1000_read_temp_vbat()` and `dw1000_tx_measure_lead()`: a host that
+reads the field itself reads it before those calls, after each of its
+own operations.
 
 **`DW1000_ASSERT` is not validation, and the port decides whether it
 survives.** Six of the seven ports map it to something that vanishes in

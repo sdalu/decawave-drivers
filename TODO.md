@@ -148,18 +148,6 @@ the samples). They may be the next reception's.
 **Design**: none without the chip's answer. **Cost**: an hour on the
 bench, reading `DRX_CAR_INT` during a preamble.
 
-### An SPI error channel in the other ports
-
-**Problem**: the OSAL's SPI error hook (`DW1000_SPI_ERROR()`,
-`dw1000.h`) is defined by `port/unix` and `port/emulation` only. The
-other ports' failed transfers stay unreported, read as zeros.
-
-**Design**: each port that can see a failure defines the two macros in
-its `<dw1000/osal.h>`: cf2, ChibiOS, MyNewt, and the nodes' bitters and
-Zephyr glue (their owners).
-
-**Cost**: a field and two macros per port.
-
 ### The single buffered start's buffer sync
 
 **Problem**: `_dw1000_rx_sync_dblbuff()` runs on every start, single
