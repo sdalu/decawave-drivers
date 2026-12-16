@@ -1303,7 +1303,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
          * short one after, by which time the initiator is known to be
          * running. A wait that ends with nothing ends the run: before
          * any POLL it means nobody came, after one that the initiator
-         * has finished. @p count is a ceiling on the POLLs answered, and
+         * has finished. @p count is a ceiling on the POLLs heard, and
          * the warm-up POLLs count against it: they look like any other
          * on the air, so a responder cannot tell them apart. A caller
          * adds the initiator's warm-up to its count, or gives a larger

@@ -871,12 +871,12 @@ size_t dw1000_probe_cir_format(char *buf, size_t len,
  *    is now the only way a received frame is lost.
  *
  * The other six are the frame-matching predicate's own reasons, in the
- * order it applies them, each one narrower than the last: `drop_foreign=`
- * carried no `dwp` mark and belongs to somebody else; `drop_short=` was
- * too short to hold the payload the awaited type needs; `drop_type=` was
- * one of ours of the wrong kind; `drop_dst=` was addressed elsewhere;
- * `drop_src=` came from a node other than the one the wait expects;
- * `drop_seq=` belonged to a different exchange.
+ * order it applies them: `drop_foreign=` carried no `dwp` mark and
+ * belongs to somebody else; `drop_short=` was too short to hold the
+ * header (checked second) or, last of all, the payload the awaited type
+ * needs; `drop_type=` was one of ours of the wrong kind; `drop_dst=` was
+ * addressed elsewhere; `drop_src=` came from a node other than the one
+ * the wait expects; `drop_seq=` belonged to a different exchange.
  *
  * `rx_rejected=` is outside the account: the receptions the chip itself
  * rejected (DW1000_MSK_SYS_STATUS_ALL_RX_ERR: a PHR error, a CRC error,

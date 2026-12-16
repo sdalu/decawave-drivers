@@ -361,8 +361,8 @@ struct stub {
 #define PEER_VBAT   3296
 #define PEER_RX     8125            /* -81.25 dBm                    */
 
-/* The responder's eight receive diagnostics, as REPORT words 8 to 15
- * carry them, and the initiator's own, the model's for every frame it
+/* The responder's eight receive diagnostics, as REPORT's payload octets
+ * 25 to 40 carry them, and the initiator's own, the model's for every frame it
  * receives. Every one different, so that a word read from the wrong
  * offset, or a side swapped for the other, cannot pass. */
 static const uint16_t peer_diag[8] = {

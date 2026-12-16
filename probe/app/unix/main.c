@@ -258,7 +258,7 @@ print_lines(char *text)
 /*======================================================================*/
 
 /* --rt if asked, then the scheduling as the kernel has it, into @p sched
- * as the SETUP line prints it (`fifo/49`, `rr/10`, `other`): whether
+ * as the SETUP line prints it (`fifo/48`, `rr/10`, `other`): whether
  * the run is real-time. */
 static bool
 set_scheduling(bool rt, char *sched, size_t len)
@@ -504,9 +504,9 @@ tear_down(void)
 /* The roles                                                             */
 /*======================================================================*/
 
-/* PROBE_TXTEST=1: the rawest possible transmit, bypassing the exchange,
- * the receiver and the event pass entirely: write, start, poll
- * TXFRS. A listener that hears this and not the exchange indicts the
+/* PROBE_TXTEST=N: N frames (100 when N is below 1), the rawest possible
+ * transmit, bypassing the exchange, the receiver and the event pass
+ * entirely: write, start, poll TXFRS. A listener that hears this and not the exchange indicts the
  * exchange's interaction; one that hears neither indicts bring-up. */
 static void
 txtest(void)
