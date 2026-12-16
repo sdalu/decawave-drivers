@@ -2792,6 +2792,26 @@ step_twr_params_valid(struct stub *s)
     p.cir = true;
     if (!dw1000_probe_twr_params_valid(&p))
 	return REASON("CIR mode was refused with the accumulator");
+    /* A listen before REPORT fits the pause REPORT waits, less the
+     * margin: report_delay_cir_us single-sided under CIR,
+     * report_delay_us otherwise. */
+    p.ss                = true;
+    p.listen_frame      = DW1000_PROBE_TWR_FRAME_REPORT;
+    p.listen.listen_us  = ok.report_delay_cir_us -
+			  DW1000_PROBE_TWR_LISTEN_MARGIN_US;
+    if (!dw1000_probe_twr_params_valid(&p))
+	return REASON("single-sided CIR, a listen of %" PRIu32 " us before"
+		      " REPORT was refused", p.listen.listen_us);
+    p.listen.listen_us++;
+    if (dw1000_probe_twr_params_valid(&p))
+	return REASON("single-sided CIR, a listen of %" PRIu32 " us before"
+		      " REPORT was accepted", p.listen.listen_us);
+    p.ss                = false;
+    p.listen.listen_us  = ok.report_delay_us -
+			  DW1000_PROBE_TWR_LISTEN_MARGIN_US + 1;
+    if (dw1000_probe_twr_params_valid(&p))
+	return REASON("double-sided CIR, a listen of %" PRIu32 " us before"
+		      " REPORT was accepted", p.listen.listen_us);
 #endif
     return NULL;
 }

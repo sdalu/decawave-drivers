@@ -1205,7 +1205,7 @@ listen_valid(const struct dw1000_probe_twr_params *params)
     case DW1000_PROBE_TWR_FRAME_POLL:
         return l->listen_us != 0 && used <= params->gap_us;
     case DW1000_PROBE_TWR_FRAME_REPORT:
-        return l->listen_us != 0 && used <= params->report_delay_us;
+        return l->listen_us != 0 && used <= report_delay_of(params);
     case DW1000_PROBE_TWR_FRAME_RESPONSE:
     case DW1000_PROBE_TWR_FRAME_FINAL:
     case DW1000_PROBE_TWR_FRAME__COUNT:
