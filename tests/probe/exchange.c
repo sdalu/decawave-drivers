@@ -84,6 +84,12 @@
  * and double buffered, and a third frame in one exchange printed as a
  * lost CIR. The default build checks that the mode is refused there.
  *
+ * And every step that runs a twr role twice: single buffered, then
+ * double buffered, as the Unix probe runs by default, its lines named
+ * " (double buffered)". Double buffered the driver keeps the receiver up
+ * after a frame and no RX_CONFIG asks for the next, so the stub then
+ * delivers each queued frame after the first by time (stub::timed).
+ *
  * And, in that build, that a frame completed after the role's last wait,
  * its interrupt edge held back by the model, is counted in the STATS
  * line rather than dropped by the receiver's turn-off: an initiator
@@ -117,6 +123,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -318,6 +325,15 @@ struct stub {
      * of its own accord, outside any request, goes (burst_entry()). */
     struct sockaddr_un rx_peer;
     socklen_t          rx_peerlen;
+
+    /* Delivery by time, for a double buffered node: its driver keeps
+     * the receiver up after a frame, so no RX_CONFIG asks for the next
+     * one. While set, the first queued frame goes on an RX_CONFIG, as
+     * otherwise, and each later one STUB_DELIVER_GAP_US after the last
+     * frame or completion the stub handed the node (last_us, the host's
+     * clock), to rx_peer; an RX_CONFIG then delivers nothing. */
+    bool          timed;
+    uint64_t      last_us;
 };
 
 #define PEER_OFF        0
@@ -400,6 +416,18 @@ host_us(void)
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
+/* The stub has just handed the node a frame or a completion: where a
+ * timed delivery counts its gap from. */
+static void
+stub_mark(struct stub *s)
+{
+    uint64_t now = host_us();
+
+    pthread_mutex_lock(&s->lock);
+    s->last_us = now;
+    pthread_mutex_unlock(&s->lock);
+}
+
 static uint64_t
 stub_stamp(struct stub *s)
 {
@@ -448,6 +476,7 @@ stub_deliver(struct stub *s, const struct sockaddr_un *peer,
     out.rx.frame[len + 1] = (uint8_t)(fcs >> 8);
     stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0, RSVC_HDR_FLG_INTERRUPT,
 	      &out, offsetof(struct dw1000_driver_iopkt, rx.frame) + len + 2);
+    stub_mark(s);
 }
 
 /* The probe's 12-byte header, built here rather than shared with
@@ -586,6 +615,67 @@ rx_hold_wait(const bool *flag)
     return true;
 }
 
+/* Hand the node queued frame @p q, its RX stamp @p stamp, or with
+ * @p real the model's clock now less @p back_us. */
+static void
+queued_send(struct stub *s, const struct sockaddr_un *peer,
+	    socklen_t peerlen, const struct queued *q, uint64_t stamp,
+	    bool real, uint32_t back_us)
+{
+    struct dw1000_driver_iopkt out;
+
+    if (real)
+	stamp = (dw1000_emulation_clock() -
+		 DW1000_USEC_TO_CLOCK((uint64_t)back_us)) & STUB_CLOCK_MASK;
+
+    memset(&out, 0, sizeof(out));
+    out.drvid        = 0;
+    out.type         = DW1000_RSVC_RX;
+    out.rx.flags     = 0;
+    out.rx.timestamp = stamp;
+    memcpy(out.rx.frame, q->data, q->len);
+    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &out,
+	      offsetof(struct dw1000_driver_iopkt, rx.frame) + q->len);
+    stub_mark(s);
+}
+
+/* With delivery by time: the next queued frame, if it is due, sent to
+ * where the last RX_CONFIG came from. Returns the milliseconds until
+ * the one after is due, or -1 when none is waiting. */
+static int
+stub_timed(struct stub *s)
+{
+    struct sockaddr_un peer;
+    socklen_t          peerlen;
+    struct queued      q;
+    uint64_t now = host_us(), due, stamp;
+    uint32_t back_us;
+    bool     real;
+
+    pthread_mutex_lock(&s->lock);
+    if (!s->timed || s->sent == 0 || s->sent >= s->queued ||
+	s->rx_peerlen == 0) {
+	pthread_mutex_unlock(&s->lock);
+	return -1;
+    }
+    due = s->last_us + STUB_DELIVER_GAP_US;
+    if (now < due) {
+	pthread_mutex_unlock(&s->lock);
+	return (int)((due - now + 999u) / 1000u);
+    }
+    q       = s->queue[s->sent++];
+    stamp   = stub_stamp(s);
+    real    = s->real_clock;
+    back_us = s->rx_back_us;
+    peer    = s->rx_peer;
+    peerlen = s->rx_peerlen;
+    pthread_mutex_unlock(&s->lock);
+
+    queued_send(s, &peer, peerlen, &q, stamp, real, back_us);
+    return 0;
+}
+
 static void
 stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    uint64_t id, const uint8_t *payload, size_t paylen)
@@ -668,6 +758,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 		  RSVC_HDR_FLG_INTERRUPT, &out,
 		  offsetof(struct dw1000_driver_iopkt, tx_done.seq) +
 		  sizeof(out.tx_done.seq));
+	stub_mark(s);
 	if (first)
 	    stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, id, 0, 0, NULL, 0);
 
@@ -780,7 +871,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	uint32_t back_us;
 
 	pthread_mutex_lock(&s->lock);
-	deliver = s->sent < s->queued;
+	deliver = s->sent < s->queued && (!s->timed || s->sent == 0);
 	if (deliver) {
 	    q     = s->queue[s->sent++];
 	    stamp = stub_stamp(s);
@@ -796,19 +887,7 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	 * the reader thread, which is allowed to sleep: what it may not
 	 * do is call the driver. */
 	dw1000_sleep(STUB_DELIVER_GAP_US);
-	if (real)
-	    stamp = (dw1000_emulation_clock() -
-		     DW1000_USEC_TO_CLOCK((uint64_t)back_us)) & STUB_CLOCK_MASK;
-
-	memset(&out, 0, sizeof(out));
-	out.drvid        = 0;
-	out.type         = DW1000_RSVC_RX;
-	out.rx.flags     = 0;
-	out.rx.timestamp = stamp;
-	memcpy(out.rx.frame, q.data, q.len);
-	stub_send(s->fd, peer, peerlen, RSVC_UWB_IO, 0, 0,
-		  RSVC_HDR_FLG_INTERRUPT, &out,
-		  offsetof(struct dw1000_driver_iopkt, rx.frame) + q.len);
+	queued_send(s, peer, peerlen, &q, stamp, real, back_us);
 	break;
     }
 
@@ -831,6 +910,15 @@ stub_medium(void *args)
 	socklen_t peerlen = sizeof(peer);
 	struct rsvc_inhdr hdr;
 	ssize_t  n;
+	int      wait_ms;
+
+	/* A request first, else a timed delivery once it is due. */
+	while ((wait_ms = stub_timed(s)) >= 0) {
+	    struct pollfd pfd = { .fd = s->fd, .events = POLLIN };
+
+	    if (wait_ms > 0 && poll(&pfd, 1, wait_ms) != 0)
+		break;
+	}
 
 	n = recvfrom(s->fd, buf, sizeof(buf), 0,
 		     (struct sockaddr *)&peer, &peerlen);
@@ -1894,7 +1982,11 @@ step_init_resolves(struct stub *s)
 #define GAP_US          500u   /* the idle after it                     */
 
 struct listen_trace {
-    unsigned n_rxenab;          /* RXENAB-only writes before REPORT's send */
+    unsigned n_rxenab;          /* RXENAB-only writes before REPORT's send,
+                                   from the role's first sleep on          */
+    unsigned n_rxenab_kept;     /* ... before it: the driver keeping a
+                                   double buffered receiver up, in the
+                                   last frame's pass                       */
     unsigned at_rxenab;         /* index of the first                      */
     unsigned at_trxoff;         /* index of the first TRXOFF after it      */
     unsigned at_buffer;         /* index of REPORT's TX_BUFFER write       */
@@ -1956,6 +2048,10 @@ resp_listen_run(struct stub *s, uint32_t listen_us, uint32_t idle_us,
 	    (low & DW1000_FLG_SYS_CTRL_TXSTRT) ||
 	    !(low & DW1000_FLG_SYS_CTRL_RXENAB))
 	    continue;
+	if (t->n_sleep == 0) {
+	    t->n_rxenab_kept++;
+	    continue;
+	}
 	if (t->n_rxenab++ == 0)
 	    t->at_rxenab = i;
     }
@@ -1989,13 +2085,19 @@ step_resp_listen(struct stub *s)
     struct dw1000_probe_twr_resp_result r;
     struct listen_trace t;
     const char *why;
+    /* Double buffered, the driver keeps the receiver up after FINAL,
+     * one RXENAB in FINAL's pass, before the role's first sleep (UM
+     * 4.3.3); single buffered, none. */
+    const unsigned kept = cfgp->dblbuff ? 1 : 0;
 
-    /* Default: nothing enables the receiver between the two sends, and
-     * the role sleeps once, to REPORT's time. */
+    /* Default: the role enables nothing between the two sends, and
+     * sleeps once, to REPORT's time. */
     if ((why = resp_listen_run(s, 0, 0, &t, &r)) != NULL)
 	return why;
-    if (t.n_rxenab != 0)
-	return REASON("default: %u RXENAB writes before REPORT", t.n_rxenab);
+    if (t.n_rxenab != 0 || t.n_rxenab_kept != kept)
+	return REASON("default: %u RXENAB writes before REPORT, %u in FINAL's"
+		      " pass (want 0 and %u)", t.n_rxenab, t.n_rxenab_kept,
+		      kept);
     if (t.n_sleep != 1)
 	return REASON("default: %u sleeps before REPORT, wanted 1",
 		      t.n_sleep);
@@ -2005,8 +2107,9 @@ step_resp_listen(struct stub *s)
      * frame is written, REPORT's TXSTRT last; no write early. */
     if ((why = resp_listen_run(s, WINDOW_US, 0, &t, &r)) != NULL)
 	return why;
-    if (t.n_rxenab != 1)
-	return REASON("400 us: %u RXENAB writes, wanted 1", t.n_rxenab);
+    if (t.n_rxenab != 1 || t.n_rxenab_kept != kept)
+	return REASON("400 us: %u RXENAB writes, %u in FINAL's pass (want 1"
+		      " and %u)", t.n_rxenab, t.n_rxenab_kept, kept);
     if (t.n_sleep != 2)
 	return REASON("400 us: %u sleeps before REPORT, wanted 2", t.n_sleep);
     if (t.at_trxoff == 0)
@@ -2031,8 +2134,9 @@ step_resp_listen(struct stub *s)
      * down. */
     if ((why = resp_listen_run(s, WINDOW_US, GAP_US, &t, &r)) != NULL)
 	return why;
-    if (t.n_rxenab != 1)
-	return REASON("400+500 us: %u RXENAB writes, wanted 1", t.n_rxenab);
+    if (t.n_rxenab != 1 || t.n_rxenab_kept != kept)
+	return REASON("400+500 us: %u RXENAB writes, %u in FINAL's pass (want"
+		      " 1 and %u)", t.n_rxenab, t.n_rxenab_kept, kept);
     if (t.n_sleep != 3)
 	return REASON("400+500 us: %u sleeps before REPORT, wanted 3",
 		      t.n_sleep);
@@ -5210,12 +5314,16 @@ step_radio_line(struct stub *s)
 
 /* The values every role's PARAMS line carries, as repro_begin() and the
  * node set them: the radio main() configured, its antenna delays, the
- * power and `rt` changed, single buffered, no rxauto, no stamp. */
-#define REPRO_COMMON                                                    \
+ * power and `rt` changed, no rxauto, no stamp; REPRO_COMMON adds single
+ * buffered, REPRO_DBLBUFF the buffering the node runs now (the twr
+ * steps run both). */
+#define REPRO_RADIO                                                     \
     "channel=5", "bitrate=6800", "prf=64", "preamble=128", "pac=8",     \
     "tx_code=10", "rx_code=10", "sfd=standard", "tx_antd=16436",        \
-    "rx_antd=16436", "tx_power_req_db=7.5", "dblbuff=0", "rxauto=0",    \
+    "rx_antd=16436", "tx_power_req_db=7.5", "rxauto=0",                 \
     "rearm_stamp=0", "rt=1"
+#define REPRO_COMMON  REPRO_RADIO, "dblbuff=0"
+#define REPRO_DBLBUFF REPRO_RADIO, cfgp->dblbuff ? "dblbuff=1" : "dblbuff=0"
 
 /* Each role run with values that are not the defaults: its PARAMS line
  * says each of them, its SETUP line the build, one END line closes it,
@@ -5237,12 +5345,12 @@ step_repro_twr_init(struct stub *s)
 {
     struct dw1000_probe_twr_params t = *twr_params(2, false, 1);
     struct dw1000_probe_twr_init_result r;
-    static const char *const want[] = {
+    const char *const want[] = {
 	"count=2", "warmup=1", "ss=0", "cir=0", "len=0",
 	"own_addr=0xc939", "peer_addr=0x000b", "gap_us=5000",
 	"listen=poll", "listen_us=300", "listen_idle_us=0",
 	"frame_timeout_us=20000", "report_delay_us=2000",
-	"report_delay_cir_us=4000", REPRO_COMMON, NULL,
+	"report_delay_cir_us=4000", REPRO_DBLBUFF, NULL,
     };
 
     (void)repro_begin(DW1000_PROBE_ROLE_TWR_INIT, 16436);
@@ -5269,13 +5377,13 @@ step_repro_twr_resp(struct stub *s)
 {
     struct dw1000_probe_twr_params t = *twr_params(4, false, 0);
     struct dw1000_probe_twr_resp_result r;
-    static const char *const want[] = {
+    const char *const want[] = {
 	"count=4", "ss=0", "cir=0", "len=0", "own_addr=0xc939",
 	"reply=wait", "reply_us=8000", "listen=report", "listen_us=500",
 	"listen_idle_us=100",
 	"frame_timeout_us=20000", "first_poll_timeout_us=400000",
 	"poll_timeout_us=200000", "report_delay_us=2000",
-	"report_delay_cir_us=4000", REPRO_COMMON, NULL,
+	"report_delay_cir_us=4000", REPRO_DBLBUFF, NULL,
     };
 
     (void)repro_begin(DW1000_PROBE_ROLE_TWR_RESP, 16436);
@@ -5856,6 +5964,132 @@ stub_start(struct stub *s, const char *path, pthread_t *thread)
     return pthread_create(thread, NULL, stub_medium, s) == 0;
 }
 
+/*----------------------------------------------------------------------*/
+/* The twr steps, single and double buffered                            */
+/*----------------------------------------------------------------------*/
+
+/* The steps that run the twr roles, run once single buffered and once
+ * double buffered, as the Unix probe runs by default; twr_pass is the
+ * suffix that names the second run's lines apart. Not here: the steps
+ * that choose the buffering themselves (step_resp_listen_unwatched(),
+ * the initiator's two CIR steps), and those that run no role. */
+static const char *twr_pass = "";
+
+static void
+twr_step(const char *what, const char *why)
+{
+    char name[160];
+
+    snprintf(name, sizeof(name), "%s%s", what, twr_pass);
+    step(name, why);
+}
+
+static void
+twr_steps(struct stub *s)
+{
+    twr_step("a run nobody answers ends", step_silence(s));
+    twr_step("and says what it heard",    step_account(s));
+    twr_step("a header short of its CRC", step_short_header(s));
+    twr_step("a single-buffered responder answers after a foreign frame",
+	     step_resp_after_foreign(s));
+    twr_step("responder: a 32-bit xseq",  step_resp_xseq_wide(s));
+    twr_step("responder: TWRR line, FINAL heard", step_resp_twrr_full(s));
+    twr_step("responder: TWRR line, FINAL withheld",
+	     step_resp_twrr_no_final(s));
+    twr_step("responder: TWRR line, single-sided", step_resp_twrr_ss(s));
+    twr_step("responder: a FINAL from another source",
+	     step_resp_foreign_src(s));
+#if defined(DW1000_PROBE_TEST_SPI_LOG)
+    twr_step("responder: the receiver window before REPORT",
+	     step_resp_listen(s));
+    twr_step("initiator: --listen=poll, the receiver window before POLL",
+	     step_init_listen(s));
+    twr_step("initiator: an error reported in the idle after the listen",
+	     step_init_listen_idle_error(s));
+#endif
+    twr_step("responder: the three reply modes", step_resp_reply(s));
+    twr_step("responder: a lead already past is counted late",
+	     step_resp_reply_late(s));
+    twr_step("responder: the reply time's range", step_resp_reply_range(s));
+    twr_step("initiator: the reply mode REPORT brought",
+	     step_init_reply(s));
+    twr_step("initiator: four frames",    step_init_resolves(s));
+    twr_step("initiator: interval offset", step_init_interval(s));
+    twr_step("initiator: --len pads POLL and FINAL",
+	     step_init_payload(s));
+    twr_step("responder: --len pads RESPONSE and REPORT",
+	     step_resp_payload(s));
+    twr_step("initiator: a RESPONSE from another source",
+	     step_init_foreign_src(s));
+    twr_step("the reception account partitions rx_frames",
+	     step_init_account(s));
+    twr_step("initiator: a frame for another node while REPORT is awaited",
+	     step_init_report_wait_dst(s));
+    twr_step("initiator: negative warm-up", step_init_negative_warmup(s));
+    twr_step("twr: equal addresses", step_equal_addresses(s));
+    twr_step("initiator: single-sided",   step_init_ss(s));
+    twr_step("initiator: REPORT lost",    step_init_no_report(s));
+    twr_step("initiator: no die in REPORT", step_init_no_die(s));
+    twr_step("initiator: no t_rf in REPORT", step_init_no_t_rf(s));
+    twr_step("initiator: a distance past int32_t",
+	     step_init_bad_distance(s));
+    twr_step("initiator: nobody answers", step_init_nobody(s));
+#if defined(DW1000_EMULATION_TEST_HOOKS)
+    twr_step("a frame completed, its edge held, before STATS is counted",
+	     step_stats_takes_held_frame(s));
+#endif
+}
+
+static void
+twr_repro_steps(struct stub *s)
+{
+    twr_step("reproducible from its log: twr init", step_repro_twr_init(s));
+    twr_step("reproducible from its log: twr resp", step_repro_twr_resp(s));
+}
+
+static void
+twr_cir_steps(struct stub *s)
+{
+#if DW1000_WITH_ACCUMULATOR
+    twr_step("responder: CIR lines of POLL and FINAL", step_resp_cir(s));
+    twr_step("responder: a third CIR is printed lost",
+	     step_resp_cir_lost(s));
+    twr_step("responder: single-sided CIR pauses report_delay_cir_us",
+	     step_resp_cir_ss_report_delay(s));
+#else
+    twr_step("CIR mode refused without the accumulator",
+	     step_cir_refused(s));
+#endif
+}
+
+/* The twr steps again, the node double buffered and the stub delivering
+ * by time; then the node single buffered, as the other steps want it. */
+static void
+twr_steps_dblbuff(struct stub *s)
+{
+    const char *why;
+
+    if ((why = node_dblbuff(true)) != NULL) {
+	step("the node restarted double buffered", why);
+	return;
+    }
+    pthread_mutex_lock(&s->lock);
+    s->timed = true;
+    pthread_mutex_unlock(&s->lock);
+    twr_pass = " (double buffered)";
+
+    twr_steps(s);
+    twr_repro_steps(s);
+    twr_cir_steps(s);
+
+    twr_pass = "";
+    pthread_mutex_lock(&s->lock);
+    s->timed = false;
+    pthread_mutex_unlock(&s->lock);
+    if ((why = node_dblbuff(false)) != NULL)
+	step("the node restarted single buffered", why);
+}
+
 int
 main(void)
 {
@@ -5949,60 +6183,13 @@ main(void)
     step("a reset line that does not reach the chip is caught",
 	 step_reset_check_unwired());
 #endif
-    step("a run nobody answers ends", step_silence(&stub));
-    step("and says what it heard",    step_account(&stub));
+    twr_steps(&stub);
     step("a rejection counts under its first reason",
 	 step_reject_reason());
-    step("a header short of its CRC", step_short_header(&stub));
-    step("a single-buffered responder answers after a foreign frame",
-	 step_resp_after_foreign(&stub));
-    step("responder: a 32-bit xseq",  step_resp_xseq_wide(&stub));
-    step("responder: TWRR line, FINAL heard", step_resp_twrr_full(&stub));
-    step("responder: TWRR line, FINAL withheld",
-	 step_resp_twrr_no_final(&stub));
-    step("responder: TWRR line, single-sided", step_resp_twrr_ss(&stub));
-    step("responder: a FINAL from another source",
-	 step_resp_foreign_src(&stub));
+    step("twr parameters: each refusal", step_twr_params_valid(&stub));
 #if defined(DW1000_PROBE_TEST_SPI_LOG)
-    step("responder: the receiver window before REPORT",
-	 step_resp_listen(&stub));
-    step("initiator: --listen=poll, the receiver window before POLL",
-	 step_init_listen(&stub));
-    step("initiator: an error reported in the idle after the listen",
-	 step_init_listen_idle_error(&stub));
     step("responder: a POLL heard in the listen is unwatched",
 	 step_resp_listen_unwatched(&stub));
-#endif
-    step("responder: the three reply modes", step_resp_reply(&stub));
-    step("responder: a lead already past is counted late",
-	 step_resp_reply_late(&stub));
-    step("responder: the reply time's range", step_resp_reply_range(&stub));
-    step("initiator: the reply mode REPORT brought",
-	 step_init_reply(&stub));
-    step("initiator: four frames",    step_init_resolves(&stub));
-    step("initiator: interval offset", step_init_interval(&stub));
-    step("initiator: --len pads POLL and FINAL",
-	 step_init_payload(&stub));
-    step("responder: --len pads RESPONSE and REPORT",
-	 step_resp_payload(&stub));
-    step("initiator: a RESPONSE from another source",
-	 step_init_foreign_src(&stub));
-    step("the reception account partitions rx_frames",
-	 step_init_account(&stub));
-    step("initiator: a frame for another node while REPORT is awaited",
-	 step_init_report_wait_dst(&stub));
-    step("initiator: negative warm-up", step_init_negative_warmup(&stub));
-    step("twr parameters: each refusal", step_twr_params_valid(&stub));
-    step("twr: equal addresses", step_equal_addresses(&stub));
-    step("initiator: single-sided",   step_init_ss(&stub));
-    step("initiator: REPORT lost",    step_init_no_report(&stub));
-    step("initiator: no die in REPORT", step_init_no_die(&stub));
-    step("initiator: no t_rf in REPORT", step_init_no_t_rf(&stub));
-    step("initiator: a distance past int32_t", step_init_bad_distance(&stub));
-    step("initiator: nobody answers", step_init_nobody(&stub));
-#if defined(DW1000_EMULATION_TEST_HOOKS)
-    step("a frame completed, its edge held, before STATS is counted",
-	 step_stats_takes_held_frame(&stub));
 #endif
     step("initiator: a count past 65535", step_init_count_wide());
     step("tx sends and is told",      step_tx(&stub));
@@ -6038,8 +6225,7 @@ main(void)
     step("radio options and refusals",step_radio_options(&stub));
     step("value parsers",             step_value_parsers(&stub));
     step("SETUP line follows the chip",step_radio_line(&stub));
-    step("reproducible from its log: twr init", step_repro_twr_init(&stub));
-    step("reproducible from its log: twr resp", step_repro_twr_resp(&stub));
+    twr_repro_steps(&stub);
     step("reproducible from its log: tx", step_repro_tx(&stub));
 #if DW1000_WITH_EXTENDED_SEND
     step("reproducible from its log: dsend", step_repro_dsend(&stub));
@@ -6054,14 +6240,9 @@ main(void)
     step("initiator: CIR lines between exchanges", step_init_cir(&stub));
     step("initiator: CIR lines, double buffered",
 	 step_init_cir_dblbuff(&stub));
-    step("responder: CIR lines of POLL and FINAL", step_resp_cir(&stub));
-    step("responder: a third CIR is printed lost", step_resp_cir_lost(&stub));
-    step("responder: single-sided CIR pauses report_delay_cir_us",
-	 step_resp_cir_ss_report_delay(&stub));
-#else
-    step("CIR mode refused without the accumulator",
-	 step_cir_refused(&stub));
 #endif
+    twr_cir_steps(&stub);
+    twr_steps_dblbuff(&stub);
 
     dw1000_txrx_off(&dw);
     dw1000_emulation_stop(emulation);
