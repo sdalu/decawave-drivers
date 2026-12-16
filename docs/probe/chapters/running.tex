@@ -234,7 +234,7 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--settle-windows=N} & \texttt{rx}, \texttt{temperature} & windows whose means must agree (default 4) \\
     \texttt{--settle-threshold=DEG} & \texttt{rx}, \texttt{temperature} & the spread of those means below (default 0.2) \\
     \texttt{--settle-give-up=T} & \texttt{rx}, \texttt{temperature} & stop trying after, whole seconds (default \texttt{900s}) \\
-    \texttt{--leads} \dots & \texttt{seq send} & \texttt{--leads}, \texttt{--gap}, \texttt{--rxon}, \texttt{--idleoff}, \texttt{--cancel}, \texttt{--listen}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep}, \texttt{--force} (\cref{tab:running-seq}) \\
+    \texttt{--leads} \dots & \texttt{seq send} & the cycle's options, \cref{tab:running-seq} \\
     \texttt{--air} & \texttt{check} & \texttt{spi\_tx} sends a frame every 32 reads: frames on the air \\
     \texttt{--force} & \texttt{check} & run on past a failed bring-up, to diagnose it \\
     \bottomrule
