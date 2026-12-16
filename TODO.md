@@ -542,18 +542,10 @@ loss.
 
 ## Probe findings, deferred
 
-**Status**: found by hunts of the probe, unfixed. B1 is reproduced; the
-rest are read, not run.
+**Status**: found by hunts of the probe, unfixed.
 
 | Id | Where | Case |
 | :-- | :-- | :-- |
 | B1 | `dw1000_probe_parse_cdeg()` (`radio.c`) | `"12."` is taken as 12.00 degrees (`--settle-threshold=12.`): no digit is required after the `.`, where `dw1000_probe_parse_power()` and the duration parser refuse it. The value stored is right; the grammars disagree |
-| B2 | `dw1000_probe_parse_addr()` (`radio.c`) | `strtol()` base 0: `"010"` is address 0x0008, `" 5"` and `"+5"` are taken. The comment allows any base `strtol()` takes; the README names hex only. Which one is meant is open |
-| A1 | `listen_valid()` (`exchange.c`) | a listen before REPORT is checked against `report_delay_us`, while a single-sided CIR run waits `report_delay_cir_us` (`report_delay_of()`): a listen fitting the longer pause is refused. Suspected |
-| A2 | the REARM line's p99 (`capture.c`) | rank `n * 99 / 100`, zero-based: for 100 samples the largest, where nearest-rank p99 is the 99th. Suspected |
-| A3 | `op_turnaround()` (`spitime.c`), double buffered | its clean-up pass can report a second frame, which runs `spt_lat_rx_hook()` again, overwriting `t0`, `armed` and `rc` and making a second extended send nothing takes back. One pass reports at most one frame; the second needs a frame landed after the sample pass's `RXENAB`. Suspected |
-| A4 | `tests/probe/exchange.c` | the twr roles run single buffered in every step but `step_init_cir_dblbuff`, while the Unix probe defaults to double buffering. The stub hands a queued frame over only at a host's `RX_CONFIG`, which a double buffered receiver kept up never writes: such steps need a delivery by time |
 
-**Cost**: B1, one check and a table row; B2, the user's choice, then
-the parse or the README; A1 to A3, a step each to reproduce first; A4,
-a timed delivery in the stub, then the twr steps run both ways.
+**Cost**: B1, one check and a table row.
