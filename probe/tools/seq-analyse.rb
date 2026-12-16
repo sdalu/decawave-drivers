@@ -87,9 +87,12 @@ module SeqAnalyse
         # drops characters (`index=3` arriving as `index`) gives these
         class Damaged < StandardError; end
 
+        # Read as bytes: a console's damage can be a byte that is no
+        # UTF-8, which a split taken as text raises on
         def self.read(path, tag)
             damaged = []
-            frames = File.foreach(path).with_index(1)
+            frames = File.foreach(path, encoding: Encoding::BINARY)
+                         .with_index(1)
                          .with_object({}) do |(line, no), h|
                 seq, frame = parse(line, tag)
                 h[seq] = frame if frame

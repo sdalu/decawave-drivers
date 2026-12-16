@@ -33,9 +33,9 @@
 # +LATE_TICKS (the second's).
 #
 # Last, a log with one line damaged as a console damages them (a key
-# that lost its `=`, a stamp that lost a digit to a letter): those lines
-# are skipped and their numbers reported, and every other line is read,
-# and a line of another tag is skipped.
+# that lost its `=`, a stamp that lost a digit to a letter or to a byte
+# that is no UTF-8): those lines are skipped and their numbers reported,
+# and every other line is read, and a line of another tag is skipped.
 #
 # Prints one line per check, "ok: ..." or "FAIL: ...", and exits 1 on any
 # failure, as the C tests do.
@@ -93,7 +93,7 @@ def jumped_run
     SeqAnalyse::Run.new(tx, rx)
 end
 
-# The damaged log: three good lines, two damaged
+# The damaged log: three good lines, three damaged, one a byte no UTF-8
 DAMAGED_LOG = <<~LOG
     SEQTX kind=I seq=1 cycle=0 index=0 lead_us=0 tx=1000 dx=- status=ok
     SEQTX kind=D seq=2 cycle=0 index lead_us=2000 tx=2000 dx=1990 status=ok
@@ -101,6 +101,8 @@ DAMAGED_LOG = <<~LOG
     SEQTX kind=I seq=4 cycle=0 index=3 lead_us=0 tx=40O0 dx=- status=ok
     SEQTX kind=I seq=5 cycle=0 index=4 lead_us=0 tx=5000 dx=- status=ok
     OTHERTX kind=I seq=6 cycle=0 index=5 lead_us=0 tx=6000 dx=- status=ok
+    SEQTX kind=I seq=7 cycle=0 index=6 lead_us=0 tx=7\xFF00 dx=- status=ok
+    \xFF junk
 LOG
 damaged_frames, damaged_lines = Dir.mktmpdir do |d|
     path = File.join(d, "tx.log")
@@ -176,7 +178,7 @@ failed = [
               "#{together.size} of #{groups.size} conditions; " \
               "#{far_together.map { "#{it.kind} #{it.median_ns}" }.join(", ")}"),
     check("analyser: damaged lines skipped and reported",
-          damaged_frames.keys == [1, 3, 5] && damaged_lines == [2, 4] ? nil :
+          damaged_frames.keys == [1, 3, 5] && damaged_lines == [2, 4, 7] ? nil :
               "frames #{damaged_frames.keys.inspect}, " \
               "damaged #{damaged_lines.inspect}"),
     check("analyser: the interval as many ranks from either end",
