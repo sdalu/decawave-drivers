@@ -206,7 +206,7 @@ arguments:
   <duration>            temperature: how long to sample; 0s, or none, one
                         reading; none with --settle; 0s to 4294967s; default
                         0s
-  <cycles>              seq send: the cycles to send; 1 to 4294967295
+  <cycles>              seq send: the cycles to send; 1 to 536870911
   <duration>            seq receive: how long to listen; 1s to 4294967s
   <count>               spitime calls, spitime events: the samples of each
                         operation; 1 to 100000
@@ -237,7 +237,7 @@ options:
   --dblbuff             every role: double-buffered receive
   --no-dblbuff          every role: single-buffered receive
   --rxauto              twr init, twr resp, rx, seq receive: the chip
-                        re-enables the receiver after each frame (RXAUTR)
+                        re-enables the receiver itself (RXAUTR)
   --no-rxauto           twr init, twr resp, rx, seq receive: the driver
                         re-enables it
   --rearm-stamp         twr init, twr resp, seq receive, spitime events: the
@@ -254,15 +254,15 @@ options:
                         by default; 14 to 127
   --gap=DURATION        twr init: between two exchanges, from the end of one;
                         covers the CIR lines' write at both ends; 1us to
-                        4294967295us; default 20ms
+                        1857999us; default 20ms
   --reply-lead=DURATION
                         twr resp: RESPONSE a delayed send, its RMARKER this
-                        long after the POLL's RX timestamp; 1us to
-                        4294967295us
+                        long after the POLL's RX timestamp; 2ms to 18ms,
+                        narrowed by the frame's airtime
   --reply-wait=DURATION
                         twr resp: RESPONSE sent at once, once the host has
-                        waited this long from taking the POLL; 1us to
-                        4294967295us
+                        waited this long from taking the POLL; 2ms to 18ms,
+                        narrowed by the frame's airtime
   --listen=FRAME:LISTEN[,IDLE]
                         twr init: before the frame this node sends, poll
                         alone: the receiver on LISTEN, then off, the radio
@@ -346,6 +346,23 @@ this host's options, every role:
   (--dblbuff is this host's default, --no-rxauto too; the
   antenna delays default to 16475 ticks each way)
 ```
+
+Rules across options and values narrow some of the ranges above:
+
+| What                         | The rule                                                        |
+| :--------------------------- | :-------------------------------------------------------------- |
+| `twr init --gap`             | the gap plus the longest attempt (two send settles of 50ms, two frame timeouts, the REPORT pause) below the responder's 2s POLL wait: 1857999us at most, 1855999us with `--ss --cir` |
+| `--reply-lead`, `--reply-wait` | 2ms to 18ms (the host's setup to the frame timeout less it); once the radio is up, narrower by the frame's airtime at each end; the two exclude each other |
+| `seq send <cycles>`          | at most 4294967295 over the frames a cycle sends: 536870911 for the 8-frame cycle, fewer with each option that adds frames |
+| `--dsweep`, `--sweep`, `--onsweep` | eight values at most                                      |
+| `--io`                       | `none`, `keep` or `rearm`; `--io` alone is `keep`; without the option, `none` |
+| `--cpu`                      | BUSY below PERIOD                                               |
+| `--settle-*`                 | `--settle-window` times `--settle-windows` at most `--settle-give-up` |
+| `--node`, `--run`            | 1 to 63 octets, no whitespace                                   |
+
+`--rxauto`'s "after each frame" is not the single-buffered case: there
+`RXAUTR` re-enables the receiver after a failed reception only, and the
+probe re-enables it after a good frame.
 
 `--help` prints the text above and `--version` the driver and bitters
 releases. The text is made from the table the parser reads

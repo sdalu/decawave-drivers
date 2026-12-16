@@ -253,6 +253,19 @@ case_table_shape(void)
             return REASON("--%s: its unit or range", r->name);
         if (r->type == DW1000_PROBE_ARG_COUNT && r->max < r->min)
             return REASON("--%s: its range", r->name);
+        /* Bounds narrow a count, duration or reply row's range, never
+         * widen it, and leave a value in it. */
+        if (r->bounds != NULL) {
+            uint64_t least, most;
+
+            dw1000_probe_args_range(r, &least, &most);
+            if ((r->type != DW1000_PROBE_ARG_COUNT &&
+                 r->type != DW1000_PROBE_ARG_DURATION &&
+                 r->type != DW1000_PROBE_ARG_REPLY) ||
+                most < least || most > r->max ||
+                least < (r->type == DW1000_PROBE_ARG_REPLY ? 1 : r->min))
+                return REASON("--%s: its bounds", r->name);
+        }
         /* One row of a name for each command. */
         for (size_t j = i + 1; j < NROWS; j++)
             if (strcmp(ROWS[j].name, r->name) == 0 &&
@@ -409,29 +422,30 @@ case_table_ranges(void)
     for (size_t i = 0; i < NROWS; i++) {
         const struct dw1000_probe_arg *r = &ROWS[i];
         const uint64_t u = r->unit_us;
+        /* The range the parser checks: the row's own, a reply's from
+         * 1 us; its bounds are the checks across rows'. */
+        const uint64_t least = r->type == DW1000_PROBE_ARG_REPLY
+                               ? 1 : r->min;
+        const uint64_t most  = r->max;
 
         switch ((dw1000_probe_arg_type_t)r->type) {
         case DW1000_PROBE_ARG_COUNT:
-            snprintf(lo, sizeof(lo), "%" PRIu64, r->min);
-            snprintf(hi, sizeof(hi), "%" PRIu64, r->max);
-            snprintf(below, sizeof(below), "%" PRIu64, r->min - 1);
-            snprintf(above, sizeof(above), "%" PRIu64, r->max + 1);
-            if (r->min == 0)
-                below[0] = '\0';
-            break;
-        case DW1000_PROBE_ARG_DURATION:
-        case DW1000_PROBE_ARG_REPLY: {
-            const uint64_t least = r->type == DW1000_PROBE_ARG_REPLY
-                                   ? 1 : r->min;
-
-            in_unit(lo, sizeof(lo), r, least);
-            in_unit(hi, sizeof(hi), r, r->max);
-            in_unit(below, sizeof(below), r, least - u);
-            in_unit(above, sizeof(above), r, r->max + u);
+            snprintf(lo, sizeof(lo), "%" PRIu64, least);
+            snprintf(hi, sizeof(hi), "%" PRIu64, most);
+            snprintf(below, sizeof(below), "%" PRIu64, least - 1);
+            snprintf(above, sizeof(above), "%" PRIu64, most + 1);
             if (least == 0)
                 below[0] = '\0';
             break;
-        }
+        case DW1000_PROBE_ARG_DURATION:
+        case DW1000_PROBE_ARG_REPLY:
+            in_unit(lo, sizeof(lo), r, least);
+            in_unit(hi, sizeof(hi), r, most);
+            in_unit(below, sizeof(below), r, least - u);
+            in_unit(above, sizeof(above), r, most + u);
+            if (least == 0)
+                below[0] = '\0';
+            break;
         case DW1000_PROBE_ARG_DURATIONS: {
             char many[256] = "", more[300];
             size_t n = 0;
@@ -498,7 +512,7 @@ case_table_ranges(void)
             if ((why = names_it(r, below, err)) != NULL)
                 return why;
         }
-        if (r->max < UINT64_MAX / 2) {
+        if (most < UINT64_MAX / 2) {
             if (try_row(r, above, err, sizeof(err)) == 0)
                 return REASON("%s=%s taken", r->name, above);
             if ((why = names_it(r, above, err)) != NULL)
@@ -556,9 +570,13 @@ case_table_units(void)
                 return REASON("--%s=1500ms: '%s'", r->name, err);
             continue;
         }
-        /* In microseconds: 1.5ms is 1500us, 0.001s 1000us. */
-        if (r->max < 2000 || r->min > 1000)
-            continue;
+        /* In microseconds: 1.5ms is 1500us, 0.001s 1000us; every
+         * microsecond row's parse range holds them, and a pair's 2ms
+         * second value. */
+        if (r->max < (r->type == DW1000_PROBE_ARG_PAIR ? 2000u : 1500u) ||
+            (r->type != DW1000_PROBE_ARG_REPLY && r->min > 1000))
+            return REASON("--%s: the samples are outside its range",
+                          r->name);
         for (size_t k = 0; k < sizeof(same) / sizeof(same[0]); k++) {
             char x[32], y[32];
 
@@ -617,6 +635,18 @@ case_table_usage(void)
         if (strstr(usage_text, want) == NULL)
             return REASON("no %s", ROWS[i].name);
     }
+    /* The ranges the libraries give for the default params, not the
+     * fields' widths. */
+    static const char *const bounds[] = {
+        "seq send: the cycles to send; 1 to 536870911\n",
+        " 1857999us; default 20ms\n",
+        "RX timestamp; 2ms to 18ms,\n",
+        "taking the POLL; 2ms to 18ms,\n",
+        " narrowed by the frame's airtime\n",
+    };
+    for (size_t i = 0; i < sizeof(bounds) / sizeof(bounds[0]); i++)
+        if (strstr(usage_text, bounds[i]) == NULL)
+            return REASON("no '%s'", bounds[i]);
     for (const char *l = usage_text; *l != '\0'; l = strchr(l, '\n') + 1)
         if (strcspn(l, "\n") > 78)
             return REASON("a line past 78: %.*s", LINE(l));
@@ -820,10 +850,41 @@ case_twr_refusals(void)
     WANT_USAGE("probe: twr resp: <own_addr> '010': an address");
     parse(ARGV("twr", "resp", "0x1", "0"));
     WANT_USAGE("probe: twr resp: <count> '0': a whole number, 1 to ");
-    /* The gap the responder's wait for the next POLL cannot cover. */
+    /* The gap: up to the longest a default double-sided run takes, the
+     * responder's 2s wait for the next POLL less the longest attempt,
+     * 142ms, less 1us. */
+    parse(ARGV("--gap=1857999us", "twr", "init", "0x1", "0x2", "3"));
+    WANT_GO_ON();
+    CHECK(o.params.twr.gap_us == 1857999);
+    parse(ARGV("--gap=1858000us", "twr", "init", "0x1", "0x2", "3"));
+    WANT_USAGE("probe: twr init: --gap=1858ms leaves the responder's "
+               "wait for the next POLL (2s) too short\n");
     parse(ARGV("--gap=2s", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --gap=2s leaves the responder's wait for "
-               "the next POLL (2s) too short");
+               "the next POLL (2s) too short\n");
+    /* The parser checks the field's range, the check across rows the
+     * params the parse holds: a shorter wait than the default's, as a
+     * board's settings hold, refuses less; a longer one takes more. */
+    {
+        struct dw1000_probe_params q;
+        char *w[] = { "--gap=1s", "twr", "init", "0x1", "0x2", "3", NULL };
+        char  err[256];
+
+        fresh(&q, DW1000_PROBE_CMD_TWR_INIT);
+        q.twr.poll_timeout_us = 1000000U;
+        CHECK(dw1000_probe_args_parse(6, w, &every, &q, NULL, err,
+                                      sizeof(err)) < 0);
+        if (strcmp(err, "twr init: --gap=1s leaves the responder's wait "
+                   "for the next POLL (1s) too short") != 0)
+            return REASON("'%s'", err);
+        fresh(&q, DW1000_PROBE_CMD_TWR_INIT);
+        q.twr.poll_timeout_us = 3000000U;
+        w[0] = "--gap=2s";
+        if (dw1000_probe_args_parse(6, w, &every, &q, NULL, err,
+                                    sizeof(err)) < 0)
+            return REASON("a 3s POLL wait, --gap=2s: '%s'", err);
+        CHECK(q.twr.gap_us == 2000000U);
+    }
     return NULL;
 }
 
@@ -970,6 +1031,17 @@ case_seq(void)
     WANT_USAGE("probe: seq send: needs <cycles>");
     parse(ARGV("seq", "send", "0"));
     WANT_USAGE("probe: seq send: <cycles> '0': a whole number, 1 to ");
+    /* Up to UINT32_MAX over the default cycle's 8 frames; an optional
+     * frame narrows it across rows. */
+    parse(ARGV("seq", "send", "536870911"));
+    WANT_GO_ON();
+    CHECK(o.params.seq.cycles == 536870911u);
+    parse(ARGV("seq", "send", "536870912"));
+    WANT_USAGE("probe: seq send: these seq values cannot run: too many "
+               "cycles: the frame numbers would wrap\n");
+    parse(ARGV("--idleoff", "seq", "send", "536870911"));
+    WANT_USAGE("probe: seq send: these seq values cannot run: too many "
+               "cycles: the frame numbers would wrap\n");
     parse(ARGV("--rxon", "seq", "receive", "60s"));
     WANT_USAGE("probe: seq receive: --rxon does not apply (only to "
                "seq send)");
@@ -1197,10 +1269,27 @@ case_options_reply(void)
     WANT_USAGE("probe: twr resp: --reply-lead and --reply-wait exclude each "
                "other");
     parse(ARGV("--reply-lead=1999us", "twr", "resp", "0x1", "3"));
-    WANT_USAGE("probe: twr resp: --reply-lead=1999us is outside 2ms to 18ms");
+    WANT_USAGE("probe: twr resp: --reply-lead=1999us is outside 2ms to "
+               "18ms, the host's setup to the frame timeout less it\n");
     parse(ARGV("--reply-wait=18001us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --reply-wait=18001us is outside 2ms to "
-               "18ms");
+               "18ms, the host's setup to the frame timeout less it\n");
+    /* The range across rows is the params the parse holds: a shorter
+     * frame timeout than the default's, as a board's settings hold,
+     * narrows it. */
+    {
+        struct dw1000_probe_params q;
+        char *w[] = { "--reply-lead=9ms", "twr", "resp", "0x1", "3", NULL };
+        char  err[256];
+
+        fresh(&q, DW1000_PROBE_CMD_TWR_RESP);
+        q.twr.frame_timeout_us = 10000U;
+        CHECK(dw1000_probe_args_parse(5, w, &every, &q, NULL, err,
+                                      sizeof(err)) < 0);
+        if (strcmp(err, "twr resp: --reply-lead=9ms is outside 2ms to 8ms, "
+                   "the host's setup to the frame timeout less it") != 0)
+            return REASON("'%s'", err);
+    }
     parse(ARGV("--reply-wait=3000", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --reply-wait=3000: a duration takes its "
                "unit");

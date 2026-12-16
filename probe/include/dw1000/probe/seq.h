@@ -174,6 +174,13 @@ uint32_t dw1000_probe_seq_cycle_frames(
     const struct dw1000_probe_seq_params *p);
 
 /**
+ * @brief The most cycles dw1000_probe_seq_params_valid() takes for
+ *        @p p's cycle: UINT32_MAX / dw1000_probe_seq_cycle_frames(), so
+ *        that the frame numbers do not wrap.
+ */
+uint32_t dw1000_probe_seq_cycles_max(const struct dw1000_probe_seq_params *p);
+
+/**
  * @brief Whether a sender can run @p p.
  *
  * At least one cycle; both leads, every sweep and on time, and the

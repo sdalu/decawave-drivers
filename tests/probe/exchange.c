@@ -2916,6 +2916,24 @@ step_twr_params_valid(struct stub *s)
     if (dw1000_probe_twr_params_valid(&p))
 	return REASON("double-sided CIR, a listen of %" PRIu32 " us before"
 		      " REPORT was accepted", p.listen.listen_us);
+    /* The longest gap single-sided under CIR: the longer pause before
+     * REPORT leaves less than the double-sided default's, and it is
+     * the one the params check holds to. */
+    p = ok;
+    p.ss  = true;
+    p.cir = true;
+    p.gap_us = dw1000_probe_twr_gap_max_us(&p);
+    if (p.gap_us != dw1000_probe_twr_gap_max_us(&ok) -
+		    (ok.report_delay_cir_us - ok.report_delay_us))
+	return REASON("single-sided CIR, the longest gap %" PRIu32 " us",
+		      p.gap_us);
+    if (!dw1000_probe_twr_params_valid(&p))
+	return REASON("single-sided CIR, a gap of %" PRIu32 " us was "
+		      "refused", p.gap_us);
+    p.gap_us++;
+    if (dw1000_probe_twr_params_valid(&p))
+	return REASON("single-sided CIR, a gap of %" PRIu32 " us was "
+		      "accepted", p.gap_us);
 #endif
     return NULL;
 }

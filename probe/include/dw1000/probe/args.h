@@ -192,6 +192,15 @@ struct dw1000_probe_arg {
                                 dw1000_probe_reply_t                  */
     uint64_t    max;       /**< count: the most; duration(s), pair,
                                 listen: microseconds (listen: each)   */
+    void      (*bounds)(uint64_t *min, uint64_t *max);
+                           /**< count, duration, reply: NULL, or what
+                                narrows the range usage and refusals
+                                print to the one the role's library
+                                gives for the default params
+                                (dw1000_probe_args_range()). The parser
+                                checks @p min and @p max; the checks
+                                across rows refuse the rest against the
+                                params the parse holds                */
     uint32_t    cmds;      /**< the commands that take it, by
                                 DW1000_PROBE_CMD_BIT()                */
     uint32_t    unit_us;   /**< duration(s), pair, listen: the field's
@@ -302,6 +311,15 @@ int dw1000_probe_args_apply(const struct dw1000_probe_arg *row,
  */
 const struct dw1000_probe_arg *dw1000_probe_args_find(const char *name,
                                                       dw1000_probe_cmd_t cmd);
+
+/**
+ * @brief The range of a count, duration or reply row as usage and
+ *        refusals print it: its @p min (1 us for a reply, whose @p min
+ *        is the mode) and @p max, narrowed by its @p bounds when it has
+ *        one, and never past them.
+ */
+void dw1000_probe_args_range(const struct dw1000_probe_arg *row,
+                             uint64_t *min, uint64_t *max);
 
 /** @brief Whether the words named a row called @p name. */
 bool dw1000_probe_args_given(const struct dw1000_probe_args *a,

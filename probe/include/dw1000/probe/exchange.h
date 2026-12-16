@@ -362,6 +362,33 @@ bool dw1000_probe_twr_params_valid(
     const struct dw1000_probe_twr_params *params);
 
 /**
+ * @brief The longest @p gap_us dw1000_probe_twr_params_valid() takes
+ *        with @p params's other fields: @p poll_timeout_us less the
+ *        longest an attempt can take, less 1 us; 0 when no gap fits.
+ *        The pause before REPORT counts, so `ss` with `cir` gives less.
+ */
+uint32_t dw1000_probe_twr_gap_max_us(
+    const struct dw1000_probe_twr_params *params);
+
+/**
+ * @brief The reply times dw1000_probe_twr_params_valid() takes for
+ *        `lead` and `wait`, the bounds with no airtime:
+ *
+ *     floor   = DW1000_PROBE_TWR_REPLY_SETUP_US
+ *     ceiling = frame_timeout_us - DW1000_PROBE_TWR_REPLY_SETUP_US
+ *
+ * dw1000_probe_twr_reply_range() narrows both by the frame's airtime
+ * once the radio is known.
+ *
+ * @param[out] floor_us    may be NULL
+ * @param[out] ceiling_us  may be NULL; 0 when the frame timeout is
+ *                         no more than the setup
+ */
+void dw1000_probe_twr_reply_limits(
+    const struct dw1000_probe_twr_params *params,
+    uint32_t *floor_us, uint32_t *ceiling_us);
+
+/**
  * @brief The reply times twr resp can honour on this radio, and whether
  *        @p params's is one.
  *

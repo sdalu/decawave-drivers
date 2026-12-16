@@ -1145,20 +1145,44 @@ attempt_max_us(const struct dw1000_probe_twr_params *params)
            report_delay_of(params);
 }
 
+uint32_t
+dw1000_probe_twr_gap_max_us(const struct dw1000_probe_twr_params *params)
+{
+    const uint64_t attempt = attempt_max_us(params);
+
+    /* The gap and the attempt stay below the responder's POLL wait. */
+    return params->poll_timeout_us > attempt
+           ? (uint32_t)(params->poll_timeout_us - attempt - 1u) : 0;
+}
+
+void
+dw1000_probe_twr_reply_limits(const struct dw1000_probe_twr_params *params,
+                              uint32_t *floor_us, uint32_t *ceiling_us)
+{
+    if (floor_us != NULL)
+        *floor_us = DW1000_PROBE_TWR_REPLY_SETUP_US;
+    if (ceiling_us != NULL)
+        *ceiling_us = params->frame_timeout_us >
+                      DW1000_PROBE_TWR_REPLY_SETUP_US
+                      ? params->frame_timeout_us -
+                        DW1000_PROBE_TWR_REPLY_SETUP_US : 0;
+}
+
 /* The reply time against its range with no airtime, the part that needs
  * no radio: 0 for `immediate`, otherwise the host's setup on both sides
  * of it, inside the frame timeout. */
 static bool
 reply_valid(const struct dw1000_probe_twr_params *params)
 {
+    uint32_t lo, hi;
+
     switch (params->reply) {
     case DW1000_PROBE_REPLY_IMMEDIATE:
         return params->reply_us == 0;
     case DW1000_PROBE_REPLY_LEAD:
     case DW1000_PROBE_REPLY_WAIT:
-        return params->reply_us >= DW1000_PROBE_TWR_REPLY_SETUP_US &&
-               (uint64_t)params->reply_us + DW1000_PROBE_TWR_REPLY_SETUP_US
-                   <= params->frame_timeout_us;
+        dw1000_probe_twr_reply_limits(params, &lo, &hi);
+        return params->reply_us >= lo && params->reply_us <= hi;
     case DW1000_PROBE_REPLY__COUNT:
         break;
     }
@@ -1225,8 +1249,7 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
            params->report_delay_cir_us != 0 &&
            /* The responder's wait for the next POLL covers the gap and
             * the attempt before it. */
-           (uint64_t)params->gap_us + attempt_max_us(params) <
-               params->poll_timeout_us &&
+           params->gap_us <= dw1000_probe_twr_gap_max_us(params) &&
            (!params->cir || DW1000_WITH_ACCUMULATOR) &&
            (params->len == 0 ||
             (params->len >= DW1000_PROBE_LEN_MIN &&

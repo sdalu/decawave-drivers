@@ -66,6 +66,13 @@ dw1000_probe_seq_cycle_frames(const struct dw1000_probe_seq_params *p)
            2u * ((uint32_t)p->dsweeps + p->sweeps + p->onsweeps);
 }
 
+uint32_t
+dw1000_probe_seq_cycles_max(const struct dw1000_probe_seq_params *p)
+{
+    /* The frame numbers, one a frame, stay inside 32 bits. */
+    return UINT32_MAX / dw1000_probe_seq_cycle_frames(p);
+}
+
 bool
 dw1000_probe_seq_params_valid(const struct dw1000_probe_seq_params *p,
                               const char **why)
@@ -103,7 +110,7 @@ dw1000_probe_seq_params_valid(const struct dw1000_probe_seq_params *p,
         if (!ros_in_range(p->dsweep_us[i]))
             w = "each D lead from 1 us to 40 ms";
     if (w == NULL &&
-        p->cycles > UINT32_MAX / dw1000_probe_seq_cycle_frames(p))
+        p->cycles > dw1000_probe_seq_cycles_max(p))
         w = "too many cycles: the frame numbers would wrap";
 
     if (why != NULL)

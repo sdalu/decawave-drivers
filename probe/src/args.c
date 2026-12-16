@@ -121,6 +121,41 @@ dw1000_probe_args_cmds[DW1000_PROBE_CMD__COUNT] = {
 
 static const char *const io_words[] = { "none", "keep", "rearm", NULL };
 
+/* The rows' bounds as printed: what the roles' libraries give for the
+ * default params, the widest any combination of options leaves, the
+ * checks across rows refusing the rest: --ss with --cir
+ * lengthens the pause before REPORT, seq's optional frames lengthen the
+ * cycle, and the frame's airtime narrows the reply time. */
+static const struct dw1000_probe_twr_params twr_default =
+    DW1000_PROBE_TWR_PARAMS_DEFAULT;
+
+static void
+twr_gap_bounds(uint64_t *min, uint64_t *max)
+{
+    (void)min;
+    *max = dw1000_probe_twr_gap_max_us(&twr_default);
+}
+
+static void
+twr_reply_bounds(uint64_t *min, uint64_t *max)
+{
+    uint32_t lo, hi;
+
+    dw1000_probe_twr_reply_limits(&twr_default, &lo, &hi);
+    *min = lo;
+    *max = hi;
+}
+
+static void
+seq_cycles_bounds(uint64_t *min, uint64_t *max)
+{
+    static const struct dw1000_probe_seq_params d =
+        DW1000_PROBE_SEQ_PARAMS_DEFAULT;
+
+    (void)min;
+    *max = dw1000_probe_seq_cycles_max(&d);
+}
+
 const struct dw1000_probe_arg dw1000_probe_args_table[] = {
     /* --- positionals, in the order they are typed ---------------- */
     { .name = "own_addr", .metavar = "ADDR", .type = DW1000_PROBE_ARG_ADDRESS,
@@ -156,7 +191,7 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
     { .name = "cycles", .type = DW1000_PROBE_ARG_COUNT, .flags = POS,
       .cmds = C(SEQ_SEND), .offset = F(seq.cycles),
       .size = Z(seq.cycles), .min = 1, .max = UINT32_MAX,
-      .help = "the cycles to send" },
+      .bounds = seq_cycles_bounds, .help = "the cycles to send" },
     { .name = "duration", .type = DW1000_PROBE_ARG_DURATION, .flags = POS,
       .cmds = C(SEQ_RECEIVE), .offset = F(seconds),
       .size = Z(seconds), .unit_us = SEC,
@@ -217,7 +252,7 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
     /* --- the roles that listen: the receiver's switches ------------ */
     { .name = "rxauto", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
       .cmds = RECEIVING, .offset = F(rxauto), .size = Z(rxauto),
-      .help = "the chip re-enables the receiver after each frame (RXAUTR)" },
+      .help = "the chip re-enables the receiver itself (RXAUTR)" },
     { .name = "no-rxauto", .type = DW1000_PROBE_ARG_FLAG, .min = 0,
       .cmds = RECEIVING, .offset = F(rxauto), .size = Z(rxauto),
       .help = "the driver re-enables it" },
@@ -246,21 +281,22 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
               "CRC included, when shorter; none by default" },
     { .name = "gap", .metavar = "DURATION", .type = DW1000_PROBE_ARG_DURATION,
       .cmds = C(TWR_INIT), .offset = F(twr.gap_us), .size = Z(twr.gap_us),
-      .unit_us = US, .min = 1, .max = UINT32_MAX, .def = "20ms",
+      .unit_us = US, .min = 1, .max = UINT32_MAX,
+      .bounds = twr_gap_bounds, .def = "20ms",
       .help = "between two exchanges, from the end of one; covers the "
               "CIR lines' write at both ends" },
     { .name = "reply-lead", .metavar = "DURATION",
       .type = DW1000_PROBE_ARG_REPLY, .cmds = C(TWR_RESP),
       .offset = F(twr.reply_us), .offset2 = F(twr.reply),
       .size = Z(twr.reply), .unit_us = US, .min = DW1000_PROBE_REPLY_LEAD,
-      .max = UINT32_MAX,
+      .max = UINT32_MAX, .bounds = twr_reply_bounds,
       .help = "RESPONSE a delayed send, its RMARKER this long after the "
               "POLL's RX timestamp" },
     { .name = "reply-wait", .metavar = "DURATION",
       .type = DW1000_PROBE_ARG_REPLY, .cmds = C(TWR_RESP),
       .offset = F(twr.reply_us), .offset2 = F(twr.reply),
       .size = Z(twr.reply), .unit_us = US, .min = DW1000_PROBE_REPLY_WAIT,
-      .max = UINT32_MAX,
+      .max = UINT32_MAX, .bounds = twr_reply_bounds,
       .help = "RESPONSE sent at once, once the host has waited this long "
               "from taking the POLL" },
     { .name = "listen", .metavar = "FRAME:LISTEN[,IDLE]",
@@ -502,27 +538,48 @@ row_words(char *buf, size_t len, const struct dw1000_probe_arg *row)
     return buf;
 }
 
+void
+dw1000_probe_args_range(const struct dw1000_probe_arg *row, uint64_t *min,
+                        uint64_t *max)
+{
+    const uint64_t least = row->type == DW1000_PROBE_ARG_REPLY
+                           ? 1 : row->min;
+
+    *min = least;
+    *max = row->max;
+    if (row->bounds == NULL)
+        return;
+    row->bounds(min, max);
+    /* Bounds narrow the row's own range, never widen it. */
+    if (*min < least)
+        *min = least;
+    if (*max > row->max)
+        *max = row->max;
+}
+
 /* A row's range as messages and usage print it, or "" for none. */
 static const char *
 fmt_range(char *buf, size_t len, const struct dw1000_probe_arg *row)
 {
     char lo[24], hi[24];
+    uint64_t min, max;
 
     buf[0] = '\0';
+    dw1000_probe_args_range(row, &min, &max);
     switch ((dw1000_probe_arg_type_t)row->type) {
     case DW1000_PROBE_ARG_COUNT:
-        snprintf(buf, len, "%" PRIu64 " to %" PRIu64, row->min, row->max);
+        snprintf(buf, len, "%" PRIu64 " to %" PRIu64, min, max);
         break;
     case DW1000_PROBE_ARG_DURATION:
     case DW1000_PROBE_ARG_DURATIONS:
     case DW1000_PROBE_ARG_PAIR:
     case DW1000_PROBE_ARG_LISTEN:
     case DW1000_PROBE_ARG_REPLY:
-        snprintf(buf, len, "%s to %s",
-                 fmt_dur(lo, sizeof(lo),
-                         row->type == DW1000_PROBE_ARG_REPLY ? 1 : row->min,
-                         row->unit_us),
-                 fmt_dur(hi, sizeof(hi), row->max, row->unit_us));
+        snprintf(buf, len, "%s to %s%s",
+                 fmt_dur(lo, sizeof(lo), min, row->unit_us),
+                 fmt_dur(hi, sizeof(hi), max, row->unit_us),
+                 row->type == DW1000_PROBE_ARG_REPLY
+                 ? ", narrowed by the frame's airtime" : "");
         break;
     case DW1000_PROBE_ARG_ADDRESS:
         snprintf(buf, len, "0x0001 to 0xffff");
@@ -1026,10 +1083,12 @@ check_twr(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
     struct dw1000_probe_twr_params at_once  = *t;
     struct dw1000_probe_twr_params shortest = *t;
     char lo[24], hi[24];
+    uint32_t floor_us, ceiling_us;
 
     at_once.reply    = DW1000_PROBE_REPLY_IMMEDIATE;
     at_once.reply_us = 0;
     shortest.gap_us  = 1;
+    dw1000_probe_twr_reply_limits(t, &floor_us, &ceiling_us);
     if (t->reply != DW1000_PROBE_REPLY_IMMEDIATE &&
         dw1000_probe_twr_params_valid(&at_once))
         return refuse(err, len, cmd, NULL, NULL, "--reply-%s=%s is outside "
@@ -1037,12 +1096,8 @@ check_twr(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
                       "less it", t->reply == DW1000_PROBE_REPLY_LEAD
                       ? "lead" : "wait",
                       fmt_dur(d, sizeof(d), t->reply_us, US),
-                      fmt_dur(lo, sizeof(lo), DW1000_PROBE_TWR_REPLY_SETUP_US,
-                              US),
-                      fmt_dur(hi, sizeof(hi), t->frame_timeout_us >
-                              DW1000_PROBE_TWR_REPLY_SETUP_US
-                              ? t->frame_timeout_us -
-                                DW1000_PROBE_TWR_REPLY_SETUP_US : 0, US));
+                      fmt_dur(lo, sizeof(lo), floor_us, US),
+                      fmt_dur(hi, sizeof(hi), ceiling_us, US));
     if (dw1000_probe_twr_params_valid(&shortest))
         return refuse(err, len, cmd, NULL, NULL, "--gap=%s leaves the "
                       "responder's wait for the next POLL (%s) too short",
