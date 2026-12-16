@@ -620,6 +620,10 @@ frame less `DW1000_PROBE_TWR_LISTEN_MARGIN_US` (100 µs, the writes
 after the window). A POLL whose gap the CIR lines' write left too
 short goes after the window, late, rather than cut it.
 
+The idle keeps the events the chip raised before it, and the history
+holds through them: a receive error or timeout reported during the idle
+counts but does not restart the receiver (`_dw1000_probe_rx_rearm_hold()`).
+
 ### The single-sided exchange, and why three estimates
 
 ```text

@@ -1128,10 +1128,22 @@ __wrap__dw1000_spi_send(dw1000_spi_driver_t *spi, uint8_t *hdr,
     __real__dw1000_spi_send(spi, hdr, hdrlen, data, datalen);
 }
 
+/* Called on the role's thread before (@p after false) and after each
+ * of its sleeps, @p n its ordinal since sleep_n was zeroed: for a step
+ * that lands a frame between two of the role's driver calls. */
+static void   (*sleep_hook)(unsigned n, bool after);
+static unsigned sleep_n;
+
 void
 __wrap__dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until)
 {
+    const unsigned n = ++sleep_n;
+
+    if (sleep_hook != NULL)
+	sleep_hook(n, false);
     __real__dw1000_probe_events_sleep(dw, until);
+    if (sleep_hook != NULL)
+	sleep_hook(n, true);
     pthread_mutex_lock(&spi_log_lock);
     if (spi_logging && spi_nlog < SPI_LOG_MAX) {
 	spi_log[spi_nlog].reg   = SPI_LOG_SLEEP;
@@ -4354,6 +4366,105 @@ node_dblbuff(bool on)
     return NULL;
 }
 
+#if defined(DW1000_PROBE_TEST_SPI_LOG)
+/* A listen's frames, landed from sleep_hook on the role's own thread:
+ * delivered through the stub's medium, with the FCS spoiled when @p bad
+ * (the model then rejects it, RXFCE), and waited for in SYS_STATUS, so
+ * that the frame stands before the role's next driver call. */
+static struct stub *land_stub;
+
+static bool
+land_frame(const uint8_t *frame, size_t len, bool bad, uint32_t bits)
+{
+    struct dw1000_driver_iopkt out;
+    struct sockaddr_un peer;
+    socklen_t peerlen;
+    uint16_t  fcs = crc16_ccitt(frame, len);
+    const uint32_t s0 = _dw1000_reg_read32(&dw, DW1000_REG_SYS_STATUS,
+					   DW1000_OFF_NONE);
+
+    if (bad)
+	fcs ^= 0xffff;
+    pthread_mutex_lock(&land_stub->lock);
+    peer    = land_stub->rx_peer;
+    peerlen = land_stub->rx_peerlen;
+    pthread_mutex_unlock(&land_stub->lock);
+    memset(&out, 0, sizeof(out));
+    out.type         = DW1000_RSVC_RX;
+    out.rx.timestamp = 0x10000;
+    memcpy(out.rx.frame, frame, len);
+    out.rx.frame[len]     = (uint8_t)(fcs & 0xff);
+    out.rx.frame[len + 1] = (uint8_t)(fcs >> 8);
+    stub_send(land_stub->fd, &peer, peerlen, RSVC_UWB_IO, 0, 0,
+	      RSVC_HDR_FLG_INTERRUPT, &out,
+	      offsetof(struct dw1000_driver_iopkt, rx.frame) + len + 2);
+    for (unsigned i = 0; i < 2000; i++) {
+	const uint32_t st = _dw1000_reg_read32(&dw, DW1000_REG_SYS_STATUS,
+					       DW1000_OFF_NONE);
+	if (((st ^ s0) & bits) != 0)
+	    return true;
+	usleep(1000);
+    }
+    return false;
+}
+
+/* SYS_STATE's PMSC state: 1 IDLE, 3 RX_WAIT, 5 RX. */
+static unsigned
+pmsc_state(void)
+{
+    return (_dw1000_reg_read32(&dw, DW1000_REG_SYS_STATE,
+			       DW1000_OFF_NONE) >> 16) & 0x1F;
+}
+
+static bool     idle_landed;
+static unsigned idle_pmsc;
+
+/* The initiator's sleeps with a listen and an idle: the listen's start,
+ * its end (the idle next), the idle's end (the POLL next). */
+static void
+idle_land_hook(unsigned n, bool after)
+{
+    uint8_t f[12];
+
+    if (!after)
+	return;
+    if (n == 2) {
+	peer_header(f, 'P', 0);
+	idle_landed = land_frame(f, sizeof(f), true,
+				 DW1000_FLG_SYS_STATUS_RXFCE);
+    }
+    if (n == 3)
+	idle_pmsc = pmsc_state();
+}
+
+/* --listen=poll with an idle: a frame the chip rejects, landed after
+ * the listen's last pass and before its idle, is reported during the
+ * idle. The radio stays idle until the POLL: one RXENAB, the listen's. */
+static const char *
+step_init_listen_idle_error(struct stub *s)
+{
+    struct listen_trace t;
+    unsigned second;
+    const char *why;
+
+    land_stub   = s;
+    idle_landed = false;
+    idle_pmsc   = 0;
+    sleep_n     = 0;
+    sleep_hook  = idle_land_hook;
+    why = init_listen_run(s, WINDOW_US, 5000u, &t, &second);
+    sleep_hook  = NULL;
+    if (why != NULL)
+	return why;
+    if (!idle_landed)
+	return "the rejected frame never stood: the case did not arise";
+    if (idle_pmsc != 1 || t.n_rxenab != 1)
+	return REASON("PMSC %u at the idle's end, %u RXENAB before the POLL;"
+		      " want 1 (IDLE) and 1", idle_pmsc, t.n_rxenab);
+    return NULL;
+}
+#endif
+
 /* The probe's start: the reset line held, the chip silent; released,
  * the chip a DW1000 again. The node is then brought back up as it was. */
 static const char *
@@ -5757,6 +5868,8 @@ main(void)
 	 step_resp_listen(&stub));
     step("initiator: --listen=poll, the receiver window before POLL",
 	 step_init_listen(&stub));
+    step("initiator: an error reported in the idle after the listen",
+	 step_init_listen_idle_error(&stub));
 #endif
     step("responder: the three reply modes", step_resp_reply(&stub));
     step("responder: a lead already past is counted late",

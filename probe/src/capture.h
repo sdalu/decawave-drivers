@@ -71,6 +71,11 @@ uint32_t _dw1000_probe_rx_timeout_count(void); /* receive timeouts      */
  * when it ends, on every path. */
 void _dw1000_probe_rearm_set(bool on);
 
+/* While @p hold, rx_timeout and rx_error count and leave the receiver
+ * down: for a radio idled on purpose (exchange.c's listen_before()),
+ * whose idle keeps an error or a timeout for a later pass. */
+void _dw1000_probe_rx_rearm_hold(bool hold);
+
 /* spitime's, for its pass operations, and NULL or false otherwise:
  * @p hook is called as rx_ok (or tx_done) begins (true) and as it ends
  * (false),

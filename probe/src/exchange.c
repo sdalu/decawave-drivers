@@ -1022,10 +1022,14 @@ listen_before(dw1000_t *dw, dw1000_time_t at,
     rx_arm(dw, 0);
     _dw1000_probe_events_sleep(dw, down_at);
     if (l->idle_us != 0) {
+        /* The idle keeps what the chip raised before it: an error or a
+         * timeout reported from here to the send leaves the radio down. */
+        _dw1000_probe_rx_rearm_hold(true);
         dw1000_txrx_idle(dw);
         _dw1000_probe_events_sleep(dw, at);
     }
     _dw1000_probe_events_pass(dw);
+    _dw1000_probe_rx_rearm_hold(false);
     if (heard_upto == rx_before) {
         const uint32_t took = _dw1000_probe_rx_count() - rx_before;
 

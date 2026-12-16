@@ -395,6 +395,7 @@ _dw1000_probe_cir_clear(void)
  * stacks' own callbacks do, in place of the driver's keep-on. Set by
  * the dsend role for its run alone; every other run leaves it false. */
 static bool rearm_after_send;
+static bool rx_rearm_held;     /* _dw1000_probe_rx_rearm_hold()     */
 
 /* spitime's pass operations: a hook around rx_ok, and the minimal
  * read-out (capture.h). */
@@ -424,6 +425,12 @@ void
 _dw1000_probe_rearm_set(bool on)
 {
     rearm_after_send = on;
+}
+
+void
+_dw1000_probe_rx_rearm_hold(bool hold)
+{
+    rx_rearm_held = hold;
 }
 
 void
@@ -470,7 +477,8 @@ dw1000_probe_cb_rx_timeout(dw1000_t *dw, uint32_t status)
     (void)status;
 
     rx_timeout_seq++;
-    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    if (!rx_rearm_held)
+        dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
 dw1000_probe_reject_t
@@ -507,7 +515,8 @@ dw1000_probe_cb_rx_error(dw1000_t *dw, uint32_t status)
         rx_error_seq++;
         rx_reject_seq[dw1000_probe_reject_reason(status)]++;
     }
-    dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    if (!rx_rearm_held)
+        dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
 }
 
 /* For probe/src/solo.c, whose roles count what the callbacks count; see
