@@ -540,12 +540,3 @@ One send path and its tests, the lead measurement and its statistics
 checked again, and a bench sweep of the lead against the long-frame
 loss.
 
-## Probe findings, deferred
-
-**Status**: found by hunts of the probe, unfixed.
-
-| Id | Where | Case |
-| :-- | :-- | :-- |
-| B1 | `dw1000_probe_parse_cdeg()` (`radio.c`) | `"12."` is taken as 12.00 degrees (`--settle-threshold=12.`): no digit is required after the `.`, where `dw1000_probe_parse_power()` and the duration parser refuse it. The value stored is right; the grammars disagree |
-
-**Cost**: B1, one check and a table row.
