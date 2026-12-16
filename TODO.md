@@ -152,7 +152,8 @@ variant, and the step edits. Risks, most serious first:
 **Status**: found, unfixed, not designed beyond the first steps below.
 Met in 1 of 8 runs of the probe tests under heavy host load, in
 `tests/probe/exchange.c`, the step "a tx run behind its slots still
-samples".
+samples", and in 2 of 4 runs beside a full `make tests`, in
+`exchange.c` and `seq.c` (the table below).
 
 ### Problem
 
@@ -164,6 +165,7 @@ The sequence met:
 | Run | Host | Runs | Failed |
 | :-- | :-- | --: | --: |
 | the probe tests, every step | heavy load | 8 | 1: "a tx run behind its slots still samples" (20000 frames at gap 0, sampled every 5 ms, more than the opening and closing `TEMP` lines wanted) |
+| `make tests-probe`, 2026-12-16 | a full `make tests` beside it, load average 5 | 4 | 2. One run, two steps: `exchange_cir`'s "initiator: --len pads POLL and FINAL" (`ds padded: attempted=2 ok=1`, the second exchange's RESPONSE missing: `t_rp=- t_sr=-`), and seq's "sender: the receiver never on" (`L alone: 19 sent, 20 lines, want 20`). Another, the exchange test whole: `FAIL: timeout`, its alarm |
 
 Which wait the failing run missed is not known, nor the full list of
 the steps that rest on such a wait.
