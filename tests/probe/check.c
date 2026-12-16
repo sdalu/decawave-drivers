@@ -42,7 +42,9 @@
  *  - RXCLEAR. Double buffered, RXAUTR clear, a sender on the air: every
  *    part runs, and the parts the bench has measured read as it did.
  *    Single buffered it skips (reason=single); with no sender it skips
- *    after the first trial's wait (reason=no-frames).
+ *    after the first trial's wait (reason=no-frames). A sender whose
+ *    frames come further apart than a wait lands no clear trial, and
+ *    every part is still written.
  *
  *  - THE SENSORS REFUSED. Every SAR read refused: a temperature run
  *    writes no TEMP line, and its settle rule gives up on the clock.
@@ -66,6 +68,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "dw1000/probe/check.h"
@@ -156,10 +159,27 @@ struct stub {
     pthread_mutex_t lock;
     unsigned        sent;
     bool            sending;    /* a frame for every receiver enable   */
+    bool            sparse;     /* with sending, a frame only when
+                                   STUB_SPARSE_US have passed since the
+                                   last one                            */
+    uint64_t        last_us;    /* the last frame sent while sparse, 0
+                                   for none yet                        */
     unsigned        delivered;  /* frames handed to the node so far    */
 };
 
 static struct stub stub;
+
+/* A sparse sender's gap, past DW1000_PROBE_RXCLEAR_WAIT_US */
+#define STUB_SPARSE_US 60000u
+
+static uint64_t
+stub_now_us(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
 
 /* The send @p in complete, STUB_AIR_US after it reached the medium. */
 static void
@@ -246,7 +266,15 @@ stub_medium(void *args)
 	    stub_tx_done(s, &peer, peerlen, &in);
 	} else if (in.type == DW1000_RSVC_RX_CONFIG) {
 	    pthread_mutex_lock(&s->lock);
-	    const bool sending = s->sending;
+	    bool sending = s->sending;
+	    if (sending && s->sparse) {
+		const uint64_t now = stub_now_us();
+
+		sending = s->last_us == 0 ||
+			  now - s->last_us >= STUB_SPARSE_US;
+		if (sending)
+		    s->last_us = now;
+	    }
 	    pthread_mutex_unlock(&s->lock);
 	    if (sending)
 		stub_rx(s, &peer, peerlen);
@@ -743,6 +771,50 @@ step_rxclear_no_sender(void)
 			     " node=node role=rxclear run=-", "no-frames");
 }
 
+/* rxclear with a sender whose frames come STUB_SPARSE_US apart, longer
+ * than a wait (DW1000_PROBE_RXCLEAR_WAIT_US): the first trial sights
+ * it, no clear trial lands, and the run still writes every part, full
+ * and narrow at landed=0, rather than skip as if no sender were there. */
+static const char *
+step_rxclear_sparse(void)
+{
+    const uint8_t dblbuff = config.dblbuff, rxauto = config.rxauto;
+
+    config.dblbuff = 1;
+    config.rxauto  = 0;
+    run(COUNT);                 /* its reset brings the node up so */
+    pthread_mutex_lock(&stub.lock);
+    stub.sending   = true;
+    stub.sparse    = true;
+    stub.last_us   = 0;
+    pthread_mutex_unlock(&stub.lock);
+    run_rxclear();
+    pthread_mutex_lock(&stub.lock);
+    stub.sending   = false;
+    stub.sparse    = false;
+    pthread_mutex_unlock(&stub.lock);
+    config.dblbuff = dblbuff;
+    config.rxauto  = rxauto;
+
+    if (rxresult.skip != DW1000_PROBE_RXCLEAR_SKIP_NONE ||
+	rxresult.parts != DW1000_PROBE_RXCLEAR_PARTS ||
+	nlines != DW1000_PROBE_RXCLEAR_PARTS)
+	return REASON("skip %d, %" PRIu32 " parts, %u lines: %s",
+		      (int)rxresult.skip, rxresult.parts, nlines, end_line);
+    if (strstr(end_line, "END result=ok reason=- parts=7 landed=") !=
+	end_line)
+	return REASON("END: %s", end_line);
+    for (const char *const *p = (const char *const[]){ "part=full",
+						       "part=narrow", NULL };
+	 *p != NULL; p++) {
+	const char *l = rx_line_of(*p);
+
+	if (l == NULL || strstr(l, " landed=0 ") == NULL)
+	    return REASON("%s: %s", *p, l != NULL ? l : "no line");
+    }
+    return NULL;
+}
+
 /* rxclear with a sender, double buffered and RXAUTR clear (a check run's
  * reset brings the node up so): every part runs, and the parts the bench
  * has measured read as it did on A2 and a Pi (DW1000.md, "With both
@@ -1164,6 +1236,8 @@ steps(dw1000_ioline_t reset)
 	 step_sar_refused());
     step("rxclear with a sender: every part, as the bench measured",
 	 step_rxclear_with_sender());
+    step("rxclear with a sender sparser than its wait: every part",
+	 step_rxclear_sparse());
     step("the reset line answered while held: reset fails",
 	 step_reset_unwired());
     step("count 0, above the most: refused, nothing emitted",

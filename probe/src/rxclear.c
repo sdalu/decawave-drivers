@@ -511,8 +511,9 @@ rxc_measure(struct rxc *s, struct dw1000_probe_rxclear_result *r)
     rxc_off(dw, &off);
     dw1000_txrx_off(dw);
 
-    if (full.landed + narrow.landed == 0)
-        return false;
+    /* A sender sighted is a run that measured, whatever landed: one whose
+     * frames come further apart than a wait lands no clear trial, and
+     * its parts' lines say so. */
     rxc_line_clr(s, "full", &full);
     rxc_line_clr(s, "narrow", &narrow);
     rxc_rel_line(s, "release", &release, false);
