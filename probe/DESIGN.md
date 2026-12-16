@@ -11,7 +11,7 @@ This document is design and contract. Numbers quoted here are quoted
 because a rule rests on them; the driver-side record is
 [`../AUDIT.md`](../AUDIT.md).
 
-The Zephyr application's own hard-won facts (the CDC-ACM console
+The Zephyr application's own facts (the CDC-ACM console
 wedge, one console attachment per role, the console baud in the board
 overlay, stack sizes, immediate logging) are properties of that
 application and live with it, not here.
@@ -65,11 +65,10 @@ running the same instrument everywhere.
 
 **It talks only to other probes.** It does not implement the production
 ranging protocol and does not interoperate with the production firmware
-on air. This is settled, not open, and because the probe core runs on
-a Linux host as well as on a board, it costs nothing: every node can be
-a probe, so every pair is a probe pair. The Ruby TWR roles stop being
-the thing to imitate and become the independent cross-check, which is a
-better job for them.
+on air. Because the probe core runs on a Linux host as well as on a
+board, this costs nothing: every node can be a probe, so every pair is
+a probe pair. The Ruby TWR roles are the independent cross-check, not a
+format to imitate.
 
 The consequence is deliberate. The probe measures the *radio path*
 (antennas, placement, power, temperature) and not the production
@@ -90,7 +89,7 @@ little to be wrong about.
 So it carries no ranging protocol, no UAV layer, no host-link library,
 no accelerometer, no GUI and no sniffer.
 
-### The independence boundary, stated honestly
+### The independence boundary
 
 The probe shares **the DW1000 driver, and nothing above it.**
 
@@ -103,7 +102,7 @@ The probe shares **the DW1000 driver, and nothing above it.**
   core, no ranging state machine, no ranging history, no OSAL of its
   own, no syslog of its own.
 
-The honest limitation that follows: **a driver-level defect is invisible
+The limitation that follows: **a driver-level defect is invisible
 to this instrument.** When the probe and the production stack disagree,
 the probe is evidence; when they agree, they may be agreeing on a driver
 bug. [`../AUDIT.md`](../AUDIT.md) is where that risk is managed, not
@@ -145,8 +144,7 @@ Three reasons, all of them already true of the repository:
 
 ### Why not in the production stack's tree
 
-Investigated and rejected on evidence: that tree's lower layers cannot
-be taken without its core. Its OSAL calls into the core's syslog, its
+That tree's lower layers cannot be taken without its core. Its OSAL calls into the core's syslog, its
 hardware-abstraction contract includes a core header, and its Zephyr
 build wraps everything in one config symbol with the core sources
 unconditional. No configuration takes the OSAL without the core.
@@ -196,10 +194,11 @@ reasons:
   assert and, where the port has one, a monotonic host clock
   (`dw1000_now()`, declared in `<dw1000/dw1000_time.h>`), and **nothing
   else**: no wait-for-interrupt-or-timeout. The exchange state machine
-  needs both. The clock it takes from the driver's port, through that
-  one header, so its sources stay free of `<dw1000/dw1000.h>`; the wait
-  every consumer that has needed it hand-rolled as its own condition
-  variable loop. That is **host glue**, not bench knowledge, and putting
+  needs both. The clock comes from the driver's port, through that one
+  header, which is all the probe OSAL includes of the driver: its
+  header (`<dw1000/probe/osal.h>`) and its ports' sources stay free of
+  `<dw1000/dw1000.h>`. The wait is the probe OSAL's own; without it,
+  every consumer would hand-roll it as its own condition variable loop. That is **host glue**, not bench knowledge, and putting
   it in the shells would mean a second lab rewriting plumbing that has
   nothing to do with its bench.
   The probe OSAL's whole surface is a sleep, the wait and its wake,
@@ -241,23 +240,31 @@ What crosses each boundary:
 └─────────────────────────┘ └───────────────────────────────────────────┘
 ```
 
-**`probe/` holds the mechanism**: the exchange state machine, the frame
-layout and the filter on its peer field; timestamp capture, the six
-instants and the distance formulas; applying the radio configuration and
-the antenna delays, reading transmit power back off the chip, and
-logging the configuration at boot; temperature and voltage sampling; the
-record, with its field set, units, provenance slots and line formatting,
-`-` for a missing value included; the rule that a run's lines are handed
-to the shell's `emit_line` and written only after the run (the buffer
-itself is the shell's); the settle algorithm's
-windowed means, consecutive-window test and give-up; the set of roles
-and the identifiers they print; the four radio event callbacks the
-shell registers, with the receiver re-arm they do and the counts they
-keep (frames, completions, rejections and receiver overruns apart); the
-parameter struct's fields, units, defaults and validation; the struct
-of every value a run is given (`struct dw1000_probe_params`) and the
-three lines that make a log reproduce its run (`SETUP`, `PARAMS`,
-`END`); and the driver version on `SETUP` and `STATS`.
+**`probe/` holds the mechanism**:
+
+- the exchange state machine, the frame layout and the filter on its
+  peer field;
+- timestamp capture, the six instants and the distance formulas;
+- applying the radio configuration and the antenna delays, reading
+  transmit power back off the chip, and logging the configuration at
+  boot;
+- temperature and voltage sampling;
+- the record: its field set, units, provenance slots and line
+  formatting, `-` for a missing value included;
+- the rule that a run's lines are handed to the shell's `emit_line` and
+  written only after the run (the buffer itself is the shell's);
+- the settle algorithm's windowed means, consecutive-window test and
+  give-up;
+- the set of roles and the identifiers they print;
+- the four radio event callbacks the shell registers, with the receiver
+  re-arm they do and the counts they keep (frames, completions,
+  rejections and receiver overruns apart);
+- the parameter struct's fields, units, defaults and validation;
+- the struct of every value a run is given (`struct
+  dw1000_probe_params`);
+- the three lines that make a log reproduce its run (`SETUP`, `PARAMS`,
+  `END`);
+- the driver version on `SETUP` and `STATS`.
 
 **`probe/port/<port>/osal/` holds the host glue**, and knows nothing about any
 bench: wait for an interrupt or a timeout, a sleep, threads and pinning
@@ -270,7 +277,8 @@ and the requested power; the sampling interval and duration; the node
 name and the run's id; the exchange count; the settle window length and
 count, its threshold and its give-up time; the command surface and the
 mapping of verbs to roles; how the parameter struct gets filled; what
-only it knows of the run (the command as typed, its build, its host,
+only it knows of the run (the command, rebuilt from argv and quoted
+for a shell; its build, its host,
 its scheduling), handed to the library once with
 `dw1000_probe_run_set()`; and the pin and build wiring.
 
@@ -353,9 +361,9 @@ Each item is something the bench needed and could not get from a board.
    same fields. The double-sided one reports all three estimates; the
    single-sided one reports the estimate it can.
 
-4. **One-way roles: transmit-only and receive-only.** These are what
-   separated transmit heating from receive heating, and the answer
-   changed how settling has to work. They are not optional extras.
+4. **One-way roles: transmit-only and receive-only.** They separate
+   transmit heating from receive heating, the distinction the settle
+   rule rests on (above). They are not optional extras.
 
 5. **Idle temperature sampling**, radio stopped, for baselines and for
    the settle-until-stable phase.
@@ -488,7 +496,10 @@ Three consequences that are built in, not discovered:
 - **REPORT is untimed, so it waits.** It takes no timestamp, so the
   responder sends it after a fixed pause (`dw1000_probe_twr_params`'s
   `report_delay_us`, 2 ms) that leaves the initiator all the time it needs to have its
-  receiver up, on any platform and in either receive mode. Every
+  receiver up, on any platform and in either receive mode. A
+  single-sided run with `--cir` at both ends pauses
+  `report_delay_cir_us` (4 ms) instead: the initiator reads the
+  RESPONSE's CIR before it arms its receiver for REPORT. Every
   combination of single and double buffering at the two ends resolves.
 - **Only the initiator emits the record.** It holds both ends' numbers
   because REPORT brought them, and the responder's temperature, voltage,
@@ -506,8 +517,8 @@ distance at all.
 
 ### Padded frames
 
-`--len` (`dw1000_probe_twr_params`'s `len`) sends every frame
-at one PSDU length, zeros after the frame's own fields, so that the
+`--len` (`dw1000_probe_twr_params`'s `len`) pads every frame shorter
+than it to one PSDU length, zeros after the frame's own fields, so that the
 length a receiver demodulates is a setting and the clock offset can be
 compared across lengths. Three choices keep it out of the way of
 everything else:
@@ -555,11 +566,15 @@ RESPONSE, reached two ways:
 | `wait`      | the host           | wait `reply_us` from the rx_ok that took POLL, then send at once |
 
 **Why.** At one reply time the two modes differ in the mechanism only:
-a DX_TIME against a host wait. A delayed send is armed from IDLE, so
-the responder's receiver is off for the whole lead; the receiver-off
+a DX_TIME against a host wait. A delayed send is armed from IDLE:
+`frame_send()` turns the receiver off to prepare it, and it stays off
+until RESPONSE. Single buffered it is off from POLL on, so for the
+whole lead. Double buffered the driver has it up again after POLL, and
+it goes off only when the responder prepares the send, so it is off for
+the lead less the host's time from POLL to that point. The receiver-off
 step (`DW1000.md`, "The clock runs at one rate with the receiver on
-and another with it off") then lengthens `reply1` by ε times that time
-and shortens both double-sided estimates. Comparing `lead` with `wait`
+and another with it off") then lengthens `reply1` by ε times the off
+time and shortens both double-sided estimates. Comparing `lead` with `wait`
 at one `reply_us` asks that question inside a ranging exchange, with
 the rest of the exchange unchanged. What the receiver does during a
 `wait` follows the buffering, from the code rather than measured:
@@ -590,8 +605,8 @@ Four choices:
   `dw1000_probe_twr_reply_range()` the rest once the radio is up.
 - **REPORT carries the mode, last.** One octet of mode and four of
   `reply_us` after the receive diagnostics: every field before keeps
-  its offset. REPORT is 60 octets with them, and so is the shortest
-  padded length. The initiator, which takes no option, prints
+  its offset. REPORT is 60 octets with them, so 60 is the shortest
+  `--len` that gives every frame of the exchange one length. The initiator, which takes no option, prints
   what REPORT said; the responder prints its own on `READY` and on
   every `TWRR` line. FINAL, the initiator's, is not affected.
 
@@ -602,9 +617,8 @@ Four choices:
 end sends: the receiver on, a `TRXOFF`, the radio idle, then the
 frame. A long frame sent more than about 100 µs after a `TRXOFF` loses
 its data (`DW1000.md`, "A long frame sent more than about 100 µs after
-a TRXOFF loses its data"), and that finding came from a frame of the
-exchange: the option keeps that measurement inside a real exchange,
-where seq's L frame (The seq role) is the same history outside one.
+a TRXOFF loses its data"). The option makes that measurement inside a
+real exchange, where seq's L frame (The seq role) is the same history outside one.
 
 | FRAME | Takes one | Why |
 | :-- | :-- | :-- |
@@ -712,27 +726,29 @@ address: it filters on a mark, a type and a sequence byte alone. Taken
 verbatim, any probe on the channel would answer any other probe's POLL,
 and the requirement not to collide with the production nodes would be
 unfulfillable. So the probe adds a peer field to the frame header and
-filters on it. Like the other departure below, it is stated in the
-record rather than discovered from a distance that makes no sense.
+filters on it. Like the departures below, it is stated in the log
+rather than discovered from a distance that makes no sense: each end's
+`PARAMS` line carries its `own_addr`, the initiator's its `peer_addr`
+too. The TWR record carries neither.
 
 **Start ordering.** The responder prints `READY` before listening, and
 the initiator is started after it. The initiator then runs a stated
 number of warm-up exchanges, unrecorded, before the counted run
 begins. A responder that is not yet listening loses the opening
-exchanges, which is precisely the shape of result that made counts
-untrustworthy in the first place.
+exchanges, the shape of result that makes counts alone untrustworthy
+(Why there is an instrument at all).
 
 **The responder's wait is bounded, and ends its run.** The first POLL
 gets sixty seconds and each one after it two, both fields of the
 `dw1000_probe_twr_params` (`first_poll_timeout_us`, `poll_timeout_us`), which
 is how the gate proves a run nobody polls ends rather than hangs. A wait that runs out ends the
 run: before any POLL it means nobody came, after one that the
-initiator has finished. So the responder's count is a ceiling, but one
-on every POLL it answers, the initiator's warm-up included, which it
-cannot tell from the rest: it must be at least the initiator's count
-plus its warm-up, or the initiator's last exchanges go unanswered. Its
-`STATS` line,
-with `of=` the POLLs it answered, says which it was. An unbounded wait
+initiator has finished. So the responder's count is a ceiling on the
+POLLs it hears, the initiator's warm-up included, which it cannot tell
+from the rest: it must be at least the initiator's count plus its
+warm-up, or the initiator's last exchanges go unanswered. Its `STATS`
+line says which it was: `of=` is the POLLs it heard (END's `polled=`),
+`ok=` the exchanges whose REPORT left (END's `answered=`). An unbounded wait
 would be the one failure this instrument could not report: absence,
 indistinguishable from a responder that was never started.
 
@@ -799,23 +815,25 @@ initiator's of the RESPONSE: the frames `resp_rx`/`resp_fp` and
 what those estimates are computed from, so a reader can redo them, or
 compute another. Each has its own presence bit and prints `-` when its
 frame's values never reached the record. The responder's eight travel
-in REPORT, words 8 to 15 after the presence word, taken when the POLL
-was captured.
+in REPORT, payload octets 25 to 40 after the presence word at 23,
+taken when the POLL was captured.
 
-The last of the probe's own fields is the exchange number the frames
-carried:
+The last of the probe's own fields are the exchange number the frames
+carried and the responder's reply timing, as REPORT stated it:
 
 ```text
-    xseq=
+    xseq= reply= reply_us=
 ```
 
 `seq` counts the recorded attempts; `xseq` counts every attempt, the
 warm-up included, and is what the header carries, 32 bits: its low byte
 where the reference's one-byte sequence is (byte 4), bits 8 to 31 in
-header bytes 9 to 11. Every frame of an exchange carries it and each
-end matches on all 32 bits, so a frame of an exchange 256 attempts
-earlier is not taken for the current one, and the two ends' accounts
-of one exchange can be joined on it. Both ends must share the header:
+header bytes 9 to 11. Every frame of an exchange carries it. The
+responder takes it from the POLL it accepts, whatever its value; from
+there each end matches on all 32 bits (the initiator its RESPONSE and
+REPORT, the responder its FINAL), so a frame of an exchange 256
+attempts earlier is not taken for the current one, and the two ends'
+accounts of one exchange can be joined on it. Both ends must share the header:
 a probe of either side built without it does not match the other's
 frames.
 
@@ -852,7 +870,8 @@ Two deliberate departures from the reference:
   status was refused because `bad-distance` already keeps `ss_mm` in its
   cases.
 - **Provenance.** Every line says where it came from, last and in one
-  order: `node`, `role` (with `end` after it for the two TWR ends) and
+  order: `node`, `role` (with `end` after it for the two ends of `twr`
+  and of `seq`) and
   `run`, the id the shell gives the run: `--run`, or on the Pi by
   default the UTC time to the second and the node, which joins the two
   ends' logs by hand without a word passed between them.
@@ -861,7 +880,7 @@ Two deliberate departures from the reference:
 
 ### What a transmit power read-back is worth
 
-Not what one might hope. The driver's cached transmit power is **not**
+The driver's cached transmit power is **not**
 the request: the clamp and the encode happen first, and the automatic
 setting is resolved out of the power table, so the cache already holds
 the exact word that goes on the wire. Nor does reading back catch an
@@ -878,11 +897,13 @@ in the record would reveal it. That class includes a board whose
 DW1000, after a flash, reports no transmissions until it is
 power-cycled.
 
-So: one SPI read per run, as a cheap assertion that the radio is
-configured as assumed. `dw1000_tx_get_power()` and
-`dw1000_tx_power_to_05db()` exist in the driver for it. The `STATS` line
-reports the read-back value and says it was read, so a future reader
-knows which it is.
+So the register is read back, a cheap assertion that the radio is
+configured as assumed: once for `SETUP` (`dw1000_get_radio_state()`)
+and once more, fresh, for `STATS` (`dw1000_tx_get_power()`), each
+decoded by `dw1000_tx_power_to_05db()`. `STATS` prints the read-back as
+`tx_power_db` (`off` when the output is disabled) and the request
+beside it as `tx_power_req_db` (`auto` for the automatic setting), so a
+reader never takes one for the other.
 
 ### Radio configuration parity is not a formality
 
@@ -948,15 +969,16 @@ END     the role's result struct, by key
   RAM.** Both are written before anything is in flight, each line made
   in the one stack buffer SETUP is made in (`DW1000_PROBE_RECORD_MAX`)
   after the line before it is written. The command, up to
-  `DW1000_PROBE_CMD_MAX` octets, would not fit that buffer, so it goes
+  `DW1000_PROBE_CMD_MAX` (1024) octets with its terminating NUL, would
+  not fit that buffer, so it goes
   on `PARAMS cmd_part=I/N` lines of its own, `DW1000_PROBE_CMD_PART`
   (160) octets a line: four times that, every octet a quote, still
   fits. A board's line sink takes whole lines, and a board has no 2 KiB
   to spare for one long one.
 - **The build is named down to the libraries it runs on.** `driver=`
   is the driver's version and tree; on a Pi `bitters=` is the bitters
-  library linked (`bitters_version()`), whose version a reception loss
-  has been traced to; on a board `firmware=` stands for both, its
+  library linked (`bitters_version()`), the layer between the driver
+  and the Pi's SPI and GPIO devices; on a board `firmware=` stands for both, its
   commit fixing what it was built from.
 - **The command is quoted for a shell.** Each word that needs it is
   quoted by the shell that joins them, and each part goes between
@@ -1045,7 +1067,8 @@ So `dw1000_emit()`'s contract (`<dw1000/probe/osal.h>`) is *never
 inside an exchange*, not *only between runs*: the roles write the CIR
 lines of an exchange straight to it once the exchange is over, the
 initiator inside its gap, the responder before it listens for the next
-POLL, and every other line still goes through the run's buffer. The
+POLL. Every other line but `SETUP`, `PARAMS` and `READY`, written
+before the first exchange, still goes through the run's buffer. The
 write lands in no measurement, but it needs time the run must give it:
 the initiator's gap, counted from the end of an exchange, has to cover
 both ends' writes, which is why `--gap` is the initiator's to set.
@@ -1061,9 +1084,13 @@ the price of keeping double buffering rather than dropping it for CIR
 runs. Over a send on the air, or a receiver a send's `WAIT4RESP` put
 up, the read would change what the run does next, so it is skipped and
 the line says the CIR was lost. The read is about 1.7 ms of SPI on a Pi
-at 20 MHz, and the responder's reply to POLL and the initiator's to
-RESPONSE each take that much longer: the `SETUP` line's `cir=1` is what
-keeps such runs apart from the others. Which frames are read is decided
+at 20 MHz, made after the frame's `host_at` and RMARKER time are taken.
+A frame sent at once after it comes that much later: the initiator's
+FINAL, and the responder's RESPONSE under `immediate`. Under `lead` and
+`wait` RESPONSE keeps its time, counted from those two stamps, and the
+read spends part of the reply time instead; a `lead` it leaves too
+short is refused as late (`reply_late`). The `SETUP` line's `cir=1` is
+what keeps such runs apart from the others. Which frames are read is decided
 in `rx_ok` from what it can see, the mark, the destination and the two
 types the role waits for; the source and the exchange number are the
 wait's to check, so a stale frame of the right type is read too, and
@@ -1074,10 +1101,12 @@ Do **not** reach for the alternatives to a run-time setting. A build
 option plus a reflash costs a build and a flash per value, and
 reflashing power-cycles the board, which resets the die and restarts
 the thermal settling. Writing memory over SWD does not work at all:
-transmit power reaches the chip from exactly one write site inside the
-driver's radio tuning, reached only from `dw1000_configure()`, reading
-the driver's own copy of the configuration, which it holds by value.
-Poking the application's struct reaches neither the copy nor the chip.
+on the probe's path, transmit power reaches the chip from one write
+site inside the driver's radio tuning (`_dw1000_radio_tuning()`), run
+by `dw1000_configure()`, reading the driver's own copy of the
+configuration, which it holds by value. The driver's other write site,
+`dw1000_tx_set_power()`, is one the probe does not call. Poking the
+application's struct reaches neither the copy nor the chip.
 
 ### One grammar
 
@@ -1168,11 +1197,11 @@ gained over its gap (its receiver stopped by a frame it heard) is off by
 the whole effect, and a mean carries it into every pair of the window,
 times the pair's length. The pairs with nothing between are the control
 and come out at 0. The rate is the median advance over the lead the
-frame carries, in ppm, as the first measurement had it; a second rate is
+frame carries (W's carries its idle), in ppm; a second rate is
 over the time the sender's receiver was off before the frame, which the
 sender measures on its host clock under `--rxon` (README, "The seq
 role"). The second is the one the finding is about: X and Y carry a
-2 ms lead, W none and the long D 17 ms, and all four follow the same
+2 ms lead, W its 17 ms idle and the long D 17 ms, and all four follow the same
 17 ms off. Time is the 40-bit counter unwrapped by accumulation (it
 wraps every 17.2 s).
 
@@ -1292,7 +1321,8 @@ emulation, the CPU clock on a board; without one, `dw1000_now()`, in
 microseconds. Its two reads around the call cost an offset, tens of
 ns, which the first operation, `empty` (the two reads back to back,
 nothing between), measures: every other sample is net of the `empty`
-line's median, floored at 0, and `empty` itself is printed raw. The
+line's median, floored at 0, but for `eof2cb_rx`, `eof2cb_tx` and
+`turnaround`, printed raw like `empty` itself. The
 latencies alone take the chip's `SYS_TIME` (below). The banner says
 what the host clock counts, `clock_kind=`: `elapsed`, or `cpu` for a
 Cortex-M DWT, which stops while the core sleeps in a DMA transfer, so
@@ -1405,9 +1435,11 @@ branches are too many.
 **The re-arm stamp.** With `dw1000_config_t::rx_rearm_stamp`
 (`--rearm-stamp`), the driver reads `SYS_TIME` one SPI access after each
 receiver re-enable its event pass makes, and the probe's full read-out
-takes it, against the frame's end. A `spitime events` run ends on one
-`REARM` line over those frames: the re-arm is an event-pass cost, so it
-is that set's.
+takes it, against the frame's end. A `spitime events` run writes one
+`REARM` line over those frames, just before `END`, when the driver
+stamped at least one re-arm; single buffered, or under `RXAUTR`, it
+stamps none and the line is absent. The re-arm is an event-pass cost,
+so it is that set's.
 
 **The latencies.** `eof2cb_rx` and `eof2cb_tx` are the time from the
 end of a frame on the air to its callback, on the chip's clock, so the
@@ -1546,7 +1578,7 @@ and dated at their middle; the narrowest of five brackets is kept, so
 a read the host was preempted in does not set the rate. 100 ms of host
 sleep between the two. Each read is dated only to within its bracket,
 which a board's bus makes some 30 µs wide against 6 µs on a Raspberry
-Pi; over a 10 ms window that alone moved the rate by more than
+Pi; over a 10 ms window that alone moves the rate by more than
 1000 ppm, either way from one pass to the next. The limit is therefore
 1000 ppm plus twice the wider bracket over the window (`limit_ppm`):
 about 1600 ppm on a board, 1120 on a Pi. A clock that does not run,
@@ -1594,7 +1626,7 @@ transceiver off, the chip at its idle current. A fault that needs the
 radio running (a supply that sags under the receiver's or the
 transmitter's current, a bus that fails only beside the chip's own
 activity) passes them all: a node with corrupt reads during ranging
-has passed them on 130 000 reads at both speeds. `spi_rx` and
+passes them on 130 000 reads at both speeds. `spi_rx` and
 `spi_tx` read the same word with the radio running:
 
 | Check    | The radio during the reads                       | On the air            |
@@ -1646,9 +1678,9 @@ needs one.
 **Driven on the registers.** Every part writes `SYS_CTRL`,
 `SYS_STATUS` and `SYS_MASK` through the driver's internal accessors,
 the driver's own state untouched: what is measured is the chip's
-answer to a sequence, not the driver's. The off of `part=off` is the
-one `dw1000_txrx_off()` wrote before it gave both buffers back, written
-by hand. `SYS_MASK` is put back from the driver's copy after each
+answer to a sequence, not the driver's. The `off` part issues `TRXOFF`
+and clears the events by hand; it omits the driver's release of both
+held buffers, which `dw1000_txrx_off()` makes. `SYS_MASK` is put back from the driver's copy after each
 release trial, and the run ends as `dw1000_txrx_off()` leaves the chip.
 
 **When it measures nothing.** Single buffered there is no second
@@ -1757,12 +1789,14 @@ tests work, comes with standing facts, all deliberate. The port's own
 contract is in
 [`../port/emulation/README.md`](../port/emulation/README.md).
 
-**Received power reads as absent.** `RX_FINFO`'s accumulation and rate
-fields are unwritten and `RX_FQUAL` is all zero, because there is no
-signal model behind them. So `dw1000_rx_get_power_estimate()` has
-nothing to work from and the record prints `-` for the power fields.
-That is the model being honest: a schema-valid fabricated power estimate
-would be far worse than an obviously absent one.
+**Received power reads as absent by default.** There is no signal
+model: a frame plan filled with zeros, the default, leaves `RXPACC` and
+`RX_FQUAL` zero, so `dw1000_rx_get_power_estimate()` has nothing to
+work from and the record prints `-` for the power fields. A test can
+supply the eight receive diagnostics in its frame plan (`struct
+dw1000_emulation_rx_plan`'s `diag`); they are register values given,
+not a signal modelled. A fabricated power estimate would pass for a
+real one; an absent one cannot.
 
 **The line callback runs on the model's IRQ thread, and may call the
 driver.** The model counts each rising edge of its interrupt line, and
@@ -1811,9 +1845,9 @@ destroy the model, and none of the three from the line callback. A test
 that creates one model and exits is fine (threads die with the
 process), but anything that creates and discards models in a loop,
 sweeping a
-parameter say, leaks its threads apiece. **This is the one to watch, and it
-will not look like itself**: it surfaces as a failure to create the nth
-model, far from the call that leaked the first.
+parameter say, leaks its threads apiece. The leak surfaces as a
+failure to create the nth model, far from the call that leaked the
+first.
 
 ## Out of scope
 

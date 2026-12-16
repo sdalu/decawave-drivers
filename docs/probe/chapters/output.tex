@@ -49,17 +49,43 @@ END attempted=30 ok=30 node=rpi-c role=twr end=init run=b12
 \end{lstlisting}
 
 The numbers in this example are illustrative.
+\texttt{tx\_power\_db=} is the transmit power the chip holds, in dB, and \texttt{off} when its output is off; \texttt{tx\_power\_req\_db=} is the power asked, and \texttt{auto} for the automatic setting.
+\texttt{SETUP}'s \texttt{tx\_power\_db=} and \texttt{PARAMS}' \texttt{tx\_power\_req\_db=} take the same values.
 \texttt{reply=} is how the responder timed its RESPONSE, \texttt{immediate}, \texttt{lead} or \texttt{wait} (\cref{sec:exchange-reply}), and \texttt{reply\_us=} its reply time, \texttt{-} for \texttt{immediate}.
 Both come in REPORT, and print \texttt{-} when it did not arrive.
 
 The responder prints \texttt{READY} before it listens, with its own \texttt{reply=} and \texttt{reply\_us=}, one \texttt{TWRR} line per POLL it heard, and its own \texttt{STATS} and \texttt{END} lines at the end.
-On the responder's \texttt{STATS} line, \texttt{of=} is the POLLs it answered (the warm-up included) and \texttt{ok=} the REPORTs it sent.
+On the responder's \texttt{STATS} line, \texttt{of=} is the POLLs it heard (the warm-up and the failed exchanges included) and \texttt{ok=} the REPORTs it sent.
 The initiator's \texttt{ok=} is the count of its records with \texttt{status=ok}.
 
 \paragraph{What the receiver took.}
 \texttt{STATS} also accounts for what the receiver took.
 \texttt{rx\_frames=} counts the frames delivered.
-The \texttt{drop\_} keys say why each frame not waited for was set aside.
+A frame delivered and not matched by a wait is counted once, in one \texttt{drop\_} key (\cref{tab:output-drop}).
+\texttt{drop\_overrun} and \texttt{drop\_unwatched} are the frames no wait examined.
+The others are the frames a wait examined and set aside, under the first check that failed, in the order the waits ask.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Key & The frame \\
+    \midrule
+    \texttt{drop\_overrun} & overwritten in the capture ring before a wait read it \\
+    \texttt{drop\_unwatched} & taken by a listen, or after the last wait, so examined by none \\
+    \texttt{drop\_foreign} & no \texttt{dwp} mark: another program's traffic \\
+    \texttt{drop\_short} & too short for the probe's header \\
+    \texttt{drop\_type} & the wrong frame type \\
+    \texttt{drop\_dst} & addressed to another node \\
+    \texttt{drop\_src} & from another node than the peer \\
+    \texttt{drop\_seq} & of another exchange \\
+    \texttt{drop\_short} & a header, but too short for the payload awaited (REPORT's) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The \texttt{drop\_} keys of the \texttt{STATS} line, in the order a frame meets the checks.}\label{tab:output-drop}
+\end{table}
+
 \texttt{rx\_rejected=} counts the receptions the chip rejected (a bad header or CRC, an SFD timeout, a lost Reed-Solomon sync); these never reach \texttt{rx\_frames}.
 So a lost REPORT shows as one more rejection when it arrived unreadable, and as nothing at all when it never arrived.
 The \texttt{rej\_} keys (\cref{tab:output-rej}) split \texttt{rx\_rejected} by the first reason the chip gave, in the order a frame meets the checks, and sum to it.
@@ -188,7 +214,9 @@ The third is the interval method over one exchange, from the POLL and the FINAL,
   \mathtt{init\_ivl\_ppm} = \left(\frac{t_{rf} - t_{rp}}{t_{sf} - t_{sp}} - 1\right) \times 10^{6}.
 \end{equation}
 It is the responder's interval over the initiator's, each a 40-bit difference taken with the counter's wrap, and \texttt{-} when one of the four instants is missing.
-The initiator's receiver is on from the end of the POLL until the RESPONSE arrives, and off from then until the FINAL goes out (the reply delay).
+The initiator's receiver is on from the end of the POLL until the RESPONSE arrives.
+Single buffered, it is off from then until the FINAL goes out (the reply delay).
+Double buffered, the driver puts it up again on the RESPONSE, and the probe turns it off only when it prepares the FINAL.
 The chip's clock runs at a different rate in each state, so the interval mixes both.
 
 The initiator's \texttt{STATS} line carries the same method across the run.
@@ -265,7 +293,7 @@ A run's log alone says what ran, so that every finding can be reproduced from it
 \begin{lstlisting}[style=out]
 SETUP ...                 the radio off the chip; the build, host, scheduling
 PARAMS ...                every value the role ran with, defaults filled in
-PARAMS cmd_part=1/N ...   the command as typed, in parts
+PARAMS cmd_part=1/N ...   the command line, in parts
 ...                       the role's own lines
 END ...                   what the run amounted to, as keys
 \end{lstlisting}
@@ -290,15 +318,19 @@ After the radio, the line says what the run read with:
   \item \texttt{dblbuff} and \texttt{rxauto}, from the driver's configuration;
   \item \texttt{send} (\texttt{immediate} or \texttt{delayed}, or \texttt{-} for a role that sends nothing) and \texttt{cir} (0 or 1), from the role, which knows them and the chip does not.
 \end{itemize}
-The two-way exchanges and \texttt{tx} send immediately, \texttt{dsend} and \texttt{seq send} send delayed, \texttt{rx}, \texttt{temperature} and \texttt{seq receive} send nothing.
-\texttt{spitime} sends immediately: its delayed sends are taken back before their instant.
+\texttt{send} is the role's class, not each frame's.
+The two-way exchanges, \texttt{tx} and \texttt{spitime} print \texttt{immediate}, \texttt{dsend} and \texttt{seq send} \texttt{delayed}, \texttt{check} \texttt{immediate} under \texttt{--air} and \texttt{-} without, and \texttt{rx}, \texttt{temperature}, \texttt{seq receive} and \texttt{rxclear} \texttt{-}.
+A two-way responder's RESPONSE timing is its \texttt{reply=} (\cref{sec:output-twr}); a \texttt{seq send} frame's is its \texttt{SEQTX} \texttt{kind=} (\cref{sec:output-seq}).
 \texttt{cir} is 1 for a two-way run given \texttt{--cir}, 0 everywhere else.
 A run given \texttt{--len} (twr, \texttt{tx}, \texttt{seq send}) adds \texttt{len=} after \texttt{cir=}, the padded length in octets (\cref{sec:running-payload}).
 A run without it has no \texttt{len=} key.
 Then which code ran where: \texttt{driver=}, the driver's release and the \texttt{git describe} of its tree; \texttt{app=}, \texttt{bitters=} (the bitters library a Pi's application runs on, \texttt{bitters\_version()}), \texttt{firmware=} (a board's commit, which stands on a board for what it runs on), \texttt{host=} (a host's kernel), \texttt{sched=} (the scheduling as the kernel has it: \texttt{fifo/48}, \texttt{rr/10}, \texttt{other}) and \texttt{governor=} (a Pi's CPU frequency governor), \texttt{-} where the platform has none.
 
 Right after it comes \texttt{PARAMS}: every value the role ran with, the defaults filled in, units in the key names.
-Then comes the command as typed, on \texttt{PARAMS cmd\_part=I/N} lines of its own, 160 octets of it a line, each part between single quotes, a quote in it written \texttt{'\textbackslash''}; the parts joined in order give the command:
+Then comes the command line, on \texttt{PARAMS cmd\_part=I/N} lines of its own.
+It is rebuilt from the argument vector, the program's name included: words joined by a space, a word with a character outside letters, digits and \texttt{\_@\%+=:,./-} between single quotes, a quote in it written \texttt{'\textbackslash''}.
+On the Pi it holds 1023 octets at most; a longer command is refused before the run, with exit status 1.
+Each \texttt{PARAMS} line holds 160 octets of it, between single quotes, a quote written \texttt{'\textbackslash''} again; the parts joined in order give the command line:
 
 \begin{lstlisting}[style=out]
 PARAMS count=30 warmup=5 ss=0 cir=0 len=0 own_addr=0xc939 peer_addr=0x0b0b
@@ -347,7 +379,9 @@ The values are the ones the role was called with, not echoed from argv.
 The roles a node runs alone write no \texttt{TWR} record.
 They emit \texttt{TEMP} lines: \texttt{elapsed\_s=}, the die in hundredths of a degree (\texttt{temp\_cdeg=}), the supply in millivolts (\texttt{vbat\_mv=}).
 They come at the start, once a second and at the end.
-Under \texttt{--settle}, \texttt{rx} and \texttt{temperature} emit a \texttt{SETTLE} line per window in their place, closing on \texttt{state=settled} or \texttt{state=gave-up}.
+Under \texttt{--settle}, \texttt{rx} and \texttt{temperature} emit a \texttt{SETTLE} line per window in place of the once-a-second lines, closing on \texttt{state=settled} or \texttt{state=gave-up}.
+The \texttt{TEMP} lines at the start and at the end stay.
+The readings between feed the windows and are no line.
 A reading the driver refuses is no line and feeds no window; a settle run still gives up at its give-up time, by the clock.
 
 The \texttt{TEMP} lines of \texttt{rx}, and of \texttt{dsend} under \texttt{--io}, are all read with the receiver on.
@@ -365,7 +399,7 @@ TEMP elapsed_s=270.1 temp_cdeg=3378 vbat_mv=3297 ... node=rpi-d role=rx run=b12
 END failed=0 elapsed_s=270.1 received=0 rejected=0 overruns=0 settle=settled node=rpi-d role=rx run=b12
 \end{lstlisting}
 
-\texttt{spread} is the largest minus the smallest of the last four window means.
+\texttt{spread} is the largest minus the smallest of the last \texttt{--settle-windows} window means, 4 by default.
 The die is settled when it is below the threshold.
 Why means and not readings, and why the spread and not each step, is in \cref{part:design} (\cref{sec:facts-settle,sec:facts-threshold}) and in \texttt{include/dw1000/probe/settle.h}.
 
@@ -373,11 +407,14 @@ Why means and not readings, and why the spread and not each step, is in \cref{pa
 
 Each role's last line is \texttt{END}: what the run amounted to, the role's results as keys (\cref{tab:output-end}).
 The shell prints no summary of its own.
-\texttt{failed=1} is a run whose receiver did not start after its \texttt{SETUP} line (\texttt{dsend} under \texttt{--io}, \texttt{rx}, \texttt{seq receive}).
-A run refused before its \texttt{SETUP} line writes no line at all, \texttt{END} included, and says why on stderr.
+On the \texttt{END} lines of \texttt{tx}, \texttt{dsend}, \texttt{rx} and \texttt{seq receive}, \texttt{failed=1} is a run whose receiver did not start after its \texttt{SETUP} line (\texttt{dsend} under \texttt{--io}, \texttt{rx}, \texttt{seq receive}).
+On \texttt{check}'s, \texttt{failed=} is the count of the checks that failed.
+A run refused before its \texttt{SETUP} line writes no role line, \texttt{END} included, and says why on stderr.
+The Pi's own lines before the role (the start-up banner, the reset line) are written all the same.
+\texttt{temperature}'s \texttt{samples=} counts its \texttt{TEMP} lines; a \texttt{SETTLE} line, and a reading that only fed a window, is no sample.
 The Pi's exit status is 0 for a run, 1 for a command the parser refused, 2 for a run refused or failed once the chip was touched (and for \texttt{check}'s \texttt{fail}).
 \texttt{settle=} is the settle rule's verdict, \texttt{-} without \texttt{--settle}.
-For \texttt{rx}, \texttt{received=} and \texttt{rejected=} separate corrupt frames from no frames, and \texttt{overruns=} counts the times both buffers were held and frames were lost; the chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off.
+For \texttt{rx}, \texttt{received=} and \texttt{rejected=} separate corrupt frames from no frames, and \texttt{overruns=} counts the times both buffers were held and frames were lost; the chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off unless given \texttt{--rxauto}.
 For \texttt{seq send}, the counts are those of \cref{tab:output-seqtx}'s \texttt{status}; for \texttt{tx}, \cref{sec:running-summary} gives each count's meaning.
 
 \begin{table}[htbp]
@@ -474,20 +511,28 @@ CIR xseq=7 frame=response fp_index=... rxpacc=... len=4064 data=... node=rpi-c r
 \texttt{fp\_index} and \texttt{rxpacc} place the first path among the taps.
 A node keeps two CIRs an exchange, which is what it receives.
 A frame past them (a stale one of another exchange, accepted before the wait looked at its number) is still a line, \texttt{len=0 data=-}: a lost CIR.
+Up to eight frames an exchange keep their \texttt{xseq}, \texttt{frame}, \texttt{fp\_index} and \texttt{rxpacc}.
+A frame past the eighth is a line with none of them: \texttt{xseq=- frame=- fp\_index=- rxpacc=- len=0 data=-}.
 
 \paragraph{The cost is in the exchange.}
 The accumulator reads as zeros while the receiver is on. % DW1000.md
 So the read happens in \texttt{rx\_ok} with the receiver off, double buffered turning it off and back on.
 A read of the whole accumulator is about \qty{1.7}{\ms} of SPI on a Pi at \qty{20}{\MHz}.
-The reply delays grow by that much, and the timing the distance estimates rest on moves with them.
+The read comes after the frame is dated, and what it does to a reply depends on \texttt{reply=} (\cref{sec:exchange-reply}):
+\begin{itemize}
+  \item \texttt{immediate}: the reply leaves later by the read;
+  \item \texttt{lead}: the reply still aims at its instant, the read using up its margin, and is refused as late when the read outlasts it;
+  \item \texttt{wait}: the read runs inside the wait, which counts from the frame's host time, taken before the read.
+\end{itemize}
+The timing the distance estimates rest on moves with the reply delays.
 So a CIR run is not comparable with a run without: the \texttt{SETUP} line's \texttt{cir=} tells the two apart.
-The responder's read of the POLL lengthens \texttt{reply1} (\cref{fig:cir-read}).
+Under \texttt{reply=immediate}, the responder's read of the POLL lengthens \texttt{reply1} (\cref{fig:cir-read}).
 In a four-frame exchange, the initiator's read of the RESPONSE lengthens \texttt{reply2} the same way.
 
 \begin{figure}[htbp]
   \centering
   \figinput{cir-read}
-  \caption{The responder, double buffered: after the POLL's \texttt{t\_rp}, the receiver off while \texttt{ACC\_MEM} is read (about \qty{1.7}{\ms}), then on; \texttt{reply1}, up to the RESPONSE's \texttt{t\_sr}, is longer by the read.}\label{fig:cir-read}
+  \caption{The responder, double buffered, \texttt{reply=immediate}: after the POLL's \texttt{t\_rp}, the receiver off while \texttt{ACC\_MEM} is read (about \qty{1.7}{\ms}), then on; \texttt{reply1}, up to the RESPONSE's \texttt{t\_sr}, is longer by the read.}\label{fig:cir-read}
 \end{figure}
 
 The lines are written between exchanges, never inside one.
@@ -548,7 +593,10 @@ It is read in \texttt{rx\_ok}, one register read more per frame single buffered,
 The analyser does not read it.
 Other frames are counted, not logged.
 The receptions the chip rejected are counted too, on the \texttt{END} line: \texttt{rejected=}, then the same by the first reason the chip gave, the seven \texttt{rej\_} keys of the \texttt{STATS} line, which sum to it.
-A frame of the cycle with no \texttt{SEQRX} line was not heard or was rejected.
+A frame of the cycle with no \texttt{SEQRX} line is not yet a frame lost on the air.
+Its \texttt{SEQTX} \texttt{status} says first whether it went: \texttt{cancelled}, \texttt{late}, \texttt{busy} and \texttt{refused} never went, and \texttt{lost} had no completion.
+The receiver's \texttt{END} \texttt{overrun=} then counts the frames it received and lost before writing their line.
+A frame that went, with no overrun to account for it, was not heard or was rejected.
 
 \paragraph{The off time.}
 The sender measures \texttt{off\_us} on its own host clock.
@@ -605,7 +653,8 @@ Y      2.000     3   0     +0.00    0.01      0.01   +0.000  17.087       +0.000
 \end{lstlisting}
 
 The first line counts the frames of each log.
-\texttt{unreceived} lists the frame numbers the receiver missed; \texttt{unpaired}, the events left outside a pair; \texttt{damaged}, the numbers of the lines of each log skipped because they do not parse (a key that lost its \texttt{=}, a stamp that lost a digit), which a console that drops characters produces.
+\texttt{unreceived} lists the frame numbers the receiver missed; \texttt{unpaired}, the events left outside a pair; \texttt{damaged}, the numbers of the lines of each log skipped because they do not parse (a key that lost its \texttt{=}, a stamp or a number with a stray character in it), which a console that drops characters produces.
+A stamp that lost a digit is still a number: it is not caught, and enters the analysis.
 The second is the drift of the two clocks over the whole run, from the pairs with nothing between (\cref{sec:seq-method}).
 Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the control, the pairs with nothing between.
 
@@ -620,7 +669,7 @@ Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the
     \texttt{pairs} & the pairs of immediate frames around an event of the condition \\
     \texttt{out} & the outliers: pairs more than 5 spreads, and at least \qty{1}{\ns}, from the median; counted, not removed \\
     \texttt{median\_ns} & the advance's median, in \unit{\ns} \\
-    \texttt{ci95\_ns} & the half width of the median's 95\,\% confidence interval, in \unit{\ns}: the values of rank $r = \lfloor n/2 - 0.98\sqrt{n} \rfloor + 1$ and $n + 1 - r$ \\
+    \texttt{ci95\_ns} & the half width of the median's 95\,\% confidence interval, in \unit{\ns}: the values of rank $r = \max\left(1, \lfloor n/2 - 0.98\sqrt{n} \rfloor + 1\right)$ and $n + 1 - r$ \\
     \texttt{spread\_ns} & its spread: 1.4826 times the median absolute deviation, in \unit{\ns} \\
     \texttt{rate\_ppm} & the median advance over the lead, in \unit{ppm}; \texttt{-} for a lead of 0 \\
     \texttt{off\_ms} & the events' mean off time (\texttt{off\_us}), in \unit{\ms} \\
@@ -634,19 +683,20 @@ X is listed at the lead it fired with.
 So its \texttt{rate\_ppm} is over \qty{2}{\ms}, though its receiver was off about \qty{17}{\ms}; its \texttt{rate\_off\_ppm} is over the \qty{17}{\ms}.
 A short off time magnifies the stamps' noise: V's \qty{113}{\us} above turns \qty{0.01}{\ns} into \qty{0.09}{ppm}.
 
-Every figure is a median, and so is the drift each pair takes (\cref{sec:seq-method}).
+Every figure but \texttt{off\_ms} is a median, and so is the drift each pair takes (\cref{sec:seq-method}); \texttt{off\_ms} is a mean.
 A few pairs per run are far off: a stamp taken on a wrong edge, or a control gap the sender's receiver spent off because a frame it heard stopped it, which gains the whole effect.
 A mean carries them: two runs a minute apart whose medians agree to \qty{0.2}{\ns} gave means \qty{20}{\ns} apart, and control pairs that jumped, averaged into the drift, took a quarter off every advance.
 A condition with many outliers, or an interval wider than its spread, is a run to look at before its median is quoted.
 
 Several receivers can listen to one sender, \texttt{seq receive} on each; their logs follow the sender's: \texttt{seq-analyse.rb tx.log rx1.log rx2.log}.
-Each is analysed on its own, under its path, then together: per further receiver and condition, its advance less the first's, pair by pair over the pairs both made, with the same columns (\texttt{rx} the receiver's place).
+Each is analysed on its own, under its path, then together: per further receiver and condition, its advance less the first's, pair by pair over the pairs both made.
+The columns are \texttt{rx kind lead\_ms pairs out median\_ns ci95\_ns spread\_ns}, \texttt{rx} the receiver's place: no \texttt{rate\_ppm}, \texttt{off\_ms} or \texttt{rate\_off\_ppm}.
 The advance is the sender's, so the difference is 0 within the stamps' noise; one that is not is on a receiver's side.
 A run with the receiver never on has no off time: it is read by its advance and \texttt{rate\_ppm}.
 
 \section{The operation lines: \texttt{SPITIME} and \texttt{SPIOP}}\label{sec:output-spitime}
 
-The \texttt{spitime} role (\cref{sec:running-spitime}) writes \texttt{SETUP} and \texttt{PARAMS}, a \texttt{SPITIME} banner, then per operation of its set, in run order, one \texttt{SPIOP} line per path its samples took, the most taken first; \texttt{spitime events} under \texttt{--rearm-stamp} then a \texttt{REARM} line; \texttt{END} last.
+The \texttt{spitime} role (\cref{sec:running-spitime}) writes \texttt{SETUP} and \texttt{PARAMS}, a \texttt{SPITIME} banner, then per operation of its set, in run order, one \texttt{SPIOP} line per path its samples took, the most taken first; \texttt{spitime events} then one \texttt{REARM} line when the driver gave re-arm stamps (\texttt{--rearm-stamp}, double buffered), none otherwise; \texttt{END} last.
 Here the banner and one line, from the emulation, 20 samples:
 
 \begin{lstlisting}[style=out]
@@ -657,7 +707,7 @@ SPIOP op=finfo call=dw1000_rx_get_frame_info path=0 paths=1 bytes=5 accesses=1 c
 The banner gives the samples asked per operation (\texttt{count}), the clock (\texttt{clock}, \texttt{host}) and its rate (\texttt{clock\_hz}).
 The host clock's rate is the port's cycle clock's, or 1000000 for \texttt{dw1000\_now()}.
 \texttt{clock\_kind} is \texttt{elapsed} when the clock runs while the core sleeps, \texttt{cpu} when it counts the CPU's own time only, as a Cortex-M DWT does, stopped in WFI: a board's \texttt{cpu} figures are not comparable with a Pi's.
-\texttt{frame} is 1 when a frame was received before the operations, else 0.
+\texttt{frame} is 1 when the listen before the operations received a frame single buffered, two double buffered, else 0.
 \texttt{opt} is the build's optimisation, \texttt{sched} \texttt{rt} under a real-time policy and \texttt{other} not, \texttt{governor} the CPU frequency governor; \texttt{-} when unknown.
 \texttt{driver}, \texttt{app} and \texttt{firmware} are the \texttt{SEQ} banner's (\cref{sec:output-seq}).
 
@@ -687,8 +737,8 @@ The host clock's rate is the port's cycle clock's, or 1000000 for \texttt{dw1000
   \caption{The keys of a \texttt{SPIOP} line.}\label{tab:output-spiop}
 \end{table}
 
-Every sample but \texttt{empty}'s is net of the \texttt{empty} line's median, floored at 0.
-The \texttt{empty} line itself is raw.
+Every sample is net of the \texttt{empty} line's median, floored at 0, but those of four operations.
+The \texttt{empty}, \texttt{eof2cb\_rx}, \texttt{eof2cb\_tx} and \texttt{turnaround} lines are raw.
 
 A path is the samples with the same octets and accesses: a call that took another branch of the driver is a line of its own.
 A line's figures cover every sample on it, those counted in \texttt{unfinished}, \texttt{other} and \texttt{aired} included: a send whose completion never came keeps its call's time, a pass that took another event its own time.

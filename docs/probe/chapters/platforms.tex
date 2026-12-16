@@ -64,7 +64,7 @@ The seq role's test (\texttt{tests/probe/seq.c}), against \texttt{port/emulation
 
 \paragraph{spitime.}
 The test is \texttt{tests/probe/spitime.c}.
-It runs \texttt{spitime calls} and \texttt{spitime events} against \texttt{port/emulation} and checks every operation's line, and the octets each timed call puts on the bus, counted through the port's two transfers wrapped by the linker, against the line; each sample net of the \texttt{empty} median; the events' \texttt{REARM} line under \texttt{--rearm-stamp}.
+It runs \texttt{spitime calls} and \texttt{spitime events} against \texttt{port/emulation} and checks every operation's line, and the octets each timed call puts on the bus, counted through the port's two transfers wrapped by the linker, against the line; each sample net of the \texttt{empty} median, but for \texttt{empty} itself and the three raw spans \texttt{eof2cb\_rx}, \texttt{eof2cb\_tx} and \texttt{turnaround}, which stay as measured; the events' \texttt{REARM} line under \texttt{--rearm-stamp}.
 
 \paragraph{check.}
 The \texttt{check} and \texttt{rxclear} roles against \texttt{port/emulation} (\texttt{tests/probe/check.c}): the checks passing, \texttt{spi\_tx} with and without \texttt{--air}, each bus check failing on reads the model's SPI fault hook damages, the \texttt{irq} check, and a count out of range refused; the \texttt{rxclear} parts on a sender's air, and its skips.

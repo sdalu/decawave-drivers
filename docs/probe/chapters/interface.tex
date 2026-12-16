@@ -11,8 +11,7 @@
   \item On a Linux host: argv and stdout.
 \end{itemize}
 A measurement is: attach with the command that selects the role and the
-power, then capture the console for the duration. Set-then-measure is the
-order the bench already uses. The commands themselves are in
+power, then capture the console for the duration: set, then measure. The commands themselves are in
 \cref{ch:running}; the platforms in \cref{ch:platforms}.
 
 \section{A board's settings stick, a host's do not}\label{sec:interface-stick}
@@ -73,7 +72,11 @@ So the contract of \texttt{dw1000\_emit()}
   \item The roles write the CIR lines of an exchange straight to
     \texttt{dw1000\_emit()} once the exchange is over: the initiator
     inside its gap, the responder before it listens for the next POLL.
-  \item Every other line still goes through the run's buffer.
+  \item The \texttt{SETUP} line, the \texttt{PARAMS} lines (the
+    \texttt{cmd\_part=} lines that carry the command are \texttt{PARAMS}
+    lines too) and the responder's \texttt{READY} also go straight to
+    \texttt{dw1000\_emit()}, before the first exchange.
+  \item Every other line goes through the run's buffer.
 \end{itemize}
 The write lands in no measurement, but it needs time the run must give it.
 The initiator's gap, counted from the end of an exchange, has to cover
@@ -96,9 +99,15 @@ so it is read in \texttt{rx\_ok}, where the frame has just come in.
     next. It is skipped, and the line says the CIR was lost.
 \end{description}
 
-The read is about \qty{1.7}{\ms} of SPI on a Pi at \qty{20}{\MHz}. The
-responder's reply to POLL and the initiator's to RESPONSE each take that
-much longer. The \texttt{SETUP} line's \texttt{cir=1} is what keeps such
+The read is about \qty{1.7}{\ms} of SPI on a Pi at \qty{20}{\MHz}. It
+comes after the frame's stamps and host time are taken. A frame sent at
+once after it leaves that much later: the initiator's FINAL, and the
+responder's RESPONSE in the \texttt{immediate} reply mode. A
+\texttt{lead} RESPONSE still aims at POLL's stamp plus the lead, and a
+\texttt{wait} RESPONSE at POLL's host time plus the wait
+(\cref{tab:exchange-reply}). The read uses up their margin instead: it
+can absorb part of the wait, and a \texttt{lead} it overruns is refused
+by the chip as too late. The \texttt{SETUP} line's \texttt{cir=1} is what keeps such
 runs apart from the others.
 
 Which frames are read is decided in \texttt{rx\_ok} from what it can see:
@@ -115,9 +124,11 @@ Do \textbf{not} reach for the alternatives to a run-time setting.
   \item[A build option plus a reflash] costs a build and a flash per
     value. Reflashing power-cycles the board, which resets the die and
     restarts the thermal settling.
-  \item[Writing memory over SWD] does not work at all. Transmit power
-    reaches the chip from exactly one write site inside the driver's radio
-    tuning, reached only from \texttt{dw1000\_configure()}, reading the
-    driver's own copy of the configuration, which it holds by value.
+  \item[Writing memory over SWD] does not work at all. The driver writes
+    transmit power to the chip from two sites. One is inside its radio
+    tuning, reached from \texttt{dw1000\_configure()}, reading the
+    driver's own copy of the configuration, which it holds by value. The
+    other is \texttt{dw1000\_tx\_set\_power()}, which the probe does not
+    call. On the probe's path the power comes from that copy alone.
     Poking the application's struct reaches neither the copy nor the chip.
 \end{description}

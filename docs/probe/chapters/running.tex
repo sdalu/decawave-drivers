@@ -119,7 +119,7 @@ A name may have several rows, one per meaning: \texttt{--gap} has four (\cref{ta
     \midrule
     \texttt{own\_addr} & this node's address, in hex (\texttt{0xc939}) \\
     \texttt{peer\_addr} & the responder's address; \texttt{twr init} only, and not \texttt{own\_addr}; \texttt{twr resp} answers whoever polls it and takes none \\
-    \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}, \texttt{dsend}) to run; for \texttt{spitime calls} and \texttt{spitime events}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
+    \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}, \texttt{dsend}) to run; for \texttt{spitime calls} and \texttt{spitime events}, the samples per operation, 1 to 100000 in the Pi build, 1 to 1000 in a board's (\cref{sec:running-spitime}) \\
     \texttt{reads} & \texttt{check}: the DEV\_ID reads of each bus check, 1 to 10000000, 10000 when left out (\cref{sec:running-check}) \\
     \texttt{duration} & how long to listen (\texttt{rx}, \texttt{seq receive}) or sample (\texttt{temperature}), whole seconds with their unit (\texttt{60s}); a \texttt{temperature} run with none takes one reading; none with \texttt{--settle} \\
     \texttt{cycles} & the cycles \texttt{seq send} sends (\cref{sec:running-seq}) \\
@@ -157,8 +157,8 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--dblbuff} & double-buffered receive (the Pi's default) \\
     \texttt{--no-dblbuff} & single-buffered, to compare against \\
     \midrule
-    \texttt{--node=NAME} & the name emitted lines carry (default: the hostname) \\
-    \texttt{--run=ID} & the run's id, \texttt{run=} on every line (default: the UTC time to the second and the node, \texttt{20261215T143201-rpi-a}) \\
+    \texttt{--node=NAME} & the name emitted lines carry, 1 to 63 octets with no whitespace (default: the hostname) \\
+    \texttt{--run=ID} & the run's id, \texttt{run=} on every line, 1 to 63 octets with no whitespace (default: the UTC time to the second and the node, \texttt{20261215T143201-rpi-a}) \\
     \texttt{--rt} & the probe's threads \texttt{SCHED\_FIFO} 48, below the kernel's interrupt threads, its memory locked; wants root (\cref{sec:running-lead}) \\
     \bottomrule
   \end{tabularx}
@@ -195,9 +195,9 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \toprule
     Option & Roles & Meaning \\
     \midrule
-    \texttt{--rxauto} & \texttt{twr}, \texttt{rx}, \texttt{seq receive} & the chip re-enables the receiver after each frame (\texttt{RXAUTR}) \\
+    \texttt{--rxauto} & \texttt{twr}, \texttt{rx}, \texttt{seq receive} & the chip re-enables the receiver (\texttt{RXAUTR}): double buffered after each frame, single buffered after a failed reception only, a good frame's restart staying the probe's \\
     \texttt{--no-rxauto} & \texttt{twr}, \texttt{rx}, \texttt{seq receive} & the driver re-enables it (the Pi's default) \\
-    \texttt{--rearm-stamp} & \texttt{twr}, \texttt{seq receive}, \texttt{spitime events} & the driver dates each re-enable, one SPI access more a frame; \texttt{spitime events} prints them on a \texttt{REARM} line \\
+    \texttt{--rearm-stamp} & \texttt{twr}, \texttt{seq receive}, \texttt{spitime events} & the driver dates each re-enable, one SPI access more a frame; \texttt{spitime events} prints them on a \texttt{REARM} line when there are any \\
     \bottomrule
   \end{tabularx}
   \caption{The receiver's options. \texttt{twr} is both ends.}\label{tab:running-listen}
@@ -226,8 +226,8 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
      & \texttt{seq send} & after each frame's completion (\cref{tab:running-seq}) \\
     \texttt{--jitter=J} & \texttt{tx} & each frame a random \qty{0}{\us} to J less \qty{1}{\us} late in its slot (\cref{sec:running-deaf}) \\
     \texttt{--lead=T} & \texttt{dsend} & each frame a delayed send T after the read that dates it, its timestamp embedded, a late one retried at 1.5 times the lead; above the preamble airtime, at most \qty{40}{\ms}; required \\
-    \texttt{--io[=keep|rearm]} & \texttt{dsend} & listen between the sends, so that a peer's frames load this node: \texttt{keep} (the default) through the driver's keep-on, \texttt{rearm} from the callbacks, as the stacks do \\
-    \texttt{--cpu=BUSY/PERIOD} & \texttt{dsend} & a thread above the sender, on its processor, busy BUSY of every PERIOD, two durations (\texttt{300us/1ms}) \\
+    \texttt{--io[=keep|rearm]} & \texttt{dsend} & listen between the sends, a peer's frames loading this node: \texttt{keep} (bare \texttt{--io}) by the driver's keep-on, \texttt{rearm} by the callbacks; none without it \\
+    \texttt{--cpu=BUSY/PERIOD} & \texttt{dsend} & a thread above the sender, on its processor, busy BUSY of every PERIOD, two durations (\texttt{300us/1ms}), BUSY below PERIOD \\
     \texttt{--settle} & \texttt{rx} & listen until the die settles, not for \texttt{<duration>} \\
      & \texttt{temperature} & sample, the radio stopped, until the die settles, not for \texttt{<duration>} \\
     \texttt{--settle-window=T} & \texttt{rx}, \texttt{temperature} & window length, whole seconds (default \texttt{30s}) \\
@@ -241,6 +241,9 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
   \end{tabularx}
   \caption{The options of one role, refused by the others. Each \texttt{--settle-*} implies \texttt{--settle}.}\label{tab:running-one}
 \end{table}
+
+The settle window's length times the windows must not exceed the give-up time.
+The run gives up after the give-up time over the window length, in whole windows.
 
 The radio options are the sniffer's too, spelt and valued the same (\texttt{make check} holds the two together).
 So a radio set up for a probe run is given to the sniffer unchanged.
@@ -310,7 +313,7 @@ It separates a sender's idle state from the acquisition of its frame, and measur
     \toprule
     FRAME & End & LISTEN plus IDLE \\
     \midrule
-    \texttt{report} & \texttt{twr resp} & at most the \qty{2}{\ms} pause before REPORT less \qty{100}{\us}: \qty{1900}{\us} \\
+    \texttt{report} & \texttt{twr resp} & at most the \qty{2}{\ms} pause before REPORT less \qty{100}{\us}: \qty{1900}{\us}; a single-sided \texttt{--cir} run pauses \qty{4}{\ms}, and the limit stays \qty{1900}{\us} \\
     \texttt{poll} & \texttt{twr init} & at most \texttt{--gap} less \qty{100}{\us}; the POLL at the gap's end, the first after the two \\
     \texttt{response} & & refused: it answers the POLL the receiver just took, after the reply time the exchange measures \\
     \texttt{final} & & refused: it answers the RESPONSE, after the initiator's reply time \\
@@ -384,7 +387,7 @@ Every frame is a delayed send carrying its timestamp, \texttt{--lead} after the 
 probe --node=rpi-c --lead=300us --gap=2ms dsend 5000   # baseline
 \end{lstlisting}
 
-It measures how long each first attempt took from the read that dated it to its TXSTRT.
+It measures how long each first attempt took from the read that dated it to a \texttt{SYS\_TIME} read once the chip took the start, or, for one the chip refused, to the read after the \texttt{TRXOFF} that cancels it.
 It counts how many the chip refused as too late.
 The load it runs under is chosen, the same on a Pi and on a board (\cref{tab:running-loads}).
 
@@ -405,7 +408,8 @@ The load it runs under is chosen, the same on a Pi and on a board (\cref{tab:run
 \end{table}
 
 \paragraph{+io.}
-\texttt{--io=keep}, the default, has the driver keep the receiver up through \texttt{rx\_keep\_on}.
+\texttt{--io} alone is \texttt{--io=keep}; without the option the receiver stays off (\texttt{none}).
+\texttt{--io=keep} has the driver keep the receiver up through \texttt{rx\_keep\_on}.
 The \texttt{dsend} role sets it for this run alone.
 No other role sets it.
 The receiver is back after every frame heard and every completion.
@@ -446,7 +450,7 @@ So a frame late in its slot never overlaps the next one early in its own, which 
 
 \begin{lstlisting}[style=sh]
 probe --node=rpi-d --gap=1ms tx 60000                          # the flood
-probe --node=rpi-d --gap=1ms --jitter=900us tx 60000           # without a phase
+probe --node=rpi-d --gap=1ms --jitter=800us tx 60000           # without a phase
 probe --node=rpi-c --lead=300us --gap=2ms --io dsend 5000      # +io
 probe --node=rpi-c --lead=300us --gap=2ms --io --cpu=300us/1ms dsend 5000
 \end{lstlisting}
@@ -487,7 +491,7 @@ END failed=0 attempted=5000 started=S busy=B refused=R completed=C
     P & stress periods missed; 0 without \texttt{--cpu} \\
     H & frames heard between the sends; 0 without \texttt{--io} \\
     K & frames more than G\,\unit{\us} behind their slot \\
-    G & the gap less the lead and the frame's airtime \\
+    G & the gap less the lead and the frame's airtime, 0 when that is negative \\
     M & the furthest a frame was behind its slot, in \unit{\us} \\
     \bottomrule
   \end{tabularx}
@@ -497,8 +501,9 @@ END failed=0 attempted=5000 started=S busy=B refused=R completed=C
 C and T together are the frames that went out, so S less both is completions that never came.
 
 The percentiles are \qty{4.1}{\us} buckets' upper edges, rounded up to the microsecond and never above the maximum, which is exact: the rule of \texttt{dw1000\_tx\_latency\_\allowbreak format()}.
-A \texttt{--gap} not above the lead and the frame's airtime is a frame still waiting when the next is due, and the next is refused, not started.
-The Pi application is built with \texttt{DW1000\_WITH\_PROFILING} for this; no other role makes a delayed send through the driver's send.
+A \texttt{--gap} not above the lead and the frame's airtime is a frame still waiting when the next is due; the next is sent all the same, and B counts it when the driver refuses it as busy.
+The Pi application is built with \texttt{DW1000\_WITH\_PROFILING} for this.
+\texttt{dsend} and \texttt{spitime} make delayed sends through the driver's send; only \texttt{dsend} reports the figures.
 
 \begin{figure}[htbp]
   \centering
@@ -509,7 +514,7 @@ The Pi application is built with \texttt{DW1000\_WITH\_PROFILING} for this; no o
 \paragraph{The frames behind their slot.}
 \texttt{behind=}, which every \texttt{tx} and \texttt{dsend} run counts, dates each frame as it comes to its send with the bus held.
 G is the gap less the lead (0 for \texttt{tx}) and the frame's airtime.
-A frame later than G after its slot is still pending when the next comes to its own slot on time, and the next is refused as busy.
+A frame later than G after its slot is still pending when the next comes to its own slot on time; the next is sent all the same, and the driver can refuse it as busy.
 So a busy send with K at 0 is not a stall of this host, and one with K above 0 may be.
 The \texttt{lat\_} keys cannot tell: they time a send only from its \texttt{SYS\_TIME} read on.
 Under \texttt{--jitter} the next frame may come early in its own slot, so a frame less late than G can be caught as well, and K is a lower bound.
@@ -550,11 +555,11 @@ The cycle's options are the sender's (\cref{tab:running-seq}).
     \texttt{--gap=T} & after each frame's completion, before the next frame, \qty{1}{\us} to \qty{40}{\ms} (default \texttt{10ms}) \\
     \texttt{--rxon} & the receiver on between the sends (default: never on) \\
     \texttt{--idleoff} & the Y and W frames too \\
-    \texttt{--cancel} & the C send too, armed and taken back, never on the air \\
+    \texttt{--cancel} & the C send too, armed and taken back, not re-armed; one taken back too late goes on the air and is logged \texttt{aired} \\
     \texttt{--dsweep=T,...} & a D frame at each lead \\
     \texttt{--sweep=T,...} & a W frame after each idle time \\
     \texttt{--onsweep=T,...} & a V frame after each on time \\
-    \texttt{--len=OCTETS} & every frame padded to this PSDU length, CRC included, 14 to 127 (default: 19 octets, unpadded) \\
+    \texttt{--len=OCTETS} & every frame padded to this PSDU length, CRC included, 14 to 127; a frame is never shorter than its 19 octets, so 14 to 19 leave it as it is (default: 19 octets, unpadded) \\
     \texttt{--listen=L[,G]} & an L frame: the receiver on L, then off and the radio idle G (\qty{0}{\us} when left out), then the frame at once; L from \qty{1}{\us}, G from \qty{0}{\us}, each to \qty{40}{\ms} \\
     \bottomrule
   \end{tabularx}
@@ -585,6 +590,7 @@ It is not the bus time of the one register the operation is named for; \texttt{b
 The clock is the host's: the port's cycle clock, or \texttt{dw1000\_now()} without one.
 Its two reads cost a fixed offset, tens of ns.
 The first operation, \texttt{empty}, measures it: the two reads with nothing between.
+\texttt{eof2cb\_rx}, \texttt{eof2cb\_tx} and \texttt{turnaround} are raw too: each is a difference of two timed spans, and the offset cancels.
 Every other sample is net of the \texttt{empty} line's median, floored at 0.
 What the chip needs between two samples is outside the time: a send's completion, a \texttt{TRXOFF}.
 For \texttt{spitime events}, run \texttt{probe tx} on another node, at a short gap, for the whole run.
@@ -623,8 +629,8 @@ probe --node=rpi-d check --force         # a chip that fails the bring-up
 \end{lstlisting}
 \end{minipage}\par
 
-Ten checks, one \texttt{CHECK check=} line each, in the order of \cref{tab:running-checks}.
-Each line ends \texttt{result=ok}, \texttt{fail} or \texttt{skip}.
+Ten checks, in the order of \cref{tab:running-checks}, make fifteen \texttt{CHECK check=} lines: one each, but six for \texttt{speeds}, its three parts at each of two speeds.
+Each line carries \texttt{result=ok}, \texttt{fail} or \texttt{skip}, then the provenance.
 
 \begin{table}[htbp]
   \centering
@@ -651,7 +657,8 @@ Each line ends \texttt{result=ok}, \texttt{fail} or \texttt{skip}.
 The \texttt{CHECK result=} line is the verdict: \texttt{ok} when no check failed.
 The exit status says the same: 0 for \texttt{ok}, 2 for \texttt{fail}.
 \texttt{spi\_tx} skips without \texttt{--air}: with it, a frame every 32 reads goes on the air, some 313 frames for 10000 reads.
-\texttt{--force} goes on past a failed bring-up: the bus checks run, and the five that need an initialised chip skip with \texttt{reason=no-init}.
+\texttt{reset} initialises the chip again whatever its own verdict, and its line says how with \texttt{init=}.
+\texttt{--force} goes on past a failed bring-up: the bus checks run, and the five that need an initialised chip skip with \texttt{reason=no-init} when that initialisation failed.
 A skipped check (no reset line, no IRQ line the port reads, \texttt{CPLOCK} clear, \texttt{spi\_tx} without \texttt{--air}) does not fail the verdict.
 Each check's keys are in \texttt{include/dw1000/probe/check.h} and \texttt{src/check.c}.
 
@@ -676,7 +683,8 @@ What each part's trial does is in \texttt{include/dw1000/probe/rxclear.h}, its k
 \section{The rawest transmit: \texttt{PROBE\_TXTEST}}\label{sec:running-txtest}
 
 On the Pi, the environment variable \texttt{PROBE\_TXTEST=N} replaces the role with the rawest transmit there is.
-It sends N frames (100 when N is not a positive number), \qty{200}{\ms} apart, each written, started and polled on \texttt{TXFRS} until it is out.
+It sends N frames (100 when N is not a positive number), \qty{200}{\ms} apart, each written, started and polled on \texttt{TXFRS} every \qty{100}{\us} until it is out or its airtime and \qty{5}{\ms} more have gone.
+So D, the frames whose \texttt{TXFRS} was seen, can be below S.
 It bypasses the exchange, the receiver and the event pass.
 It ends on one line, \texttt{TXTEST: S/N started, D saw TXFRS}, and writes no \texttt{SETUP}, \texttt{PARAMS} or \texttt{END}.
 A listener that hears these and not the exchange points at the exchange; one that hears neither points at bring-up.

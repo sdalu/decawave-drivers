@@ -102,7 +102,7 @@ probe/
                          capture.h    the ring and the counts (private)
                          solo.c       tx, rx, temperature, and the
                                       read-backs
-                         stress.c     the tx role's preemption stress
+                         stress.c     the dsend role's preemption stress
                          stress.h     its entry points (private)
                          seq.c        the seq role
                          spitime.c    the spitime role
@@ -381,8 +381,9 @@ probe: tx: --rxauto does not apply (only to twr init, twr resp, rx, seq receive)
 | Value    | Typed as                         | Read as                                    |
 | :------- | :------------------------------- | :----------------------------------------- |
 | duration | `10ms`, `1.5ms`, `300us`, `60s`  | a number and its unit, `us`, `ms` or `s`; a whole number of microseconds, of seconds where the field holds seconds (`rx 60s`, `--settle-window=30s`); a bare number is refused |
-| count    | `30`, `0xc939` (an address)      | a whole number; every role's count is its positional argument |
-| list     | `--sweep=100us,0.2ms`            | durations joined by `,`                    |
+| count    | `30`                             | a whole number; every role's count is its positional argument |
+| address  | `0xc939`                         | hex only: `0x` then 1 to 4 hex digits, `0x0001` to `0xffff` |
+| list     | `--sweep=100us,0.2ms`            | durations joined by `,`, eight at most     |
 | pair     | `--leads=17ms,2ms`, `--cpu=300us/1ms` | two durations                         |
 | listen   | `--listen=report:400us,100us`, `--listen=400us` | a frame (twr), a listen and the idle after it, the idle 0us when left out |
 
@@ -461,7 +462,8 @@ TRXOFF loses its data"), and measures how long an idle before a long
 frame stays clean. Each end takes the frame it sends whose time the
 exchange leaves free: the initiator its POLL (`--listen=poll:…`),
 inside `--gap`; the responder its REPORT (`--listen=report:…`), inside
-the 2 ms pause. The frame keeps its time: the window is scheduled back
+the 2 ms pause (4 ms single-sided under `--cir`; the limit stays the
+2 ms one's). The frame keeps its time: the window is scheduled back
 from it, and ends where the frame's writes begin:
 
 ```text
@@ -483,7 +485,7 @@ from it, and ends where the frame's writes begin:
 
 | FRAME | End | The frame's time | LISTEN + IDLE at most |
 | :-- | :-- | :-- | :-- |
-| `report` | twr resp | the pause after the exchange, 2ms | the pause less 100us: 1900us |
+| `report` | twr resp | the pause after the exchange, 2ms (4ms with `--ss --cir`) | 2ms less 100us: 1900us |
 | `poll` | twr init | the end of `--gap`, the gap holding the two; the first POLL after them | `--gap` less 100us: 19900us at the default |
 | `response` | twr resp | refused: it answers the POLL the receiver just took, after the reply time the exchange measures | |
 | `final` | twr init | refused: it answers the RESPONSE, after the initiator's reply time | |
@@ -513,8 +515,9 @@ probe --node=rpi-d --settle temperature        # settled idle, or 15 min
 afford under a chosen load? Every frame is a delayed send carrying its
 timestamp, `--lead` after the read that dates it, on `tx`'s schedule,
 one every `--gap`; both are required. It measures how long each first
-attempt took from the read that dated it to its TXSTRT, and how many
-the chip refused as too late. The load it runs under is chosen, the
+attempt took, from the read that dated it to the `SYS_TIME` read after
+the start was accepted (or, refused, after the `TRXOFF` that cancels
+it), and how many the chip refused as too late. The load it runs under is chosen, the
 same on a Pi and on a board:
 
 ```sh
@@ -524,8 +527,8 @@ probe --node=rpi-c --lead=300us --gap=2ms dsend 5000   # baseline
 - **baseline**, neither option: the receiver off, nothing else running.
 - **+io**, `--io`: the receiver on for the whole run, with a peer
   flooding it through its own `tx` role, so that its frames arrive as
-  interrupts and read-outs while this node sends. `--io=keep`, the
-  default, has the driver keep it up (`rx_keep_on`, set for this run
+  interrupts and read-outs while this node sends. `--io=keep`, which
+  `--io` alone means, has the driver keep it up (`rx_keep_on`, set for this run
   alone and only by `dsend`; no other role sets it), back after every
   frame heard and every completion.
   `--io=rearm` does what the stacks do instead: no keep-on, the
@@ -533,7 +536,8 @@ probe --node=rpi-c --lead=300us --gap=2ms dsend 5000   # baseline
   completion, an error or a timeout, so that the probe measures their
   way of listening.
 - **+cpu**, `--cpu=BUSY/PERIOD`: a thread above the sender's priority,
-  on its processor, busy BUSY us of every PERIOD us on average; it
+  on its processor, busy BUSY us of every PERIOD us on average, BUSY
+  below PERIOD; it
   preempts the send anywhere, its timed part included, as a busy stack
   does. The idle time between two busy spells is jittered, half to one
   and a half times its mean: a strict period would lock to the sends'
@@ -570,7 +574,7 @@ frames on their slots.
 
 ```sh
 probe --node=rpi-d --gap=1ms tx 60000                          # the flood
-probe --node=rpi-d --gap=1ms --jitter=900us tx 60000           # without a phase
+probe --node=rpi-d --gap=1ms --jitter=800us tx 60000           # without a phase
 probe --node=rpi-c --lead=300us --gap=2ms --io dsend 5000      # +io
 probe --node=rpi-c --lead=300us --gap=2ms --io --cpu=300us/1ms dsend 5000
 ```
@@ -606,7 +610,7 @@ exact: the rule of `dw1000_tx_latency_format()`. `txstrt_` is the same
 to the read after TXSTRT, under `DW1000_WITH_PROFILING_TXSTRT`. Each is
 `-` with no sample, or in a build without the histogram. A `--gap` not
 above the lead and the frame's airtime is a frame still waiting when
-the next is due, and the next is refused, not started. The Pi
+the next is due, and the driver can then refuse the next as busy. The Pi
 application is built with `DW1000_WITH_PROFILING` for this. It costs one
 `SYS_TIME` read more in a delayed send through the driver's send
 (`dsend`, `spitime`) and in a delayed start the chip refuses as too
@@ -614,9 +618,10 @@ late (`seq send`, `twr resp` under `--reply-lead`).
 
 `behind=`, which every `tx` and `dsend` run counts, dates each frame as
 it comes to its send with the bus held. G is the gap less the lead (0
-for `tx`) and the frame's airtime: a frame later than that after its slot is still
-pending when the next comes to its own slot on time, and the next is
-refused as busy. So a busy send with K at 0 is not a stall of this
+for `tx`) and the frame's airtime, 0 when they exceed the gap: a frame
+later than that after its slot can still be pending when the next comes
+to its own slot on time, and the send's return says whether the next
+was refused as busy. So a busy send with K at 0 is not a stall of this
 host, and one with K above 0 may be. The `lat_` keys cannot tell: they
 time a send only from its `SYS_TIME` read on. Under `--jitter` the
 next frame may come early in its own slot, so a frame less late than G
@@ -637,8 +642,10 @@ slot i                                                          slot i+1
 
 On the Pi, the environment variable `PROBE_TXTEST=N` replaces the role
 with the rawest transmit there is: N frames (100 when N is not a
-positive number), each written, started and polled until it is out,
-bypassing the exchange, the receiver and the event pass. A listener
+positive number), 200 ms apart, each written, started and polled until
+it is out or its airtime and 5 ms more have gone, bypassing the
+exchange, the receiver and the event pass. It prints one closing line,
+`TXTEST: S/N started, D saw TXFRS`, and no `SETUP`, `PARAMS` or `END`. A listener
 that hears these and not the exchange points at the exchange; one that
 hears neither points at bring-up.
 
@@ -695,14 +702,28 @@ come in REPORT, and are `-` when it did not arrive.
 The responder prints `READY` before it listens, with its own
 `reply=` and `reply_us=`, one `TWRR` line per
 POLL it heard, and its own `STATS` line at the end, `of=` being the
-POLLs it answered (the warm-up included) and `ok=` the REPORTs it
-sent, then its `END` line (`polled= answered= report_failed=
+POLLs it heard (END's `polled=`, the warm-up included) and `ok=` the
+exchanges whose REPORT left (END's `answered=`), then its `END` line (`polled= answered= report_failed=
 reply_late=`). The initiator's `ok=` is the count of its records with
 `status=ok`.
 
 `STATS` also accounts for what the receiver took. `rx_frames=` counts
 the frames delivered, and the `drop_` keys say why each one not waited
-for was set aside. `rx_rejected=` counts the receptions the chip
+for was set aside. A frame a wait examined is blamed on the first
+check it fails, in this order:
+
+| Key            | The frame                                            |
+| :------------- | :--------------------------------------------------- |
+| `drop_foreign` | no probe mark (`dwp`): another program's traffic     |
+| `drop_short`   | the probe's, too short for a header                  |
+| `drop_type`    | the probe's, another kind of frame than awaited      |
+| `drop_dst`     | the probe's, addressed to another node               |
+| `drop_src`     | the probe's, from another node than awaited          |
+| `drop_seq`     | the probe's, of another exchange                     |
+| `drop_short`   | the probe's, too short for the awaited payload       |
+
+`drop_unwatched` is a frame no wait examined, `drop_overrun` one
+overwritten before it was read. `rx_rejected=` counts the receptions the chip
 rejected (a bad header or CRC, an SFD timeout, a lost Reed-Solomon
 sync), which never reach `rx_frames`. So a lost REPORT shows as one more rejection when it
 arrived unreadable, and as nothing at all when it never arrived.
@@ -720,9 +741,9 @@ in the order a frame meets the checks, and sum to it:
 | `rej_cut`      | none       | good, but its timestamp run was cut short  |
 
 Every line ends with its provenance, in one order: `node=` (the
-`--node` name), `role=`, `end=` for the two ends of the ranging
-exchange (`role=twr end=init`, `role=twr end=resp`; no other role
-prints `end=`), then `run=`, the run's id: `--run`, or by default the
+`--node` name), `role=`, `end=` for the roles with two ends
+(`role=twr end=init`, `role=twr end=resp`, `role=seq end=send`,
+`role=seq end=receive`; no other role prints `end=`), then `run=`, the run's id: `--run`, or by default the
 UTC time to the second and the node (`20261215T143201-rpi-a`), so that
 the two ends' logs of one run join by hand.
 
@@ -793,8 +814,10 @@ init_ivl_ppm = ((t_rf - t_rp) / (t_sf - t_sp) - 1) × 10^6
 The responder's interval over the initiator's, each a 40-bit
 difference taken with the counter's wrap; it is `-` when one of the
 four instants is missing. The initiator's receiver is on from the end
-of the POLL until the RESPONSE arrives, and off from then until the
-FINAL goes out (the reply delay); the chip's clock runs at a different
+of the POLL until the RESPONSE arrives. Single buffered, it is off from
+then until the FINAL goes out (the reply delay); double buffered, the
+driver puts it back up after the RESPONSE and the FINAL's send takes it
+down. The chip's clock runs at a different
 rate in each state (`DW1000.md`), so the interval mixes both.
 
 The `STATS` line of the initiator carries the same method across the
@@ -863,9 +886,11 @@ alone says what ran, how and with what result:
 └──────────────────┴─────────────────────────────────────┴──────────────────┘
 ```
 
-`SETUP` and `PARAMS` go straight to the line sink before anything is in
-flight; the role's lines and `END` go through the run's buffer, `END`
-last (`include/dw1000/probe/run.h`).
+`SETUP` and `PARAMS` (its `cmd_part` lines included) go straight to
+the line sink before anything is in flight, and so do the responder's
+`READY` and the `CIR` lines, written between exchanges; the role's other
+lines and `END` go through the run's buffer, `END` last
+(`include/dw1000/probe/run.h`).
 
 Every role's first line is `SETUP`, the radio the run had, read back
 off the chip (`pac` apart, which the chip holds only as a tuned word, so
@@ -883,11 +908,15 @@ on (`bitters_version()`, the library linked), `firmware=` a board's
 commit, which stands on a board for what it runs on, `host=` a host's kernel, `sched=` its
 scheduling as the kernel has it (`fifo/48`, `rr/10`, `other`), and
 `governor=` a Pi's CPU frequency governor; `-` where the platform has
-none.
+none. `tx_power_db=` is `off` when the chip's output is disabled, on
+`SETUP` and `STATS` alike; `tx_power_req_db=` is `auto` when no
+`--power` was given.
 
 Right after it comes `PARAMS`: every value the role ran with, the
-defaults filled in, units in the key names; then the command as typed,
-on `PARAMS cmd_part=I/N` lines of its own, 160 octets of it a line,
+defaults filled in, units in the key names; then the command, its argv
+rebuilt word by word, the program included, a word quoted for a POSIX
+shell when it needs it (1023 octets at most on the Pi; a longer one is
+refused, exit 1), on `PARAMS cmd_part=I/N` lines of its own, 160 octets of it a line,
 each part between single quotes (a quote inside it written `'\''`):
 a POSIX shell reading each value gets its part back, and the parts
 joined in order give the command:
@@ -939,17 +968,25 @@ results as keys:
 | `check` | `result checks ok failed skipped` |
 | `rxclear` | `result reason parts landed` |
 
-`failed=1` is a run whose receiver did not start after its `SETUP` line;
-a run refused before it (a value the role cannot run) writes no line,
-says why on stderr and exits 2. The shell prints no summary of its own.
+On `rx`, `seq receive` and `dsend --io`, `failed=1` is a run whose
+receiver did not start after its `SETUP` line. `check`'s `failed=` is
+the count of checks that failed. A run refused before `SETUP` writes no
+line and says why on stderr: a command the parser or the radio check
+refuses exits 1, one refused once the chip is up (a `--jitter` past the
+gap less the airtime, a failed bring-up) exits 2. The shell prints no
+summary of its own.
 
 After the radio, the line says what the run read with: `dblbuff` and
 `rxauto` from the driver's configuration, `send` (`immediate` or
 `delayed`, or `-` for a role that sends nothing) and `cir` (0 or 1)
-from the role, which knows them and the chip does not. The two-way
-exchanges and `tx` send immediately, `dsend` and `seq send` send
-delayed, `spitime` sends immediately (its delayed sends are taken back
-before their instant), `rx`, `temperature` and `seq receive` send nothing, and `cir` is 1 for a two-way run given
+from the role, which knows them and the chip does not. `send` is one
+value a role, not each frame's: the two-way exchanges and `tx` print
+`immediate`, `dsend` and `seq send` `delayed`, `spitime` `immediate`
+(its delayed sends are taken back before their instant), `rx`,
+`temperature` and `seq receive` `-`. `twr resp` prints `immediate`
+under `--reply-lead` too, where `reply=` says how RESPONSE went, and
+`seq send` prints `delayed` though its I frames go at once, which each
+`SEQTX` line's `kind=` says. `cir` is 1 for a two-way run given
 `--cir`, 0 everywhere else. A run given `--len` (twr, tx, seq send)
 adds `len=` after `cir=`, the padded length in octets; a run without
 it has no `len=` key.
@@ -957,8 +994,10 @@ it has no `len=` key.
 The roles a node runs alone emit `TEMP` lines instead: `elapsed_s=`,
 the die in hundredths of a degree (`temp_cdeg=`), the supply in
 millivolts (`vbat_mv=`), at the start, once a second and at the end. Under `--settle`, `rx` and `temperature` emit a
-`SETTLE` line per window in their place, closing on `state=settled` or
-`state=gave-up`. A reading the driver refuses is no line and feeds no
+`SETTLE` line per window in place of the once-a-second lines, closing on
+`state=settled` or `state=gave-up`; the first and the last `TEMP`
+lines stay. `temperature`'s `samples=` counts its `TEMP` lines, a
+`SETTLE` line being no sample. A reading the driver refuses is no line and feeds no
 window; a settle run gives up at its give-up time by the clock all the
 same. The `TEMP` lines of `rx`, and of `dsend` under `--io`, are
 all read with the receiver on, the first after it is started and the
@@ -995,8 +1034,8 @@ TEMP elapsed_s=270.1 temp_cdeg=3378 vbat_mv=3297 rx_frames=0 rx_rejected=0 rx_ov
 END failed=0 elapsed_s=270.1 received=0 rejected=0 overruns=0 settle=settled node=rpi-d role=rx run=-
 ```
 
-`spread` is the largest minus the smallest of the last four window
-means, and the die is settled when it is below the threshold; why
+`spread` is the largest minus the smallest of the last
+`--settle-windows` window means (4 by default), and the die is settled when it is below the threshold; why
 means and not readings, and why the spread and not each step, is in
 [`DESIGN.md`](DESIGN.md) and `include/dw1000/probe/settle.h`. Each role
 ends with its `END` line. For `tx`, a send not started is `busy=` (the
@@ -1004,8 +1043,8 @@ previous frame still pending) or `refused=` (for `dsend`, `late=` too),
 and `behind=` the frames behind their slot. For `rx`, `received=` and `rejected=` separate
 corrupt frames from no frames, and `overruns=` counts the times both
 buffers were held and frames were lost: the chip overruns only when
-`RXAUTR` re-enables the receiver, which the Unix shell leaves off, so
-it counts only on a node set otherwise.
+`RXAUTR` re-enables the receiver, off by default on the Unix shell, so
+it counts only under `--rxauto`.
 
 `status` names the first link that failed in the chain POLL, RESPONSE,
 FINAL, REPORT, the instants, the arithmetic, so that an attempt that
@@ -1064,18 +1103,23 @@ base64 (RFC 4648, with its padding), about 5.4 KB a line, not meant to
 be read by eye. A node keeps two CIRs an exchange, which is what it
 receives; a frame past them (a stale one of another exchange, accepted
 before the wait looked at its number) is still a line, `len=0 data=-`,
-a lost CIR.
+a lost CIR. Up to eight frames an exchange keep their `xseq`, `frame`,
+`fp_index` and `rxpacc`; past eight, the line has
+`xseq=- frame=- fp_index=- rxpacc=-` too.
 
 The cost is in the exchange. The accumulator reads as zeros while the
 receiver is on ([`../DW1000.md`](../DW1000.md)), so the read happens in
 `rx_ok` with the receiver off, double buffered turning it off and back
 on, and a read of the whole accumulator is about 1.7 ms of SPI on a Pi
-at 20 MHz. The reply delays grow by that much, the timing the distance
-estimates rest on moves with them, and a CIR run is not comparable with
-a run without: the `SETUP` line's `cir=` tells the two apart. The
-responder's read of the POLL, below, lengthens `reply1`; the
-initiator's of the RESPONSE lengthens `reply2` the same way, in a
-four-frame exchange.
+at 20 MHz. The frame's RX timestamp and host time are taken before the
+read. An `immediate` reply grows by the read, and the timing the
+distance estimates rest on moves with it. A `lead` or `wait` reply is
+still timed from the frame, so the read takes from its margin instead,
+and a `lead` start it leaves past is refused as late. A CIR run is not
+comparable with a run without: the `SETUP` line's `cir=` tells the two
+apart. Under `immediate`, the responder's read of the POLL, below,
+lengthens `reply1`; the initiator's of the RESPONSE lengthens `reply2`
+the same way, in a four-frame exchange.
 
 ```text
 the responder, double buffered
@@ -1173,8 +1217,9 @@ then the frame written and sent at once. It is the history of a frame
 sent after a reception, the one twr's `--listen` puts before a frame
 of the exchange, here with no cap but 40ms each; the receiver's `rej_`
 counts say whether the frames after it decode. With `--len` every
-frame of the cycle is that long, padded after its fields, so that the
-question is asked of a long frame:
+frame of the cycle is `--len` octets or its own 19, whichever is more,
+padded after its fields (14 to 18 leave the frames as they are), so
+that the question is asked of a long frame:
 
 ```sh
 probe --node=rpi-d seq receive 60s > rx.log
@@ -1260,7 +1305,9 @@ the same by the first reason the chip gave, the `STATS` line's seven
 PHY header), `rej_rfsl` (the Reed-Solomon decoder lost sync), `rej_fce`
 (the CRC), `rej_lde` (the leading edge), `rej_filtered`, `rej_cut` (a
 frame whose timestamp was cut). A frame of the cycle that has no
-`SEQRX` line was not heard or was rejected.
+`SEQRX` line was not sent (its `SEQTX` `status=` other than `ok` or
+`aired`), was overwritten in the receiver (`overrun=` on its `END`), or
+was not heard or rejected.
 
 The analyser reads the two logs (any other line is skipped).
 Its output, on the emulation's logs of a run without `--listen`, where
@@ -1292,24 +1339,24 @@ method's), then the events' mean off time (`off_ms`) and the median
 advance over it (`rate_off_ppm`). `unreceived` and `unpaired` list the
 frame numbers the receiver missed and the events left outside a pair;
 `damaged`, the numbers of the lines of each log skipped because they do
-not parse (a key that lost its `=`, a stamp that lost a digit), which a
-console that drops characters produces.
+not parse (a key that lost its `=`, a stamp no longer a number), which
+a console that drops characters produces. A stamp that lost a digit and
+is still a number parses, and enters the analysis.
 X is listed at the lead it fired with, so its `rate_ppm` is over 2 ms
 though its receiver was off about 17 ms; its `rate_off_ppm` is over the
 17 ms. A short off time magnifies the stamps' noise: V's 113 us above
 turns 0.01 ns into 0.09 ppm.
 
-Every figure is a median, and the drift each pair takes is the median
-of the control pairs within 0.5 s of it (the run's, when none is that
-close: a cycle over 1 s). A few pairs per run are far
-off: a stamp taken on a wrong edge, or a control gap the sender's
-receiver spent off because a frame it heard stopped it, which gains the
-whole effect. A mean carries them: two runs a minute apart whose medians
-agree to 0.2 ns gave means 20 ns apart, and control pairs that jumped,
-averaged into the drift, took a quarter off every advance. An outlier
+Every figure but `off_ms`, a mean, is a median, and the drift each
+pair takes is the median of the control pairs within 0.5 s of it (the
+run's, when none is that close: a cycle over 1 s). A few pairs per run
+are far off: a stamp taken on a wrong edge, or a control gap the
+sender's receiver spent off because a frame it heard stopped it, which
+gains the whole effect. A mean carries them, and a control pair that
+jumped, averaged into the drift, takes a share off every advance. An outlier
 lies more than 5 spreads, and at least 1 ns, from the median; it is
 counted, not removed. The interval is distribution free, from the
-values of rank r = ⌊n/2 − 0.98 √n⌋ + 1 and n + 1 − r, as many ranks
+values of rank r = max(1, ⌊n/2 − 0.98 √n⌋ + 1) and n + 1 − r, as many ranks
 from either end. A condition with many outliers, or an
 interval wider than its spread, is a run to look at before its median
 is quoted.
@@ -1318,8 +1365,9 @@ Several receivers can listen to one sender (`seq receive` on each);
 their logs follow the sender's, `seq-analyse.rb tx.log rx1.log
 rx2.log`. Each is analysed on its own, under its path, then together:
 per further receiver and condition, its advance less the first's, pair
-by pair over the pairs both made, with the same columns (`rx` the
-receiver's place). The advance is the sender's, so the difference is 0
+by pair over the pairs both made, under
+`rx kind lead_ms pairs out median_ns ci95_ns spread_ns` (`rx` the
+receiver's place; no `rate_ppm`, `off_ms` or `rate_off_ppm`). The advance is the sender's, so the difference is 0
 within the stamps' noise; one that is not is on a receiver's side.
 
 The off time is measured by the sender on its own host clock, from the
@@ -1378,7 +1426,8 @@ probe --node=rpi-b spitime events 1000 > events.log
 
 The clock is the host's: the port's cycle clock, or `dw1000_now()`.
 The `empty` line's median, the clock's own cost, is taken off every
-other sample, floored at 0.
+other sample, floored at 0, but those of `eof2cb_rx`, `eof2cb_tx` and
+`turnaround`, which stay raw.
 
 For `spitime events`, run a sender on another node for the whole run,
 `probe tx` at a short gap. Before its operations either set listens
@@ -1410,7 +1459,7 @@ SPIOP op=rxframe call=dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw100
 | `clock`    | `host`: the samples are timed on the host's clock            |
 | `clock_hz` | the host clock's rate: the port's cycle clock, or 1000000 for `dw1000_now()` |
 | `clock_kind` | `elapsed`: the clock runs while the core sleeps (the Pi's, the chip's, a Zephyr counter the devicetree chooses); `cpu`: it counts the CPU's own time only (a Cortex-M DWT, stopped in WFI) |
-| `frame`    | 1 when a frame was received before the operations, else 0   |
+| `frame`    | 1 when the listen before the operations took a frame (two double buffered), else 0 |
 | `opt`      | the build's optimisation (`build.sh`'s `OPT`); `-` when unknown |
 | `sched`    | `rt` under a real-time policy (`--rt`), `other` not, `-` unknown |
 | `governor` | the CPU frequency governor of the CPU the probe runs on; `-` when unknown |
@@ -1425,7 +1474,7 @@ SPIOP op=rxframe call=dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw100
 | `other`    | the line's samples of an event pass that reported something else than its event, the pass's time kept |
 | `aired`    | the line's samples of a delayed send taken back so near its instant, or after it, that it may have gone on the air (a host stall) |
 | `floored`  | the line's samples faster than the `empty` median, whose net time reads 0 |
-| `median_ns`, `p99_ns` | net of the `empty` median, nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
+| `median_ns`, `p99_ns` | net of the `empty` median (raw for `eof2cb_rx`, `eof2cb_tx`, `turnaround`), nearest rank: the ceil(n/2)-th and the ceil(0.99 n)-th sample |
 | `min_ns`, `max_ns` | the fastest and the slowest sample, net             |
 
 `driver`, `app` and `firmware` are the seq banner's. A path is a
@@ -1457,7 +1506,7 @@ time the pass's own on the host clock.
 
 With `--rearm-stamp`, the driver dates each receiver re-enable its event
 pass makes, one SPI access more a frame, and `spitime events` ends on
-one `REARM` line over the frames the probe's full read-out took (those
+one `REARM` line, before `END`, when the driver dated any, over the frames the probe's full read-out took (those
 of `rxpass`, and of the listen before the operations):
 
 ```text
@@ -1504,9 +1553,11 @@ probe --node=rpi-d check --force         # a chip that fails the bring-up
 The probe checks the reset line and identifies the chip before any role
 ("Reading the output"), and stops when either fails. `--force` makes
 `check` go on past that, with a warning, so that a node whose bring-up
-fails can still be diagnosed: `reset` then fails, the bus checks run,
-and the five that need an initialised chip (`spi_rx`, `spi_tx`, `irq`,
-`clock`, `tempvbat`) skip with `reason=no-init`.
+fails can still be diagnosed: `reset` then fails and the bus checks
+run. `reset` brings the chip up again; the five that need an
+initialised chip (`spi_rx`, `spi_tx`, `irq`, `clock`, `tempvbat`) run
+when that took it (`init=ok`), and skip with `reason=no-init` when it
+did not.
 
 The checks, in this order:
 
@@ -1611,8 +1662,10 @@ one check failed, 0 otherwise: a node a script may measure exits 0.
 
 What the event pass's status clear does to a frame that completed after
 its receiver enable, both buffers held: a measurement of the chip, not
-a verdict. One node, double buffered with `RXAUTR` clear (the default,
-`--dblbuff --no-rxauto`), and a sender on the air: run `probe tx` on
+a verdict. One node, double buffered with `RXAUTR` clear, which
+`rxclear` runs with by default (it takes `--dblbuff` and
+`--no-dblbuff`, not `--rxauto` or `--no-rxauto`), and a sender on the
+air: run `probe tx` on
 another node, at a short gap, for the whole run.
 
 ```sh
@@ -1630,7 +1683,7 @@ Seven parts, 10 trials each, one `RXCLEAR part=` line each:
 | `release_rxoff` | the same, B's buffer cleared in full, receiver off, before the first toggle |
 | `clear_up`      | `release`, then a full clear in that state and `IRQS` and the pin read again |
 | `decode`        | `SYS_STATUS` polled until `RXDFR`, `SYS_TIME` read at once, against the frame's end on the air |
-| `off`           | the off `dw1000_txrx_off()` writes (`SYS_MASK` 0, `TRXOFF`, a clear of every event, the pointers aligned only when apart with no frame), with both buffers held; then an enable and a frame D waited for: the chip's answer, not the driver's |
+| `off`           | an off written by hand (`SYS_MASK` 0, `TRXOFF`, a clear of every event, the pointers aligned only when apart with no frame), with both buffers held, without the release of both buffers `dw1000_txrx_off()` makes there; then an enable and a frame D waited for: the chip's answer, not the driver's |
 
 A frame not there within 50 ms leaves its trial out of its part. With
 none in the first trial's wait, the run measures nothing; nor does it
@@ -1645,9 +1698,9 @@ RXCLEAR trials=10 landed=0 lost=- kept=- w1=- w2=- w3=- reason=no-frames result=
 |--------------|--------------|-------------------------------------------------------------|
 | `part`       | every part   | the part, as in the table above                             |
 | `trials`     | every part | trials made per part, 10; `-` when skipped before the first  |
-| `landed`     | every part | trials in which both frames landed                          |
+| `landed`     | every part | trials in which both frames landed; `decode`: trials whose frame came and whose time was not before its end |
 | `lost`, `kept` | `full`, `narrow` | of them, those whose frame C shows no `RXFCG` once the host is on it (lost to the clear, the stalled receiver's state) and those where it does |
-| `w1`, `w2`, `w3` | `full`, `narrow`, `off` | `full`, `narrow`: the part's first landed trial's `SYS_STATUS` low 32 bits, before the clear, after it, after the toggle; `off`: after the off, and once D came or the wait ended; `-` when none landed |
+| `w1`, `w2`, `w3` | `full`, `narrow`; `off` `w1`, `w2` only | `full`, `narrow`: the part's first landed trial's `SYS_STATUS` low 32 bits, before the clear, after it, after the toggle; `off`: after the off, and once D came or the wait ended; `-` when none landed |
 | `irqs`, `pin` | `release`, `release_rxoff`, `clear_up` | trials in which `SYS_STATUS` `IRQS`, and the IRQ pin within 10 ms, read high back on B's buffer; `pin=-` with no pin the port reads. `release`: B's flags outlived the toggle; `release_rxoff`, B's buffer cleared first: high says the line comes from the chip's live record of C, not from the buffer |
 | `w`          | `release`, `release_rxoff`, `clear_up` | the first landed trial's `SYS_STATUS` low 32 bits back on B's buffer, `RXFCG` alone unmasked |
 | `after_irqs`, `after_pin`, `w_after` | `clear_up` | after the full clear in that state: trials in which `IRQS`, and the pin after 10 ms, still read high, and the first trial's word; both 0 says a status clear lets the line fall |
@@ -1701,40 +1754,46 @@ option of a command line on the `PARAMS` line made from it.
   rule (a still die, a die dithering a whole LSB between readings, a
   steady climb the rule must refuse), and the CIR line's base64,
   against `port/emulation`, with no radio at all.
-- **exchange**: the roles against `port/emulation`: that a responder
-  run nobody polls *ends* rather than hanging, and that its `STATS`
-  line says what it heard and why none of it was used; that an
-  initiator, against a stand-in responder, resolves a four-frame and a
-  single-sided exchange and records the responder's numbers as REPORT
-  brought them, and records `no-report` and `no-response` when those
-  frames do not come; that `--len` puts each end's frames on the
-  medium at the padded length, and their own length without it, the
-  far end taking them and the initiator's records unchanged but for
-  the stub's clock; that the responder's three reply modes complete,
-  single and double sided, its `TWRR` line and REPORT carrying the
-  mode, a `lead` RESPONSE's `t_sr` being `t_rp` plus the lead on the
-  512-tick grid plus the antenna delay and a `wait` one at least the
-  reply time after it, a `lead` already past counted late, a reply
-  time out of range refused, and the initiator printing the mode
-  REPORT brought; that `tx` is
-  told of every frame it sent; that `dsend` sends each one delayed,
-  zeroes the driver's too-late counters first and counts a frame whose
-  retry was refused too, counts a send refused as busy apart, refuses
-  `--io` without keep-on and with it hears more frames than it sends,
-  and none without `--io`, runs under a stress it stops after, and ends
-  on the driver's counters and latency figures; that `rx` counts
-  received and rejected frames apart, that `rx --settle` ends on the rule's verdict, and that
-  `temperature` samples as asked and `temperature --settle` ends on the
-  rule's verdict, its SETTLE lines no sample; and that the radio options take what
-  the driver takes and refuse what it refuses, the combination
-  included, and that the `SETUP` line follows a reconfiguration; and,
-  built a third time with the accumulator read, that CIR mode writes
-  each end's two CIR lines an exchange between exchanges, with the
-  content the model's accumulator was given, single and double
-  buffered, and a third frame as a lost CIR, where the default build
-  refuses the mode. It overrides the POLL budgets,
-  because a gate cannot prove a wait terminates by waiting out a
-  sixty-second one.
+- **exchange**: the roles against `port/emulation`. It overrides the
+  POLL budgets, because a gate cannot prove a wait terminates by
+  waiting out a sixty-second one. It checks:
+  - a responder run nobody polls *ends* rather than hanging, its
+    `STATS` line saying what it heard and why none of it was used;
+  - an initiator, against a stand-in responder, resolves a four-frame
+    and a single-sided exchange and records the responder's numbers as
+    REPORT brought them;
+  - the initiator records `no-report` and `no-response` when those
+    frames do not come;
+  - `--len` puts each end's frames on the medium at the padded length,
+    and their own length without it, the far end taking them and the
+    initiator's records unchanged but for the stub's clock;
+  - the responder's three reply modes complete, single and double
+    sided, its `TWRR` line and REPORT carrying the mode;
+  - a `lead` RESPONSE's `t_sr` is `t_rp` plus the lead on the 512-tick
+    grid plus the antenna delay, and a `wait` one at least the reply
+    time after it;
+  - a `lead` already past is counted late, a reply time out of range
+    refused, and the initiator prints the mode REPORT brought;
+  - `tx` is told of every frame it sent;
+  - `dsend` sends each frame delayed, zeroes the driver's too-late
+    counters first and counts a frame whose retry was refused too;
+  - `dsend` counts a send refused as busy apart;
+  - `dsend` refuses `--io` without keep-on, with it hears more frames
+    than it sends, and hears none without `--io`;
+  - `dsend` runs under a stress it stops after, and ends on the
+    driver's counters and latency figures;
+  - `rx` counts received and rejected frames apart, and `rx --settle`
+    ends on the rule's verdict;
+  - `temperature` samples as asked, and `temperature --settle` ends on
+    the rule's verdict, its SETTLE lines no sample;
+  - the radio options take what the driver takes and refuse what it
+    refuses, the combination included;
+  - the `SETUP` line follows a reconfiguration;
+  - built a third time with the accumulator read, CIR mode writes each
+    end's two CIR lines an exchange between exchanges, with the content
+    the model's accumulator was given, single and double buffered, and
+    a third frame as a lost CIR;
+  - the default build refuses CIR mode.
 - **seq** (the seq role's test, `tests/probe/seq.c`): the
   seq role against `port/emulation`, one model playing the sender, then
   the receiver: that three cycles put on the air every frame of the
@@ -1757,36 +1816,41 @@ option of a command line on the `PARAMS` line made from it.
   double buffered, before and after a frame; that single buffered,
   after a frame, the octets are the table of `DESIGN.md`; that every
   sample, seen raw and net through a second hook, is net of the `empty`
-  median, floored at 0; that a count of 0 or above 1000 is refused,
+  median, floored at 0, but `eof2cb_rx`, `eof2cb_tx` and
+  `turnaround`'s, kept raw; that a count of 0 or above 1000 is refused,
   nothing emitted; and that `spitime events` with the driver's re-arm
   stamp ends on one `REARM` line holding every frame of `rxpass`, and
   `spitime calls` writes none.
 - **check**: the check and rxclear roles against `port/emulation`,
   built with the model's test hooks and the port's speed switch and
-  SPI read wrapped by the linker: that a sound node passes the checks
-  in order, `spi_tx` skipped, each DEV_ID read at the speed its line
-  names,
-  nothing sent, the chip's mask, configuration and radio as found, and with no reset
-  line `reset` skipped and EUI, DX_TIME and USR_SFD restored; that
-  DEV_ID read all ones, all zeros or with a bit stuck fails `spi_read`
-  and `speeds`, each read counted by its kind (and `spi_rx`, which
-  reads DEV_ID too); that a bit stuck on
-  EUI fails `spi_write`, on USR_SFD `spi_long`, the first wrong octet
-  named; that a chip answering with its reset held fails `reset`; that
-  an IRQ line stuck low or high fails `irq`, and no IRQ line or CPLOCK
-  clear skips it, through the emulation port's own line read and a
-  model hook that holds the line; that with SYS_MASK read back all
-  ones the mask written back is still the driver's; that `spi_rx`
-  passes on a sound model and `spi_tx` skips without `--air`, nothing
-  sent; that with `--air` `spi_tx` passes, every send completed by the
-  test's medium and counted by it; that DEV_ID damaged only while the
-  model receives fails `spi_rx` alone, and only while it transmits
-  `spi_tx` alone, `spi_read` and `speeds` passing (the model's SPI
-  fault hook, conditioned on its state); that 0 reads or more than
-  10000000 are refused, nothing emitted; that `rxclear` on a sender's
-  air runs every
-  part, each reading as the bench measured, and skips single buffered
-  and with no sender.
+  SPI read wrapped by the linker. It checks:
+  - a sound node passes the checks in order, `spi_tx` skipped, each
+    DEV_ID read at the speed its line names, nothing sent, the chip's
+    mask, configuration and radio as found;
+  - with no reset line, `reset` is skipped and EUI, DX_TIME and
+    USR_SFD restored;
+  - DEV_ID read all ones, all zeros or with a bit stuck fails
+    `spi_read` and `speeds`, each read counted by its kind (and
+    `spi_rx`, which reads DEV_ID too);
+  - a bit stuck on EUI fails `spi_write`, on USR_SFD `spi_long`, the
+    first wrong octet named;
+  - a chip answering with its reset held fails `reset`;
+  - an IRQ line stuck low or high fails `irq`, and no IRQ line or
+    CPLOCK clear skips it, through the emulation port's own line read
+    and a model hook that holds the line;
+  - with SYS_MASK read back all ones, the mask written back is still
+    the driver's;
+  - `spi_rx` passes on a sound model, and `spi_tx` skips without
+    `--air`, nothing sent;
+  - with `--air`, `spi_tx` passes, every send completed by the test's
+    medium and counted by it;
+  - DEV_ID damaged only while the model receives fails `spi_rx` alone,
+    and only while it transmits `spi_tx` alone, `spi_read` and
+    `speeds` passing (the model's SPI fault hook, conditioned on its
+    state);
+  - 0 reads or more than 10000000 are refused, nothing emitted;
+  - `rxclear` on a sender's air runs every part, each reading as the
+    bench measured, and skips single buffered and with no sender.
 - **options**: the grammar. The library's table (`src/args.c`), read
   row by row so that a row added is checked with no line of the test:
   each default leaves the defaults as they were, each option accepted

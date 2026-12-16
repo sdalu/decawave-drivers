@@ -108,7 +108,7 @@ are this instrument's own (\cref{fig:exchange-ds}).
   \label{fig:exchange-ds}
 \end{figure}
 
-Three consequences are built in, not discovered.
+Three consequences follow from the design.
 
 \begin{description}
   \item[Six instants, three of them carried in a frame.] $t_{sp}$,
@@ -205,8 +205,13 @@ POLL's reception, reached two ways (\cref{tab:exchange-reply}).
 
 \begin{description}
   \item[Why.] At one reply time the two modes differ in the mechanism
-    only: a DX\_TIME against a host wait. A delayed send is armed from
-    IDLE, so the responder's receiver is off for the whole lead, and the
+    only: a DX\_TIME against a host wait. The stamps span the whole
+    lead; the receiver is off for less. Every send's preparation turns
+    the receiver off, and a delayed send is armed from IDLE. Double
+    buffered, the driver has the receiver up again from POLL's reception
+    until that preparation; single buffered, it is off from POLL on. In
+    \texttt{lead} the preparation follows POLL at once, so the receiver
+    is off for the lead less the host's handling of POLL, and the
     receiver-off step of the clock (\texttt{DW1000.md}, ``The clock runs
     at one rate with the receiver on and another with it off'')
     lengthens $\mathrm{reply}_1$ and shortens both double-sided
@@ -302,8 +307,10 @@ alone. Taken verbatim, any probe on the channel would answer any other
 probe's POLL, and the requirement not to collide with the production nodes
 would be unfulfillable. The probe therefore adds a peer field to the frame
 header and filters on it (\cref{fig:frame-header}). Like the departures of
-\cref{sec:record-departures}, it is stated in the record rather than
-discovered from a distance that makes no sense.
+\cref{sec:record-departures}, it is stated in the run's log rather than
+inferred from a distance that makes no sense: the TWR record carries no
+address, and the \texttt{PARAMS} line does, \texttt{own\_addr} on both
+ends and \texttt{peer\_addr} on the initiator's.
 
 \section{Start ordering}\label{sec:exchange-start}
 
@@ -341,7 +348,7 @@ hangs. A wait that runs out ends the run: before any POLL it means nobody
 came; after one, that the initiator has finished.
 
 The responder's count is therefore a ceiling. It counts every POLL the
-responder answers, the initiator's warm-up included, which the responder
+responder hears, the initiator's warm-up included, which the responder
 cannot tell from the rest. It must be at least the initiator's count plus
 its warm-up, or the initiator's last exchanges go unanswered. The
 responder's \texttt{END} line, \texttt{polled=} the POLLs it heard and

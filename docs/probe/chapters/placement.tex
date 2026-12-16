@@ -27,7 +27,7 @@ the driver it characterises, with one thin shell per platform outside it
 
 \section{Why here}\label{sec:placement-why}
 
-Three reasons, all already true of the repository.
+Three reasons, each a fact of the repository.
 
 \begin{enumerate}
   \item \textbf{The subject matter is here.} \texttt{docs/} holds the
@@ -38,7 +38,7 @@ Three reasons, all already true of the repository.
     Everything the probe
     measures is chip characterisation, not swarm protocol.
   \item \textbf{The portability is here.} \texttt{dw1000.cmake} declares
-    seven OSAL ports, written and in use. The driver already builds
+    seven OSAL ports, written and in use. The driver builds
     standalone against \texttt{OSAL=unix}. A Linux port of the probe
     therefore costs a \texttt{main.c}, not a port.
   \item \textbf{One commit is one instrument.} A measurement is
@@ -121,10 +121,14 @@ reasons.
     clock (\texttt{dw1000\_now()}, declared in
     \texttt{<dw1000/dw1000\_time.h>}). It offers \textbf{nothing else}:
     no wait-for-interrupt-or-timeout. The exchange state machine needs
-    both. It takes the clock from the driver's port, through that one
-    header, so its sources stay free of \texttt{<dw1000/dw1000.h>}. Every
-    consumer that needs the wait hand-rolls it as its own condition
-    variable loop. That is \textbf{host
+    both. The probe OSAL takes the clock from the driver's port, through
+    that one header, which is all it includes of the driver: its header
+    (\texttt{<dw1000/probe/osal.h>}) and its ports' sources
+    (\texttt{probe/port/posix}, \texttt{probe/port/zephyr}) stay free of
+    \texttt{<dw1000/dw1000.h>}. The roles' sources, \texttt{exchange.c}
+    among them, include \texttt{<dw1000/dw1000.h>}. The wait is the probe
+    OSAL's own; without it, every consumer would hand-roll it as its own
+    condition variable loop. That is \textbf{host
     glue}, not bench knowledge; in the shells, a second lab would rewrite
     plumbing that has nothing to do with its bench.
 \end{itemize}
@@ -192,7 +196,7 @@ The line is therefore three-way:
     \end{itemize}
   \item[\texttt{probe/port/<port>/osal/}, the host glue.] It knows
     nothing about any bench: wait for an interrupt or a timeout, a sleep,
-    threads and pinning (the tx role's stress runs on them), and the line
+    threads and pinning (the \texttt{dsend} role's stress runs on them), and the line
     sink a record is written to.
   \item[The shell, the values.] It holds:
     \begin{itemize}
@@ -225,6 +229,7 @@ The line is therefore three-way:
     convenience of the console (\cref{sec:interface-buffered}). The roles
     hand every line of a run to an \texttt{emit\_line} callback. They call
     \texttt{dw1000\_emit()} themselves only for \texttt{SETUP},
+    \texttt{PARAMS} (its \texttt{cmd\_part=} lines included),
     \texttt{READY} and, in CIR mode, the \texttt{CIR} lines between
     exchanges (\texttt{<dw1000/probe/exchange.h>}). The buffer behind
     \texttt{emit\_line}, its size and its dump after the run are the

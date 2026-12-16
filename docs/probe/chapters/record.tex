@@ -16,7 +16,8 @@ groups, in this order:
   \item seven fields of the probe's own (\cref{tab:record-own});
   \item sixteen receive diagnostics, eight per side
     (\cref{tab:record-diag});
-  \item \texttt{xseq} (\cref{sec:record-xseq});
+  \item \texttt{xseq} (\cref{sec:record-xseq}), then \texttt{reply} and
+    \texttt{reply\_us} (\cref{sec:output-twr});
   \item \texttt{status=} and the provenance (\cref{sec:record-departures}).
 \end{enumerate}
 The probe's fields come after the reference's, so a positional reader of
@@ -141,22 +142,23 @@ eight \texttt{resp\_} fields first.
     from, so a reader can redo them, or compute another.
   \item Each has its own presence bit and prints \texttt{-} when its
     frame's values never reached the record.
-  \item The responder's eight travel in REPORT, words 8 to 15 after the
-    presence word, taken when the POLL was captured.
+  \item The responder's eight travel in REPORT, payload octets 25 to 40, right
+    after the presence word at 23, taken when the POLL was captured.
 \end{itemize}
 
 \section{The exchange number: \texttt{xseq}}\label{sec:record-xseq}
 
-The last of the probe's own fields is the exchange number the frames
-carried, \texttt{xseq}.
+After the diagnostics comes the exchange number the frames carried,
+\texttt{xseq}, then \texttt{reply} and \texttt{reply\_us}.
 \begin{itemize}
   \item \texttt{seq} counts the recorded attempts.
   \item \texttt{xseq} counts every attempt, the warm-up included, and is
     what the frame header carries, on 32 bits.
 \end{itemize}
 
-Every frame of an exchange carries \texttt{xseq}, and each end matches on
-all 32 bits. A frame of an exchange 256 attempts earlier is therefore not
+Every frame of an exchange carries \texttt{xseq}. The responder takes a
+POLL whatever its \texttt{xseq}, and the exchange number from it; every
+later frame of the exchange is matched on all 32 bits. A frame of an exchange 256 attempts earlier is therefore not
 taken for the current one, and the two ends' accounts of one exchange can
 be joined on it. Both ends must share the header: a probe of either side
 built without it does not match the other's frames.
@@ -245,15 +247,22 @@ an instrument it is, because nothing else in the record would reveal it.
 That class includes a board whose DW1000, after a flash, reports no
 transmissions until it is power-cycled.
 
-So the probe does one SPI read per run, as a cheap assertion that the
+So the probe reads \texttt{TX\_POWER} back, as a cheap assertion that the
 radio is configured as assumed. \texttt{dw1000\_tx\_get\_power()} and
-\texttt{dw1000\_tx\_power\_to\_05db()} exist in the driver for it. The
-\texttt{STATS} line reports the read-back value and says it was read, so a
-later reader knows which it is.
+\texttt{dw1000\_tx\_power\_to\_05db()} exist in the driver for it.
+\begin{itemize}
+  \item The \texttt{SETUP} line's \texttt{tx\_power\_db} is read back
+    when the line is made, through \texttt{dw1000\_get\_radio\_state()}.
+  \item The twr \texttt{STATS} line takes a fresh read at the end of the
+    run: \texttt{tx\_power\_db} is that read-back, the applied value
+    (\texttt{off} for the output turned off), and
+    \texttt{tx\_power\_req\_db} is the value the driver was configured
+    with (\texttt{auto} for the automatic setting).
+\end{itemize}
 
 \section{Radio configuration parity}\label{sec:record-parity}
 
-Radio configuration parity is not a formality. A field that differs
+A field that differs
 between the probe and the production stack fails in one of two ways, and
 how each is caught says what to build (\cref{tab:record-parity}).
 

@@ -39,7 +39,8 @@ For two immediate frames $a$ and $b$, both heard:
   \item The pairs with nothing between are the control, and come out at 0.
   \item The first rate is the advance over the lead the event's frame carries, in \unit{ppm} (\texttt{rate\_ppm}).
   \item The second is the advance over the time the sender's receiver was off before the frame (\texttt{rate\_off\_ppm}), which the sender measures on its host clock under \texttt{--rxon} (\cref{sec:seq-off}).
-        This is the rate the effect is about: X and Y carry a \qty{2}{\ms} lead, W none and the long D \qty{17}{\ms}, and all four follow the same \qty{17}{\ms} off.
+        This is the rate the effect is about: X and Y carry a \qty{2}{\ms} lead and the long D \qty{17}{\ms}; these three and W follow the same \qty{17}{\ms} off.
+        W is sent at once after its idle, and carries that idle as its lead (\qty{17}{\ms}, or the \texttt{--sweep} value): its \texttt{lead\_us}, and the analyser's \texttt{rate\_ppm} denominator, are the idle time.
   \item Time is the 40-bit counter unwrapped by accumulation; it wraps every \qty{17.2}{\s}.
 \end{itemize}
 
@@ -68,7 +69,7 @@ The events separate what the chip does before a frame from how long its receiver
     L & the receiver on LISTEN, then off and idle IDLE (\texttt{--listen}) & at once \\
     \bottomrule
   \end{tabularx}
-  \caption{The frame kinds of a cycle at the default leads. Every event (D to L) follows an I and is followed by one; C never goes on the air.}\label{tab:seq-cycle}
+  \caption{The frame kinds of a cycle at the default leads. Every event (D to L) follows an I and is followed by one; C is armed and taken back, never re-armed.}\label{tab:seq-cycle}
 \end{table}
 
 \begin{lstlisting}[style=out]
@@ -79,14 +80,15 @@ I  D  I  X  I  D  I  [Y  I  W  I]  [C  I]  [L  I]  [D  I]...  [W  I]...  [V  I].
   \item X, Y, W and the long D share one receiver-off time, the long lead (\qty{17}{\ms}).
         X and Y differ in what was armed; W and D in whether the frame waited for \texttt{DX\_TIME}; X and D in whether the send was taken back.
         Equal advances say the state of the receiver is what counts, not the send.
-  \item C is X never re-armed: nothing goes on the air, and its pair says whether the counter advances with the receiver off and no send at all; its off time, \qty{15}{\ms}, ends at the \texttt{TRXOFF}.
+  \item C is X never re-armed: taken back in time, nothing goes on the air, and its pair says whether the counter advances with the receiver off and no send at all; its off time, \qty{15}{\ms}, ends at the \texttt{TRXOFF}.
   \item X is taken back the short lead ahead of its first instant, so the short lead is at least \qty{1}{\ms} and below the long one.
         X and C are taken back \qty{15}{\ms} after the host time read just before the arm, so no host delay after it eats the margin; one that went out at its instant all the same is logged \texttt{aired} and left out of the analysis.
   \item D over a sweep of leads puts every lead in one run, so the advance against the off time is one line: its slope the rate, its intercept the part per event. Separate runs each move all their points by an amount of their own.
   \item W over a sweep of idle times says how fast the step comes; V, how fast it goes.
   \item L is the history of a frame sent after a reception, which a twr frame has: the receiver on, a \texttt{TRXOFF}, the radio idle, then the frame written and sent at once.
         Its off time, from the \texttt{TRXOFF} to the start, holds the idle and the writing, as a twr frame's does.
-        With \texttt{--len} every frame of the cycle is padded to that length, so that the receiver's \texttt{rej\_} counts say whether a long frame after that history decodes.
+        Every frame of the cycle is $\max(19, \texttt{--len})$ octets long, CRC included: the frame's own content and CRC take 19, so a \texttt{--len} of 14 to 18 is accepted and leaves the frames unchanged.
+        A longer \texttt{--len} pads every frame to that length, so that the receiver's \texttt{rej\_} counts say whether a long frame after that history decodes.
   \item Every value is an option (\texttt{--leads}, \texttt{--dsweep}, \texttt{--sweep}, \texttt{--onsweep}, \texttt{--listen}, \texttt{--gap}); the table has the defaults.
   \item With \texttt{--rxon} the receiver is started after each completion and stopped before the next frame is written.
         Without it, it is never on but in V and L.
