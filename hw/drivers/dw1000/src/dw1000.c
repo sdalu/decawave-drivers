@@ -681,6 +681,7 @@ void _dw1000_softreset(dw1000_t *dw) {
     dw->rx_reset_due  = 0;
     dw->rx_exposed    = 0;
     dw->rx_enabled_over = 0;
+    dw->rx_fce_handled  = 0;        // no RXFCE record left to stand for
     dw->rx_live_kept    = 0;
     dw->rx_off_status   = 0;
     dw->rx_delayed    = 0;
