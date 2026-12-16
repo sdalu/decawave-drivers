@@ -125,7 +125,7 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
     /* --- positionals, in the order they are typed ---------------- */
     { .name = "own_addr", .metavar = "ADDR", .type = DW1000_PROBE_ARG_ADDRESS,
       .flags = POS, .cmds = TWR, .offset = F(twr.own_addr),
-      .help = "this node's address, hex accepted (0xc939)" },
+      .help = "this node's address, in hex (0xc939)" },
     { .name = "peer_addr", .metavar = "ADDR",
       .type = DW1000_PROBE_ARG_ADDRESS, .flags = POS, .cmds = C(TWR_INIT),
       .offset = F(twr.peer_addr),

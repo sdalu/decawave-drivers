@@ -101,7 +101,7 @@ A name may have several rows, one per meaning: \texttt{--gap} has four (\cref{ta
     listen & \texttt{--listen=400us,100us} & a listen and an idle, the idle \texttt{0us} when left out \\
     enum & \texttt{--io}, \texttt{--io=rearm} & the word; a bare option takes the row's \\
     reply & \texttt{--reply-lead=3ms} & the duration, and the reply mode \\
-    address & \texttt{0xc939} & 0x0001 to 0xffff \\
+    address & \texttt{0xc939} & hex only, 0x0001 to 0xffff \\
     radio & \texttt{--channel=5} & the radio's field, by the driver's rules \\
     power & \texttt{--power=12.5} & 0 to 30.5 on the \qty{0.5}{\dB} grid, or \texttt{auto} \\
     degrees & \texttt{--settle-threshold=0.2} & hundredths of a degree, 0.01 to 655.35 \\
@@ -117,7 +117,7 @@ A name may have several rows, one per meaning: \texttt{--gap} has four (\cref{ta
     \toprule
     Argument & Meaning \\
     \midrule
-    \texttt{own\_addr} & this node's address; hex accepted (\texttt{0xc939}) \\
+    \texttt{own\_addr} & this node's address, in hex (\texttt{0xc939}) \\
     \texttt{peer\_addr} & the responder's address; \texttt{twr init} only, and not \texttt{own\_addr}; \texttt{twr resp} answers whoever polls it and takes none \\
     \texttt{count} & exchanges (\texttt{twr}) or frames (\texttt{tx}, \texttt{dsend}) to run; for \texttt{spitime calls} and \texttt{spitime events}, the samples per operation, 1 to 100000 (\cref{sec:running-spitime}) \\
     \texttt{reads} & \texttt{check}: the DEV\_ID reads of each bus check, 1 to 10000000, 10000 when left out (\cref{sec:running-check}) \\

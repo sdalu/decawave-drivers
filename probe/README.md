@@ -190,7 +190,7 @@ roles:
   power                 read-back: the applied transmit power off the chip
 
 arguments:
-  <own_addr>            twr init, twr resp: this node's address, hex accepted
+  <own_addr>            twr init, twr resp: this node's address, in hex
                         (0xc939); 0x0001 to 0xffff
   <peer_addr>           twr init: the responder's address, not own_addr;
                         0x0001 to 0xffff

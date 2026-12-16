@@ -5017,9 +5017,11 @@ static const char *
 step_value_parsers(struct stub *s)
 {
     static const struct { const char *in; uint16_t want; } addr[] = {
-	{ "1",      1      }, { "0xc939", 0xc939 }, { "65535", 65535 },
-	{ "0x10",   16     }, { "0",      0      }, { "65536", 0     },
-	{ "-1",     0      }, { "12x",    0      }, { "",      0     },
+	{ "0x1",    1      }, { "0xc939", 0xc939 }, { "0xFFFF", 0xffff },
+	{ "0x10",   16     }, { "0x0",    0      }, { "0x10000", 0     },
+	{ "0x",     0      }, { "1",      0      }, { "010",    0      },
+	{ "65535",  0      }, { "-0x1",   0      }, { " 0x5",   0      },
+	{ "+0x5",   0      }, { "0x12x",  0      }, { "",       0      },
     };
     static const struct { const char *in; uint16_t want; } cdeg[] = {
 	{ "0.2",    20     }, { "1",      100    }, { "0.01",  1     },

@@ -204,8 +204,8 @@ words_of(dw1000_probe_cmd_t cmd, bool settles, const char *except,
          char **argv)
 {
     static char *const pos[DW1000_PROBE_CMD__COUNT][3] = {
-        [DW1000_PROBE_CMD_TWR_INIT]          = { "1", "2", "3" },
-        [DW1000_PROBE_CMD_TWR_RESP]          = { "1", "3" },
+        [DW1000_PROBE_CMD_TWR_INIT]          = { "0x1", "0x2", "3" },
+        [DW1000_PROBE_CMD_TWR_RESP]          = { "0x1", "3" },
         [DW1000_PROBE_CMD_TX]                = { "3" },
         [DW1000_PROBE_CMD_RX]                = { "5s" },
         [DW1000_PROBE_CMD_SEQ_SEND]          = { "3" },
@@ -774,16 +774,16 @@ case_readbacks(void)
 static const char *
 case_twr_init(void)
 {
-    parse(ARGV("twr", "init", "1", "0x2", "3"));
+    parse(ARGV("twr", "init", "0x1", "0x2", "3"));
     WANT_GO_ON();
     CHECK(o.action == ACTION_ROLE &&
           o.params.role == DW1000_PROBE_ROLE_TWR_INIT);
     CHECK(o.params.twr.own_addr == 1 && o.params.twr.peer_addr == 2);
     CHECK(o.params.twr.count == 3);
 
-    parse(ARGV("twr", "init", "1", "2"));
+    parse(ARGV("twr", "init", "0x1", "0x2"));
     WANT_USAGE("probe: twr init: needs <count>");
-    parse(ARGV("twr", "init", "1", "2", "3", "4"));
+    parse(ARGV("twr", "init", "0x1", "0x2", "3", "4"));
     WANT_USAGE("probe: twr init: one argument too many: '4'");
     return NULL;
 }
@@ -796,9 +796,9 @@ case_twr_resp(void)
     CHECK(o.params.role == DW1000_PROBE_ROLE_TWR_RESP);
     CHECK(o.params.twr.own_addr == 0xc939 && o.params.twr.count == 7);
 
-    parse(ARGV("twr", "resp", "1"));
+    parse(ARGV("twr", "resp", "0x1"));
     WANT_USAGE("probe: twr resp: needs <count>");
-    parse(ARGV("twr", "resp", "1", "2", "3"));
+    parse(ARGV("twr", "resp", "0x1", "2", "3"));
     WANT_USAGE("probe: twr resp: one argument too many: '3'");
     return NULL;
 }
@@ -806,17 +806,22 @@ case_twr_resp(void)
 static const char *
 case_twr_refusals(void)
 {
-    parse(ARGV("twr", "init", "5", "5", "3"));
+    parse(ARGV("twr", "init", "0x5", "0x5", "3"));
     WANT_USAGE("probe: twr init: <own_addr> and <peer_addr> are the same");
-    parse(ARGV("twr", "init", "1", "zz", "3"));
+    parse(ARGV("twr", "init", "0x1", "zz", "3"));
     WANT_USAGE("probe: twr init: <peer_addr> 'zz': an address, 0x0001 to "
                "0xffff");
-    parse(ARGV("twr", "resp", "0", "3"));
-    WANT_USAGE("probe: twr resp: <own_addr> '0': an address");
-    parse(ARGV("twr", "resp", "1", "0"));
+    parse(ARGV("twr", "resp", "0x0", "3"));
+    WANT_USAGE("probe: twr resp: <own_addr> '0x0': an address");
+    /* Hex only: neither decimal nor octal is read as an address. */
+    parse(ARGV("twr", "resp", "10", "3"));
+    WANT_USAGE("probe: twr resp: <own_addr> '10': an address");
+    parse(ARGV("twr", "resp", "010", "3"));
+    WANT_USAGE("probe: twr resp: <own_addr> '010': an address");
+    parse(ARGV("twr", "resp", "0x1", "0"));
     WANT_USAGE("probe: twr resp: <count> '0': a whole number, 1 to ");
     /* The gap the responder's wait for the next POLL cannot cover. */
-    parse(ARGV("--gap=2s", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--gap=2s", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --gap=2s leaves the responder's wait for "
                "the next POLL (2s) too short");
     return NULL;
@@ -1112,29 +1117,29 @@ static const char *
 case_options_twr(void)
 {
     parse(ARGV("--ss", "--warmup=7", "--gap=30ms",
-               "twr", "init", "1", "2", "3"));
+               "twr", "init", "0x1", "0x2", "3"));
     WANT_GO_ON();
     CHECK(o.params.twr.ss && o.params.twr.warmup == 7);
     CHECK(o.params.twr.gap_us == 30000 &&
           o.params.gap_us == DW1000_PROBE_TX_GAP_US);
-    parse(ARGV("--warmup=0", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--warmup=0", "twr", "init", "0x1", "0x2", "3"));
     WANT_GO_ON();
     CHECK(o.params.twr.warmup == 0);
-    parse(ARGV("--ss", "--len=60", "twr", "resp", "1", "3"));
+    parse(ARGV("--ss", "--len=60", "twr", "resp", "0x1", "3"));
     WANT_GO_ON();
     CHECK(o.params.twr.ss && o.params.twr.len == 60);
     /* The ranges: the shortest frame's 14 octets to a standard frame's
      * 127; a warm-up up to 100000. */
-    parse(ARGV("--len=14", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--len=14", "twr", "init", "0x1", "0x2", "3"));
     WANT_GO_ON();
-    parse(ARGV("--len=127", "twr", "resp", "1", "3"));
+    parse(ARGV("--len=127", "twr", "resp", "0x1", "3"));
     WANT_GO_ON();
     CHECK(o.params.twr.len == 127);
-    parse(ARGV("--len=13", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--len=13", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --len=13: a whole number, 14 to 127");
-    parse(ARGV("--len=128", "twr", "resp", "1", "3"));
+    parse(ARGV("--len=128", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --len=128: a whole number, 14 to 127");
-    parse(ARGV("--warmup=100001", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--warmup=100001", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --warmup=100001: a whole number, 0 to "
                "100000");
     /* --len is one meaning for twr, tx and seq send, each its own
@@ -1155,15 +1160,15 @@ case_options_twr(void)
                "resp, tx, seq send)");
     parse(ARGV("--len=100", "dsend", "--lead=1ms", "--gap=10ms", "1"));
     WANT_USAGE("probe: dsend: --len does not apply");
-    parse(ARGV("--payload=100", "twr", "resp", "1", "3"));
+    parse(ARGV("--payload=100", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: unknown option --payload=100");
-    parse(ARGV("--warmup=3", "twr", "resp", "1", "3"));
+    parse(ARGV("--warmup=3", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --warmup does not apply (only to twr "
                "init)");
-    parse(ARGV("--gap=30ms", "twr", "resp", "1", "3"));
+    parse(ARGV("--gap=30ms", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --gap does not apply");
 #if !DW1000_WITH_ACCUMULATOR
-    parse(ARGV("--cir", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--cir", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --cir needs the driver's accumulator read");
 #endif
     return NULL;
@@ -1176,30 +1181,30 @@ case_options_twr(void)
 static const char *
 case_options_reply(void)
 {
-    parse(ARGV("--reply-lead=3ms", "twr", "resp", "1", "3"));
+    parse(ARGV("--reply-lead=3ms", "twr", "resp", "0x1", "3"));
     WANT_GO_ON();
     CHECK(o.params.twr.reply == DW1000_PROBE_REPLY_LEAD &&
           o.params.twr.reply_us == 3000);
-    parse(ARGV("twr", "resp", "1", "3", "--reply-wait=18ms"));
+    parse(ARGV("twr", "resp", "0x1", "3", "--reply-wait=18ms"));
     WANT_GO_ON();
     CHECK(o.params.twr.reply == DW1000_PROBE_REPLY_WAIT &&
           o.params.twr.reply_us == 18000);
-    parse(ARGV("--reply-lead=2ms", "twr", "resp", "1", "3"));
+    parse(ARGV("--reply-lead=2ms", "twr", "resp", "0x1", "3"));
     WANT_GO_ON();
 
-    parse(ARGV("--reply-lead=3ms", "--reply-wait=3ms", "twr", "resp", "1",
+    parse(ARGV("--reply-lead=3ms", "--reply-wait=3ms", "twr", "resp", "0x1",
                "3"));
     WANT_USAGE("probe: twr resp: --reply-lead and --reply-wait exclude each "
                "other");
-    parse(ARGV("--reply-lead=1999us", "twr", "resp", "1", "3"));
+    parse(ARGV("--reply-lead=1999us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --reply-lead=1999us is outside 2ms to 18ms");
-    parse(ARGV("--reply-wait=18001us", "twr", "resp", "1", "3"));
+    parse(ARGV("--reply-wait=18001us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --reply-wait=18001us is outside 2ms to "
                "18ms");
-    parse(ARGV("--reply-wait=3000", "twr", "resp", "1", "3"));
+    parse(ARGV("--reply-wait=3000", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --reply-wait=3000: a duration takes its "
                "unit");
-    parse(ARGV("--reply-lead=3ms", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--reply-lead=3ms", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --reply-lead does not apply (only to twr "
                "resp)");
     return NULL;
@@ -1231,70 +1236,70 @@ case_options_listen(void)
 
     for (size_t i = 0; i < sizeof(twr_listen_good) / sizeof(twr_listen_good[0]);
          i++) {
-        parse(ARGV((char *)twr_listen_good[i].opt, "twr", "resp", "1", "3"));
+        parse(ARGV((char *)twr_listen_good[i].opt, "twr", "resp", "0x1", "3"));
         WANT_GO_ON();
         CHECK(o.params.twr.listen_frame == DW1000_PROBE_TWR_FRAME_REPORT &&
               o.params.twr.listen.listen_us == twr_listen_good[i].listen_us &&
               o.params.twr.listen.idle_us == twr_listen_good[i].idle_us);
     }
     for (size_t i = 0; i < sizeof(over) / sizeof(over[0]); i++) {
-        parse(ARGV((char *)over[i], "twr", "resp", "1", "3"));
+        parse(ARGV((char *)over[i], "twr", "resp", "0x1", "3"));
         WANT_USAGE("probe: twr resp: --listen=report: LISTEN and IDLE "
                    "together are at most 1900us (the report delay less "
                    "100us)");
     }
-    parse(ARGV("--listen=report:1901us", "twr", "resp", "1", "3"));
+    parse(ARGV("--listen=report:1901us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --listen=report:1901us: FRAME:LISTEN"
                "[,IDLE], the listen 1us to 1900us, the idle 0us to 1900us");
-    parse(ARGV("--listen=report:0us,500us", "twr", "resp", "1", "3"));
+    parse(ARGV("--listen=report:0us,500us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --listen=report:0us,500us: FRAME:LISTEN");
-    parse(ARGV("--listen=400us", "twr", "resp", "1", "3"));
+    parse(ARGV("--listen=400us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --listen=400us: FRAME:LISTEN[,IDLE], "
                "FRAME one of poll response final report");
-    parse(ARGV("--listen=ack:400us", "twr", "resp", "1", "3"));
+    parse(ARGV("--listen=ack:400us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --listen=ack:400us: FRAME:LISTEN[,IDLE], "
                "FRAME one of poll response final report");
-    parse(ARGV("--listen=REPORT:400us", "twr", "resp", "1", "3"));
+    parse(ARGV("--listen=REPORT:400us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --listen=REPORT:400us: FRAME:LISTEN");
 
     /* The frames that take none, and why; the frames of the other end. */
-    parse(ARGV("--listen=response:400us", "twr", "resp", "1", "3"));
+    parse(ARGV("--listen=response:400us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --listen=response: RESPONSE answers the "
                "frame the receiver just took, after the reply time the "
                "exchange measures: a listen before it would change it");
-    parse(ARGV("--listen=final:400us", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--listen=final:400us", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --listen=final: FINAL answers the frame "
                "the receiver just took");
-    parse(ARGV("--listen=poll:400us", "twr", "resp", "1", "3"));
+    parse(ARGV("--listen=poll:400us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --listen=poll: this end sends no POLL; it "
                "takes report");
-    parse(ARGV("--listen=report:400us", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--listen=report:400us", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --listen=report: this end sends no REPORT; "
                "it takes poll");
 
     /* POLL: inside the gap, less 100us. */
-    parse(ARGV("--listen=poll:400us,100us", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--listen=poll:400us,100us", "twr", "init", "0x1", "0x2", "3"));
     WANT_GO_ON();
     CHECK(o.params.twr.listen_frame == DW1000_PROBE_TWR_FRAME_POLL &&
           o.params.twr.listen.listen_us == 400 &&
           o.params.twr.listen.idle_us == 100);
-    parse(ARGV("--gap=5ms", "--listen=poll:4ms,900us", "twr", "init", "1",
-               "2", "3"));
+    parse(ARGV("--gap=5ms", "--listen=poll:4ms,900us", "twr", "init", "0x1",
+               "0x2", "3"));
     WANT_GO_ON();
-    parse(ARGV("--gap=5ms", "--listen=poll:4ms,901us", "twr", "init", "1",
-               "2", "3"));
+    parse(ARGV("--gap=5ms", "--listen=poll:4ms,901us", "twr", "init", "0x1",
+               "0x2", "3"));
     WANT_USAGE("probe: twr init: --listen=poll: LISTEN and IDLE together "
                "are at most 4900us (the gap less 100us)");
-    parse(ARGV("--listen=poll:20ms", "twr", "init", "1", "2", "3"));
+    parse(ARGV("--listen=poll:20ms", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --listen=poll: LISTEN and IDLE together "
                "are at most 19900us (the gap less 100us)");
 
     parse(ARGV("--listen=report:400us", "tx", "3"));
     WANT_USAGE("probe: tx: --listen does not apply (only to twr init, twr "
                "resp, seq send)");
-    parse(ARGV("--pre-rx=400us", "twr", "resp", "1", "3"));
+    parse(ARGV("--pre-rx=400us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: unknown option --pre-rx=400us");
-    parse(ARGV("--pre-rx-gap=400us", "twr", "resp", "1", "3"));
+    parse(ARGV("--pre-rx-gap=400us", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: unknown option --pre-rx-gap=400us");
     return NULL;
 }
@@ -1427,7 +1432,7 @@ case_options_any(void)
     parse(ARGV("--rxauto", "--no-rxauto", "rx", "1s"));
     WANT_GO_ON();
     CHECK(!o.params.rxauto && !o.params.rearm_stamp);
-    parse(ARGV("--rearm-stamp", "twr", "resp", "1", "3"));
+    parse(ARGV("--rearm-stamp", "twr", "resp", "0x1", "3"));
     WANT_GO_ON();
     CHECK(o.params.rearm_stamp);
     parse(ARGV("--rxauto", "tx", "1"));
@@ -1552,7 +1557,7 @@ case_help_version(void)
 static const char *
 case_double_dash(void)
 {
-    parse(ARGV("--ss", "--", "twr", "resp", "1", "3"));
+    parse(ARGV("--ss", "--", "twr", "resp", "0x1", "3"));
     WANT_GO_ON();
     CHECK(o.params.twr.ss && o.params.role == DW1000_PROBE_ROLE_TWR_RESP);
 

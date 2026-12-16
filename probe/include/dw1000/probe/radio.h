@@ -113,8 +113,9 @@ dw1000_probe_radio_option(struct dw1000_probe_radio *radio, const char *arg,
                           const char **errmsg);
 
 /**
- * @brief A short address: 1 .. 0xffff, in any base strtol(base 0) takes
- *        ("0xc939" is accepted).
+ * @brief A short address, in hex only: "0x" then 1 to 4 hex digits,
+ *        0x0001 .. 0xffff ("0xc939"). Decimal, octal, a sign or a blank
+ *        is refused.
  *
  * A shell on any platform calls this, so the two take the same grammar.
  *

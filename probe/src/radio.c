@@ -189,15 +189,31 @@ dw1000_probe_radio_option(struct dw1000_probe_radio *radio, const char *arg,
 /* Value parsers                                                        */
 /*======================================================================*/
 
-/* A short address: 1 .. 0xffff, any base strtol(base 0) takes, so
- * "0xc939" is accepted. A shell on any platform calls this. */
+/* A short address: hex only, "0x" then 1 to 4 hex digits, 0x0001 ..
+ * 0xffff. By hand: strtol() would also take a sign, leading blanks, and
+ * under base 0 a decimal or an octal number. A shell on any platform
+ * calls this. */
 bool
 dw1000_probe_parse_addr(const char *s, uint16_t *out)
 {
-    char *end;
-    long  v = strtol(s, &end, 0); /* base 0: "0xc939" accepted */
+    unsigned long v = 0;
+    int digits = 0;
 
-    if (*end != '\0' || v <= 0 || v > 0xffff)
+    if (s[0] != '0' || (s[1] != 'x' && s[1] != 'X'))
+        return false;
+    for (const char *p = s + 2; *p != '\0'; p++, digits++) {
+        const char c = *p;
+        int d;
+
+        if (c >= '0' && c <= '9')      d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else                           return false;
+        if (digits == 4)
+            return false;
+        v = v * 16 + (unsigned long)d;
+    }
+    if (digits == 0 || v == 0)
         return false;
     *out = (uint16_t)v;
     return true;
