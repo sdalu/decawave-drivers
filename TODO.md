@@ -119,24 +119,6 @@ carrier drift).
 refuse the configure there; the board probe's `probe_apply()` expects
 no refusal but a bad radio's. **Cost**: a design first.
 
-### The single buffered start's buffer sync
-
-**Problem**: `_dw1000_rx_sync_dblbuff()` runs on every start, single
-buffered too, where it has no buffer pointers to align: one
-`SYS_STATUS` read per start for nothing, and a longer window between
-the start's status read and its enable.
-
-**Design**: skip the sync when double buffering is off, after checking
-that no caller relies on its status read there.
-
-**Cost**: one `SYS_STATUS` read less per single buffered start, which
-changes the SPI counts tabulated for a reception.
-
-**Kept**: the Pi probe runs single buffered and re-arms with
-`dw1000_rx_start()` after every frame (`probe/src/solo.c`, the receive
-loop): one start per frame, so the read removed is one per frame on a
-thesis path, whose SPI sequence per frame stays as it is.
-
 
 ## Explorer findings off the thesis paths
 
