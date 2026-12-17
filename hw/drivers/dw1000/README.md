@@ -891,6 +891,18 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.10.0
+
+- The probe's SFD has no default: a command that sends or listens
+  (every role but `temperature`, `check` without `--air`, and the
+  read-backs `info`, `config`, `power`) is refused without
+  `--sfd=decawave` or `--sfd=standard`, before the chip is touched. A
+  board's shell applies it per command, whatever an earlier one gave.
+  A command line that ran on the standard SFD by default now needs
+  `--sfd=standard`.
+- Zephyr's `CONFIG_DW1000_PROPRIETARY_SFD` says what it does: it
+  compiles the Decawave SFD in and sets no default.
+
 ### 1.9.2
 
 - `dw1000_configure()` and `dw1000_radio_is_valid()` refuse a bit rate
