@@ -194,12 +194,15 @@ sample(const struct dw1000_probe_arg *row)
     /* A gap with no default is dsend's, which requires one. */
     if (row->def == NULL && strcmp(row->name, "gap") == 0)
         return "10ms";
+    /* The SFD has none: on the air it is required. */
+    if (row->def == NULL && strcmp(row->name, "sfd") == 0)
+        return "standard";
     return row->def;
 }
 
 /* The shortest words a command runs with: its verb, its word, its
- * required positionals, dsend's two required options but @p except; rx's
- * duration left out where @p settles. */
+ * required positionals, --sfd and dsend's two required options but
+ * @p except; rx's duration left out where @p settles. */
 static int
 words_of(dw1000_probe_cmd_t cmd, bool settles, const char *except,
          char **argv)
@@ -223,6 +226,9 @@ words_of(dw1000_probe_cmd_t cmd, bool settles, const char *except,
     for (int i = 0; i < 3 && pos[cmd][i] != NULL; i++)
         if (!(cmd == DW1000_PROBE_CMD_RX && settles))
             argv[n++] = pos[cmd][i];
+    /* On the air the SFD is required: every command gets one. */
+    if (strcmp(except, "sfd") != 0)
+        argv[n++] = "--sfd=standard";
     if (cmd == DW1000_PROBE_CMD_DSEND && strcmp(except, "lead") != 0)
         argv[n++] = "--lead=1ms";
     if (cmd == DW1000_PROBE_CMD_DSEND && strcmp(except, "gap") != 0)
@@ -688,9 +694,9 @@ slurp(FILE *f, char *buf, size_t size)
     fclose(f);
 }
 
-/* parse_args() on argv, its stdout and stderr captured. */
+/* parse_args() on argv as given, its stdout and stderr captured. */
 static void
-parse(char **argv)
+parse_bare(char **argv)
 {
     FILE *fo = tmpfile();
     FILE *fe = tmpfile();
@@ -717,6 +723,28 @@ parse(char **argv)
     close(se);
     slurp(fo, p.out, sizeof(p.out));
     slurp(fe, p.err, sizeof(p.err));
+}
+
+/* parse_bare(), with --sfd=standard put first when argv names no SFD:
+ * a run on the air requires one, and the steps that are not about it
+ * give it as every caller must. case_sfd() is the one about it. */
+static void
+parse(char **argv)
+{
+    char *with[64];
+    int   n = 0;
+
+    for (int i = 0; argv[i] != NULL; i++)
+        if (strncmp(argv[i], "--sfd", 5) == 0) {
+            parse_bare(argv);
+            return;
+        }
+    with[n++] = argv[0];
+    with[n++] = "--sfd=standard";
+    for (int i = 1; argv[i] != NULL && n < 63; i++)
+        with[n++] = argv[i];
+    with[n] = NULL;
+    parse_bare(with);
 }
 
 /* A run that goes on: GO_ON and nothing said. */
@@ -776,6 +804,8 @@ case_defaults(void)
     /* 154.6 m round trip: 16475 ticks each way. */
     CHECK(o.params.radio.tx_antenna_delay == 16475 &&
           o.params.radio.rx_antenna_delay == 16475);
+    /* Zeroed first: memcmp() reads the padding too, and o's is zero. */
+    memset(&rd, 0, sizeof(rd));
     dw1000_probe_radio_default(&rd, 16475, 16475);
     CHECK(memcmp(&o.params.radio, &rd, sizeof(rd)) == 0);
     /* No --node: the host's name, never empty. */
@@ -876,12 +906,13 @@ case_twr_refusals(void)
      * board's settings hold, refuses less; a longer one takes more. */
     {
         struct dw1000_probe_params q;
-        char *w[] = { "--gap=1s", "twr", "init", "0x1", "0x2", "3", NULL };
+        char *w[] = { "--gap=1s", "twr", "init", "0x1", "0x2", "3",
+                      "--sfd=standard", NULL };
         char  err[256];
 
         fresh(&q, DW1000_PROBE_CMD_TWR_INIT);
         q.twr.poll_timeout_us = 1000000U;
-        CHECK(dw1000_probe_args_parse(6, w, &every, &q, NULL, err,
+        CHECK(dw1000_probe_args_parse(7, w, &every, &q, NULL, err,
                                       sizeof(err)) < 0);
         if (strcmp(err, "twr init: --gap=1s leaves the responder's wait "
                    "for the next POLL (1s) too short") != 0)
@@ -889,7 +920,7 @@ case_twr_refusals(void)
         fresh(&q, DW1000_PROBE_CMD_TWR_INIT);
         q.twr.poll_timeout_us = 3000000U;
         w[0] = "--gap=2s";
-        if (dw1000_probe_args_parse(6, w, &every, &q, NULL, err,
+        if (dw1000_probe_args_parse(7, w, &every, &q, NULL, err,
                                     sizeof(err)) < 0)
             return REASON("a 3s POLL wait, --gap=2s: '%s'", err);
         CHECK(q.twr.gap_us == 2000000U);
@@ -1642,6 +1673,70 @@ case_options_twice(void)
     return NULL;
 }
 
+/* A command on the air names its SFD; one that sends and hears
+ * nothing does not have to. */
+static const char *
+case_sfd(void)
+{
+    static const struct {
+        const char *name;
+        char       *argv[8];
+    } air[] = {
+        { "twr init",       { "probe", "twr", "init", "0x1", "0x2", "3" } },
+        { "twr resp",       { "probe", "twr", "resp", "0x1", "3" } },
+        { "tx",             { "probe", "tx", "1" } },
+        { "rx",             { "probe", "rx", "5s" } },
+        { "seq send",       { "probe", "seq", "send", "3" } },
+        { "seq receive",    { "probe", "seq", "receive", "60s" } },
+        { "spitime calls",  { "probe", "spitime", "calls", "1" } },
+        { "spitime events", { "probe", "spitime", "events", "10" } },
+        { "rxclear",        { "probe", "rxclear" } },
+        { "dsend",          { "probe", "--lead=1ms", "--gap=1ms", "dsend",
+                              "1" } },
+        { "check",          { "probe", "--air", "check" } },
+    };
+    static const struct {
+        char *argv[4];
+    } quiet[] = {
+        { { "probe", "temperature" } },
+        { { "probe", "check" } },
+        { { "probe", "info" } },
+        { { "probe", "config" } },
+        { { "probe", "power" } },
+    };
+    char want[96];
+
+    for (size_t i = 0; i < sizeof(air) / sizeof(air[0]); i++) {
+        char *with[10];
+        int   n = 0;
+
+        parse_bare((char **)air[i].argv);
+        snprintf(want, sizeof(want), "probe: %s: needs --sfd=decawave or "
+                 "--sfd=standard: the SFD has no default", air[i].name);
+        WANT_USAGE(want);
+
+        with[n++] = air[i].argv[0];
+        with[n++] = "--sfd=standard";
+        for (int k = 1; air[i].argv[k] != NULL; k++)
+            with[n++] = air[i].argv[k];
+        with[n] = NULL;
+        parse_bare(with);
+        WANT_GO_ON();
+        CHECK(!o.params.radio.sfd_decawave);
+#if DW1000_WITH_PROPRIETARY_SFD
+        with[1] = "--sfd=decawave";
+        parse_bare(with);
+        WANT_GO_ON();
+        CHECK(o.params.radio.sfd_decawave);
+#endif
+    }
+    for (size_t i = 0; i < sizeof(quiet) / sizeof(quiet[0]); i++) {
+        parse_bare((char **)quiet[i].argv);
+        WANT_GO_ON();
+    }
+    return NULL;
+}
+
 static const char *
 case_radio(void)
 {
@@ -2118,6 +2213,7 @@ main(void)
          case_options_any());
     step("options: a value given twice",   case_options_twice());
     step("radio options pass through",     case_radio());
+    step("--sfd, required on the air",     case_sfd());
     step("--help, --version",              case_help_version());
     step("\"--\" ends the options",        case_double_dash());
     step("options after the arguments",    case_options_after());

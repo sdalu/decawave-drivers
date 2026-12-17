@@ -133,9 +133,9 @@ after a reception, not the off-state frames this entry is about.
 clear, which the integrator needs (`DW1000.md`, "RXAUTR clears the
 carrier integrator"). The role's receiver logs it, raw, as `carint=` on
 each `SEQRX` line (`probe/README.md`, "The seq role"): run
-`probe --node=rpi-d seq receive 60s > rx.log` (`--no-rxauto`, the
-default) against `probe --node=rpi-b --rxon --idleoff seq send
-150 > tx.log`, and compare `carint` on the off-state frames (D, X, Y,
+`probe --node=rpi-d --sfd=standard seq receive 60s > rx.log`
+(`--no-rxauto`, the default) against `probe --node=rpi-b
+--sfd=standard --rxon --idleoff seq send 150 > tx.log`, and compare `carint` on the off-state frames (D, X, Y,
 W) with the on-state ones (I, V), by `kind` and `lead_us`; the analyser
 does not read it yet.
 The same day's pair baseline (every pair of four

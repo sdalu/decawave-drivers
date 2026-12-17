@@ -139,6 +139,12 @@ config DW1000_PROPRIETARY_PREAMBLE_LENGTH
 config DW1000_PROPRIETARY_SFD
         bool "Add support for proprietary SFD"
 	default n
+	help
+	  Compiles the Decawave SFD in, and nothing more: it sets no
+	  default. The driver's radio still takes the standard SFD unless
+	  its configuration asks for the Decawave one, and the probe uses
+	  it only on --sfd=decawave; a probe run on the air names its SFD
+	  either way.
 
 config DW1000_PROPRIETARY_LONG_FRAME
         bool "Add support for proprietary long frame"

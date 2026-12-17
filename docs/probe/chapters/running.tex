@@ -39,7 +39,7 @@ probe [options] rxclear
 probe [options] info | config | power
 
   The options go anywhere: before the role, between its arguments or
-  after them (probe seq send 150 --rxon); -- ends them.
+  after them (probe seq send 150 --rxon --sfd=standard); -- ends them.
   A duration takes its unit: 10ms, 1.5ms, 300us, 60s.
 \end{lstlisting}
 
@@ -179,7 +179,7 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--pac=SYMBOLS} & 8 16 32 64 & 8 \\
     \texttt{--code=N} & preamble code, both ways & 10 \\
     \texttt{--tx-code=N}, \texttt{--rx-code=N} & preamble code, one way only & \\
-    \texttt{--sfd=SFD} & \texttt{decawave}, \texttt{standard} & \texttt{standard} \\
+    \texttt{--sfd=SFD} & \texttt{decawave}, \texttt{standard} & none, required on the air \\
     \texttt{--antenna-delay=TICKS} & both ways, device ticks & 16475 \\
     \texttt{--tx-antenna-delay=TICKS} & one way only & \\
     \texttt{--rx-antenna-delay=TICKS} & one way only & \\
@@ -248,7 +248,9 @@ The run gives up after the give-up time over the window length, in whole windows
 The radio options are the sniffer's too, spelt and valued the same (\texttt{make check} holds the two together).
 So a radio set up for a probe run is given to the sniffer unchanged.
 \texttt{build.sh} compiles the Decawave SFD in; a run uses it only when given \texttt{--sfd=decawave}.
-The default is the standard SFD in every build, and the two do not hear each other.
+The SFD has no default, because the two do not hear each other.
+A command that sends or listens is refused without \texttt{--sfd}, before the chip is touched.
+Every role sends or listens but \texttt{temperature}, \texttt{check} without \texttt{--air}, and the read-backs \texttt{info}, \texttt{config} and \texttt{power}.
 The radio is validated by the driver's own rules before the chip is touched.
 So a preamble code that does not suit the PRF, say, is a usage error that names the reason.
 An antenna delay is calibrated on one channel: on another, give the run its own.
@@ -278,10 +280,10 @@ So give it at least the initiator's count plus the warm-up.
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
 # on the responder
-probe --node=rpi-d twr resp 0xd000 1000
+probe --node=rpi-d --sfd=standard twr resp 0xd000 1000
 
 # on the initiator: it records
-probe --node=rpi-c twr init 0xc000 0xd000 30
+probe --node=rpi-c --sfd=standard twr init 0xc000 0xd000 30
 \end{lstlisting}
 \end{minipage}\par
 
@@ -293,8 +295,8 @@ They exclude each other, and only \texttt{twr resp} takes them; the initiator le
 
 \begin{lstlisting}[style=sh]
 # the same reply time, two ways
-probe --node=rpi-d --reply-lead=5ms twr resp 0xd000 1000
-probe --node=rpi-d --reply-wait=5ms twr resp 0xd000 1000
+probe --node=rpi-d --sfd=standard --reply-lead=5ms twr resp 0xd000 1000
+probe --node=rpi-d --sfd=standard --reply-wait=5ms twr resp 0xd000 1000
 \end{lstlisting}
 
 T is refused below \qty{2}{\ms} or above the frame timeout less \qty{2}{\ms} (\qty{18}{\ms}) before the chip is touched, and below one frame's airtime plus \qty{2000}{\us}, or above the frame timeout less both, once the radio is up.
@@ -324,7 +326,7 @@ It separates a sender's idle state from the acquisition of its frame, and measur
 
 \begin{lstlisting}[style=sh]
 # REPORT after 400 us of listening, then 200 us idle
-probe --node=rpi-d --listen=report:400us,200us twr resp 0xd000 1000
+probe --node=rpi-d --sfd=standard --listen=report:400us,200us twr resp 0xd000 1000
 \end{lstlisting}
 
 A frame the receiver takes in the window is not expected: it is dropped and counted in the \texttt{STATS} line's \texttt{drop\_unwatched}.
@@ -373,8 +375,8 @@ A transmitter heats the far end instead.
 \texttt{temperature --settle} is the other side, the radio stopped: it samples until the die has settled idle, the baseline a run starts from.
 
 \begin{lstlisting}[style=sh]
-probe --node=rpi-d --settle rx                 # until settled, or 15 min
-probe --node=rpi-c --gap=10ms tx 3000          # 30 s of frames
+probe --node=rpi-d --sfd=standard --settle rx                 # until settled, or 15 min
+probe --node=rpi-c --sfd=standard --gap=10ms tx 3000          # 30 s of frames
 probe --node=rpi-d --settle temperature        # settled idle, or 15 min
 \end{lstlisting}
 
@@ -384,7 +386,7 @@ The \texttt{dsend} role answers one question: what delayed-send lead can this ho
 Every frame is a delayed send carrying its timestamp, \texttt{--lead} after the read that dates it, on \texttt{tx}'s schedule, one every \texttt{--gap}; both options are required.
 
 \begin{lstlisting}[style=sh]
-probe --node=rpi-c --lead=300us --gap=2ms dsend 5000   # baseline
+probe --node=rpi-c --sfd=standard --lead=300us --gap=2ms dsend 5000   # baseline
 \end{lstlisting}
 
 It measures how long each first attempt took from the read that dated it to a \texttt{SYS\_TIME} read once the chip took the start, or, for one the chip refused, to the read after the \texttt{TRXOFF} that cancels it.
@@ -449,10 +451,10 @@ So a frame late in its slot never overlaps the next one early in its own, which 
 \texttt{--jitter} is \texttt{tx}'s: \texttt{dsend} keeps its frames on their slots.
 
 \begin{lstlisting}[style=sh]
-probe --node=rpi-d --gap=1ms tx 60000                          # the flood
-probe --node=rpi-d --gap=1ms --jitter=800us tx 60000           # without a phase
-probe --node=rpi-c --lead=300us --gap=2ms --io dsend 5000      # +io
-probe --node=rpi-c --lead=300us --gap=2ms --io --cpu=300us/1ms dsend 5000
+probe --node=rpi-d --sfd=standard --gap=1ms tx 60000                          # the flood
+probe --node=rpi-d --sfd=standard --gap=1ms --jitter=800us tx 60000           # without a phase
+probe --node=rpi-c --sfd=standard --lead=300us --gap=2ms --io dsend 5000      # +io
+probe --node=rpi-c --sfd=standard --lead=300us --gap=2ms --io --cpu=300us/1ms dsend 5000
 \end{lstlisting}
 
 \section{The \texttt{dsend} result}\label{sec:running-summary}
@@ -535,8 +537,8 @@ Give it longer than the sender's cycles take: about \qty{0.12}{\s} a cycle at th
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
-probe --node=rpi-d seq receive 60s > rx.log
-probe --node=rpi-b --rxon --idleoff seq send 150 > tx.log
+probe --node=rpi-d --sfd=standard seq receive 60s > rx.log
+probe --node=rpi-b --sfd=standard --rxon --idleoff seq send 150 > tx.log
 probe/tools/seq-analyse.rb tx.log rx.log
 \end{lstlisting}
 \end{minipage}\par
@@ -580,8 +582,8 @@ The run's radio options apply; \texttt{--rearm-stamp} is the one option of its o
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
-probe --node=rpi-b spitime calls 1000 > calls.log
-probe --node=rpi-b spitime events 1000 > events.log
+probe --node=rpi-b --sfd=standard spitime calls 1000 > calls.log
+probe --node=rpi-b --sfd=standard spitime events 1000 > events.log
 \end{lstlisting}
 \end{minipage}\par
 
@@ -624,9 +626,9 @@ It takes one node and no partner, and sends nothing unless \texttt{--air} asks.
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
-probe --node=rpi-b check                 # 10000 DEV_ID reads a check
-probe --node=rpi-b check --air           # spi_tx sends: frames on the air
-probe --node=rpi-d check --force         # a chip that fails the bring-up
+probe --node=rpi-b check                         # 10000 DEV_ID reads a check
+probe --node=rpi-b --sfd=standard check --air   # spi_tx sends: frames on the air
+probe --node=rpi-d check --force                 # a chip that fails the bring-up
 \end{lstlisting}
 \end{minipage}\par
 
@@ -671,8 +673,8 @@ It has no argument and no option of its own.
 
 \par\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[style=sh]
-probe --node=rpi-a --gap=2ms tx 100000      # the sender
-probe --node=rpi-b rxclear
+probe --node=rpi-a --sfd=standard --gap=2ms tx 100000      # the sender
+probe --node=rpi-b --sfd=standard rxclear
 \end{lstlisting}
 \end{minipage}\par
 

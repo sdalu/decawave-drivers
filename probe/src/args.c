@@ -228,8 +228,8 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
     { .name = "rx-code", .metavar = "N", .type = DW1000_PROBE_ARG_RADIO,
       .cmds = EVERY, .help = "the preamble code, receiving" },
     { .name = "sfd", .metavar = "decawave|standard",
-      .type = DW1000_PROBE_ARG_RADIO, .cmds = EVERY, .def = "standard",
-      .help = "the SFD" },
+      .type = DW1000_PROBE_ARG_RADIO, .cmds = EVERY,
+      .help = "the SFD; no default, required on the air" },
     { .name = "antenna-delay", .metavar = "TICKS",
       .type = DW1000_PROBE_ARG_RADIO, .cmds = EVERY,
       .help = "both ways, device ticks; the platform's by default" },
@@ -1163,8 +1163,8 @@ check_settle(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
 }
 
 static int
-check(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
-      const struct dw1000_probe_params *p, char *err, size_t len)
+check_role(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
+           const struct dw1000_probe_params *p, char *err, size_t len)
 {
     const char *why;
 
@@ -1207,6 +1207,40 @@ check(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
     default:
         return 0;
     }
+}
+
+
+/* Whether the command puts frames on the air or the receiver on: the
+ * radio roles, check with --air. The read-backs, temperature (the
+ * radio stopped) and check without --air send and hear nothing. */
+static bool
+uses_air(dw1000_probe_cmd_t cmd, const struct dw1000_probe_params *p)
+{
+    switch (cmd) {
+    case DW1000_PROBE_CMD_TEMPERATURE:
+    case DW1000_PROBE_CMD_INFO:
+    case DW1000_PROBE_CMD_CONFIG:
+    case DW1000_PROBE_CMD_POWER:
+        return false;
+    case DW1000_PROBE_CMD_CHECK:
+        return p->check.air;
+    default:
+        return true;
+    }
+}
+
+static int
+check(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
+      const struct dw1000_probe_params *p, char *err, size_t len)
+{
+    if (check_role(cmd, a, p, err, len) < 0)
+        return -1;
+    /* The two SFDs do not hear each other: a run on the air names the
+     * one it uses, never takes it from a build or a default. */
+    if (uses_air(cmd, p) && !dw1000_probe_args_given(a, "sfd"))
+        return refuse(err, len, cmd, NULL, NULL, "needs --sfd=decawave or "
+                      "--sfd=standard: the SFD has no default");
+    return 0;
 }
 
 

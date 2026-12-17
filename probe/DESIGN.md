@@ -928,6 +928,8 @@ With the bit clear, the probe's received power sits a few tenths of a dB
 from the production stack's, the same magnitude as the estimate error
 this instrument exists to detect. It is caught only by reading two
 source trees side by side and noticing a field the probe does not set.
+So the probe takes no SFD by default: a run on the air names it
+(`--sfd`), and one that does not is refused.
 
 The second class is slow to find while the boot log carries the antenna
 delay and nothing else. So every run states its **full**

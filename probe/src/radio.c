@@ -57,8 +57,9 @@ dw1000_probe_radio_default(struct dw1000_probe_radio *radio,
     radio->pac              = 8;
     radio->tx_code          = 10;
     radio->rx_code          = 10;
-    /* The standard SFD whatever the build: the Decawave one only on
-     * --sfd=decawave, so a run never takes it by accident of a flag. */
+    /* The standard SFD as a start value only: the parser refuses a run
+     * on the air that names no --sfd, so no run takes this one, nor the
+     * build's, unasked. */
     radio->sfd_decawave     = false;
     radio->tx_antenna_delay = tx_antenna_delay;
     radio->rx_antenna_delay = rx_antenna_delay;

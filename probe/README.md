@@ -224,7 +224,7 @@ options:
   --tx-code=N           every role: the preamble code, sending
   --rx-code=N           every role: the preamble code, receiving
   --sfd=decawave|standard
-                        every role: the SFD; default standard
+                        every role: the SFD; no default, required on the air
   --antenna-delay=TICKS
                         every role: both ways, device ticks; the platform's by
                         default
@@ -404,8 +404,10 @@ requires it), after each frame (seq send). The radio options are the sniffer's
 too, spelt and valued the same (`make check` holds the two together),
 so a radio set up for a probe run is given to the sniffer unchanged.
 `build.sh` compiles the Decawave SFD in, and a run uses it only when
-given `--sfd=decawave`: the default is the standard SFD in every build,
-and the two do not hear each other. The radio is validated by the
+given `--sfd=decawave`. The SFD has no default: a command that sends or
+listens (every role but `temperature`, `check` without `--air` and the
+read-backs `info`, `config`, `power`) is refused without `--sfd`, before
+the chip is touched, because the two SFDs do not hear each other. The radio is validated by the
 driver's own rules before the chip is touched, so a preamble code that
 does not suit the PRF, say, is a usage error that names the reason. So
 is a bit rate and preamble length with no UM 2.12 Table 32 row: 64
@@ -429,10 +431,10 @@ at least the initiator's count plus the warm-up.
 
 ```sh
 # on the responder
-probe --node=rpi-d twr resp 0xd000 1000
+probe --node=rpi-d --sfd=standard twr resp 0xd000 1000
 
 # on the initiator: it records
-probe --node=rpi-c twr init 0xc000 0xd000 30
+probe --node=rpi-c --sfd=standard twr init 0xc000 0xd000 30
 ```
 
 The responder answers a POLL at once by default (`immediate`). Two
@@ -520,8 +522,8 @@ the other side, the radio stopped: it samples until the die has settled
 idle, the baseline a run starts from:
 
 ```sh
-probe --node=rpi-d --settle rx                 # until settled, or 15 min
-probe --node=rpi-c --gap=10ms tx 3000          # 30 s of frames
+probe --node=rpi-d --sfd=standard --settle rx                 # until settled, or 15 min
+probe --node=rpi-c --sfd=standard --gap=10ms tx 3000          # 30 s of frames
 probe --node=rpi-d --settle temperature        # settled idle, or 15 min
 ```
 
@@ -537,7 +539,7 @@ it), and how many the chip refused as too late. The load it runs under is chosen
 same on a Pi and on a board:
 
 ```sh
-probe --node=rpi-c --lead=300us --gap=2ms dsend 5000   # baseline
+probe --node=rpi-c --sfd=standard --lead=300us --gap=2ms dsend 5000   # baseline
 ```
 
 - **baseline**, neither option: the receiver off, nothing else running.
@@ -589,10 +591,10 @@ which the driver would refuse. `--jitter` is `tx`'s: `dsend` keeps its
 frames on their slots.
 
 ```sh
-probe --node=rpi-d --gap=1ms tx 60000                          # the flood
-probe --node=rpi-d --gap=1ms --jitter=800us tx 60000           # without a phase
-probe --node=rpi-c --lead=300us --gap=2ms --io dsend 5000      # +io
-probe --node=rpi-c --lead=300us --gap=2ms --io --cpu=300us/1ms dsend 5000
+probe --node=rpi-d --sfd=standard --gap=1ms tx 60000                          # the flood
+probe --node=rpi-d --sfd=standard --gap=1ms --jitter=800us tx 60000           # without a phase
+probe --node=rpi-c --sfd=standard --lead=300us --gap=2ms --io dsend 5000      # +io
+probe --node=rpi-c --sfd=standard --lead=300us --gap=2ms --io --cpu=300us/1ms dsend 5000
 ```
 
 The run's answer is its last line, `END`: `tx`'s counts, then what it
@@ -945,7 +947,7 @@ joined in order give the command:
 
 ```text
 PARAMS count=30 warmup=5 ss=0 cir=0 len=0 own_addr=0xc939 peer_addr=0x0b0b gap_us=20000 listen=- listen_us=- listen_idle_us=- frame_timeout_us=20000 report_delay_us=2000 report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475 tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1 node=rpi-c role=twr end=init run=b12
-PARAMS cmd_part=1/1 cmd='probe --node=rpi-c --run=b12 --rt twr init 0xc939 0x0b0b 30' node=rpi-c role=twr end=init run=b12
+PARAMS cmd_part=1/1 cmd='probe --node=rpi-c --run=b12 --rt --sfd=standard twr init 0xc939 0x0b0b 30' node=rpi-c role=twr end=init run=b12
 ```
 
 Each role's own keys come first, then the ones every role has:
@@ -1228,8 +1230,8 @@ a cycle at the defaults, 0.2 s with `--idleoff` and a few sweeps), then the
 sender. Each writes its log; the analysis runs on the host.
 
 ```sh
-probe --node=rpi-d seq receive 60s > rx.log
-probe --node=rpi-b --rxon --idleoff seq send 150 > tx.log
+probe --node=rpi-d --sfd=standard seq receive 60s > rx.log
+probe --node=rpi-b --sfd=standard --rxon --idleoff seq send 150 > tx.log
 probe/tools/seq-analyse.rb tx.log rx.log
 ```
 
@@ -1244,8 +1246,8 @@ padded after its fields (14 to 18 leave the frames as they are), so
 that the question is asked of a long frame:
 
 ```sh
-probe --node=rpi-d seq receive 60s > rx.log
-probe --node=rpi-b --listen=400us,200us --len=127 seq send 150 > tx.log
+probe --node=rpi-d --sfd=standard seq receive 60s > rx.log
+probe --node=rpi-b --sfd=standard --listen=400us,200us --len=127 seq send 150 > tx.log
 ```
 
 One cycle, in send order, each frame after the `--gap` (10 ms) that
@@ -1453,9 +1455,9 @@ The run's radio options apply. What is timed and why is in
 [`DESIGN.md`](DESIGN.md#the-spitime-role).
 
 ```sh
-probe --node=rpi-b spitime calls 1000 > calls.log
-probe --node=rpi-a --gap=2ms tx 1000000    # the sender, for spitime events
-probe --node=rpi-b spitime events 1000 > events.log
+probe --node=rpi-b --sfd=standard spitime calls 1000 > calls.log
+probe --node=rpi-a --sfd=standard --gap=2ms tx 1000000    # the sender, for spitime events
+probe --node=rpi-b --sfd=standard spitime events 1000 > events.log
 ```
 
 The clock is the host's: the port's cycle clock, or `dw1000_now()`.
@@ -1578,10 +1580,10 @@ hear: give it a channel to itself. Why each check and what it cannot
 see is in [`DESIGN.md`](DESIGN.md#the-check-role).
 
 ```sh
-probe --node=rpi-b check                 # 10000 DEV_ID reads a check
+probe --node=rpi-b check                         # 10000 DEV_ID reads a check
 probe --node=rpi-b check 100000
-probe --node=rpi-b check --air           # spi_tx sends: frames on the air
-probe --node=rpi-d check --force         # a chip that fails the bring-up
+probe --node=rpi-b --sfd=standard check --air   # spi_tx sends: frames on the air
+probe --node=rpi-d check --force                 # a chip that fails the bring-up
 ```
 
 The probe checks the reset line and identifies the chip before any role
@@ -1703,8 +1705,8 @@ air: run `probe tx` on
 another node, at a short gap, for the whole run.
 
 ```sh
-probe --node=rpi-a --gap=2ms tx 100000      # the sender
-probe --node=rpi-b rxclear
+probe --node=rpi-a --sfd=standard --gap=2ms tx 100000      # the sender
+probe --node=rpi-b --sfd=standard rxclear
 ```
 
 Seven parts, 10 trials each, one `RXCLEAR part=` line each:

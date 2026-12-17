@@ -343,7 +343,8 @@ PARAMS count=30 warmup=5 ss=0 cir=0 len=0 own_addr=0xc939 peer_addr=0x0b0b
        tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1
        node=rpi-c role=twr end=init run=b12
 PARAMS cmd_part=1/1
-       cmd='probe --node=rpi-c --run=b12 --rt twr init 0xc939 0x0b0b 30'
+       cmd='probe --node=rpi-c --run=b12 --rt --sfd=standard twr init
+       0xc939 0x0b0b 30'
        node=rpi-c role=twr end=init run=b12
 \end{lstlisting}
 
