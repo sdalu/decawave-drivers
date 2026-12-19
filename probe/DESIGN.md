@@ -366,7 +366,9 @@ Each item is something the bench needed and could not get from a board.
    rule rests on (above). They are not optional extras.
 
 5. **Idle temperature sampling**, radio stopped, for baselines and for
-   the settle-until-stable phase.
+   the settle-until-stable phase. Under `--rxoff` it measures instead
+   how soon after the receiver stops a die read is one of the die and
+   the supply (below, "Temperature is absolute").
 
 6. **The host's share of a delayed send, under a chosen load.** The
    `dsend` role answers one question, what delayed-send lead can this
@@ -1052,6 +1054,18 @@ once, when it has just received the POLL, and the initiator once, when
 its exchange is over, its receiver taken down first, and neither
 retries. Each read is preceded by a `SYS_STATE` read whose
 `PMSC_STATE` the record carries (`resp_die_pmsc`, `init_die_pmsc`).
+
+The initiator reads one SPI access after `TRXOFF`, and nothing yet
+shows a read that early holds. `temperature --rxoff` is the
+measurement: it reads after a set of delays from the receiver's stop
+(0, 50 us, 200 us, 1 ms, 20 ms) against a reference 200 ms after it,
+every read after the same history (20 ms on, a read, the pass,
+`TRXOFF`), so that the delay is the only difference between them. The
+short delays are spun on the clock rather than slept, because a sleep
+on a Pi overshoots a 50 us delay by more than the delay, and every
+read carries the time the host measured, so a run says how close it
+came. The role's other readings are radio stopped, which the reference
+is.
 
 ## Interface
 

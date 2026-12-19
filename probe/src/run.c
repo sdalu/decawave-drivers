@@ -269,6 +269,12 @@ params_role(struct line *l, const struct dw1000_probe_params *p)
         else
             line_put(l, " settle_window_s=- settle_windows=-"
                      " settle_threshold_cdeg=- settle_give_up_s=-");
+        if (p->role == DW1000_PROBE_ROLE_TEMPERATURE) {
+            if (p->rxoff != 0)
+                line_put(l, " rxoff=%" PRIu32, p->rxoff);
+            else
+                line_put(l, " rxoff=-");
+        }
         break;
     case DW1000_PROBE_ROLE_SEQ_RECEIVE:
         line_put(l, " seconds=%" PRIu32, p->seconds);

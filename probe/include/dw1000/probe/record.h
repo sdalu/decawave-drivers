@@ -1115,6 +1115,59 @@ size_t dw1000_probe_temp_rx_format(char *buf, size_t len,
                          const struct dw1000_probe_rx_progress *rx,
                          const struct dw1000_probe_origin *origin);
 
+/**
+ * @brief The delays after the receiver is taken down at which the
+ *        temperature role's `--rxoff` reads the die, microseconds, the
+ *        reference last: 0, 50 us, 200 us, 1 ms, 20 ms, then 200 ms.
+ */
+#define DW1000_PROBE_RXOFF_DELAYS_US \
+    { 0u, 50u, 200u, 1000u, 20000u, 200000u }
+
+/** @brief How many: the reference included. */
+#define DW1000_PROBE_RXOFF_DELAYS 6
+
+/**
+ * @brief One die read of an `RXOFF` line.
+ */
+struct dw1000_probe_rxoff_read {
+    bool     read;       /**< the driver gave a reading; the rest of
+                              this read is `-` on the line otherwise */
+    uint32_t after_us;   /**< from the receiver's start (the read with
+                              it on) or from its stop (the others) to
+                              the read, as the host clock had it     */
+    uint8_t  pmsc;       /**< PMSC_STATE (SYS_STATE bits 16..20), read
+                              just before                            */
+    int16_t  temp;       /**< hundredths of a degree Celsius         */
+    uint16_t vbat;       /**< millivolts                             */
+};
+
+/**
+ * @brief One repetition of the temperature role's `--rxoff`: the read
+ *        with the receiver on, and one after each delay with it off.
+ */
+struct dw1000_probe_rxoff {
+    uint32_t rep;        /**< 1 for the first repetition             */
+    struct dw1000_probe_rxoff_read on;
+    struct dw1000_probe_rxoff_read off[DW1000_PROBE_RXOFF_DELAYS];
+                         /**< by DW1000_PROBE_RXOFF_DELAYS_US' order,
+                              the reference last                     */
+};
+
+/**
+ * @brief Write the `RXOFF rep=N ...` line of one repetition.
+ *
+ * `RXOFF rep=N` then, for the read with the receiver on (`on`), for each
+ * delay but the last (`off0`, `off50`, `off200`, `off1000`, `off20000`,
+ * named by the delay in microseconds) and for the reference (`ref`),
+ * four keys: `<name>_us=` the time the host clock measured before the
+ * read, `<name>_pmsc=`, `<name>_temp_cdeg=`, `<name>_vbat_mv=`, all
+ * four `-` for a read the driver refused; then the origin. Same contract
+ * as dw1000_probe_record_format().
+ */
+size_t dw1000_probe_rxoff_format(char *buf, size_t len,
+                         const struct dw1000_probe_rxoff *r,
+                         const struct dw1000_probe_origin *origin);
+
 /** @} */
 
 #endif

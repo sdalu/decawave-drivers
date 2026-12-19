@@ -369,6 +369,12 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .cmds = C(TEMPERATURE), .offset = F(settle), .size = Z(settle),
       .help = "sample, the radio stopped, until the die settles, not for "
               "<duration>" },
+    { .name = "rxoff", .metavar = "N", .type = DW1000_PROBE_ARG_COUNT,
+      .cmds = C(TEMPERATURE), .offset = F(rxoff), .size = Z(rxoff),
+      .min = 1, .max = DW1000_PROBE_RXOFF_REPS_MAX,
+      .help = "N times: the receiver on, then off and the die read "
+              "after each of 0, 50us, 200us, 1ms, 20ms and 200ms (RXOFF "
+              "lines), not sampled" },
     { .name = "settle-window", .metavar = "DURATION",
       .type = DW1000_PROBE_ARG_DURATION, .flags = DW1000_PROBE_ARG_SETTLE,
       .cmds = SETTLE, .offset = F(settle_params.window_s),
@@ -1196,6 +1202,12 @@ check_role(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
         return check_settle(cmd, a, p, "listens", err, len);
 
     case DW1000_PROBE_CMD_TEMPERATURE:
+        if (p->rxoff != 0 && (p->settle ||
+                              dw1000_probe_args_given(a, "duration")))
+            return refuse(err, len, cmd, NULL, NULL, "--rxoff does not go "
+                          "with %s: it reads the die after the receiver, "
+                          "not on a schedule", p->settle ? "--settle"
+                                                         : "<duration>");
         return check_settle(cmd, a, p, "samples", err, len);
 
     case DW1000_PROBE_CMD_SEQ_SEND:

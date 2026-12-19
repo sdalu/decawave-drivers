@@ -40,7 +40,7 @@ probe
 | Role             | Its options                                                                   | Its lines                               |
 | :--------------- | :---------------------------------------------------------------------------- | :-------------------------------------- |
 | `check`          | `--air`, `--force`                                                            | `CHECK`                                 |
-| `temperature`    | `--settle`, `--settle-*`                                                      | `TEMP`, `SETTLE`                        |
+| `temperature`    | `--settle`, `--settle-*`, `--rxoff`                                           | `TEMP`, `SETTLE`, `RXOFF`               |
 | `rx`             | `--settle`, `--settle-*`, `--rxauto`                                          | `TEMP`, `SETTLE`                        |
 | `tx`             | `--gap`, `--len`, `--jitter`                                                  | `TEMP`                                  |
 | `dsend`          | `--lead`, `--gap`, `--io`, `--cpu`                                            | `TEMP`                                  |
@@ -294,6 +294,9 @@ options:
   --settle              rx: listen until the die settles, not for <duration>
   --settle              temperature: sample, the radio stopped, until the die
                         settles, not for <duration>
+  --rxoff=N             temperature: N times: the receiver on, then off and
+                        the die read after each of 0, 50us, 200us, 1ms, 20ms
+                        and 200ms (RXOFF lines), not sampled; 1 to 100000
   --settle-window=DURATION
                         rx, temperature: a window's length, whole seconds;
                         implies --settle; 1s to 4294967295s; default 30s
@@ -525,6 +528,26 @@ idle, the baseline a run starts from:
 probe --node=rpi-d --sfd=standard --settle rx                 # until settled, or 15 min
 probe --node=rpi-c --sfd=standard --gap=10ms tx 3000          # 30 s of frames
 probe --node=rpi-d --settle temperature        # settled idle, or 15 min
+```
+
+How soon after the receiver stops does a die read hold? `temperature
+--rxoff=N` answers it: N repetitions, each a cycle per delay (0, 50 us,
+200 us, 1 ms, 20 ms, then 200 ms, the reference). A cycle starts the
+receiver, keeps it on 20 ms, reads the die with it on, takes it down
+as the initiator does (the event pass, then `TRXOFF`) and reads again
+once the delay has passed:
+
+```text
+rx start ─ 20 ms on ─ read ─ pass ─ TRXOFF ─ delay ─ read
+                      (on)                          (off)
+```
+
+Each off read thus follows the same history. A delay below 2 ms is
+waited on the clock, a longer one asleep, and every read says the time
+the host measured, so the line shows how near each delay a host came.
+
+```sh
+probe --node=rpi-d --rxoff=100 temperature     # 100 RXOFF lines, ~35 s
 ```
 
 ### Delayed sends: `dsend`
@@ -973,7 +996,7 @@ Each role's own keys come first, then the ones every role has:
 | `tx` | `count gap_us jitter_us len interval_ms` |
 | `dsend` | `count gap_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
 | `rx` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
-| `temperature` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
+| `temperature` | `seconds settle interval_ms settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s rxoff` |
 | `seq send` | `cycles first_us fired_us gap_us rxon idleoff cancel len listen_us listen_idle_us dsweep_us sweep_us onsweep_us force` |
 | `seq receive` | `seconds` |
 | `spitime calls` | `side=calls count frame_wait_us event_wait_us` |
@@ -983,7 +1006,8 @@ Each role's own keys come first, then the ones every role has:
 | every role | `channel bitrate prf preamble pac tx_code rx_code sfd tx_antd rx_antd tx_power_req_db dblbuff rxauto rearm_stamp rt` |
 
 A switch is 0 or 1; `reply_us` is `-` for `immediate`, the `settle_`
-keys `-` without `--settle`, `listen` the frame of twr's `--listen`
+keys `-` without `--settle`, `rxoff` `-` without `--rxoff`, `listen` the
+frame of twr's `--listen`
 and it and the `listen_` keys `-` without the option, an empty sweep
 `-`. The radio keys are the
 radio as asked, `SETUP`'s as the chip holds it. The values are the ones
@@ -999,7 +1023,7 @@ results as keys:
 | `tx` | `failed attempted started busy refused completed consumed consumed_in_send behind behind_slack_us behind_max_us` |
 | `dsend` | `tx`'s, then `late received stress_missed sends late_first late_retry lat_n lat_over lat_p50_us lat_p95_us lat_p99_us lat_max_us txstrt_p50_us txstrt_p95_us txstrt_p99_us txstrt_max_us` |
 | `rx` | `failed elapsed_s received rejected overruns settle` |
-| `temperature` | `samples settle` |
+| `temperature` | `samples settle rxoff` |
 | `seq send` | `frames sent late refused lost cancelled aired` |
 | `seq receive` | `failed elapsed_s received foreign rejected rej_sfdto rej_phe rej_rfsl rej_fce rej_lde rej_filtered rej_cut overrun` |
 | `spitime` | `framed ops kept dropped gave_up` |
@@ -1043,6 +1067,27 @@ last before it is stopped, so the series has no step; such a reading
 carries the driver's offset for it (`dw1000_read_temp_vbat()`:
 temperature 1.7 to 3.4 C high, supply 425 to 650 mV low). `temperature`
 reads with the radio stopped.
+
+`temperature --rxoff` emits no `TEMP` line: one `RXOFF` line a
+repetition, `rep=` from 1, then four keys for each read, `on` (the
+first cycle's read with the receiver on), `off0`, `off50`, `off200`,
+`off1000`, `off20000` (named by the delay in microseconds) and `ref`
+(200 ms):
+
+| Key | Value |
+|---|---|
+| `<read>_us` | the host's time from the receiver's start (`on`) or stop to the read |
+| `<read>_pmsc` | `PMSC_STATE` read just before: 1 IDLE, 3 RX_WAIT, 5 RX |
+| `<read>_temp_cdeg` | the die, hundredths of a degree |
+| `<read>_vbat_mv` | the supply, millivolts |
+
+A read the driver refused is `-` in all four. `END`'s `rxoff=` counts
+the lines (`-` without the option), `samples=` is 0. A receiver that
+does not start ends the run, its repetition not written.
+
+```text
+RXOFF rep=1 on_us=20012 on_pmsc=5 on_temp_cdeg=2731 on_vbat_mv=2876 off0_us=31 off0_pmsc=1 off0_temp_cdeg=2512 off0_vbat_mv=3301 … ref_us=200100 ref_pmsc=1 ref_temp_cdeg=2490 ref_vbat_mv=3312 node=rpi-d role=temperature run=-
+```
 
 The `TEMP` lines of `rx` also carry the run's progress, by key, before
 the origin:
@@ -1836,6 +1881,9 @@ option of a command line on the `PARAMS` line made from it.
     ends on the rule's verdict;
   - `temperature` samples as asked, and `temperature --settle` ends on
     the rule's verdict, its SETTLE lines no sample;
+  - `temperature --rxoff` writes one RXOFF line a repetition, its on
+    read with the receiver listening, every off read with it idle and
+    after at least its delay;
   - the radio options take what the driver takes and refuse what it
     refuses, the combination included;
   - the `SETUP` line follows a reconfiguration;

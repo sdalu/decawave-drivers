@@ -183,18 +183,6 @@
 #define REPORT_PMSC_SHIFT    8
 #define REPORT_PMSC_MASK     0x1Fu
 
-/* PMSC_STATE, SYS_STATE bits 16..20 (APS022 v1.4 §4.3-4.4, UM 2.18
- * §7.2.27): 1 IDLE, 2 TX WAIT, 3 RX WAIT, 4 TX, 5 RX. Read just before
- * a die read, so that a record says whether the receiver was on: a
- * reading taken then is not one of the die or the supply. */
-static uint8_t
-die_pmsc(dw1000_t *dw)
-{
-    uint32_t state = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATE,
-                                        DW1000_OFF_NONE);
-    return (uint8_t)((state >> 16) & REPORT_PMSC_MASK);
-}
-
 _Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH <= FRAME_MAX,
                "a REPORT and its CRC must fit FRAME_MAX");
 /* The shortest padded length is the shortest frame sent: POLL, RESPONSE
@@ -1101,7 +1089,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
      * is told apart. */
     int16_t  temp = 0;
     uint16_t vbat = 0;
-    uint8_t  pmsc = die_pmsc(dw);
+    uint8_t  pmsc = _dw1000_probe_die_pmsc(dw);
     bool     have_die = dw1000_read_temp_vbat(dw, &temp, &vbat);
 
     uint32_t xseq = twrr->xseq;
@@ -1573,7 +1561,7 @@ attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
     int16_t  temp;
     uint16_t vbat;
     bool     read;
-    uint8_t  pmsc = die_pmsc(dw);
+    uint8_t  pmsc = _dw1000_probe_die_pmsc(dw);
     read = dw1000_read_temp_vbat(dw, &temp, &vbat);
     if (read) {
         rec->init_die_pmsc = pmsc;

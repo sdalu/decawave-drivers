@@ -370,7 +370,7 @@ The values are the ones the role was called with, not echoed from argv.
     \texttt{tx} & \texttt{count gap\_us jitter\_us len interval\_ms} \\
     \texttt{dsend} & \texttt{count gap\_us lead\_us io cpu\_busy\_us cpu\_period\_us interval\_ms} \\
     \texttt{rx} & \texttt{seconds settle interval\_ms settle\_window\_s settle\_windows settle\_threshold\_cdeg settle\_give\_up\_s} \\
-    \texttt{temperature} & \texttt{seconds settle interval\_ms settle\_window\_s settle\_windows settle\_threshold\_cdeg settle\_give\_up\_s} \\
+    \texttt{temperature} & \texttt{seconds settle interval\_ms settle\_window\_s settle\_windows settle\_threshold\_cdeg settle\_give\_up\_s rxoff} \\
     \texttt{seq send} & \texttt{cycles first\_us fired\_us gap\_us rxon idleoff cancel len listen\_us listen\_idle\_us dsweep\_us sweep\_us onsweep\_us force} \\
     \texttt{seq receive} & \texttt{seconds} \\
     \texttt{spitime} & \texttt{side=calls} or \texttt{side=events}, \texttt{count frame\_wait\_us event\_wait\_us} \\
@@ -382,7 +382,7 @@ The values are the ones the role was called with, not echoed from argv.
   \caption{The \texttt{PARAMS} keys, a role's own before those of every role.}\label{tab:output-params}
 \end{table}
 
-\section{\texttt{TEMP} and \texttt{SETTLE}}\label{sec:output-temp}
+\section{\texttt{TEMP}, \texttt{SETTLE} and \texttt{RXOFF}}\label{sec:output-temp}
 
 The roles a node runs alone write no \texttt{TWR} record.
 They emit \texttt{TEMP} lines: \texttt{elapsed\_s=}, the die in hundredths of a degree (\texttt{temp\_cdeg=}), the supply in millivolts (\texttt{vbat\_mv=}).
@@ -411,6 +411,33 @@ END failed=0 elapsed_s=270.1 received=0 rejected=0 overruns=0 settle=settled nod
 The die is settled when it is below the threshold.
 Why means and not readings, and why the spread and not each step, is in \cref{part:design} (\cref{sec:facts-settle,sec:facts-threshold}) and in \texttt{include/dw1000/probe/settle.h}.
 
+\texttt{temperature --rxoff} (\cref{sec:running-rxoff}) emits no \texttt{TEMP} line.
+It writes one \texttt{RXOFF} line a repetition, \texttt{rep=} from 1, then four keys for each read (\cref{tab:output-rxoff}).
+The reads are \texttt{on}, the first cycle's read with the receiver on; \texttt{off0}, \texttt{off50}, \texttt{off200}, \texttt{off1000} and \texttt{off20000}, named by the delay in microseconds; and \texttt{ref}, \qty{200}{\ms} after the stop.
+A read the driver refused is \texttt{-} in all four keys.
+A receiver that does not start ends the run, its repetition not written.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+    \toprule
+    Key & Value \\
+    \midrule
+    \texttt{<read>\_us} & the host's time from the receiver's start (\texttt{on}) or stop to the read \\
+    \texttt{<read>\_pmsc} & \texttt{PMSC\_STATE}, read just before: 1 IDLE, 3 RX WAIT, 5 RX \\
+    \texttt{<read>\_temp\_cdeg} & the die, hundredths of a degree \\
+    \texttt{<read>\_vbat\_mv} & the supply, millivolts \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The four keys of each read of an \texttt{RXOFF} line.}
+  \label{tab:output-rxoff}
+\end{table}
+
+\begin{lstlisting}[style=out]
+RXOFF rep=1 on_us=20012 on_pmsc=5 on_temp_cdeg=2731 on_vbat_mv=2876 off0_us=31 off0_pmsc=1 ... ref_us=200100 ref_pmsc=1 ref_temp_cdeg=2490 ref_vbat_mv=3312 node=rpi-d role=temperature run=b12
+\end{lstlisting}
+
 \section{\texttt{END}}\label{sec:output-summary}
 
 Each role's last line is \texttt{END}: what the run amounted to, the role's results as keys (\cref{tab:output-end}).
@@ -420,6 +447,7 @@ On \texttt{check}'s, \texttt{failed=} is the count of the checks that failed.
 A run refused before its \texttt{SETUP} line writes no role line, \texttt{END} included, and says why on stderr.
 The Pi's own lines before the role (the start-up banner, the reset line) are written all the same.
 \texttt{temperature}'s \texttt{samples=} counts its \texttt{TEMP} lines; a \texttt{SETTLE} line, and a reading that only fed a window, is no sample.
+Its \texttt{rxoff=} counts its \texttt{RXOFF} lines, \texttt{-} without \texttt{--rxoff}.
 The Pi's exit status is 0 for a run, 1 for a command the parser refused, 2 for a run refused or failed once the chip was touched (and for \texttt{check}'s \texttt{fail}).
 \texttt{settle=} is the settle rule's verdict, \texttt{-} without \texttt{--settle}.
 For \texttt{rx}, \texttt{received=} and \texttt{rejected=} separate corrupt frames from no frames, and \texttt{overruns=} counts the times both buffers were held and frames were lost; the chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off unless given \texttt{--rxauto}.
@@ -437,7 +465,7 @@ For \texttt{seq send}, the counts are those of \cref{tab:output-seqtx}'s \texttt
     \texttt{tx} & \texttt{failed attempted started busy refused completed consumed consumed\_in\_send behind behind\_slack\_us behind\_max\_us} \\
     \texttt{dsend} & \texttt{tx}'s, then \texttt{late received stress\_missed sends late\_first late\_retry lat\_n lat\_over lat\_p50\_us lat\_p95\_us lat\_p99\_us lat\_max\_us txstrt\_p50\_us txstrt\_p95\_us txstrt\_p99\_us txstrt\_max\_us} (\cref{sec:running-summary}) \\
     \texttt{rx} & \texttt{failed elapsed\_s received rejected overruns settle} \\
-    \texttt{temperature} & \texttt{samples settle} \\
+    \texttt{temperature} & \texttt{samples settle rxoff} \\
     \texttt{seq send} & \texttt{frames sent late refused lost cancelled aired} \\
     \texttt{seq receive} & \texttt{failed elapsed\_s received foreign rejected rej\_sfdto rej\_phe rej\_rfsl rej\_fce rej\_lde rej\_filtered rej\_cut overrun} \\
     \texttt{spitime} & \texttt{framed ops kept dropped gave\_up} \\

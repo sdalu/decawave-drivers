@@ -910,6 +910,37 @@ case_stats_ready_temp(void)
 	    return REASON("REARM: got '%s'", buf);
     }
 
+    /* RXOFF: the on read, the five off reads named by their delay, the
+       reference, four keys each; a refused read is `-` four times. */
+    {
+	struct dw1000_probe_rxoff r = {
+	    .rep = 3,
+	    .on  = { true, 20012, 5, 2731, 2876 },
+	    .off = {
+		{ true, 31, 1, 2512, 3301 },     { true, 55, 1, 2512, 3305 },
+		{ false, 0, 0, 0, 0 },           { true, 1003, 1, 2501, 3310 },
+		{ true, 20040, 1, 2501, 3310 },  { true, 200100, 1, 2490, 3312 },
+	    },
+	};
+	dw1000_probe_rxoff_format(buf, sizeof(buf), &r, &o);
+	if (strcmp(buf, "RXOFF rep=3"
+			" on_us=20012 on_pmsc=5 on_temp_cdeg=2731 on_vbat_mv=2876"
+			" off0_us=31 off0_pmsc=1 off0_temp_cdeg=2512"
+			" off0_vbat_mv=3301"
+			" off50_us=55 off50_pmsc=1 off50_temp_cdeg=2512"
+			" off50_vbat_mv=3305"
+			" off200_us=- off200_pmsc=- off200_temp_cdeg=-"
+			" off200_vbat_mv=-"
+			" off1000_us=1003 off1000_pmsc=1 off1000_temp_cdeg=2501"
+			" off1000_vbat_mv=3310"
+			" off20000_us=20040 off20000_pmsc=1"
+			" off20000_temp_cdeg=2501 off20000_vbat_mv=3310"
+			" ref_us=200100 ref_pmsc=1 ref_temp_cdeg=2490"
+			" ref_vbat_mv=3312"
+			" node=D4 role=twr end=resp run=r1") != 0)
+	    return REASON("RXOFF: got '%s'", buf);
+    }
+
     /* The nearest rank, ceil(pct n / 100), from 1: an even count's
        median is its lower middle, and 100 samples' p99 the 99th. */
     {
@@ -968,6 +999,22 @@ case_stats_ready_temp(void)
 	    return REASON("the widest STATS line wants %zu bytes,"
 			  " DW1000_PROBE_RECORD_MAX is %d",
 			  want, DW1000_PROBE_RECORD_MAX);
+
+	/* And the widest RXOFF line: every read given, at its widest. */
+	{
+	    const struct dw1000_probe_rxoff_read w = {
+		true, UINT32_MAX, UINT8_MAX, INT16_MIN, UINT16_MAX,
+	    };
+	    struct dw1000_probe_rxoff wr = { .rep = UINT32_MAX, .on = w };
+
+	    for (unsigned i = 0; i < DW1000_PROBE_RXOFF_DELAYS; i++)
+		wr.off[i] = w;
+	    want = dw1000_probe_rxoff_format(buf, sizeof(buf), &wr, &wo);
+	    if (want >= DW1000_PROBE_RECORD_MAX)
+		return REASON("the widest RXOFF line wants %zu bytes,"
+			      " DW1000_PROBE_RECORD_MAX is %d",
+			      want, DW1000_PROBE_RECORD_MAX);
+	}
     }
 
     return NULL;

@@ -91,6 +91,15 @@ _dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until)
         _dw1000_probe_events_wait(dw, until);
 }
 
+uint8_t
+_dw1000_probe_die_pmsc(dw1000_t *dw)
+{
+    uint32_t state = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATE,
+                                        DW1000_OFF_NONE);
+
+    return (uint8_t)((state >> 16) & 0x1Fu);
+}
+
 
 /*======================================================================*/
 /* Capture: filled by the radio event callbacks                         */

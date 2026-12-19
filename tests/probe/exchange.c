@@ -5052,6 +5052,61 @@ step_temperature_settle(struct stub *s)
     return NULL;
 }
 
+/* temperature --rxoff: one RXOFF line a repetition; the on read with
+ * the receiver listening, every off read with it idle (PMSC_STATE 1),
+ * and each after at least its delay; END counts the lines. Zero
+ * repetitions are refused, nothing emitted. */
+static const char *
+step_temperature_rxoff(struct stub *s)
+{
+    static const struct { const char *name; long least; } reads[] = {
+	{ "on", DW1000_PROBE_RXOFF_ON_US }, { "off0", 0 }, { "off50", 50 },
+	{ "off200", 200 }, { "off1000", 1000 }, { "off20000", 20000 },
+	{ "ref", 200000 },
+    };
+    struct dw1000_probe_temperature_result r;
+    char key[32];
+
+    (void)s;
+    nlines = 0;
+    end_line[0] = '\0';
+    r = dw1000_probe_temperature_rxoff_run(&dw, 0, "T1", collect);
+    if (!r.failed || nlines != 0 || end_line[0] != '\0')
+	return "0 repetitions not refused";
+
+    r = dw1000_probe_temperature_rxoff_run(&dw, 2, "T1", collect);
+    if (r.failed || r.rxoff != 2 || r.samples != 0 || nlines != 2)
+	return REASON("%u RXOFF counted, %u lines", (unsigned)r.rxoff,
+		      nlines);
+    for (unsigned l = 0; l < 2; l++) {
+	char want[24];
+
+	snprintf(want, sizeof(want), "RXOFF rep=%u ", l + 1);
+	if (strstr(lines[l], want) != lines[l] ||
+	    strstr(lines[l], " role=temperature ") == NULL)
+	    return REASON("line %u: %s", l + 1, lines[l]);
+	for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
+	    snprintf(key, sizeof(key), "%s_pmsc", reads[i].name);
+	    const long pmsc = field(lines[l], key);
+
+	    if (i == 0 ? pmsc < 3 || pmsc > 5 : pmsc != 1)
+		return REASON("%s=%ld, want %s: %s", key, pmsc,
+			      i == 0 ? "a receiver state" : "1 (IDLE)",
+			      lines[l]);
+	    snprintf(key, sizeof(key), "%s_us", reads[i].name);
+	    if (field(lines[l], key) < reads[i].least)
+		return REASON("%s=%ld, below %ld: %s", key,
+			      field(lines[l], key), reads[i].least, lines[l]);
+	    snprintf(key, sizeof(key), "%s_temp_cdeg", reads[i].name);
+	    if (strstr(lines[l], key) == NULL || field(lines[l], key) == -1)
+		return REASON("%s missing: %s", key, lines[l]);
+	}
+    }
+    if (strstr(end_line, "END samples=0 settle=- rxoff=2 ") != end_line)
+	return REASON("END: %s", end_line);
+    return NULL;
+}
+
 /* An interval shorter than the roles' tick, 10 ms, is the one sampled:
  * a second's run holds about a hundred readings, where a wait bounded
  * by the 50 ms tick alone gives at most twenty-two. Forty leaves room
@@ -5656,7 +5711,8 @@ step_repro_no_run(struct stub *s)
     (void)dw1000_probe_temperature_run(&dw, 0, 500, "T1", collect);
     if (strstr(params_line, "PARAMS seconds=0 settle=0 interval_ms=500"
 		       " settle_window_s=- settle_windows=-"
-		       " settle_threshold_cdeg=- settle_give_up_s=- channel=-")
+		       " settle_threshold_cdeg=- settle_give_up_s=- rxoff=-"
+		       " channel=-")
 	!= params_line ||
 	strstr(params_line, " tx_power_req_db=- dblbuff=0 rxauto=0"
 		 " rearm_stamp=0 rt=- node=T1 role=temperature run=-\n"
@@ -5668,7 +5724,8 @@ step_repro_no_run(struct stub *s)
 		 " node=T1 role=temperature run=-") == NULL)
 	return REASON("SETUP: %s", setup_line);
     if (end_lines != 1 ||
-	strcmp(end_line, "END samples=1 settle=- node=T1 role=temperature run=-") != 0)
+	strcmp(end_line, "END samples=1 settle=- rxoff=- node=T1"
+	       " role=temperature run=-") != 0)
 	return REASON("END: %s", end_line);
     return NULL;
 }
@@ -6326,6 +6383,8 @@ main(void)
     step("temperature samples",       step_temperature(&stub));
     step("temperature ends when settled",
 	 step_temperature_settle(&stub));
+    step("temperature --rxoff reads after each delay, receiver idle",
+	 step_temperature_rxoff(&stub));
     step("an interval below the tick is honoured",
 	 step_short_interval(&stub));
     step("an interval out of range is refused",

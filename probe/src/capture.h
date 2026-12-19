@@ -144,6 +144,12 @@ void _dw1000_probe_events_poll(dw1000_t *dw);
 /* Until @p until, taking every event as it comes. */
 void _dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until);
 
+/* PMSC_STATE, SYS_STATE bits 16..20 (APS022 v1.4 §4.3-4.4, UM 2.18
+ * §7.2.27): 1 IDLE, 2 TX WAIT, 3 RX WAIT, 4 TX, 5 RX. Read just before
+ * a die read, so that a line says whether the receiver was on: a
+ * reading taken then is not one of the die or the supply. */
+uint8_t _dw1000_probe_die_pmsc(dw1000_t *dw);
+
 #if DW1000_WITH_ACCUMULATOR
 /* CIR mode: the channel impulse response of each frame an exchange role
  * accepts, read in rx_ok (capture.c says how) and held until the role

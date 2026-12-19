@@ -49,7 +49,9 @@
  * that the series has no receiver-state step. Such a read carries the
  * offset dw1000_read_temp_vbat() states for it (temperature 1.7 to 3.4 C
  * high, VBAT 425 to 650 mV low). The temperature role reads with the
- * radio stopped, and the tx role, and dsend without @c io, between their
+ * radio stopped (under `--rxoff`, after each of a set of delays
+ * since the receiver was stopped, which is what measures how soon such
+ * a read is valid), and the tx role, and dsend without @c io, between their
  * sends, with
  * the receiver off (a read waits while a send is pending). A run whose
  * receiver does not start emits no `TEMP` line.
@@ -401,7 +403,9 @@ dw1000_probe_rx_settle_run(dw1000_t *dw,
  */
 struct dw1000_probe_temperature_result {
     uint32_t samples;       /**< TEMP lines emitted                        */
-    bool     failed;        /**< the sampling interval is out of range:
+    uint32_t rxoff;         /**< RXOFF lines emitted, under `--rxoff`      */
+    bool     failed;        /**< the sampling interval, or under
+                                 `--rxoff` the repetitions, out of range:
                                  refused before the SETUP line, nothing
                                  emitted                                   */
     dw1000_probe_settle_state_t settle; /**< the verdict; SAMPLING when no
@@ -436,6 +440,52 @@ struct dw1000_probe_temperature_result
 dw1000_probe_temperature_settle_run(
     dw1000_t *dw, const struct dw1000_probe_settle_params *params,
     const char *node_name, void (*emit_line)(const char *line));
+
+/** @brief The most repetitions `--rxoff` takes. */
+#define DW1000_PROBE_RXOFF_REPS_MAX 100000u
+
+/** @brief How long each cycle of `--rxoff` keeps the receiver on before
+ *         stopping it: long against a die read, so the receiver is in its
+ *         steady state when it stops. */
+#define DW1000_PROBE_RXOFF_ON_US    20000u
+
+/**
+ * @brief Idle temperature role under `--rxoff`: how soon after the
+ *        receiver stops is a die read valid?
+ *
+ * @p reps repetitions, each one `RXOFF` line
+ * (dw1000_probe_rxoff_format()). A repetition is one cycle per delay of
+ * DW1000_PROBE_RXOFF_DELAYS_US, in its order, the 200 ms reference last.
+ * Every cycle is the same:
+ *
+ *     rx start ─ 20 ms on ─ read ─ pass ─ TRXOFF ─ delay ─ read
+ *                           (on)                          (off)
+ *
+ * the receiver started from idle with no chip timeout and kept on
+ * DW1000_PROBE_RXOFF_ON_US, frames taken as they come; a read with it
+ * on; the event pass and dw1000_txrx_off(), as the initiator does
+ * before its own die read; then a read once the delay has passed. Each
+ * off read thus follows the same history, and the reference reads the
+ * die as the temperature role does. The line carries the first cycle's
+ * on read, and every cycle's off read. Each read records PMSC_STATE just
+ * before it, and the time the host clock measured from the receiver's
+ * start (on) or stop (off) to the read, the PMSC read in between: the
+ * 0 delay is then the initiator's case, one SPI access after the stop.
+ * A delay below 2 ms is waited on the clock, a longer one asleep, so
+ * the times say how close to each delay a host came.
+ *
+ * Single buffered, a frame the receiver takes leaves it off until the
+ * cycle's stop; the on read's PMSC_STATE then says so. A receiver that
+ * does not start ends the run, its repetition not emitted.
+ *
+ * Emits `SETUP`, `PARAMS`, the `RXOFF` lines and `END`, whose
+ * `rxoff=` counts them; no `TEMP` line. @p reps 0 or above
+ * DW1000_PROBE_RXOFF_REPS_MAX: @p failed, nothing emitted.
+ */
+struct dw1000_probe_temperature_result
+dw1000_probe_temperature_rxoff_run(dw1000_t *dw, uint32_t reps,
+                                   const char *node_name,
+                                   void (*emit_line)(const char *line));
 
 /*===========================================================================*/
 /* What the node is                                                          */

@@ -921,6 +921,57 @@ dw1000_probe_temp_format(char *buf, size_t len,
 	fmt_str(origin->run));
 }
 
+/* One read of an RXOFF line: its four keys, `-` when refused. */
+static size_t
+rxoff_read_format(char *buf, size_t len, const char *name,
+                  const struct dw1000_probe_rxoff_read *r)
+{
+    if (!r->read)
+        return (size_t)snprintf(buf, len, " %s_us=- %s_pmsc=- "
+                                "%s_temp_cdeg=- %s_vbat_mv=-",
+                                name, name, name, name);
+    return (size_t)snprintf(buf, len, " %s_us=%lu %s_pmsc=%u "
+                            "%s_temp_cdeg=%d %s_vbat_mv=%u",
+                            name, (unsigned long)r->after_us,
+                            name, (unsigned)r->pmsc,
+                            name, (int)r->temp, name, (unsigned)r->vbat);
+}
+
+size_t
+dw1000_probe_rxoff_format(char *buf, size_t len,
+                          const struct dw1000_probe_rxoff *r,
+                          const struct dw1000_probe_origin *origin)
+{
+    static const uint32_t delays[] = DW1000_PROBE_RXOFF_DELAYS_US;
+    char   part[128];
+    size_t n;
+
+    _Static_assert(sizeof(delays) / sizeof(delays[0]) ==
+                   DW1000_PROBE_RXOFF_DELAYS,
+                   "one delay per off read");
+
+    n = (size_t)snprintf(buf, len, "RXOFF rep=%lu", (unsigned long)r->rep);
+    (void)rxoff_read_format(part, sizeof(part), "on", &r->on);
+    n += (size_t)snprintf(n < len ? buf + n : NULL, n < len ? len - n : 0,
+                          "%s", part);
+    for (unsigned i = 0; i < DW1000_PROBE_RXOFF_DELAYS; i++) {
+        char name[16];
+
+        if (i + 1 == DW1000_PROBE_RXOFF_DELAYS)
+            snprintf(name, sizeof(name), "ref");
+        else
+            snprintf(name, sizeof(name), "off%lu", (unsigned long)delays[i]);
+        (void)rxoff_read_format(part, sizeof(part), name, &r->off[i]);
+        n += (size_t)snprintf(n < len ? buf + n : NULL,
+                              n < len ? len - n : 0, "%s", part);
+    }
+    n += (size_t)snprintf(n < len ? buf + n : NULL, n < len ? len - n : 0,
+        " node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
+        fmt_str(origin->node), DW1000_PROBE_ROLE_ARGS(origin->role),
+        fmt_str(origin->run));
+    return n;
+}
+
 uint32_t
 dw1000_probe_rank(uint32_t n, unsigned pct)
 {

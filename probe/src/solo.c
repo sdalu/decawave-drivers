@@ -1114,10 +1114,119 @@ temperature_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     /* TEMP lines alone: a SETTLE line is no sample. */
     result.samples = s.lines;
     _dw1000_probe_end_emit(emit_line, &s.origin,
-                           "samples=%" PRIu32 " settle=%s", result.samples,
+                           "samples=%" PRIu32 " settle=%s rxoff=-",
+                           result.samples,
                            settle != NULL
                            ? dw1000_probe_settle_state_name(result.settle)
                            : "-");
+    return result;
+}
+
+/* A wait below this is spun on the clock, so that the short delays of
+ * --rxoff are kept as closely as the host can; a longer one sleeps to
+ * within it first. */
+#define RXOFF_SPIN_US 2000u
+
+/* One die read of --rxoff: PMSC_STATE, then the read, @p r->after_us
+ * counted from @p from to the read. */
+static void
+rxoff_read(dw1000_t *dw, dw1000_time_t from,
+           struct dw1000_probe_rxoff_read *r)
+{
+    int16_t  temp;
+    uint16_t vbat;
+
+    r->pmsc = _dw1000_probe_die_pmsc(dw);
+    const dw1000_time_t at = dw1000_now();
+    r->read     = dw1000_read_temp_vbat(dw, &temp, &vbat);
+    r->after_us = (uint32_t)(at - from);
+    if (r->read) {
+        r->temp = temp;
+        r->vbat = vbat;
+    }
+}
+
+/* One cycle (solo.h's figure): false when the receiver did not start. */
+static bool
+rxoff_cycle(dw1000_t *dw, uint32_t delay_us,
+            struct dw1000_probe_rxoff_read *on,
+            struct dw1000_probe_rxoff_read *off)
+{
+    dw1000_txrx_off(dw);
+    dw1000_rx_set_timeout(dw, 0);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) < 0)
+        return false;
+    const dw1000_time_t started = dw1000_now();
+
+    _dw1000_probe_events_sleep(dw, started + DW1000_PROBE_RXOFF_ON_US);
+    rxoff_read(dw, started, on);
+
+    /* Taken first, whether or not a wake is latched: dw1000_txrx_off()
+     * drops the pending events. */
+    _dw1000_probe_events_pass(dw);
+    dw1000_txrx_off(dw);
+    const dw1000_time_t stopped = dw1000_now();
+    const dw1000_time_t until   = stopped + delay_us;
+
+    if (delay_us > RXOFF_SPIN_US)
+        _dw1000_probe_events_sleep(dw, until - RXOFF_SPIN_US);
+    while (dw1000_now() < until)
+        ;
+    rxoff_read(dw, stopped, off);
+    return true;
+}
+
+struct dw1000_probe_temperature_result
+dw1000_probe_temperature_rxoff_run(dw1000_t *dw, uint32_t reps,
+                                   const char *node_name,
+                                   void (*emit_line)(const char *line))
+{
+    static const uint32_t delays[] = DW1000_PROBE_RXOFF_DELAYS_US;
+    struct dw1000_probe_temperature_result result = { 0 };
+    struct dw1000_probe_params ran;
+    const struct dw1000_probe_origin origin = {
+        .node = node_name,
+        .role = DW1000_PROBE_ROLE_TEMPERATURE,
+        .run  = _dw1000_probe_run_id(),
+    };
+
+    result.settle = DW1000_PROBE_SETTLE_SAMPLING;
+    /* Refused before the SETUP line: a refused run emits nothing. */
+    if (reps == 0 || reps > DW1000_PROBE_RXOFF_REPS_MAX) {
+        result.failed = true;
+        return result;
+    }
+
+    _dw1000_probe_params_for(&ran, dw, DW1000_PROBE_ROLE_TEMPERATURE);
+    ran.seconds = 0;
+    ran.settle  = false;
+    ran.rxoff   = reps;
+    dw1000_probe_setup_emit(dw, &ran, node_name,
+                            DW1000_PROBE_SEND_NONE, false, 0);
+    _dw1000_probe_events_start(dw);
+
+    for (uint32_t rep = 1; rep <= reps; rep++) {
+        struct dw1000_probe_rxoff      r;
+        struct dw1000_probe_rxoff_read on;
+        char line[DW1000_PROBE_RECORD_MAX];
+        bool cycled = true;
+
+        memset(&r, 0, sizeof(r));
+        r.rep = rep;
+        for (unsigned i = 0; i < DW1000_PROBE_RXOFF_DELAYS && cycled; i++)
+            cycled = rxoff_cycle(dw, delays[i], i == 0 ? &r.on : &on,
+                                 &r.off[i]);
+        if (!cycled)
+            break;
+        dw1000_probe_rxoff_format(line, sizeof(line), &r, &origin);
+        emit_line(line);
+        result.rxoff++;
+    }
+    dw1000_txrx_off(dw);
+
+    _dw1000_probe_end_emit(emit_line, &origin,
+                           "samples=0 settle=- rxoff=%" PRIu32,
+                           result.rxoff);
     return result;
 }
 

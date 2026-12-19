@@ -102,6 +102,10 @@ struct dw1000_probe_params {
     bool     settle;                   /**< until the die settles           */
     struct dw1000_probe_settle_params settle_params;
 
+    /* temperature */
+    uint32_t rxoff;                    /**< repetitions of the receiver-off
+                                            reads, 0 for none (solo.h)      */
+
     /* seq send */
     struct dw1000_probe_seq_params seq;
 

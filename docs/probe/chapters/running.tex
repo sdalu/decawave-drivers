@@ -30,6 +30,7 @@ probe [options] rx <duration>
 probe [options] --settle rx
 probe [options] temperature [<duration>]
 probe [options] --settle temperature
+probe [options] --rxoff=N temperature
 probe [options] seq send <cycles>
 probe [options] seq receive <duration>
 probe [options] spitime calls <count>
@@ -230,6 +231,7 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--cpu=BUSY/PERIOD} & \texttt{dsend} & a thread above the sender, on its processor, busy BUSY of every PERIOD, two durations (\texttt{300us/1ms}), BUSY below PERIOD \\
     \texttt{--settle} & \texttt{rx} & listen until the die settles, not for \texttt{<duration>} \\
      & \texttt{temperature} & sample, the radio stopped, until the die settles, not for \texttt{<duration>} \\
+    \texttt{--rxoff=N} & \texttt{temperature} & N times, the die read after each delay from the receiver's stop (\cref{sec:running-rxoff}); neither \texttt{<duration>} nor \texttt{--settle} with it \\
     \texttt{--settle-window=T} & \texttt{rx}, \texttt{temperature} & window length, whole seconds (default \texttt{30s}) \\
     \texttt{--settle-windows=N} & \texttt{rx}, \texttt{temperature} & windows whose means must agree (default 4) \\
     \texttt{--settle-threshold=DEG} & \texttt{rx}, \texttt{temperature} & the spread of those means below (default 0.2) \\
@@ -378,6 +380,25 @@ A transmitter heats the far end instead.
 probe --node=rpi-d --sfd=standard --settle rx                 # until settled, or 15 min
 probe --node=rpi-c --sfd=standard --gap=10ms tx 3000          # 30 s of frames
 probe --node=rpi-d --settle temperature        # settled idle, or 15 min
+\end{lstlisting}
+
+\section{A die read after the receiver: \texttt{--rxoff}}\label{sec:running-rxoff}
+
+How soon after the receiver stops does a die read hold?
+\texttt{temperature --rxoff=N} answers it: N repetitions, each a cycle per delay, \qty{0}{\us}, \qty{50}{\us}, \qty{200}{\us}, \qty{1}{\ms}, \qty{20}{\ms}, then \qty{200}{\ms}, the reference.
+A cycle starts the receiver, keeps it on \qty{20}{\ms}, reads the die with it on, takes it down as the initiator does (the event pass, then \texttt{TRXOFF}) and reads again once the delay has passed:
+
+\begin{lstlisting}[style=out]
+rx start - 20 ms on - read - pass - TRXOFF - delay - read
+                      (on)                          (off)
+\end{lstlisting}
+
+Each off read thus follows the same history.
+A delay below \qty{2}{\ms} is waited on the clock, a longer one asleep, and every read says the time the host measured, so a run shows how near each delay a host came.
+The lines are \texttt{RXOFF} (\cref{sec:output-temp}).
+
+\begin{lstlisting}[style=sh]
+probe --node=rpi-d --rxoff=100 temperature     # 100 RXOFF lines, ~35 s
 \end{lstlisting}
 
 \section{Delayed sends: \texttt{dsend}}\label{sec:running-lead}

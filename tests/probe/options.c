@@ -164,6 +164,7 @@ static const struct {
     { "sweep",            "100us"     },
     { "onsweep",          "1ms"       },
     { "force",            "sys,ldo"   },
+    { "rxoff",            "3"         },
 };
 
 
@@ -1063,6 +1064,20 @@ case_temperature(void)
           o.params.settle_params.give_up_s == 1000);
     parse(ARGV("--settle-give-up=1s", "temperature"));
     WANT_USAGE("probe: temperature: these settle values cannot settle");
+
+    /* --rxoff: its own schedule, so neither a duration nor --settle. */
+    parse(ARGV("temperature", "--rxoff=3"));
+    WANT_GO_ON();
+    CHECK(o.params.rxoff == 3 && !o.params.settle && o.params.seconds == 0);
+    parse(ARGV("temperature", "--rxoff=0"));
+    WANT_USAGE("probe: temperature: --rxoff=0: a whole number, 1 to 100000");
+    parse(ARGV("temperature", "--rxoff=3", "5s"));
+    WANT_USAGE("probe: temperature: --rxoff does not go with <duration>");
+    parse(ARGV("temperature", "--rxoff=3", "--settle"));
+    WANT_USAGE("probe: temperature: --rxoff does not go with --settle");
+    parse(ARGV("rx", "5s", "--rxoff=3"));
+    WANT_USAGE("probe: rx: --rxoff does not apply (only to temperature)");
+
     parse(ARGV("--settle", "tx", "3"));
     WANT_USAGE("probe: tx: --settle does not apply (only to rx, "
                "temperature)");
