@@ -44,6 +44,7 @@
 #include <dw1000/probe/listen.h>
 #include <dw1000/probe/radio.h>
 #include <dw1000/probe/record.h>
+#include <dw1000/probe/settle.h>
 
 /*===========================================================================*/
 /* Results                                                                   */
@@ -56,12 +57,20 @@
  * application reports, in whatever form it reports anything.
  */
 struct dw1000_probe_twr_init_result {
-    uint32_t attempted;     /**< counted exchanges only; warm-up excluded */
+    uint32_t attempted;     /**< counted exchanges only; warm-up and
+                                 settle excluded                      */
     uint32_t ok;            /**< of @p attempted, how many records
                                  have DW1000_PROBE_STATUS_OK: the
                                  STATS line's `ok=`                   */
     bool     failed;        /**< the parameters were refused (invalid):
                                  nothing was sent or emitted          */
+    uint32_t settled_after; /**< exchanges the settle phase ran; 0
+                                 without dw1000_probe_twr_params::settle */
+    dw1000_probe_settle_state_t settle_init; /**< this die's verdict:
+                                 SETTLED or GAVE_UP, SAMPLING without
+                                 the settle phase                     */
+    dw1000_probe_settle_state_t settle_resp; /**< the responder's, from
+                                 its REPORTs                          */
 };
 
 /**
@@ -69,7 +78,7 @@ struct dw1000_probe_twr_init_result {
  */
 struct dw1000_probe_twr_resp_result {
     uint32_t polled;        /**< POLLs answered with a RESPONSE attempt,
-                                 the initiator's warm-up included        */
+                                 the initiator's uncounted ones included */
     uint32_t answered;      /**< of @p polled, how many REPORTs left     */
     uint32_t report_failed; /**< REPORT sends the driver did not confirm:
                                  counted so that "the initiator did not
@@ -81,6 +90,10 @@ struct dw1000_probe_twr_resp_result {
                                  an exchange with no RESPONSE, its TWRR
                                  line `sent=none`, the initiator's
                                  record `no-response`                    */
+    uint32_t uncounted;     /**< of @p polled, the POLLs that said their
+                                 exchange is uncounted (the initiator's
+                                 settle phase and warm-up): served, no
+                                 TWRR or CIR line                        */
     bool     failed;        /**< the parameters were refused (invalid):
                                  nothing was sent or emitted          */
 };
@@ -218,9 +231,10 @@ struct dw1000_probe_twr_params {
     bool     cir;         /**< CIR mode: the channel impulse response of
                                every frame of an exchange this node
                                receives (initiator: RESPONSE and REPORT;
-                               responder: POLL and FINAL; the warm-up's
-                               included), read in rx_ok and written as a
-                               `CIR` line between exchanges, straight to
+                               responder: POLL and FINAL), read in rx_ok
+                               and written as a `CIR` line between
+                               exchanges, the uncounted ones' (settle
+                               phase, warm-up) read and dropped, straight to
                                dw1000_emit(). About 1.7 ms of SPI a read
                                on a Pi at 20 MHz, inside the exchange, so
                                the reply delays grow and a CIR run is not
@@ -292,6 +306,16 @@ struct dw1000_probe_twr_params {
                                (REPORT) or @p gap_us (POLL) less
                                DW1000_PROBE_TWR_LISTEN_MARGIN_US; 0 0
                                with no frame                              */
+    bool     settle;      /**< twr init: before the warm-up, exchanges
+                               uncounted until both dies have settled
+                               under @p settle_params, or the rule has
+                               given up (dw1000_probe_twr_init_run());
+                               ignored by twr resp                        */
+    struct dw1000_probe_settle_params settle_params;
+                          /**< the rule, its interval the one each die's
+                               series is sampled at; valid
+                               (dw1000_probe_settle_params_valid()) when
+                               @p settle                                  */
 };
 
 /** @brief What a listen and its idle leave of the time before their
@@ -330,7 +354,9 @@ struct dw1000_probe_twr_params {
       .reply                 = DW1000_PROBE_REPLY_IMMEDIATE,            \
       .reply_us              = 0,                                       \
       .listen_frame          = DW1000_PROBE_TWR_FRAME_NONE,             \
-      .listen                = { 0, 0 } }
+      .listen                = { 0, 0 },                                \
+      .settle                = false,                                   \
+      .settle_params         = DW1000_PROBE_SETTLE_PARAMS_DEFAULT }
 
 /**
  * @brief Whether @p params describe a run that can be made.
@@ -351,6 +377,8 @@ struct dw1000_probe_twr_params {
  * FINAL, a listen of 0 with a frame or a listen or idle without one, and
  * a listen and idle together above @p report_delay_us (REPORT) or
  * @p gap_us (POLL) less DW1000_PROBE_TWR_LISTEN_MARGIN_US;
+ * a @p settle with settle values that cannot settle
+ * (dw1000_probe_settle_params_valid());
  * and a @p reply_us other than 0 for `immediate`,
  * or, for `lead` and `wait`, below DW1000_PROBE_TWR_REPLY_SETUP_US or
  * above @p frame_timeout_us less it (the bounds with no airtime, which
@@ -458,7 +486,7 @@ bool dw1000_probe_twr_reply_range(dw1000_t *dw,
  * mode (dw1000_probe_ready_reply_format()), then answers each POLL with a
  * RESPONSE, timed as @p reply says, and, once FINAL is in (or at once,
  * single-sided), a REPORT after a fixed pause; and hands @p emit_line
- * one `TWRR` line per POLL
+ * one `TWRR` line per counted POLL
  * it heard, once that exchange is over, then its closing `STATS` line,
  * `of=` being the POLLs it answered and `ok=` the REPORTs that left:
  * the responder records no status, so its `ok=` is not a count of
@@ -469,10 +497,20 @@ bool dw1000_probe_twr_reply_range(dw1000_t *dw,
  * it, and a wait that ends with nothing ends the run: before any POLL it
  * means nobody came, after one that the initiator has finished. So
  * @p count is a ceiling, and the run can end before it. It is a
- * ceiling on every POLL answered, the initiator's warm-up included,
- * which a responder cannot tell from the rest: a count below the
- * initiator's count plus its warm-up leaves the initiator's last
- * exchanges unanswered.
+ * ceiling on every POLL answered, the initiator's settle phase and
+ * warm-up included, which a responder cannot tell from the rest: a
+ * count below the initiator's count plus its warm-up leaves the
+ * initiator's last exchanges unanswered, and under the initiator's
+ * `--settle` the settle phase's length is not known in advance (at the
+ * default rule, at most 15 minutes of exchanges, one every gap and
+ * attempt).
+ *
+ * A POLL whose flags octet says its exchange is uncounted (the
+ * initiator's settle phase and warm-up) is served as any other, and
+ * written as no line, `TWRR` or `CIR`: thousands of them would crowd
+ * the counted ones out of a host's buffer, and the counted ones are
+ * those the two ends' accounts are joined on. END's `uncounted=`
+ * counts them.
  *
  * @param dw         the driver instance
  * @param params     valid (dw1000_probe_twr_params_valid()); @p count is
@@ -501,6 +539,25 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
  * line per counted attempt, the closing `STATS` line, `of=` being the
  * counted attempts and `ok=` those whose record has status `ok`, and
  * its `END` line. Warm-up attempts are run and not recorded.
+ *
+ * With @p settle, a settle phase comes first, before the warm-up:
+ * exchanges like every other, uncounted and not recorded, run until
+ * both dies have settled under @p settle_params or the rule has given
+ * up (struct dw1000_probe_settle_pair). This die's series is its own
+ * reading of each attempt, taken with the receiver down; the
+ * responder's is the one each REPORT brings. Each closed window of
+ * either is a `SETTLE` line, `die=init` or `die=resp`, its `elapsed=`
+ * from the phase's start; at the default rule at most 32 a die. The
+ * warm-up and the counted exchanges follow whatever the verdict, and
+ * `END` carries it, `settle_init=` and `settle_resp=`, with
+ * `settle_exchanges=` the phase's length. The `STATS` line's frame
+ * account starts after the phase, so that it covers the warm-up and
+ * the counted exchanges, as a run without the phase does. The phase's
+ * exchanges are numbered on the wire before the warm-up's.
+ *
+ * Every uncounted exchange's POLL, the phase's and the warm-up's, says
+ * so (a flags octet after its header, bit 0), so that the responder
+ * writes no line for it; this end writes no `CIR` line for it either.
  *
  * @param dw         the driver instance
  * @param params     valid (dw1000_probe_twr_params_valid()); @p warmup

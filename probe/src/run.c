@@ -196,6 +196,22 @@ params_listen(struct line *l, const struct dw1000_probe_twr_params *t)
     line_list(l, "listen_idle_us", &t->listen.idle_us, n);
 }
 
+/* The settle rule's keys, `-` without the rule. */
+static void
+params_settle(struct line *l, bool settle,
+              const struct dw1000_probe_settle_params *st)
+{
+    line_put(l, " settle=%d", settle ? 1 : 0);
+    if (settle)
+        line_put(l, " settle_window_s=%" PRIu32 " settle_windows=%u"
+                 " settle_threshold_cdeg=%u settle_give_up_s=%" PRIu32,
+                 st->window_s, (unsigned)st->windows,
+                 (unsigned)st->threshold_cdeg, st->give_up_s);
+    else
+        line_put(l, " settle_window_s=- settle_windows=-"
+                 " settle_threshold_cdeg=- settle_give_up_s=-");
+}
+
 /* The twr keys: @p init picks the initiator's set. */
 static void
 params_twr(struct line *l, const struct dw1000_probe_twr_params *t, bool init)
@@ -226,6 +242,8 @@ params_twr(struct line *l, const struct dw1000_probe_twr_params *t, bool init)
     }
     line_put(l, " report_delay_us=%" PRIu32 " report_delay_cir_us=%" PRIu32,
              t->report_delay_us, t->report_delay_cir_us);
+    if (init)
+        params_settle(l, t->settle, &t->settle_params);
 }
 
 /* The role's own keys. */

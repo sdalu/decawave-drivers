@@ -269,7 +269,7 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
     { .name = "warmup", .metavar = "N", .type = DW1000_PROBE_ARG_COUNT,
       .cmds = C(TWR_INIT), .offset = F(twr.warmup), .size = Z(twr.warmup),
       .min = 0, .max = 100000, .def = "5",
-      .help = "the exchanges run first and not counted" },
+      .help = "the exchanges run first and not counted; after --settle's" },
     { .name = "cir", .type = DW1000_PROBE_ARG_FLAG, .min = 1, .cmds = TWR,
       .offset = F(twr.cir), .size = Z(twr.cir),
       .help = "a CIR line for each frame of an exchange this node "
@@ -375,15 +375,31 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .help = "N times: the receiver on, then off and the die read "
               "after each of 0, 50us, 200us, 1ms, 20ms and 200ms (RXOFF "
               "lines), not sampled" },
+    { .name = "settle", .type = DW1000_PROBE_ARG_FLAG, .min = 1,
+      .cmds = C(TWR_INIT), .offset = F(twr.settle), .size = Z(twr.settle),
+      .help = "first, exchanges not counted until both dies settle (SETTLE "
+              "lines, die=init and die=resp), then the warm-up" },
     { .name = "settle-window", .metavar = "DURATION",
       .type = DW1000_PROBE_ARG_DURATION, .flags = DW1000_PROBE_ARG_SETTLE,
       .cmds = SETTLE, .offset = F(settle_params.window_s),
       .size = Z(settle_params.window_s), .unit_us = SEC,
       .min = 1ull * SEC, .max = (uint64_t)UINT32_MAX * SEC, .def = "30s",
       .help = "a window's length, whole seconds; implies --settle" },
+    { .name = "settle-window", .metavar = "DURATION",
+      .type = DW1000_PROBE_ARG_DURATION, .flags = DW1000_PROBE_ARG_SETTLE,
+      .cmds = C(TWR_INIT), .offset = F(twr.settle_params.window_s),
+      .size = Z(twr.settle_params.window_s), .unit_us = SEC,
+      .min = 1ull * SEC, .max = (uint64_t)UINT32_MAX * SEC, .def = "30s",
+      .help = "a window's length, whole seconds; implies --settle" },
     { .name = "settle-windows", .metavar = "N", .type = DW1000_PROBE_ARG_COUNT,
       .flags = DW1000_PROBE_ARG_SETTLE, .cmds = SETTLE,
       .offset = F(settle_params.windows), .size = Z(settle_params.windows),
+      .min = 2, .max = DW1000_PROBE_SETTLE_WINDOWS_MAX, .def = "4",
+      .help = "the windows whose means must agree; implies --settle" },
+    { .name = "settle-windows", .metavar = "N", .type = DW1000_PROBE_ARG_COUNT,
+      .flags = DW1000_PROBE_ARG_SETTLE, .cmds = C(TWR_INIT),
+      .offset = F(twr.settle_params.windows),
+      .size = Z(twr.settle_params.windows),
       .min = 2, .max = DW1000_PROBE_SETTLE_WINDOWS_MAX, .def = "4",
       .help = "the windows whose means must agree; implies --settle" },
     { .name = "settle-threshold", .metavar = "DEG",
@@ -392,10 +408,23 @@ const struct dw1000_probe_arg dw1000_probe_args_table[] = {
       .size = Z(settle_params.threshold_cdeg), .def = "0.2",
       .help = "their spread below this, degrees, two decimals at most; "
               "implies --settle" },
+    { .name = "settle-threshold", .metavar = "DEG",
+      .type = DW1000_PROBE_ARG_DEGREES, .flags = DW1000_PROBE_ARG_SETTLE,
+      .cmds = C(TWR_INIT), .offset = F(twr.settle_params.threshold_cdeg),
+      .size = Z(twr.settle_params.threshold_cdeg), .def = "0.2",
+      .help = "their spread below this, degrees, two decimals at most; "
+              "implies --settle" },
     { .name = "settle-give-up", .metavar = "DURATION",
       .type = DW1000_PROBE_ARG_DURATION, .flags = DW1000_PROBE_ARG_SETTLE,
       .cmds = SETTLE, .offset = F(settle_params.give_up_s),
       .size = Z(settle_params.give_up_s), .unit_us = SEC,
+      .min = 1ull * SEC, .max = (uint64_t)UINT32_MAX * SEC, .def = "900s",
+      .help = "stop trying after this long, whole seconds; implies "
+              "--settle" },
+    { .name = "settle-give-up", .metavar = "DURATION",
+      .type = DW1000_PROBE_ARG_DURATION, .flags = DW1000_PROBE_ARG_SETTLE,
+      .cmds = C(TWR_INIT), .offset = F(twr.settle_params.give_up_s),
+      .size = Z(twr.settle_params.give_up_s), .unit_us = SEC,
       .min = 1ull * SEC, .max = (uint64_t)UINT32_MAX * SEC, .def = "900s",
       .help = "stop trying after this long, whole seconds; implies "
               "--settle" },
@@ -957,8 +986,12 @@ case DW1000_PROBE_ARG_WORDS: {
         return refuse(err, errlen, cmd, row, value, "no such type");
     }
 
-    if (row->flags & DW1000_PROBE_ARG_SETTLE)
-        p->settle = true;
+    if (row->flags & DW1000_PROBE_ARG_SETTLE) {
+        if (cmd == DW1000_PROBE_CMD_TWR_INIT)
+            p->twr.settle = true;
+        else
+            p->settle = true;
+    }
     return 0;
 }
 
@@ -1115,6 +1148,11 @@ check_twr(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
                       "--reply-wait exclude each other");
     if (check_twr_listen(cmd, t, err, len) < 0)
         return -1;
+    if (cmd == DW1000_PROBE_CMD_TWR_INIT && t->settle &&
+        !dw1000_probe_settle_params_valid(&t->settle_params))
+        return refuse(err, len, cmd, NULL, NULL, "these settle values "
+                      "cannot settle: the give-up must cover the windows, "
+                      "a window one reading");
     if (cmd == DW1000_PROBE_CMD_TWR_INIT && t->own_addr == t->peer_addr)
         return refuse(err, len, cmd, NULL, NULL, "<own_addr> and "
                       "<peer_addr> are the same: they must differ");

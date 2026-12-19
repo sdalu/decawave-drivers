@@ -161,7 +161,8 @@ After the diagnostics comes the exchange number the frames carried,
 \texttt{xseq}, then \texttt{reply} and \texttt{reply\_us}.
 \begin{itemize}
   \item \texttt{seq} counts the recorded attempts.
-  \item \texttt{xseq} counts every attempt, the warm-up included, and is
+  \item \texttt{xseq} counts every attempt, the settle phase's and the
+    warm-up included, and is
     what the frame header carries, on 32 bits.
 \end{itemize}
 
@@ -177,6 +178,9 @@ built without it does not match the other's frames.
 it. The low byte of \texttt{xseq} is where the reference's one-byte
 sequence is (byte 4); bits 8 to 31 are in header bytes 9 to 11.
 \texttt{dst} and \texttt{src} are little-endian.
+A POLL of an exchange the initiator does not count (its settle phase, its warm-up) carries one more octet after the header, its flags: bit 0 set, bits 1 to 7 reserved, sent 0 and ignored.
+It is sent only when a flag is set, so a counted POLL is the header alone, and the zeros of a padded POLL read as no flag.
+For a flagged exchange neither end writes a line.
 
 \begin{figure}[htbp]
   \centering

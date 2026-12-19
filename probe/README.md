@@ -47,7 +47,7 @@ probe
 | `spitime calls`  | none of its own                                                               | `SPITIME`, `SPIOP`                      |
 | `spitime events` | `--rearm-stamp`                                                               | `SPITIME`, `SPIOP`, `REARM`             |
 | `rxclear`        | none of its own                                                               | `RXCLEAR`                               |
-| `twr init`       | `--ss`, `--warmup`, `--cir`, `--len`, `--gap`, `--listen=poll:…`, `--rxauto`, `--rearm-stamp` | `TWR`, `CIR`, `STATS` |
+| `twr init`       | `--ss`, `--warmup`, `--settle`, `--settle-*`, `--cir`, `--len`, `--gap`, `--listen=poll:…`, `--rxauto`, `--rearm-stamp` | `SETTLE`, `TWR`, `CIR`, `STATS` |
 | `twr resp`       | `--ss`, `--cir`, `--len`, `--reply-lead`, `--reply-wait`, `--listen=report:…`, `--rxauto`, `--rearm-stamp` | `READY`, `TWRR`, `CIR`, `STATS` |
 | `seq send`       | `--leads`, `--gap`, `--rxon`, `--idleoff`, `--cancel`, `--len`, `--listen`, `--dsweep`, `--sweep`, `--onsweep`, `--force` | `SEQ`, `TEMP`, `SEQTX` |
 | `seq receive`    | `--rxauto`, `--rearm-stamp`                                                   | `SEQ`, `SEQRX`                          |
@@ -245,8 +245,8 @@ options:
                         frame; spitime events prints them on a REARM line
   --ss                  twr init, twr resp: single-sided, three frames; both
                         ends must agree
-  --warmup=N            twr init: the exchanges run first and not counted; 0
-                        to 100000; default 5
+  --warmup=N            twr init: the exchanges run first and not counted;
+                        after --settle's; 0 to 100000; default 5
   --cir                 twr init, twr resp: a CIR line for each frame of an
                         exchange this node receives; slows the replies
   --len=OCTETS          twr init, twr resp: each frame this node sends padded
@@ -297,19 +297,34 @@ options:
   --rxoff=N             temperature: N times: the receiver on, then off and
                         the die read after each of 0, 50us, 200us, 1ms, 20ms
                         and 200ms (RXOFF lines), not sampled; 1 to 100000
+  --settle              twr init: first, exchanges not counted until both dies
+                        settle (SETTLE lines, die=init and die=resp), then the
+                        warm-up
   --settle-window=DURATION
                         rx, temperature: a window's length, whole seconds;
                         implies --settle; 1s to 4294967295s; default 30s
+  --settle-window=DURATION
+                        twr init: a window's length, whole seconds; implies
+                        --settle; 1s to 4294967295s; default 30s
   --settle-windows=N    rx, temperature: the windows whose means must agree;
                         implies --settle; 2 to 16; default 4
+  --settle-windows=N    twr init: the windows whose means must agree; implies
+                        --settle; 2 to 16; default 4
   --settle-threshold=DEG
                         rx, temperature: their spread below this, degrees, two
+                        decimals at most; implies --settle; 0.01 to 655.35;
+                        default 0.2
+  --settle-threshold=DEG
+                        twr init: their spread below this, degrees, two
                         decimals at most; implies --settle; 0.01 to 655.35;
                         default 0.2
   --settle-give-up=DURATION
                         rx, temperature: stop trying after this long, whole
                         seconds; implies --settle; 1s to 4294967295s; default
                         900s
+  --settle-give-up=DURATION
+                        twr init: stop trying after this long, whole seconds;
+                        implies --settle; 1s to 4294967295s; default 900s
   --leads=LONG,SHORT    seq send: the long and the short lead; the short at
                         least 1ms and below the long; 1us to 40ms; default
                         17ms,2ms
@@ -430,7 +445,8 @@ and the power first, so every run's log says what the radio was.
 Start the responder first; it waits, so the order matters. Its count
 is a ceiling: it stops when the initiator does, or after that many
 POLLs, the initiator's warm-up included (five by default), so give it
-at least the initiator's count plus the warm-up.
+at least the initiator's count plus the warm-up, and under the
+initiator's `--settle` room for the settle phase too.
 
 ```sh
 # on the responder
@@ -548,6 +564,33 @@ the host measured, so the line shows how near each delay a host came.
 
 ```sh
 probe --node=rpi-d --rxoff=100 temperature     # 100 RXOFF lines, ~35 s
+```
+
+A ranging pair settles with its own exchanges: `twr init --settle`
+runs exchanges, uncounted and not recorded, until both dies have
+settled under the same rule (`--settle-*`, 4 windows of 30 s within
+0.2 °C, giving up at 15 min), then its warm-up and its counted
+exchanges. Its own die's series is its reading of each exchange, taken
+with the receiver down; the responder's is the one each REPORT brings.
+Each die is sampled once a second, the first exchange after each
+second taking its reading, and a die whose reading an exchange did not
+bring is sampled on the next. A die with no reading at all (nobody
+answering) gives up by the clock. Each closed window is a `SETTLE`
+line naming its die, `die=init` or `die=resp`, `elapsed=` from the
+phase's start; `END` says each die's verdict and how many exchanges
+the phase took. The warm-up and the counted exchanges follow whatever
+the verdict, the warm-up after the phase, and the `STATS` line counts
+the frames of those alone. The POLL of every uncounted exchange, the
+phase's and the warm-up's, says so (a flag octet after its header), and
+for such an exchange neither end writes a line, `TWRR` or `CIR`: the
+responder serves it as any other and counts it in its END's
+`uncounted=`. Its count must cover the phase all the same: at one
+exchange a 20 ms gap and an attempt apart, 15 minutes of them is tens
+of thousands.
+
+```sh
+probe --node=rpi-d --sfd=standard twr resp 0xd000 100000
+probe --node=rpi-c --sfd=standard --settle twr init 0xc000 0xd000 1000
 ```
 
 ### Delayed sends: `dsend`
@@ -743,10 +786,12 @@ come in REPORT, and are `-` when it did not arrive.
 
 The responder prints `READY` before it listens, with its own
 `reply=` and `reply_us=`, one `TWRR` line per
-POLL it heard, and its own `STATS` line at the end, `of=` being the
-POLLs it heard (END's `polled=`, the warm-up included) and `ok=` the
+counted POLL it heard (none for a POLL that says its exchange is
+uncounted: the initiator's settle phase and warm-up), and its own
+`STATS` line at the end, `of=` being the POLLs it heard (END's
+`polled=`, the uncounted ones included) and `ok=` the
 exchanges whose REPORT left (END's `answered=`), then its `END` line (`polled= answered= report_failed=
-reply_late=`). The initiator's `ok=` is the count of its records with
+reply_late= uncounted=`). The initiator's `ok=` is the count of its records with
 `status=ok`.
 
 `STATS` also accounts for what the receiver took. `rx_frames=` counts
@@ -924,9 +969,9 @@ field) prints `resp_die_pmsc=-` and its temperature and voltage as
 usual.
 
 `xseq` is the exchange number the frames carried, 32 bits: `seq`
-counts the recorded exchanges, `xseq` every one, the warm-up included,
-so with two warm-up exchanges `seq=0` is `xseq=2`. Both ends must run
-a probe with the same frame header.
+counts the recorded exchanges, `xseq` every one, the settle phase's and
+the warm-up's included, so with two warm-up exchanges `seq=0` is
+`xseq=2`. Both ends must run a probe with the same frame header.
 
 ### A run's log reproduces it
 
@@ -983,7 +1028,7 @@ a POSIX shell reading each value gets its part back, and the parts
 joined in order give the command:
 
 ```text
-PARAMS count=30 warmup=5 ss=0 cir=0 len=0 own_addr=0xc939 peer_addr=0x0b0b gap_us=20000 listen=- listen_us=- listen_idle_us=- frame_timeout_us=20000 report_delay_us=2000 report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475 tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1 node=rpi-c role=twr end=init run=b12
+PARAMS count=30 warmup=5 ss=0 cir=0 len=0 own_addr=0xc939 peer_addr=0x0b0b gap_us=20000 listen=- listen_us=- listen_idle_us=- frame_timeout_us=20000 report_delay_us=2000 report_delay_cir_us=4000 settle=0 settle_window_s=- settle_windows=- settle_threshold_cdeg=- settle_give_up_s=- channel=5 bitrate=6800 prf=64 preamble=128 pac=8 tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475 tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1 node=rpi-c role=twr end=init run=b12
 PARAMS cmd_part=1/1 cmd='probe --node=rpi-c --run=b12 --rt --sfd=standard twr init 0xc939 0x0b0b 30' node=rpi-c role=twr end=init run=b12
 ```
 
@@ -991,7 +1036,7 @@ Each role's own keys come first, then the ones every role has:
 
 | Role | Its own keys |
 |---|---|
-| `twr init` | `count warmup ss cir len own_addr peer_addr gap_us listen listen_us listen_idle_us frame_timeout_us report_delay_us report_delay_cir_us` |
+| `twr init` | `count warmup ss cir len own_addr peer_addr gap_us listen listen_us listen_idle_us frame_timeout_us report_delay_us report_delay_cir_us settle settle_window_s settle_windows settle_threshold_cdeg settle_give_up_s` |
 | `twr resp` | `count ss cir len own_addr reply reply_us listen listen_us listen_idle_us frame_timeout_us first_poll_timeout_us poll_timeout_us report_delay_us report_delay_cir_us` |
 | `tx` | `count gap_us jitter_us len interval_ms` |
 | `dsend` | `count gap_us lead_us io cpu_busy_us cpu_period_us interval_ms` |
@@ -1018,8 +1063,8 @@ results as keys:
 
 | Role | `END` keys |
 |---|---|
-| `twr init` | `attempted ok` |
-| `twr resp` | `polled answered report_failed reply_late` |
+| `twr init` | `attempted ok settle_init settle_resp settle_exchanges` |
+| `twr resp` | `polled answered report_failed reply_late uncounted` |
 | `tx` | `failed attempted started busy refused completed consumed consumed_in_send behind behind_slack_us behind_max_us` |
 | `dsend` | `tx`'s, then `late received stress_missed sends late_first late_retry lat_n lat_over lat_p50_us lat_p95_us lat_p99_us lat_max_us txstrt_p50_us txstrt_p95_us txstrt_p99_us txstrt_max_us` |
 | `rx` | `failed elapsed_s received rejected overruns settle` |
@@ -1118,7 +1163,9 @@ END failed=0 elapsed_s=270.1 received=0 rejected=0 overruns=0 settle=settled nod
 ```
 
 `spread` is the largest minus the smallest of the last
-`--settle-windows` window means (4 by default), and the die is settled when it is below the threshold; why
+`--settle-windows` window means (4 by default), and the die is settled when it is below the threshold. `twr init --settle`'s
+`SETTLE` lines carry `die=init` or `die=resp` before the origin, one
+per die per window. Why
 means and not readings, and why the spread and not each step, is in
 [`DESIGN.md`](DESIGN.md) and `include/dw1000/probe/settle.h`. Each role
 ends with its `END` line. For `tx`, a send not started is `busy=` (the
@@ -1167,8 +1214,10 @@ see the ring in `src/capture.c`.
 ### The CIR lines
 
 With `--cir`, a two-way run logs the channel impulse response of every
-frame of an exchange the node receives: the initiator its RESPONSE and
-REPORT, the responder the POLL and the FINAL, the warm-up's included.
+frame of a counted exchange the node receives: the initiator its
+RESPONSE and REPORT, the responder the POLL and the FINAL. An uncounted
+exchange's (the settle phase's, the warm-up's) are read all the same,
+so that its timing is a counted one's, and dropped.
 The CIR is collected for analysis and never sent over the air; each
 node logs what it received, and the two logs are joined afterwards on
 `xseq`, like the `TWRR` lines:
@@ -1859,6 +1908,10 @@ option of a command line on the `PARAMS` line made from it.
     REPORT brought them;
   - the initiator records `no-report` and `no-response` when those
     frames do not come;
+  - `twr init --settle` settles both dies before its warm-up, a
+    `SETTLE` line per die per window, none of its exchanges recorded or
+    in `STATS`, and the responder's die gives up by the clock when
+    nobody answers;
   - `--len` puts each end's frames on the medium at the padded length,
     and their own length without it, the far end taking them and the
     initiator's records unchanged but for the stub's clock;

@@ -740,15 +740,52 @@ begins. A responder that is not yet listening loses the opening
 exchanges, the shape of result that makes counts alone untrustworthy
 (Why there is an instrument at all).
 
+**A ranging pair settles on its own exchanges.** `twr init --settle`
+runs exchanges until both dies settle, rather than leaving the pair to
+an `rx --settle` beforehand: the dies then settle under the load they
+are measured under, the exchanges' own duty cycle, and the reading of
+each die is the one its records carry (the initiator's taken with its
+receiver down, the responder's brought by REPORT), so nothing changes
+between the settle and the run but the counting. Each die is its own
+attempt of the rule (`struct dw1000_probe_settle_pair`, tested without
+a chip), because the two dies settle at different speeds, and the
+phase ends only when both have a verdict. The exchanges come at their
+own pace, so each series is sampled at the rule's interval, the first
+exchange past each due time feeding it: a window then spans the time
+the rule says, whatever the gap. A responder that never answers leaves
+its series empty, which is why the clock can give up for it. The phase
+comes before the warm-up, which keeps its meaning, the exchanges that
+bring the link to a steady state just before the counted ones; the
+STATS frame account restarts after the phase, so it covers what it
+covers without `--settle`.
+
+**An uncounted exchange writes no line at either end.** A settle phase
+is thousands of exchanges, and a responder cannot tell them from the
+counted ones by anything on the air but what the POLL says. So the
+initiator's POLL says it: a flags octet after the header, bit 0 for an
+exchange it does not count, sent only when a flag is set, so that a
+counted POLL is the header alone and a padded one's pad, zeros, reads
+as no flag; bits 1 to 7 are reserved, sent 0 and ignored. The warm-up
+is flagged too. Neither end then writes a `TWRR` or a `CIR` line for
+it: on a board the per-run buffer would fill with the phase's `TWRR`
+lines before the counted ones came, and the counted ones are those the
+loss is joined on (`xseq`); a `CIR` line is some 5.4 KB. Everything
+else stays a counted exchange's: the frames, the REPORT and its die,
+the CIR read itself, so that the timing is the same, only its line
+dropped. The responder counts what it served so in its END's
+`uncounted=`. An uncounted POLL is one octet longer, which at
+`--len=14` makes it 15.
+
 **The responder's wait is bounded, and ends its run.** The first POLL
 gets sixty seconds and each one after it two, both fields of the
 `dw1000_probe_twr_params` (`first_poll_timeout_us`, `poll_timeout_us`), which
 is how the gate proves a run nobody polls ends rather than hangs. A wait that runs out ends the
 run: before any POLL it means nobody came, after one that the
 initiator has finished. So the responder's count is a ceiling on the
-POLLs it hears, the initiator's warm-up included, which it cannot tell
-from the rest: it must be at least the initiator's count plus its
-warm-up, or the initiator's last exchanges go unanswered. Its `STATS`
+POLLs it hears, the initiator's warm-up and settle phase included,
+which it cannot tell from the rest: it must be at least the
+initiator's count plus its warm-up, with room for a settle phase, or
+the initiator's last exchanges go unanswered. Its `STATS`
 line says which it was: `of=` is the POLLs it heard (END's `polled=`),
 `ok=` the exchanges whose REPORT left (END's `answered=`). An unbounded wait
 would be the one failure this instrument could not report: absence,
@@ -842,7 +879,8 @@ carried and the responder's reply timing, as REPORT stated it:
 ```
 
 `seq` counts the recorded attempts; `xseq` counts every attempt, the
-warm-up included, and is what the header carries, 32 bits: its low byte
+settle phase's and the warm-up included, and is what the header
+carries, 32 bits: its low byte
 where the reference's one-byte sequence is (byte 4), bits 8 to 31 in
 header bytes 9 to 11. Every frame of an exchange carries it. The
 responder takes it from the POLL it accepts, whatever its value; from
@@ -866,6 +904,10 @@ The header, byte by byte (`frame_build_header()` in
  8  │      src      │   xseq 8-15   │  xseq 16-23   │  xseq 24-31   │
     └───────────────┴───────────────┴───────────────┴───────────────┘
 ```
+
+A POLL of an uncounted exchange carries one more octet after the header,
+its flags: bit 0 set, bits 1 to 7 reserved, 0 (above, "An uncounted
+exchange writes no line at either end").
 
 Two deliberate departures from the reference:
 
@@ -1787,7 +1829,8 @@ there to refuse. The rule is `probe/src/settle.c`, free of the driver
 and tested on readings alone; it runs inside the rx role
 (`rx --settle`), because the receiver being on is what settles a die,
 and inside the temperature role (`temperature --settle`), the radio
-stopped, for the idle baseline a run starts from; its windows are
+stopped, for the idle baseline a run starts from, and before a ranging
+run (`twr init --settle`), on both dies at once; its windows are
 counted in readings, thirty at 1 Hz, so that it is
 a pure function of what it was fed. A read the driver refuses feeds it
 nothing, so the role also gives up by the clock: once the give-up time

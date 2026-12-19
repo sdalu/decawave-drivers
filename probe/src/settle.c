@@ -154,11 +154,12 @@ dw1000_probe_settle_give_up(struct dw1000_probe_settle *s)
 /* The line                                                                  */
 /*===========================================================================*/
 
-size_t
-dw1000_probe_settle_format(char *buf, size_t len,
-			   const struct dw1000_probe_settle *s,
-			   uint32_t elapsed_ds,
-			   const struct dw1000_probe_origin *origin)
+/* The SETTLE line, with ` die=` before the origin when @p die is not
+ * NULL. */
+static size_t
+settle_line(char *buf, size_t len, const struct dw1000_probe_settle *s,
+	    uint32_t elapsed_ds, const char *die,
+	    const struct dw1000_probe_origin *origin)
 {
     char spread[16];
 
@@ -169,14 +170,108 @@ dw1000_probe_settle_format(char *buf, size_t len,
 
     return (size_t)snprintf(buf, len,
 	"SETTLE window=%lu elapsed=%u.%u mean=%d spread=%s threshold=%u"
-	" state=%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
+	" state=%s%s%s node=%s role=" DW1000_PROBE_ROLE_FMT " run=%s",
 	(unsigned long)s->closed,
 	(unsigned)(elapsed_ds / 10), (unsigned)(elapsed_ds % 10),
 	(int)s->mean, spread, (unsigned)s->params.threshold_cdeg,
 	dw1000_probe_settle_state_name(s->state),
+	die != NULL ? " die=" : "", die != NULL ? die : "",
 	fmt_str(origin->node),
 	DW1000_PROBE_ROLE_ARGS(origin->role),
 	fmt_str(origin->run));
+}
+
+size_t
+dw1000_probe_settle_format(char *buf, size_t len,
+			   const struct dw1000_probe_settle *s,
+			   uint32_t elapsed_ds,
+			   const struct dw1000_probe_origin *origin)
+{
+    return settle_line(buf, len, s, elapsed_ds, NULL, origin);
+}
+
+/*===========================================================================*/
+/* Two dies at once                                                          */
+/*===========================================================================*/
+
+const char *
+dw1000_probe_settle_die_name(dw1000_probe_settle_die_t die)
+{
+    switch (die) {
+    case DW1000_PROBE_SETTLE_DIE_INIT:  return "init";
+    case DW1000_PROBE_SETTLE_DIE_RESP:  return "resp";
+    case DW1000_PROBE_SETTLE_DIE__COUNT: break;
+    }
+    return "invalid";
+}
+
+static bool
+settle_final(const struct dw1000_probe_settle *s)
+{
+    return s->state == DW1000_PROBE_SETTLE_SETTLED ||
+	   s->state == DW1000_PROBE_SETTLE_GAVE_UP;
+}
+
+void
+dw1000_probe_settle_pair_start(struct dw1000_probe_settle_pair *pair,
+			       const struct dw1000_probe_settle_params *p)
+{
+    for (int d = 0; d < DW1000_PROBE_SETTLE_DIE__COUNT; d++) {
+	dw1000_probe_settle_start(&pair->rule[d], p);
+	pair->next_us[d] = 0;
+    }
+}
+
+unsigned
+dw1000_probe_settle_pair_feed(struct dw1000_probe_settle_pair *pair,
+			      uint64_t elapsed_us,
+			      const bool have[DW1000_PROBE_SETTLE_DIE__COUNT],
+			      const int16_t temp[DW1000_PROBE_SETTLE_DIE__COUNT])
+{
+    unsigned changed = 0;
+
+    for (int d = 0; d < DW1000_PROBE_SETTLE_DIE__COUNT; d++) {
+	struct dw1000_probe_settle *s = &pair->rule[d];
+	const uint64_t interval_us = (uint64_t)s->params.interval_ms * 1000u;
+
+	if (settle_final(s))
+	    continue;
+	if (have[d] && elapsed_us >= pair->next_us[d]) {
+	    do {
+		pair->next_us[d] += interval_us;
+	    } while (pair->next_us[d] <= elapsed_us);
+	    if (dw1000_probe_settle_feed(s, temp[d]) !=
+		DW1000_PROBE_SETTLE_SAMPLING)
+		changed |= 1u << d;
+	}
+	/* The clock's give-up: one SETTLE line still, the window just
+	 * closed, if any, reported as given up. */
+	if (!settle_final(s) && elapsed_us >= (uint64_t)s->params.give_up_s * 1000000u) {
+	    dw1000_probe_settle_give_up(s);
+	    changed |= 1u << d;
+	}
+    }
+    return changed;
+}
+
+bool
+dw1000_probe_settle_pair_done(const struct dw1000_probe_settle_pair *pair)
+{
+    for (int d = 0; d < DW1000_PROBE_SETTLE_DIE__COUNT; d++)
+	if (!settle_final(&pair->rule[d]))
+	    return false;
+    return true;
+}
+
+size_t
+dw1000_probe_settle_die_format(char *buf, size_t len,
+			       const struct dw1000_probe_settle *s,
+			       uint32_t elapsed_ds,
+			       dw1000_probe_settle_die_t die,
+			       const struct dw1000_probe_origin *origin)
+{
+    return settle_line(buf, len, s, elapsed_ds,
+		       dw1000_probe_settle_die_name(die), origin);
 }
 
 /** @} */

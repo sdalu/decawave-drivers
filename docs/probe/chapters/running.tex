@@ -23,6 +23,7 @@ It needs Linux, since bitters reaches the GPIO and SPI character devices directl
 
 \begin{lstlisting}[style=out]
 probe [options] twr init <own_addr> <peer_addr> <count>
+probe [options] --settle twr init <own_addr> <peer_addr> <count>
 probe [options] twr resp <own_addr> <count>
 probe [options] tx <count>
 probe [options] --lead=T --gap=T dsend <count>
@@ -229,13 +230,14 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
     \texttt{--lead=T} & \texttt{dsend} & each frame a delayed send T after the read that dates it, its timestamp embedded, a late one retried at 1.5 times the lead; above the preamble airtime, at most \qty{40}{\ms}; required \\
     \texttt{--io[=keep|rearm]} & \texttt{dsend} & listen between the sends, a peer's frames loading this node: \texttt{keep} (bare \texttt{--io}) by the driver's keep-on, \texttt{rearm} by the callbacks; none without it \\
     \texttt{--cpu=BUSY/PERIOD} & \texttt{dsend} & a thread above the sender, on its processor, busy BUSY of every PERIOD, two durations (\texttt{300us/1ms}), BUSY below PERIOD \\
-    \texttt{--settle} & \texttt{rx} & listen until the die settles, not for \texttt{<duration>} \\
+    \texttt{--settle} & \texttt{twr init} & first, exchanges not counted until both dies settle, then the warm-up (\cref{sec:running-settle}) \\
+     & \texttt{rx} & listen until the die settles, not for \texttt{<duration>} \\
      & \texttt{temperature} & sample, the radio stopped, until the die settles, not for \texttt{<duration>} \\
     \texttt{--rxoff=N} & \texttt{temperature} & N times, the die read after each delay from the receiver's stop (\cref{sec:running-rxoff}); neither \texttt{<duration>} nor \texttt{--settle} with it \\
-    \texttt{--settle-window=T} & \texttt{rx}, \texttt{temperature} & window length, whole seconds (default \texttt{30s}) \\
-    \texttt{--settle-windows=N} & \texttt{rx}, \texttt{temperature} & windows whose means must agree (default 4) \\
-    \texttt{--settle-threshold=DEG} & \texttt{rx}, \texttt{temperature} & the spread of those means below (default 0.2) \\
-    \texttt{--settle-give-up=T} & \texttt{rx}, \texttt{temperature} & stop trying after, whole seconds (default \texttt{900s}) \\
+    \texttt{--settle-window=T} & \texttt{twr init}, \texttt{rx}, \texttt{temperature} & window length, whole seconds (default \texttt{30s}) \\
+    \texttt{--settle-windows=N} & \texttt{twr init}, \texttt{rx}, \texttt{temperature} & windows whose means must agree (default 4) \\
+    \texttt{--settle-threshold=DEG} & \texttt{twr init}, \texttt{rx}, \texttt{temperature} & the spread of those means below (default 0.2) \\
+    \texttt{--settle-give-up=T} & \texttt{twr init}, \texttt{rx}, \texttt{temperature} & stop trying after, whole seconds (default \texttt{900s}) \\
     \texttt{--leads} \dots & \texttt{seq send} & the cycle's options, \cref{tab:running-seq} \\
     \texttt{--air} & \texttt{check} & \texttt{spi\_tx} sends a frame every 32 reads: frames on the air \\
     \texttt{--force} & \texttt{check} & run on past a failed bring-up, to diagnose it \\
@@ -276,7 +278,7 @@ A single-sided one (\texttt{--ss}) has no FINAL.
 
 Start the responder first; it waits, so the order matters.
 Its count is a ceiling: it stops when the initiator does, or after that many POLLs, the initiator's warm-up included (five by default).
-So give it at least the initiator's count plus the warm-up.
+So give it at least the initiator's count plus the warm-up, and under the initiator's \texttt{--settle} room for the settle phase too (\cref{sec:running-settle}).
 
 % The two halves of a run stay on one page.
 \par\noindent\begin{minipage}{\linewidth}
@@ -399,6 +401,20 @@ The lines are \texttt{RXOFF} (\cref{sec:output-temp}).
 
 \begin{lstlisting}[style=sh]
 probe --node=rpi-d --rxoff=100 temperature     # 100 RXOFF lines, ~35 s
+\end{lstlisting}
+
+A ranging pair settles with its own exchanges.
+\texttt{twr init --settle} runs exchanges, uncounted and not recorded, until both dies have settled under the same rule (\texttt{--settle-*}), then its warm-up and its counted exchanges.
+Its own die's series is its reading of each exchange, taken with the receiver down; the responder's is the one each REPORT brings.
+Each die is sampled once a second, the first exchange after each second taking its reading; a die whose reading an exchange did not bring is sampled on the next, and one with no reading at all (nobody answering) gives up by the clock.
+Each closed window is a \texttt{SETTLE} line naming its die, \texttt{die=init} or \texttt{die=resp}.
+The warm-up and the counted exchanges follow whatever the verdict, and the \texttt{STATS} line counts the frames of those alone.
+The POLL of every uncounted exchange, the phase's and the warm-up's, says so, and for such an exchange neither end writes a \texttt{TWRR} or a \texttt{CIR} line; the responder serves it as any other and counts it in its \texttt{END}'s \texttt{uncounted=}.
+Its count must cover the phase all the same: tens of thousands for 15 minutes at a \qty{20}{\ms} gap.
+
+\begin{lstlisting}[style=sh]
+probe --node=rpi-d --sfd=standard twr resp 0xd000 100000
+probe --node=rpi-c --sfd=standard --settle twr init 0xc000 0xd000 1000
 \end{lstlisting}
 
 \section{Delayed sends: \texttt{dsend}}\label{sec:running-lead}

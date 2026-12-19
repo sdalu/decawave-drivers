@@ -55,8 +55,9 @@ The numbers in this example are illustrative.
 \texttt{reply=} is how the responder timed its RESPONSE, \texttt{immediate}, \texttt{lead} or \texttt{wait} (\cref{sec:exchange-reply}), and \texttt{reply\_us=} its reply time, \texttt{-} for \texttt{immediate}.
 Both come in REPORT, and print \texttt{-} when it did not arrive.
 
-The responder prints \texttt{READY} before it listens, with its own \texttt{reply=} and \texttt{reply\_us=}, one \texttt{TWRR} line per POLL it heard, and its own \texttt{STATS} and \texttt{END} lines at the end.
-On the responder's \texttt{STATS} line, \texttt{of=} is the POLLs it heard (the warm-up and the failed exchanges included) and \texttt{ok=} the REPORTs it sent.
+The responder prints \texttt{READY} before it listens, with its own \texttt{reply=} and \texttt{reply\_us=}, one \texttt{TWRR} line per counted POLL it heard, and its own \texttt{STATS} and \texttt{END} lines at the end.
+A POLL that says its exchange is uncounted (the initiator's settle phase and warm-up, \cref{sec:record-xseq}) gets no \texttt{TWRR} line; \texttt{END}'s \texttt{uncounted=} counts them.
+On the responder's \texttt{STATS} line, \texttt{of=} is the POLLs it heard (the uncounted and the failed exchanges included) and \texttt{ok=} the REPORTs it sent.
 The initiator's \texttt{ok=} is the count of its records with \texttt{status=ok}.
 
 \paragraph{What the receiver took.}
@@ -289,7 +290,7 @@ The responder's travels in REPORT; a REPORT from a probe older than the field pr
 \section{\texttt{xseq}}\label{sec:output-xseq}
 
 \texttt{xseq} is the exchange number the frames carried, 32 bits.
-\texttt{seq} counts the recorded exchanges; \texttt{xseq} counts every one, the warm-up included.
+\texttt{seq} counts the recorded exchanges; \texttt{xseq} counts every one, the settle phase's and the warm-up included.
 So with two warm-up exchanges \texttt{seq=0} is \texttt{xseq=2}.
 Both ends must run a probe with the same frame header (\cref{ch:record}).
 
@@ -343,7 +344,9 @@ Each \texttt{PARAMS} line holds 160 octets of it, between single quotes, a quote
 PARAMS count=30 warmup=5 ss=0 cir=0 len=0 own_addr=0xc939 peer_addr=0x0b0b
        gap_us=20000 listen=- listen_us=- listen_idle_us=-
        frame_timeout_us=20000 report_delay_us=2000
-       report_delay_cir_us=4000 channel=5 bitrate=6800 prf=64 preamble=128 pac=8
+       report_delay_cir_us=4000 settle=0 settle_window_s=- settle_windows=-
+       settle_threshold_cdeg=- settle_give_up_s=- channel=5 bitrate=6800 prf=64
+       preamble=128 pac=8
        tx_code=10 rx_code=10 sfd=standard tx_antd=16475 rx_antd=16475
        tx_power_req_db=auto dblbuff=1 rxauto=0 rearm_stamp=0 rt=1
        node=rpi-c role=twr end=init run=b12
@@ -365,7 +368,7 @@ The values are the ones the role was called with, not echoed from argv.
     \toprule
     Role & Its own \texttt{PARAMS} keys \\
     \midrule
-    \texttt{twr init} & \texttt{count warmup ss cir len own\_addr peer\_addr gap\_us listen listen\_us listen\_idle\_us frame\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
+    \texttt{twr init} & \texttt{count warmup ss cir len own\_addr peer\_addr gap\_us listen listen\_us listen\_idle\_us frame\_timeout\_us report\_delay\_us report\_delay\_cir\_us settle settle\_window\_s settle\_windows settle\_threshold\_cdeg settle\_give\_up\_s} \\
     \texttt{twr resp} & \texttt{count ss cir len own\_addr reply reply\_us listen listen\_us listen\_idle\_us frame\_timeout\_us first\_poll\_timeout\_us poll\_timeout\_us report\_delay\_us report\_delay\_cir\_us} \\
     \texttt{tx} & \texttt{count gap\_us jitter\_us len interval\_ms} \\
     \texttt{dsend} & \texttt{count gap\_us lead\_us io cpu\_busy\_us cpu\_period\_us interval\_ms} \\
@@ -410,6 +413,7 @@ END failed=0 elapsed_s=270.1 received=0 rejected=0 overruns=0 settle=settled nod
 \texttt{spread} is the largest minus the smallest of the last \texttt{--settle-windows} window means, 4 by default.
 The die is settled when it is below the threshold.
 Why means and not readings, and why the spread and not each step, is in \cref{part:design} (\cref{sec:facts-settle,sec:facts-threshold}) and in \texttt{include/dw1000/probe/settle.h}.
+The \texttt{SETTLE} lines of \texttt{twr init --settle} carry \texttt{die=init} or \texttt{die=resp} before the origin, one per die per window, and no \texttt{TEMP} line goes with them.
 
 \texttt{temperature --rxoff} (\cref{sec:running-rxoff}) emits no \texttt{TEMP} line.
 It writes one \texttt{RXOFF} line a repetition, \texttt{rep=} from 1, then four keys for each read (\cref{tab:output-rxoff}).
@@ -450,6 +454,7 @@ The Pi's own lines before the role (the start-up banner, the reset line) are wri
 Its \texttt{rxoff=} counts its \texttt{RXOFF} lines, \texttt{-} without \texttt{--rxoff}.
 The Pi's exit status is 0 for a run, 1 for a command the parser refused, 2 for a run refused or failed once the chip was touched (and for \texttt{check}'s \texttt{fail}).
 \texttt{settle=} is the settle rule's verdict, \texttt{-} without \texttt{--settle}.
+\texttt{twr init}'s \texttt{settle\_init=} and \texttt{settle\_resp=} are each die's, and \texttt{settle\_exchanges=} the exchanges the settle phase ran, all three \texttt{-} without \texttt{--settle}.
 For \texttt{rx}, \texttt{received=} and \texttt{rejected=} separate corrupt frames from no frames, and \texttt{overruns=} counts the times both buffers were held and frames were lost; the chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off unless given \texttt{--rxauto}.
 For \texttt{seq send}, the counts are those of \cref{tab:output-seqtx}'s \texttt{status}; for \texttt{tx}, \cref{sec:running-summary} gives each count's meaning.
 
@@ -460,8 +465,8 @@ For \texttt{seq send}, the counts are those of \cref{tab:output-seqtx}'s \texttt
     \toprule
     Role & \texttt{END} keys \\
     \midrule
-    \texttt{twr init} & \texttt{attempted ok} \\
-    \texttt{twr resp} & \texttt{polled answered report\_failed reply\_late} \\
+    \texttt{twr init} & \texttt{attempted ok settle\_init settle\_resp settle\_exchanges} \\
+    \texttt{twr resp} & \texttt{polled answered report\_failed reply\_late uncounted} \\
     \texttt{tx} & \texttt{failed attempted started busy refused completed consumed consumed\_in\_send behind behind\_slack\_us behind\_max\_us} \\
     \texttt{dsend} & \texttt{tx}'s, then \texttt{late received stress\_missed sends late\_first late\_retry lat\_n lat\_over lat\_p50\_us lat\_p95\_us lat\_p99\_us lat\_max\_us txstrt\_p50\_us txstrt\_p95\_us txstrt\_p99\_us txstrt\_max\_us} (\cref{sec:running-summary}) \\
     \texttt{rx} & \texttt{failed elapsed\_s received rejected overruns settle} \\
@@ -515,7 +520,9 @@ The \texttt{drop\_*} counters on the \texttt{STATS} line separate \enquote{not h
 
 \section{The CIR lines}\label{sec:output-cir}
 
-With \texttt{--cir}, a two-way run logs the channel impulse response of every frame of an exchange the node receives, the warm-up's included:
+With \texttt{--cir}, a two-way run logs the channel impulse response of every frame of a counted exchange the node receives.
+An uncounted exchange's (the settle phase's, the warm-up's) are read all the same, so that its timing is a counted one's, and dropped.
+The lines are:
 \begin{itemize}
   \item the initiator, its RESPONSE and REPORT;
   \item the responder, the POLL and the FINAL.

@@ -282,6 +282,24 @@ frame_xseq(const uint8_t *buf)
            ((uint32_t)buf[10] << 16) | ((uint32_t)buf[11] << 24);
 }
 
+/* A POLL's flags: the octet after its header, sent only when a flag is
+ * set, so that a counted POLL is the header alone, and a POLL padded by
+ * --len, its pad zeros, reads as no flag. Bit 0: the initiator does not
+ * count the exchange (its settle phase, its warm-up), and neither end
+ * writes a line for it. Bits 1 to 7 are reserved: sent 0, ignored. */
+#define POLL_OFF_FLAGS       FRAME_HDR_LEN
+#define POLL_FLAG_UNCOUNTED  0x01u
+
+/* The flags of a POLL @p len long, the CRC included. */
+static uint8_t
+frame_poll_flags(const uint8_t *buf, size_t len)
+{
+    if (len < DW1000_CRC_LENGTH ||
+        len - DW1000_CRC_LENGTH <= POLL_OFF_FLAGS)
+        return 0;
+    return buf[POLL_OFF_FLAGS];
+}
+
 /* Why a captured frame was not the one being waited for. Every
  * condition has to hold for a frame to be ours, so which one gets the
  * blame cannot change whether a frame is accepted: the order below, the
@@ -937,6 +955,17 @@ cir_between(const struct dw1000_probe_origin *origin)
 #endif
 }
 
+/* Between two exchanges whose lines are not written (an uncounted
+ * one's): what was read, dropped. It is still read, in rx_ok, so that
+ * the exchange keeps the timing of a counted one. */
+static void
+cir_skip(void)
+{
+#if DW1000_WITH_ACCUMULATOR
+    _dw1000_probe_cir_clear();
+#endif
+}
+
 /* The run over, the receiver off: the last lines, and CIR mode off. */
 static void
 cir_end(const struct dw1000_probe_origin *origin)
@@ -1280,7 +1309,9 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
             (params->len >= DW1000_PROBE_LEN_MIN &&
              params->len <= DW1000_PROBE_LEN_MAX)) &&
            listen_valid(params) &&
-           reply_valid(params);
+           reply_valid(params) &&
+           (!params->settle ||
+            dw1000_probe_settle_params_valid(&params->settle_params));
 }
 
 
@@ -1345,6 +1376,9 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
             break;
         result.polled++;
 
+        const bool counted = (frame_poll_flags(poll.data, poll.length) &
+                              POLL_FLAG_UNCOUNTED) == 0;
+
         struct dw1000_probe_twrr twrr = {
             .xseq  = frame_xseq(poll.data),
             .heard = DW1000_PROBE_TWRR_HEARD_POLL,
@@ -1362,7 +1396,15 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
 
         /* One line per POLL heard, once the exchange is over: through
          * the caller's buffer, like every line of a run. The CIR lines
-         * are written now, before the receiver goes back up. */
+         * are written now, before the receiver goes back up. An
+         * uncounted exchange (the POLL says so) has neither: its lines
+         * would crowd the counted ones out of a buffer the size of a
+         * board's, and nothing joins them. */
+        if (!counted) {
+            result.uncounted++;
+            cir_skip();
+            continue;
+        }
         dw1000_probe_twrr_format(twrr_line, sizeof(twrr_line), &twrr,
                                  &origin);
         emit_line(twrr_line);
@@ -1373,9 +1415,11 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
                emit_line);
     _dw1000_probe_end_emit(emit_line, &origin,
                            "polled=%" PRIu32 " answered=%" PRIu32
-                           " report_failed=%" PRIu32 " reply_late=%" PRIu32,
+                           " report_failed=%" PRIu32 " reply_late=%" PRIu32
+                           " uncounted=%" PRIu32,
                            result.polled, result.answered,
-                           result.report_failed, result.reply_late);
+                           result.report_failed, result.reply_late,
+                           result.uncounted);
     cir_end(&origin);
     _dw1000_probe_capture_max_noise_set(false);
     return result;
@@ -1503,34 +1547,34 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
     }
 }
 
-/* Run attempt @p i of the initiator: POLL, RESPONSE, FINAL, REPORT, and
- * this end's die, into @p rec (cleared first), and the host time the
+/* Run the initiator's exchange @p xseq, the number on the wire: POLL,
+ * RESPONSE, FINAL, REPORT, and this end's die, into @p rec (cleared
+ * first, its seq @p seq, 0 for an uncounted one), and the host time the
  * POLL had left by into @p poll_at (untouched when it did not leave).
- * Returns whether the attempt is counted, that is past the warm-up. */
-static bool
+ * The POLL of an exchange not @p counted says so. */
+static void
 attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
-        long i, struct dw1000_probe_record *rec, dw1000_time_t *poll_at)
+        uint32_t xseq, uint32_t seq, bool counted,
+        struct dw1000_probe_record *rec, dw1000_time_t *poll_at)
 {
-    const bool     counted   = (i >= params->warmup);
     const bool     ss        = params->ss;
     const uint16_t own_addr  = params->own_addr;
     const uint16_t peer_addr = params->peer_addr;
-    /* The exchange number on the wire: every attempt's, the
-     * warm-up's included, so 32 bits wrapping, as the header
-     * carries it. */
-    const uint32_t xseq = (uint32_t)i;
 
     memset(rec, 0, sizeof(*rec));
-    rec->seq      = (uint32_t)(counted ? i - params->warmup : 0);
+    rec->seq      = seq;
     rec->xseq     = xseq;
     rec->exchange = ss ? DW1000_PROBE_EXCHANGE_SS : DW1000_PROBE_EXCHANGE_DS;
     rec->status   = DW1000_PROBE_STATUS_NO_POLL;
 
-    uint8_t poll_buf[FRAME_HDR_LEN];
-    frame_build_header(poll_buf, FRAME_TYPE_POLL, xseq, peer_addr, own_addr);
+    uint8_t poll_buf[FRAME_HDR_LEN + 1];
+    size_t  poll_len = frame_build_header(poll_buf, FRAME_TYPE_POLL, xseq,
+                                          peer_addr, own_addr);
+    if (!counted)
+        poll_buf[poll_len++] = POLL_FLAG_UNCOUNTED;
 
     uint64_t t_sp;
-    if (frame_send(dw, params, poll_buf, sizeof(poll_buf), &t_sp, true)) {
+    if (frame_send(dw, params, poll_buf, poll_len, &t_sp, true)) {
         *poll_at      = dw1000_now();
         rec->t_sp     = t_sp;
         rec->present |= DW1000_PROBE_F_T_SP;
@@ -1570,7 +1614,103 @@ attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
         rec->init_vbat = vbat;
         rec->present  |= DW1000_PROBE_F_INIT_TEMP | DW1000_PROBE_F_INIT_VBAT;
     }
-    return counted;
+}
+
+/* Before an attempt: under a listen before the POLL, the listen, inside
+ * the gap, the POLL at its end; the first POLL, and one whose gap the
+ * CIR lines' write left too short for the two, after them. */
+static void
+before_attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
+               dw1000_time_t gap_end)
+{
+    if (params->listen_frame != DW1000_PROBE_TWR_FRAME_POLL)
+        return;
+
+    const dw1000_time_t earliest = dw1000_now() + params->listen.listen_us +
+                                   params->listen.idle_us;
+
+    listen_before(dw, gap_end > earliest ? gap_end : earliest,
+                  &params->listen);
+}
+
+/* After an attempt and what the caller made of it: the gap, from the end
+ * of the exchange, the CIR lines written inside it (none for an exchange
+ * not @p counted), unless @p last; under a listen before the POLL, its
+ * end is the listen's to wait for. Returns the gap's end. */
+static dw1000_time_t
+after_attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
+              bool last, bool counted,
+              const struct dw1000_probe_origin *origin)
+{
+    const dw1000_time_t gap_end = dw1000_now() + params->gap_us;
+
+    if (!last) {
+        if (counted)
+            cir_between(origin);
+        else
+            cir_skip();
+        if (params->listen_frame != DW1000_PROBE_TWR_FRAME_POLL)
+            _dw1000_probe_events_sleep(dw, gap_end);
+    }
+    return gap_end;
+}
+
+/* The settle phase: uncounted exchanges until both dies are done with
+ * the rule (exchange.h), a SETTLE line per die each time its verdict
+ * changes. Returns the exchanges it ran, numbered from 0 on the wire;
+ * @p gap_end is the last one's gap's end. */
+static uint32_t
+settle_phase(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
+             const struct dw1000_probe_origin *origin,
+             void (*emit_line)(const char *line),
+             struct dw1000_probe_twr_init_result *result,
+             dw1000_time_t *gap_end)
+{
+    struct dw1000_probe_settle_pair pair;
+    const dw1000_time_t start = dw1000_now();
+    uint32_t n = 0;
+
+    dw1000_probe_settle_pair_start(&pair, &params->settle_params);
+    while (!dw1000_probe_settle_pair_done(&pair)) {
+        struct dw1000_probe_record rec;
+        dw1000_time_t poll_at = 0;
+        char line[DW1000_PROBE_RECORD_MAX];
+
+        before_attempt(dw, params, *gap_end);
+        attempt(dw, params, n, 0, false, &rec, &poll_at);
+        n++;
+
+        const bool have[DW1000_PROBE_SETTLE_DIE__COUNT] = {
+            [DW1000_PROBE_SETTLE_DIE_INIT] =
+                (rec.present & DW1000_PROBE_F_INIT_TEMP) != 0,
+            [DW1000_PROBE_SETTLE_DIE_RESP] =
+                (rec.present & DW1000_PROBE_F_RESP_TEMP) != 0,
+        };
+        const int16_t temp[DW1000_PROBE_SETTLE_DIE__COUNT] = {
+            [DW1000_PROBE_SETTLE_DIE_INIT] = rec.init_temp,
+            [DW1000_PROBE_SETTLE_DIE_RESP] = rec.resp_temp,
+        };
+        const dw1000_time_t now = dw1000_now();
+        const unsigned changed =
+            dw1000_probe_settle_pair_feed(&pair, now - start, have, temp);
+
+        for (int d = 0; d < DW1000_PROBE_SETTLE_DIE__COUNT; d++) {
+            if ((changed & (1u << d)) == 0)
+                continue;
+            dw1000_probe_settle_die_format(line, sizeof(line),
+                &pair.rule[d], (uint32_t)((now - start) / 100000u),
+                (dw1000_probe_settle_die_t)d, origin);
+            emit_line(line);
+        }
+
+        /* Never the last exchange: the warm-up or the counted ones
+         * follow. */
+        *gap_end = after_attempt(dw, params, false, false, origin);
+    }
+    result->settle_init = pair.rule[DW1000_PROBE_SETTLE_DIE_INIT].state;
+    result->settle_resp = pair.rule[DW1000_PROBE_SETTLE_DIE_RESP].state;
+    result->settled_after = n;
+    return n;
 }
 
 struct dw1000_probe_twr_init_result
@@ -1587,7 +1727,10 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
         .role = DW1000_PROBE_ROLE_TWR_INIT,
         .run  = _dw1000_probe_run_id(),
     };
-    struct dw1000_probe_twr_init_result result = { 0, 0, false };
+    struct dw1000_probe_twr_init_result result = {
+        .settle_init = DW1000_PROBE_SETTLE_SAMPLING,
+        .settle_resp = DW1000_PROBE_SETTLE_SAMPLING,
+    };
     struct dw1000_probe_params ran;
     char    line[DW1000_PROBE_RECORD_MAX];
     long    total;
@@ -1622,27 +1765,29 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
     struct dw1000_probe_record   prev = { 0 };
     dw1000_time_t                prev_at = 0;
     bool                         have_prev = false;
-    const bool                   listen =
-        params->listen_frame == DW1000_PROBE_TWR_FRAME_POLL;
     dw1000_time_t                gap_end = dw1000_now();
+    uint32_t                     settled = 0;
+
+    /* The settle phase, then a fresh frame account: STATS covers the
+     * warm-up and the counted exchanges, as without the phase. */
+    if (params->settle) {
+        settled = settle_phase(dw, params, &origin, emit_line, &result,
+                               &gap_end);
+        heard_reset();
+    }
 
     for (i = 0; i < total; i++) {
         struct dw1000_probe_record rec;
         dw1000_time_t poll_at = 0;
+        const bool    counted = (i >= warmup);
 
-        /* The listen before the POLL, inside the gap, the POLL at its
-         * end; the first POLL, and one whose gap the CIR lines' write
-         * left too short for the two, after them. */
-        if (listen) {
-            const dw1000_time_t earliest = dw1000_now() +
-                                           params->listen.listen_us +
-                                           params->listen.idle_us;
-
-            listen_before(dw, gap_end > earliest ? gap_end : earliest,
-                          &params->listen);
-        }
-
-        const bool counted = attempt(dw, params, i, &rec, &poll_at);
+        before_attempt(dw, params, gap_end);
+        /* The exchange number on the wire: every attempt's, the settle
+         * phase's and the warm-up's included, so 32 bits wrapping, as
+         * the header carries it. */
+        attempt(dw, params, settled + (uint32_t)i,
+                (uint32_t)(counted ? i - warmup : 0), counted, &rec,
+                &poll_at);
 
         if (counted) {
             if (have_prev && poll_at - prev_at < DW1000_PROBE_POLL_IVL_MAX_US)
@@ -1657,22 +1802,28 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
             emit_line(line);
         }
 
-        /* The gap runs from the end of the exchange, and the CIR lines
-         * are written inside it; under a listen before the POLL, its
-         * end is the listen's to wait for. */
-        gap_end = dw1000_now() + params->gap_us;
-
-        if (i + 1 < total) {
-            cir_between(&origin);
-            if (!listen)
-                _dw1000_probe_events_sleep(dw, gap_end);
-        }
+        gap_end = after_attempt(dw, params, i + 1 >= total, counted,
+                                &origin);
     }
 
     stats_emit(dw, result.attempted, result.ok, &ivl, &origin, emit_line);
-    _dw1000_probe_end_emit(emit_line, &origin,
-                           "attempted=%" PRIu32 " ok=%" PRIu32,
-                           result.attempted, result.ok);
+    if (params->settle)
+        _dw1000_probe_end_emit(emit_line, &origin,
+                               "attempted=%" PRIu32 " ok=%" PRIu32
+                               " settle_init=%s settle_resp=%s"
+                               " settle_exchanges=%" PRIu32,
+                               result.attempted, result.ok,
+                               dw1000_probe_settle_state_name(
+                                   result.settle_init),
+                               dw1000_probe_settle_state_name(
+                                   result.settle_resp),
+                               result.settled_after);
+    else
+        _dw1000_probe_end_emit(emit_line, &origin,
+                               "attempted=%" PRIu32 " ok=%" PRIu32
+                               " settle_init=- settle_resp=-"
+                               " settle_exchanges=-",
+                               result.attempted, result.ok);
     cir_end(&origin);
     _dw1000_probe_capture_max_noise_set(false);
     return result;

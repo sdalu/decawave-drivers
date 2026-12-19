@@ -15,7 +15,9 @@
  * Free of <dw1000/dw1000.h>, like the record: the rule is arithmetic over
  * temperature readings, so it is proved with no chip (tests/probe/
  * format.c) and fed by whichever role takes the readings
- * (dw1000_probe_rx_run() in <dw1000/probe/solo.h>).
+ * (dw1000_probe_rx_run() in <dw1000/probe/solo.h>; the ranging
+ * initiator's, two series at once, through struct
+ * dw1000_probe_settle_pair).
  *
  * THE RULE, as probe/DESIGN.md states it: readings are grouped into
  * consecutive windows of @p window_s seconds; the die is settled once the
@@ -196,6 +198,86 @@ size_t dw1000_probe_settle_format(char *buf, size_t len,
                                   const struct dw1000_probe_settle *settle,
                                   uint32_t elapsed_ds,
                                   const struct dw1000_probe_origin *origin);
+
+/*===========================================================================*/
+/* Two dies at once: the ranging exchange                                    */
+/*===========================================================================*/
+
+/**
+ * @brief The two dies of a ranging exchange: the initiator's own, and the
+ *        responder's, as its REPORT brings it.
+ */
+typedef enum {
+    DW1000_PROBE_SETTLE_DIE_INIT = 0,
+    DW1000_PROBE_SETTLE_DIE_RESP,
+    DW1000_PROBE_SETTLE_DIE__COUNT
+} dw1000_probe_settle_die_t;
+
+/**
+ * @brief "init" or "resp", as printed in `die=`. Never NULL; out of
+ *        range gives "invalid".
+ */
+const char *dw1000_probe_settle_die_name(dw1000_probe_settle_die_t die);
+
+/**
+ * @brief The settle rule run on both dies of an exchange, each its own
+ *        attempt over its own series.
+ *
+ * The exchanges come at their own pace, not at the rule's interval, so
+ * each series is sampled: a die's reading is fed when its next sample
+ * is due, the first at the start, then one an interval, intervals
+ * missed being skipped rather than made up, as a role's own sampling
+ * does (<dw1000/probe/solo.h>). An exchange that brings no reading of a
+ * die (its read refused, or no REPORT) leaves that die's sample due,
+ * for the next exchange to take. The give-up is the clock's too: past
+ * @p give_up_s from the start, a die still open gives up whatever its
+ * readings, as one whose readings all went missing would never close a
+ * window.
+ *
+ * Done once both dies are settled or have given up. A pure function of
+ * what it is fed and when, so it is proved without a chip.
+ */
+struct dw1000_probe_settle_pair {
+    struct dw1000_probe_settle rule[DW1000_PROBE_SETTLE_DIE__COUNT];
+    uint64_t next_us[DW1000_PROBE_SETTLE_DIE__COUNT];
+                                     /**< from the start, when each die's
+                                          next sample is due             */
+};
+
+/**
+ * @brief Start both attempts. @p params must be valid.
+ */
+void dw1000_probe_settle_pair_start(struct dw1000_probe_settle_pair *pair,
+                          const struct dw1000_probe_settle_params *params);
+
+/**
+ * @brief Feed one exchange's readings, @p elapsed_us after the start.
+ *
+ * @p temp[d] is die d's reading, hundredths of a degree, used only when
+ * @p have[d]. Returns a mask, bit d set (1u << d) when die d's verdict
+ * is new: a window closed on its reading, or the give-up time passed with
+ * it open. For each such die, a SETTLE line (dw1000_probe_settle_die_
+ * format()). A die already final takes nothing, and sets no bit.
+ */
+unsigned dw1000_probe_settle_pair_feed(struct dw1000_probe_settle_pair *pair,
+                                       uint64_t elapsed_us,
+                                       const bool have[DW1000_PROBE_SETTLE_DIE__COUNT],
+                                       const int16_t temp[DW1000_PROBE_SETTLE_DIE__COUNT]);
+
+/**
+ * @brief Whether both dies are settled or have given up.
+ */
+bool dw1000_probe_settle_pair_done(const struct dw1000_probe_settle_pair *pair);
+
+/**
+ * @brief The `SETTLE` line of one die of a pair: the line above with
+ *        `die=init` or `die=resp` before the origin. Same contract.
+ */
+size_t dw1000_probe_settle_die_format(char *buf, size_t len,
+                                      const struct dw1000_probe_settle *settle,
+                                      uint32_t elapsed_ds,
+                                      dw1000_probe_settle_die_t die,
+                                      const struct dw1000_probe_origin *origin);
 
 /** @} */
 

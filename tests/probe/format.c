@@ -2139,6 +2139,188 @@ case_settle_line(void)
 }
 
 
+/* The two dies of an exchange (struct dw1000_probe_settle_pair), on a
+ * small rule: a reading every 100 ms, 1 s windows of ten, two of them
+ * within 0.2 degree, giving up at 4 s. Exchanges every 30 ms. */
+static const struct dw1000_probe_settle_params pair_params = {
+    .interval_ms = 100, .window_s = 1, .windows = 2,
+    .threshold_cdeg = 20, .give_up_s = 4,
+};
+
+#define PAIR_INIT (1u << DW1000_PROBE_SETTLE_DIE_INIT)
+#define PAIR_RESP (1u << DW1000_PROBE_SETTLE_DIE_RESP)
+
+/* Each die sampled at its interval, not at every exchange: one reading
+ * a 100 ms, the first at the start, so the first window closes on the
+ * exchange at 900 ms, the tenth due; a still die settles on the second,
+ * at 1.9 s, and takes nothing after. */
+static const char *
+case_settle_pair_sampled(void)
+{
+    struct dw1000_probe_settle_pair pair;
+    const bool    have[2] = { true, true };
+    const int16_t temp[2] = { 3100, 2900 };
+    unsigned      closed_at[2][3] = { { 0 } };
+    unsigned      lines[2] = { 0, 0 };
+
+    dw1000_probe_settle_pair_start(&pair, &pair_params);
+    for (uint64_t t = 0; t <= 3000000; t += 30000) {
+	const unsigned changed =
+	    dw1000_probe_settle_pair_feed(&pair, t, have, temp);
+
+	for (int d = 0; d < 2; d++)
+	    if (changed & (1u << d)) {
+		if (lines[d] < 3)
+		    closed_at[d][lines[d]] = (unsigned)(t / 1000);
+		lines[d]++;
+	    }
+    }
+    for (int d = 0; d < 2; d++) {
+	if (lines[d] != 2 || closed_at[d][0] != 900 || closed_at[d][1] != 1920)
+	    return REASON("die %d: %u lines, windows closed at %u ms and %u ms;"
+			  " want 2, at 900 ms and 1920 ms", d, lines[d],
+			  closed_at[d][0], closed_at[d][1]);
+	if (pair.rule[d].state != DW1000_PROBE_SETTLE_SETTLED ||
+	    pair.rule[d].closed != 2)
+	    return REASON("die %d: %s after %lu windows", d,
+			  dw1000_probe_settle_state_name(pair.rule[d].state),
+			  (unsigned long)pair.rule[d].closed);
+    }
+    if (pair.rule[0].mean != 3100 || pair.rule[1].mean != 2900)
+	return "the two series were mixed";
+    if (!dw1000_probe_settle_pair_done(&pair))
+	return "both settled, not done";
+    return NULL;
+}
+
+/* Each die its own attempt: one still, the other climbing half a degree
+ * a window. The still one settles; the climbing one is fed on, gives up
+ * at its fourth window (4 s of 1 s windows), and only then is the pair
+ * done. */
+static const char *
+case_settle_pair_apart(void)
+{
+    struct dw1000_probe_settle_pair pair;
+    const bool have[2] = { true, true };
+    uint64_t   t;
+
+    dw1000_probe_settle_pair_start(&pair, &pair_params);
+    for (t = 0; t <= 10000000 && !dw1000_probe_settle_pair_done(&pair);
+	 t += 30000) {
+	const int16_t temp[2] = { 3100, (int16_t)(3000 + (t / 1000000) * 50) };
+
+	(void)dw1000_probe_settle_pair_feed(&pair, t, have, temp);
+	if (t < 1920000 && dw1000_probe_settle_pair_done(&pair))
+	    return "done before either could settle";
+    }
+    if (pair.rule[0].state != DW1000_PROBE_SETTLE_SETTLED)
+	return REASON("still die: %s",
+		      dw1000_probe_settle_state_name(pair.rule[0].state));
+    if (pair.rule[1].state != DW1000_PROBE_SETTLE_GAVE_UP ||
+	pair.rule[1].closed != 4)
+	return REASON("climbing die: %s after %lu windows, want gave-up "
+		      "after 4", dw1000_probe_settle_state_name(pair.rule[1].state),
+		      (unsigned long)pair.rule[1].closed);
+    if (pair.rule[0].closed != 2)
+	return REASON("the still die took readings after it settled: %lu "
+		      "windows", (unsigned long)pair.rule[0].closed);
+    return NULL;
+}
+
+/* A die whose readings never come (no REPORT, a refused read) gives up
+ * by the clock at the give-up time, once, with no window closed; one
+ * whose reading is missing when due takes the next exchange's instead. */
+static const char *
+case_settle_pair_missing(void)
+{
+    struct dw1000_probe_settle_pair pair;
+    const int16_t temp[2] = { 3100, 2900 };
+    unsigned      resp_lines = 0;
+    uint64_t      t, gave_up_at = 0;
+
+    dw1000_probe_settle_pair_start(&pair, &pair_params);
+    for (t = 0; t <= 6000000; t += 30000) {
+	const bool have[2] = { true, false };
+	const unsigned changed =
+	    dw1000_probe_settle_pair_feed(&pair, t, have, temp);
+
+	if (changed & PAIR_RESP) {
+	    resp_lines++;
+	    gave_up_at = t;
+	}
+    }
+    if (resp_lines != 1 || gave_up_at != 4020000 ||
+	pair.rule[1].state != DW1000_PROBE_SETTLE_GAVE_UP ||
+	pair.rule[1].closed != 0)
+	return REASON("no readings: %u lines, the last at %lu us, %s, %lu "
+		      "windows; want one gave-up line at the first exchange"
+		      " past 4 s, no window", resp_lines,
+		      (unsigned long)gave_up_at,
+		      dw1000_probe_settle_state_name(pair.rule[1].state),
+		      (unsigned long)pair.rule[1].closed);
+    if (!dw1000_probe_settle_pair_done(&pair))
+	return "settled and gave up, not done";
+
+    /* Missing at its due time, the responder's sample is the next
+     * exchange's: one reading fed, not skipped. */
+    dw1000_probe_settle_pair_start(&pair, &pair_params);
+    {
+	const bool none[2] = { true, false };
+	const bool both[2] = { true, true };
+
+	(void)dw1000_probe_settle_pair_feed(&pair, 0, none, temp);
+	if (pair.rule[1].n != 0 || pair.rule[0].n != 1)
+	    return "a missing reading was fed";
+	(void)dw1000_probe_settle_pair_feed(&pair, 30000, both, temp);
+	if (pair.rule[1].n != 1 || pair.rule[0].n != 1)
+	    return REASON("after the missing one: %lu and %lu readings, "
+			  "want 1 and 1", (unsigned long)pair.rule[0].n,
+			  (unsigned long)pair.rule[1].n);
+	(void)dw1000_probe_settle_pair_feed(&pair, 60000, both, temp);
+	if (pair.rule[1].n != 1)
+	    return "the responder fed twice in one interval";
+	(void)dw1000_probe_settle_pair_feed(&pair, 120000, both, temp);
+	if (pair.rule[1].n != 2 || pair.rule[0].n != 2)
+	    return REASON("at 120 ms: %lu and %lu readings, want 2 and 2",
+			  (unsigned long)pair.rule[0].n,
+			  (unsigned long)pair.rule[1].n);
+    }
+    return NULL;
+}
+
+/* The pair's SETTLE line: `die=` before the origin. */
+static const char *
+case_settle_pair_line(void)
+{
+    static const char want[] =
+	"SETTLE window=1 elapsed=0.9 mean=2900 spread=- threshold=20"
+	" state=unsettled die=resp node=rpi-c role=twr end=init run=r7";
+    const struct dw1000_probe_origin o = {
+	.node = "rpi-c", .role = DW1000_PROBE_ROLE_TWR_INIT, .run = "r7",
+    };
+    struct dw1000_probe_settle_pair pair;
+    const bool    have[2] = { true, true };
+    const int16_t temp[2] = { 3100, 2900 };
+    char buf[DW1000_PROBE_RECORD_MAX];
+    size_t n;
+
+    dw1000_probe_settle_pair_start(&pair, &pair_params);
+    for (uint64_t t = 0; t <= 900000; t += 100000)
+	(void)dw1000_probe_settle_pair_feed(&pair, t, have, temp);
+    n = dw1000_probe_settle_die_format(buf, sizeof(buf),
+				       &pair.rule[DW1000_PROBE_SETTLE_DIE_RESP],
+				       9, DW1000_PROBE_SETTLE_DIE_RESP, &o);
+    if (strcmp(buf, want) != 0 || n != strlen(want))
+	return REASON("got \"%s\"", buf);
+    if (strcmp(dw1000_probe_settle_die_name(DW1000_PROBE_SETTLE_DIE_INIT),
+	       "init") != 0 ||
+	strcmp(dw1000_probe_settle_die_name(DW1000_PROBE_SETTLE_DIE__COUNT),
+	       "invalid") != 0)
+	return "die names";
+    return NULL;
+}
+
+
 /*----------------------------------------------------------------------*/
 /* Plumbing                                                             */
 /*----------------------------------------------------------------------*/
@@ -2192,6 +2374,14 @@ main(void)
     step("settle: strict, negative",   case_settle_strict_and_negative());
     step("settle: a long window's mean", case_settle_long_window());
     step("settle: the SETTLE line",    case_settle_line());
+    step("settle pair: each die sampled at its interval",
+	 case_settle_pair_sampled());
+    step("settle pair: each die its own attempt",
+	 case_settle_pair_apart());
+    step("settle pair: a die's readings missing",
+	 case_settle_pair_missing());
+    step("settle pair: the SETTLE line names the die",
+	 case_settle_pair_line());
 
     return failures == 0 ? 0 : 1;
 }

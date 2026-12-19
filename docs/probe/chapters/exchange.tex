@@ -317,6 +317,8 @@ ends and \texttt{peer\_addr} on the initiator's.
 \begin{enumerate}
   \item The responder prints \texttt{READY} before listening.
   \item The initiator is started after it.
+  \item Under \texttt{--settle}, the initiator first runs exchanges,
+    unrecorded, until both dies have settled (\cref{sec:running-settle}).
   \item The initiator runs a stated number of warm-up exchanges,
     unrecorded, before the counted run begins.
 \end{enumerate}
@@ -348,9 +350,10 @@ hangs. A wait that runs out ends the run: before any POLL it means nobody
 came; after one, that the initiator has finished.
 
 The responder's count is therefore a ceiling. It counts every POLL the
-responder hears, the initiator's warm-up included, which the responder
-cannot tell from the rest. It must be at least the initiator's count plus
-its warm-up, or the initiator's last exchanges go unanswered. The
+responder hears, the initiator's settle phase and warm-up included, which
+the responder cannot tell from the rest. It must be at least the
+initiator's count plus its warm-up, with room for a settle phase, or the
+initiator's last exchanges go unanswered. The
 responder's \texttt{END} line, \texttt{polled=} the POLLs it heard and
 \texttt{answered=} those it answered, says which ended the run; its
 \texttt{STATS} line carries the same two as \texttt{of=} and

@@ -321,7 +321,10 @@ case_table_defaults(void)
                                         &got, err, sizeof(err)) < 0)
                 return REASON("%s --%s=%s: %s", CMDS[c].name, r->name,
                               r->def, err);
-            if (r->flags & DW1000_PROBE_ARG_SETTLE)
+            if ((r->flags & DW1000_PROBE_ARG_SETTLE) &&
+                c == DW1000_PROBE_CMD_TWR_INIT)
+                want.twr.settle = true;
+            else if (r->flags & DW1000_PROBE_ARG_SETTLE)
                 want.settle = true;
             if (memcmp(&want, &got, sizeof(want)) != 0)
                 return REASON("%s --%s=%s is not the default", CMDS[c].name,
@@ -1079,7 +1082,7 @@ case_temperature(void)
     WANT_USAGE("probe: rx: --rxoff does not apply (only to temperature)");
 
     parse(ARGV("--settle", "tx", "3"));
-    WANT_USAGE("probe: tx: --settle does not apply (only to rx, "
+    WANT_USAGE("probe: tx: --settle does not apply (only to twr init, rx, "
                "temperature)");
     return NULL;
 }
@@ -1328,6 +1331,30 @@ case_options_twr(void)
                "init)");
     parse(ARGV("--gap=30ms", "twr", "resp", "0x1", "3"));
     WANT_USAGE("probe: twr resp: --gap does not apply");
+
+    /* --settle: the initiator's own rule, in twr's params, not rx's. */
+    parse(ARGV("--settle", "twr", "init", "0x1", "0x2", "3"));
+    WANT_GO_ON();
+    CHECK(o.params.twr.settle && !o.params.settle &&
+          o.params.twr.settle_params.window_s == 30 &&
+          o.params.twr.settle_params.windows == 4 &&
+          o.params.twr.settle_params.threshold_cdeg == 20 &&
+          o.params.twr.settle_params.give_up_s == 900);
+    parse(ARGV("twr", "init", "0x1", "0x2", "3", "--settle-window=10s",
+               "--settle-windows=3", "--settle-threshold=0.5",
+               "--settle-give-up=1000s"));
+    WANT_GO_ON();
+    CHECK(o.params.twr.settle && !o.params.settle &&
+          o.params.twr.settle_params.window_s == 10 &&
+          o.params.twr.settle_params.windows == 3 &&
+          o.params.twr.settle_params.threshold_cdeg == 50 &&
+          o.params.twr.settle_params.give_up_s == 1000 &&
+          o.params.settle_params.window_s == 30);
+    parse(ARGV("--settle-give-up=1s", "twr", "init", "0x1", "0x2", "3"));
+    WANT_USAGE("probe: twr init: these settle values cannot settle");
+    parse(ARGV("--settle", "twr", "resp", "0x1", "3"));
+    WANT_USAGE("probe: twr resp: --settle does not apply (only to twr "
+               "init, rx, temperature)");
 #if !DW1000_WITH_ACCUMULATOR
     parse(ARGV("--cir", "twr", "init", "0x1", "0x2", "3"));
     WANT_USAGE("probe: twr init: --cir needs the driver's accumulator read");
@@ -1576,7 +1603,7 @@ case_options_rx(void)
     WANT_USAGE("probe: rx: these settle values cannot settle");
     parse(ARGV("--settle-window=5s", "tx", "3"));
     WANT_USAGE("probe: tx: --settle-window does not apply (only "
-               "to rx, temperature)");
+               "to twr init, rx, temperature)");
     parse(ARGV("--settle-threshold=x", "rx"));
     WANT_USAGE("probe: rx: --settle-threshold=x: degrees, two decimals at "
                "most");
@@ -2062,10 +2089,12 @@ case_params_line(void)
             "--prf=16", "--code=3", "--bitrate=850", "--preamble=1024",
             "--pac=32", "--sfd=decawave", "--antenna-delay=16000",
             "--no-dblbuff", "--rxauto", "--rearm-stamp", "--rt", "--ss",
-            "--warmup=7", "--len=40", "--gap=30ms",
+            "--warmup=7", "--len=40", "--gap=30ms", "--settle-windows=3",
             "twr", "init", "0xc939", "0x1234", "9", NULL },
           { "count=9", "warmup=7", "ss=1", "cir=0", "len=40",
             "own_addr=0xc939", "peer_addr=0x1234", "gap_us=30000",
+            "settle=1", "settle_window_s=30", "settle_windows=3",
+            "settle_threshold_cdeg=20", "settle_give_up_s=900",
             "channel=2", "bitrate=850", "prf=16", "preamble=1024", "pac=32",
             "tx_code=3", "rx_code=3", "sfd=decawave", "tx_antd=16000",
             "rx_antd=16000", "tx_power_req_db=12.5", "dblbuff=0",

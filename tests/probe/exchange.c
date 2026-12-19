@@ -284,6 +284,13 @@ struct stub {
      * the frame's length on the medium, the PSDU, CRC included. */
     uint8_t       tx_hdr[TX_AT_MAX][12];
     size_t        tx_len[TX_AT_MAX];
+    uint8_t       tx_flags[TX_AT_MAX]; /* a POLL's octet after its header,
+                                          0 when it has none            */
+
+    /* Every POLL the node sent since they were zeroed, past TX_AT_MAX
+     * too: those whose flags octet says uncounted, and the rest. */
+    unsigned      polls_uncounted;
+    unsigned      polls_counted;
 
     /* The PSDU length, CRC included, the stand-in pads every frame it
      * sends to (its RESPONSE, REPORT and FINAL); 0 sends each at its own
@@ -723,6 +730,8 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	     * packet before it being fixed. */
 	    s->tx_len[s->ntx]   = paylen - (DW1000_DRIVER_PKTMAXLEN_TX -
 					    DW1000_FRAME_MAXSIZE);
+	    s->tx_flags[s->ntx] = s->tx_len[s->ntx] > 12 + DW1000_CRC_LENGTH
+				  ? in.tx.frame[12] : 0;
 	    s->tx_at[s->ntx++]  =(uint64_t)ts.tv_sec * 1000000u +
 				  (uint64_t)ts.tv_nsec / 1000u;
 	}
@@ -743,8 +752,16 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 	    s->report_len = len < FRAME_MAX ? len : FRAME_MAX;
 	    memcpy(s->report_frame, in.tx.frame, s->report_len);
 	}
-	if (memcmp(in.tx.frame, "dwp", 3) == 0 && in.tx.frame[3] == 'P')
+	if (memcmp(in.tx.frame, "dwp", 3) == 0 && in.tx.frame[3] == 'P') {
+	    const size_t len = paylen - (DW1000_DRIVER_PKTMAXLEN_TX -
+					 DW1000_FRAME_MAXSIZE);
+
 	    s->poll_stamp = stamp;
+	    if (len > 12 + DW1000_CRC_LENGTH && (in.tx.frame[12] & 0x01))
+		s->polls_uncounted++;
+	    else
+		s->polls_counted++;
+	}
 	if (memcmp(in.tx.frame, "dwp", 3) == 0 && in.tx.frame[3] == 'F')
 	    s->final_stamp = stamp;
 	gap = s->gap_foreign && memcmp(in.tx.frame, "dwp", 3) == 0 &&
@@ -1702,6 +1719,21 @@ has(const char *line, const char *kv)
     return strstr(line, pattern);
 }
 
+/* A POLL whose octet after the header is @p flags: 13 octets and the
+ * CRC, as the initiator sends an uncounted one. */
+static void
+enqueue_poll_flags(struct stub *s, uint32_t xseq, uint8_t flags)
+{
+    struct queued *q;
+
+    enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 13);
+    pthread_mutex_lock(&s->lock);
+    q = &s->queue[s->queued - 1];
+    q->data[12] = flags;
+    put_u16le(&q->data[13], crc16_ccitt(q->data, 13));
+    pthread_mutex_unlock(&s->lock);
+}
+
 /* The responder's TWRR line, one per POLL it heard. The POLL is given
  * the diagnostics init_diag and, when there is a FINAL, the FINAL
  * final_diag, so the FINAL's eight values on the line are the second
@@ -1710,6 +1742,10 @@ static const char *const diag_name[8] = {
     "rxpacc", "rxpacc_nosat", "fp_index", "fp_ampl1",
     "fp_ampl2", "fp_ampl3", "std_noise", "cir_pwr",
 };
+
+/* The flags octet of the POLL resp_twrr_run_p() queues, -1 for a POLL
+ * of the header alone. */
+static int resp_poll_flags = -1;
 
 /* Run the responder with @p params against a POLL (and a FINAL when
  * @p with_final), leaving what it emitted in lines[]. */
@@ -1730,9 +1766,13 @@ resp_twrr_run_p(struct stub *s, const struct dw1000_probe_twr_params *params,
     pthread_mutex_unlock(&s->lock);
 
     model_rx(&init_diag, 0, NULL);
-    enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
+    if (resp_poll_flags < 0)
+	enqueue(s, "dwp", 'P', xseq, OWN_ADDR, PEER_ADDR, 12);
+    else
+	enqueue_poll_flags(s, xseq, (uint8_t)resp_poll_flags);
 
     nlines = 0;
+    end_line[0] = '\0';
     r = dw1000_probe_twr_resp_run(&dw, params, "T1", collect);
 
     pthread_mutex_lock(&s->lock);
@@ -1772,6 +1812,47 @@ twrr_shape(const char *line, uint32_t xseq, const char *heard,
 	return REASON("wanted %s: %s", want, line);
     if (strstr(line, " node=T1 role=twr end=resp run=-") == NULL)
 	return REASON("origin: %s", line);
+    return NULL;
+}
+
+/* A POLL that says its exchange is uncounted is served all the same,
+ * RESPONSE and REPORT, but writes no TWRR line, and END counts it in
+ * uncounted=; one with the flags octet clear, or only a reserved bit
+ * set, is a counted one, its TWRR line written. */
+static const char *
+step_resp_uncounted(struct stub *s)
+{
+    static const struct { int flags; bool counted; } c[] = {
+	{ 0x01, false }, { 0x00, true }, { 0x02, true }, { 0xfe, true },
+	{ 0xff, false },
+    };
+    struct dw1000_probe_twr_resp_result r;
+    const char *why;
+
+    for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+	resp_poll_flags = c[i].flags;
+	r = resp_twrr_run(s, false, true, 9);
+	resp_poll_flags = -1;
+	if (r.polled != 1 || r.answered != 1)
+	    return REASON("flags 0x%02x: polled=%u answered=%u, the exchange"
+			  " not served", c[i].flags, (unsigned)r.polled,
+			  (unsigned)r.answered);
+	if (c[i].counted) {
+	    if (r.uncounted != 0 || !has(end_line, "uncounted=0"))
+		return REASON("flags 0x%02x: counted uncounted: %s",
+			      c[i].flags, end_line);
+	    if ((why = twrr_shape(lines[0], 9, "pf", "rt")) != NULL)
+		return why;
+	    continue;
+	}
+	if (r.uncounted != 1 || !has(end_line, "uncounted=1"))
+	    return REASON("flags 0x%02x: uncounted=%u: %s", c[i].flags,
+			  (unsigned)r.uncounted, end_line);
+	if (nlines != 1 || strncmp(lines[0], "STATS ", 6) != 0)
+	    return REASON("flags 0x%02x: %u lines, the first %s; want STATS"
+			  " alone", c[i].flags, nlines,
+			  nlines > 0 ? lines[0] : "-");
+    }
     return NULL;
 }
 
@@ -1884,6 +1965,113 @@ step_resp_twrr_ss(struct stub *s)
     if ((why = twrr_shape(lines[0], 9, "p", "rt")) != NULL)
 	return why;
     return twrr_no_final_fields(lines[0]);
+}
+
+/* twr init --settle on a small rule (a reading every 100 ms, two 1 s
+ * windows within 0.2 degree, giving up at 4 s): the stand-in answering,
+ * both dies still, each settles on its second window, a SETTLE line per
+ * window per die and no record of the phase's exchanges; then the
+ * warm-up and the counted ones, numbered on the wire after the phase,
+ * and a STATS account of those alone. With nobody answering, the
+ * responder's die has no reading and gives up by the clock while this
+ * one settles. */
+static const char *
+step_init_settle(struct stub *s)
+{
+    static const struct dw1000_probe_settle_params rule = {
+	.interval_ms = 100, .window_s = 1, .windows = 2,
+	.threshold_cdeg = 20, .give_up_s = 4,
+    };
+    struct dw1000_probe_twr_params p;
+    struct dw1000_probe_twr_init_result r;
+    unsigned settle_lines = 0, twr_lines = 0, stats = 0;
+    char want[96];
+
+    p = *twr_params(3, false, 1);
+    p.settle        = true;
+    p.settle_params = rule;
+
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&s->lock);
+    s->polls_uncounted = s->polls_counted = 0;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    end_line[0] = '\0';
+    r = dw1000_probe_twr_init_run(&dw, &p, "T1", collect);
+    peer_set(s, PEER_OFF, false);
+
+    /* The phase's and the warm-up's POLLs say uncounted, the counted
+     * ones do not. */
+    pthread_mutex_lock(&s->lock);
+    const unsigned flagged = s->polls_uncounted, plain = s->polls_counted;
+    pthread_mutex_unlock(&s->lock);
+    if (flagged != r.settled_after + 1 || plain != 3)
+	return REASON("%u POLLs flagged uncounted, %u not; want %u and 3",
+		      flagged, plain, r.settled_after + 1);
+
+    if (r.failed || r.attempted != 3 || r.ok != 3)
+	return REASON("failed=%d attempted=%u ok=%u, wanted 3 and 3",
+		      (int)r.failed, r.attempted, r.ok);
+    if (r.settle_init != DW1000_PROBE_SETTLE_SETTLED ||
+	r.settle_resp != DW1000_PROBE_SETTLE_SETTLED)
+	return REASON("still dies: init %s, resp %s",
+		      dw1000_probe_settle_state_name(r.settle_init),
+		      dw1000_probe_settle_state_name(r.settle_resp));
+    /* At least the 19 exchanges two windows of ten readings take, one
+     * every 100 ms at most. */
+    if (r.settled_after < 19)
+	return REASON("settled after %u exchanges", r.settled_after);
+    for (unsigned i = 0; i < nlines; i++) {
+	const char *l = lines[i];
+
+	if (strncmp(l, "SETTLE ", 7) == 0) {
+	    const char *die = settle_lines % 2 == 0 ? "die=init" : "die=resp";
+
+	    if (twr_lines != 0 || !has(l, die) ||
+		field(l, "window") != (long)(settle_lines / 2 + 1) ||
+		!has(l, settle_lines < 2 ? "state=unsettled"
+					 : "state=settled") ||
+		!has(l, "role=twr end=init"))
+		return REASON("SETTLE line %u: %s", settle_lines + 1, l);
+	    settle_lines++;
+	} else if (strncmp(l, "TWR ", 4) == 0) {
+	    if (field(l, "seq") != (long)twr_lines ||
+		field(l, "xseq") != (long)(r.settled_after + 1 + twr_lines))
+		return REASON("record %u: %s", twr_lines, l);
+	    twr_lines++;
+	} else if (strncmp(l, "STATS ", 6) == 0) {
+	    /* The warm-up's and the counted exchanges' RESPONSE and
+	     * REPORT, none of the phase's. */
+	    if (field(l, "rx_frames") != 8)
+		return REASON("STATS counts the phase: %s", l);
+	    stats++;
+	}
+    }
+    if (settle_lines != 4 || twr_lines != 3 || stats != 1)
+	return REASON("%u SETTLE, %u TWR, %u STATS lines; want 4, 3, 1",
+		      settle_lines, twr_lines, stats);
+    snprintf(want, sizeof(want), "END attempted=3 ok=3 settle_init=settled"
+	     " settle_resp=settled settle_exchanges=%u ", r.settled_after);
+    if (strstr(end_line, want) != end_line)
+	return REASON("END: %s", end_line);
+
+    /* Nobody answers: no REPORT, no reading of the responder's die. */
+    nlines = 0;
+    end_line[0] = '\0';
+    r = dw1000_probe_twr_init_run(&dw, &p, "T1", collect);
+    if (r.settle_init != DW1000_PROBE_SETTLE_SETTLED ||
+	r.settle_resp != DW1000_PROBE_SETTLE_GAVE_UP)
+	return REASON("nobody answering: init %s, resp %s",
+		      dw1000_probe_settle_state_name(r.settle_init),
+		      dw1000_probe_settle_state_name(r.settle_resp));
+    if (nlines < 4 || !has(lines[2], "die=resp") ||
+	!has(lines[2], "state=gave-up") || field(lines[2], "window") != 0 ||
+	field(lines[2], "elapsed") < 4)
+	return REASON("the responder's give-up: %s", nlines > 2 ? lines[2]
+							       : "(none)");
+    if (strstr(end_line, " settle_resp=gave-up ") == NULL)
+	return REASON("END: %s", end_line);
+    return NULL;
 }
 
 /* Four frames, the stand-in answering all of them: every counted attempt
@@ -2484,6 +2672,23 @@ line_masked(char *out, size_t cap, const char *line,
     }
 }
 
+/* The node's POLLs since ntx was reset whose PSDU length is @p len and
+ * whose flags octet is @p flags (0: none). */
+static unsigned
+tx_polls(struct stub *s, size_t len, uint8_t flags)
+{
+    unsigned i, n = 0, ntx;
+
+    pthread_mutex_lock(&s->lock);
+    ntx = s->ntx < TX_AT_MAX ? s->ntx : TX_AT_MAX;
+    for (i = 0; i < ntx; i++)
+	if (memcmp(s->tx_hdr[i], "dwp", 3) == 0 && s->tx_hdr[i][3] == 'P' &&
+	    s->tx_len[i] == len && s->tx_flags[i] == flags)
+	    n++;
+    pthread_mutex_unlock(&s->lock);
+    return n;
+}
+
 /* What the medium carried of the node's frames of type @p type since
  * ntx was reset: how many, and whether every one had PSDU length
  * @p want. */
@@ -2557,10 +2762,12 @@ step_init_payload(struct stub *s)
 	if (r.attempted != 2 || r.ok != 2 || nlines != 3)
 	    return REASON("%s unpadded: attempted=%u ok=%u, %u lines",
 			  ss ? "ss" : "ds", r.attempted, r.ok, nlines);
+	/* The counted POLLs the header alone; the warm-up's its flag
+	 * after it. */
 	n = tx_frames(s, 'P', 12 + DW1000_CRC_LENGTH, &all);
-	if (n != 3 || !all)
-	    return REASON("%s unpadded: %u POLLs, not all of 14 octets",
-			  ss ? "ss" : "ds", n);
+	if (n != 3 || tx_polls(s, 14, 0) != 2 || tx_polls(s, 15, 1) != 1)
+	    return REASON("%s unpadded: %u POLLs, not two of 14 octets and a "
+			  "flagged one of 15", ss ? "ss" : "ds", n);
 	n = tx_frames(s, 'F', 12 + DW1000_CRC_LENGTH, &all);
 	if (n != (ss ? 0u : 3u) || !all)
 	    return REASON("%s unpadded: %u FINALs, not all of 14 octets",
@@ -2573,8 +2780,9 @@ step_init_payload(struct stub *s)
 			  ss ? "ss" : "ds", r.attempted, r.ok, nlines,
 			  lines[0]);
 	n = tx_frames(s, 'P', PAYLOAD_TEST, &all);
-	if (n != 3 || !all)
-	    return REASON("%s padded: %u POLLs, not all of %d octets",
+	if (n != 3 || !all || tx_polls(s, PAYLOAD_TEST, 1) != 1)
+	    return REASON("%s padded: %u POLLs, not all of %d octets, the "
+			  "warm-up's flagged in its pad",
 			  ss ? "ss" : "ds", n, PAYLOAD_TEST);
 	n = tx_frames(s, 'F', PAYLOAD_TEST, &all);
 	if (n != (ss ? 0u : 3u) || !all)
@@ -2590,9 +2798,13 @@ step_init_payload(struct stub *s)
 		return REASON("%s len %u: attempted=%u ok=%u",
 			      ss ? "ss" : "ds", (unsigned)want_len,
 			      r.attempted, r.ok);
+	    /* At 14 the warm-up's flag makes its POLL 15 octets; at 20
+	     * the flag sits in the pad. */
 	    n = tx_frames(s, 'P', want_len, &all);
-	    if (n != 3 || !all)
-		return REASON("%s len %u: %u POLLs, not all of %u octets",
+	    if (n != 3 || tx_polls(s, want_len, 0) != 2 ||
+		tx_polls(s, want_len == 14 ? 15 : want_len, 1) != 1)
+		return REASON("%s len %u: %u POLLs, not two of %u octets "
+			      "and the warm-up's flagged",
 			      ss ? "ss" : "ds", (unsigned)want_len, n,
 			      (unsigned)want_len);
 	    n = tx_frames(s, 'F', want_len, &all);
@@ -5901,6 +6113,55 @@ step_init_cir_dblbuff(struct stub *s)
     return init_cir_run(s, true);
 }
 
+/* --cir with --settle and a warm-up: the uncounted exchanges' CIRs are
+ * read and dropped, so the run writes the counted ones' alone, two of
+ * them, RESPONSE and REPORT, each exchange's numbered on the wire after
+ * the phase and the warm-up. */
+static const char *
+step_init_cir_settle(struct stub *s)
+{
+    static const struct dw1000_probe_settle_params rule = {
+	.interval_ms = 100, .window_s = 1, .windows = 2,
+	.threshold_cdeg = 20, .give_up_s = 4,
+    };
+    struct dw1000_probe_twr_params p = *twr_params(2, false, 1);
+    struct dw1000_probe_twr_init_result r;
+    const char *why;
+
+    p.cir           = true;
+    p.settle        = true;
+    p.settle_params = rule;
+    cir_fill_set();
+    model_rx(&init_diag, 0, model_cir);
+    peer_set(s, PEER_ANSWERS, false);
+    cir_stub     = NULL;
+    cir_nlines   = 0;
+    cir_setup[0] = '\0';
+    nlines       = 0;
+
+    r = dw1000_probe_twr_init_run(&dw, &p, "T1", collect);
+
+    peer_set(s, PEER_OFF, false);
+    model_cir = NULL;
+    dw1000_emulation_rx_default(g_emulation, NULL);
+
+    if (r.attempted != 2 || r.ok != 2 ||
+	r.settle_init != DW1000_PROBE_SETTLE_SETTLED)
+	return REASON("attempted=%u ok=%u settle_init=%s",
+		      (unsigned)r.attempted, (unsigned)r.ok,
+		      dw1000_probe_settle_state_name(r.settle_init));
+    if (cir_nlines != 4)
+	return REASON("%u CIR lines after %u settle exchanges and a warm-up,"
+		      " want the counted ones' 4", cir_nlines,
+		      (unsigned)r.settled_after);
+    for (unsigned k = 0; k < 4; k++)
+	if ((why = cir_line_check(k, r.settled_after + 1 + k / 2,
+				  k % 2 ? "report" : "response",
+				  &init_diag, "twr end=init")) != NULL)
+	    return why;
+    return NULL;
+}
+
 /* Run the responder over one POLL, the FINAL after its RESPONSE
  * carrying @p final_xseq and the queue's second frame, if any, on the
  * re-arm after that; the CIR lines in cir_lines[]. */
@@ -5937,6 +6198,29 @@ resp_cir_run(struct stub *s, uint32_t final_xseq,
     model_cir = NULL;
     dw1000_emulation_rx_default(g_emulation, NULL);
     return r;
+}
+
+/* An uncounted POLL: the CIRs of the POLL and the FINAL are read, and
+ * no line is written. */
+static const char *
+step_resp_cir_uncounted(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result r;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+    enqueue_poll_flags(s, 5, 0x01);
+    r = resp_cir_run(s, 5, &final_diag);
+
+    if (r.polled != 1 || r.answered != 1 || r.uncounted != 1)
+	return REASON("polled=%u answered=%u uncounted=%u, wanted 1, 1, 1",
+		      (unsigned)r.polled, (unsigned)r.answered,
+		      (unsigned)r.uncounted);
+    if (cir_nlines != 0)
+	return REASON("%u CIR lines for an uncounted exchange: %s",
+		      cir_nlines, cir_lines[0]);
+    return NULL;
 }
 
 /* One exchange: the POLL's CIR line and the FINAL's, each with its own
@@ -6161,6 +6445,8 @@ twr_steps(struct stub *s)
     twr_step("responder: TWRR line, FINAL withheld",
 	     step_resp_twrr_no_final(s));
     twr_step("responder: TWRR line, single-sided", step_resp_twrr_ss(s));
+    twr_step("responder: an uncounted POLL, served, no TWRR line",
+	     step_resp_uncounted(s));
     twr_step("responder: a FINAL from another source",
 	     step_resp_foreign_src(s));
 #if defined(DW1000_PROBE_TEST_SPI_LOG)
@@ -6178,6 +6464,8 @@ twr_steps(struct stub *s)
     twr_step("initiator: the reply mode REPORT brought",
 	     step_init_reply(s));
     twr_step("initiator: four frames",    step_init_resolves(s));
+    twr_step("initiator: --settle, both dies, then the run",
+	     step_init_settle(s));
     twr_step("initiator: interval offset", step_init_interval(s));
     twr_step("initiator: --len pads POLL and FINAL",
 	     step_init_payload(s));
@@ -6217,6 +6505,8 @@ twr_cir_steps(struct stub *s)
 {
 #if DW1000_WITH_ACCUMULATOR
     twr_step("responder: CIR lines of POLL and FINAL", step_resp_cir(s));
+    twr_step("responder: no CIR line for an uncounted POLL",
+	     step_resp_cir_uncounted(s));
     twr_step("responder: a third CIR is printed lost",
 	     step_resp_cir_lost(s));
     twr_step("responder: single-sided CIR pauses report_delay_cir_us",
@@ -6405,6 +6695,8 @@ main(void)
     step("no run described: the lines say so", step_repro_no_run(&stub));
 #if DW1000_WITH_ACCUMULATOR
     step("initiator: CIR lines between exchanges", step_init_cir(&stub));
+    step("initiator: no CIR line for the settle phase or the warm-up",
+	 step_init_cir_settle(&stub));
     step("initiator: CIR lines, double buffered",
 	 step_init_cir_dblbuff(&stub));
 #endif
