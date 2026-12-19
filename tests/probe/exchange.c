@@ -3405,7 +3405,9 @@ step_init_bad_distance(struct stub *s)
     return NULL;
 }
 
-/* Nobody there: the POLL leaves and nothing answers. */
+/* Nobody there: the POLL leaves and nothing answers. The initiator's
+ * die read still happens, and with the receiver down (PMSC_STATE 1,
+ * IDLE), the wait having timed out with it listening. */
 static const char *
 step_init_nobody(struct stub *s)
 {
@@ -3420,7 +3422,9 @@ step_init_nobody(struct stub *s)
 	return REASON("attempted=%u ok=%u lines=%u",
 		      r.attempted, r.ok, nlines);
     if (!has(lines[0], "status=no-response") || has(lines[0], "t_sp=-") ||
-	!has(lines[0], "t_rr=-"))
+	!has(lines[0], "t_rr=-") || has(lines[0], "init_temp=-") ||
+	has(lines[0], "init_vbat=-") || has(lines[0], "init_die_pmsc=-") ||
+	field(lines[0], "init_die_pmsc") != 1)
 	return REASON("record: %s", lines[0]);
     return NULL;
 }
@@ -3440,9 +3444,11 @@ static uint32_t     held_status;
 #define HELD_DRAIN_MS  1000
 
 /* The role's emit_line for that step: the line, then, once, on the
- * role's own thread after its last wait's pass, a foreign frame with
- * the interrupt line's edges held, waited for until it is complete in
- * the registers. Nothing has told the role of it when this returns. */
+ * role's own thread after its last wait's pass, the receiver put up
+ * (the initiator takes it down before its die read) and a foreign
+ * frame with the interrupt line's edges held, waited for until it is
+ * complete in the registers. Nothing has told the role of it when
+ * this returns. */
 static void
 collect_then_held_frame(const char *line)
 {
@@ -3460,6 +3466,7 @@ collect_then_held_frame(const char *line)
     peerlen = held_stub->rx_peerlen;
     pthread_mutex_unlock(&held_stub->lock);
 
+    (void)dw1000_rx_start(&dw, DW1000_RX_IMMEDIATE);
     dw1000_emulation_irq_hold(g_emulation, true);
     peer_header(f, 'P', 0);
     memcpy(f, "xyz", 3);
@@ -3479,10 +3486,10 @@ collect_then_held_frame(const char *line)
 /* A frame that completes, its edge not yet delivered, after the role's
  * last wait and before stats_emit() turns the receiver off is in the
  * STATS line: the event pass before dw1000_txrx_off() runs whether or
- * not a wake is latched. An initiator nobody answers keeps the receiver
- * WAIT4RESP put up, its frame wait timeout held on the model's thread so
- * that it stays up; the record line is the role's last act before
- * stats_emit(), and its emit_line places the frame. */
+ * not a wake is latched. An initiator nobody answers, its frame wait
+ * timeout held on the model's thread; the record line is the role's
+ * last act before stats_emit(), and its emit_line puts the receiver up
+ * and places the frame. */
 static const char *
 step_stats_takes_held_frame(struct stub *s)
 {

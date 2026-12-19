@@ -892,8 +892,10 @@ read just before each end's temperature and voltage read, and present
 exactly when that read is. 3 or 5 means the receiver was on, and such a
 reading is not one of the die or the supply: voltage reads 0.4 to
 0.65 V low and temperature 1.7 to 3.4 °C high, by a per-chip offset
-(`DW1000.md`). Double buffered, the responder's read meets the
-receiver on. The responder's travels in REPORT's presence word, bits 8
+(`DW1000.md`). The initiator reads once its attempt is over, its
+receiver taken down first, so `init_die_pmsc` reads 1, a failed
+attempt included. The responder reads between the POLL and its
+RESPONSE: double buffered, its read meets the receiver on. The responder's travels in REPORT's presence word, bits 8
 to 12, under bit 6; a REPORT without bit 6 (a probe older than the
 field) prints `resp_die_pmsc=-` and its temperature and voltage as
 usual.

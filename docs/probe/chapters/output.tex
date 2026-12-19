@@ -282,7 +282,8 @@ So the receive and first-path power fields (\texttt{resp\_rx}, \texttt{resp\_fp}
 After the sixteen, \texttt{resp\_max\_noise} and \texttt{init\_max\_noise} are \texttt{LDE\_THRESH} (UM 7.2.47.1) on the same two frames, raw, the driver's \texttt{max\_noise}: like \texttt{rxpacc\_nosat}, outside the double buffered swinging set, the driver's sample for the frame, 0 when the driver reports it lost.
 \texttt{resp\_die\_pmsc} and \texttt{init\_die\_pmsc} are the chip's \texttt{PMSC\_STATE} (\texttt{SYS\_STATE} bits 16 to 20: 1 IDLE, 2 TX WAIT, 3 RX WAIT, 4 TX, 5 RX) read just before each end's temperature and voltage read, present exactly when that read is.
 3 or 5 means the receiver was on, and the reading is then not one of the die or the supply: voltage reads \qtyrange{0.4}{0.65}{\volt} low and temperature \qtyrange{1.7}{3.4}{\degreeCelsius} high, by a per-chip offset.
-Double buffered, the responder's read meets the receiver on.
+The initiator reads once its attempt is over, its receiver taken down first, so \texttt{init\_die\_pmsc} reads 1, a failed attempt included.
+The responder reads between the POLL and its RESPONSE: double buffered, its read meets the receiver on.
 The responder's travels in REPORT; a REPORT from a probe older than the field prints \texttt{resp\_die\_pmsc=-}.
 
 \section{\texttt{xseq}}\label{sec:output-xseq}

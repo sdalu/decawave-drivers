@@ -1049,9 +1049,9 @@ written to the chip) while a send is pending, so `-` in a temperature or
 voltage field means the value never travelled (a peer's reading absent
 from a REPORT frame) or that the read was refused: the responder reads
 once, when it has just received the POLL, and the initiator once, when
-its exchange is over, and neither retries. Each read is preceded by a
-`SYS_STATE` read whose `PMSC_STATE` the record carries
-(`resp_die_pmsc`, `init_die_pmsc`).
+its exchange is over, its receiver taken down first, and neither
+retries. Each read is preceded by a `SYS_STATE` read whose
+`PMSC_STATE` the record carries (`resp_die_pmsc`, `init_die_pmsc`).
 
 ## Interface
 

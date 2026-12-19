@@ -1562,7 +1562,14 @@ attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
 
     /* This end's die, in every record, read once the exchange is
      * over rather than between its frames, with the chip's state
-     * just before it. */
+     * just before it. The receiver comes down first: a wait that
+     * timed out leaves it listening (WAIT4RESP, then the rx_timeout
+     * callback's re-arm), and so does double buffering, and a reading
+     * taken while it listens is not one of the die or the supply. The
+     * next send takes it down anyway (frame_send_at()); the pass first,
+     * for the reason given there. */
+    _dw1000_probe_events_pass(dw);
+    dw1000_txrx_off(dw);
     int16_t  temp;
     uint16_t vbat;
     bool     read;
