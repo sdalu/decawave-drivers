@@ -891,6 +891,31 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.11.0
+
+- `dw1000_read_temp_vbat()` refuses while the receiver is up
+  (`PMSC_STATE` RX or RX WAIT): it returns false and writes nothing. A
+  read with the receiver on returns VBAT hundreds of millivolts low,
+  and the offset outlasts the receiver for up to some 250 us on some
+  chips (`DW1000.md`). Take the receiver down and wait 1 ms before the
+  read. Each call costs one `SYS_STATE` read more.
+- The probe reads every die value idle, 1 ms after its receiver stops.
+  The responder's REPORT carries the value read after the exchange
+  before: `resp_temp`, `resp_vbat` and `resp_die_pmsc` are one
+  exchange old, and absent from a run's first record.
+- Every probe console line ends in its trailer, `*N:CRC`: N counts the
+  run's lines from 1 at `SETUP`, CRC is zlib's CRC-32 of the octets
+  before the `*`. A reader splits on the last `*`. A command word
+  holding a `*` is refused. A port's OSAL now provides
+  `dw1000_console(line, trailer)`; `dw1000_emit()` is the library's.
+- The Zephyr probe writes a line of any length whole: a CIR line no
+  longer vanishes under `CONFIG_LOG_PRINTK`.
+- The probe's `twr` `END` lines account for every exchange. The
+  responder's adds `response_failed=`, `no_final=` and
+  `uncounted_answered=`, its five outcomes adding up to `polled=`; the
+  initiator's adds `uncounted=`, `uncounted_ok=` and
+  `uncounted_no_response=`. The older keys are unchanged.
+
 ### 1.10.0
 
 - The probe's SFD has no default: a command that sends or listens
