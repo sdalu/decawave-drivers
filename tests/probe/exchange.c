@@ -127,6 +127,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -1167,6 +1168,121 @@ field(const char *line, const char *key)
     return strtol(at + strlen(pattern), NULL, 10);
 }
 
+/* Every END line a role writes: _dw1000_probe_end_emit() taken by the
+ * linker (-Wl,--wrap=_dw1000_probe_end_emit, tests/tests-probe.sh),
+ * whatever the step and whatever it collects. On a responder's END the
+ * five outcomes add up to polled=, and uncounted_answered= is within
+ * both answered= and uncounted=; on an initiator's, uncounted_ok= and
+ * uncounted_no_response= together are within uncounted=. Counted per
+ * buffering, the node's at the time; main()'s last step reads it. */
+static struct {
+    unsigned resp[2];   /* responder ENDs checked, single, double    */
+    unsigned init[2];   /* initiator ENDs checked                    */
+    unsigned bad;       /* ENDs that broke the account               */
+    char     why[DW1000_PROBE_RECORD_MAX + 64];
+} end_watch;
+
+static void
+end_watch_bad(const char *what, const char *body)
+{
+    if (end_watch.bad++ == 0)
+	snprintf(end_watch.why, sizeof(end_watch.why), "%s: END %s", what,
+		 body);
+}
+
+static void
+end_watch_check(const char *body)
+{
+    char b[DW1000_PROBE_RECORD_MAX + 1];
+    const unsigned dbl = cfgp != NULL && cfgp->dblbuff ? 1 : 0;
+
+    snprintf(b, sizeof(b), " %s", body);
+    if (strncmp(body, "polled=", 7) == 0) {
+	static const char *const out[] = {
+	    "answered", "report_failed", "reply_late", "response_failed",
+	    "no_final",
+	};
+	const long polled = field(b, "polled");
+	const long unc    = field(b, "uncounted");
+	const long ua     = field(b, "uncounted_answered");
+	long sum = 0;
+
+	end_watch.resp[dbl]++;
+	for (size_t i = 0; i < sizeof(out) / sizeof(out[0]); i++) {
+	    const long v = field(b, out[i]);
+
+	    if (v < 0) {
+		end_watch_bad(out[i], body);
+		return;
+	    }
+	    sum += v;
+	}
+	if (polled < 0 || unc < 0 || ua < 0)
+	    end_watch_bad("a key missing", body);
+	else if (sum != polled)
+	    end_watch_bad("the outcomes do not add up to polled", body);
+	else if (ua > field(b, "answered") || ua > unc)
+	    end_watch_bad("uncounted_answered past answered or uncounted",
+			  body);
+    } else if (strstr(b, " settle_exchanges=") != NULL) {
+	const long unc = field(b, "uncounted");
+	const long ok  = field(b, "uncounted_ok");
+	const long nr  = field(b, "uncounted_no_response");
+	const long se  = field(b, "settle_exchanges");
+
+	end_watch.init[dbl]++;
+	if (unc < 0 || ok < 0 || nr < 0)
+	    end_watch_bad("a key missing", body);
+	else if (ok + nr > unc)
+	    end_watch_bad("uncounted_ok and uncounted_no_response past"
+			  " uncounted", body);
+	else if (se > unc)
+	    end_watch_bad("settle_exchanges past uncounted", body);
+    }
+}
+
+struct dw1000_probe_origin;
+void __real__dw1000_probe_end_emit(void (*emit_line)(const char *line),
+				   const struct dw1000_probe_origin *origin,
+				   const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+void __wrap__dw1000_probe_end_emit(void (*emit_line)(const char *line),
+				   const struct dw1000_probe_origin *origin,
+				   const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+
+void
+__wrap__dw1000_probe_end_emit(void (*emit_line)(const char *line),
+			      const struct dw1000_probe_origin *origin,
+			      const char *fmt, ...)
+{
+    char    body[DW1000_PROBE_RECORD_MAX];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(body, sizeof(body), fmt, ap);
+    va_end(ap);
+    end_watch_check(body);
+    __real__dw1000_probe_end_emit(emit_line, origin, "%s", body);
+}
+
+/* The watch's verdict: at least one END of each end under each
+ * buffering, and none that broke the account. */
+static const char *
+end_watch_verdict(void)
+{
+    if (end_watch.bad != 0)
+	return REASON("%u END lines, the first %s", end_watch.bad,
+		      end_watch.why);
+    if (end_watch.resp[0] == 0 || end_watch.resp[1] == 0 ||
+	end_watch.init[0] == 0 || end_watch.init[1] == 0)
+	return REASON("ENDs checked: responder %u single, %u double;"
+		      " initiator %u single, %u double; want each",
+		      end_watch.resp[0], end_watch.resp[1],
+		      end_watch.init[0], end_watch.init[1]);
+    return NULL;
+}
+
 /* The lines a role writes straight to dw1000_emit(): its SETUP and
  * PARAMS lines and, in CIR mode, the CIR lines. Taken from the probe
  * OSAL by the linker (-Wl,--wrap=dw1000_emit, which every build of this
@@ -2163,6 +2279,86 @@ step_resp_twrr_ss(struct stub *s)
     return twrr_no_final_fields(lines[0]);
 }
 
+/* What END must say of one POLL's exchange: each of the five outcomes,
+ * uncounted= and uncounted_answered=, the values the result holds too. */
+struct resp_end_want {
+    long answered, report_failed, reply_late, response_failed, no_final;
+    long uncounted, uncounted_answered;
+};
+
+static const char *
+resp_end_is(const char *what, const struct dw1000_probe_twr_resp_result *r,
+	    const struct resp_end_want *w)
+{
+    const struct { const char *key; long want; uint32_t got; } k[] = {
+	{ "polled",             1,                     r->polled },
+	{ "answered",           w->answered,           r->answered },
+	{ "report_failed",      w->report_failed,      r->report_failed },
+	{ "reply_late",         w->reply_late,         r->reply_late },
+	{ "response_failed",    w->response_failed,    r->response_failed },
+	{ "no_final",           w->no_final,           r->no_final },
+	{ "uncounted",          w->uncounted,          r->uncounted },
+	{ "uncounted_answered", w->uncounted_answered, r->uncounted_answered },
+    };
+
+    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++)
+	if (field(end_line, k[i].key) != k[i].want ||
+	    (long)k[i].got != k[i].want)
+	    return REASON("%s: %s=%u in the result, want %ld: %s", what,
+			  k[i].key, (unsigned)k[i].got, k[i].want, end_line);
+    return NULL;
+}
+
+/* Each way a POLL's exchange can end has its END key: the RESPONSE whose
+ * completion never comes (response_failed=), the FINAL that never comes
+ * (no_final=), the REPORT that leaves (answered=), and for an uncounted
+ * POLL, uncounted_answered= beside answered= when its REPORT left and
+ * not when the FINAL did not come. */
+static const char *
+step_resp_outcomes(struct stub *s)
+{
+    static const struct resp_end_want
+	failed  = { .response_failed = 1 },
+	nofinal = { .no_final = 1 },
+	ok      = { .answered = 1 },
+	unc_ok  = { .answered = 1, .uncounted = 1, .uncounted_answered = 1 },
+	unc_nof = { .no_final = 1, .uncounted = 1 };
+    struct dw1000_probe_twr_resp_result r;
+    const char *why;
+
+    /* The RESPONSE's completion held: the send is not confirmed within
+     * its settle window, the radio then turned off. */
+    pthread_mutex_lock(&s->lock);
+    s->hold_tx_done = true;
+    pthread_mutex_unlock(&s->lock);
+    r = resp_twrr_run(s, false, false, 11);
+    pthread_mutex_lock(&s->lock);
+    s->hold_tx_done = false;
+    pthread_mutex_unlock(&s->lock);
+    dw1000_txrx_off(&dw);
+    if ((why = resp_end_is("RESPONSE held", &r, &failed)) != NULL)
+	return why;
+    if ((why = twrr_shape(lines[0], 11, "p", "none")) != NULL)
+	return why;
+
+    r = resp_twrr_run(s, false, false, 12);
+    if ((why = resp_end_is("no FINAL", &r, &nofinal)) != NULL)
+	return why;
+    r = resp_twrr_run(s, false, true, 13);
+    if ((why = resp_end_is("answered", &r, &ok)) != NULL)
+	return why;
+
+    resp_poll_flags = 0x01;
+    r = resp_twrr_run(s, false, true, 14);
+    why = resp_end_is("uncounted, answered", &r, &unc_ok);
+    if (why == NULL) {
+	r = resp_twrr_run(s, false, false, 15);
+	why = resp_end_is("uncounted, no FINAL", &r, &unc_nof);
+    }
+    resp_poll_flags = -1;
+    return why;
+}
+
 /* twr init --settle on a small rule (a reading every 100 ms, two 1 s
  * windows within 0.2 degree, giving up at 4 s): the stand-in answering,
  * both dies still, each settles on its second window, a SETTLE line per
@@ -2250,6 +2446,14 @@ step_init_settle(struct stub *s)
 	     " settle_resp=settled settle_exchanges=%u ", r.settled_after);
     if (strstr(end_line, want) != end_line)
 	return REASON("END: %s", end_line);
+    /* The phase's exchanges and the warm-up's, every one answered. */
+    if (r.uncounted != r.settled_after + 1 ||
+	r.uncounted_ok != r.uncounted || r.uncounted_no_response != 0 ||
+	field(end_line, "uncounted") != (long)r.uncounted ||
+	field(end_line, "uncounted_ok") != (long)r.uncounted)
+	return REASON("uncounted=%u uncounted_ok=%u, want %u each: %s",
+		      r.uncounted, r.uncounted_ok, r.settled_after + 1,
+		      end_line);
 
     /* Nobody answers: no REPORT, no reading of the responder's die. */
     nlines = 0;
@@ -2267,6 +2471,12 @@ step_init_settle(struct stub *s)
 							       : "(none)");
     if (strstr(end_line, " settle_resp=gave-up ") == NULL)
 	return REASON("END: %s", end_line);
+    if (r.uncounted != r.settled_after + 1 || r.uncounted_ok != 0 ||
+	r.uncounted_no_response != r.uncounted ||
+	field(end_line, "uncounted_no_response") != (long)r.uncounted)
+	return REASON("nobody answering: uncounted=%u uncounted_ok=%u"
+		      " uncounted_no_response=%u: %s", r.uncounted,
+		      r.uncounted_ok, r.uncounted_no_response, end_line);
     return NULL;
 }
 
@@ -3834,6 +4044,46 @@ step_init_nobody(struct stub *s)
 	has(lines[0], "init_vbat=-") || has(lines[0], "init_die_pmsc=-") ||
 	field(lines[0], "init_die_pmsc") != 1)
 	return REASON("record: %s", lines[0]);
+    return NULL;
+}
+
+/* The warm-up's exchanges write no record, and END counts them: two
+ * answered in full are two uncounted_ok=; with nobody answering, two
+ * uncounted_no_response=; with the REPORT withheld, neither. */
+static const char *
+step_init_uncounted_end(struct stub *s)
+{
+    static const struct {
+	int peer; long ok, no_response; const char *what;
+    } c[] = {
+	{ PEER_ANSWERS,   2, 0, "answered" },
+	{ PEER_OFF,       0, 2, "nobody" },
+	{ PEER_NO_REPORT, 0, 0, "no REPORT" },
+    };
+
+    for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+	struct dw1000_probe_twr_init_result r;
+
+	peer_set(s, c[i].peer, false);
+	nlines = 0;
+	end_line[0] = '\0';
+	r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 2),
+				      "T1", collect);
+	peer_set(s, PEER_OFF, false);
+	if (r.attempted != 1 || r.uncounted != 2 ||
+	    r.uncounted_ok != (uint32_t)c[i].ok ||
+	    r.uncounted_no_response != (uint32_t)c[i].no_response)
+	    return REASON("%s: attempted=%u uncounted=%u uncounted_ok=%u"
+			  " uncounted_no_response=%u, want 1 2 %ld %ld",
+			  c[i].what, r.attempted, r.uncounted,
+			  r.uncounted_ok, r.uncounted_no_response, c[i].ok,
+			  c[i].no_response);
+	if (field(end_line, "uncounted") != 2 ||
+	    field(end_line, "uncounted_ok") != c[i].ok ||
+	    field(end_line, "uncounted_no_response") != c[i].no_response ||
+	    !has(end_line, "settle_exchanges=-"))
+	    return REASON("%s: END %s", c[i].what, end_line);
+    }
     return NULL;
 }
 
@@ -6700,6 +6950,7 @@ twr_steps(struct stub *s)
     twr_step("responder: TWRR line, single-sided", step_resp_twrr_ss(s));
     twr_step("responder: an uncounted POLL, served, no TWRR line",
 	     step_resp_uncounted(s));
+    twr_step("responder: each outcome its END key", step_resp_outcomes(s));
     twr_step("responder: a FINAL from another source",
 	     step_resp_foreign_src(s));
 #if defined(DW1000_PROBE_TEST_SPI_LOG)
@@ -6743,6 +6994,8 @@ twr_steps(struct stub *s)
     twr_step("initiator: a distance past int32_t",
 	     step_init_bad_distance(s));
     twr_step("initiator: nobody answers", step_init_nobody(s));
+    twr_step("initiator: END counts the uncounted exchanges",
+	     step_init_uncounted_end(s));
 #if defined(DW1000_EMULATION_TEST_HOOKS)
     twr_step("a frame completed, its edge held, before STATS is counted",
 	     step_stats_takes_held_frame(s));
@@ -6981,6 +7234,8 @@ main(void)
     close(stub.fd);
 
     unlink(sockpath);
+    step("every twr END accounts for each exchange, single and double"
+	 " buffered", end_watch_verdict());
     step("every die value read with the chip idle, 1 ms after the receiver"
 	 " stopped", die_watch_verdict(&die_watch_all, 1, reason,
 				       sizeof(reason)));

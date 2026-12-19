@@ -83,6 +83,11 @@
 # at least 1 ms. The seq build takes _dw1000_txrx_off() too, for how
 # long the receiver listened before each frame.
 #
+# THE END ACCOUNT, in the exchange builds: every END line a role
+# writes taken through the linker's --wrap=_dw1000_probe_end_emit, a
+# responder's checked for its five outcomes adding up to polled=, an
+# initiator's for its uncounted counts within uncounted=.
+#
 # The exchange test is built three times: plain, with
 # DW1000_WITH_PROFILING, the configuration probe/app/unix/build.sh ships,
 # and with DW1000_WITH_ACCUMULATOR, so that CIR mode compiles and runs:
@@ -149,23 +154,27 @@ for t in format options exchange exchange_profiling exchange_cir \
 			       -Wl,--wrap=_dw1000_probe_events_sleep
 			       -Wl,--wrap=dw1000_emit
 			       -Wl,--wrap=dw1000_read_temp_vbat
-			       -Wl,--wrap=dw1000_console" ;;
+			       -Wl,--wrap=dw1000_console
+			       -Wl,--wrap=_dw1000_probe_end_emit" ;;
     exchange_profiling) file=exchange
 			extra="-DDW1000_WITH_PROFILING=1
 			       -Wl,--wrap=dw1000_emit
 			       -Wl,--wrap=dw1000_read_temp_vbat
-			       -Wl,--wrap=dw1000_console" ;;
+			       -Wl,--wrap=dw1000_console
+			       -Wl,--wrap=_dw1000_probe_end_emit" ;;
     exchange_cir)       file=exchange
 			extra="-DDW1000_WITH_ACCUMULATOR=1
 			       -DDW1000_EMULATION_TEST_HOOKS=1
 			       -Wl,--wrap=dw1000_emit
 			       -Wl,--wrap=dw1000_read_temp_vbat
-			       -Wl,--wrap=dw1000_console" ;;
+			       -Wl,--wrap=dw1000_console
+			       -Wl,--wrap=_dw1000_probe_end_emit" ;;
     exchange_wake_always) file=exchange
 			extra="-DDW1000_EMULATION_TEST_WAKE_ALWAYS=1
 			       -Wl,--wrap=dw1000_emit
 			       -Wl,--wrap=dw1000_read_temp_vbat
-			       -Wl,--wrap=dw1000_console" ;;
+			       -Wl,--wrap=dw1000_console
+			       -Wl,--wrap=_dw1000_probe_end_emit" ;;
     *)                  file=$t
 			extra=         ;;
     esac

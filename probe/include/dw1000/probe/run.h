@@ -260,8 +260,11 @@ size_t dw1000_probe_cmd_format(char *buf, size_t len,
  * the origin; what the role returns, so that the log says it without
  * the application:
  *
- *     twr init     attempted ok
- *     twr resp     polled answered report_failed reply_late
+ *     twr init     attempted ok settle_init settle_resp
+ *                  settle_exchanges uncounted uncounted_ok
+ *                  uncounted_no_response
+ *     twr resp     polled answered report_failed reply_late uncounted
+ *                  response_failed no_final uncounted_answered
  *     tx           failed attempted started busy refused completed
  *                  consumed consumed_in_send behind behind_slack_us
  *                  behind_max_us

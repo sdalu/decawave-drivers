@@ -71,6 +71,14 @@ struct dw1000_probe_twr_init_result {
                                  the settle phase                     */
     dw1000_probe_settle_state_t settle_resp; /**< the responder's, from
                                  its REPORTs                          */
+    uint32_t uncounted;     /**< exchanges not counted: the settle
+                                 phase's and the warm-up's, each run
+                                 and written as no line              */
+    uint32_t uncounted_ok;  /**< of @p uncounted, how many records had
+                                 DW1000_PROBE_STATUS_OK               */
+    uint32_t uncounted_no_response; /**< of @p uncounted, how many had
+                                 DW1000_PROBE_STATUS_NO_RESPONSE: a
+                                 POLL sent and no RESPONSE heard     */
 };
 
 /**
@@ -78,7 +86,11 @@ struct dw1000_probe_twr_init_result {
  */
 struct dw1000_probe_twr_resp_result {
     uint32_t polled;        /**< POLLs answered with a RESPONSE attempt,
-                                 the initiator's uncounted ones included */
+                                 the initiator's uncounted ones included.
+                                 Each has one outcome: @p answered,
+                                 @p report_failed, @p reply_late,
+                                 @p response_failed or @p no_final, the
+                                 five adding up to @p polled           */
     uint32_t answered;      /**< of @p polled, how many REPORTs left     */
     uint32_t report_failed; /**< REPORT sends the driver did not confirm:
                                  counted so that "the initiator did not
@@ -94,6 +106,16 @@ struct dw1000_probe_twr_resp_result {
                                  exchange is uncounted (the initiator's
                                  settle phase and warm-up): served, no
                                  TWRR or CIR line                        */
+    uint32_t response_failed; /**< RESPONSE sends that did not leave
+                                 (not started, or no completion within
+                                 the settle window): no REPORT           */
+    uint32_t no_final;      /**< four-frame, a RESPONSE left and no
+                                 FINAL came within frame_timeout_us: no
+                                 REPORT. 0 single-sided                  */
+    uint32_t uncounted_answered; /**< of @p uncounted, how many REPORTs
+                                 left: the counted exchanges' loss is
+                                 (@p polled - @p uncounted) - (@p answered
+                                 - @p uncounted_answered)                */
     bool     failed;        /**< the parameters were refused (invalid):
                                  nothing was sent or emitted          */
 };
@@ -509,7 +531,13 @@ bool dw1000_probe_twr_reply_range(dw1000_t *dw,
  * written as no line, `TWRR` or `CIR`: thousands of them would crowd
  * the counted ones out of a host's buffer, and the counted ones are
  * those the two ends' accounts are joined on. END's `uncounted=`
- * counts them.
+ * counts them, and `uncounted_answered=` those of them whose REPORT
+ * left.
+ *
+ * Every POLL heard has one outcome, counted on END: `answered=`,
+ * `report_failed=`, `reply_late=`, `response_failed=` (the RESPONSE did
+ * not leave) or `no_final=` (it left and no FINAL came). The five add
+ * up to `polled=`.
  *
  * @param dw         the driver instance
  * @param params     valid (dw1000_probe_twr_params_valid()); @p count is
@@ -550,7 +578,11 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
  * from the phase's start; at the default rule at most 32 a die. The
  * warm-up and the counted exchanges follow whatever the verdict, and
  * `END` carries it, `settle_init=` and `settle_resp=`, with
- * `settle_exchanges=` the phase's length. The `STATS` line's frame
+ * `settle_exchanges=` the phase's length. `END`'s `uncounted=` counts
+ * the exchanges not counted, the phase's and the warm-up's, and
+ * `uncounted_ok=` and `uncounted_no_response=` those of them whose
+ * record had status `ok` and `no-response`: no line records them
+ * otherwise. The `STATS` line's frame
  * account starts after the phase, so that it covers the warm-up and
  * the counted exchanges, as a run without the phase does. The phase's
  * exchanges are numbered on the wire before the warm-up's.

@@ -985,9 +985,10 @@ cir_end(const struct dw1000_probe_origin *origin)
 
 /* What became of one POLL the responder heard. */
 enum resp_outcome {
-    RESP_DROPPED,        /* no RESPONSE left, or no FINAL came: no REPORT  */
-    RESP_LATE,           /* ... the RESPONSE a `lead` start the chip
-                            refused as too late: dropped, and counted     */
+    RESP_SEND_FAILED,    /* the RESPONSE did not leave: no REPORT          */
+    RESP_NO_FINAL,       /* the RESPONSE left, no FINAL came: no REPORT    */
+    RESP_LATE,           /* the RESPONSE a `lead` start the chip refused
+                            as too late: no REPORT                        */
     RESP_ANSWERED,       /* the REPORT left                                */
     RESP_REPORT_FAILED,  /* the REPORT could not be sent                   */
 };
@@ -1127,7 +1128,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     switch (response_send(dw, p, poll, resp_buf, sizeof(resp_buf), &t_sr)) {
     case SEND_OK:     break;
     case SEND_LATE:   return RESP_LATE;
-    case SEND_FAILED: return RESP_DROPPED;
+    case SEND_FAILED: return RESP_SEND_FAILED;
     }
     twrr->sent = DW1000_PROBE_TWRR_SENT_RESPONSE;
 
@@ -1143,7 +1144,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
          * which is what it is. */
         if (!frame_wait(dw, FRAME_TYPE_FINAL, xseq, own_addr, poll_src, 0,
                         final_deadline, &final))
-            return RESP_DROPPED;
+            return RESP_NO_FINAL;
         twrr_from_final(twrr, &final);
         t_rf     = final.rx_time;
         present |= REPORT_HAS_T_RF;
@@ -1383,11 +1384,18 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
             .reply_us = params->reply_us,
         };
 
+        /* One outcome per POLL, each counted: the five add up to
+         * polled. */
         switch (resp_serve(dw, params, &poll, &die, &twrr)) {
-        case RESP_ANSWERED:      result.answered++;      break;
-        case RESP_REPORT_FAILED: result.report_failed++; break;
-        case RESP_LATE:          result.reply_late++;    break;
-        case RESP_DROPPED:       break;
+        case RESP_ANSWERED:
+            result.answered++;
+            if (!counted)
+                result.uncounted_answered++;
+            break;
+        case RESP_REPORT_FAILED: result.report_failed++;   break;
+        case RESP_LATE:          result.reply_late++;      break;
+        case RESP_SEND_FAILED:   result.response_failed++; break;
+        case RESP_NO_FINAL:      result.no_final++;        break;
         }
 
         /* The die for the next exchange's REPORT, read once this one
@@ -1420,10 +1428,12 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
     _dw1000_probe_end_emit(emit_line, &origin,
                            "polled=%" PRIu32 " answered=%" PRIu32
                            " report_failed=%" PRIu32 " reply_late=%" PRIu32
-                           " uncounted=%" PRIu32,
+                           " uncounted=%" PRIu32 " response_failed=%" PRIu32
+                           " no_final=%" PRIu32 " uncounted_answered=%" PRIu32,
                            result.polled, result.answered,
                            result.report_failed, result.reply_late,
-                           result.uncounted);
+                           result.uncounted, result.response_failed,
+                           result.no_final, result.uncounted_answered);
     cir_end(&origin);
     _dw1000_probe_capture_max_noise_set(false);
     return result;
@@ -1658,6 +1668,20 @@ after_attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
     return gap_end;
 }
 
+/* An uncounted exchange's record, into END's account of them: the
+ * initiator writes no line for it, so these counts are all the log keeps
+ * of the settle phase's and the warm-up's losses. */
+static void
+uncounted_tally(struct dw1000_probe_twr_init_result *result,
+                const struct dw1000_probe_record *rec)
+{
+    result->uncounted++;
+    if (rec->status == DW1000_PROBE_STATUS_OK)
+        result->uncounted_ok++;
+    else if (rec->status == DW1000_PROBE_STATUS_NO_RESPONSE)
+        result->uncounted_no_response++;
+}
+
 /* The settle phase: uncounted exchanges until both dies are done with
  * the rule (exchange.h), a SETTLE line per die each time its verdict
  * changes. Returns the exchanges it ran, numbered from 0 on the wire;
@@ -1682,6 +1706,7 @@ settle_phase(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
         before_attempt(dw, params, *gap_end);
         attempt(dw, params, n, 0, false, &rec, &poll_at, &ended);
         n++;
+        uncounted_tally(result, &rec);
 
         const bool have[DW1000_PROBE_SETTLE_DIE__COUNT] = {
             [DW1000_PROBE_SETTLE_DIE_INIT] =
@@ -1803,6 +1828,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
                 result.ok++;
             dw1000_probe_record_format(line, sizeof(line), &rec, &origin);
             emit_line(line);
+        } else {
+            uncounted_tally(&result, &rec);
         }
 
         gap_end = after_attempt(dw, params, ended, i + 1 >= total,
@@ -1814,19 +1841,27 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
         _dw1000_probe_end_emit(emit_line, &origin,
                                "attempted=%" PRIu32 " ok=%" PRIu32
                                " settle_init=%s settle_resp=%s"
-                               " settle_exchanges=%" PRIu32,
+                               " settle_exchanges=%" PRIu32
+                               " uncounted=%" PRIu32 " uncounted_ok=%" PRIu32
+                               " uncounted_no_response=%" PRIu32,
                                result.attempted, result.ok,
                                dw1000_probe_settle_state_name(
                                    result.settle_init),
                                dw1000_probe_settle_state_name(
                                    result.settle_resp),
-                               result.settled_after);
+                               result.settled_after, result.uncounted,
+                               result.uncounted_ok,
+                               result.uncounted_no_response);
     else
         _dw1000_probe_end_emit(emit_line, &origin,
                                "attempted=%" PRIu32 " ok=%" PRIu32
                                " settle_init=- settle_resp=-"
-                               " settle_exchanges=-",
-                               result.attempted, result.ok);
+                               " settle_exchanges=-"
+                               " uncounted=%" PRIu32 " uncounted_ok=%" PRIu32
+                               " uncounted_no_response=%" PRIu32,
+                               result.attempted, result.ok,
+                               result.uncounted, result.uncounted_ok,
+                               result.uncounted_no_response);
     cir_end(&origin);
     _dw1000_probe_capture_max_noise_set(false);
     return result;

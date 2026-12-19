@@ -776,6 +776,22 @@ dropped. The responder counts what it served so in its END's
 `uncounted=`. An uncounted POLL is one octet longer, which at
 `--len=14` makes it 15.
 
+**END accounts for every exchange, the uncounted ones too.** With no
+line for them, the counts are all a log keeps of thousands of settle
+exchanges, and a loss there must still say which frame was lost and on
+which side. So each POLL the responder hears has exactly one outcome,
+each with its key (`answered`, `report_failed`, `reply_late`,
+`response_failed`, `no_final`), and the five add up to `polled`; a
+gate checks the sum on every responder `END` the suite writes. The
+uncounted ones' share is one more key, `uncounted_answered`, rather
+than a second set of five: the counted exchanges have their `TWRR`
+lines for the detail. The initiator counts its uncounted records the
+same way (`uncounted`, `uncounted_ok`, `uncounted_no_response`): a
+`no_final` at the responder that the initiator's
+`uncounted_no_response` matches is a RESPONSE the initiator missed.
+These keys come after the older ones, whose meaning is unchanged, so a
+parser written for a log without them reads the keys it knows.
+
 **The responder's wait is bounded, and ends its run.** The first POLL
 gets sixty seconds and each one after it two, both fields of the
 `dw1000_probe_twr_params` (`first_poll_timeout_us`, `poll_timeout_us`), which

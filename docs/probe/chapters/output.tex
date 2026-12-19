@@ -471,6 +471,10 @@ Its \texttt{rxoff=} counts its \texttt{RXOFF} lines, \texttt{-} without \texttt{
 The Pi's exit status is 0 for a run, 1 for a command the parser refused, 2 for a run refused or failed once the chip was touched (and for \texttt{check}'s \texttt{fail}).
 \texttt{settle=} is the settle rule's verdict, \texttt{-} without \texttt{--settle}.
 \texttt{twr init}'s \texttt{settle\_init=} and \texttt{settle\_resp=} are each die's, and \texttt{settle\_exchanges=} the exchanges the settle phase ran, all three \texttt{-} without \texttt{--settle}.
+Its \texttt{uncounted=} counts the exchanges it wrote no record for, the settle phase's and the warm-up's, \texttt{uncounted\_ok=} those of them whose record had status \texttt{ok}, and \texttt{uncounted\_no\_response=} those with \texttt{no-response}.
+Every POLL \texttt{twr resp} heard has one outcome, and the five add up to \texttt{polled=}: \texttt{answered=} (the REPORT left), \texttt{report\_failed=} (its send was not confirmed), \texttt{reply\_late=} (a \texttt{lead} RESPONSE refused as too late), \texttt{response\_failed=} (the RESPONSE did not leave) and \texttt{no\_final=} (it left and no FINAL came; four-frame only).
+Its \texttt{uncounted=} counts the POLLs that said their exchange is uncounted, whatever their outcome, and \texttt{uncounted\_answered=} those of them whose REPORT left.
+A responder's \texttt{no\_final=} that the initiator's \texttt{uncounted\_no\_response=} matches is a RESPONSE the initiator did not hear; one it does not match is a FINAL the responder did not hear.
 For \texttt{rx}, \texttt{received=} and \texttt{rejected=} separate corrupt frames from no frames, and \texttt{overruns=} counts the times both buffers were held and frames were lost; the chip overruns only when \texttt{RXAUTR} re-enables the receiver, which the Unix shell leaves off unless given \texttt{--rxauto}.
 For \texttt{seq send}, the counts are those of \cref{tab:output-seqtx}'s \texttt{status}; for \texttt{tx}, \cref{sec:running-summary} gives each count's meaning.
 
@@ -481,8 +485,8 @@ For \texttt{seq send}, the counts are those of \cref{tab:output-seqtx}'s \texttt
     \toprule
     Role & \texttt{END} keys \\
     \midrule
-    \texttt{twr init} & \texttt{attempted ok settle\_init settle\_resp settle\_exchanges} \\
-    \texttt{twr resp} & \texttt{polled answered report\_failed reply\_late uncounted} \\
+    \texttt{twr init} & \texttt{attempted ok settle\_init settle\_resp settle\_exchanges uncounted uncounted\_ok uncounted\_no\_response} \\
+    \texttt{twr resp} & \texttt{polled answered report\_failed reply\_late uncounted response\_failed no\_final uncounted\_answered} \\
     \texttt{tx} & \texttt{failed attempted started busy refused completed consumed consumed\_in\_send behind behind\_slack\_us behind\_max\_us} \\
     \texttt{dsend} & \texttt{tx}'s, then \texttt{late received stress\_missed sends late\_first late\_retry lat\_n lat\_over lat\_p50\_us lat\_p95\_us lat\_p99\_us lat\_max\_us txstrt\_p50\_us txstrt\_p95\_us txstrt\_p99\_us txstrt\_max\_us} (\cref{sec:running-summary}) \\
     \texttt{rx} & \texttt{failed elapsed\_s received rejected overruns settle} \\

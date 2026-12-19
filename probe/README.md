@@ -588,7 +588,9 @@ the frames of those alone. The POLL of every uncounted exchange, the
 phase's and the warm-up's, says so (a flag octet after its header), and
 for such an exchange neither end writes a line, `TWRR` or `CIR`: the
 responder serves it as any other and counts it in its END's
-`uncounted=`. Its count must cover the phase all the same: at one
+`uncounted=`; the initiator counts them in its own `END`'s
+`uncounted=`, with how many were answered in full and how many heard
+no RESPONSE (below, the responder's `END`). Its count must cover the phase all the same: at one
 exchange a 20 ms gap and an attempt apart, 15 minutes of them is tens
 of thousands.
 
@@ -812,8 +814,32 @@ uncounted: the initiator's settle phase and warm-up), and its own
 `STATS` line at the end, `of=` being the POLLs it heard (END's
 `polled=`, the uncounted ones included) and `ok=` the
 exchanges whose REPORT left (END's `answered=`), then its `END` line (`polled= answered= report_failed=
-reply_late= uncounted=`). The initiator's `ok=` is the count of its records with
+reply_late= uncounted= response_failed= no_final= uncounted_answered=`). The initiator's `ok=` is the count of its records with
 `status=ok`.
+
+Every POLL the responder heard has one outcome on its `END` line, and
+the five add up to `polled=`:
+
+| Key                | The POLL's exchange                                   |
+| :----------------- | :---------------------------------------------------- |
+| `answered`         | the REPORT left                                       |
+| `report_failed`    | the REPORT send was not confirmed                     |
+| `reply_late`       | a `lead` RESPONSE the chip refused as too late        |
+| `response_failed`  | the RESPONSE did not leave                            |
+| `no_final`         | the RESPONSE left, no FINAL came (four-frame only)    |
+
+`uncounted=` counts the POLLs that said their exchange is uncounted
+(the initiator's settle phase and warm-up), whatever their outcome, and
+`uncounted_answered=` those of them whose REPORT left. So the counted
+exchanges' loss is `polled - uncounted - (answered -
+uncounted_answered)`, and the uncounted ones' `uncounted -
+uncounted_answered`. The initiator writes no record for an uncounted
+exchange either: its `END` counts them, `uncounted=` (the settle phase's
+and the warm-up's), `uncounted_ok=` the records with `status=ok`, and
+`uncounted_no_response=` those with `status=no-response`. A responder's
+`no_final=` the initiator's `uncounted_no_response=` matches is a
+RESPONSE the initiator did not hear; one it does not match is a FINAL
+the responder did not hear.
 
 `STATS` also accounts for what the receiver took. `rx_frames=` counts
 the frames delivered, and the `drop_` keys say why each one not waited
@@ -1087,8 +1113,8 @@ results as keys:
 
 | Role | `END` keys |
 |---|---|
-| `twr init` | `attempted ok settle_init settle_resp settle_exchanges` |
-| `twr resp` | `polled answered report_failed reply_late uncounted` |
+| `twr init` | `attempted ok settle_init settle_resp settle_exchanges uncounted uncounted_ok uncounted_no_response` |
+| `twr resp` | `polled answered report_failed reply_late uncounted response_failed no_final uncounted_answered` |
 | `tx` | `failed attempted started busy refused completed consumed consumed_in_send behind behind_slack_us behind_max_us` |
 | `dsend` | `tx`'s, then `late received stress_missed sends late_first late_retry lat_n lat_over lat_p50_us lat_p95_us lat_p99_us lat_max_us txstrt_p50_us txstrt_p95_us txstrt_p99_us txstrt_max_us` |
 | `rx` | `failed elapsed_s received rejected overruns settle` |
@@ -1974,6 +2000,14 @@ option of a command line on the `PARAMS` line made from it.
     console each line ends in `*N:CRC`, N from 1 and continuous across
     `SETUP`, `PARAMS`, `TWR`, `STATS`, `END` and, built with the
     accumulator, `CIR`, every CRC its text's, no other `*`;
+  - every `twr` `END` the test writes, single and double buffered, is
+    read through the linker's wrap of the END writer: a responder's
+    five outcomes add up to `polled=`, an initiator's uncounted counts
+    stay within `uncounted=`; a held RESPONSE completion counts
+    `response_failed=`, a withheld FINAL `no_final=`, an uncounted POLL
+    answered `uncounted_answered=`; the initiator's warm-up and settle
+    phase count `uncounted_ok=` answered and `uncounted_no_response=`
+    with nobody answering;
   - the radio options take what the driver takes and refuse what it
     refuses, the combination included;
   - the `SETUP` line follows a reconfiguration;
