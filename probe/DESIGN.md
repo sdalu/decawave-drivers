@@ -1055,6 +1055,23 @@ END     the role's result struct, by key
   `TEMP` names its three values (`elapsed_s= temp_cdeg= vbat_mv=`),
   and `TEMP`, `REARM`, `STATS` and `READY` all close on `node= role=
   [end=] run=`.
+- **Every line carries its own check, `*N:CRC`.** A console can mangle
+  a line (a UART dropping octets, a logger cutting a long one, another
+  printer landing inside it) or lose one, and a parser that cannot tell
+  reads the damage as data. So each line ends in a trailer: N, the
+  run's line count from 1 at `SETUP`, and the CRC-32 of the octets
+  before the `*`. It is added in the one place every line passes,
+  `dw1000_emit()` (`probe/src/emit.c`), the library's on the Pi and on a
+  board alike, over the port's `dw1000_console()`; a host's held lines
+  pass it when they are written out, so N is the console's order. It is
+  made on the stack as the line is written and never held, so
+  `DW1000_PROBE_RECORD_MAX` and a board's line buffer are unchanged; a
+  console line is up to 20 octets longer. The CRC is bitwise, with no
+  table, and the counter is the one static word (4 octets). A `*` is the
+  separator, so no word of a command may hold one (`args.c` refuses it):
+  inside the single quotes `PARAMS cmd=` uses, POSIX gives no other
+  spelling of a `*`. The CRC covers the line, not N: a damaged N reads
+  as a gap.
 
 Antenna delay alone is not enough for the same reason: channel, PRF,
 preamble length, PAC size, data rate, SFD mode and preamble code all
@@ -1185,10 +1202,10 @@ both ends' writes, which is why `--gap` is the initiator's to set.
 
 On Zephyr, `printk()` goes through the logger (`CONFIG_LOG_PRINTK`),
 whose message holds a package of at most 2047 octets: a CIR line in one
-`printk()` is dropped whole. So the Zephyr port's `dw1000_emit()`
-(`port/zephyr/osal/src/emit.c`) writes a line of 256 octets or more in
-pieces of 255, each copied to the stack and printed, the newline with
-the last. The copy is needed because the logger packages a string
+`printk()` is dropped whole. So the Zephyr port's `dw1000_console()`
+(`port/zephyr/osal/src/console.c`) writes a line of 256 octets or more in
+pieces of 255, each copied to the stack and printed, the trailer and the
+newline with the last. The copy is needed because the logger packages a string
 argument up to its NUL, whatever the precision a `%.*s` gives. The cost
 is a 256-octet buffer in the function's frame and no static RAM. A
 shorter line is one `printk()`, as before. Another thread or an

@@ -48,6 +48,7 @@ The roles against \texttt{port/emulation}:
   \item that \texttt{dsend} sends each frame delayed, zeroes the driver's too-late counters first, counts a frame whose retry was refused too and a send refused as busy apart, refuses \texttt{--io} without keep-on, hears more frames than it sends with \texttt{--io} and none without, runs under a stress it stops after, and ends on the driver's counters and latency figures;
   \item that \texttt{rx} counts received and rejected frames apart, that \texttt{rx --settle} ends on the rule's verdict, and that \texttt{temperature} samples as asked and \texttt{temperature --settle} ends on the rule's verdict;
   \item that every die value but \texttt{--rxoff}'s is read with the model's receiver down at least \qty{1}{\ms} (\texttt{tests/probe/dieread.h}), the responder's REPORT carrying the read after the exchange before and none in the first, \texttt{dsend --io} sampling only clear of the next slot and \texttt{rx} starting the receiver again after each read;
+  \item that, every line of an initiator run through \texttt{dw1000\_emit()}, each ends on the console in \texttt{*N:CRC}, N from 1 and continuous across the kinds, every CRC its text's;
   \item that the radio options take what the driver takes and refuse what it refuses, the combination included, and that the \texttt{SETUP} line follows a reconfiguration;
   \item built a third time with the accumulator read, that CIR mode writes each end's two CIR lines an exchange between exchanges, with the content the model's accumulator was given, single and double buffered, and a third frame as a lost CIR, where the default build refuses the mode.
 \end{itemize}
@@ -80,9 +81,10 @@ the clock, wait and wake, a thread at the caller's priority, a \texttt{SCHED\_FI
 Pinning must leave the caller and its thread on one processor and give the set back.
 The test is built natively, and on FreeBSD also as a Linux binary when \texttt{/compat/linux} has a compiler, so both of the file's spellings run.
 
-\paragraph{emit.}
-The Zephyr port's console line (\texttt{port/zephyr}, \texttt{emit.c}) on the host, against stand-in Zephyr headers and a \texttt{printk()} that drops a message whose package is over 2047 octets, as the logger does under \texttt{CONFIG\_LOG\_PRINTK}.
-Lines of 0 to 5700 octets each come out whole with their newline, and a line under 256 octets as one message.
+\paragraph{console.}
+The board's console line, the library's \texttt{dw1000\_emit()} over the Zephyr port's \texttt{dw1000\_console()} (\texttt{port/zephyr}, \texttt{console.c}), on the host, against stand-in Zephyr headers and a \texttt{printk()} that drops a message whose package is over 2047 octets, as the logger does under \texttt{CONFIG\_LOG\_PRINTK}.
+Lines of 0 to 5700 octets each come out whole with their trailer and newline, and a line under 256 octets as one message.
+The CRC-32 is checked against zlib's on known strings; a run's lines, long ones crossing the 255-octet pieces, are reassembled and verified (\cref{sec:output-trailer}); and a changed octet, a cut line and a dropped line are each found.
 
 \medskip
 No application is built by \texttt{make tests}: the Pi's needs bitters and Linux, a board's a Zephyr workspace.

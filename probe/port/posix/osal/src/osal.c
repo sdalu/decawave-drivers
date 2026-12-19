@@ -293,9 +293,10 @@ dw1000_unpin(void)
 /*===========================================================================*/
 
 void
-dw1000_emit(const char *line)
+dw1000_console(const char *line, const char *trailer)
 {
     fputs(line, stdout);
+    fputs(trailer, stdout);
     fputc('\n', stdout);
     fflush(stdout);
 }

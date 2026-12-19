@@ -1191,6 +1191,36 @@ static char         cir_setup[DW1000_PROBE_RECORD_MAX];
 static struct stub *cir_stub;
 #endif
 
+/* The console: dw1000_console() taken by the linker (-Wl,--wrap=
+ * dw1000_console, tests/tests-probe.sh), what it was handed kept while
+ * console_watch is set, each line, its trailer and a newline, and every
+ * line passed on. With emit_cir, the CIR lines go on to the console too
+ * rather than stopping at __wrap_dw1000_emit(). */
+#define CONSOLE_MAX (128 * 1024)
+static bool   console_watch;
+static bool   emit_cir;
+static char   console_text[CONSOLE_MAX];
+static size_t console_n;
+
+void __real_dw1000_console(const char *line, const char *trailer);
+void __wrap_dw1000_console(const char *line, const char *trailer);
+
+void
+__wrap_dw1000_console(const char *line, const char *trailer)
+{
+    if (console_watch) {
+	const size_t a = strlen(line), b = strlen(trailer);
+
+	if (console_n + a + b + 1 < sizeof(console_text)) {
+	    memcpy(console_text + console_n, line, a);
+	    memcpy(console_text + console_n + a, trailer, b);
+	    console_text[console_n + a + b] = '\n';
+	    console_n += a + b + 1;
+	}
+    }
+    __real_dw1000_console(line, trailer);
+}
+
 void
 __wrap_dw1000_emit(const char *line)
 {
@@ -1201,9 +1231,10 @@ __wrap_dw1000_emit(const char *line)
 #if DW1000_WITH_ACCUMULATOR
     if (strncmp(line, "SETUP ", 6) == 0)
 	snprintf(cir_setup, sizeof(cir_setup), "%s", line);
-    if (strncmp(line, "CIR ", 4) != 0) {
+    if (strncmp(line, "CIR ", 4) != 0 || emit_cir) {
 	__real_dw1000_emit(line);
-	return;
+	if (strncmp(line, "CIR ", 4) != 0)
+	    return;
     }
     if (cir_nlines < CIR_LINES_MAX) {
 	snprintf(cir_lines[cir_nlines], sizeof(cir_lines[0]), "%s", line);
@@ -1893,6 +1924,103 @@ twrr_no_final_fields(const char *line)
 	if (!has(line, key))
 	    return REASON("wanted %s: %s", key, line);
     }
+    return NULL;
+}
+
+#if DW1000_WITH_ACCUMULATOR
+static void cir_fill_set(void);
+#endif
+
+/* The CRC-32 as zlib computes it, written apart from the library's. */
+static uint32_t
+crc32_ref(const char *s, size_t n)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+
+    for (size_t i = 0; i < n; i++) {
+	crc ^= (uint8_t)s[i];
+	for (int b = 0; b < 8; b++)
+	    crc = (crc & 1u) ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+    }
+    return ~crc;
+}
+
+/* One initiator run with every line through dw1000_emit(), as a host
+ * writes them: on the console, each line ends in `*N:CRC`, N from 1 at
+ * SETUP and continuous across the kinds (SETUP, PARAMS, the records,
+ * STATS, END, and the CIR lines where the build reads them), the CRC
+ * that of the octets before the `*`, and no other `*` in the line. */
+static const char *
+step_console_numbered(struct stub *s)
+{
+    struct dw1000_probe_twr_params p = *twr_params(3, false, 1);
+    struct dw1000_probe_twr_init_result r;
+    static const char *const kinds[] = {
+	"SETUP ", "PARAMS ", "TWR ", "STATS ", "END ",
+#if DW1000_WITH_ACCUMULATOR
+	"CIR ",
+#endif
+    };
+    unsigned seen[sizeof(kinds) / sizeof(kinds[0])] = { 0 };
+    unsigned n = 0;
+
+#if DW1000_WITH_ACCUMULATOR
+    p.cir = true;
+    cir_fill_set();
+    model_rx(&init_diag, 0, model_cir);
+    emit_cir = true;
+#else
+    model_rx(&init_diag, 0, NULL);
+#endif
+    peer_set(s, PEER_ANSWERS, false);
+    console_n     = 0;
+    console_watch = true;
+    r = dw1000_probe_twr_init_run(&dw, &p, "T1", dw1000_emit);
+    console_watch = false;
+    emit_cir      = false;
+    peer_set(s, PEER_OFF, false);
+#if DW1000_WITH_ACCUMULATOR
+    model_cir = NULL;
+#endif
+    dw1000_emulation_rx_default(g_emulation, NULL);
+
+    if (r.attempted != 3 || r.ok != 3)
+	return REASON("attempted=%u ok=%u, wanted 3 and 3",
+		      (unsigned)r.attempted, (unsigned)r.ok);
+    for (size_t at = 0; at < console_n; n++) {
+	const char *l    = console_text + at;
+	const char *nl   = memchr(l, '\n', console_n - at);
+	const char *star = NULL;
+	unsigned long ln, crc;
+	int used = 0;
+
+	if (nl == NULL)
+	    return REASON("line %u has no newline", n + 1);
+	for (const char *c = l; c < nl; c++)
+	    if (*c == '*') {
+		if (star != NULL)
+		    return REASON("line %u holds two '*': %.*s", n + 1,
+				  (int)(nl - l), l);
+		star = c;
+	    }
+	if (star == NULL ||
+	    sscanf(star, "*%lu:%8lx%n", &ln, &crc, &used) != 2 ||
+	    star + used != nl || nl - star < 11 || nl[-9] != ':')
+	    return REASON("line %u has no trailer: %.*s", n + 1,
+			  (int)(nl - l > 120 ? 120 : nl - l), l);
+	if (ln != n + 1UL)
+	    return REASON("line %u numbered %lu", n + 1, ln);
+	if (crc32_ref(l, (size_t)(star - l)) != (uint32_t)crc)
+	    return REASON("line %u: CRC %08lx, not its text's: %.*s", n + 1,
+			  crc, (int)(star - l > 120 ? 120 : star - l), l);
+	for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++)
+	    if (strncmp(l, kinds[k], strlen(kinds[k])) == 0)
+		seen[k]++;
+	at = (size_t)(nl - console_text) + 1;
+    }
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++)
+	if (seen[k] == 0)
+	    return REASON("no %sline among the %u", kinds[k], n);
     return NULL;
 }
 
@@ -6588,6 +6716,8 @@ twr_steps(struct stub *s)
     twr_step("responder: the reply time's range", step_resp_reply_range(s));
     twr_step("initiator: the reply mode REPORT brought",
 	     step_init_reply(s));
+    twr_step("every line on the console numbered and checked",
+	     step_console_numbered(s));
     twr_step("initiator: four frames",
 	     WATCHED(1, step_init_resolves(s)));
     twr_step("initiator: --settle, both dies, then the run",

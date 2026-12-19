@@ -1662,6 +1662,18 @@ case_options_any(void)
     WANT_USAGE("probe: --node needs a value");
     parse(ARGV("--rt", "--rt", "tx", "1"));
     WANT_USAGE("probe: --rt given twice");
+    /* A `*` starts a line's trailer: refused in any word, a host
+     * option's, a library option's, a positional or the verb. */
+    parse(ARGV("--node=a*b", "tx", "1"));
+    WANT_USAGE("probe: '--node=a*b': no word may hold a '*'");
+    parse(ARGV("--run=r*", "tx", "1"));
+    WANT_USAGE("probe: '--run=r*': no word may hold a '*'");
+    parse(ARGV("--gap=1ms*", "tx", "1"));
+    WANT_USAGE("probe: '--gap=1ms*': no word may hold a '*'");
+    parse(ARGV("tx", "1*"));
+    WANT_USAGE("probe: '1*': no word may hold a '*'");
+    parse(ARGV("*"));
+    WANT_USAGE("probe: '*': no word may hold a '*'");
     return NULL;
 }
 

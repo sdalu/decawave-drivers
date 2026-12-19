@@ -202,12 +202,13 @@ void dw1000_unpin(void);
 /*===========================================================================*/
 
 /**
- * @brief Emit one finished line.
+ * @brief Write one finished line to the console: @p line, then
+ *        @p trailer, then the host's newline, as one line.
  *
- * The probe formats; the OSAL transports. @p line is NUL-terminated and
- * carries no newline of its own; appending whatever the host's notion
- * of one is belongs here, since that is the part that differs between a
- * UART and a pipe.
+ * The probe formats; the OSAL transports. Both strings are
+ * NUL-terminated and carry no newline of their own; appending whatever
+ * the host's notion of one is belongs here, since that is the part that
+ * differs between a UART and a pipe. Called by dw1000_emit() alone.
  *
  * Never called inside an exchange, between its frames: a write that
  * blocked there would land in the measurement. The probe enforces that
@@ -217,6 +218,19 @@ void dw1000_unpin(void);
  * between two exchanges, in the gap the run leaves for them. An OSAL
  * must not add buffering of its own that outlives the call, and writes
  * the whole line, whatever its length.
+ */
+void dw1000_console(const char *line, const char *trailer);
+
+/**
+ * @brief Emit one finished line: the library's, not an OSAL's
+ *        (probe/src/emit.c).
+ *
+ * Numbers @p line, the run's lines counted from 1 at its SETUP, and
+ * writes it with its trailer, `*N:CRC` (dw1000_probe_trailer_format() in
+ * <dw1000/probe/record.h>), through dw1000_console(). Every line a role
+ * or a host writes goes through here, held lines when they are written
+ * out, so that N is the order on the console. Never called inside an
+ * exchange, as dw1000_console().
  */
 void dw1000_emit(const char *line);
 

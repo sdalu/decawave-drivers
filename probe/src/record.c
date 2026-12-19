@@ -1021,3 +1021,32 @@ dw1000_probe_temp_rx_format(char *buf, size_t len,
 }
 
 /** @} */
+
+
+/*======================================================================*/
+/* The trailer                                                          */
+/*======================================================================*/
+
+uint32_t
+dw1000_probe_crc32(const void *data, size_t len)
+{
+    const uint8_t *p   = data;
+    uint32_t       crc = 0xFFFFFFFFu;
+
+    for (size_t i = 0; i < len; i++) {
+        crc ^= p[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+size_t
+dw1000_probe_trailer_format(char *buf, size_t len, uint32_t ln,
+                            const char *line)
+{
+    const int n = snprintf(buf, len, "*%" PRIu32 ":%08" PRIx32, ln,
+                           dw1000_probe_crc32(line, strlen(line)));
+
+    return n < 0 ? 0 : (size_t)n;
+}

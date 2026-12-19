@@ -283,6 +283,9 @@ struct dw1000_probe_args_cfg {
  * @param cfg         the shell's commands and its hook
  * @param p           the values, in and out
  * @param a           the command and the rows given; may be NULL
+ * A word holding a `*` is refused, whatever it is: a `*` starts a line's
+ * trailer (dw1000_emit()), and every word can reach a line.
+ *
  * @param err         on refusal, one line, no newline: `tx: --gap=10:
  *                    a duration takes its unit, us, ms or s, 0us to
  *                    4294967295us`

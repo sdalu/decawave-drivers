@@ -1,5 +1,20 @@
 \chapter{Reading the output}\label{ch:output}
 
+\section{The trailer}\label{sec:output-trailer}
+
+Every line ends in its trailer, \texttt{*N:CRC}.
+N counts the run's lines from 1 at its \texttt{SETUP}, in the order they reach the console.
+CRC is the CRC-32 (IEEE 802.3, zlib's \texttt{crc32()}) of every octet before the \texttt{*}, in eight lower-case hex digits.
+No \texttt{*} appears anywhere else in a line: split on the last one, check the CRC, and check that N follows the line before.
+A line the console mangled fails its CRC; one it lost leaves a gap in N.
+
+\begin{lstlisting}[style=out]
+END attempted=20 ok=20 node=D3 role=twr end=init run=D3-D4-1*437:3be2bb57
+\end{lstlisting}
+
+The examples in this chapter leave the trailer out.
+A word holding a \texttt{*} is refused when the command is parsed, whatever it is: the command goes on \texttt{PARAMS} and a node or run name on every line.
+
 \section{The reset line}\label{sec:output-reset}
 
 The reset line is checked first.

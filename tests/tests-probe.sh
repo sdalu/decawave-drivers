@@ -57,11 +57,14 @@
 #             without one the gate says the Linux variant was not run
 #             rather than skip it quietly.
 #             The real-time half wants root and is checked as root only.
-#   emit      the Zephyr port's console line (emit.c) on the host,
-#             against stand-in Zephyr headers and a printk() that, as
-#             the logger does under CONFIG_LOG_PRINTK, drops a message
-#             past 2047 octets: lines of 0 to 5700 octets come out whole,
-#             a short one as one message
+#   console   the board's console line: the library's dw1000_emit()
+#             over the Zephyr port's console.c, on the host, against
+#             stand-in Zephyr headers and a printk() that, as the logger
+#             does under CONFIG_LOG_PRINTK, drops a message past 2047
+#             octets: lines of 0 to 5700 octets come out whole with
+#             their trailer, a short one as one message; the CRC-32
+#             against zlib's; a run's lines reassembled and verified,
+#             and a changed octet, a cut line and a dropped line found
 #
 # REPRODUCIBLE FROM ITS LOG, a step of each role's test (exchange: twr
 # init and resp, tx, dsend, rx, temperature; seq: both sides; spitime;
@@ -145,20 +148,24 @@ for t in format options exchange exchange_profiling exchange_cir \
 			       -Wl,--wrap=_dw1000_spi_send
 			       -Wl,--wrap=_dw1000_probe_events_sleep
 			       -Wl,--wrap=dw1000_emit
-			       -Wl,--wrap=dw1000_read_temp_vbat" ;;
+			       -Wl,--wrap=dw1000_read_temp_vbat
+			       -Wl,--wrap=dw1000_console" ;;
     exchange_profiling) file=exchange
 			extra="-DDW1000_WITH_PROFILING=1
 			       -Wl,--wrap=dw1000_emit
-			       -Wl,--wrap=dw1000_read_temp_vbat" ;;
+			       -Wl,--wrap=dw1000_read_temp_vbat
+			       -Wl,--wrap=dw1000_console" ;;
     exchange_cir)       file=exchange
 			extra="-DDW1000_WITH_ACCUMULATOR=1
 			       -DDW1000_EMULATION_TEST_HOOKS=1
 			       -Wl,--wrap=dw1000_emit
-			       -Wl,--wrap=dw1000_read_temp_vbat" ;;
+			       -Wl,--wrap=dw1000_read_temp_vbat
+			       -Wl,--wrap=dw1000_console" ;;
     exchange_wake_always) file=exchange
 			extra="-DDW1000_EMULATION_TEST_WAKE_ALWAYS=1
 			       -Wl,--wrap=dw1000_emit
-			       -Wl,--wrap=dw1000_read_temp_vbat" ;;
+			       -Wl,--wrap=dw1000_read_temp_vbat
+			       -Wl,--wrap=dw1000_console" ;;
     *)                  file=$t
 			extra=         ;;
     esac
@@ -361,29 +368,36 @@ if [ "$system" = FreeBSD ]; then
     fi
 fi
 
-# The Zephyr port's console line, emit.c, against the stand-in Zephyr
-# headers under tests/probe/zephyr and the test's own printk(), the
-# logger that drops a message past 2047 octets. Of the port it takes
-# emit.c alone, picked from the manifest's list: osal.c needs a kernel.
-emitsrc=
+# The console line on a board: the library's dw1000_emit() and the
+# rest of the probe's core, over the Zephyr port's console.c, against the
+# stand-in Zephyr headers under tests/probe/zephyr and the test's own
+# printk(), the logger that drops a message past 2047 octets. Of the port
+# it takes console.c alone, picked from the manifest's list: osal.c
+# needs a kernel.
+consrc=
 for f in `$m probeportsrc zephyr`; do
-    case $f in */emit.c) emitsrc=$f ;; esac
+    case $f in */console.c) consrc=$f ;; esac
 done
-echo "probe: building the emit test, the Zephyr port's console line"
-if [ -z "$emitsrc" ]; then
-    echo "probe: the emit test does not build: no emit.c in the manifest"
+coresrc=
+for f in `$m probecore`; do
+    coresrc="$coresrc $top/$f"
+done
+echo "probe: building the console test, the board's console line"
+if [ -z "$consrc" ]; then
+    echo "probe: the console test does not build: no console.c in the manifest"
     status=1
 elif ! $cc $cflags -I"$top/tests/probe/zephyr" -I"$top/`$m probeincdir`" \
-	-I"$top/`$m incdir`" -o "$tmp/emit" "$top/tests/probe/emit.c" \
-	"$top/$emitsrc" > "$tmp/build.log" 2>&1; then
+	-I"$top/`$m incdir`" -o "$tmp/console" \
+	"$top/tests/probe/console.c" "$top/$consrc" $coresrc $libs \
+	> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"
-    echo "probe: the emit test does not build"
+    echo "probe: the console test does not build"
     status=1
-elif "$tmp/emit" > "$tmp/run.log" 2>&1; then
-    echo "probe: emit test passed"
+elif "$tmp/console" > "$tmp/run.log" 2>&1; then
+    echo "probe: console test passed"
 else
     sed 's/^/  /' "$tmp/run.log"
-    echo "probe: emit test FAILED"
+    echo "probe: console test FAILED"
     status=1
 fi
 

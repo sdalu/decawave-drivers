@@ -741,6 +741,23 @@ hears neither points at bring-up.
 
 ## Reading the output
 
+**Every line ends in its trailer, `*N:CRC`.** N counts the run's
+lines from 1 at its `SETUP`, in the order they reach the console; CRC
+is the CRC-32 (IEEE 802.3, zlib's `crc32()`) of every octet before the
+`*`, in eight lower-case hex digits. No `*` appears anywhere else in a
+line: split on the last one, check the CRC, and check that N follows the
+line before. A line the console mangled fails its CRC; one it lost
+leaves a gap in N.
+
+```text
+END attempted=20 ok=20 node=D3 role=twr end=init run=D3-D4-1*437:3be2bb57
+└──────────────────────── the line ────────────────────────┘└*N┘ └─CRC──┘
+```
+
+The examples below leave the trailer out. A word holding a `*` is
+refused when the command is parsed, whatever it is: the command goes on
+`PARAMS` and a node or run name on every line.
+
 **The reset line is checked first.** The Unix probe brings the chip up
 with `dw1000_hardreset_check()` and prints one line, after its start-up
 banner and before any record:
@@ -1953,6 +1970,10 @@ option of a command line on the `PARAMS` line made from it.
     after the exchange before, none in the first; `dsend --io` samples
     only clear of the next slot; `rx` starts the receiver again after
     each read;
+  - one initiator run with every line through `dw1000_emit()`: on the
+    console each line ends in `*N:CRC`, N from 1 and continuous across
+    `SETUP`, `PARAMS`, `TWR`, `STATS`, `END` and, built with the
+    accumulator, `CIR`, every CRC its text's, no other `*`;
   - the radio options take what the driver takes and refuse what it
     refuses, the combination included;
   - the `SETUP` line follows a reconfiguration;
@@ -2037,11 +2058,16 @@ option of a command line on the `PARAMS` line made from it.
   caller and its thread on one processor and give the set back. Built
   natively, and on FreeBSD also as a Linux binary when `/compat/linux`
   has a compiler, so both of the file's spellings run.
-- **emit**: the Zephyr port's console line (`port/zephyr`, `emit.c`)
-  on the host, against stand-in Zephyr headers and a `printk()` that
-  drops a message whose package is over 2047 octets, as the logger does
-  under `CONFIG_LOG_PRINTK`: lines of 0 to 5700 octets each come out
-  whole with their newline, and a line under 256 octets as one message.
+- **console**: the board's console line, the library's `dw1000_emit()`
+  over the Zephyr port's `dw1000_console()` (`port/zephyr`,
+  `console.c`), on the host, against stand-in Zephyr headers and a
+  `printk()` that drops a message whose package is over 2047 octets, as
+  the logger does under `CONFIG_LOG_PRINTK`: lines of 0 to 5700 octets
+  each come out whole with their trailer and newline, a line under 256
+  octets as one message; the CRC-32 against zlib's on known strings; a
+  run's lines, long ones crossing the 255-octet pieces, reassembled and
+  verified, N from 1 and every CRC; and a changed octet, a cut line and
+  a dropped line each found by the verifier.
 
 Neither application is built by `make tests`: the Pi's needs bitters and
 Linux, the board's a Zephyr workspace. The tests link `exchange.c`, and

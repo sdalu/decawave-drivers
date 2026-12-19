@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* The stand-in for Zephyr's <zephyr/sys/printk.h>: tests/probe/emit.c
+/* The stand-in for Zephyr's <zephyr/sys/printk.h>: tests/probe/console.c
  * defines printk() as the logger it models. */
 
 #ifndef DW1000_TESTS_ZEPHYR_SYS_PRINTK_H

@@ -655,8 +655,8 @@ struct dw1000_probe_identity {
  * must be byte-identical on every platform or the single parser stops
  * being single, and it must be provable with no chip.
  *
- * Writes at most @p len bytes including the NUL, and never a newline:
- * that is dw1000_emit()'s.
+ * Writes at most @p len bytes including the NUL, and never a newline nor
+ * a trailer: those are dw1000_emit()'s.
  *
  * @return the length the line would have had, excluding the NUL, the way
  *         snprintf() reports it: a value >= @p len means it was truncated.
@@ -677,6 +677,37 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  * truncation is visible in the return value.
  */
 #define DW1000_PROBE_RECORD_MAX 1099
+
+/**
+ * @brief The most a line's trailer takes, its NUL included: `*`, the line
+ *        number (at most 10 digits), `:` and 8 hex digits.
+ *
+ * Every line on the console ends in its trailer, `*N:CRC`, which
+ * dw1000_emit() adds as it writes the line (dw1000_probe_trailer_format()):
+ * N counts the run's lines from 1 at its SETUP line, CRC is the CRC-32 of
+ * every octet before the `*`. A line is formatted and held without it, so
+ * DW1000_PROBE_RECORD_MAX bounds a held line; one on the console is up to
+ * DW1000_PROBE_TRAILER_MAX - 1 octets longer. No line holds a `*` but the
+ * trailer's: a reader splits on the last one.
+ */
+#define DW1000_PROBE_TRAILER_MAX 21
+
+/**
+ * @brief The CRC-32 of IEEE 802.3, as zlib's crc32() computes it
+ *        (reflected, polynomial 0xEDB88320, initial and final XOR
+ *        0xFFFFFFFF), over @p len octets at @p data: "123456789" gives
+ *        0xCBF43926. Bitwise, with no table.
+ */
+uint32_t dw1000_probe_crc32(const void *data, size_t len);
+
+/**
+ * @brief Write @p line's trailer, `*N:CRC` with N = @p ln in decimal and
+ *        CRC the CRC-32 of @p line in eight lower-case hex digits.
+ *
+ * @return the length written, excluding the NUL, as snprintf() reports it
+ */
+size_t dw1000_probe_trailer_format(char *buf, size_t len, uint32_t ln,
+                                   const char *line);
 
 /*===========================================================================*/
 /* The responder's per-exchange line                                         */

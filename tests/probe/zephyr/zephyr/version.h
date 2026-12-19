@@ -6,7 +6,7 @@
  */
 
 /* The stand-in for Zephyr's generated <zephyr/version.h> that
- * tests/probe/emit.c builds the Zephyr port's emit.c against: a kernel
+ * tests/probe/console.c builds the Zephyr port's console.c against: a kernel
  * recent enough for the <zephyr/...> include paths. */
 
 #ifndef DW1000_TESTS_ZEPHYR_VERSION_H

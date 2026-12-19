@@ -1380,6 +1380,15 @@ dw1000_probe_args_parse(int argc, char *const argv[],
     if (err != NULL && len > 0)
         err[0] = '\0';
 
+    /* A `*` starts a line's trailer (dw1000_emit()), and every word can
+     * reach a line: the command on PARAMS, a node or run name on every
+     * line's origin. */
+    for (int i = 0; i < argc; i++)
+        if (strchr(argv[i], '*') != NULL)
+            return refuse(err, len, DW1000_PROBE_CMD__COUNT, NULL, NULL,
+                          "'%s': no word may hold a '*', which starts a "
+                          "line's trailer", argv[i]);
+
     if (select_cmd(argc, argv, cfg, &cmd, err, len) < 0)
         return -1;
     a->cmd            = cmd;

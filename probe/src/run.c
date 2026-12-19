@@ -24,6 +24,7 @@
 #include <dw1000/probe/run.h>
 
 #include "fmt.h"
+#include "emit.h"
 #include "run_impl.h"
 
 
@@ -449,6 +450,7 @@ dw1000_probe_setup_emit(dw1000_t *dw, const struct dw1000_probe_params *p,
 
     dw1000_probe_radio_format(line, sizeof(line), dw, send, cir, frame_len,
                               &run->id, &origin);
+    _dw1000_probe_emit_reset();
     dw1000_emit(line);
     dw1000_probe_params_format(line, sizeof(line), p, run, &origin);
     dw1000_emit(line);

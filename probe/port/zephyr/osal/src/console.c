@@ -6,23 +6,26 @@
  */
 
 /**
- * @file    emit.c
- * @brief   The probe's console line for Zephyr: dw1000_emit().
+ * @file    console.c
+ * @brief   The probe's console line for Zephyr: dw1000_console().
  *
  * printk() under CONFIG_LOG_PRINTK makes one log message per call, and
  * a message's package holds at most 2047 octets (an 11-bit length that
  * no Kconfig widens): a longer one is dropped whole. A CIR line is some
- * 5.4 KB. So a line of EMIT_PIECE octets or more is written in pieces of
- * EMIT_PIECE - 1 octets, each its own printk(), the newline with the
- * last. A shorter line is one printk(), the line and its newline.
+ * 5.4 KB. So a line of CONSOLE_PIECE octets or more is written in pieces
+ * of CONSOLE_PIECE - 1 octets, each its own printk(), the trailer and
+ * the newline with the last. A shorter line is one printk(), the line,
+ * its trailer and its newline.
  *
  * Each piece is copied, NUL-terminated, to the stack: cbprintf packages
  * a string argument up to its NUL whatever the precision, so a "%.*s"
  * on the line itself would package the whole rest of it. The cost is
- * EMIT_PIECE octets of stack in dw1000_emit()'s frame and no static RAM.
+ * CONSOLE_PIECE octets of stack in dw1000_console()'s frame and no
+ * static RAM.
  *
  * Pieces keep the line's order. Another thread or an interrupt that
- * prints between two pieces lands inside the line.
+ * prints between two pieces lands inside the line, which its trailer
+ * then fails (dw1000_emit()).
  */
 
 #if __has_include(<zephyr/version.h>)
@@ -41,28 +44,29 @@
 #include <dw1000/probe/osal.h>
 
 /* A piece's copy and its NUL. A piece's package (the copy, its NUL, the
- * format and argument pointers, a header) stays far below 2047 octets. */
-#define EMIT_PIECE 256
+ * trailer, the format and argument pointers, a header) stays far below
+ * 2047 octets. */
+#define CONSOLE_PIECE 256
 
 void
-dw1000_emit(const char *line)
+dw1000_console(const char *line, const char *trailer)
 {
     const size_t len = strlen(line);
-    char         piece[EMIT_PIECE];
+    char         piece[CONSOLE_PIECE];
 
-    if (len < EMIT_PIECE) {
-        printk("%s\n", line);
+    if (len < CONSOLE_PIECE) {
+        printk("%s%s\n", line, trailer);
         return;
     }
     for (size_t at = 0; at < len; ) {
-        const size_t n = len - at < EMIT_PIECE - 1 ? len - at
-                                                   : EMIT_PIECE - 1;
+        const size_t n = len - at < CONSOLE_PIECE - 1 ? len - at
+                                                      : CONSOLE_PIECE - 1;
 
         memcpy(piece, line + at, n);
         piece[n] = '\0';
         at += n;
         if (at == len)
-            printk("%s\n", piece);
+            printk("%s%s\n", piece, trailer);
         else
             printk("%s", piece);
     }

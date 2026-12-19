@@ -10,7 +10,7 @@
  * @brief   The probe's host glue for Zephyr.
  *
  * A sleep from the kernel, the latch from a k_sem and the threads; the
- * console line is emit.c's, the clock the driver port's dw1000_now().
+ * console line is console.c's, the clock the driver port's dw1000_now().
  * Nothing here knows a board: the interrupt line is the application's
  * to attach, and it calls dw1000_wake() from its handler.
  *

@@ -225,7 +225,8 @@ set(DW1000_OSAL_ZEPHYR_SOURCES
 set(DW1000_PROBE_INCLUDE_DIR
     ${CMAKE_CURRENT_LIST_DIR}/probe/include)
 # Two layers, the same shape as DW1000_SOURCES_CORE / _SEND above. CORE is
-# the record, the role names and the settle rule, free of
+# the record, the role names, the settle rule and the console line
+# (dw1000_emit(), over the OSAL's dw1000_console()), free of
 # <dw1000/dw1000.h>; EXCHANGE drives the chip: the two-node exchange,
 # the capture and event pass every role shares, the roles a node runs alone (tx, rx, temperature), the seq role, the spitime role, the check role, the rxclear role, the run's radio, the run itself (its PARAMS and END lines) and the words that describe it (args.c: one grammar, one table, for every shell).
 # EXCHANGE also needs DW1000_SOURCES_STATE, which the SETUP line reads the
@@ -234,7 +235,8 @@ set(DW1000_PROBE_INCLUDE_DIR
 set(DW1000_PROBE_SOURCES_CORE
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/role.c
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/record.c
-    ${CMAKE_CURRENT_LIST_DIR}/probe/src/settle.c)
+    ${CMAKE_CURRENT_LIST_DIR}/probe/src/settle.c
+    ${CMAKE_CURRENT_LIST_DIR}/probe/src/emit.c)
 set(DW1000_PROBE_SOURCES_EXCHANGE
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/exchange.c
     ${CMAKE_CURRENT_LIST_DIR}/probe/src/capture.c
@@ -263,4 +265,4 @@ set(DW1000_PROBE_UNIX_SOURCES
 
 set(DW1000_PROBE_ZEPHYR_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/probe/port/zephyr/osal/src/osal.c
-    ${CMAKE_CURRENT_LIST_DIR}/probe/port/zephyr/osal/src/emit.c)
+    ${CMAKE_CURRENT_LIST_DIR}/probe/port/zephyr/osal/src/console.c)
