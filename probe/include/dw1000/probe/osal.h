@@ -215,7 +215,8 @@ void dw1000_unpin(void);
  * run in CIR mode (dw1000_probe_twr_params::cir in
  * <dw1000/probe/exchange.h>), some 5.4 KB each, which are written
  * between two exchanges, in the gap the run leaves for them. An OSAL
- * must not add buffering of its own that outlives the call.
+ * must not add buffering of its own that outlives the call, and writes
+ * the whole line, whatever its length.
  */
 void dw1000_emit(const char *line);
 

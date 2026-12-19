@@ -31,7 +31,7 @@ It refuses a run its buffer cannot hold rather than lose its end: \texttt{dw1000
 
 \section{What \texttt{make tests} proves}\label{sec:platforms-tests}
 
-\texttt{make tests-probe} runs seven tests, none needing hardware.
+\texttt{make tests-probe} runs eight tests, none needing hardware.
 Each role's test runs the role once under a described run whose values are not the defaults, and checks that its log alone reproduces it: the \texttt{PARAMS} line holds each value, the \texttt{SETUP} line the build identity, one \texttt{END} line closes it, each line ending with the run's id (\texttt{tests/probe/repro.h}).
 
 \paragraph{format.}
@@ -78,6 +78,10 @@ The probe's POSIX OSAL alone (\texttt{port/posix}, which the Pi application and 
 the clock, wait and wake, a thread at the caller's priority, a \texttt{SCHED\_FIFO} thread above it (given as root, refused otherwise), and pinning.
 Pinning must leave the caller and its thread on one processor and give the set back.
 The test is built natively, and on FreeBSD also as a Linux binary when \texttt{/compat/linux} has a compiler, so both of the file's spellings run.
+
+\paragraph{emit.}
+The Zephyr port's console line (\texttt{port/zephyr}, \texttt{emit.c}) on the host, against stand-in Zephyr headers and a \texttt{printk()} that drops a message whose package is over 2047 octets, as the logger does under \texttt{CONFIG\_LOG\_PRINTK}.
+Lines of 0 to 5700 octets each come out whole with their newline, and a line under 256 octets as one message.
 
 \medskip
 No application is built by \texttt{make tests}: the Pi's needs bitters and Linux, a board's a Zephyr workspace.

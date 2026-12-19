@@ -262,4 +262,5 @@ set(DW1000_PROBE_UNIX_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/probe/port/posix/osal/src/osal.c)
 
 set(DW1000_PROBE_ZEPHYR_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/probe/port/zephyr/osal/src/osal.c)
+    ${CMAKE_CURRENT_LIST_DIR}/probe/port/zephyr/osal/src/osal.c
+    ${CMAKE_CURRENT_LIST_DIR}/probe/port/zephyr/osal/src/emit.c)

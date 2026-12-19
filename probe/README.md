@@ -1887,7 +1887,7 @@ memory can refuse one that would not fit.
 
 ## What `make tests` proves
 
-`make tests-probe` runs seven tests, none needing hardware. Every role
+`make tests-probe` runs eight tests, none needing hardware. Every role
 is run once more in its test as a reproducibility step: with values
 that are not the defaults, its `PARAMS` line must hold each of them,
 its `SETUP` line the build identity and one `END` line close it, all
@@ -2019,6 +2019,11 @@ option of a command line on the `PARAMS` line made from it.
   caller and its thread on one processor and give the set back. Built
   natively, and on FreeBSD also as a Linux binary when `/compat/linux`
   has a compiler, so both of the file's spellings run.
+- **emit**: the Zephyr port's console line (`port/zephyr`, `emit.c`)
+  on the host, against stand-in Zephyr headers and a `printk()` that
+  drops a message whose package is over 2047 octets, as the logger does
+  under `CONFIG_LOG_PRINTK`: lines of 0 to 5700 octets each come out
+  whole with their newline, and a line under 256 octets as one message.
 
 Neither application is built by `make tests`: the Pi's needs bitters and
 Linux, the board's a Zephyr workspace. The tests link `exchange.c`, and

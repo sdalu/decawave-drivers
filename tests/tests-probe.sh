@@ -17,7 +17,7 @@
 # the check, the same way format.c already links port/emulation's clock
 # in without calling it just to prove that builds too.
 #
-# SEVEN TESTS, each saying in its own header comment what it covers:
+# EIGHT TESTS, each saying in its own header comment what it covers:
 #   format    the lines, the arithmetic behind them and the settle rule,
 #             no radio
 #   exchange  the roles against port/emulation: that a responder run
@@ -57,6 +57,11 @@
 #             without one the gate says the Linux variant was not run
 #             rather than skip it quietly.
 #             The real-time half wants root and is checked as root only.
+#   emit      the Zephyr port's console line (emit.c) on the host,
+#             against stand-in Zephyr headers and a printk() that, as
+#             the logger does under CONFIG_LOG_PRINTK, drops a message
+#             past 2047 octets: lines of 0 to 5700 octets come out whole,
+#             a short one as one message
 #
 # REPRODUCIBLE FROM ITS LOG, a step of each role's test (exchange: twr
 # init and resp, tx, dsend, rx, temperature; seq: both sides; spitime;
@@ -341,6 +346,32 @@ if [ "$system" = FreeBSD ]; then
     else
 	echo "probe: the osal test's Linux variant was not run: no $lxgcc"
     fi
+fi
+
+# The Zephyr port's console line, emit.c, against the stand-in Zephyr
+# headers under tests/probe/zephyr and the test's own printk(), the
+# logger that drops a message past 2047 octets. Of the port it takes
+# emit.c alone, picked from the manifest's list: osal.c needs a kernel.
+emitsrc=
+for f in `$m probeportsrc zephyr`; do
+    case $f in */emit.c) emitsrc=$f ;; esac
+done
+echo "probe: building the emit test, the Zephyr port's console line"
+if [ -z "$emitsrc" ]; then
+    echo "probe: the emit test does not build: no emit.c in the manifest"
+    status=1
+elif ! $cc $cflags -I"$top/tests/probe/zephyr" -I"$top/`$m probeincdir`" \
+	-I"$top/`$m incdir`" -o "$tmp/emit" "$top/tests/probe/emit.c" \
+	"$top/$emitsrc" > "$tmp/build.log" 2>&1; then
+    sed 's/^/  /' "$tmp/build.log"
+    echo "probe: the emit test does not build"
+    status=1
+elif "$tmp/emit" > "$tmp/run.log" 2>&1; then
+    echo "probe: emit test passed"
+else
+    sed 's/^/  /' "$tmp/run.log"
+    echo "probe: emit test FAILED"
+    status=1
 fi
 
 exit $status

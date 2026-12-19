@@ -9,10 +9,10 @@
  * @file    osal.c
  * @brief   The probe's host glue for Zephyr.
  *
- * A sleep from the kernel, the latch from a k_sem and a line on the
- * console; the clock is the driver port's dw1000_now(). Nothing here
- * knows a board: the interrupt line is the application's to attach,
- * and it calls dw1000_wake() from its handler.
+ * A sleep from the kernel, the latch from a k_sem and the threads; the
+ * console line is emit.c's, the clock the driver port's dw1000_now().
+ * Nothing here knows a board: the interrupt line is the application's
+ * to attach, and it calls dw1000_wake() from its handler.
  *
  * The latch is a k_sem with a limit of 1, which IS the semantics
  * <dw1000/probe/osal.h> asks for and not an approximation of it: a give
@@ -33,10 +33,8 @@
 #endif
 #if (KERNEL_VERSION_NUMBER < 0x030100) || defined(CONFIG_LEGACY_INCLUDE_PATH)
 #include <kernel.h>
-#include <sys/printk.h>
 #else
 #include <zephyr/kernel.h>
-#include <zephyr/sys/printk.h>
 #endif
 
 #include <dw1000/probe/osal.h>
@@ -154,14 +152,4 @@ dw1000_pin(void)
 void
 dw1000_unpin(void)
 {
-}
-
-/*===========================================================================*/
-/* Output                                                                    */
-/*===========================================================================*/
-
-void
-dw1000_emit(const char *line)
-{
-    printk("%s\n", line);
 }

@@ -1147,6 +1147,17 @@ write lands in no measurement, but it needs time the run must give it:
 the initiator's gap, counted from the end of an exchange, has to cover
 both ends' writes, which is why `--gap` is the initiator's to set.
 
+On Zephyr, `printk()` goes through the logger (`CONFIG_LOG_PRINTK`),
+whose message holds a package of at most 2047 octets: a CIR line in one
+`printk()` is dropped whole. So the Zephyr port's `dw1000_emit()`
+(`port/zephyr/osal/src/emit.c`) writes a line of 256 octets or more in
+pieces of 255, each copied to the stack and printed, the newline with
+the last. The copy is needed because the logger packages a string
+argument up to its NUL, whatever the precision a `%.*s` gives. The cost
+is a 256-octet buffer in the function's frame and no static RAM. A
+shorter line is one `printk()`, as before. Another thread or an
+interrupt printing between two pieces lands inside the line.
+
 What the mode costs inside the exchange is the read itself. The
 accumulator reads as zeros while the receiver is on (DW1000.md), so it
 is read in `rx_ok`, where the frame has just come in: single buffered
