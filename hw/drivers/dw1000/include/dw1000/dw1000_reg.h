@@ -384,6 +384,16 @@
 #define DW1000_REG_SYS_STATE                    0x19
 #define DW1000_LEN_SYS_STATE                       5
 
+/* PMSC_STATE: APS022 v1.4 §4.3-4.4, UM 2.18 §7.2.27 */
+#define DW1000_SFT_SYS_STATE_PMSC_STATE           16
+#define DW1000_MSK_SYS_STATE_PMSC_STATE  (0x1Fu << 16)
+#define DW1000_VAL_SYS_STATE_PMSC_INIT           0x0
+#define DW1000_VAL_SYS_STATE_PMSC_IDLE           0x1
+#define DW1000_VAL_SYS_STATE_PMSC_TX_WAIT        0x2
+#define DW1000_VAL_SYS_STATE_PMSC_RX_WAIT        0x3
+#define DW1000_VAL_SYS_STATE_PMSC_TX             0x4
+#define DW1000_VAL_SYS_STATE_PMSC_RX             0x5
+
 #define DW1000_REG_ACK_RESP_T                   0x1A
 #define DW1000_LEN_ACK_RESP_T                      4
 

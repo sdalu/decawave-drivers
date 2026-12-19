@@ -549,9 +549,9 @@ probe --node=rpi-d --settle temperature        # settled idle, or 15 min
 How soon after the receiver stops does a die read hold? `temperature
 --rxoff=N` answers it: N repetitions, each a cycle per delay (0, 50 us,
 200 us, 1 ms, 20 ms, then 200 ms, the reference). A cycle starts the
-receiver, keeps it on 20 ms, reads the die with it on, takes it down
-as the initiator does (the event pass, then `TRXOFF`) and reads again
-once the delay has passed:
+receiver, keeps it on 20 ms, reads the die with it on (a read the
+driver refuses, so its keys print `-`), takes it down (the event pass,
+then `TRXOFF`) and reads again once the delay has passed:
 
 ```text
 rx start ─ 20 ms on ─ read ─ pass ─ TRXOFF ─ delay ─ read
@@ -561,6 +561,9 @@ rx start ─ 20 ms on ─ read ─ pass ─ TRXOFF ─ delay ─ read
 Each off read thus follows the same history. A delay below 2 ms is
 waited on the clock, a longer one asleep, and every read says the time
 the host measured, so the line shows how near each delay a host came.
+It is the one role that reads sooner than 1 ms after the stop, on
+purpose: every other die value is read with the chip idle, at least
+1 ms after the receiver stopped (see Output, `TEMP`).
 
 ```sh
 probe --node=rpi-d --rxoff=100 temperature     # 100 RXOFF lines, ~35 s
@@ -571,7 +574,8 @@ runs exchanges, uncounted and not recorded, until both dies have
 settled under the same rule (`--settle-*`, 4 windows of 30 s within
 0.2 °C, giving up at 15 min), then its warm-up and its counted
 exchanges. Its own die's series is its reading of each exchange, taken
-with the receiver down; the responder's is the one each REPORT brings.
+1 ms after its receiver stopped; the responder's is the one each REPORT
+brings, read after the exchange before.
 Each die is sampled once a second, the first exchange after each
 second taking its reading, and a die whose reading an exchange did not
 bring is sampled on the next. A die with no reading at all (nobody
@@ -957,16 +961,19 @@ the double buffered swinging set, the driver's sample for the frame,
 `resp_die_pmsc` and `init_die_pmsc` are the chip's `PMSC_STATE`
 (`SYS_STATE` bits 16..20: 1 IDLE, 2 TX WAIT, 3 RX WAIT, 4 TX, 5 RX)
 read just before each end's temperature and voltage read, and present
-exactly when that read is. 3 or 5 means the receiver was on, and such a
-reading is not one of the die or the supply: voltage reads 0.4 to
-0.65 V low and temperature 1.7 to 3.4 °C high, by a per-chip offset
-(`DW1000.md`). The initiator reads once its attempt is over, its
-receiver taken down first, so `init_die_pmsc` reads 1, a failed
-attempt included. The responder reads between the POLL and its
-RESPONSE: double buffered, its read meets the receiver on. The responder's travels in REPORT's presence word, bits 8
-to 12, under bit 6; a REPORT without bit 6 (a probe older than the
-field) prints `resp_die_pmsc=-` and its temperature and voltage as
-usual.
+exactly when that read is. Each end reads with the chip idle, at least
+1 ms after its receiver stopped, the receiver taken down first if it
+was up, so both read 1: a read with the receiver on, or just after it
+stops, is not one of the die or the supply (voltage reads hundreds of
+millivolts low, `DW1000.md`), and the driver refuses one with the
+receiver up. The initiator reads once its attempt is over, inside the
+gap, a failed attempt included. The responder reads 1 ms after its
+REPORT went and sends the value in the next exchange's REPORT: its
+`resp_temp`, `resp_vbat` and `resp_die_pmsc` are one exchange old, and
+the first record of a run has none. The responder's state travels in
+REPORT's presence word, bits 8 to 12, under bit 6; a REPORT without bit
+6 (a probe older than the field) prints `resp_die_pmsc=-` and its
+temperature and voltage as usual.
 
 `xseq` is the exchange number the frames carried, 32 bits: `seq`
 counts the recorded exchanges, `xseq` every one, the settle phase's and
@@ -1106,16 +1113,18 @@ millivolts (`vbat_mv=`), at the start, once a second and at the end. Under `--se
 lines stay. `temperature`'s `samples=` counts its `TEMP` lines, a
 `SETTLE` line being no sample. A reading the driver refuses is no line and feeds no
 window; a settle run gives up at its give-up time by the clock all the
-same. The `TEMP` lines of `rx`, and of `dsend` under `--io`, are
-all read with the receiver on, the first after it is started and the
-last before it is stopped, so the series has no step; such a reading
-carries the driver's offset for it (`dw1000_read_temp_vbat()`:
-temperature 1.7 to 3.4 C high, supply 425 to 650 mV low). `temperature`
-reads with the radio stopped.
+same. Every reading is taken with the chip idle, at least 1 ms after
+the receiver stopped. `rx`, and `dsend` under `--io`, take the receiver
+down for each read and start it again, so a line made after the read
+shows it listening; `dsend --io` reads after a send alone, and only
+when the read, its millisecond and 400 us more end before the next
+slot, so a gap under 1.4 ms samples at its start and end only. `tx`,
+`dsend` and `temperature` read with the radio stopped.
 
 `temperature --rxoff` emits no `TEMP` line: one `RXOFF` line a
 repetition, `rep=` from 1, then four keys for each read, `on` (the
-first cycle's read with the receiver on), `off0`, `off50`, `off200`,
+first cycle's read with the receiver on, which the driver refuses:
+`-`), `off0`, `off50`, `off200`,
 `off1000`, `off20000` (named by the delay in microseconds) and `ref`
 (200 ms):
 
@@ -1205,8 +1214,9 @@ precedence, the first that applies being the status:
 
 The status never says which values a record carries: the `-` marks do,
 `ok` apart, which promises every distance the exchange yields.
-`resp_temp`, `resp_vbat` and `resp_die_pmsc` are absent when the
-responder's die read was refused. The `drop_*` counters
+`resp_temp`, `resp_vbat` and `resp_die_pmsc` are absent in a run's
+first record, and when the responder's die read was refused. The
+`drop_*` counters
 on the `STATS` line separate "not heard" from "heard and rejected", and
 `drop_overrun` is the only way a frame this program received is lost;
 see the ring in `src/capture.c`.
@@ -1716,7 +1726,7 @@ The checks, in this order:
 | `spi_tx`   | a 12-octet frame (`PROBECHECK` and the CRC) sent, 32 DEV_ID reads while it goes out, its completion waited for; again until `<reads>` reads | one read is not `0xDECA0130`; one send is refused or not complete within its airtime and 10 ms | no `--air`; the chip not initialised |
 | `irq`      | SYS_MASK CPLOCK alone: the pin must rise; SYS_MASK 0: fall; then the driver's mask written back | the pin does not, within 10 ms | no pin to read; CPLOCK clear; the chip not initialised |
 | `clock`    | SYS_TIME across a 100 ms host sleep                        | off the nominal rate by more than `limit_ppm` | the chip not initialised   |
-| `tempvbat` | `dw1000_read_temp_vbat()`, the receiver off                | outside -40..+85 °C or 2.5..3.8 V             | the chip not initialised   |
+| `tempvbat` | `dw1000_read_temp_vbat()`, the chip idle 1 ms after the receiver stopped | outside -40..+85 °C or 2.5..3.8 V             | the chip not initialised   |
 
 The patterns, per register: every octet `0x55`, every octet `0xAA`,
 then a walking one and a walking zero over every bit: 2 + 2 × 8 × the
@@ -1935,8 +1945,14 @@ option of a command line on the `PARAMS` line made from it.
   - `temperature` samples as asked, and `temperature --settle` ends on
     the rule's verdict, its SETTLE lines no sample;
   - `temperature --rxoff` writes one RXOFF line a repetition, its on
-    read with the receiver listening, every off read with it idle and
-    after at least its delay;
+    read with the receiver listening refused, every off read with it
+    idle and after at least its delay;
+  - every die value of the roles but `--rxoff` is read with the model's
+    receiver down at least 1 ms (`tests/probe/dieread.h`, the read
+    wrapped by the linker); the responder's REPORT carries the read
+    after the exchange before, none in the first; `dsend --io` samples
+    only clear of the next slot; `rx` starts the receiver again after
+    each read;
   - the radio options take what the driver takes and refuse what it
     refuses, the combination included;
   - the `SETUP` line follows a reconfiguration;
@@ -1951,7 +1967,9 @@ option of a command line on the `PARAMS` line made from it.
   cycle in its order, numbered, the X send taken back never reaching
   the air, with a delayed frame's `TX_STAMP` its `dx` on the 512-tick
   grid plus the antenna delay, and L after at least its listen and its
-  idle; that without `--rxon` the receiver is never started but by L;
+  idle; that without `--rxon` the receiver is never started but by L,
+  and with it a cycle's first frame follows a gap of listening, after
+  the die read;
   that the receiver logs every frame with the stamp the medium gave it,
   and counts a frame with a damaged CRC under `rej_fce`, no line for
   it; then, where a Ruby is installed, `tools/seq-analyse.rb` on the

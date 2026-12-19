@@ -150,6 +150,37 @@ void _dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until);
  * reading taken then is not one of the die or the supply. */
 uint8_t _dw1000_probe_die_pmsc(dw1000_t *dw);
 
+/* How long after the receiver stops a die read holds: sooner, VBAT
+ * reads low on some chips, by hundreds of mV a few microseconds after
+ * the stop (DW1000.md, "VBAT reads low for a while after the receiver
+ * stops, on some chips"). */
+#define DW1000_PROBE_DIE_RXOFF_US 1000u
+
+/* The receiver's stop, for _dw1000_probe_die_read(): not known, taken
+ * as the time of the call. */
+#define DW1000_PROBE_DIE_DOWN_UNKNOWN UINT64_MAX
+
+/* A die reading, as _dw1000_probe_die_read() takes it. */
+struct dw1000_probe_die {
+    bool     read;   /* the rest holds a reading                      */
+    uint8_t  pmsc;   /* PMSC_STATE just before the read: IDLE when read */
+    int16_t  temp;   /* 1/100 C                                       */
+    uint16_t vbat;   /* mV                                            */
+};
+
+/* The one way the probe reads the die for a value it prints or feeds a
+ * rule: with the chip IDLE, at least DW1000_PROBE_DIE_RXOFF_US after
+ * the receiver stopped. The events pass first; a receiver up (RX or RX
+ * WAIT) is taken down (its events with it), its stop then this call;
+ * a send pending refuses. @p down_since is when the receiver is known
+ * down since, if it is down: 0 for the whole run so far, or
+ * DW1000_PROBE_DIE_DOWN_UNKNOWN. Waits, taking the events, until the
+ * stop plus DW1000_PROBE_DIE_RXOFF_US, then reads if the chip is still
+ * IDLE. A receiver this call took down is started again (IMMEDIATE)
+ * when @p restart, and left down otherwise. Returns @p die->read. */
+bool _dw1000_probe_die_read(dw1000_t *dw, dw1000_time_t down_since,
+                            bool restart, struct dw1000_probe_die *die);
+
 #if DW1000_WITH_ACCUMULATOR
 /* CIR mode: the channel impulse response of each frame an exchange role
  * accepts, read in rx_ok (capture.c says how) and held until the role

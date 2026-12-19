@@ -254,6 +254,14 @@ void dw1000_emulation_rx_next(struct dw1000_emulation *e,
     e->rt->leave(e);
 }
 
+bool dw1000_emulation_rx_state(struct dw1000_emulation *e,
+			       uint64_t *on_ago, uint64_t *off_ago) {
+    e->rt->enter(e);
+    bool up = emu_core_rx_state(&e->core, e->rt->now(e), on_ago, off_ago);
+    e->rt->leave(e);
+    return up;
+}
+
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 void dw1000_emulation_reset_ignore_hold(struct dw1000_emulation *e,
 					bool ignore) {

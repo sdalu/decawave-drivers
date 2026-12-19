@@ -116,6 +116,13 @@ void emu_core_tx_done(struct emu_core *c, emu_time_t now,
 /* The medium is unreachable: every deadline disarmed, state IDLE. */
 void emu_core_medium_lost(struct emu_core *c, emu_time_t now);
 
+/* Whether the receiver is up (RX or RX_WAIT) at @p now; in @p on_ago how
+ * long since it last turned on, and in @p off_ago since it last stopped,
+ * UINT64_MAX before it ever has: what dw1000_emulation_rx_state()
+ * reports. */
+bool emu_core_rx_state(const struct emu_core *c, emu_time_t now,
+		       uint64_t *on_ago, uint64_t *off_ago);
+
 /* Fire every slot due at or before @p now, earliest first, a tie to the
  * lower slot, each disarmed before its action runs. The outputs are
  * queued (struct emu_out) for the caller to take.

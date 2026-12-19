@@ -2793,6 +2793,41 @@ step_temp_read_reports(dw1000_t *dw, struct fx *f)
     return NULL;
 }
 
+/* The temperature read refuses while the receiver is up (PMSC_STATE RX
+ * or RX WAIT): false, both outputs as they were; with the receiver
+ * down, true, both set.
+ */
+static const char *
+step_temp_read_refuses_rx(dw1000_t *dw, struct fx *f)
+{
+    int16_t  temp = INT16_MIN;
+    uint16_t vbat = 0;
+
+    fx_lock(f)->deliver = false;
+    fx_unlock(f);
+    dw1000_txrx_idle(dw);
+    dw1000_rx_set_timeout(dw, 0);
+    if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) != 0)
+	return "the receiver did not start";
+    if (dw1000_read_temp_vbat(dw, &temp, &vbat)) {
+	dw1000_txrx_off(dw);
+	return "a read with the receiver up answered true";
+    }
+    if ((temp != INT16_MIN) || (vbat != 0)) {
+	dw1000_txrx_off(dw);
+	return REASON("a refused read wrote its outputs: temp %d vbat %u",
+		      (int)temp, (unsigned)vbat);
+    }
+    dw1000_txrx_off(dw);
+    dw1000_process_events(dw);
+    if (! dw1000_read_temp_vbat(dw, &temp, &vbat))
+	return "a read with the receiver down answered false";
+    if ((temp == INT16_MIN) || (vbat == 0))
+	return REASON("a read left its outputs: temp %d vbat %u",
+		      (int)temp, (unsigned)vbat);
+    return NULL;
+}
+
 /* A SAR read the bus fails (UM 7.2.43.2, TC_SARL): both octets 0x00,
  * the port's failed read, or 0xFF, a bus returning all ones, read as an
  * ordinary temperature and voltage. The read answers false and leaves
@@ -15719,6 +15754,8 @@ main(void)
 #endif
     step("a temperature read reports that it read",
 	 step_temp_read_reports(&sdw, sf));
+    step("a temperature read with the receiver up is refused",
+	 step_temp_read_refuses_rx(&sdw, sf));
     step("a SAR read the bus failed is refused",
 	 step_temp_read_failed_sar(&sdw, sf));
     step("a temperature read with a failed transfer is refused",

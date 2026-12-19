@@ -61,8 +61,8 @@ e_crc16_ccitt(const uint8_t *src, size_t len)
  * reset values, the transceiver idle, nothing programmed. Shared by the
  * RSTn reset and the soft reset (e_soft_reset_locked()).
  */
-static void e_digital_reset_locked(struct emu_core *c) {
-    E_SET_STATE(c, IDLE);
+static void e_digital_reset_locked(struct emu_core *c, emu_time_t now) {
+    E_SET_STATE(c, IDLE, now);
 
     /* Whatever was programmed is gone with the rest. Without this a
      * delayed send armed before the reset would still fire afterwards,
@@ -163,7 +163,7 @@ static void e_digital_reset_locked(struct emu_core *c) {
 void emu_core_reset(struct emu_core *c, emu_time_t now) {
     (void)now;
 
-    e_digital_reset_locked(c);
+    e_digital_reset_locked(c, now);
     c->lde_loaded = false;
 
     /* No receive plan survives the reset, queued or standing: a plan a
@@ -186,9 +186,9 @@ void emu_core_reset(struct emu_core *c, emu_time_t now) {
  * counted (e_rx_reset_exposed_locked()) and changes nothing. The
  * receive plans are the test's, not the chip's, and stay.
  */
-static void e_soft_reset_locked(struct emu_core *c, uint8_t reg,
-				size_t offset, const uint8_t *data,
-				size_t datalen) {
+static void e_soft_reset_locked(struct emu_core *c, emu_time_t now,
+				uint8_t reg, size_t offset,
+				const uint8_t *data, size_t datalen) {
     const size_t at = DW1000_OFF_PMSC_CTRL0_SOFTRESET;
 
     if ((reg != DW1000_REG_PMSC) || (offset > at) ||
@@ -199,13 +199,13 @@ static void e_soft_reset_locked(struct emu_core *c, uint8_t reg,
     memcpy(aon, c->reg_AON, sizeof(aon));
 
     EMU_DEBUG("soft reset");
-    e_digital_reset_locked(c);
+    e_digital_reset_locked(c, now);
 
     memcpy(c->reg_AON, aon, sizeof(aon));
 }
 
 void emu_core_init(struct emu_core *c) {
-    E_SET_STATE(c, OFF);
+    E_SET_STATE(c, OFF, 0);
     e_reg_attach(c);
     emu_core_reset(c, 0);
 }
@@ -352,7 +352,7 @@ void emu_core_spi_write(struct emu_core *c, emu_time_t now, uint8_t reg,
     if ((reg == DW1000_REG_TX_BUFFER) && (offset + datalen > 128))
 	c->tx_past_127 = true;
 
-    e_soft_reset_locked(c, reg, offset, data, datalen);
+    e_soft_reset_locked(c, now, reg, offset, data, datalen);
 
     /* LDELOAD, OTP_CTRL bit 15 (UM 7.2.46.3, p. 193): "Set LDELOAD to 1
      * to initiate the loading, it will automatically clear when the load
@@ -453,7 +453,7 @@ void emu_core_spi_write(struct emu_core *c, emu_time_t now, uint8_t reg,
 	    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_RXENAB);
 	    DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_RXDLYE);
 
-	    E_SET_STATE(c, IDLE);
+	    E_SET_STATE(c, IDLE, now);
 	} else if (DW1000_GET_FLG(sys_ctrl, SYS_CTRL_TXSTRT)) {
 	    send = true;
 	} else if (DW1000_GET_FLG(sys_ctrl, SYS_CTRL_RXENAB)) {
@@ -606,10 +606,17 @@ void emu_core_tx_done(struct emu_core *c, emu_time_t now,
  * and a transmitter does not refuse every later command on the
  * "transmit in progress" check. Nothing here depends on @p now.
  */
+bool emu_core_rx_state(const struct emu_core *c, emu_time_t now,
+		       uint64_t *on_ago, uint64_t *off_ago) {
+    *on_ago  = (c->rx_on_at  == 0) ? UINT64_MAX : now - c->rx_on_at;
+    *off_ago = (c->rx_off_at == 0) ? UINT64_MAX : now - c->rx_off_at;
+    return E_RX_UP(c->state);
+}
+
 void emu_core_medium_lost(struct emu_core *c, emu_time_t now) {
     (void)now;
     e_deadline_disarm_all_locked(c);
-    E_SET_STATE(c, IDLE);
+    E_SET_STATE(c, IDLE, now);
 }
 
 /*-- Knobs -------------------------------------------------------------*/

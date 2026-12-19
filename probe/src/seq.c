@@ -674,21 +674,26 @@ ros_listened(struct sender *s)
     ros_finish(s, &a, before);
 }
 
-/* The die once per cycle, before its first frame: a read refused (a
- * send still pending) is no line. */
+/* The die once per cycle, before its first frame: the chip IDLE, a
+ * millisecond after the receiver stopped (under rxon the read takes it
+ * down and starts it again), then one gap, so that the cycle's first
+ * frame follows a receiver as long on as every other's. A read refused
+ * (a send still pending) is no line. */
 static void
 ros_temp(struct sender *s, dw1000_time_t start)
 {
-    char     line[DW1000_PROBE_RECORD_MAX];
-    int16_t  temp;
-    uint16_t vbat;
+    char                    line[DW1000_PROBE_RECORD_MAX];
+    struct dw1000_probe_die die;
 
-    if (!dw1000_read_temp_vbat(s->dw, &temp, &vbat))
-        return;
-    dw1000_probe_temp_format(line, sizeof(line),
-                             (uint32_t)((dw1000_now() - start) / 100000u),
-                             temp, vbat, &s->origin);
-    s->emit_line(line);
+    if (_dw1000_probe_die_read(s->dw, DW1000_PROBE_DIE_DOWN_UNKNOWN,
+                               s->p->rxon, &die)) {
+        dw1000_probe_temp_format(line, sizeof(line),
+                                 (uint32_t)((dw1000_now() - start) /
+                                            100000u),
+                                 die.temp, die.vbat, &s->origin);
+        s->emit_line(line);
+    }
+    ros_sleep(s, s->p->gap_us);
 }
 
 static void

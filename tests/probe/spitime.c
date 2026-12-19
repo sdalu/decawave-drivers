@@ -139,7 +139,7 @@ static const struct {
     { .name = "power",
       .call = "dw1000_rx_get_power_estimate", .bytes = 25 },
     { .name = "tempvbat",
-      .call = "dw1000_read_temp_vbat", .bytes = 22 },
+      .call = "dw1000_read_temp_vbat", .bytes = 27 },
     { .name = "rxframe",
       .call = "dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_rx_get_power_estimate+dw1000_rx_get_time_tracking+dw1000_rx_get_carrier_drift+dw1000_rx_get_diagnostics", .bytes = 115 },
     { .name = "txframe",

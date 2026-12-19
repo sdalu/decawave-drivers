@@ -429,11 +429,12 @@ void _dw1000_rx_overrun_recover(dw1000_t *dw, uint32_t status) {
  * receiver enabled, traffic or none (RX_STATE 5). Five bits are masked,
  * which every value fits. A delayed send is asked of DX_TIME as well,
  * the two agreeing. */
-#define _PMSC_STATE(state)      (((state) >> 16) & 0x1F)
-#define _PMSC_STATE_TX_WAIT     2
-#define _PMSC_STATE_RX_WAIT     3
-#define _PMSC_STATE_TX          4
-#define _PMSC_STATE_RX          5
+#define _PMSC_STATE(state)      (((state) & DW1000_MSK_SYS_STATE_PMSC_STATE) \
+				 >> DW1000_SFT_SYS_STATE_PMSC_STATE)
+#define _PMSC_STATE_TX_WAIT     DW1000_VAL_SYS_STATE_PMSC_TX_WAIT
+#define _PMSC_STATE_RX_WAIT     DW1000_VAL_SYS_STATE_PMSC_RX_WAIT
+#define _PMSC_STATE_TX          DW1000_VAL_SYS_STATE_PMSC_TX
+#define _PMSC_STATE_RX          DW1000_VAL_SYS_STATE_PMSC_RX
 
 /* One millisecond of device ticks, the margin past a frame's airtime
  * before an absent send is called dropped. The transceiver is seen IDLE

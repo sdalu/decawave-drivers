@@ -282,10 +282,11 @@ They are integers as the chip reported them, unscaled; the User Manual section g
 So the receive and first-path power fields (\texttt{resp\_rx}, \texttt{resp\_fp}, \texttt{init\_rx}, \texttt{init\_fp}; \cref{tab:record-reference}) can be recomputed from the six they rest on.
 After the sixteen, \texttt{resp\_max\_noise} and \texttt{init\_max\_noise} are \texttt{LDE\_THRESH} (UM 7.2.47.1) on the same two frames, raw, the driver's \texttt{max\_noise}: like \texttt{rxpacc\_nosat}, outside the double buffered swinging set, the driver's sample for the frame, 0 when the driver reports it lost.
 \texttt{resp\_die\_pmsc} and \texttt{init\_die\_pmsc} are the chip's \texttt{PMSC\_STATE} (\texttt{SYS\_STATE} bits 16 to 20: 1 IDLE, 2 TX WAIT, 3 RX WAIT, 4 TX, 5 RX) read just before each end's temperature and voltage read, present exactly when that read is.
-3 or 5 means the receiver was on, and the reading is then not one of the die or the supply: voltage reads \qtyrange{0.4}{0.65}{\volt} low and temperature \qtyrange{1.7}{3.4}{\degreeCelsius} high, by a per-chip offset.
-The initiator reads once its attempt is over, its receiver taken down first, so \texttt{init\_die\_pmsc} reads 1, a failed attempt included.
-The responder reads between the POLL and its RESPONSE: double buffered, its read meets the receiver on.
-The responder's travels in REPORT; a REPORT from a probe older than the field prints \texttt{resp\_die\_pmsc=-}.
+Each end reads with the chip idle, at least \qty{1}{\ms} after its receiver stopped, the receiver taken down first if it was up, so both read 1.
+A read with the receiver on, or just after it stops, is not one of the die or the supply (voltage reads hundreds of millivolts low), and the driver refuses one with the receiver up.
+The initiator reads once its attempt is over, inside the gap, a failed attempt included.
+The responder reads \qty{1}{\ms} after its REPORT went and sends the value in the next exchange's REPORT: its \texttt{resp\_temp}, \texttt{resp\_vbat} and \texttt{resp\_die\_pmsc} are one exchange old, and the first record of a run has none.
+The responder's state travels in REPORT; a REPORT from a probe older than the field prints \texttt{resp\_die\_pmsc=-}.
 
 \section{\texttt{xseq}}\label{sec:output-xseq}
 
@@ -395,10 +396,10 @@ The \texttt{TEMP} lines at the start and at the end stay.
 The readings between feed the windows and are no line.
 A reading the driver refuses is no line and feeds no window; a settle run still gives up at its give-up time, by the clock.
 
-The \texttt{TEMP} lines of \texttt{rx}, and of \texttt{dsend} under \texttt{--io}, are all read with the receiver on.
-The first is read after the receiver is started, the last before it is stopped, so the series has no step.
-Such a reading carries the driver's offset for it (\texttt{dw1000\_read\_temp\_vbat()}): temperature \qtyrange{1.7}{3.4}{\celsius} high, supply \qtyrange{425}{650}{\mV} low.
-\texttt{temperature} reads with the radio stopped.
+Every reading is taken with the chip idle, at least \qty{1}{\ms} after the receiver stopped.
+\texttt{rx}, and \texttt{dsend} under \texttt{--io}, take the receiver down for each read and start it again, so a line made after the read shows it listening.
+\texttt{dsend --io} reads after a send alone, and only when the read, its millisecond and \qty{400}{\us} more end before the next slot: a gap under \qty{1.4}{\ms} samples at its start and end only.
+\texttt{tx}, \texttt{dsend} and \texttt{temperature} read with the radio stopped.
 A settle run:
 
 \begin{lstlisting}[style=out]
@@ -417,7 +418,7 @@ The \texttt{SETTLE} lines of \texttt{twr init --settle} carry \texttt{die=init} 
 
 \texttt{temperature --rxoff} (\cref{sec:running-rxoff}) emits no \texttt{TEMP} line.
 It writes one \texttt{RXOFF} line a repetition, \texttt{rep=} from 1, then four keys for each read (\cref{tab:output-rxoff}).
-The reads are \texttt{on}, the first cycle's read with the receiver on; \texttt{off0}, \texttt{off50}, \texttt{off200}, \texttt{off1000} and \texttt{off20000}, named by the delay in microseconds; and \texttt{ref}, \qty{200}{\ms} after the stop.
+The reads are \texttt{on}, the first cycle's read with the receiver on, which the driver refuses (\texttt{-}); \texttt{off0}, \texttt{off50}, \texttt{off200}, \texttt{off1000} and \texttt{off20000}, named by the delay in microseconds; and \texttt{ref}, \qty{200}{\ms} after the stop.
 A read the driver refused is \texttt{-} in all four keys.
 A receiver that does not start ends the run, its repetition not written.
 
@@ -514,7 +515,7 @@ So an attempt that does not resolve still says what was missing rather than drop
 
 The status never says which values a record carries: the \texttt{-} marks do.
 \texttt{ok} is the exception, which promises every distance the exchange yields.
-\texttt{resp\_temp} and \texttt{resp\_vbat}, the responder's die temperature and supply voltage (\cref{tab:record-reference}), are absent when the responder's die read was refused.
+\texttt{resp\_temp} and \texttt{resp\_vbat}, the responder's die temperature and supply voltage (\cref{tab:record-reference}), are absent in a run's first record, and when the responder's die read was refused.
 The \texttt{drop\_*} counters on the \texttt{STATS} line separate \enquote{not heard} from \enquote{heard and rejected}.
 \texttt{drop\_overrun} is the only way a frame this program received is lost; see the ring in \texttt{src/capture.c}.
 

@@ -1861,15 +1861,25 @@ int dw1000_configure(dw1000_t *dw, dw1000_radio_t radio) {
 //----------------------------------------------------------------------
 
 bool dw1000_read_temp_vbat(dw1000_t *dw, int16_t *temp, uint16_t *vbat) {
-    // UM §6.4 states no chip state the read requires, and a read leaves
-    // receptions intact while the receiver listens. It is refused only
-    // while a send waits for DX_TIME or is on the air, a case never
-    // measured and not worth a send's risk. A refusal, not
-    // an assertion: a dropped send stays pending until sighted, and a
-    // host reading then is not in error
+    // Refused while a send waits for DX_TIME or is on the air, a case
+    // never measured and not worth a send's risk. A refusal, not an
+    // assertion: a dropped send stays pending until sighted, and a host
+    // reading then is not in error
     if (_dw1000_tx_pending(dw))
 	return false;
     DW1000_SPI_ERROR_CLEAR(dw->config->spi);
+
+    // Refused while the receiver is up (PMSC_STATE RX or RX WAIT, one
+    // SYS_STATE read): the read then gives VBAT some 400 to 650 mV low
+    // and the temperature 1.7 to 3.4 °C high, the chip's offset rather
+    // than the die's or the supply's (DW1000.md). A failed SYS_STATE
+    // read goes on to the read, which the transfer check below refuses
+    const uint32_t pmsc =
+	(_dw1000_reg_read32(dw, DW1000_REG_SYS_STATE, DW1000_OFF_NONE) &
+	 DW1000_MSK_SYS_STATE_PMSC_STATE) >> DW1000_SFT_SYS_STATE_PMSC_STATE;
+    if ((pmsc == DW1000_VAL_SYS_STATE_PMSC_RX) ||
+	(pmsc == DW1000_VAL_SYS_STATE_PMSC_RX_WAIT))
+	return false;
 
     // From official deca_device.c (undocummented, part of RF_RES2)
     //   These writes should be single writes and in sequence

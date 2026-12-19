@@ -154,6 +154,10 @@ struct emu_core {
      * counts from it past a preamble detection (UM 7.2.14). */
     uint64_t		rx_on_at;
 
+    /* The instant the receiver last stopped (E_SET_STATE()), 0 before
+     * it ever has: what dw1000_emulation_rx_state() reports. */
+    uint64_t		rx_off_at;
+
     /* The LDE microcode is in its RAM: OTP_CTRL's LDELOAD written (UM
      * 2.5.5.10, table 4; UM 7.2.46.3). "After powering up the DW1000 ...
      * the LDE RAM is empty" (UM 7.2.46.3, p. 193): cleared by the RSTn
@@ -307,10 +311,18 @@ extern char *e_state[];
 #define E_GET_STATE(e)							\
     ((e)->state)
 
-#define E_SET_STATE(e, _state)						\
+/* The receiver stops when the state leaves RX or RX_WAIT for any other:
+ * @p _now is noted then, in rx_off_at.
+ */
+#define E_RX_UP(_state)							\
+    (((_state) == E_STATE_RX) || ((_state) == E_STATE_RX_WAIT))
+
+#define E_SET_STATE(e, _state, _now)					\
     do {								\
 	EMU_DEBUG("changing state from %s to " #_state " (%s)",	\
 		    E_GET_STATE_STR(e), __func__);			\
+	if (E_RX_UP((e)->state) && !E_RX_UP(E_STATE_##_state))		\
+	    (e)->rx_off_at = (_now);					\
 	(e)->state = E_STATE_##_state;					\
     } while(0)
 

@@ -180,12 +180,13 @@ const char *dw1000_probe_reply_name(dw1000_probe_reply_t reply);
  *    reader could notice without being told.
  *
  * Temperature and voltage are absent when the driver refuses the read
- * (dw1000_read_temp_vbat() returns false while a send is pending); each
- * end reads its die once per exchange and does not retry. The chip's
- * PMSC_STATE just before the read (resp_die_pmsc, init_die_pmsc) is
- * present exactly when that end's temperature is: a reading taken
- * with the receiver on (RX or RX_WAIT) is not one of the die or the
- * supply.
+ * (dw1000_read_temp_vbat() returns false while a send is pending or the
+ * receiver is up); each end reads its die once per exchange, the chip
+ * IDLE a millisecond after its receiver stopped, and does not retry.
+ * The responder's is read after the previous exchange's REPORT and
+ * travels in this one's: one exchange old, absent from a run's first
+ * record. The chip's PMSC_STATE just before the read (resp_die_pmsc,
+ * init_die_pmsc) is present exactly when that end's temperature is.
  *
  * The sixteen receive diagnostics have no failure path (the read is a
  * void function), so one is absent only for the first reason:

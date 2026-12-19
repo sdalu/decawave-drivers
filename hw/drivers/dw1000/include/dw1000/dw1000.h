@@ -2242,24 +2242,27 @@ dw1000_get_system_time(dw1000_t *dw)
  * @param[out] temp  temperature (in 1/100 °C, signed: can be below 0 °C)
  * @param[out] vbat  battery voltage in mV
  *
- * @note  It writes RF and calibration registers (UM §6.4), which
- *        states no chip state the read requires. It refuses only while
- *        a send is pending (@p dw1000_tx_is_pending()), its frame then
- *        waiting for DX_TIME or on the air: a read during a send has
- *        not been measured, and a send is not to be put at risk for a
- *        temperature sample. A read leaves receptions
- *        intact while the receiver listens, so do not idle the receiver
- *        around it: that costs frames, and the read leaves the
- *        receiver as it was.
- *
- * @note  A read with the receiver on returns VBAT low and the
- *        temperature high by an offset that belongs to the chip: VBAT
+ * @note  It writes RF and calibration registers (UM §6.4). It refuses
+ *        while a send is pending (@p dw1000_tx_is_pending()), its frame
+ *        then waiting for DX_TIME or on the air: a read during a send
+ *        has not been measured, and a send is not to be put at risk for
+ *        a temperature sample. It refuses while the receiver is up
+ *        (SYS_STATE PMSC_STATE RX or RX WAIT): a read then returns VBAT
  *        425 to 650 mV low (the same after 20 or 200 ms of receiver
- *        time), temperature 1.7 to 3.4 °C high. A value that is to measure
- *        the supply or the die is read with the receiver off.
+ *        time) and the temperature 1.7 to 3.4 °C high, an offset that
+ *        belongs to the chip. The caller takes the receiver down first
+ *        (@p dw1000_txrx_off()).
+ *
+ * @note  The offset outlasts the receiver: a read soon after it stops
+ *        can still be low. On one bench node VBAT read a median 393 mV
+ *        low 6 us after the stop and within 100 mV after 205 us; from
+ *        1 ms none was off. A value that is to measure the supply or
+ *        the die is read at least 1 ms after the receiver stopped
+ *        (DW1000.md).
  *
  * @retval true   read, @p temp and @p vbat set
- * @retval false  a send is pending: nothing written to the chip; or the
+ * @retval false  a send is pending, or the receiver is up: nothing
+ *                written to the chip; or the
  *                SAR read failed: both TC_SARL bytes 0x00 (a failed
  *                read per the OSAL) or 0xFF (a bus returning all
  *                ones); or a transfer the port reports failed

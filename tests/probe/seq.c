@@ -71,6 +71,7 @@
 #define CHECK_REASON_MAX 512
 #include "../common/check.h"
 #include "repro.h"
+#include "dieread.h"
 #include "../emulation/stub.h"
 
 #define CLOCK_MASK   ((1ull << DW1000_TIME_CLOCK_BITS) - 1)
@@ -265,9 +266,15 @@ static unsigned nlines;
 static char     end_line[DW1000_PROBE_RECORD_MAX];
 static unsigned end_lines;
 
+/* SEQTX lines collected since the step cleared the count: the frame the
+ * next TRXOFF goes before (__wrap__dw1000_txrx_off()). */
+static unsigned seqtx_lines;
+
 static void
 collect(const char *line)
 {
+    if (strncmp(line, "SEQTX ", 6) == 0)
+	seqtx_lines++;
     if (strncmp(line, "END ", 4) == 0) {
 	snprintf(end_line, sizeof(end_line), "%s", line);
 	end_lines++;
@@ -490,6 +497,62 @@ line_check(const char *l, unsigned i)
 }
 
 static struct stub stub;
+
+/* How long the receiver had listened at the last TRXOFF before frame k,
+ * in microseconds, as the model saw it, for the frames of a step that
+ * sets listen_watch: _dw1000_txrx_off(), which the inline
+ * dw1000_txrx_off() calls, taken by the linker (-Wl,--wrap=
+ * _dw1000_txrx_off, tests/tests-probe.sh). UINT32_MAX where the
+ * receiver was down. */
+static bool     listen_watch;
+static uint32_t listened_us[FRAMES_MAX];
+
+void __real__dw1000_txrx_off(dw1000_t *dw, uint32_t clear);
+void __wrap__dw1000_txrx_off(dw1000_t *dw, uint32_t clear);
+
+void
+__wrap__dw1000_txrx_off(dw1000_t *dw, uint32_t clear)
+{
+    uint64_t on, off;
+
+    if (listen_watch && seqtx_lines < FRAMES_MAX) {
+	const bool up = dw1000_emulation_rx_state(g_emulation, &on, &off);
+
+	listened_us[seqtx_lines] = up && on != UINT64_MAX
+	    ? (uint32_t)(on * 1000000u / DW1000_TIME_CLOCK_HZ) : UINT32_MAX;
+    }
+    __real__dw1000_txrx_off(dw, clear);
+}
+
+/* Under rxon a cycle's first frame follows a receiver that listened a
+ * gap, as every other frame does: the die read before it takes the
+ * receiver down, starts it again and waits a gap. */
+static const char *
+step_rxon_first_listened(void)
+{
+    const unsigned per = sizeof(cycle_kinds) - 1;
+    const struct dw1000_probe_seq_params p = params(CYCLES, true, true);
+
+    stub_reset(&stub);
+    nlines = 0;
+    seqtx_lines = 0;
+    for (unsigned k = 0; k < FRAMES_MAX; k++)
+	listened_us[k] = UINT32_MAX;
+    listen_watch = true;
+    const struct dw1000_probe_seq_send_result r =
+	dw1000_probe_seq_send_run(&dw, &p, "sender", collect);
+    listen_watch = false;
+
+    if (r.failed)
+	return REASON("refused, %d", (int)r.refusal);
+    for (unsigned c = 1; c < CYCLES; c++)
+	if (listened_us[c * per] == UINT32_MAX ||
+	    listened_us[c * per] < p.gap_us)
+	    return REASON("cycle %u's first frame after %" PRIu32 " us of "
+			  "listening, wanted the gap, %" PRIu32 " us", c,
+			  listened_us[c * per], p.gap_us);
+    return NULL;
+}
 
 static const char *
 step_cycle(void)
@@ -1008,6 +1071,7 @@ main(int argc, char *argv[])
     }
     emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
     g_emulation = emulation;
+    die_watch_emulation = emulation;
     ioline_irq.emulation   = emulation;
     ioline_reset.emulation = emulation;
     spi.emulation          = emulation;
@@ -1022,6 +1086,8 @@ main(int argc, char *argv[])
     step("the parser of the leads and sweeps", step_parse_ms());
     step("sender: every cycle's frames, in order", step_cycle());
     step("sender: the receiver never on", step_never_on());
+    step("sender: rxon, a cycle's first frame after a gap listening",
+	 step_rxon_first_listened());
     step("sender: the frames of a cycle, and the cycles that wrap",
 	 step_cycle_frames());
     step("sender: a swept D within the airtime refused",
@@ -1045,6 +1111,9 @@ main(int argc, char *argv[])
     dw1000_emulation_destroy(emulation);
     close(stub.fd);
     unlink(sockpath);
+    step("every die value read with the chip idle, 1 ms after the receiver"
+	 " stopped", die_watch_verdict(&die_watch_all, 1, reason,
+				       sizeof(reason)));
     step("cleanup", (rmdir(dir) == 0 && stat(dir, &st) < 0 && errno == ENOENT)
 		    ? NULL : REASON("%s is still there", dir));
 

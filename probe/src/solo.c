@@ -60,6 +60,10 @@
  * dropped is still pending then, and a pass sights it. */
 #define SOLO_DEFER_US       100U
 
+/* tx --io: past a read's millisecond with the receiver down, the room it
+ * needs before the next slot: the read's SPI and the receiver's start. */
+#define SOLO_IO_GUARD_US    400U
+
 /* After the tx role's last frame has had its retry lead and its
  * airtime, how long its completions get to be reported: slack for the
  * host to take the last interrupt, not a measured bound. */
@@ -102,6 +106,14 @@ struct sampler {
                                                last ran the pass       */
     bool                        rx;         /* the rx role: its lines
                                                carry the run's progress */
+    bool                        restart;    /* the receiver listens
+                                               through the run: a read
+                                               takes it down and starts
+                                               it again               */
+    bool                        after_send; /* a sample due is taken
+                                               after a send alone      */
+    dw1000_time_t               down_since; /* the receiver down since,
+                                               for the read (capture.h) */
     struct dw1000_probe_rx_progress rx_base;  /* the counts at its start */
 };
 
@@ -130,6 +142,21 @@ elapsed_ds(const struct sampler *s, dw1000_time_t now)
     return (uint32_t)((now - s->start) / 100000u);
 }
 
+/* One reading through _dw1000_probe_die_read(): the chip IDLE, a
+ * millisecond after the receiver stopped, the receiver taken down for it
+ * and, under @p restart, started again. */
+static bool
+sampler_read(struct sampler *s, bool restart, int16_t *temp, uint16_t *vbat)
+{
+    struct dw1000_probe_die die;
+
+    if (!_dw1000_probe_die_read(s->dw, s->down_since, restart, &die))
+        return false;
+    *temp = die.temp;
+    *vbat = die.vbat;
+    return true;
+}
+
 /* The opening and closing readings, outside the sends. A send can still
  * read as pending there, the last one dropped and never sighted since:
  * a pass sights it, and the dropped-send check wants two sightings an
@@ -137,38 +164,35 @@ elapsed_ds(const struct sampler *s, dw1000_time_t now)
  * False when the read was still refused; the outputs are then as they
  * were. */
 static bool
-read_die(dw1000_t *dw, int16_t *temp, uint16_t *vbat)
+read_die(struct sampler *s, bool restart, int16_t *temp, uint16_t *vbat)
 {
     bool read = false;
 
     for (int i = 0 ; i < 4 && !read ; i++) {
         if (i > 0)
-            _dw1000_probe_events_sleep(dw, dw1000_now() + 2000);
-        if (dw1000_tx_is_pending(dw))
-            _dw1000_probe_events_pass(dw);
-        read = dw1000_read_temp_vbat(dw, temp, vbat);
+            _dw1000_probe_events_sleep(s->dw, dw1000_now() + 2000);
+        read = sampler_read(s, restart, temp, vbat);
     }
     return read;
 }
 
-/* A reading, unless a send is pending: dw1000_read_temp_vbat() requires
- * no chip state and leaves receptions intact, so the receiver is not
- * idled around it, but it refuses while a delayed send waits for its
- * time, or is on the air, until the driver has seen it over. The
- * pending query reads the driver's record, which only a sighting ends:
- * a dropped send raises no interrupt, so a last send dropped with
- * nothing after it would put the sample off for ever. A pass sights
- * it. @p read says whether the driver gave a reading: it refuses a
- * failed SAR read or SPI transfer, and leaves the outputs as they were. */
+/* A reading, unless a send is pending: the read refuses while a delayed
+ * send waits for its time, or is on the air, until the driver has seen
+ * it over. The pending query reads the driver's record, which only a
+ * sighting ends: a dropped send raises no interrupt, so a last send
+ * dropped with nothing after it would put the sample off for ever. A
+ * pass sights it. @p read says whether a reading was taken: the driver
+ * refuses a failed SAR read or SPI transfer, and the outputs are then as
+ * they were. */
 static bool
-read_die_idle(dw1000_t *dw, int16_t *temp, uint16_t *vbat, bool *read)
+read_die_idle(struct sampler *s, int16_t *temp, uint16_t *vbat, bool *read)
 {
     bool idle;
 
-    if (dw1000_tx_is_pending(dw))
-        _dw1000_probe_events_pass(dw);
-    idle = !dw1000_tx_is_pending(dw);
-    *read = idle && dw1000_read_temp_vbat(dw, temp, vbat);
+    if (dw1000_tx_is_pending(s->dw))
+        _dw1000_probe_events_pass(s->dw);
+    idle = !dw1000_tx_is_pending(s->dw);
+    *read = idle && sampler_read(s, s->restart, temp, vbat);
     return idle;
 }
 
@@ -219,11 +243,14 @@ sample_emit(struct sampler *s, dw1000_time_t now,
 
 /* Takes and emits the opening sample, at elapsed 0. @p rx_base, for the
  * rx role only (NULL otherwise), holds the reception counts at the run's
- * start, from which its lines count. */
+ * start, from which its lines count. With @p restart the receiver
+ * listens through the run, and each read takes it down and starts it
+ * again; without, it stays down from the opening read on, so that the
+ * reads after it wait for nothing. */
 static void
 sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
               dw1000_probe_role_t role, const char *node_name,
-              const struct dw1000_probe_rx_progress *rx_base,
+              const struct dw1000_probe_rx_progress *rx_base, bool restart,
               void (*emit_line)(const char *line))
 {
     int16_t  temp;
@@ -240,10 +267,15 @@ sampler_start(struct sampler *s, dw1000_t *dw, uint32_t interval_ms,
     s->send_over   = 0;
     s->passed      = 0;
     s->rx          = rx_base != NULL;
+    s->restart     = restart;
+    s->after_send  = false;
+    s->down_since  = DW1000_PROBE_DIE_DOWN_UNKNOWN;
     if (rx_base != NULL)
         s->rx_base = *rx_base;
 
-    const bool read = read_die(dw, &temp, &vbat);
+    const bool read = read_die(s, restart, &temp, &vbat);
+    if (!restart)
+        s->down_since = 0;
     s->start = dw1000_now();
     s->next  = s->start + s->interval_us;
     if (read)
@@ -268,7 +300,7 @@ sampler_due(struct sampler *s, dw1000_time_t *at,
     if (now < s->next)
         return false;
 
-    if (!read_die_idle(s->dw, temp, vbat, &read)) {
+    if (!read_die_idle(s, temp, vbat, &read)) {
         s->deferred = true;
         return false;
     }
@@ -318,7 +350,7 @@ sampler_end(struct sampler *s)
     int16_t  temp;
     uint16_t vbat;
 
-    if (read_die(s->dw, &temp, &vbat))
+    if (read_die(s, s->restart, &temp, &vbat))
         sample_emit(s, dw1000_now(), temp, vbat);
 }
 
@@ -367,14 +399,15 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
             }
             return;
         }
-        if (sampler_due(s, &at, &temp, &vbat)) {
+        if (!s->after_send && sampler_due(s, &at, &temp, &vbat)) {
             sample_emit(s, at, temp, vbat);
             now = dw1000_now();
             if (now >= deadline)
                 return;
         }
 
-        dw1000_time_t until = sampler_wake(s, now);
+        dw1000_time_t until = s->after_send ? deadline
+                                            : sampler_wake(s, now);
         if (s->deferred)
             until = s->send_over > now ? s->send_over : now + SOLO_DEFER_US;
         if (!before_send || until < deadline) {
@@ -400,15 +433,24 @@ sampler_wait_until(struct sampler *s, dw1000_time_t deadline,
  * for the send costs the next one nothing: until it is over, the next
  * send would be refused as busy, or take its completion over. A sample
  * still put off (a send not yet sighted over) stays due for the next
- * wait. */
+ * wait.
+ *
+ * Under s->after_send (tx --io) this is the one place a due sample is
+ * taken, and only when the read, its millisecond with the receiver down
+ * and SOLO_IO_GUARD_US more end before @p next_slot, the earliest the
+ * next send can come: otherwise it stays due for a later send. */
 static void
-sampler_after_send(struct sampler *s)
+sampler_after_send(struct sampler *s, dw1000_time_t next_slot)
 {
     dw1000_time_t at;
     int16_t       temp;
     uint16_t      vbat;
 
     if (dw1000_now() < s->next)
+        return;
+    if (s->after_send &&
+        dw1000_now() + DW1000_PROBE_DIE_RXOFF_US + SOLO_IO_GUARD_US >
+        next_slot)
         return;
     while (dw1000_tx_is_pending(s->dw) && dw1000_now() < s->send_over) {
         _dw1000_probe_events_wait(s->dw, s->send_over);
@@ -705,9 +747,10 @@ tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
      * back up after every frame and every completion, and each send
      * idles it before anything it writes, so before the read that
      * dates it. A receiver that does not start fails the run, nothing
-     * sent, and no sample taken. Under io the opening sample follows the
-     * start, so that every sample of the run is read with the receiver
-     * on. */
+     * sent, and no sample taken. Under io each sample takes the
+     * receiver down for its read, a millisecond after the stop, and
+     * starts it again: the opening one after the start, the others
+     * after a send far enough from the next slot (sampler_after_send()). */
     if (p->io) {
         if (dw1000_rx_start(dw, DW1000_RX_IMMEDIATE) < 0) {
             if (p->cpu_busy_us != 0)
@@ -719,7 +762,9 @@ tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
             return result;
         }
     }
-    sampler_start(&s, dw, interval_ms, role, node_name, NULL, emit_line);
+    sampler_start(&s, dw, interval_ms, role, node_name, NULL, p->io != 0,
+                  emit_line);
+    s.after_send = p->io != 0;
 
     /* A fixed threshold, not a collision test: a frame that comes to its
      * send later than this after its slot is still pending when the next
@@ -794,7 +839,7 @@ tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
         default:                      result.refused++; break;
         }
 
-        sampler_after_send(&s);
+        sampler_after_send(&s, t0 + (dw1000_time_t)(i + 1) * gap_us);
     }
 
     /* The last completions, before the closing sample and the count: the
@@ -812,9 +857,9 @@ tx_run(dw1000_t *dw, dw1000_probe_role_t role, long count, uint32_t gap_us,
         _dw1000_probe_events_wait(dw, deadline);
     }
 
-    /* The closing sample is read before the receiver stops, which is
-     * stopped before the stress is joined, so that nothing heard while
-     * the stress winds down is counted. */
+    /* The closing sample, the receiver stopped for its read and started
+     * again, then stopped before the stress is joined, so that nothing
+     * heard while the stress winds down is counted. */
     if (p->io) {
         _dw1000_probe_events_poll(dw);
         sampler_end(&s);
@@ -944,8 +989,11 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     }
 
     /* From the receiver's start: the listening is what the seconds are
-     * for. The opening sample follows, with the receiver on like every
-     * other of the run, and the sampling slots count from it. */
+     * for. The opening sample follows, and the sampling slots count from
+     * it. Each sample takes the receiver down for its read, a
+     * millisecond after the stop, and starts it again; single buffered,
+     * one that finds it stopped by a frame leaves it to the re-arm
+     * below. */
     seen = rx_before;
     const dw1000_time_t listen_from = dw1000_now();
     dw1000_time_t end = listen_from + (dw1000_time_t)seconds * 1000000u;
@@ -955,7 +1003,7 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
         .overruns = ovrr_before,
     };
     sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_RX,
-                  node_name, &base, emit_line);
+                  node_name, &base, true, emit_line);
 
     for (;;) {
         dw1000_time_t at;
@@ -998,8 +1046,9 @@ rx_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
         _dw1000_probe_events_wait(dw, until);
     }
 
-    /* The closing sample with the receiver still on, then stop listening
-     * and count: a frame delivered after this is not this run's. */
+    /* The closing sample, the receiver stopped for its read and started
+     * again, then stop listening and count: a frame delivered after this
+     * is not this run's. */
     _dw1000_probe_events_poll(dw);
     sampler_end(&s);
     dw1000_txrx_off(dw);
@@ -1100,7 +1149,7 @@ temperature_run(dw1000_t *dw, uint32_t seconds, uint32_t interval_ms,
     dw1000_txrx_off(dw);
 
     sampler_start(&s, dw, interval_ms, DW1000_PROBE_ROLE_TEMPERATURE,
-                  node_name, NULL, emit_line);
+                  node_name, NULL, false, emit_line);
 
     if (settle != NULL) {
         temperature_settle(&s, settle, &result);

@@ -388,7 +388,7 @@ probe --node=rpi-d --settle temperature        # settled idle, or 15 min
 
 How soon after the receiver stops does a die read hold?
 \texttt{temperature --rxoff=N} answers it: N repetitions, each a cycle per delay, \qty{0}{\us}, \qty{50}{\us}, \qty{200}{\us}, \qty{1}{\ms}, \qty{20}{\ms}, then \qty{200}{\ms}, the reference.
-A cycle starts the receiver, keeps it on \qty{20}{\ms}, reads the die with it on, takes it down as the initiator does (the event pass, then \texttt{TRXOFF}) and reads again once the delay has passed:
+A cycle starts the receiver, keeps it on \qty{20}{\ms}, reads the die with it on (a read the driver refuses, so its keys print \texttt{-}), takes it down (the event pass, then \texttt{TRXOFF}) and reads again once the delay has passed:
 
 \begin{lstlisting}[style=out]
 rx start - 20 ms on - read - pass - TRXOFF - delay - read
@@ -397,6 +397,7 @@ rx start - 20 ms on - read - pass - TRXOFF - delay - read
 
 Each off read thus follows the same history.
 A delay below \qty{2}{\ms} is waited on the clock, a longer one asleep, and every read says the time the host measured, so a run shows how near each delay a host came.
+It is the one role that reads sooner than \qty{1}{\ms} after the stop, on purpose: every other die value is read with the chip idle, at least \qty{1}{\ms} after the receiver stopped (\cref{sec:output-temp}).
 The lines are \texttt{RXOFF} (\cref{sec:output-temp}).
 
 \begin{lstlisting}[style=sh]
@@ -405,7 +406,7 @@ probe --node=rpi-d --rxoff=100 temperature     # 100 RXOFF lines, ~35 s
 
 A ranging pair settles with its own exchanges.
 \texttt{twr init --settle} runs exchanges, uncounted and not recorded, until both dies have settled under the same rule (\texttt{--settle-*}), then its warm-up and its counted exchanges.
-Its own die's series is its reading of each exchange, taken with the receiver down; the responder's is the one each REPORT brings.
+Its own die's series is its reading of each exchange, taken \qty{1}{\ms} after its receiver stopped; the responder's is the one each REPORT brings, read after the exchange before.
 Each die is sampled once a second, the first exchange after each second taking its reading; a die whose reading an exchange did not bring is sampled on the next, and one with no reading at all (nobody answering) gives up by the clock.
 Each closed window is a \texttt{SETTLE} line naming its die, \texttt{die=init} or \texttt{die=resp}.
 The warm-up and the counted exchanges follow whatever the verdict, and the \texttt{STATS} line counts the frames of those alone.

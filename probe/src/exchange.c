@@ -1102,24 +1102,17 @@ listen_before(dw1000_t *dw, dw1000_time_t at,
 /* Answer one POLL: the RESPONSE, then (four-frame) the FINAL, then the
  * REPORT. @p twrr arrives holding what the POLL alone says and leaves
  * holding what was heard and sent, for the line the caller emits once
- * this returns: nothing is written inside the exchange. */
+ * this returns: nothing is written inside the exchange. REPORT carries
+ * @p die, the reading taken after the previous exchange's REPORT (the
+ * caller's): none read, the frame carries zeros rather than stack
+ * contents and REPORT_HAS_DIE stays clear. */
 static enum resp_outcome
 resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
-           const struct rx_capture *poll, struct dw1000_probe_twrr *twrr)
+           const struct rx_capture *poll, const struct dw1000_probe_die *die,
+           struct dw1000_probe_twrr *twrr)
 {
     const bool     ss       = p->ss;
     const uint16_t own_addr = p->own_addr;
-
-    /* The die at the attempt, for REPORT. No send of this end is
-     * pending here, the poll just received; should the read still be
-     * refused, the frame carries zeros rather than stack contents and
-     * REPORT_HAS_DIE stays clear. The chip's state just before it
-     * travels with it, so that a reading taken with the receiver on
-     * is told apart. */
-    int16_t  temp = 0;
-    uint16_t vbat = 0;
-    uint8_t  pmsc = _dw1000_probe_die_pmsc(dw);
-    bool     have_die = dw1000_read_temp_vbat(dw, &temp, &vbat);
 
     uint32_t xseq = twrr->xseq;
     uint16_t poll_src = get_u16le(&poll->data[7]);
@@ -1138,7 +1131,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     }
     twrr->sent = DW1000_PROBE_TWRR_SENT_RESPONSE;
 
-    uint32_t present = have_die ? (REPORT_HAS_DIE | REPORT_HAS_DIE_PMSC) : 0;
+    uint32_t present = die->read ? (REPORT_HAS_DIE | REPORT_HAS_DIE_PMSC) : 0;
     uint64_t t_rf    = 0;
 
     if (!ss) {
@@ -1161,8 +1154,10 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
 
     uint8_t report_buf[FRAME_HDR_LEN + REPORT_LEN];
     const struct report_fields fields = {
-        .t_sr = t_sr, .t_rf = t_rf, .temp = temp, .vbat = vbat,
-        .rx = rx, .fp = fp, .present = present, .die_pmsc = pmsc,
+        .t_sr = t_sr, .t_rf = t_rf,
+        .temp = die->read ? die->temp : 0, .vbat = die->read ? die->vbat : 0,
+        .rx = rx, .fp = fp, .present = present,
+        .die_pmsc = die->read ? die->pmsc : 0,
         .reply = p->reply, .reply_us = p->reply_us,
     };
     report_encode(report_buf, xseq, poll_src, own_addr, poll, &fields);
@@ -1327,6 +1322,7 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
         .run  = _dw1000_probe_run_id(),
     };
     struct dw1000_probe_twr_resp_result result = { .failed = false };
+    struct dw1000_probe_die die = { .read = false };
     struct dw1000_probe_params ran;
     char line[DW1000_PROBE_RECORD_MAX];
     char twrr_line[DW1000_PROBE_TWRR_MAX];
@@ -1387,12 +1383,20 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
             .reply_us = params->reply_us,
         };
 
-        switch (resp_serve(dw, params, &poll, &twrr)) {
+        switch (resp_serve(dw, params, &poll, &die, &twrr)) {
         case RESP_ANSWERED:      result.answered++;      break;
         case RESP_REPORT_FAILED: result.report_failed++; break;
         case RESP_LATE:          result.reply_late++;    break;
         case RESP_DROPPED:       break;
         }
+
+        /* The die for the next exchange's REPORT, read once this one
+         * is over, the receiver down a millisecond: a reading inside
+         * the exchange would hold up the reply, or be taken with the
+         * receiver just stopped. So REPORT carries a value one exchange
+         * old, and the first REPORT of a run none. */
+        (void)_dw1000_probe_die_read(dw, DW1000_PROBE_DIE_DOWN_UNKNOWN,
+                                     false, &die);
 
         /* One line per POLL heard, once the exchange is over: through
          * the caller's buffer, like every line of a run. The CIR lines
@@ -1550,12 +1554,14 @@ exchange_finish(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
 /* Run the initiator's exchange @p xseq, the number on the wire: POLL,
  * RESPONSE, FINAL, REPORT, and this end's die, into @p rec (cleared
  * first, its seq @p seq, 0 for an uncounted one), and the host time the
- * POLL had left by into @p poll_at (untouched when it did not leave).
- * The POLL of an exchange not @p counted says so. */
+ * POLL had left by into @p poll_at (untouched when it did not leave),
+ * and the host time the exchange was over by, before the die read, into
+ * @p ended. The POLL of an exchange not @p counted says so. */
 static void
 attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
         uint32_t xseq, uint32_t seq, bool counted,
-        struct dw1000_probe_record *rec, dw1000_time_t *poll_at)
+        struct dw1000_probe_record *rec, dw1000_time_t *poll_at,
+        dw1000_time_t *ended)
 {
     const bool     ss        = params->ss;
     const uint16_t own_addr  = params->own_addr;
@@ -1594,24 +1600,20 @@ attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
 
     /* This end's die, in every record, read once the exchange is
      * over rather than between its frames, with the chip's state
-     * just before it. The receiver comes down first: a wait that
-     * timed out leaves it listening (WAIT4RESP, then the rx_timeout
-     * callback's re-arm), and so does double buffering, and a reading
-     * taken while it listens is not one of the die or the supply. The
-     * next send takes it down anyway (frame_send_at()); the pass first,
-     * for the reason given there. */
-    _dw1000_probe_events_pass(dw);
-    dw1000_txrx_off(dw);
-    int16_t  temp;
-    uint16_t vbat;
-    bool     read;
-    uint8_t  pmsc = _dw1000_probe_die_pmsc(dw);
-    read = dw1000_read_temp_vbat(dw, &temp, &vbat);
-    if (read) {
-        rec->init_die_pmsc = pmsc;
+     * just before it, a millisecond after the receiver stopped: a wait
+     * that timed out leaves it listening (WAIT4RESP, then the
+     * rx_timeout callback's re-arm), and so does double buffering. The
+     * millisecond comes out of the gap, which follows. The next send
+     * would take the receiver down anyway (frame_send_at()). */
+    struct dw1000_probe_die die;
+
+    *ended = dw1000_now();
+    if (_dw1000_probe_die_read(dw, DW1000_PROBE_DIE_DOWN_UNKNOWN, false,
+                               &die)) {
+        rec->init_die_pmsc = die.pmsc;
         rec->present      |= DW1000_PROBE_F_INIT_DIE_PMSC;
-        rec->init_temp = temp;
-        rec->init_vbat = vbat;
+        rec->init_temp = die.temp;
+        rec->init_vbat = die.vbat;
         rec->present  |= DW1000_PROBE_F_INIT_TEMP | DW1000_PROBE_F_INIT_VBAT;
     }
 }
@@ -1634,15 +1636,16 @@ before_attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
 }
 
 /* After an attempt and what the caller made of it: the gap, from the end
- * of the exchange, the CIR lines written inside it (none for an exchange
- * not @p counted), unless @p last; under a listen before the POLL, its
- * end is the listen's to wait for. Returns the gap's end. */
+ * of the exchange (@p ended, before the die read, whose millisecond the
+ * gap holds), the CIR lines written inside it (none for an exchange not
+ * @p counted), unless @p last; under a listen before the POLL, its end
+ * is the listen's to wait for. Returns the gap's end. */
 static dw1000_time_t
 after_attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
-              bool last, bool counted,
+              dw1000_time_t ended, bool last, bool counted,
               const struct dw1000_probe_origin *origin)
 {
-    const dw1000_time_t gap_end = dw1000_now() + params->gap_us;
+    const dw1000_time_t gap_end = ended + params->gap_us;
 
     if (!last) {
         if (counted)
@@ -1673,11 +1676,11 @@ settle_phase(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
     dw1000_probe_settle_pair_start(&pair, &params->settle_params);
     while (!dw1000_probe_settle_pair_done(&pair)) {
         struct dw1000_probe_record rec;
-        dw1000_time_t poll_at = 0;
+        dw1000_time_t poll_at = 0, ended;
         char line[DW1000_PROBE_RECORD_MAX];
 
         before_attempt(dw, params, *gap_end);
-        attempt(dw, params, n, 0, false, &rec, &poll_at);
+        attempt(dw, params, n, 0, false, &rec, &poll_at, &ended);
         n++;
 
         const bool have[DW1000_PROBE_SETTLE_DIE__COUNT] = {
@@ -1705,7 +1708,7 @@ settle_phase(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
 
         /* Never the last exchange: the warm-up or the counted ones
          * follow. */
-        *gap_end = after_attempt(dw, params, false, false, origin);
+        *gap_end = after_attempt(dw, params, ended, false, false, origin);
     }
     result->settle_init = pair.rule[DW1000_PROBE_SETTLE_DIE_INIT].state;
     result->settle_resp = pair.rule[DW1000_PROBE_SETTLE_DIE_RESP].state;
@@ -1778,7 +1781,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
 
     for (i = 0; i < total; i++) {
         struct dw1000_probe_record rec;
-        dw1000_time_t poll_at = 0;
+        dw1000_time_t poll_at = 0, ended;
         const bool    counted = (i >= warmup);
 
         before_attempt(dw, params, gap_end);
@@ -1787,7 +1790,7 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
          * the header carries it. */
         attempt(dw, params, settled + (uint32_t)i,
                 (uint32_t)(counted ? i - warmup : 0), counted, &rec,
-                &poll_at);
+                &poll_at, &ended);
 
         if (counted) {
             if (have_prev && poll_at - prev_at < DW1000_PROBE_POLL_IVL_MAX_US)
@@ -1802,8 +1805,8 @@ dw1000_probe_twr_init_run(dw1000_t *dw,
             emit_line(line);
         }
 
-        gap_end = after_attempt(dw, params, i + 1 >= total, counted,
-                                &origin);
+        gap_end = after_attempt(dw, params, ended, i + 1 >= total,
+                                counted, &origin);
     }
 
     stats_emit(dw, result.attempted, result.ok, &ivl, &origin, emit_line);

@@ -866,7 +866,8 @@ under a presence bit of its own.
 Then `resp_die_pmsc= init_die_pmsc=`: `PMSC_STATE` read just before
 each end's temperature and voltage read, present when that read is.
 A read with the receiver on returns values that are not the die's or
-the supply's, so the record says which reads met it. The responder's
+the supply's: the driver refuses one, and the probe reads with the
+chip idle, so a value comes with `PMSC_STATE` 1. The responder's
 travels in the unused bits 8 to 12 of REPORT's presence word, under
 bit 6, which keeps REPORT at 48 payload octets: a REPORT of a probe
 without the field parses, with the state absent.
@@ -1087,27 +1088,62 @@ between channels: give such a run its own `--antenna-delay`.
 **Temperature is absolute, by construction.** DW1000 die temperature is
 absolute only after the OTP calibration reading is applied, and the
 driver applies it, so reporting one node's reading alongside another's
-is a claim the driver already supports. Note that
-`dw1000_read_temp_vbat()` returns `bool` and refuses (false, nothing
-written to the chip) while a send is pending, so `-` in a temperature or
-voltage field means the value never travelled (a peer's reading absent
-from a REPORT frame) or that the read was refused: the responder reads
-once, when it has just received the POLL, and the initiator once, when
-its exchange is over, its receiver taken down first, and neither
-retries. Each read is preceded by a `SYS_STATE` read whose
-`PMSC_STATE` the record carries (`resp_die_pmsc`, `init_die_pmsc`).
+is a claim the driver already supports.
 
-The initiator reads one SPI access after `TRXOFF`, and nothing yet
-shows a read that early holds. `temperature --rxoff` is the
-measurement: it reads after a set of delays from the receiver's stop
-(0, 50 us, 200 us, 1 ms, 20 ms) against a reference 200 ms after it,
-every read after the same history (20 ms on, a read, the pass,
-`TRXOFF`), so that the delay is the only difference between them. The
-short delays are spun on the clock rather than slept, because a sleep
-on a Pi overshoots a 50 us delay by more than the delay, and every
-read carries the time the host measured, so a run says how close it
-came. The role's other readings are radio stopped, which the reference
-is.
+**A die value is read with the chip idle, a millisecond after the
+receiver stopped.** A read with the receiver on returns VBAT hundreds
+of millivolts low and the temperature degrees high, and the offset
+outlasts the receiver: on one node VBAT read a median 393 mV low 6 us
+after the stop and within 100 mV after 205 us, and no node was off from
+1 ms (`DW1000.md`, "VBAT reads low for a while after the receiver
+stops, on some chips"). So every value the probe prints or feeds a rule comes from one
+helper, `_dw1000_probe_die_read()` (`capture.c`): the events pass, the
+receiver taken down if it is up (RX or RX WAIT), a wait until 1 ms
+after its stop, the read if the chip is still IDLE, and the receiver
+started again where the role listens through the run. The driver
+refuses a read with the receiver up, or while a send is pending
+(`dw1000_read_temp_vbat()`), so `-` in a temperature or voltage field
+means the value never travelled or the read was refused; only the
+opening and closing samples retry. Each read is preceded by a
+`SYS_STATE` read whose `PMSC_STATE` the record carries
+(`resp_die_pmsc`, `init_die_pmsc`): 1, IDLE, wherever a value is.
+
+Where each role reads:
+
+| Role                    | When                                        | The receiver               |
+| ----------------------- | ------------------------------------------- | -------------------------- |
+| `twr resp`              | 1 ms after its REPORT, sent in the next one | down, up again for a POLL  |
+| `twr init`              | once its exchange is over, inside the gap   | down until its next POLL   |
+| `rx`                    | each sample, the opening and closing too    | down, then started again   |
+| `dsend --io`            | after a send, the next slot clear           | down, then started again   |
+| `seq send --rxon`       | before each cycle, a gap before its frame   | down, then started again   |
+| `tx`, `dsend`, `temperature`, `check` | each sample                   | down for the whole run     |
+
+**The responder's die is one exchange old.** Read inside the exchange,
+it would hold up the reply or be taken with the receiver just stopped;
+so it is read 1 ms after the REPORT goes and travels in the next
+exchange's REPORT. The first REPORT of a run carries none. The
+initiator's read takes its millisecond out of the gap, which counts
+from the exchange's end, not from the read. `dsend --io` takes a sample
+only when the read, its millisecond and `SOLO_IO_GUARD_US` (400 us) end
+before the next slot, so a gap under 1.4 ms samples at its start and
+end alone. `seq send --rxon` waits one gap after the read, so that a
+cycle's first frame follows a receiver that listened as long as before
+every other frame. On the Pi no stop for the die goes between a listen
+and a send: a frame over 41 octets sent more than some 100 us after a
+`TRXOFF` is at risk (`DW1000.md`, "A long frame sent more than about
+100 µs after a TRXOFF loses its data").
+
+`temperature --rxoff` is the one role that reads early on purpose, the
+measurement behind the rule: it reads after a set of delays from the
+receiver's stop (0, 50 us, 200 us, 1 ms, 20 ms) against a reference
+200 ms after it, every read after the same history (20 ms on, the pass,
+`TRXOFF`), so that the delay is the only difference between them. Its
+read with the receiver on is the driver's to refuse, and prints `-`.
+The short delays are spun on the clock rather than slept, because a
+sleep on a Pi overshoots a 50 us delay by more than the delay, and
+every read carries the time the host measured, so a run says how close
+it came.
 
 ## Interface
 
@@ -1496,7 +1532,7 @@ option, a frame received since the reset:
 | `rxstart_nosync` | `dw1000_rx_start`                            | the same with `DW1000_RX_NO_DBLBUFF_SYNC`        |     3 |
 | `drift`          | `dw1000_rx_get_clock_drift`                  | `RX_TTCKI`, `RX_TTCKO`                           |    10 |
 | `power`          | `dw1000_rx_get_power_estimate`               | the preamble count and the amplitudes            |    25 |
-| `tempvbat`       | `dw1000_read_temp_vbat`                      | its 4 us wait included                           |    22 |
+| `tempvbat`       | `dw1000_read_temp_vbat`                      | `SYS_STATE`, then the read, its 4 us wait included |    27 |
 | `rxframe`        | `dw1000_rx_read_frame_data+dw1000_rx_get_rmarker_time+dw1000_rx_get_power_estimate+dw1000_rx_get_time_tracking+dw1000_rx_get_carrier_drift+dw1000_rx_get_diagnostics` | `capture_rx_frame()`'s calls on 36 octets | 115 |
 | `txframe`        | `dw1000_tx_send`                             | 36 octets, as `tx` sends                         |    44 |
 | `txdone`         | `dw1000_process_events`                      | the pass reporting a send's completion           | count |

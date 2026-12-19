@@ -112,7 +112,7 @@
  * the driver; here it only signals, because the probe's roles take the
  * events themselves, on their own thread (osal.h).
  *
- * The whole run is under alarm(40).
+ * The whole run is under alarm(60).
  */
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -174,7 +174,20 @@ typedef cpu_set_t cpus_t;
 #define CHECK_REASON_MAX 512
 #include "../common/check.h"
 #include "repro.h"
+#include "dieread.h"
 #include "../emulation/stub.h"
+
+/* A step's verdict, and if it passed, the die reads it took: at least
+ * @p min, each with the receiver down a millisecond (dieread.h). */
+static const char *
+watched(const char *why, unsigned min)
+{
+    if (why != NULL)
+	return why;
+    return die_watch_verdict(&die_watch, min, reason, sizeof(reason));
+}
+
+#define WATCHED(min, call) (die_watch_reset(), watched((call), (min)))
 
 
 /*----------------------------------------------------------------------*/
@@ -319,6 +332,12 @@ struct stub {
     /* The last REPORT the node sent, as on the medium, CRC included. */
     uint8_t       report_frame[FRAME_MAX];
     size_t        report_len;
+
+    /* The presence octets (payload 23 and 24) of the REPORTs the node
+     * sent since nreports was cleared, in order: the first REPORTS_MAX. */
+#define REPORTS_MAX 4
+    uint16_t      report_presence[REPORTS_MAX];
+    unsigned      nreports;
 
     /* The source address the stand-in puts in that FINAL, and in the
      * RESPONSE it answers a POLL with: 0 is its own, PEER_ADDR. */
@@ -751,6 +770,11 @@ stub_uwb_io(struct stub *s, const struct sockaddr_un *peer, socklen_t peerlen,
 
 	    s->report_len = len < FRAME_MAX ? len : FRAME_MAX;
 	    memcpy(s->report_frame, in.tx.frame, s->report_len);
+	    if (s->nreports < REPORTS_MAX && len >= 12 + 25)
+		s->report_presence[s->nreports] =
+		    (uint16_t)(in.tx.frame[12 + 23] |
+			       (in.tx.frame[12 + 24] << 8));
+	    s->nreports++;
 	}
 	if (memcmp(in.tx.frame, "dwp", 3) == 0 && in.tx.frame[3] == 'P') {
 	    const size_t len = paylen - (DW1000_DRIVER_PKTMAXLEN_TX -
@@ -1922,14 +1946,58 @@ step_resp_twrr_full(struct stub *s)
 	    return REASON("REPORT's LDE threshold %u (%zu octets, presence"
 			  " 0x%02x), want %u", got, len, f[12 + 23],
 			  (unsigned)init_diag.lde_thresh);
-	/* The die read was made (bit 3), so the chip's state before it
-	 * travels too: bit 6, and a PMSC_STATE (0 to 5) in bits 8-12. */
-	if ((f[12 + 23] & 8u) &&
-	    (!(f[12 + 23] & 64u) || (f[12 + 24] & 0x1Fu) > 5 ||
-	     (f[12 + 24] & 0xE0u)))
-	    return REASON("REPORT's die state: presence 0x%02x%02x",
-			  f[12 + 24], f[12 + 23]);
+	/* The run's first REPORT: no die yet (bit 3), nor its state (bit
+	 * 6); the die read after it goes in the next one's. */
+	if ((f[12 + 23] & (8u | 64u)) || f[12 + 24] != 0)
+	    return REASON("the first REPORT carries a die: presence "
+			  "0x%02x%02x", f[12 + 24], f[12 + 23]);
     }
+    return NULL;
+}
+
+/* The die each REPORT carries is the one read after the previous
+ * exchange's REPORT: the run's first carries none (presence bits 3 and
+ * 6 clear), the second one, read with the chip IDLE (PMSC_STATE 1 in
+ * bits 8-12), the receiver down a millisecond (the watch). Two
+ * single-sided exchanges, their POLLs STUB_DELIVER_GAP_US apart. */
+static const char *
+step_resp_die_carried(struct stub *s)
+{
+    struct dw1000_probe_twr_resp_result r;
+    uint16_t pres[2];
+    unsigned n;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer     = PEER_OFF;
+    s->nreports = 0;
+    pthread_mutex_unlock(&s->lock);
+    model_rx(&init_diag, 0, NULL);
+    enqueue(s, "dwp", 'P', 30, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "dwp", 'P', 31, OWN_ADDR, PEER_ADDR, 12);
+
+    nlines = 0;
+    end_line[0] = '\0';
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(2, true, 0), "T1",
+				  collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    n = s->nreports;
+    pres[0] = s->report_presence[0];
+    pres[1] = s->report_presence[1];
+    pthread_mutex_unlock(&s->lock);
+    dw1000_emulation_rx_default(g_emulation, NULL);
+
+    if (r.polled != 2 || r.answered != 2 || n != 2)
+	return REASON("polled=%u answered=%u, %u REPORTs, wanted 2 2 2",
+		      (unsigned)r.polled, (unsigned)r.answered, n);
+    if (pres[0] & (8u | 64u | 0x1F00u))
+	return REASON("the first REPORT carries a die: presence 0x%04x",
+		      pres[0]);
+    if ((pres[1] & (8u | 64u)) != (8u | 64u) || ((pres[1] >> 8) & 0x1Fu) != 1)
+	return REASON("the second REPORT's die: presence 0x%04x, wanted bits"
+		      " 3 and 6 and PMSC_STATE 1", pres[1]);
     return NULL;
 }
 
@@ -4477,6 +4545,57 @@ realtime_available(void)
     return true;
 }
 
+/* The TEMP lines of lines[]. */
+static unsigned
+temp_lines(void)
+{
+    unsigned n = 0;
+
+    for (unsigned i = 0; i < nlines; i++)
+	if (strncmp(lines[i], "TEMP ", 5) == 0)
+	    n++;
+    return n;
+}
+
+/* dsend --io takes a sample due after a send alone, and only when its
+ * read, the millisecond with the receiver down and SOLO_IO_GUARD_US end
+ * before the next slot. Sent at once, a 1.2 ms gap leaves no room, the
+ * read alone being 1.4 ms: the opening and closing samples only, with
+ * one due every 5 ms, however many sends a loaded host started. A 10 ms
+ * gap leaves room: samples between the sends, and every send started. */
+static const char *
+step_dsend_io_guard(struct stub *s)
+{
+    const struct dw1000_probe_dsend_params io = { .io = DW1000_PROBE_IO_KEEP };
+    const uint8_t keep_on = cfgp->rx_keep_on;
+    struct dw1000_probe_tx_result r;
+    const char *why = NULL;
+    unsigned n;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    pthread_mutex_unlock(&s->lock);
+    cfgp->rx_keep_on = 1;
+
+    nlines = 0;
+    r = dw1000_probe_dsend_run(&dw, 60, 1200, &io, 5, "T1", collect);
+    n = temp_lines();
+    if (r.failed || n != 2)
+	why = REASON("a 1.2 ms gap: failed=%d, %u TEMP lines, wanted 0 2",
+		     (int)r.failed, n);
+
+    nlines = 0;
+    r = dw1000_probe_dsend_run(&dw, 15, 10000, &io, 5, "T1", collect);
+    n = temp_lines();
+    if (why == NULL && (r.failed || r.started != 15 || n < 6))
+	why = REASON("a 10 ms gap: failed=%d started=%u, %u TEMP lines,"
+		     " wanted 0 15 and 6 or more", (int)r.failed,
+		     (unsigned)r.started, n);
+
+    cfgp->rx_keep_on = keep_on;
+    return why;
+}
+
 /* The delayed tx role under its two loads, and how it counts. Without
  * io, frames waiting for the node are not heard. io: refused without
  * the driver's keep-on; with it, heard for the whole run, more frames
@@ -4765,10 +4884,10 @@ collect_pmsc(const char *line)
     collect(line);
 }
 
-/* Every TEMP line of an rx run is read with the receiver on, the opening
- * one after it is started and the closing one before it is stopped, so
- * that the series has no receiver-state step (dw1000_read_temp_vbat():
- * the offset belongs to a receiver-on read, the series stays alike). */
+/* Every TEMP line of an rx run is read with the receiver down a
+ * millisecond (the watch, dieread.h) and made with it listening again:
+ * each read takes it down and starts it again, the opening and the
+ * closing one too. */
 static const char *
 step_rx_temp_receiver_on(struct stub *s)
 {
@@ -5264,10 +5383,11 @@ step_temperature_settle(struct stub *s)
     return NULL;
 }
 
-/* temperature --rxoff: one RXOFF line a repetition; the on read with
- * the receiver listening, every off read with it idle (PMSC_STATE 1),
- * and each after at least its delay; END counts the lines. Zero
- * repetitions are refused, nothing emitted. */
+/* temperature --rxoff: one RXOFF line a repetition; the on read, with
+ * the receiver listening, refused by the driver (its four keys "-"),
+ * every off read with it idle (PMSC_STATE 1), and each after at least
+ * its delay; END counts the lines. Zero repetitions are refused,
+ * nothing emitted. */
 static const char *
 step_temperature_rxoff(struct stub *s)
 {
@@ -5297,13 +5417,15 @@ step_temperature_rxoff(struct stub *s)
 	if (strstr(lines[l], want) != lines[l] ||
 	    strstr(lines[l], " role=temperature ") == NULL)
 	    return REASON("line %u: %s", l + 1, lines[l]);
-	for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
+	if (strstr(lines[l], " on_us=- on_pmsc=- on_temp_cdeg=- on_vbat_mv=- ")
+	    == NULL)
+	    return REASON("the on read not refused: %s", lines[l]);
+	for (size_t i = 1; i < sizeof(reads) / sizeof(reads[0]); i++) {
 	    snprintf(key, sizeof(key), "%s_pmsc", reads[i].name);
 	    const long pmsc = field(lines[l], key);
 
-	    if (i == 0 ? pmsc < 3 || pmsc > 5 : pmsc != 1)
-		return REASON("%s=%ld, want %s: %s", key, pmsc,
-			      i == 0 ? "a receiver state" : "1 (IDLE)",
+	    if (pmsc != 1)
+		return REASON("%s=%ld, want 1 (IDLE): %s", key, pmsc,
 			      lines[l]);
 	    snprintf(key, sizeof(key), "%s_us", reads[i].name);
 	    if (field(lines[l], key) < reads[i].least)
@@ -6441,7 +6563,10 @@ twr_steps(struct stub *s)
     twr_step("a single-buffered responder answers after a foreign frame",
 	     step_resp_after_foreign(s));
     twr_step("responder: a 32-bit xseq",  step_resp_xseq_wide(s));
-    twr_step("responder: TWRR line, FINAL heard", step_resp_twrr_full(s));
+    twr_step("responder: TWRR line, FINAL heard",
+	     WATCHED(1, step_resp_twrr_full(s)));
+    twr_step("responder: REPORT carries the die read after the last one",
+	     WATCHED(2, step_resp_die_carried(s)));
     twr_step("responder: TWRR line, FINAL withheld",
 	     step_resp_twrr_no_final(s));
     twr_step("responder: TWRR line, single-sided", step_resp_twrr_ss(s));
@@ -6463,7 +6588,8 @@ twr_steps(struct stub *s)
     twr_step("responder: the reply time's range", step_resp_reply_range(s));
     twr_step("initiator: the reply mode REPORT brought",
 	     step_init_reply(s));
-    twr_step("initiator: four frames",    step_init_resolves(s));
+    twr_step("initiator: four frames",
+	     WATCHED(1, step_init_resolves(s)));
     twr_step("initiator: --settle, both dies, then the run",
 	     step_init_settle(s));
     twr_step("initiator: interval offset", step_init_interval(s));
@@ -6599,7 +6725,7 @@ main(void)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGALRM, on_alarm);
-    alarm(40);
+    alarm(60);
 
     if (!make_socket_dir("probe", dir, sizeof(dir), sockpath, sizeof(sockpath))) {
 	fprintf(stderr, "exchange: cannot make a socket directory\n");
@@ -6617,6 +6743,7 @@ main(void)
 
     emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
     g_emulation = emulation;
+    die_watch_emulation = emulation;
     ioline_irq.emulation   = emulation;
     ioline_reset.emulation = emulation;
     spi.emulation          = emulation;
@@ -6663,18 +6790,30 @@ main(void)
 	 step_tx_on_air(&stub));
     step("dsend, and late",           step_dsend(&stub));
     step("dsend samples between sends", step_dsend_samples_between_sends(&stub));
-    step("dsend under load",          step_dsend_load(&stub));
+    step("dsend under load", WATCHED(2, step_dsend_load(&stub)));
+    step("dsend --io samples only clear of the next slot",
+	 WATCHED(4, step_dsend_io_guard(&stub)));
     step("rx counts, and rejections", step_rx(&stub));
     step("rx counts an overrun apart, and hears after it",
 	 step_rx_overrun(&stub));
-    step("rx reads every TEMP with the receiver on",
-	 step_rx_temp_receiver_on(&stub));
+    step("rx reads each TEMP with the receiver down, then on again",
+	 WATCHED(3, step_rx_temp_receiver_on(&stub)));
     step("rx ends when settled",      step_rx_settle(&stub));
-    step("temperature samples",       step_temperature(&stub));
+    step("temperature samples", WATCHED(2, step_temperature(&stub)));
     step("temperature ends when settled",
 	 step_temperature_settle(&stub));
-    step("temperature --rxoff reads after each delay, receiver idle",
-	 step_temperature_rxoff(&stub));
+    {
+	/* Its reads come early by design: the watch must see them, and
+	 * they are left out of the whole test's. */
+	const struct die_watch all = die_watch_all;
+	const char *why = step_temperature_rxoff(&stub);
+
+	if (why == NULL && die_watch_all.bad == all.bad)
+	    why = "the watch saw no early read of --rxoff";
+	die_watch_all = all;
+	step("temperature --rxoff reads after each delay, receiver idle",
+	     why);
+    }
     step("an interval below the tick is honoured",
 	 step_short_interval(&stub));
     step("an interval out of range is refused",
@@ -6712,6 +6851,9 @@ main(void)
     close(stub.fd);
 
     unlink(sockpath);
+    step("every die value read with the chip idle, 1 ms after the receiver"
+	 " stopped", die_watch_verdict(&die_watch_all, 1, reason,
+				       sizeof(reason)));
     step("cleanup", (rmdir(dir) == 0 && stat(dir, &st) < 0 && errno == ENOENT)
 		    ? NULL
 		    : REASON("the socket directory %s is still there", dir));

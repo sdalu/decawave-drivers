@@ -87,6 +87,7 @@
 #define CHECK_REASON_MAX 512
 #include "../common/check.h"
 #include "repro.h"
+#include "dieread.h"
 #include "../emulation/stub.h"
 
 #if !defined(DW1000_EMULATION_TEST_HOOKS)
@@ -1334,6 +1335,7 @@ main(void)
 	return 1;
     }
     emulation = dw1000_emulation_create(rsvc, line_cb, NULL);
+    die_watch_emulation = emulation;
     ioline_irq.emulation   = emulation;
     ioline_reset.emulation = emulation;
     spi.emulation          = emulation;
@@ -1354,6 +1356,9 @@ main(void)
     dw1000_emulation_destroy(emulation);
     close(stub.fd);
     unlink(sockpath);
+    step("every die value read with the chip idle, 1 ms after the receiver"
+	 " stopped", die_watch_verdict(&die_watch_all, 1, reason,
+				       sizeof(reason)));
     step("cleanup", (rmdir(dir) == 0 && stat(dir, &st) < 0 && errno == ENOENT)
 		    ? NULL : REASON("%s is still there", dir));
 

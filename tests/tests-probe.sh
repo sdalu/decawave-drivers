@@ -73,6 +73,13 @@
 # argv side: every option of a command line on the PARAMS line made
 # from it.
 #
+# THE DIE READS, in the exchange, seq and check builds: the driver's
+# dw1000_read_temp_vbat() taken through the linker's
+# --wrap=dw1000_read_temp_vbat (tests/probe/dieread.h), every read that
+# gave a value asked of the model whether its receiver was down, and for
+# at least 1 ms. The seq build takes _dw1000_txrx_off() too, for how
+# long the receiver listened before each frame.
+#
 # The exchange test is built three times: plain, with
 # DW1000_WITH_PROFILING, the configuration probe/app/unix/build.sh ships,
 # and with DW1000_WITH_ACCUMULATOR, so that CIR mode compiles and runs:
@@ -137,17 +144,21 @@ for t in format options exchange exchange_profiling exchange_cir \
 			extra="-DDW1000_PROBE_TEST_SPI_LOG=1
 			       -Wl,--wrap=_dw1000_spi_send
 			       -Wl,--wrap=_dw1000_probe_events_sleep
-			       -Wl,--wrap=dw1000_emit" ;;
+			       -Wl,--wrap=dw1000_emit
+			       -Wl,--wrap=dw1000_read_temp_vbat" ;;
     exchange_profiling) file=exchange
 			extra="-DDW1000_WITH_PROFILING=1
-			       -Wl,--wrap=dw1000_emit" ;;
+			       -Wl,--wrap=dw1000_emit
+			       -Wl,--wrap=dw1000_read_temp_vbat" ;;
     exchange_cir)       file=exchange
 			extra="-DDW1000_WITH_ACCUMULATOR=1
 			       -DDW1000_EMULATION_TEST_HOOKS=1
-			       -Wl,--wrap=dw1000_emit" ;;
+			       -Wl,--wrap=dw1000_emit
+			       -Wl,--wrap=dw1000_read_temp_vbat" ;;
     exchange_wake_always) file=exchange
 			extra="-DDW1000_EMULATION_TEST_WAKE_ALWAYS=1
-			       -Wl,--wrap=dw1000_emit" ;;
+			       -Wl,--wrap=dw1000_emit
+			       -Wl,--wrap=dw1000_read_temp_vbat" ;;
     *)                  file=$t
 			extra=         ;;
     esac
@@ -184,6 +195,7 @@ echo "probe: building the seq test, port/emulation, seq.c, $cc"
 mkdir "$tmp/seq.out"
 if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
 	-DDW1000_WITH_TEST_FORCE=1 -Wl,--wrap=dw1000_emit \
+	-Wl,--wrap=dw1000_read_temp_vbat -Wl,--wrap=_dw1000_txrx_off \
 	-o "$tmp/seq" "$top/tests/probe/seq.c" $src $libs \
 	> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"
@@ -258,6 +270,7 @@ if ! $cc $cflags $sfdopt $inc -DDW1000_VERSION_GIT="\"$gitver\"" -pthread \
 	-DDW1000_EMULATION_TEST_HOOKS=1 \
 	-Wl,--wrap=_dw1000_spi_recv -Wl,--wrap=_dw1000_spi_low_speed \
 	-Wl,--wrap=_dw1000_spi_high_speed -Wl,--wrap=dw1000_emit \
+	-Wl,--wrap=dw1000_read_temp_vbat \
 	-o "$tmp/check" "$top/tests/probe/check.c" $src $libs \
 	> "$tmp/build.log" 2>&1; then
     sed 's/^/  /' "$tmp/build.log"

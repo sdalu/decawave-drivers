@@ -329,8 +329,7 @@ struct dw1000_probe_twr_params {
 #define DW1000_PROBE_TWR_REPORT_DELAY_US 2000U
 
 /** @brief What a twr resp host takes from the rx_ok that took a POLL to
- *         the start of its RESPONSE, the die read and the send
- *         included: a bound, not a measurement. A Raspberry Pi answers
+ *         the start of its RESPONSE, the send included: a bound, not a measurement. A Raspberry Pi answers
  *         a POLL in 0.92 ms, the nRF52 boards in 1.49 ms (frame_send()
  *         in exchange.c); two milliseconds covers both. A reply time is
  *         at least one frame's airtime plus this, and at most the frame
@@ -544,8 +543,9 @@ dw1000_probe_twr_resp_run(dw1000_t *dw,
  * exchanges like every other, uncounted and not recorded, run until
  * both dies have settled under @p settle_params or the rule has given
  * up (struct dw1000_probe_settle_pair). This die's series is its own
- * reading of each attempt, taken with the receiver down; the
- * responder's is the one each REPORT brings. Each closed window of
+ * reading of each attempt, a millisecond after its receiver stopped;
+ * the responder's is the one each REPORT brings, read after the
+ * exchange before. Each closed window of
  * either is a `SETTLE` line, `die=init` or `die=resp`, its `elapsed=`
  * from the phase's start; at the default rule at most 32 a die. The
  * warm-up and the counted exchanges follow whatever the verdict, and

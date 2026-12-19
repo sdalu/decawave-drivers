@@ -937,6 +937,15 @@ register takes the write as any other: what the chip does with such a
 reset is not documented, and the count claims nothing of it. It starts
 at 0 with the model and only grows; a reset leaves it.
 
+`dw1000_emulation_rx_state(e, &on_ago, &off_ago)` says whether the
+receiver is up (`RX`, `RX_WAIT`), the device ticks since it last turned
+on (`rx_on_at`) and since it last stopped: left `RX` or `RX_WAIT` for any
+other state, by a `TRXOFF`, a frame, an error, a timeout, a send or a
+reset (`rx_off_at`, noted by `E_SET_STATE()`). `UINT64_MAX` before it
+ever has. Read-only, built without the test hooks too: the probe's tests
+assert with it that a die read met the receiver down a millisecond
+(`tests/probe/dieread.h`).
+
 
 ## Tests
 

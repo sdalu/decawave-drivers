@@ -97,7 +97,40 @@ _dw1000_probe_die_pmsc(dw1000_t *dw)
     uint32_t state = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATE,
                                         DW1000_OFF_NONE);
 
-    return (uint8_t)((state >> 16) & 0x1Fu);
+    return (uint8_t)((state & DW1000_MSK_SYS_STATE_PMSC_STATE) >>
+                     DW1000_SFT_SYS_STATE_PMSC_STATE);
+}
+
+bool
+_dw1000_probe_die_read(dw1000_t *dw, dw1000_time_t down_since,
+                       bool restart, struct dw1000_probe_die *die)
+{
+    bool took = false;
+
+    die->read = false;
+    _dw1000_probe_events_pass(dw);
+
+    uint8_t pmsc = _dw1000_probe_die_pmsc(dw);
+
+    if (pmsc == DW1000_VAL_SYS_STATE_PMSC_RX ||
+        pmsc == DW1000_VAL_SYS_STATE_PMSC_RX_WAIT) {
+        dw1000_txrx_off(dw);
+        took       = true;
+        down_since = DW1000_PROBE_DIE_DOWN_UNKNOWN;
+    } else if (dw1000_tx_is_pending(dw)) {
+        die->pmsc = pmsc;
+        return false;
+    }
+    if (down_since == DW1000_PROBE_DIE_DOWN_UNKNOWN)
+        down_since = dw1000_now();
+    _dw1000_probe_events_sleep(dw, down_since + DW1000_PROBE_DIE_RXOFF_US);
+
+    die->pmsc = pmsc = _dw1000_probe_die_pmsc(dw);
+    if (pmsc == DW1000_VAL_SYS_STATE_PMSC_IDLE)
+        die->read = dw1000_read_temp_vbat(dw, &die->temp, &die->vbat);
+    if (took && restart)
+        (void)dw1000_rx_start(dw, DW1000_RX_IMMEDIATE);
+    return die->read;
 }
 
 

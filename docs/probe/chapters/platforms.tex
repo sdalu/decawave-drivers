@@ -47,6 +47,7 @@ The roles against \texttt{port/emulation}:
   \item that \texttt{tx} is told of every frame it sent;
   \item that \texttt{dsend} sends each frame delayed, zeroes the driver's too-late counters first, counts a frame whose retry was refused too and a send refused as busy apart, refuses \texttt{--io} without keep-on, hears more frames than it sends with \texttt{--io} and none without, runs under a stress it stops after, and ends on the driver's counters and latency figures;
   \item that \texttt{rx} counts received and rejected frames apart, that \texttt{rx --settle} ends on the rule's verdict, and that \texttt{temperature} samples as asked and \texttt{temperature --settle} ends on the rule's verdict;
+  \item that every die value but \texttt{--rxoff}'s is read with the model's receiver down at least \qty{1}{\ms} (\texttt{tests/probe/dieread.h}), the responder's REPORT carrying the read after the exchange before and none in the first, \texttt{dsend --io} sampling only clear of the next slot and \texttt{rx} starting the receiver again after each read;
   \item that the radio options take what the driver takes and refuse what it refuses, the combination included, and that the \texttt{SETUP} line follows a reconfiguration;
   \item built a third time with the accumulator read, that CIR mode writes each end's two CIR lines an exchange between exchanges, with the content the model's accumulator was given, single and double buffered, and a third frame as a lost CIR, where the default build refuses the mode.
 \end{itemize}
@@ -57,7 +58,7 @@ The seq role's test (\texttt{tests/probe/seq.c}), against \texttt{port/emulation
 \begin{itemize}
   \item that three cycles put on the air every frame of the cycle in its order, numbered, the X send taken back never reaching the air;
   \item that a delayed frame's \texttt{TX\_STAMP} is its \texttt{dx} on the 512-tick grid plus the antenna delay, and that L follows at least its listen and its idle;
-  \item that without \texttt{--rxon} the receiver is never started but by L;
+  \item that without \texttt{--rxon} the receiver is never started but by L, and that with it a cycle's first frame follows a gap of listening, after the die read;
   \item that the receiver logs every frame with the stamp the medium gave it, and counts a frame with a damaged CRC under \texttt{rej\_fce}, with no line;
   \item then, where a Ruby is installed, \texttt{tools/seq-analyse.rb} on the two logs: every frame heard and paired, every kind a condition, every advance 0 within \qty{0.05}{\ns}, the emulation's clock having no receiver-state effect (\cref{sec:seq-emulation}).
 \end{itemize}

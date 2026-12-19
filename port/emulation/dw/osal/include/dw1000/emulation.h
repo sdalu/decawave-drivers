@@ -259,6 +259,28 @@ void dw1000_emulation_rx_default(struct dw1000_emulation *e,
 void dw1000_emulation_rx_next(struct dw1000_emulation *e,
 			      const struct dw1000_emulation_rx_plan *plan);
 
+/**
+ * Whether the model's receiver is up (RX or RX WAIT), how long ago it
+ * last turned on (a host enable, a delayed receive coming due, the
+ * WAIT4RESP receiver, an automatic re-enable), and how long ago it last
+ * stopped: left RX or RX WAIT for any other state, by a TRXOFF, a frame,
+ * an error, a timeout, a send or a reset.
+ *
+ * Test-facing, and read-only: a test asserts with it that a host read
+ * the die with the receiver down long enough, or how long the receiver
+ * listened before a send.
+ *
+ * @param e		the emulation
+ * @param[out] on_ago	device ticks since the last turn-on, UINT64_MAX
+ *			before the receiver has ever turned on
+ * @param[out] off_ago	device ticks since the last stop, UINT64_MAX
+ *			before the receiver has ever stopped
+ *
+ * @return true while the receiver is up
+ */
+bool dw1000_emulation_rx_state(struct dw1000_emulation *e,
+			       uint64_t *on_ago, uint64_t *off_ago);
+
 #if defined(DW1000_EMULATION_TEST_HOOKS)
 
 /**

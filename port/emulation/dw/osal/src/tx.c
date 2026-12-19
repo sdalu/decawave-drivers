@@ -108,7 +108,7 @@ void e_fire_tx(struct emu_core *c, emu_time_t now,
     (void)at; (void)arg;
 
     if (E_IS_STATE(c, TX_WAIT)) {
-	E_SET_STATE(c, TX);
+	E_SET_STATE(c, TX, now);
 	e_tx_enable_flags_locked(c, now);
 	e_deadline_arm_locked(c, E_DEADLINE_TX, c->tx_rmarker, 0);
 	return;
@@ -273,7 +273,7 @@ void e_tx_start_locked(struct emu_core *c, emu_time_t now) {
     if (!delayed) {
 	c->tx_rawst = 0;
 	e_tx_enable_flags_locked(c, now);
-	E_SET_STATE(c, TX);
+	E_SET_STATE(c, TX, now);
 	e_tx_queue_locked(c);
 	return;
     }
@@ -311,7 +311,7 @@ void e_tx_start_locked(struct emu_core *c, emu_time_t now) {
     c->tx_rmarker = c->tx_start + ton;
     c->tx_rawst   = dx;
 
-    E_SET_STATE(c, TX_WAIT);
+    E_SET_STATE(c, TX_WAIT, now);
     e_deadline_arm_locked(c, E_DEADLINE_TX, c->tx_start, 0);
 
     EMU_DEBUG("tx_start: delayed, preamble in %" PRId64 " ticks,"
@@ -403,10 +403,10 @@ bool e_tx_done_locked(struct emu_core *c, emu_time_t now,
     if (c->ack_tx) {
 	c->ack_tx = false;
 	if (c->ack_rx_after) {
-	    E_SET_STATE(c, RX);
+	    E_SET_STATE(c, RX, now);
 	    e_rx_arm_timeouts_locked(c, now);
 	} else {
-	    E_SET_STATE(c, IDLE);
+	    E_SET_STATE(c, IDLE, now);
 	}
 	return true;
     }
@@ -425,7 +425,7 @@ bool e_tx_done_locked(struct emu_core *c, emu_time_t now,
 	 * comes on (UM 7.2.15). The wait is the delayed receive's state,
 	 * RX_WAIT: what SYS_STATE reads meanwhile is not documented.
 	 */
-	E_SET_STATE(c, RX_WAIT);
+	E_SET_STATE(c, RX_WAIT, now);
 	e_deadline_arm_locked(c, E_DEADLINE_RX,
 			      now + (uint64_t)w4r_tim * E_TICKS_PER_W4R,
 			      E_RX_ARG_W4R);
@@ -438,7 +438,7 @@ bool e_tx_done_locked(struct emu_core *c, emu_time_t now,
 	 */
 	e_rx_w4r_on_locked(c, now);
     } else {
-	E_SET_STATE(c, IDLE);
+	E_SET_STATE(c, IDLE, now);
     }
 
     return true;

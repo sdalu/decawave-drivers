@@ -396,7 +396,7 @@ void e_rx_enable_locked(struct emu_core *c, emu_time_t now) {
 	 * is armed on whichever lap the counter reaches DX_TIME, and
 	 * e_status_derived_locked() answers HPDWARN from the distance to it.
 	 */
-	E_SET_STATE(c, RX_WAIT);
+	E_SET_STATE(c, RX_WAIT, now);
 	e_deadline_arm_locked(c, E_DEADLINE_RX, at, 0);
 	EMU_DEBUG("rx_start: delayed to 0x%010" PRIx64 " (in %" PRIu64
 		  " ticks)", dx, at - now);
@@ -404,7 +404,7 @@ void e_rx_enable_locked(struct emu_core *c, emu_time_t now) {
     }
 
     // Mark as RX state
-    E_SET_STATE(c, RX);
+    E_SET_STATE(c, RX, now);
     e_status_host_enable_locked(c);
     e_rx_arm_timeouts_locked(c, now);
     e_rx_queue_on_locked(c);
@@ -421,7 +421,7 @@ void e_rx_w4r_on_locked(struct emu_core *c, uint64_t at) {
     DW1000_CLR_FLG(sys_ctrl, SYS_CTRL_WAIT4RESP);
     E_REG_IC_WRITE32_KEY(c, sys_ctrl, SYS_CTRL);
 
-    E_SET_STATE(c, RX);
+    E_SET_STATE(c, RX, at);
     e_rx_arm_timeouts_locked(c, at);
     c->rx_w4r = true;
 }
@@ -445,7 +445,7 @@ void e_fire_rx(struct emu_core *c, emu_time_t now,
      * runs some time after it, and counting from then would lengthen
      * the first period.
      */
-    E_SET_STATE(c, RX);
+    E_SET_STATE(c, RX, now);
     e_status_host_enable_locked(c);
     e_rx_arm_timeouts_locked(c, at);
     e_rx_queue_on_locked(c);
@@ -485,7 +485,7 @@ void e_fire_rxto(struct emu_core *c, emu_time_t now,
 	e_rx_auto_reenable(c, false)) {
 	e_rx_arm_timeouts_locked(c, at);
     } else {
-	E_SET_STATE(c, IDLE);
+	E_SET_STATE(c, IDLE, now);
     }
     e_irq_update_locked(c, now);
 }
@@ -828,7 +828,7 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 	if (e_rx_auto_reenable(c, false)) {
 	    e_rx_arm_timeouts_locked(c, now);
 	} else {
-	    E_SET_STATE(c, IDLE);
+	    E_SET_STATE(c, IDLE, now);
 	}
 
 	e_irq_update_locked(c, now);
@@ -862,7 +862,7 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 	if (e_rx_auto_reenable(c, false)) {
 	    e_rx_arm_timeouts_locked(c, now);
 	} else {
-	    E_SET_STATE(c, IDLE);
+	    E_SET_STATE(c, IDLE, now);
 	}
 
 	e_irq_update_locked(c, now);
@@ -904,7 +904,7 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 	E_REG_IC_WRITE32_KEY(c, lone, SYS_STATUS);
 	e_rx_live_set_locked(c, lone);
 
-	E_SET_STATE(c, IDLE);
+	E_SET_STATE(c, IDLE, now);
 	e_irq_update_locked(c, now);
 	return false;
     }
@@ -1094,7 +1094,7 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
 	c->ack_seq      = rx->frame[2];
 	c->ack_rx_after = e_rx_auto_reenable(c, true) || c->rx_w4r;
 	c->tx_seq++;			// a late TX_DONE names no ACK
-	E_SET_STATE(c, TX);
+	E_SET_STATE(c, TX, now);
 	e_deadline_arm_locked(c, E_DEADLINE_ACK,
 			      now + ack_tim * e_ticks_per_psym(c), 0);
 	EMU_DEBUG("autoack: ACK of #%u in %" PRIu32 " symbols",
@@ -1110,7 +1110,7 @@ static bool e_rx_complete_locked(struct emu_core *c, emu_time_t now,
     if (e_rx_auto_reenable(c, crc_ok)) {
 	e_rx_arm_timeouts_locked(c, now);
     } else {
-	E_SET_STATE(c, IDLE);
+	E_SET_STATE(c, IDLE, now);
     }
 
     return true;

@@ -682,13 +682,20 @@ chk_clock(struct chk *s)
 static enum chk_result
 chk_tempvbat(struct chk *s)
 {
-    int16_t  temp = 0;
-    uint16_t vbat = 0;
+    struct dw1000_probe_die die;
 
-    if (!dw1000_read_temp_vbat(s->dw, &temp, &vbat)) {
+    /* The chip IDLE, a millisecond after the receiver stopped: the
+     * checks before may have left it on. */
+    (void)_dw1000_probe_die_read(s->dw, DW1000_PROBE_DIE_DOWN_UNKNOWN,
+                                 false, &die);
+
+    if (!die.read) {
         chk_line(s, "tempvbat", CHK_FAIL, "temp_cdeg=- vbat_mv=-");
         return CHK_FAIL;
     }
+
+    const int16_t  temp = die.temp;
+    const uint16_t vbat = die.vbat;
     const bool in = temp >= DW1000_PROBE_CHECK_TEMP_MIN_CDEG &&
                     temp <= DW1000_PROBE_CHECK_TEMP_MAX_CDEG &&
                     vbat >= DW1000_PROBE_CHECK_VBAT_MIN_MV &&
