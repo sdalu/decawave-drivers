@@ -83,6 +83,7 @@ case_complete_record(void)
 	" init_fp_ampl1=11001 init_fp_ampl2=11002 init_fp_ampl3=11003"
 	" init_std_noise=59 init_cir_pwr=22001"
 	" resp_max_noise=3001 init_max_noise=3002"
+	" resp_die_pmsc=5 init_die_pmsc=1"
 	" xseq=4100 reply=lead reply_us=8000"
 	" status=ok node=D4 role=twr end=resp run=r1";
     struct dw1000_probe_record r = {
@@ -106,6 +107,7 @@ case_complete_record(void)
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
 	.resp_max_noise = 3001, .init_max_noise = 3002,
+	.resp_die_pmsc = 5, .init_die_pmsc = 1,
 	.xseq = 4100,
 	.reply = DW1000_PROBE_REPLY_LEAD, .reply_us = 8000,
     };
@@ -198,6 +200,7 @@ case_cleared_bits(void)
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
 	.resp_max_noise = 3001, .init_max_noise = 3002,
+	.resp_die_pmsc = 5, .init_die_pmsc = 1,
 	.reply = DW1000_PROBE_REPLY_LEAD, .reply_us = 8000,
     };
     struct dw1000_probe_origin o = {
@@ -249,6 +252,8 @@ case_cleared_bits(void)
 	{ DW1000_PROBE_F_INIT_CIR_PWR,      "init_cir_pwr"      },
 	{ DW1000_PROBE_F_RESP_MAX_NOISE,    "resp_max_noise"    },
 	{ DW1000_PROBE_F_INIT_MAX_NOISE,    "init_max_noise"    },
+	{ DW1000_PROBE_F_RESP_DIE_PMSC,     "resp_die_pmsc"     },
+	{ DW1000_PROBE_F_INIT_DIE_PMSC,     "init_die_pmsc"     },
     };
     char full[DW1000_PROBE_RECORD_MAX];
     char want[DW1000_PROBE_RECORD_MAX];
@@ -315,6 +320,7 @@ case_each_field_alone(void)
 	" init_fp_ampl1=- init_fp_ampl2=- init_fp_ampl3=-"
 	" init_std_noise=- init_cir_pwr=-"
 	" resp_max_noise=- init_max_noise=-"
+	" resp_die_pmsc=- init_die_pmsc=-"
 	" xseq=4100 reply=- reply_us=-"
 	" status=no-final node=D4 role=twr end=init run=r1";
     const struct dw1000_probe_record base = {
@@ -338,6 +344,7 @@ case_each_field_alone(void)
 	.init_fp_ampl2 = 11002, .init_fp_ampl3 = 11003,
 	.init_std_noise = 59, .init_cir_pwr = 22001,
 	.resp_max_noise = 3001, .init_max_noise = 3002,
+	.resp_die_pmsc = 5, .init_die_pmsc = 1,
 	.xseq = 4100,
 	.reply = DW1000_PROBE_REPLY_WAIT, .reply_us = 7001,
     };
@@ -387,6 +394,8 @@ case_each_field_alone(void)
 	{ DW1000_PROBE_F_INIT_CIR_PWR,      "init_cir_pwr",      "22001"   },
 	{ DW1000_PROBE_F_RESP_MAX_NOISE,    "resp_max_noise",    "3001"    },
 	{ DW1000_PROBE_F_INIT_MAX_NOISE,    "init_max_noise",    "3002"    },
+	{ DW1000_PROBE_F_RESP_DIE_PMSC,     "resp_die_pmsc",     "5"       },
+	{ DW1000_PROBE_F_INIT_DIE_PMSC,     "init_die_pmsc",     "1"       },
     };
     char want[DW1000_PROBE_RECORD_MAX];
     char buf[DW1000_PROBE_RECORD_MAX];
@@ -1319,6 +1328,7 @@ case_record_widest(void)
     r.init_fp_ampl1 = r.init_fp_ampl2 = r.init_fp_ampl3 = UINT16_MAX;
     r.init_std_noise = r.init_cir_pwr = UINT16_MAX;
     r.resp_max_noise = r.init_max_noise = UINT16_MAX;
+    r.resp_die_pmsc  = r.init_die_pmsc  = UINT8_MAX;
     r.reply_us       = UINT32_MAX;
 
     for (role = 0; role < DW1000_PROBE_ROLE__COUNT; role++)

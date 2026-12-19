@@ -824,6 +824,14 @@ register read more a frame single buffered, the driver's sample double
 buffered). The responder's travels in REPORT's last two payload octets,
 under a presence bit of its own.
 
+Then `resp_die_pmsc= init_die_pmsc=`: `PMSC_STATE` read just before
+each end's temperature and voltage read, present when that read is.
+A read with the receiver on returns values that are not the die's or
+the supply's, so the record says which reads met it. The responder's
+travels in the unused bits 8 to 12 of REPORT's presence word, under
+bit 6, which keeps REPORT at 48 payload octets: a REPORT of a probe
+without the field parses, with the state absent.
+
 The last of the probe's own fields are the exchange number the frames
 carried and the responder's reply timing, as REPORT stated it:
 
@@ -1041,7 +1049,9 @@ written to the chip) while a send is pending, so `-` in a temperature or
 voltage field means the value never travelled (a peer's reading absent
 from a REPORT frame) or that the read was refused: the responder reads
 once, when it has just received the POLL, and the initiator once, when
-its exchange is over, and neither retries.
+its exchange is over, and neither retries. Each read is preceded by a
+`SYS_STATE` read whose `PMSC_STATE` the record carries
+(`resp_die_pmsc`, `init_die_pmsc`).
 
 ## Interface
 

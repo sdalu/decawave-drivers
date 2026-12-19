@@ -151,7 +151,9 @@
  * how the responder timed its RESPONSE, one octet (the
  * dw1000_probe_reply_t), its reply time in microseconds, 4, and the
  * POLL's LDE threshold, 2 (dw1000_rx_get_lde_threshold(), raw, under
- * its own presence bit). The
+ * its own presence bit). The presence word's bits 8 to 12 carry the
+ * responder's PMSC_STATE at its die read, under REPORT_HAS_DIE_PMSC;
+ * a REPORT without that bit says nothing of it. The
  * presence word says which of the optional fields carry a value: t_rf
  * is absent from a single-sided exchange, and either power when the
  * chip had no estimate for the POLL (see dw1000_probe_pack_power()). A
@@ -177,6 +179,21 @@
 #define REPORT_HAS_DIE    (1u << 3)
 #define REPORT_HAS_DIAG   (1u << 4)
 #define REPORT_HAS_MAX_NOISE (1u << 5)
+#define REPORT_HAS_DIE_PMSC  (1u << 6)
+#define REPORT_PMSC_SHIFT    8
+#define REPORT_PMSC_MASK     0x1Fu
+
+/* PMSC_STATE, SYS_STATE bits 16..20 (APS022 v1.4 §4.3-4.4, UM 2.18
+ * §7.2.27): 1 IDLE, 2 TX WAIT, 3 RX WAIT, 4 TX, 5 RX. Read just before
+ * a die read, so that a record says whether the receiver was on: a
+ * reading taken then is not one of the die or the supply. */
+static uint8_t
+die_pmsc(dw1000_t *dw)
+{
+    uint32_t state = _dw1000_reg_read32(dw, DW1000_REG_SYS_STATE,
+                                        DW1000_OFF_NONE);
+    return (uint8_t)((state >> 16) & REPORT_PMSC_MASK);
+}
 
 _Static_assert(FRAME_HDR_LEN + REPORT_LEN + DW1000_CRC_LENGTH <= FRAME_MAX,
                "a REPORT and its CRC must fit FRAME_MAX");
@@ -734,6 +751,8 @@ struct report_fields {
     uint16_t rx;
     uint16_t fp;
     uint32_t present;    /* the REPORT_HAS_* bits                          */
+    uint8_t  die_pmsc;   /* PMSC_STATE at the die read, under
+                            REPORT_HAS_DIE_PMSC                            */
     dw1000_probe_reply_t reply;  /* how RESPONSE was timed               */
     uint32_t reply_us;           /* ... its reply time; 0 for immediate  */
 };
@@ -755,7 +774,9 @@ report_encode(uint8_t *buf, uint32_t xseq, uint16_t dst, uint16_t src,
     put_u16le(&w[REPORT_OFF_VBAT], f->vbat);
     put_u16le(&w[REPORT_OFF_RX], f->rx);
     put_u16le(&w[REPORT_OFF_FP], f->fp);
-    put_u16le(&w[REPORT_OFF_PRESENT], (uint16_t)f->present);
+    put_u16le(&w[REPORT_OFF_PRESENT],
+              (uint16_t)(f->present |
+                         ((f->die_pmsc & REPORT_PMSC_MASK) << REPORT_PMSC_SHIFT)));
     put_u16le(&w[REPORT_OFF_DIAG + 0 * 2], poll->diag.rxpacc);
     put_u16le(&w[REPORT_OFF_DIAG + 1 * 2], poll->diag.rxpacc_nosat);
     put_u16le(&w[REPORT_OFF_DIAG + 2 * 2], poll->diag.fp_index);
@@ -790,6 +811,11 @@ report_decode(struct dw1000_probe_record *rec,
     if (present & REPORT_HAS_DIE)
         rec->present |= DW1000_PROBE_F_RESP_TEMP |
                         DW1000_PROBE_F_RESP_VBAT;
+    if (present & REPORT_HAS_DIE_PMSC) {
+        rec->resp_die_pmsc = (uint8_t)((present >> REPORT_PMSC_SHIFT) &
+                                       REPORT_PMSC_MASK);
+        rec->present      |= DW1000_PROBE_F_RESP_DIE_PMSC;
+    }
     if (present & REPORT_HAS_T_RF) {
         rec->t_rf     = get_u40le(&w[REPORT_OFF_T_RF]);
         rec->present |= DW1000_PROBE_F_T_RF;
@@ -1070,9 +1096,12 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     /* The die at the attempt, for REPORT. No send of this end is
      * pending here, the poll just received; should the read still be
      * refused, the frame carries zeros rather than stack contents and
-     * REPORT_HAS_DIE stays clear. */
+     * REPORT_HAS_DIE stays clear. The chip's state just before it
+     * travels with it, so that a reading taken with the receiver on
+     * is told apart. */
     int16_t  temp = 0;
     uint16_t vbat = 0;
+    uint8_t  pmsc = die_pmsc(dw);
     bool     have_die = dw1000_read_temp_vbat(dw, &temp, &vbat);
 
     uint32_t xseq = twrr->xseq;
@@ -1092,7 +1121,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     }
     twrr->sent = DW1000_PROBE_TWRR_SENT_RESPONSE;
 
-    uint32_t present = have_die ? REPORT_HAS_DIE : 0;
+    uint32_t present = have_die ? (REPORT_HAS_DIE | REPORT_HAS_DIE_PMSC) : 0;
     uint64_t t_rf    = 0;
 
     if (!ss) {
@@ -1116,7 +1145,7 @@ resp_serve(dw1000_t *dw, const struct dw1000_probe_twr_params *p,
     uint8_t report_buf[FRAME_HDR_LEN + REPORT_LEN];
     const struct report_fields fields = {
         .t_sr = t_sr, .t_rf = t_rf, .temp = temp, .vbat = vbat,
-        .rx = rx, .fp = fp, .present = present,
+        .rx = rx, .fp = fp, .present = present, .die_pmsc = pmsc,
         .reply = p->reply, .reply_us = p->reply_us,
     };
     report_encode(report_buf, xseq, poll_src, own_addr, poll, &fields);
@@ -1532,12 +1561,16 @@ attempt(dw1000_t *dw, const struct dw1000_probe_twr_params *params,
     }
 
     /* This end's die, in every record, read once the exchange is
-     * over rather than between its frames. */
+     * over rather than between its frames, with the chip's state
+     * just before it. */
     int16_t  temp;
     uint16_t vbat;
     bool     read;
+    uint8_t  pmsc = die_pmsc(dw);
     read = dw1000_read_temp_vbat(dw, &temp, &vbat);
     if (read) {
+        rec->init_die_pmsc = pmsc;
+        rec->present      |= DW1000_PROBE_F_INIT_DIE_PMSC;
         rec->init_temp = temp;
         rec->init_vbat = vbat;
         rec->present  |= DW1000_PROBE_F_INIT_TEMP | DW1000_PROBE_F_INIT_VBAT;

@@ -36,7 +36,7 @@ _Static_assert(DW1000_PROBE_F_RESP_DIAG   == UINT64_C(0x007f80000),
 	       "DW1000_PROBE_F_RESP_DIAG");
 _Static_assert(DW1000_PROBE_F_INIT_DIAG   == UINT64_C(0x7f8000000),
 	       "DW1000_PROBE_F_INIT_DIAG");
-_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0x1ffffffffff),
+_Static_assert(DW1000_PROBE_F_ALL         == UINT64_C(0x7ffffffffff),
 	       "DW1000_PROBE_F_ALL");
 
 /*===========================================================================*/
@@ -399,6 +399,7 @@ fmt_reply_us(char *buf, size_t len, dw1000_probe_reply_t reply,
 typedef enum {
     FIELD_U32,          /* uint32_t, decimal                          */
     FIELD_U64,          /* uint64_t, decimal                          */
+    FIELD_U8,           /* uint8_t, decimal                           */
     FIELD_U16,          /* uint16_t, decimal                          */
     FIELD_I16,          /* int16_t, decimal                           */
     FIELD_I32,          /* int32_t, decimal                           */
@@ -510,6 +511,10 @@ static const struct field twr_fields[] = {
 	  DW1000_PROBE_F_RESP_MAX_NOISE, resp_max_noise),
     FIELD("init_max_noise",    FIELD_U16,
 	  DW1000_PROBE_F_INIT_MAX_NOISE, init_max_noise),
+    FIELD("resp_die_pmsc",     FIELD_U8,
+	  DW1000_PROBE_F_RESP_DIE_PMSC, resp_die_pmsc),
+    FIELD("init_die_pmsc",     FIELD_U8,
+	  DW1000_PROBE_F_INIT_DIE_PMSC, init_die_pmsc),
     FIELD("xseq",              FIELD_U32,
 	  0, xseq),
     FIELD("reply",             FIELD_REPLY,
@@ -550,6 +555,9 @@ field_value(const struct field *f, const struct dw1000_probe_record *record,
     case FIELD_U64:
 	memcpy(&u64, m, sizeof(u64));
 	snprintf(buf, len, "%" PRIu64, u64);
+	return buf;
+    case FIELD_U8:
+	snprintf(buf, len, "%u", (unsigned)*m);
 	return buf;
     case FIELD_U16:
 	memcpy(&u16, m, sizeof(u16));

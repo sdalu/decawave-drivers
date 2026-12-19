@@ -234,6 +234,8 @@ struct stub {
     int           peer;          /* PEER_OFF, PEER_ANSWERS, PEER_NO_REPORT */
     bool          peer_ss;
     bool          report_no_die; /* REPORT: the die read was refused    */
+    bool          report_no_pmsc;/* REPORT: an older responder's, the die
+                                    and no PMSC_STATE beside it          */
     bool          report_no_rf;  /* REPORT: no t_rf, as a single-sided
                                   * responder's has                     */
     bool          report_far_sr; /* one-shot: the next REPORT's t_sr is
@@ -361,6 +363,9 @@ struct stub {
 #define PEER_VBAT   3296
 #define PEER_RX     8125            /* -81.25 dBm                    */
 #define PEER_MAX_NOISE 3201         /* REPORT's LDE_THRESH            */
+#define PEER_DIE_PMSC  3            /* PMSC_STATE at the die read: RX WAIT,
+                                       not a state the model's own read
+                                       returns at the initiator's        */
 
 /* The responder's eight receive diagnostics, as REPORT's payload octets
  * 25 to 40 carry them, and the initiator's own, the model's for every frame it
@@ -558,8 +563,12 @@ peer_report(struct stub *s, const struct sockaddr_un *peer,
     put_u16le(&f[n + 17], with_die ? PEER_VBAT : 0);
     put_u16le(&f[n + 19], PEER_RX);
     put_u16le(&f[n + 21], 0);
+    pthread_mutex_lock(&s->lock);
+    bool with_pmsc = with_die && !s->report_no_pmsc;
+    pthread_mutex_unlock(&s->lock);
     put_u16le(&f[n + 23],
-	      (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u) | 16u | 32u);
+	      (with_rf ? 1u : 0u) | 2u | (with_die ? 8u : 0u) | 16u | 32u |
+	      (with_pmsc ? (64u | (PEER_DIE_PMSC << 8)) : 0u));
     for (i = 0; i < 8; i++)
 	put_u16le(&f[n + 25 + i * 2], peer_diag[i]);
     pthread_mutex_lock(&s->lock);
@@ -1670,6 +1679,7 @@ peer_set(struct stub *s, int peer, bool ss)
     s->peer           = peer;
     s->peer_ss        = ss;
     s->report_no_die  = false;
+    s->report_no_pmsc = false;
     s->report_no_rf   = false;
     s->report_far_sr  = false;
     s->report_stray   = false;
@@ -1831,6 +1841,13 @@ step_resp_twrr_full(struct stub *s)
 	    return REASON("REPORT's LDE threshold %u (%zu octets, presence"
 			  " 0x%02x), want %u", got, len, f[12 + 23],
 			  (unsigned)init_diag.lde_thresh);
+	/* The die read was made (bit 3), so the chip's state before it
+	 * travels too: bit 6, and a PMSC_STATE (0 to 5) in bits 8-12. */
+	if ((f[12 + 23] & 8u) &&
+	    (!(f[12 + 23] & 64u) || (f[12 + 24] & 0x1Fu) > 5 ||
+	     (f[12 + 24] & 0xE0u)))
+	    return REASON("REPORT's die state: presence 0x%02x%02x",
+			  f[12 + 24], f[12 + 23]);
     }
     return NULL;
 }
@@ -1922,6 +1939,13 @@ step_init_resolves(struct stub *s)
 	/* The recording end's own die, in every record. */
 	if (has(l, "init_temp=-") || has(l, "init_vbat=-"))
 	    return REASON("record %u lacks the initiator's die: %s", i, l);
+	/* The chip's state at each die read: the responder's from bits
+	 * 8-12 of REPORT's presence word, the initiator's its own,
+	 * a PMSC_STATE (0 to 5). */
+	if (field(l, "resp_die_pmsc") != PEER_DIE_PMSC ||
+	    has(l, "init_die_pmsc=-") || field(l, "init_die_pmsc") < 0 ||
+	    field(l, "init_die_pmsc") > 5)
+	    return REASON("record %u, the states at the die reads: %s", i, l);
 	if (has(l, "sym_mm=-") || has(l, "asym_mm=-") || has(l, "ss_mm=-"))
 	    return REASON("record %u lacks an estimate: %s", i, l);
 	/* The RESPONSE's two clock offsets: the model's time tracking
@@ -3273,7 +3297,33 @@ step_init_no_die(struct stub *s)
     if (r.attempted != 1 || nlines != 2)
 	return REASON("attempted=%u lines=%u", r.attempted, nlines);
     if (!has(lines[0], "status=ok") || !has(lines[0], "resp_temp=-") ||
-	!has(lines[0], "resp_vbat=-") || has(lines[0], "resp_rx=-"))
+	!has(lines[0], "resp_vbat=-") || has(lines[0], "resp_rx=-") ||
+	!has(lines[0], "resp_die_pmsc=-"))
+	return REASON("record: %s", lines[0]);
+    return NULL;
+}
+
+/* A REPORT from a responder that sends no PMSC_STATE (bit 6 of the
+ * presence word clear, bits 8-12 zero), the die read itself present:
+ * the temperature and voltage print, the state is absent, not 0. */
+static const char *
+step_init_no_pmsc(struct stub *s)
+{
+    struct dw1000_probe_twr_init_result r;
+
+    peer_set(s, PEER_ANSWERS, false);
+    pthread_mutex_lock(&s->lock);
+    s->report_no_pmsc = true;
+    pthread_mutex_unlock(&s->lock);
+    nlines = 0;
+    r = dw1000_probe_twr_init_run(&dw, twr_params(1, false, 0),
+				  "T1", collect);
+    peer_set(s, PEER_OFF, false);
+
+    if (r.attempted != 1 || nlines != 2)
+	return REASON("attempted=%u lines=%u", r.attempted, nlines);
+    if (!has(lines[0], "status=ok") || has(lines[0], "resp_temp=-") ||
+	has(lines[0], "resp_vbat=-") || !has(lines[0], "resp_die_pmsc=-"))
 	return REASON("record: %s", lines[0]);
     return NULL;
 }
@@ -6080,6 +6130,7 @@ twr_steps(struct stub *s)
     twr_step("initiator: single-sided",   step_init_ss(s));
     twr_step("initiator: REPORT lost",    step_init_no_report(s));
     twr_step("initiator: no die in REPORT", step_init_no_die(s));
+    twr_step("initiator: a REPORT with no PMSC_STATE", step_init_no_pmsc(s));
     twr_step("initiator: no t_rf in REPORT", step_init_no_t_rf(s));
     twr_step("initiator: a distance past int32_t",
 	     step_init_bad_distance(s));

@@ -181,7 +181,11 @@ const char *dw1000_probe_reply_name(dw1000_probe_reply_t reply);
  *
  * Temperature and voltage are absent when the driver refuses the read
  * (dw1000_read_temp_vbat() returns false while a send is pending); each
- * end reads its die once per exchange and does not retry.
+ * end reads its die once per exchange and does not retry. The chip's
+ * PMSC_STATE just before the read (resp_die_pmsc, init_die_pmsc) is
+ * present exactly when that end's temperature is: a reading taken
+ * with the receiver on (RX or RX_WAIT) is not one of the die or the
+ * supply.
  *
  * The sixteen receive diagnostics have no failure path (the read is a
  * void function), so one is absent only for the first reason:
@@ -229,6 +233,8 @@ const char *dw1000_probe_reply_name(dw1000_probe_reply_t reply);
 #define DW1000_PROBE_F_REPLY             (UINT64_C(1) << 38)
 #define DW1000_PROBE_F_RESP_MAX_NOISE    (UINT64_C(1) << 39)
 #define DW1000_PROBE_F_INIT_MAX_NOISE    (UINT64_C(1) << 40)
+#define DW1000_PROBE_F_RESP_DIE_PMSC     (UINT64_C(1) << 41)
+#define DW1000_PROBE_F_INIT_DIE_PMSC     (UINT64_C(1) << 42)
 
 /** @brief The four instants a single-sided exchange yields: t_sp, t_rp,
  *         t_sr, t_rr. */
@@ -267,6 +273,7 @@ const char *dw1000_probe_reply_name(dw1000_probe_reply_t reply);
      DW1000_PROBE_F_INIT_RXTOFS | DW1000_PROBE_F_INIT_RXTTCKI |          \
      DW1000_PROBE_F_RESP_DIAG | DW1000_PROBE_F_INIT_DIAG |               \
      DW1000_PROBE_F_RESP_MAX_NOISE | DW1000_PROBE_F_INIT_MAX_NOISE |     \
+     DW1000_PROBE_F_RESP_DIE_PMSC | DW1000_PROBE_F_INIT_DIE_PMSC |       \
      DW1000_PROBE_F_REPLY)
 
 /*===========================================================================*/
@@ -436,6 +443,9 @@ struct dw1000_probe_record {
     uint16_t init_cir_pwr;
     uint16_t resp_max_noise;    /**< LDE_THRESH on the POLL, raw        */
     uint16_t init_max_noise;    /**< LDE_THRESH on the RESPONSE, raw    */
+    uint8_t  resp_die_pmsc;     /**< PMSC_STATE at the responder's die
+                                     read (SYS_STATE bits 16..20)      */
+    uint8_t  init_die_pmsc;     /**< ... and at the initiator's         */
 
     uint32_t xseq;              /**< exchange number on the wire         */
 
@@ -659,13 +669,13 @@ size_t dw1000_probe_record_format(char *buf, size_t len,
  *        origin's `node` and `run` are each at most 64 bytes.
  *
  * Every numeric field at its widest plus slack: the widest line is a
- * TWR one, 1048 bytes with its NUL left out, under the role, status and
+ * TWR one, 1085 bytes with its NUL left out, under the role, status and
  * reply names at their longest. The origin strings are
  * the application's and cannot be bounded from here, which is why the
  * bound is stated rather than assumed: a longer one truncates, and
  * truncation is visible in the return value.
  */
-#define DW1000_PROBE_RECORD_MAX 1062
+#define DW1000_PROBE_RECORD_MAX 1099
 
 /*===========================================================================*/
 /* The responder's per-exchange line                                         */

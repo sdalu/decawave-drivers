@@ -707,7 +707,7 @@ TWR seq=0 t_sp=… t_rp=… t_sr=… t_rr=… t_sf=… t_rf=…
     init_ttck_ppm=-1.712 init_rxtofs=57 init_rxttcki=33292288
     init_carint_ppm=-1.684 init_ivl_ppm=-1.702
     resp_rxpacc=… … resp_cir_pwr=… init_rxpacc=… … init_cir_pwr=…
-    resp_max_noise=… init_max_noise=…
+    resp_max_noise=… init_max_noise=… resp_die_pmsc=… init_die_pmsc=…
     xseq=2 reply=immediate reply_us=- status=ok node=rpi-c role=twr end=init run=-
 STATS tx_power_db=7.5 … ok=30 of=30 rx_frames=70 drop_unwatched=0 … rx_rejected=0 …
       init_poll_ivl_ppm=-1.698 init_poll_pairs=29 node=rpi-c role=twr end=init run=-
@@ -885,6 +885,18 @@ the sixteen, `resp_max_noise` and `init_max_noise` are `LDE_THRESH`
 (`dw1000_rx_get_lde_threshold()`). Like `rxpacc_nosat` it is outside
 the double buffered swinging set, the driver's sample for the frame,
 0 when the driver reports it lost.
+
+`resp_die_pmsc` and `init_die_pmsc` are the chip's `PMSC_STATE`
+(`SYS_STATE` bits 16..20: 1 IDLE, 2 TX WAIT, 3 RX WAIT, 4 TX, 5 RX)
+read just before each end's temperature and voltage read, and present
+exactly when that read is. 3 or 5 means the receiver was on, and such a
+reading is not one of the die or the supply: voltage reads 0.4 to
+0.65 V low and temperature 1.7 to 3.4 °C high, by a per-chip offset
+(`DW1000.md`). Double buffered, the responder's read meets the
+receiver on. The responder's travels in REPORT's presence word, bits 8
+to 12, under bit 6; a REPORT without bit 6 (a probe older than the
+field) prints `resp_die_pmsc=-` and its temperature and voltage as
+usual.
 
 `xseq` is the exchange number the frames carried, 32 bits: `seq`
 counts the recorded exchanges, `xseq` every one, the warm-up included,
@@ -1099,8 +1111,8 @@ precedence, the first that applies being the status:
 
 The status never says which values a record carries: the `-` marks do,
 `ok` apart, which promises every distance the exchange yields.
-`resp_temp` and `resp_vbat` are absent when the responder's die read was
-refused. The `drop_*` counters
+`resp_temp`, `resp_vbat` and `resp_die_pmsc` are absent when the
+responder's die read was refused. The `drop_*` counters
 on the `STATS` line separate "not heard" from "heard and rejected", and
 `drop_overrun` is the only way a frame this program received is lost;
 see the ring in `src/capture.c`.
