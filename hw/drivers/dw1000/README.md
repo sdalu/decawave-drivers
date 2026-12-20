@@ -891,6 +891,18 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.11.1
+
+- Behaviour change: a probe `twr resp` waits 10 s for each POLL after
+  the first, against 2 s (`poll_timeout_us`). An initiator that stops
+  mid-run leaves its responder waiting up to 10 s before its `END`.
+- Behaviour change: the initiator's `--gap` must let the responder
+  lose 3 POLLs in a row (`DW1000_PROBE_TWR_POLLS_LOST_MAX`) and still
+  hear the next: four gaps and attempts below the responder's wait.
+  At the defaults `--gap` goes up to 2357999us, 2355999us with
+  `--ss --cir`, against 1857999us. One POLL lost, a 1 s gap and the
+  2 s wait ended the responder's run while the initiator went on.
+
 ### 1.11.0
 
 - `dw1000_read_temp_vbat()` refuses while the receiver is up
