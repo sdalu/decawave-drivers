@@ -1200,9 +1200,13 @@ dw1000_probe_twr_gap_max_us(const struct dw1000_probe_twr_params *params)
 {
     const uint64_t attempt = attempt_max_us(params);
 
-    /* The gap and the attempt stay below the responder's POLL wait. */
-    return params->poll_timeout_us > attempt
-           ? (uint32_t)(params->poll_timeout_us - attempt - 1u) : 0;
+    /* The POLL the responder hears after N lost comes at most N + 1
+     * gaps and attempts after the last one it heard: below its wait. */
+    const uint64_t period = params->poll_timeout_us == 0 ? 0 :
+        (params->poll_timeout_us - 1u) /
+        (DW1000_PROBE_TWR_POLLS_LOST_MAX + 1u);
+
+    return period > attempt ? (uint32_t)(period - attempt) : 0;
 }
 
 void
@@ -1298,7 +1302,8 @@ dw1000_probe_twr_params_valid(const struct dw1000_probe_twr_params *params)
            params->poll_timeout_us != 0 && params->report_delay_us != 0 &&
            params->report_delay_cir_us != 0 &&
            /* The responder's wait for the next POLL covers the gap and
-            * the attempt before it. */
+            * the attempt before it, DW1000_PROBE_TWR_POLLS_LOST_MAX times
+            * over and once more. */
            params->gap_us <= dw1000_probe_twr_gap_max_us(params) &&
            (!params->cir || DW1000_WITH_ACCUMULATOR) &&
            (params->len == 0 ||

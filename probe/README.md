@@ -254,7 +254,7 @@ options:
                         by default; 14 to 127
   --gap=DURATION        twr init: between two exchanges, from the end of one;
                         covers the CIR lines' write at both ends; 1us to
-                        1857999us; default 20ms
+                        2357999us; default 20ms
   --reply-lead=DURATION
                         twr resp: RESPONSE a delayed send, its RMARKER this
                         long after the POLL's RX timestamp; 2ms to 18ms,
@@ -372,7 +372,7 @@ Rules across options and values narrow some of the ranges above:
 
 | What                         | The rule                                                        |
 | :--------------------------- | :-------------------------------------------------------------- |
-| `twr init --gap`             | the gap plus the longest attempt (two send settles of 50ms, two frame timeouts, the REPORT pause) below the responder's 2s POLL wait: 1857999us at most, 1855999us with `--ss --cir` |
+| `twr init --gap`             | four times the gap plus the longest attempt (two send settles of 50ms, two frame timeouts, the REPORT pause) below the responder's 10s POLL wait, so that 3 POLLs lost in a row do not end its run: 2357999us at most, 2355999us with `--ss --cir` |
 | `--reply-lead`, `--reply-wait` | 2ms to 18ms (the host's setup to the frame timeout less it); once the radio is up, narrower by the frame's airtime at each end; the two exclude each other |
 | `seq send <cycles>`          | at most 4294967295 over the frames a cycle sends: 536870911 for the 8-frame cycle, fewer with each option that adds frames |
 | `--dsweep`, `--sweep`, `--onsweep` | eight values at most                                      |
@@ -1956,6 +1956,12 @@ option of a command line on the `PARAMS` line made from it.
   waiting out a sixty-second one. It checks:
   - a responder run nobody polls *ends* rather than hanging, its
     `STATS` line saying what it heard and why none of it was used;
+  - a responder keeps its run through 1 and 3 POLLs lost in a row at
+    the longest gap the rule takes, the next POLL delivered that many
+    gaps late, and hears the POLL after a frame the chip rejected
+    (`RXPHE`), in the wait for a POLL and in WAIT4RESP's receiver;
+    the gap rule takes its bound, refuses 1us more, and moves the
+    bound 1us for each 4us of wait;
   - an initiator, against a stand-in responder, resolves a four-frame
     and a single-sided exchange and records the responder's numbers as
     REPORT brought them;

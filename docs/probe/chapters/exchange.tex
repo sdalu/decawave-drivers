@@ -338,7 +338,7 @@ of \texttt{dw1000\_probe\_twr\_params} (\cref{tab:exchange-wait}).
     Wait & Field & Bound \\
     \midrule
     First POLL & \texttt{first\_poll\_timeout\_us} & \qty{60}{\s} \\
-    Each later POLL & \texttt{poll\_timeout\_us} & \qty{2}{\s} \\
+    Each later POLL & \texttt{poll\_timeout\_us} & \qty{10}{\s} \\
     \bottomrule
   \end{tabular}
   \caption{The responder's two waits.}
@@ -346,7 +346,11 @@ of \texttt{dw1000\_probe\_twr\_params} (\cref{tab:exchange-wait}).
 \end{table}
 
 This is how the gate proves that a run nobody polls ends rather than
-hangs. A wait that runs out ends the run: before any POLL it means nobody
+hangs. A POLL the responder loses, rejected by the chip or not heard,
+stretches its wait by one gap and one attempt. The initiator's gap is
+bounded so that three lost in a row still leave the run going: four
+gaps and attempts stay below the wait (\texttt{DW1000\_PROBE\_TWR\_POLLS\_LOST\_MAX}).
+A wait that runs out ends the run: before any POLL it means nobody
 came; after one, that the initiator has finished.
 
 The responder's count is therefore a ceiling. It counts every POLL the

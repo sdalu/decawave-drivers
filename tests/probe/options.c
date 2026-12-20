@@ -658,7 +658,7 @@ case_table_usage(void)
      * fields' widths. */
     static const char *const bounds[] = {
         "seq send: the cycles to send; 1 to 536870911\n",
-        " 1857999us; default 20ms\n",
+        " 2357999us; default 20ms\n",
         "RX timestamp; 2ms to 18ms,\n",
         "taking the POLL; 2ms to 18ms,\n",
         " narrowed by the frame's airtime\n",
@@ -893,18 +893,18 @@ case_twr_refusals(void)
     WANT_USAGE("probe: twr resp: <own_addr> '010': an address");
     parse(ARGV("twr", "resp", "0x1", "0"));
     WANT_USAGE("probe: twr resp: <count> '0': a whole number, 1 to ");
-    /* The gap: up to the longest a default double-sided run takes, the
-     * responder's 2s wait for the next POLL less the longest attempt,
-     * 142ms, less 1us. */
-    parse(ARGV("--gap=1857999us", "twr", "init", "0x1", "0x2", "3"));
+    /* The gap: up to the longest a default double-sided run takes with
+     * 3 POLLs lost in a row, the responder's 10s wait less 1us, over 4,
+     * less the longest attempt, 142ms. The bench's 1s is taken. */
+    parse(ARGV("--gap=2357999us", "twr", "init", "0x1", "0x2", "3"));
     WANT_GO_ON();
-    CHECK(o.params.twr.gap_us == 1857999);
-    parse(ARGV("--gap=1858000us", "twr", "init", "0x1", "0x2", "3"));
-    WANT_USAGE("probe: twr init: --gap=1858ms leaves the responder's "
-               "wait for the next POLL (2s) too short\n");
-    parse(ARGV("--gap=2s", "twr", "init", "0x1", "0x2", "3"));
-    WANT_USAGE("probe: twr init: --gap=2s leaves the responder's wait for "
-               "the next POLL (2s) too short\n");
+    CHECK(o.params.twr.gap_us == 2357999);
+    parse(ARGV("--gap=1s", "twr", "init", "0x1", "0x2", "3"));
+    WANT_GO_ON();
+    parse(ARGV("--gap=2358000us", "twr", "init", "0x1", "0x2", "3"));
+    WANT_USAGE("probe: twr init: --gap=2358ms is above 2357999us: the "
+               "responder's wait for the next POLL (10s) must outlast 3 "
+               "POLLs lost in a row\n");
     /* The parser checks the field's range, the check across rows the
      * params the parse holds: a shorter wait than the default's, as a
      * board's settings hold, refuses less; a longer one takes more. */
@@ -918,16 +918,17 @@ case_twr_refusals(void)
         q.twr.poll_timeout_us = 1000000U;
         CHECK(dw1000_probe_args_parse(7, w, &every, &q, NULL, err,
                                       sizeof(err)) < 0);
-        if (strcmp(err, "twr init: --gap=1s leaves the responder's wait "
-                   "for the next POLL (1s) too short") != 0)
+        if (strcmp(err, "twr init: --gap=1s is above 107999us: the "
+                   "responder's wait for the next POLL (1s) must outlast "
+                   "3 POLLs lost in a row") != 0)
             return REASON("'%s'", err);
         fresh(&q, DW1000_PROBE_CMD_TWR_INIT);
-        q.twr.poll_timeout_us = 3000000U;
-        w[0] = "--gap=2s";
+        q.twr.poll_timeout_us = 20000000U;
+        w[0] = "--gap=4s";
         if (dw1000_probe_args_parse(7, w, &every, &q, NULL, err,
                                     sizeof(err)) < 0)
-            return REASON("a 3s POLL wait, --gap=2s: '%s'", err);
-        CHECK(q.twr.gap_us == 2000000U);
+            return REASON("a 20s POLL wait, --gap=4s: '%s'", err);
+        CHECK(q.twr.gap_us == 4000000U);
     }
     return NULL;
 }

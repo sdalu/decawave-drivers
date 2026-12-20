@@ -793,9 +793,15 @@ These keys come after the older ones, whose meaning is unchanged, so a
 parser written for a log without them reads the keys it knows.
 
 **The responder's wait is bounded, and ends its run.** The first POLL
-gets sixty seconds and each one after it two, both fields of the
+gets sixty seconds and each one after it ten, both fields of the
 `dw1000_probe_twr_params` (`first_poll_timeout_us`, `poll_timeout_us`), which
-is how the gate proves a run nobody polls ends rather than hangs. A wait that runs out ends the
+is how the gate proves a run nobody polls ends rather than hangs. A
+POLL the responder loses (the chip rejects it, or it is not heard)
+stretches its wait by one gap and one attempt, so the initiator's gap
+is bounded to leave room for three lost in a row
+(`DW1000_PROBE_TWR_POLLS_LOST_MAX`): four gaps and attempts below the
+wait. With room for none, one rejected POLL ends the responder's run
+while the initiator goes on polling nobody. A wait that runs out ends the
 run: before any POLL it means nobody came, after one that the
 initiator has finished. So the responder's count is a ceiling on the
 POLLs it hears, the initiator's warm-up and settle phase included,

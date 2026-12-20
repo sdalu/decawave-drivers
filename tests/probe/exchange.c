@@ -363,6 +363,10 @@ struct stub {
      * clock), to rx_peer; an RX_CONFIG then delivers nothing. */
     bool          timed;
     uint64_t      last_us;
+
+    /* With timed: the time from last_us to the next frame; 0 for
+     * STUB_DELIVER_GAP_US. */
+    uint64_t      timed_gap_us;
 };
 
 #define PEER_OFF        0
@@ -700,7 +704,8 @@ stub_timed(struct stub *s)
 	pthread_mutex_unlock(&s->lock);
 	return -1;
     }
-    due = s->last_us + STUB_DELIVER_GAP_US;
+    due = s->last_us + (s->timed_gap_us != 0 ? s->timed_gap_us
+					       : STUB_DELIVER_GAP_US);
     if (now < due) {
 	pthread_mutex_unlock(&s->lock);
 	return (int)((due - now + 999u) / 1000u);
@@ -1454,8 +1459,9 @@ __wrap__dw1000_probe_events_sleep(dw1000_t *dw, dw1000_time_t until)
 #define PEER_ADDR  0x000b
 
 /* The parameters of one run: the defaults, with the budgets for the first
- * POLL and for each one after it cut to 0.4 s and 0.2 s against 60 s and
- * 2 s in the field. The gate proves a run that nobody answers ends, and
+ * POLL and for each one after it cut to 0.4 s and 0.7 s against 60 s and
+ * 10 s in the field, 0.7 s the least that still takes the default gap
+ * with 3 POLLs lost (dw1000_probe_twr_params_valid()). The gate proves a run that nobody answers ends, and
  * cannot wait out the field budgets to do it. Both responder steps of
  * the exchange test spend their whole budget by construction (nothing
  * ever answers), about a second and a half; the solo steps run on their
@@ -1472,7 +1478,7 @@ twr_params(long count, bool ss, long warmup)
     p.own_addr              = OWN_ADDR;
     p.peer_addr             = PEER_ADDR;
     p.first_poll_timeout_us = 400000U;
-    p.poll_timeout_us       = 200000U;
+    p.poll_timeout_us       = 700000U;
     return &p;
 }
 
@@ -1809,6 +1815,168 @@ step_resp_xseq_wide(struct stub *s)
     if (nresp != 1 || nrep != 1)
 	return REASON("%u RESPONSE and %u REPORT sent, wanted 1 and 1",
 		      nresp, nrep);
+    return NULL;
+}
+
+/* A frame the chip rejects in the wait for a POLL (its PHY header does
+ * not decode, RXPHE) leaves the responder listening: the POLL after it
+ * is heard and answered, and the rejection counted in STATS. */
+static const char *
+step_resp_after_rejected(struct stub *s)
+{
+    static const struct dw1000_emulation_rx_plan phy = { .phy_fail = true };
+    struct dw1000_probe_twr_resp_result r;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer        = PEER_OFF;
+    s->final_after = true;
+    s->final_xseq  = 6;
+    pthread_mutex_unlock(&s->lock);
+
+    enqueue(s, "dwp", 'P', 5, OWN_ADDR, PEER_ADDR, 12);  /* RXPHE */
+    enqueue(s, "dwp", 'P', 6, OWN_ADDR, PEER_ADDR, 12);
+    dw1000_emulation_rx_next(g_emulation, &phy);
+
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(1, false, 0),
+				  "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->final_after = false;
+    pthread_mutex_unlock(&s->lock);
+
+    if (r.polled != 1 || r.answered != 1)
+	return REASON("polled=%u answered=%u, wanted 1 and 1: the receiver"
+		      " stayed down after the rejected frame: %s",
+		      (unsigned)r.polled, (unsigned)r.answered,
+		      nlines > 0 ? lines[nlines - 1] : "(no line)");
+    if (field(lines[nlines - 1], "rx_rejected") != 1)
+	return REASON("wanted rx_rejected=1: %s", lines[nlines - 1]);
+    return NULL;
+}
+
+/* A frame the chip rejects in the wait for a FINAL, on the receiver
+ * WAIT4RESP put up, leaves the responder listening: the FINAL on the
+ * re-arm is heard, and so is the next POLL. */
+static const char *
+step_resp_after_rejected_final(struct stub *s)
+{
+    static const struct dw1000_emulation_rx_plan good = { 0 };
+    static const struct dw1000_emulation_rx_plan phy  = { .phy_fail = true };
+    struct dw1000_probe_twr_resp_result r;
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer        = PEER_OFF;
+    s->final_after = true;
+    s->final_xseq  = 6;
+    pthread_mutex_unlock(&s->lock);
+
+    enqueue(s, "dwp", 'P', 6, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "dwp", 'F', 6, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "dwp", 'P', 7, OWN_ADDR, PEER_ADDR, 12);
+    dw1000_emulation_rx_next(g_emulation, &good);   /* the POLL         */
+    dw1000_emulation_rx_next(g_emulation, &phy);    /* WAIT4RESP's frame */
+
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, twr_params(2, false, 0),
+				  "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->final_after = false;
+    pthread_mutex_unlock(&s->lock);
+
+    if (r.polled != 2 || r.answered < 1)
+	return REASON("polled=%u answered=%u, wanted 2 and 1 at least: the"
+		      " receiver stayed down after the rejected frame: %s",
+		      (unsigned)r.polled, (unsigned)r.answered,
+		      nlines > 0 ? lines[nlines - 1] : "(no line)");
+    if (field(lines[nlines - 1], "rx_rejected") != 1)
+	return REASON("wanted rx_rejected=1: %s", lines[nlines - 1]);
+    return NULL;
+}
+
+/* POLLs lost in a row, @p lost of them, at the longest gap the rule
+ * takes for a 1.2 s POLL wait: the responder keeps its run and hears the
+ * next one. The next POLL is delivered (lost + 1) gaps after the REPORT
+ * of the exchange before, the least an initiator can take, each attempt
+ * counted as nothing: a responder whose wait the rule sized for no loss
+ * has given up by then. */
+static const char *
+step_resp_lost_polls(struct stub *s, unsigned lost)
+{
+    struct dw1000_probe_twr_params p = *twr_params(2, true, 0);
+    struct dw1000_probe_twr_resp_result r;
+    uint32_t gap;
+    bool     was_timed;
+
+    p.poll_timeout_us = 1200000U;
+    gap = dw1000_probe_twr_gap_max_us(&p);
+    if (gap == 0)
+	return "no gap fits a 1.2 s POLL wait";
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->peer         = PEER_OFF;
+    was_timed       = s->timed;
+    s->timed        = true;
+    s->timed_gap_us = (uint64_t)(lost + 1) * gap;
+    pthread_mutex_unlock(&s->lock);
+
+    enqueue(s, "dwp", 'P', 1, OWN_ADDR, PEER_ADDR, 12);
+    enqueue(s, "dwp", 'P', 2 + lost, OWN_ADDR, PEER_ADDR, 12);
+
+    nlines = 0;
+    r = dw1000_probe_twr_resp_run(&dw, &p, "T1", collect);
+
+    pthread_mutex_lock(&s->lock);
+    s->queued = s->sent = 0;
+    s->timed        = was_timed;
+    s->timed_gap_us = 0;
+    pthread_mutex_unlock(&s->lock);
+
+    if (r.polled != 2 || r.answered != 2)
+	return REASON("%u POLLs lost at a %" PRIu32 " us gap: polled=%u"
+		      " answered=%u, wanted 2 and 2: the run ended before the"
+		      " next POLL", lost, gap, (unsigned)r.polled,
+		      (unsigned)r.answered);
+    return NULL;
+}
+
+/* The gap rule at its bound: the longest gap valid and 1 us more
+ * refused, at several POLL waits; and the bound moving 1 us for 4 us of
+ * wait, room for DW1000_PROBE_TWR_POLLS_LOST_MAX lost POLLs, 3, and
+ * the gap and attempt after them. */
+static const char *
+step_gap_rule(void)
+{
+    static const uint32_t waits[] = { 1200001U, 2000001U, 10000001U };
+
+    for (size_t i = 0; i < sizeof(waits) / sizeof(waits[0]); i++) {
+	struct dw1000_probe_twr_params p = *twr_params(1, false, 0);
+	uint32_t max, more;
+
+	p.poll_timeout_us = waits[i];
+	max = dw1000_probe_twr_gap_max_us(&p);
+	p.gap_us = max;
+	if (max == 0 || !dw1000_probe_twr_params_valid(&p))
+	    return REASON("wait %" PRIu32 " us: gap %" PRIu32 " us, its bound,"
+			  " refused", waits[i], max);
+	p.gap_us = max + 1;
+	if (dw1000_probe_twr_params_valid(&p))
+	    return REASON("wait %" PRIu32 " us: gap %" PRIu32 " us, 1 us past"
+			  " its bound, taken", waits[i], max + 1);
+	p.gap_us          = 1;
+	p.poll_timeout_us = waits[i] + 4u;
+	more = dw1000_probe_twr_gap_max_us(&p);
+	if (more != max + 1)
+	    return REASON("wait %" PRIu32 " us: the bound moved from %" PRIu32
+			  " to %" PRIu32 " us for 4 us more wait, wanted 1",
+			  waits[i], max, more);
+    }
     return NULL;
 }
 
@@ -6256,7 +6424,7 @@ step_repro_twr_resp(struct stub *s)
 	"reply=wait", "reply_us=8000", "listen=report", "listen_us=500",
 	"listen_idle_us=100",
 	"frame_timeout_us=20000", "first_poll_timeout_us=400000",
-	"poll_timeout_us=200000", "report_delay_us=2000",
+	"poll_timeout_us=700000", "report_delay_us=2000",
 	"report_delay_cir_us=4000", REPRO_DBLBUFF, NULL,
     };
 
@@ -6816,6 +6984,9 @@ step_resp_cir_ss_report_delay(struct stub *s)
     p.cir                 = true;
     p.report_delay_us     = 2000U;
     p.report_delay_cir_us = 30000U;
+    /* The longer pause lengthens the attempt: a wait that still takes
+     * the default gap with 3 POLLs lost. */
+    p.poll_timeout_us     = 1000000U;
     pthread_mutex_lock(&s->lock);
     s->queued = s->sent = 0;
     s->peer   = PEER_OFF;
@@ -6941,6 +7112,14 @@ twr_steps(struct stub *s)
     twr_step("a single-buffered responder answers after a foreign frame",
 	     step_resp_after_foreign(s));
     twr_step("responder: a 32-bit xseq",  step_resp_xseq_wide(s));
+    twr_step("responder: hears the POLL after a rejected frame",
+	     step_resp_after_rejected(s));
+    twr_step("responder: hears the next POLL after a rejected FINAL",
+	     step_resp_after_rejected_final(s));
+    twr_step("responder: keeps its run through a POLL lost",
+	     step_resp_lost_polls(s, 1));
+    twr_step("responder: keeps its run through 3 POLLs lost in a row",
+	     step_resp_lost_polls(s, 3));
     twr_step("responder: TWRR line, FINAL heard",
 	     WATCHED(1, step_resp_twrr_full(s)));
     twr_step("responder: REPORT carries the die read after the last one",
@@ -7149,6 +7328,8 @@ main(void)
 	 step_reset_check_unwired());
 #endif
     twr_steps(&stub);
+    step("the gap rule leaves room for 3 POLLs lost, at its bound",
+	 step_gap_rule());
     step("a rejection counts under its first reason",
 	 step_reject_reason());
     step("twr parameters: each refusal", step_twr_params_valid(&stub));

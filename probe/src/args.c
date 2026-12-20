@@ -1180,10 +1180,14 @@ check_twr(dw1000_probe_cmd_t cmd, const struct dw1000_probe_args *a,
                       fmt_dur(lo, sizeof(lo), floor_us, US),
                       fmt_dur(hi, sizeof(hi), ceiling_us, US));
     if (dw1000_probe_twr_params_valid(&shortest))
-        return refuse(err, len, cmd, NULL, NULL, "--gap=%s leaves the "
-                      "responder's wait for the next POLL (%s) too short",
+        return refuse(err, len, cmd, NULL, NULL, "--gap=%s is above %s: "
+                      "the responder's wait for the next POLL (%s) must "
+                      "outlast %u POLLs lost in a row",
                       fmt_dur(d, sizeof(d), t->gap_us, US),
-                      fmt_dur(lo, sizeof(lo), t->poll_timeout_us, US));
+                      fmt_dur(hi, sizeof(hi),
+                              dw1000_probe_twr_gap_max_us(t), US),
+                      fmt_dur(lo, sizeof(lo), t->poll_timeout_us, US),
+                      (unsigned)DW1000_PROBE_TWR_POLLS_LOST_MAX);
     return refuse(err, len, cmd, NULL, NULL, "these twr values cannot run");
 }
 

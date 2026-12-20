@@ -185,7 +185,9 @@ struct dw1000_probe_twr_params {
                                written inside it. The responder waits
                                @p poll_timeout_us for each POLL after the
                                first, so the gap plus the most an
-                               attempt can take must stay below it:
+                               attempt can take must fit in it four
+                               times, three POLLs lost in a row
+                               (DW1000_PROBE_TWR_POLLS_LOST_MAX):
                                dw1000_probe_twr_params_valid() states
                                that bound and refuses a gap past it       */
     uint32_t first_poll_timeout_us;
@@ -212,8 +214,13 @@ struct dw1000_probe_twr_params {
                                can take (see @p gap_us and
                                dw1000_probe_twr_params_valid(), which
                                refuses a gap that this wait cannot
-                               cover), some 0.2 s with the defaults, so
-                               two seconds is an order of margin; the
+                               cover), some 0.2 s with the defaults. A
+                               POLL lost (rejected by the chip, or not
+                               heard) stretches the wait by one such
+                               period, and the gap is bounded so that
+                               DW1000_PROBE_TWR_POLLS_LOST_MAX lost in a
+                               row still leave the run going, four
+                               periods below the ten seconds; the
                                check covers the initiator's gap only
                                when the responder is given it too. What
                                it buys is that an initiator which stops
@@ -367,7 +374,7 @@ struct dw1000_probe_twr_params {
       .frame_timeout_us      = 20000U,                                  \
       .gap_us                = 20000U,                                  \
       .first_poll_timeout_us = 60000000U,                               \
-      .poll_timeout_us       = 2000000U,                                \
+      .poll_timeout_us       = 10000000U,                               \
       .report_delay_us       = DW1000_PROBE_TWR_REPORT_DELAY_US,        \
       .report_delay_cir_us   = 4000U,                                   \
       .cir                   = false,                                   \
@@ -386,11 +393,13 @@ struct dw1000_probe_twr_params {
  * warm-up plus count, and a negative warm-up would overflow the
  * saturation of that sum); any timing of 0; a frame timeout above 65535
  * (the chip's 16-bit field); a gap the responder's wait for the next
- * POLL cannot cover, that is a @p gap_us that, added to the longest an
- * attempt can take, reaches @p poll_timeout_us (the attempt bounded as
- * two transmit completions of the probe's settle window, POLL and
- * FINAL, two frame timeouts, RESPONSE and REPORT, and the pause before
- * REPORT that the run uses); CIR mode in a build without the
+ * POLL cannot cover with DW1000_PROBE_TWR_POLLS_LOST_MAX POLLs lost in
+ * a row, N, that is a @p gap_us for which (N + 1) * (gap_us + attempt)
+ * reaches @p poll_timeout_us (the attempt bounded as two transmit
+ * completions of the probe's settle window, POLL and FINAL, two frame
+ * timeouts, RESPONSE and REPORT, and the pause before REPORT that the
+ * run uses; each POLL lost costs the responder one gap and one attempt
+ * more); CIR mode in a build without the
  * driver's accumulator read; and a @p len other than 0 outside
  * DW1000_PROBE_LEN_MIN to DW1000_PROBE_LEN_MAX (REPORT, 62 octets, is
  * padded only by a length above it); a
@@ -411,9 +420,18 @@ bool dw1000_probe_twr_params_valid(
     const struct dw1000_probe_twr_params *params);
 
 /**
+ * The POLLs in a row a responder can lose (rejected by the chip, or
+ * not heard) and still hear the next one before its wait for it,
+ * @p poll_timeout_us, runs out: the bound dw1000_probe_twr_params_valid()
+ * puts on @p gap_us.
+ */
+#define DW1000_PROBE_TWR_POLLS_LOST_MAX 3u
+
+/**
  * @brief The longest @p gap_us dw1000_probe_twr_params_valid() takes
- *        with @p params's other fields: @p poll_timeout_us less the
- *        longest an attempt can take, less 1 us; 0 when no gap fits.
+ *        with @p params's other fields: (@p poll_timeout_us - 1 us)
+ *        / (DW1000_PROBE_TWR_POLLS_LOST_MAX + 1), rounded down, less
+ *        the longest an attempt can take; 0 when no gap fits.
  *        The pause before REPORT counts, so `ss` with `cir` gives less.
  */
 uint32_t dw1000_probe_twr_gap_max_us(

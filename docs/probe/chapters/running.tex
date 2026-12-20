@@ -224,7 +224,7 @@ The options fall in four groups: those every role takes (\cref{tab:running-every
      & \texttt{twr init} & before POLL (F \texttt{poll}): the same, the POLL at the gap's end; L plus G at most \texttt{--gap} less \qty{100}{\us}; \texttt{response} and \texttt{final} are refused, each answering the frame just received after the reply time the exchange measures (\cref{sec:running-listen}) \\
     \texttt{--gap=T} & \texttt{tx} & between two frames' slots, on an absolute schedule (default \texttt{10ms}) \\
      & \texttt{dsend} & the same, required \\
-     & \texttt{twr init} & between exchanges, from the end of one to the next (default \texttt{20ms}); refused when the responder's \qty{2}{\s} wait for the next POLL (the exchange's first frame, \cref{sec:running-twr}) cannot cover it \\
+     & \texttt{twr init} & between exchanges, from the end of one to the next (default \texttt{20ms}); refused when the responder's \qty{10}{\s} wait for the next POLL (the exchange's first frame, \cref{sec:running-twr}) cannot cover four gaps and attempts, three POLLs lost in a row (\cref{sec:exchange-wait}): \texttt{2357999us} at most \\
      & \texttt{seq send} & after each frame's completion (\cref{tab:running-seq}) \\
     \texttt{--jitter=J} & \texttt{tx} & each frame a random \qty{0}{\us} to J less \qty{1}{\us} late in its slot (\cref{sec:running-deaf}) \\
     \texttt{--lead=T} & \texttt{dsend} & each frame a delayed send T after the read that dates it, its timestamp embedded, a late one retried at 1.5 times the lead; above the preamble airtime, at most \qty{40}{\ms}; required \\

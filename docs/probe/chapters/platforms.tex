@@ -42,6 +42,7 @@ The settle rule is tested on a still die, a die dithering a whole LSB between re
 The roles against \texttt{port/emulation}:
 \begin{itemize}
   \item that a responder run nobody polls \emph{ends} rather than hanging, and that its \texttt{STATS} line says what it heard and why none of it was used;
+  \item that a responder keeps its run through 1 and 3 POLLs lost in a row at the longest gap the rule takes, and hears the POLL after a frame the chip rejected (\texttt{RXPHE}) in the wait for a POLL and in WAIT4RESP's receiver; and that the gap rule takes its bound, refuses \qty{1}{\us} more, and moves the bound \qty{1}{\us} for each \qty{4}{\us} of wait;
   \item that an initiator, against a stand-in responder, resolves a four-frame and a single-sided exchange and records the responder's numbers as REPORT brought them, and records \texttt{no-report} and \texttt{no-response} when those frames do not come;
   \item that \texttt{--len} puts each end's frames on the medium at the padded length, and at their own length without it, the far end taking them and the initiator's records unchanged but for the stub's clock;
   \item that \texttt{tx} is told of every frame it sent;
