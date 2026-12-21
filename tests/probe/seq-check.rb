@@ -32,6 +32,14 @@
 # +LATE_TICKS and Y -LATE_TICKS (the first's), W 17 -LATE_TICKS and C
 # +LATE_TICKS (the second's).
 #
+# The tracking: the emulation wrote the same RXTOFS on every frame, so
+# every event's step (track_ppm) is 0 and the control has none. Then
+# logs built here, through the parser: the I frames' RXTOFS drifting by
+# one a frame, each D's TRACK_TOFS below its neighbours', so every D
+# step is -TRACK_TOFS / TRACK_TTCKI (positive: the sender faster on D);
+# one D with RXTTCKI 0 and one line with no tracking at all are left out
+# of the median rather than read as 0.
+#
 # Last, a log with one line damaged as a console damages them (a key
 # that lost its `=`, a stamp that lost a digit to a letter or to a byte
 # that is no UTF-8): those lines are skipped and their numbers reported,
@@ -51,6 +59,8 @@ JUMP_EVERY   = 6
 DRIFT_PPM    = -5.0
 RX2_PPM      = 3.0
 LATE_TICKS   = 100
+TRACK_TOFS   = -82
+TRACK_TTCKI  = 33_292_288
 
 def check(what, failure)
     puts failure ? "FAIL: #{what} (#{failure})" : "ok: #{what}"
@@ -91,6 +101,32 @@ def jumped_run
         rx[seq] = SeqAnalyse::Frame.new(kind, 0, heard, nil)
     end
     SeqAnalyse::Run.new(tx, rx)
+end
+
+# The tracking logs: I D I I cycles, 10 ms apart on both clocks; the
+# I frames' RXTOFS -seq, each D's TRACK_TOFS lower; frame 6 (a D) with
+# RXTTCKI 0 and frame 10 (a D) with neither key
+def tracking_run
+    gap = (0.010 * SeqAnalyse::HZ).round
+    tx = +""
+    rx = +""
+    (1..40).each do |seq|
+        kind = seq % 4 == 2 ? "D" : "I"
+        lead = kind == "D" ? 2000 : 0
+        ts = seq * gap
+        tofs = -seq + (kind == "D" ? TRACK_TOFS : 0)
+        ttcki = seq == 6 ? 0 : TRACK_TTCKI
+        track = seq == 10 ? "" : " rxtofs=#{tofs} rxttcki=#{ttcki}"
+        tx << "SEQTX kind=#{kind} seq=#{seq} lead_us=#{lead} tx=#{ts} " \
+              "status=ok\n"
+        rx << "SEQRX kind=#{kind} seq=#{seq} lead_us=#{lead} rx=#{ts}" \
+              "#{track}\n"
+    end
+    Dir.mktmpdir do |d|
+        File.write(File.join(d, "tx.log"), tx)
+        File.write(File.join(d, "rx.log"), rx)
+        SeqAnalyse::Run.load(File.join(d, "tx.log"), File.join(d, "rx.log"))
+    end
 end
 
 # The damaged log: three good lines, three damaged, one a byte no UTF-8
@@ -153,6 +189,12 @@ jump_far = [["D", GAIN_NS], ["I", 0.0]].reject do |kind, want|
 end
 seen = groups.map(&:kind).uniq.sort
 events = groups.reject { it.kind == "I" }
+track_far = events.reject { it.kind == "C" || it.track_ppm&.zero? } +
+            groups.select { it.kind == "I" && it.track_ppm }
+trun = tracking_run
+tracked = trun.groups.to_h { [it.kind, it] }
+untracked = [6, 10].reject { trun.rx[it] && trun.rx[it].track_ppm.nil? }
+track_want = -TRACK_TOFS.to_f / TRACK_TTCKI * 1e6
 off_far = events.reject do |g|
     g.rate_off_ppm && (g.rate_off_ppm * g.off_us * 1e-3).abs <= TOLERANCE_NS
 end
@@ -170,7 +212,17 @@ failed = [
     check("analyser: rate over the off time 0, every event",
           off_far.empty? ? nil : off_far.map { SeqAnalyse.line(it) }
                                         .join("; ")),
-    check("analyser: control pairs that jumped move no advance",
+check("analyser: the same tracking on every frame steps 0",
+      track_far.empty? ? nil : track_far.map { SeqAnalyse.line(it) }
+                                        .join("; ")),
+check("analyser: a tracking step, its sign the advance's",
+      tracked["D"]&.track_ppm &&
+          (tracked["D"].track_ppm - track_want).abs < 1e-9 &&
+          tracked["I"]&.track_ppm.nil? ? nil :
+                    tracked.values.map { SeqAnalyse.line(it) }.join("; ")),
+check("analyser: no tracking, or RXTTCKI 0, is none, not 0",
+      untracked.empty? ? nil : "frames #{untracked.inspect} tracked"),
+check("analyser: control pairs that jumped move no advance",
           jump_far.empty? ? nil : jumped.values.map { SeqAnalyse.line(it) }
                                         .join("; ")),
     check("analyser: receivers together, a stamp late on each",

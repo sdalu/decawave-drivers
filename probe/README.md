@@ -1477,7 +1477,7 @@ receiver's banner is
 line per frame of the role's it heard:
 
 ```text
-SEQRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=… node=rpi-d role=seq end=receive run=-
+SEQRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=… rxtofs=… rxttcki=… node=rpi-d role=seq end=receive run=-
 ```
 
 `rx` is `RX_STAMP`, 40-bit ticks. `carint` is the frame's carrier
@@ -1493,7 +1493,21 @@ recovery integrator, `DRX_CAR_INT` (UM §7.2.40.11), raw from
 | `-`    | the driver reports it lost: double buffered with `--rxauto` (the chip clears it, `DW1000.md`, "RXAUTR clears the carrier integrator"), or a frame reported with both buffers held |
 
 Run the receiver with `RXAUTR` clear (`--no-rxauto`, the default) for
-the integrator. The analyser does not read `carint`. Other frames are
+the integrator. The analyser does not read `carint`.
+
+`rxtofs` and `rxttcki` are the frame's timing tracking, the two
+registers of the `TWR` line's `init_rxtofs` and `init_rxttcki`, read
+the same way:
+
+| Key       | Register  | UM     | Value |
+|-----------|-----------|--------|-------|
+| `rxtofs`  | `RXTOFS`  | 7.2.22 | signed, 19 bits sign-extended; positive when the receiver's clock runs fast |
+| `rxttcki` | `RXTTCKI` | 7.2.21 | unsigned, the interval `RXTOFS` was counted over; 0 when the chip has none |
+
+Both are read in `rx_ok` with the frame, as every role's read-out
+does, at no cost more. The sender's offset is `-rxtofs / rxttcki ×
+10^6` ppm, the sign of `init_ttck_ppm`; the analyser reads it
+(`track_ppm`, below). Other frames are
 counted, not logged; both ends end with their `END` line
 (`END frames= sent= …` and `END failed= elapsed_s= received= …`). The
 receiver's counts the receptions its chip rejected, `rejected=`, then
@@ -1513,19 +1527,19 @@ every condition is 0 (with `--listen`, an `L` line more):
 ```text
 frames: sent 69, cancelled 3, received 69, unreceived -, unpaired -, damaged tx - rx -
 receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
-kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
-C     17.000     3   0     -0.01    0.02      0.02   -0.000  15.044       -0.001
-D      2.000     3   0     +0.00    0.01      0.01   +0.000   2.015       +0.000
-D      7.000     3   0     +0.01    0.01      0.01   +0.001   7.013       +0.001
-D     12.000     3   0     +0.01    0.01      0.01   +0.001  12.015       +0.001
-D     17.000     3   0     +0.00    0.01      0.01   +0.000  17.017       +0.000
-I      0.000     5   0     +0.00    0.01      0.01        -       -            -
-V      0.500     3   0     +0.01    0.02      0.01   +0.019   0.113       +0.087
-W      0.300     3   0     -0.00    0.01      0.02   -0.003   0.458       -0.002
-W      1.000     3   0     +0.01    0.00      0.00   +0.009   1.148       +0.007
-W     17.000     3   0     +0.00    0.01      0.01   +0.000  17.257       +0.000
-X      2.000     3   0     -0.00    0.00      0.00   -0.000  17.066       -0.000
-Y      2.000     3   0     +0.00    0.01      0.01   +0.000  17.087       +0.000
+kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm track_ppm
+C     17.000     3   0     -0.01    0.02      0.02   -0.000  15.044       -0.001         -
+D      2.000     3   0     +0.00    0.01      0.01   +0.000   2.015       +0.000    +0.000
+D      7.000     3   0     +0.01    0.01      0.01   +0.001   7.013       +0.001    +0.000
+D     12.000     3   0     +0.01    0.01      0.01   +0.001  12.015       +0.001    +0.000
+D     17.000     3   0     +0.00    0.01      0.01   +0.000  17.017       +0.000    +0.000
+I      0.000     5   0     +0.00    0.01      0.01        -       -            -         -
+V      0.500     3   0     +0.01    0.02      0.01   +0.019   0.113       +0.087    +0.000
+W      0.300     3   0     -0.00    0.01      0.02   -0.003   0.458       -0.002    +0.000
+W      1.000     3   0     +0.01    0.00      0.00   +0.009   1.148       +0.007    +0.000
+W     17.000     3   0     +0.00    0.01      0.01   +0.000  17.257       +0.000    +0.000
+X      2.000     3   0     -0.00    0.00      0.00   -0.000  17.066       -0.000    +0.000
+Y      2.000     3   0     +0.00    0.01      0.01   +0.000  17.087       +0.000    +0.000
 ```
 
 One line per condition, kind and lead: the pairs, the outliers (`out`),
@@ -1533,7 +1547,8 @@ the advance's median in ns with the half width of its 95 % confidence
 interval (`ci95_ns`) and its spread (1.4826 times the median absolute
 deviation), the median over the lead in ppm (`rate_ppm`, the original
 method's), then the events' mean off time (`off_ms`) and the median
-advance over it (`rate_off_ppm`). `unreceived` and `unpaired` list the
+advance over it (`rate_off_ppm`), and the tracking step (`track_ppm`).
+`unreceived` and `unpaired` list the
 frame numbers the receiver missed and the events left outside a pair;
 `damaged`, the numbers of the lines of each log skipped because they do
 not parse (a key that lost its `=`, a stamp no longer a number), which
@@ -1543,6 +1558,19 @@ X is listed at the lead it fired with, so its `rate_ppm` is over 2 ms
 though its receiver was off about 17 ms; its `rate_off_ppm` is over the
 17 ms. A short off time magnifies the stamps' noise: V's 113 us above
 turns 0.01 ns into 0.09 ppm.
+
+`track_ppm` is the receiver's timing tracking on the frame that ends
+the off time, against the frames around it. Per pair, with each
+frame's `track = -rxtofs / rxttcki` (the sender's offset, positive
+when its clock runs fast): `step = track_s - (track_a + track_b) / 2`,
+s the event and a, b the immediate frames of the pair. Taken against
+the pair's own two frames, it leaves out the drift through the run.
+Positive is the sender's clock faster on the event, the direction of a
+positive advance. The column is the median step over the pairs whose
+three frames carry one; `-` for the control, for C (never on the air),
+and when none does: `rxttcki=0`, or a log whose `SEQRX` lines have no
+`rxtofs`. The emulation writes the same `RXTOFS` on every frame, so
+every step above is 0.
 
 Every figure but `off_ms`, a mean, is a median, and the drift each
 pair takes is the median of the control pairs within 0.5 s of it (the
@@ -1564,7 +1592,7 @@ rx2.log`. Each is analysed on its own, under its path, then together:
 per further receiver and condition, its advance less the first's, pair
 by pair over the pairs both made, under
 `rx kind lead_ms pairs out median_ns ci95_ns spread_ns` (`rx` the
-receiver's place; no `rate_ppm`, `off_ms` or `rate_off_ppm`). The advance is the sender's, so the difference is 0
+receiver's place; no `rate_ppm`, `off_ms`, `rate_off_ppm` or `track_ppm`). The advance is the sender's, so the difference is 0
 within the stamps' noise; one that is not is on a receiver's side.
 
 The off time is measured by the sender on its own host clock, from the
@@ -2032,11 +2060,14 @@ option of a command line on the `PARAMS` line made from it.
   and with it a cycle's first frame follows a gap of listening, after
   the die read;
   that the receiver logs every frame with the stamp the medium gave it,
-  and counts a frame with a damaged CRC under `rej_fce`, no line for
-  it; then, where a Ruby is installed, `tools/seq-analyse.rb` on the
-  two logs: every frame heard and paired, every kind a condition, every
-  advance 0 within 0.05 ns, the emulation's clock having no
-  receiver-state effect.
+  its carrier integrator and its timing tracking (`RXTOFS` negative,
+  so sign-extended), and counts a frame with a damaged CRC under
+  `rej_fce`, no line for it; then, where a Ruby is installed,
+  `tools/seq-analyse.rb` on the two logs: every frame heard and paired,
+  every kind a condition, every advance 0 within 0.05 ns, the
+  emulation's clock having no receiver-state effect, and every tracking
+  step 0; on logs built in the check, a step of known size and sign,
+  and a frame with no tracking or `rxttcki=0` left out, not read as 0.
 - **spitime**: the spitime role against `port/emulation`, built with
   its test hook and the port's two SPI transfers wrapped by the
   linker: that in `spitime calls` and in `spitime events` every

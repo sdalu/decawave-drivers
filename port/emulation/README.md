@@ -425,7 +425,7 @@ default.
   decides re-enable.
 - `carrier_integrator`: `DRX_CAR_INT`, written at demodulation.
 - `diag`: `RXPACC` (with `RX_FINFO`), `DRX_RXPACC_NOSAT`, `FP_INDEX`,
-  `FP_AMPL1`, `RX_FQUAL` (with `RX_TIME`).
+  `FP_AMPL1`, `RX_FQUAL` and `RX_TTCKO`'s `RXTOFS` (with `RX_TIME`).
 - `lde_delay`: length of the LDE phase, 0 for none.
 - `airtime`: the frame is received over its airtime (below, "A frame
   in progress"); false: at once.
@@ -729,7 +729,8 @@ Tests: `tests/emulation/timing.c`, `step_autoack_sends_ack`,
   RMARKER is known, the airtime after it is not; a frame's stamp is its
   RMARKER, on the server's clock).
 - **Sleep and wake**: `WAKEUP` aborts; `AON` is storage.
-- **`RX_TTCKI`, `RX_TTCKO`**: constants `0x1000`, `0`.
+- **`RX_TTCKI`, `RX_TTCKO`**: `RX_TTCKI` the constant `0x1000`;
+  `RX_TTCKO` the plan's `RXTOFS`, 0 by default, its other fields 0.
 - **`DRX_CAR_INT`**: the plan's; `RXAUTR` does not clear it as the chip
   does.
 - **Signal quality**: `RXPSR`, `RXBR`, `RXNSPL` are 0; the plan gives

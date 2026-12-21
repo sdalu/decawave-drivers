@@ -520,14 +520,15 @@ static void e_rx_write_diag(struct emu_core *c,
 }
 
 /* The receive-timing registers of one reception: RX_TTCKI and RX_TTCKO
- * (fake values, the model has no clock tracking), RX_TIME's stamp and
+ * (RX_TTCKI a constant and RXTOFS the plan's, the model has no clock
+ * tracking), RX_TIME's stamp and
  * raw stamp, and the diagnostics. Shared by the reception that
  * completes at once and by the LDE phase. */
 static void e_rx_write_timing(struct emu_core *c, uint64_t stamp,
 			      uint64_t rawst,
 			      const struct dw1000_emulation_rx_diagnostics *d) {
     uint32_t rx_ttcki = 0x1000;
-    uint64_t rx_ttcko = 0;
+    uint64_t rx_ttcko = (uint32_t)d->rxtofs & DW1000_MSK_RX_TTCKO_RXTOFS;
     E_REG_IC_WRITE32_KEY(c, rx_ttcki, RX_TTCKI);
     E_REG_IC_WRITE40_KEY(c, rx_ttcko, RX_TTCKO);
     E_REG_IC_WRITE40_KEY(c, stamp, RX_TIME, RX_TIME_RX_STAMP);

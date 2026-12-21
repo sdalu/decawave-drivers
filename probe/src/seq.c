@@ -853,12 +853,18 @@ ros_frame_line(const struct receiver *v, const struct rx_capture *c)
     else
         snprintf(b_ci, sizeof(b_ci), "%" PRId32, c->carrier_integrator);
 
+    /* The timing tracking raw, as the TWR line's init_rxtofs and
+     * init_rxttcki: RXTOFS sign-extended by the driver, positive when
+     * the receiver's clock runs fast, and RXTTCKI, 0 when the chip
+     * has none to report. */
     snprintf(line, sizeof(line),
              "SEQRX kind=%c seq=%" PRIu32 " cycle=%" PRIu32 " index=%u"
-             " lead_us=%" PRIu32 " rx=%" PRIu64 " carint=%s node=%s"
+             " lead_us=%" PRIu32 " rx=%" PRIu64 " carint=%s rxtofs=%" PRId32
+             " rxttcki=%" PRIu32 " node=%s"
              " role=" DW1000_PROBE_ROLE_FMT " run=%s",
              (char)f[3], get_u32le(&f[4]), get_u32le(&f[8]), (unsigned)f[12],
              get_u32le(&f[13]), (uint64_t)(c->rx_time & ROS_CLOCK_MASK), b_ci,
+             c->ttck_offset, c->ttck_interval,
              fmt_str(v->origin.node), DW1000_PROBE_ROLE_ARGS(v->origin.role),
              fmt_str(v->origin.run));
     v->emit_line(line);

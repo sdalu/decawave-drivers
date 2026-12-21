@@ -648,7 +648,7 @@ Without it, all three are \texttt{-}.
 The receiver's banner is \texttt{SEQ seconds=...} with the same three identities, then one \texttt{SEQRX} line per frame of the role's it heard:
 
 \begin{lstlisting}[style=out]
-SEQRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=... node=rpi-d role=seq end=receive run=b12
+SEQRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=... rxtofs=... rxttcki=... node=rpi-d role=seq end=receive run=b12
 \end{lstlisting}
 
 \texttt{kind}, \texttt{seq}, \texttt{cycle}, \texttt{index} and \texttt{lead\_us} are the frame's, as the sender sent them.
@@ -656,6 +656,9 @@ SEQRX kind=I seq=1 cycle=0 index=0 lead_us=0 rx=1071907494644 carint=... node=rp
 \texttt{carint} is the frame's carrier recovery integrator, \texttt{DRX\_CAR\_INT} (UM~\S7.2.40.11), raw: signed integrator steps, 21 bits, positive when the receiver's clock runs faster than the sender's, about \qty{5.7e-4}{ppm} a step on channel 5.
 It is read in \texttt{rx\_ok}, one register read more per frame single buffered, none double buffered; \texttt{-} when the driver reports it lost (double buffered with \texttt{--rxauto}, or a frame reported with both buffers held).
 The analyser does not read it.
+\texttt{rxtofs} and \texttt{rxttcki} are the frame's timing tracking, the registers of the \texttt{TWR} line's \texttt{init\_rxtofs} and \texttt{init\_rxttcki}, read the same way: \texttt{RXTOFS} (UM~\S7.2.22), signed, 19 bits sign-extended, positive when the receiver's clock runs fast; \texttt{RXTTCKI} (UM~\S7.2.21), unsigned, the interval it was counted over, 0 when the chip has none.
+Both are read in \texttt{rx\_ok} with the frame, as every role's read-out does, at no cost more.
+The sender's offset is $-\mathtt{rxtofs} / \mathtt{rxttcki} \times 10^6$\,ppm, the sign of \texttt{init\_ttck\_ppm}; the analyser reads it (\texttt{track\_ppm}, \cref{tab:output-analyse}).
 Other frames are counted, not logged.
 The receptions the chip rejected are counted too, on the \texttt{END} line: \texttt{rejected=}, then the same by the first reason the chip gave, the seven \texttt{rej\_} keys of the \texttt{STATS} line, which sum to it.
 A frame of the cycle with no \texttt{SEQRX} line is not yet a frame lost on the air.
@@ -702,19 +705,19 @@ Its output, on the emulation's logs of a run without \texttt{--listen}, where ev
 \begin{lstlisting}[style=out]
 frames: sent 69, cancelled 3, received 69, unreceived -, unpaired -, damaged tx - rx -
 receiver drift against the sender: +5.000 ppm, median (5 pairs with nothing between; local window 0.5 s)
-kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm
-C     17.000     3   0     -0.01    0.02      0.02   -0.000  15.044       -0.001
-D      2.000     3   0     +0.00    0.01      0.01   +0.000   2.015       +0.000
-D      7.000     3   0     +0.01    0.01      0.01   +0.001   7.013       +0.001
-D     12.000     3   0     +0.01    0.01      0.01   +0.001  12.015       +0.001
-D     17.000     3   0     +0.00    0.01      0.01   +0.000  17.017       +0.000
-I      0.000     5   0     +0.00    0.01      0.01        -       -            -
-V      0.500     3   0     +0.01    0.02      0.01   +0.019   0.113       +0.087
-W      0.300     3   0     -0.00    0.01      0.02   -0.003   0.458       -0.002
-W      1.000     3   0     +0.01    0.00      0.00   +0.009   1.148       +0.007
-W     17.000     3   0     +0.00    0.01      0.01   +0.000  17.257       +0.000
-X      2.000     3   0     -0.00    0.00      0.00   -0.000  17.066       -0.000
-Y      2.000     3   0     +0.00    0.01      0.01   +0.000  17.087       +0.000
+kind lead_ms pairs out median_ns ci95_ns spread_ns rate_ppm  off_ms rate_off_ppm track_ppm
+C     17.000     3   0     -0.01    0.02      0.02   -0.000  15.044       -0.001         -
+D      2.000     3   0     +0.00    0.01      0.01   +0.000   2.015       +0.000    +0.000
+D      7.000     3   0     +0.01    0.01      0.01   +0.001   7.013       +0.001    +0.000
+D     12.000     3   0     +0.01    0.01      0.01   +0.001  12.015       +0.001    +0.000
+D     17.000     3   0     +0.00    0.01      0.01   +0.000  17.017       +0.000    +0.000
+I      0.000     5   0     +0.00    0.01      0.01        -       -            -         -
+V      0.500     3   0     +0.01    0.02      0.01   +0.019   0.113       +0.087    +0.000
+W      0.300     3   0     -0.00    0.01      0.02   -0.003   0.458       -0.002    +0.000
+W      1.000     3   0     +0.01    0.00      0.00   +0.009   1.148       +0.007    +0.000
+W     17.000     3   0     +0.00    0.01      0.01   +0.000  17.257       +0.000    +0.000
+X      2.000     3   0     -0.00    0.00      0.00   -0.000  17.066       -0.000    +0.000
+Y      2.000     3   0     +0.00    0.01      0.01   +0.000  17.087       +0.000    +0.000
 \end{lstlisting}
 
 The first line counts the frames of each log.
@@ -739,14 +742,17 @@ Then one line per condition, kind and lead (\cref{tab:output-analyse}); I is the
     \texttt{rate\_ppm} & the median advance over the lead, in \unit{ppm}; \texttt{-} for a lead of 0 \\
     \texttt{off\_ms} & the events' mean off time (\texttt{off\_us}), in \unit{\ms} \\
     \texttt{rate\_off\_ppm} & the median advance over the off time, in \unit{ppm} \\
+    \texttt{track\_ppm} & the median tracking step, in \unit{ppm}: per pair, $\mathit{track}_s - (\mathit{track}_a + \mathit{track}_b)/2$, with $\mathit{track} = -\mathtt{rxtofs}/\mathtt{rxttcki}$ the sender's offset on each frame, s the event and a, b the pair's immediate frames; positive when the sender's clock ran faster on the event, the direction of a positive advance; over the pairs whose three frames carry one \\
     \bottomrule
   \end{tabularx}
-  \caption{The columns of the analyser's table. \texttt{off\_ms} and \texttt{rate\_off\_ppm} are \texttt{-} when any event of the condition has no off time.}\label{tab:output-analyse}
+  \caption{The columns of the analyser's table. \texttt{off\_ms} and \texttt{rate\_off\_ppm} are \texttt{-} when any event of the condition has no off time; \texttt{track\_ppm} for the control, for C, and when no pair's three frames carry a tracking (\texttt{rxttcki=0}, or \texttt{SEQRX} lines without \texttt{rxtofs}).}\label{tab:output-analyse}
 \end{table}
 
 X is listed at the lead it fired with.
 So its \texttt{rate\_ppm} is over \qty{2}{\ms}, though its receiver was off about \qty{17}{\ms}; its \texttt{rate\_off\_ppm} is over the \qty{17}{\ms}.
 A short off time magnifies the stamps' noise: V's \qty{113}{\us} above turns \qty{0.01}{\ns} into \qty{0.09}{ppm}.
+The tracking step is taken against the pair's own two frames, so the drift through the run leaves it.
+The emulation writes the same \texttt{RXTOFS} on every frame, so every step above is 0.
 
 Every figure but \texttt{off\_ms} is a median, and so is the drift each pair takes (\cref{sec:seq-method}); \texttt{off\_ms} is a mean.
 A few pairs per run are far off: a stamp taken on a wrong edge, or a control gap the sender's receiver spent off because a frame it heard stopped it, which gains the whole effect.
@@ -755,7 +761,7 @@ A condition with many outliers, or an interval wider than its spread, is a run t
 
 Several receivers can listen to one sender, \texttt{seq receive} on each; their logs follow the sender's: \texttt{seq-analyse.rb tx.log rx1.log rx2.log}.
 Each is analysed on its own, under its path, then together: per further receiver and condition, its advance less the first's, pair by pair over the pairs both made.
-The columns are \texttt{rx kind lead\_ms pairs out median\_ns ci95\_ns spread\_ns}, \texttt{rx} the receiver's place: no \texttt{rate\_ppm}, \texttt{off\_ms} or \texttt{rate\_off\_ppm}.
+The columns are \texttt{rx kind lead\_ms pairs out median\_ns ci95\_ns spread\_ns}, \texttt{rx} the receiver's place: no \texttt{rate\_ppm}, \texttt{off\_ms}, \texttt{rate\_off\_ppm} or \texttt{track\_ppm}.
 The advance is the sender's, so the difference is 0 within the stamps' noise; one that is not is on a receiver's side.
 A run with the receiver never on has no off time: it is read by its advance and \texttt{rate\_ppm}.
 

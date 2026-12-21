@@ -25,9 +25,10 @@
  *
  *  - THE RECEIVER. The frames the sender put on the air, delivered to a
  *    seq receive run, each give one SEQRX line with the stamp the medium
- *    gave it and the carrier integrator the model wrote for it; one of
- *    them delivered with its CRC damaged is no line, and the END line
- *    counts it under rej_fce.
+ *    gave it, the carrier integrator and the timing tracking (RXTOFS,
+ *    negative, so sign-extended, and RXTTCKI) the model wrote for it;
+ *    one of them delivered with its CRC damaged is no line, and the END
+ *    line counts it under rej_fce.
  *
  * The medium is a thread in this process, the stub of the other probe
  * tests' kind, so one model plays the sender, then the receiver. It
@@ -86,6 +87,12 @@
  * the sender's, 5 ppm over 0.5731e-3 ppm a step (UM table 35, channel 5,
  * 6.8 Mb/s). */
 #define RX_CARINT    8725
+
+/* RX_TTCKO.RXTOFS for every frame, negative so that the line shows the
+ * driver's sign extension of its 19 bits; RX_TTCKI is the model's
+ * constant. */
+#define RX_TOFS      (-205)
+#define RX_TTCKI     4096
 
 /* The cycle the run sends, every kind in it. */
 static const char cycle_kinds[] = "IDIXIDIYIWICILIDIDIWIWIVII";
@@ -696,7 +703,9 @@ step_receive(const char *dir)
     stub.replay = true;
     pthread_mutex_unlock(&stub.lock);
     dw1000_emulation_rx_default(g_emulation,
-	&(struct dw1000_emulation_rx_plan){ .carrier_integrator = RX_CARINT });
+	&(struct dw1000_emulation_rx_plan){
+	    .carrier_integrator = RX_CARINT,
+	    .diag               = { .rxtofs = RX_TOFS } });
     nlines = 0;
     const struct dw1000_probe_seq_receive_result r =
 	dw1000_probe_seq_receive_run(&dw, 2, &p, "receiver", collect);
@@ -710,14 +719,16 @@ step_receive(const char *dir)
     if (tagged("SEQRX", rx, FRAMES_MAX) != n)
 	return "an SEQRX line short";
     for (unsigned i = 0; i < n; i++) {
-	uint64_t seq, want, ts;
-	int64_t  ci;
+	uint64_t seq, want, ts, ttcki;
+	int64_t  ci, tofs;
 
 	if (!field_u64(rx[i], "seq", &seq) ||
 	    !field_u64(tx[i], "seq", &want) || seq != want ||
 	    field_kind(rx[i]) != field_kind(tx[i]) ||
 	    !field_u64(rx[i], "rx", &ts) || ts != stub.frames[i].rx ||
-	    !field_i64(rx[i], "carint", &ci) || ci != RX_CARINT)
+	    !field_i64(rx[i], "carint", &ci) || ci != RX_CARINT ||
+	    !field_i64(rx[i], "rxtofs", &tofs) || tofs != RX_TOFS ||
+	    !field_u64(rx[i], "rxttcki", &ttcki) || ttcki != RX_TTCKI)
 	    return REASON("line %u: %s", i, rx[i]);
     }
     return NULL;
@@ -1096,7 +1107,8 @@ main(int argc, char *argv[])
 #if DW1000_WITH_TEST_FORCE
     step("sender: --force holds the blocks for the run", step_force());
 #endif
-    step("receiver: one SEQRX line per frame, its stamp and carint",
+    step("receiver: one SEQRX line per frame, its stamp, carint and "
+	 "tracking",
 	 step_receive(out));
     step("receiver: a frame the chip rejects counted by its reason",
 	 step_receive_rejected());

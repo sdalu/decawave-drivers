@@ -140,6 +140,8 @@ struct dw1000_emulation_rx_diagnostics {
     uint16_t cir_pwr;           /* RX_FQUAL.CIR_PWR (UM 7.2.20)         */
     uint16_t lde_thresh;        /* LDE_THRESH (UM 7.2.47.1), outside the
                                    swinging set, as rxpacc_nosat       */
+    int32_t  rxtofs;            /* RX_TTCKO.RXTOFS (UM 7.2.22), signed,
+                                   19 bits; RX_TTCKI stays 0x1000      */
 };
 
 /**

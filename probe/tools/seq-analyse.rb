@@ -9,7 +9,7 @@
 # TX.LOG holds the sender's SEQTX lines, RX.LOG the receiver's SEQRX
 # lines (other lines are skipped). Given several receivers' logs of one
 # run, each is analysed against the sender's on its own, under its path,
-# and then together (see 5).
+# and then together (see 6).
 #
 # Method, per frame number (seq):
 #
@@ -39,8 +39,20 @@
 #    before the frame, the off_us its SEQTX lines carry) and the median
 #    advance over it (rate_off_ppm); `-` when any event of the condition
 #    has no off time.
+# 5. Tracking. The receiver's timing tracking on each frame (rxtofs
+#    and rxttcki of its SEQRX line), as the sender's clock offset:
+#      track = -rxtofs / rxttcki,
+#    positive when the sender's clock runs fast, as init_ttck_ppm. For
+#    each pair with an event s, the step of s, the frame that ends its
+#    off time, over the pair's two immediate frames:
+#      step = track_s - (track_a + track_b) / 2,
+#    positive when the sender's clock ran faster on s, the direction of
+#    a positive advance. Per condition the median step in ppm
+#    (track_ppm), over the pairs whose three frames carry one; `-` for
+#    the control and when none does (rxttcki=0, a cancelled C, a log
+#    written before SEQRX carried them).
 #
-# 5. Receivers together. With more than one RX.LOG, per condition and
+# 6. Receivers together. With more than one RX.LOG, per condition and
 #    per further receiver: the difference, pair by pair, between its
 #    advance and the first receiver's, over the pairs both made, with
 #    the same count, outliers, median, interval and spread. The advance
@@ -70,9 +82,14 @@ module SeqAnalyse
     class Error < StandardError; end
 
     # One frame of a log: its kind, its lead in us, its stamp in ticks,
-    # and the time the sender's receiver was off before it, in us (nil
+    # the time the sender's receiver was off before it, in us, and the
+    # sender's clock offset the receiver tracked on it, in ppm (each nil
     # when not known)
-    Frame = Data.define(:kind, :lead_us, :ts, :off_us)
+    Frame = Data.define(:kind, :lead_us, :ts, :off_us, :track_ppm) do
+        def initialize(kind:, lead_us:, ts:, off_us:, track_ppm: nil)
+            super
+        end
+    end
 
     # The difference b - a of two 40-bit stamps, as a signed number
     def self.diff(a, b)
@@ -129,7 +146,18 @@ module SeqAnalyse
 
             [f["seq"].to_i,
              Frame.new(f["kind"], f["lead_us"].to_i, ts.to_i,
-                       count(f["off_us"]))]
+                       count(f["off_us"]), track(f))]
+        end
+
+        # The sender's offset the receiver tracked, in ppm: nil without
+        # both registers or with RXTTCKI 0; damaged when one is no number
+        def self.track(f)
+            tofs, ttcki = f["rxtofs"], f["rxttcki"]
+            return if tofs.nil? || ttcki.nil?
+            raise Damaged unless tofs.match?(/\A-?\d+\z/) && count(ttcki)
+            return if ttcki.to_i.zero?
+
+            -tofs.to_f / ttcki.to_i * 1e6
         end
 
         # A number of a line, nil for `-` or none
@@ -139,7 +167,7 @@ module SeqAnalyse
     # One condition's numbers
     Group = Data.define(:kind, :lead_us, :count, :outliers, :median_ns,
                         :ci95_ns, :spread_ns, :rate_ppm, :off_us,
-                        :rate_off_ppm)
+                        :rate_off_ppm, :track_ppm)
 
     # The two logs, paired
     class Run
@@ -191,7 +219,7 @@ module SeqAnalyse
 
             pairs.group_by { condition(it[2]) }.sort.map do |(kind, lead), v|
                 group(kind, lead, v.map { advance(it[0], it[1]) },
-                      off_us(v))
+                      off_us(v), track_step(v))
             end
         end
 
@@ -266,13 +294,23 @@ module SeqAnalyse
             offs.all? ? offs.sum.to_f / offs.size : nil
         end
 
-        def group(kind, lead_us, ticks, off)
+        # The median tracking step of a condition's pairs, in ppm: nil
+        # for the control and when no pair's three frames carry one
+        def track_step(pairs)
+            steps = pairs.filter_map do |a, b, s|
+                t = [a, b, s].map { it && rx[it]&.track_ppm }
+                t[2] - ((t[0] + t[1]) / 2.0) if t.all?
+            end
+            steps.empty? ? nil : SeqAnalyse.median(steps.sort)
+        end
+
+        def group(kind, lead_us, ticks, off, track)
             st = SeqAnalyse.stats(ticks.map { it * NS })
             median = st[:median] / NS
             Group.new(kind, lead_us, ticks.size, st[:outliers], st[:median],
                       st[:ci95], st[:spread],
                       SeqAnalyse.ppm(median, lead_us), off,
-                      off && SeqAnalyse.ppm(median, off))
+                      off && SeqAnalyse.ppm(median, off), track)
         end
     end
 
@@ -310,7 +348,7 @@ module SeqAnalyse
     def self.report(run, out = $stdout)
         out.puts header(run)
         out.puts "kind lead_ms pairs out median_ns ci95_ns spread_ns " \
-                 "rate_ppm  off_ms rate_off_ppm"
+                 "rate_ppm  off_ms rate_off_ppm track_ppm"
         run.groups.each { out.puts line(it) }
     end
 
@@ -373,14 +411,16 @@ module SeqAnalyse
     def self.list(seqs) = seqs.empty? ? "-" : seqs.join(",")
 
     LINE = "%<kind>-4s %<lead>7.3f %<count>5d %<out>3d %<median>+9.2f " \
-           "%<ci>7.2f %<spread>9.2f %<rate>8s %<off>7s %<rate_off>12s"
+           "%<ci>7.2f %<spread>9.2f %<rate>8s %<off>7s %<rate_off>12s " \
+           "%<track>9s"
 
     def self.line(g)
         format(LINE, kind: g.kind, lead: g.lead_us / 1000.0, count: g.count,
                      out: g.outliers, median: g.median_ns, ci: g.ci95_ns,
                      spread: g.spread_ns, rate: num("%+.3f", g.rate_ppm),
                      off: num("%.3f", g.off_us&./(1000.0)),
-                     rate_off: num("%+.3f", g.rate_off_ppm))
+                     rate_off: num("%+.3f", g.rate_off_ppm),
+                     track: num("%+.3f", g.track_ppm))
     end
 
     def self.num(fmt, value) = value ? format(fmt, value) : "-"

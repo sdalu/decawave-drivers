@@ -1441,10 +1441,12 @@ measurement.
 
 **The receiver** is the role's own, not `rx`: `rx` counts frames and
 logs none. It reads each frame from the capture ring with its
-`RX_STAMP`, 40 bits, and its carrier integrator, `DRX_CAR_INT`, and
-writes one `SEQRX` line per frame of the role's. `rx_ok` reads the
-integrator for this role alone (a switch in `capture.c`), so the other
-roles' read-out keeps its cost. A frame its chip rejects reaches no
+`RX_STAMP`, 40 bits, its carrier integrator, `DRX_CAR_INT`, and its
+timing tracking, `RXTOFS` and `RXTTCKI`, and writes one `SEQRX` line
+per frame of the role's. `rx_ok` reads the integrator for this role
+alone (a switch in `capture.c`), so the other roles' read-out keeps its
+cost; the tracking it reads for every role already. A frame its chip
+rejects reaches no
 line: the END line counts it, `rejected=` and the seven `rej_` keys,
 by the first reason the chip gave, as the twr `STATS` line does
 (`record.h`, `dw1000_probe_reject_t`).
