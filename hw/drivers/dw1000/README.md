@@ -891,6 +891,15 @@ a default that moved, a callback that now means something else. Fixes
 that need nothing from the host are not listed. Versions 1.3.0 and 1.3.1
 were never tagged and are folded into 1.4.0.
 
+### 1.11.2
+
+- The probe's `SEQRX` line gains `rxtofs=` and `rxttcki=`, the frame's
+  timing tracking (`RXTOFS` sign-extended, `RXTTCKI`), after `carint=`:
+  the values the `TWR` line gives as `init_rxtofs` and `init_rxttcki`,
+  already read in `rx_ok`, no register read more. `seq-analyse.rb`
+  reads lines by key and adds a `track_ppm` column, the tracking step
+  of each condition's events; `-` on logs without the keys.
+
 ### 1.11.1
 
 - Behaviour change: a probe `twr resp` waits 10 s for each POLL after
